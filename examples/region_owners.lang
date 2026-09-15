@@ -1,0 +1,118 @@
+// A concrete two-entry owning collection. Ordinary generics are a later slice.
+resource struct File { id: i32 }
+
+fn close(file: File) -> i32 {
+    const id = file.id;
+    // This example models an external release by consuming the File token.
+    unsafe { ownership.assume_released(move file); }
+    return id;
+}
+
+fn open(id: i32, fail: bool) -> Result<File, AllocError> {
+    if fail { return Result.Err(AllocError.OutOfMemory); }
+    return Result.Ok(new File { id: id });
+}
+
+fn prepare<'a>(session: &'a OwnerRegion<File>, id: i32, fail: bool)
+    -> Result<RegionOwner<'a, File>, AllocError> {
+    const slot = try region.reserve_owner(session);
+    errdefer region.cancel(move slot);
+    const file = try open(id, fail);
+    return Result.Ok(region.place(move slot, move file));
+}
+
+fn insert<'a>(
+    collection: (Option<RegionOwner<'a, File>>, Option<RegionOwner<'a, File>>),
+    owner: RegionOwner<'a, File>)
+    -> Result<(Option<RegionOwner<'a, File>>, Option<RegionOwner<'a, File>>),
+        ((Option<RegionOwner<'a, File>>, Option<RegionOwner<'a, File>>), RegionOwner<'a, File>)> {
+    match move collection.0 {
+        Option.None => { return Result.Ok((Option.Some(move owner), move collection.1)); }
+        Option.Some(first) => {
+            match move collection.1 {
+                Option.None => { return Result.Ok((Option.Some(move first), Option.Some(move owner))); }
+                Option.Some(second) => {
+                    return Result.Err(((Option.Some(move first), Option.Some(move second)), move owner));
+                }
+            }
+        }
+    }
+}
+
+fn prepare_pair<'a>(session: &'a OwnerRegion<File>, fail_second: bool)
+    -> Result<(RegionOwner<'a, File>, RegionOwner<'a, File>), AllocError> {
+    const slot = try region.reserve_owner(session);
+    const first = region.place(move slot, new File { id: 10 });
+    errdefer { close(region.take(move first)); }
+    const second = try prepare(session, 12, fail_second);
+    return Result.Ok((move first, move second));
+}
+
+fn drain<'a>(collection: (Option<RegionOwner<'a, File>>, Option<RegionOwner<'a, File>>)) -> i32 {
+    var total = 0;
+    match move collection.0 {
+        Option.Some(owner) => { total = total + close(region.take(move owner)); }
+        Option.None => {}
+    }
+    match move collection.1 {
+        Option.Some(owner) => { total = total + close(region.take(move owner)); }
+        Option.None => {}
+    }
+    return total;
+}
+
+fn scenario(fail_open: bool) -> Result<i32, AllocError> {
+    var backing = [region.storage(File); 3];
+    var arena = arena.owners(&mut backing);
+    defer arena.end(move arena);
+    var session = arena.begin(&mut arena);
+    defer region.end(move session);
+
+    match prepare_pair(&session, fail_open) {
+        Result.Ok(pair) => { close(region.take(move pair.0)); close(region.take(move pair.1)); }
+        Result.Err(error) => {}
+    }
+
+    // Failed construction cancels its reservation; all three slots remain usable.
+    match prepare(&session, 99, fail_open) {
+        Result.Ok(owner) => { close(region.take(move owner)); }
+        Result.Err(error) => {}
+    }
+    const first_slot = try region.reserve_owner(&session);
+    const first = region.place(move first_slot, new File { id: 10 });
+    errdefer { close(region.take(move first)); }
+    const second_slot = try region.reserve_owner(&session);
+    const second = region.place(move second_slot, new File { id: 12 });
+    errdefer { close(region.take(move second)); }
+    const third_slot = try region.reserve_owner(&session);
+    const third = region.place(move third_slot, new File { id: 20 });
+
+    const empty: (Option<RegionOwner<File>>, Option<RegionOwner<File>>) = (Option.None, Option.None);
+    match insert(move empty, move first) {
+        Result.Err(failed) => { drain(move failed.0); close(region.take(move failed.1)); close(region.take(move second)); close(region.take(move third)); return Result.Ok(1); }
+        Result.Ok(one) => {
+            match insert(move one, move second) {
+                Result.Err(failed) => { drain(move failed.0); close(region.take(move failed.1)); close(region.take(move third)); return Result.Ok(2); }
+                Result.Ok(two) => {
+                    match insert(move two, move third) {
+                        Result.Ok(unexpected) => { drain(move unexpected); return Result.Ok(3); }
+                        Result.Err(full) => {
+                            const answer = drain(move full.0) + close(region.take(move full.1));
+                            region.reset(&mut session);
+                            return Result.Ok(answer);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn run(fail_open: bool) -> i32 {
+    match scenario(fail_open) { Result.Ok(value) => { return value; } Result.Err(error) => { return 3; } }
+}
+
+fn main() -> i32 {
+    if run(false) != 42 { return 1; }
+    return run(true);
+}

@@ -4,6 +4,11 @@ The bootstrap parses and checks Chalk sources, lowers each source file to C11,
 and compiles and links a host executable. This implements Bees `lang-7` and
 `lang-8` through `lang-11` under [ADR 0012](docs/adr/0012-c-output-first.md) and
 [ADR 0013](docs/adr/0013-multi-file-modules-with-separate-compilation.md).
+The `lang-2` milestone adds numeric values, aggregates, variants, typed errors,
+explicit cleanup, ownership, checked borrows, buffers, and scoped arenas.
+The executable [resource-region example](examples/region_owners.lang) combines
+the ownership, lifetime, error, collection, and allocation rules; the integration
+suite covers the remaining numeric and value cases and their rejected counterparts.
 
 ## Toolchain
 
@@ -57,10 +62,11 @@ remain unvalidated.
 - `src/arithmetic/`: integer and floating representations, exact literals, and
   explicit numeric conversions.
 - `src/runtime/`: C helper templates embedded into generated translation units.
+- `src/memory/`: byte capabilities and typed resource-slot definitions.
 - `src/syntax.rs` and `src/aggregate.rs`: parsing and aggregate types.
 - `src/check.rs` and `src/check/`: type checking, statement flow, initialization,
   and deferred cleanup.
-- `src/c.rs`: C lowering; `project.rs`, `packages.rs`, `config.rs`, `cache.rs`,
+- `src/c.rs` and `src/c/`: C lowering; `project.rs`, `packages.rs`, `config.rs`, `cache.rs`,
   and `toolchain.rs`: source discovery and native build orchestration.
 
 ### Precommit
@@ -799,6 +805,56 @@ A helper returning a view from a session is conservatively treated as borrowing
 that session; its signature does not promise a fresh disjoint allocation.
 Arbitrary typed arena objects and unrestricted region relationships are not
 part of the byte-allocation interface.
+
+### Resources in typed regions
+
+Resource storage uses a separate typed slot array so generated C preserves
+object alignment and type rules. The slots contain no initialized resource
+until `region.place` transfers one into a successful reservation:
+
+```chalk
+var backing = [region.storage(File); 4];
+var arena = arena.owners(&mut backing);
+defer arena.end(move arena);
+var session = arena.begin(&mut arena);
+defer region.end(move session);
+const slot = try region.reserve_owner(&session);
+const file = new File { id: 42 };
+const stored = region.place(move slot, move file);
+const view = region.borrow(&stored);
+const id = (*view).id;
+close(region.take(move stored));
+region.reset(&mut session);
+```
+
+`region.storage(T)` creates vacant `OwnerStorage<T>`. `arena.owners` borrows
+an array of these slots as `OwnerArena<T>`; `arena.begin` creates its exclusive
+`OwnerRegion<T>` session. `region.reserve_owner` returns
+`Result<VacantSlot<T>, AllocError>`. Reservation failure changes no slot.
+`region.place` consumes the reservation and resource, cannot fail, and returns
+`RegionOwner<T>`. `region.borrow` returns a shared checked reference. `region.take`
+consumes the handle, vacates its slot, and transfers the resource back to the
+caller for explicit release. `region.cancel` consumes an unused reservation.
+
+Both reservations and initialized owner handles must be resolved before reset
+or end, including when they have no further reads. Borrowing a stored resource
+prevents taking its handle until the borrow ends. Reset never releases external
+resources. Fallible construction should use `errdefer region.cancel(move slot)`
+before acquiring the resource, as shown in
+[`examples/region_owners.lang`](examples/region_owners.lang).
+
+That executable example also provides a concrete two-entry owning collection:
+`insert` returns the collection on success, or both the collection and the
+uninserted owner on failure; `drain` explicitly takes and closes each owner.
+Its ordinary tuple/Option implementation requires no special collection
+operation in the compiler. General generic collections remain later work.
+
+Typed slots use a reservation flag and an aligned C union. Reservation scans
+for a vacant slot; take/cancel vacate one slot; reset/end scan the array.
+No operation allocates from a heap or invokes implicit resource cleanup.
+Currently stored resource types cannot themselves contain checked lifetime
+dependencies or pending Results. Capability lifetime arguments, for example
+`RegionOwner<'a, File>`, follow the same signature-based rules as byte regions.
 
 ## Future self-hosting
 

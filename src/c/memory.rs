@@ -9,8 +9,12 @@ impl Emitter<'_> {
             let value = self.expression(argument);
             values.push(self.temporary(argument.ty, &value));
         }
+        if let Op::Object(op) = op {
+            return self.region_owner(op, &values, ty);
+        }
         let first = &values[0];
         match op {
+            Op::Object(_) => unreachable!(),
             Op::Arena(length) => {
                 let data = if length == 0 {
                     format!("&{first}->chalk_empty")

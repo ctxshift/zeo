@@ -97,6 +97,24 @@ fn use_region(arena: &mut Arena) -> Result<void, RegionError> {
 
 For many resources, an explicit owning collection stores the handles and provides a caller-invoked drain/close operation. Its own storage uses a supplied allocator or fixed capacity. Fallible insertion returns the uninserted owner. A collection cannot rely on arena reset to drain itself. Unrestricted relationships between independently resettable regions remain outside the initial design.
 
+### Executable bootstrap slice
+
+[`examples/region_owners.lang`](../examples/region_owners.lang) implements these
+transfers with typed caller-owned storage. Create an array with
+`[region.storage(File); N]`, borrow it with `arena.owners(&mut backing)`, and
+start its session with `arena.begin(&mut arena)`. The slot type determines the
+resource type, so `region.reserve_owner(&session)` needs no explicit type
+argument. This narrow typed-arena API keeps C alignment and active object types
+well-defined; the separate byte-arena API does not cast byte storage to arbitrary
+resource objects. Neither API uses a hidden heap.
+
+The example cancels a vacant reservation if acquisition fails, closes an earlier
+owner if partial construction fails, and returns the uninserted owner when its
+two-entry owning collection is full. Its resource token models an external
+release; real resource types must perform their actual release before asserting
+that the obligation is discharged. General generic containers and resource
+types carrying borrowed dependencies are outside this bootstrap slice.
+
 ## 5. Ordinary generics and dynamic views
 
 ```text

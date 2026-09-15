@@ -1,5 +1,6 @@
 //! Trusted disjoint allocations and explicit region invalidation.
 use super::*;
+use crate::memory::objects::{Kind as ObjectKind, Operation as ObjectOp};
 use crate::memory::{Kind, Operation as Op};
 
 impl Checker<'_> {
@@ -10,6 +11,15 @@ impl Checker<'_> {
         arguments: &[syntax::Expression],
         token: &Token,
     ) -> Result<Expression> {
+        if (arena && name == "owners")
+            || (!arena
+                && matches!(
+                    name,
+                    "storage" | "reserve_owner" | "place" | "borrow" | "take" | "cancel"
+                ))
+        {
+            return self.region_owner_operation(name, arguments, token);
+        }
         let arity = if !arena && name == "allocate" { 3 } else { 1 };
         if arguments.len() != arity {
             return Err(Diagnostic::new(
@@ -37,11 +47,39 @@ impl Checker<'_> {
                 (Op::Arena(length), self.types.memory(Kind::Arena))
             }
             (true, "begin") => {
-                values.push(self.memory_reference(&arguments[0], Kind::Arena, true)?);
-                (Op::RegionBegin, self.types.memory(Kind::Region))
+                let value = self.expression(&arguments[0])?;
+                let Some((inner, true)) = self.types.reference_parts(value.ty) else {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        "arena.begin requires an exclusive arena reference",
+                    ));
+                };
+                values.push(value);
+                if let Some((ObjectKind::Arena, element)) = self.types.object_parts(inner) {
+                    (
+                        Op::Object(ObjectOp::Begin),
+                        self.types.object(ObjectKind::Region, element),
+                    )
+                } else {
+                    let expected = self.types.memory(Kind::Arena);
+                    self.require(inner, expected, arguments[0].span())?;
+                    (Op::RegionBegin, self.types.memory(Kind::Region))
+                }
             }
             (_, "end") => {
                 let value = self.expression(&arguments[0])?;
+                if self.types.object_parts(value.ty).is_some_and(|(kind, _)| {
+                    kind == if arena {
+                        ObjectKind::Arena
+                    } else {
+                        ObjectKind::Region
+                    }
+                }) {
+                    return Ok(Expression {
+                        ty: Type::Void,
+                        kind: ExpressionKind::Memory(Op::Object(ObjectOp::End), vec![value]),
+                    });
+                }
                 if self.types.memory_kind(value.ty)
                     != Some(if arena { Kind::Arena } else { Kind::Region })
                 {
@@ -54,8 +92,25 @@ impl Checker<'_> {
                 (if arena { Op::End } else { Op::RegionEnd }, Type::Void)
             }
             (false, "reset") => {
-                values.push(self.memory_reference(&arguments[0], Kind::Region, true)?);
-                (Op::RegionReset, Type::Void)
+                let value = self.expression(&arguments[0])?;
+                let Some((inner, true)) = self.types.reference_parts(value.ty) else {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        "region.reset requires an exclusive region reference",
+                    ));
+                };
+                values.push(value);
+                if self
+                    .types
+                    .object_parts(inner)
+                    .is_some_and(|(kind, _)| kind == ObjectKind::Region)
+                {
+                    (Op::Object(ObjectOp::Reset), Type::Void)
+                } else {
+                    let expected = self.types.memory(Kind::Region);
+                    self.require(inner, expected, arguments[0].span())?;
+                    (Op::RegionReset, Type::Void)
+                }
             }
             (false, "allocate") => {
                 values.push(self.memory_reference(&arguments[0], Kind::Region, false)?);
@@ -72,18 +127,34 @@ impl Checker<'_> {
                 ));
             }
         };
+        self.region_value(op, values, ty)
+    }
+
+    pub(super) fn region_value(
+        &mut self,
+        op: Op,
+        values: Vec<Expression>,
+        ty: Type,
+    ) -> Result<Expression> {
         let loan = if self.types.carries_borrow(ty) {
             let mut source = self
                 .reference_origin(&values[0])
                 .expect("region source capability");
-            if matches!(op, Op::RegionAllocate) {
+            if matches!(op, Op::RegionAllocate | Op::Object(ObjectOp::Reserve)) {
                 for origin in &mut source.origins {
                     origin.region_slot = Some(self.next_loan);
                     origin.path = Some(Vec::new());
                     origin.opaque = true;
                 }
             }
-            Some(self.combine_loans(vec![source], true))
+            if matches!(op, Op::Object(ObjectOp::Borrow)) {
+                // The referenced object lives behind the handle; its fields
+                // are not projections of the handle's own representation.
+                for origin in &mut source.origins {
+                    origin.opaque = true;
+                }
+            }
+            Some(self.combine_loans(vec![source], !matches!(op, Op::Object(ObjectOp::Borrow))))
         } else {
             None
         };

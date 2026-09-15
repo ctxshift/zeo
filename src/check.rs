@@ -13,6 +13,7 @@ mod liveness;
 mod memory;
 mod ownership;
 mod region;
+mod region_owners;
 mod statements;
 
 use crate::syntax::{self, Diagnostic, ExpressionKind as E, Result, Statement as S, Token};

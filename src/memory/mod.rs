@@ -1,5 +1,6 @@
 //! Explicit caller-backed byte storage primitives for the bootstrap library.
 use serde::{Deserialize, Serialize};
+pub mod objects;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
@@ -52,6 +53,7 @@ impl Kind {
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub enum Operation {
+    Object(objects::Operation),
     Fixed(usize),
     End,
     Allocate { initialized: bool, panic: bool },

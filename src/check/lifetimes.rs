@@ -18,6 +18,18 @@ impl LifetimeUse<'_> {
 }
 
 pub(super) fn lifetime(ty: &crate::syntax::TypeExpr) -> Result<Option<LifetimeUse<'_>>> {
+    if crate::memory::objects::Kind::parse(&ty.token.text).is_some_and(|kind| kind.owns()) {
+        return Ok(Some(if let TypeKind::Applied(arguments) = &ty.kind {
+            arguments
+                .first()
+                .filter(|argument| argument.token.text.starts_with('\''))
+                .map_or(LifetimeUse::Elided, |argument| {
+                    LifetimeUse::Named(&argument.token)
+                })
+        } else {
+            LifetimeUse::Elided
+        }));
+    }
     if let TypeKind::Reference { lifetime, .. } = &ty.kind {
         return Ok(Some(
             lifetime

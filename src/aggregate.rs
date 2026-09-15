@@ -43,6 +43,10 @@ pub enum EnumerationKind {
 
 #[derive(Serialize, Deserialize)]
 pub enum Shape {
+    Object {
+        kind: crate::memory::objects::Kind,
+        element: Type,
+    },
     Memory(crate::memory::Kind),
     Record {
         file: usize,
@@ -113,6 +117,9 @@ impl Types {
         let key = Key(Sha256::digest(identity).into());
         if !self.definitions.iter().any(|d| d.key == key) {
             let name = match &shape {
+                Shape::Object { kind, element } => {
+                    format!("{}<{}>", kind.name(), self.name(*element))
+                }
                 Shape::Memory(kind) => kind.name().into(),
                 Shape::Enumeration {
                     kind: EnumerationKind::Allocation,
@@ -213,6 +220,31 @@ impl Types {
     pub fn memory(&mut self, kind: crate::memory::Kind) -> Type {
         let shape = Shape::Memory(kind);
         self.insert(&serde_json::to_vec(&shape).unwrap(), shape)
+    }
+
+    pub fn object(&mut self, kind: crate::memory::objects::Kind, element: Type) -> Type {
+        if kind != crate::memory::objects::Kind::Storage {
+            self.object(crate::memory::objects::Kind::Storage, element);
+        }
+        let shape = Shape::Object { kind, element };
+        self.insert(&serde_json::to_vec(&shape).unwrap(), shape)
+    }
+
+    pub fn object_parts(&self, ty: Type) -> Option<(crate::memory::objects::Kind, Type)> {
+        if let Type::Aggregate(key) = ty
+            && let Shape::Object { kind, element } = self.get(key)
+        {
+            Some((*kind, *element))
+        } else {
+            None
+        }
+    }
+
+    pub fn object_storage(&self, element: Type) -> Type {
+        let definition = self.definitions.iter().find(|definition| {
+            matches!(definition.shape, Shape::Object { kind: crate::memory::objects::Kind::Storage, element: stored } if stored == element)
+        }).expect("owner capability registers its typed storage");
+        Type::Aggregate(definition.key)
     }
 
     pub fn memory_kind(&self, ty: Type) -> Option<crate::memory::Kind> {
@@ -370,6 +402,7 @@ impl Types {
         match self.get(key) {
             Shape::Reference { .. } => true,
             Shape::Memory(kind) => kind.borrows(),
+            Shape::Object { kind, .. } => kind.owns(),
             Shape::Record { fields, .. } => {
                 fields.iter().any(|field| self.carries_borrow(field.ty))
             }
@@ -435,6 +468,33 @@ impl Types {
         match &expression.kind {
             TypeKind::Name => self.named(project, file, token),
             TypeKind::Applied(arguments) => {
+                if let Some(kind) = crate::memory::objects::Kind::parse(&token.text)
+                    && Self::builtin_generic(project, file, &token.text)
+                {
+                    let type_arguments = if arguments
+                        .first()
+                        .is_some_and(|a| a.token.text.starts_with('\''))
+                    {
+                        if !kind.owns() {
+                            return Err(Diagnostic::new(
+                                token.offset,
+                                "owner storage has no lifetime parameter",
+                            ));
+                        }
+                        &arguments[1..]
+                    } else {
+                        arguments.as_slice()
+                    };
+                    if type_arguments.len() != 1 {
+                        return Err(Diagnostic::new(
+                            token.offset,
+                            "typed owner capability expects an optional lifetime and one resource type",
+                        ));
+                    }
+                    let element = self.resolve(project, file, &type_arguments[0])?;
+                    self.owner_element(element, token)?;
+                    return Ok(self.object(kind, element));
+                }
                 if let Some(kind) = crate::memory::Kind::parse(&token.text)
                     && kind.borrows()
                     && Self::builtin_generic(project, file, &token.text)
@@ -715,7 +775,10 @@ impl Types {
                 Shape::Record { fields, .. } => (fields.len(), None),
                 Shape::Tuple(elements) => (elements.len(), None),
                 Shape::Array { element, length } => (*length, Some(*element)),
-                Shape::Reference { .. } | Shape::Enumeration { .. } | Shape::Memory(_) => (0, None),
+                Shape::Reference { .. }
+                | Shape::Enumeration { .. }
+                | Shape::Memory(_)
+                | Shape::Object { .. } => (0, None),
             },
             _ => (0, None),
         }
@@ -735,13 +798,14 @@ impl Types {
             Shape::Record { fields, .. } => fields.iter().any(|f| self.contains_result(f.ty)),
             Shape::Tuple(fields) => fields.iter().any(|ty| self.contains_result(*ty)),
             Shape::Array { element, length } => *length > 0 && self.contains_result(*element),
-            Shape::Reference { .. } | Shape::Memory(_) => false,
+            Shape::Reference { .. } | Shape::Memory(_) | Shape::Object { .. } => false,
         }
     }
 
     pub fn is_resource(&self, ty: Type) -> bool {
         matches!(ty, Type::Aggregate(key) if matches!(self.get(key), Shape::Record { resource: true, .. }))
             || self.memory_kind(ty).is_some_and(|kind| kind.owns())
+            || self.object_parts(ty).is_some_and(|(kind, _)| kind.owns())
     }
 
     pub fn owns_resources(&self, ty: Type) -> bool {
@@ -759,6 +823,7 @@ impl Types {
                 .any(|v| v.payload.is_some_and(|ty| self.owns_resources(ty))),
             Shape::Reference { .. } => false,
             Shape::Memory(kind) => kind.owns(),
+            Shape::Object { kind, .. } => kind.owns(),
         }
     }
 
@@ -770,10 +835,23 @@ impl Types {
             Shape::Record { fields, .. } => fields[index].ty,
             Shape::Tuple(elements) => elements[index],
             Shape::Array { element, .. } => *element,
-            Shape::Reference { .. } | Shape::Enumeration { .. } | Shape::Memory(_) => {
+            Shape::Reference { .. }
+            | Shape::Enumeration { .. }
+            | Shape::Memory(_)
+            | Shape::Object { .. } => {
                 unreachable!()
             }
         }
+    }
+
+    pub fn owner_element(&self, ty: Type, token: &Token) -> Result<()> {
+        if !self.owns_resources(ty) || self.carries_borrow(ty) || self.contains_result(ty) {
+            return Err(Diagnostic::new(
+                token.offset,
+                "owner slots require a resource type without borrowed fields or pending Results",
+            ));
+        }
+        Ok(())
     }
 }
 

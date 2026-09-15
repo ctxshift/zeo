@@ -1,5 +1,6 @@
 use crate::check::{Expression, ExpressionKind as E, Function, Program, Statement as S, Type};
 mod memory;
+mod region_owners;
 
 pub struct Unit {
     pub file: usize,
@@ -31,6 +32,15 @@ impl Features {
         let mut pending: Vec<_> = self.aggregates.iter().copied().collect();
         while let Some(key) = pending.pop() {
             let children: Vec<_> = match types.get(key) {
+                crate::aggregate::Shape::Object { kind, element } => {
+                    self.memory = true;
+                    self.indices = true;
+                    if *kind == crate::memory::objects::Kind::Storage {
+                        vec![*element]
+                    } else {
+                        vec![types.object_storage(*element)]
+                    }
+                }
                 crate::aggregate::Shape::Memory(_) => {
                     self.memory = true;
                     self.indices = true;
@@ -266,6 +276,10 @@ impl Emitter<'_> {
     fn definition(&mut self, definition: &crate::aggregate::Definition) {
         use crate::aggregate::Shape;
         let name = definition.key.c_name();
+        if let Shape::Object { kind, element } = definition.shape {
+            self.object_definition(&name, kind, element);
+            return;
+        }
         if let Shape::Memory(kind) = definition.shape {
             use crate::memory::Kind;
             let storage = match kind {
@@ -310,7 +324,7 @@ impl Emitter<'_> {
                     self.line(&format!("{} items[{length}];", c_type(*element)));
                 }
             }
-            Shape::Reference { .. } | Shape::Memory(_) => unreachable!(),
+            Shape::Reference { .. } | Shape::Memory(_) | Shape::Object { .. } => unreachable!(),
             Shape::Enumeration { variants, .. } => {
                 self.line("uint32_t tag; union { unsigned char chalk_empty;");
                 for (tag, variant) in variants.iter().enumerate() {

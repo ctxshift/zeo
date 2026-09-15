@@ -219,6 +219,54 @@ fn main() -> i32 { match work() { Result.Ok(value) => { return value; } Result.E
 }
 
 #[test]
+fn reserves_places_borrows_and_takes_region_owners() {
+    let workspace = Workspace::new();
+    let source = workspace.source(r#"
+resource struct File { id: i32 }
+fn close(file: File) -> i32 { const id = file.id; unsafe { ownership.assume_released(move file); } return id; }
+fn work() -> Result<i32, AllocError> {
+    var backing = [region.storage(File); 2];
+    var arena = arena.owners(&mut backing);
+    defer arena.end(move arena);
+    var session = arena.begin(&mut arena);
+    defer region.end(move session);
+    const first_slot = try region.reserve_owner(&session);
+    const first = region.place(move first_slot, new File { id: 20 });
+    errdefer { close(region.take(move first)); }
+    const second_slot = try region.reserve_owner(&session);
+    const second = region.place(move second_slot, new File { id: 22 });
+    const view = region.borrow(&first);
+    if (*view).id != 20 { close(region.take(move first)); close(region.take(move second)); return Result.Ok(1); }
+    match region.reserve_owner(&session) {
+        Result.Ok(unexpected) => { region.cancel(move unexpected); }
+        Result.Err(error) => {}
+    }
+    const answer = close(region.take(move first)) + close(region.take(move second));
+    region.reset(&mut session);
+    match region.reserve_owner(&session) { Result.Ok(vacant) => { region.cancel(move vacant); } Result.Err(error) => { return Result.Ok(1); } }
+    return Result.Ok(answer);
+}
+fn main() -> i32 { match work() { Result.Ok(value) => { return value; } Result.Err(error) => { return 1; } } }
+"#);
+    let executable = workspace
+        .0
+        .join(format!("program{}", std::env::consts::EXE_SUFFIX));
+    let output = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        .arg("build")
+        .arg(source)
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(Command::new(executable).status().unwrap().code(), Some(42));
+}
+
+#[test]
 fn rejects_invalid_region_invalidation_and_view_copies() {
     for (body, expected) in [
         (
@@ -269,6 +317,115 @@ fn rejects_invalid_region_invalidation_and_view_copies() {
     let workspace = Workspace::new();
     let output = workspace.emit("fn escape<'a>(input: &'a i32) -> Result<SliceMut<'a>, AllocError> { var backing: [u8; 4] = [0; 4]; var arena = arena.init(&mut backing); var session = arena.begin(&mut arena); defer region.end(move session); defer arena.end(move arena); return region.allocate(&session, 2, 0); } fn main() -> i32 { return 0; }");
     assert!(String::from_utf8_lossy(&output.stderr).contains("input lifetime relationships"));
+}
+
+#[test]
+fn rejects_region_resource_loss_and_invalid_handle_access() {
+    for (body, expected) in [
+        (
+            "const handle = region.place(move slot, new File { id: 1 }); region.reset(&mut session); close(region.take(move handle));",
+            "live borrow",
+        ),
+        (
+            "const handle = region.place(move slot, new File { id: 1 }); region.end(move session); close(region.take(move handle));",
+            "live borrow",
+        ),
+        (
+            "const handle = region.place(move slot, new File { id: 1 });",
+            "unreleased resource owner",
+        ),
+        (
+            "region.reset(&mut session); region.cancel(move slot);",
+            "live borrow",
+        ),
+        (
+            "region.borrow(&slot); region.cancel(move slot);",
+            "does not accept",
+        ),
+        ("region.take(move slot);", "does not accept"),
+        (
+            "const handle = region.place(move slot, new File { id: 1 }); region.cancel(move handle);",
+            "does not accept",
+        ),
+        (
+            "region.cancel(move slot); const handle = region.place(move slot, new File { id: 1 });",
+            "moved value",
+        ),
+        (
+            "const handle = region.place(move slot, new File { id: 1 }); const view = region.borrow(&handle); close(region.take(move handle)); const x = (*view).id;",
+            "live borrow",
+        ),
+        (
+            "const handle = region.place(move slot, new File { id: 1 }); const copy = handle;",
+            "explicit move",
+        ),
+        (
+            "const handle = region.place(move slot, new File { id: 1 }); const copy = backing; close(region.take(move handle));",
+            "live borrow",
+        ),
+        (
+            "const handle = region.place(move slot, try open());",
+            "resource temporary would be lost",
+        ),
+    ] {
+        let workspace = Workspace::new();
+        let source = format!(
+            "resource struct File {{ id: i32 }} fn close(file: File) -> void {{ unsafe {{ ownership.assume_released(move file); }} }} fn open() -> Result<File, AllocError> {{ return Result.Err(AllocError.OutOfMemory); }} fn work() -> Result<void, AllocError> {{ var backing = [region.storage(File); 2]; var arena = arena.owners(&mut backing); errdefer arena.end(move arena); var session = arena.begin(&mut arena); errdefer region.end(move session); const slot = try region.reserve_owner(&session); {body} }} fn main() -> i32 {{ return 0; }}"
+        );
+        let output = workspace.emit(&source);
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && error.contains(expected),
+            "{body}: expected {expected}, got {error}"
+        );
+    }
+}
+
+#[test]
+fn preserves_failed_collection_insertions_and_partial_owner_construction() {
+    let workspace = Workspace::new();
+    let source = workspace.source(include_str!("../examples/region_owners.lang"));
+    let executable = workspace
+        .0
+        .join(format!("program{}", std::env::consts::EXE_SUFFIX));
+    let generated = workspace.0.join("generated.c");
+    let driver = workspace.0.join("driver.c");
+    for checks in ["on", "off"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_chalk"))
+            .arg("emit-c")
+            .arg(&source)
+            .arg("-o")
+            .arg(&generated)
+            .args(["--runtime-checks", checks])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let code = std::fs::read_to_string(&generated).unwrap();
+        let prototype = code
+            .lines()
+            .find(|line| line.starts_with("int32_t chalk_") && line.ends_with("(bool chalk_v0);"))
+            .unwrap();
+        let symbol = prototype
+            .trim_start_matches("int32_t ")
+            .trim_end_matches("(bool chalk_v0);");
+        std::fs::write(&driver, format!("#define main chalk_generated_main\n#include \"generated.c\"\n#undef main\nint main(int argc, char **argv) {{ if (argc != 2) return 1; return {symbol}(argv[1][0] == '1'); }}")).unwrap();
+        for optimized in [false, true] {
+            workspace.compile_driver(&driver, &executable, optimized);
+            for fail in ["0", "1"] {
+                let run = Command::new(&executable).arg(fail).output().unwrap();
+                assert_eq!(
+                    run.status.code(),
+                    Some(42),
+                    "checks={checks}, optimized={optimized}, fail={fail}: {}",
+                    String::from_utf8_lossy(&run.stderr)
+                );
+            }
+        }
+    }
 }
 
 #[test]
