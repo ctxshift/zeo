@@ -105,6 +105,30 @@ C arithmetic. Language execution here uses stack locals and direct calls with
 no language heap allocation or implicit cleanup. The hosted Rust compiler uses
 its own standard-library allocations.
 
+## Future self-hosting
+
+Chalk is intended eventually to compile a compiler written in Chalk. The Rust
+implementation remains the bootstrap and reference while the required language
+and host-library facilities mature. Bees `lang-56` records this deferred work
+and its readiness and verification criteria.
+
+The proposed source-bootstrap route uses a **generated C bootstrap snapshot**:
+a versioned C representation of the Chalk-written compiler, including required
+headers, runtime/support sources, and build metadata. A release archive would
+include this snapshot alongside the corresponding Chalk sources. A supported
+C toolchain could build the snapshot into a seed Chalk compiler, which then
+rebuilds the compiler from Chalk source. The C backend supplies this route
+without requiring a separately maintained handwritten implementation in C.
+
+During migration, the Rust implementation supplies the first working compiler
+and an independent behavioral reference. Before retiring it, require shared
+conformance tests and staged rebuild verification: the seed builds the compiler,
+that compiler rebuilds itself, and the rebuilt stages produce matching generated
+C artifacts under fixed inputs. Native binary reproducibility needs additional
+control over the C compiler and linker. Bootstrap archives must record source
+revision, generator provenance, hashes, and the complete required build inputs.
+This is a planned direction; no self-hosted compiler or C snapshot exists yet.
+
 ## Validation
 
 ```text
