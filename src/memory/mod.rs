@@ -9,6 +9,8 @@ pub enum Kind {
     Slice,
     SliceMut,
     RawPointer,
+    Arena,
+    Region,
 }
 
 impl Kind {
@@ -20,6 +22,8 @@ impl Kind {
             "Slice" => Self::Slice,
             "SliceMut" => Self::SliceMut,
             "RawPointer" => Self::RawPointer,
+            "Arena" => Self::Arena,
+            "Region" => Self::Region,
             _ => return None,
         })
     }
@@ -31,12 +35,14 @@ impl Kind {
             Self::Slice => "Slice",
             Self::SliceMut => "SliceMut",
             Self::RawPointer => "RawPointer",
+            Self::Arena => "Arena",
+            Self::Region => "Region",
         }
     }
     pub fn owns(self) -> bool {
         matches!(
             self,
-            Self::FixedAllocator | Self::Buffer | Self::UninitBuffer
+            Self::FixedAllocator | Self::Buffer | Self::UninitBuffer | Self::Arena | Self::Region
         )
     }
     pub fn borrows(self) -> bool {
@@ -56,4 +62,9 @@ pub enum Operation {
     RawRead,
     RawWrite,
     AssumeInit,
+    Arena(usize),
+    RegionBegin,
+    RegionEnd,
+    RegionReset,
+    RegionAllocate,
 }

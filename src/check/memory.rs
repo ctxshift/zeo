@@ -3,7 +3,11 @@ use super::*;
 use crate::memory::{Kind, Operation as Op};
 
 impl Checker<'_> {
-    fn memory_number(&mut self, value: &syntax::Expression, name: &str) -> Result<Expression> {
+    pub(super) fn memory_number(
+        &mut self,
+        value: &syntax::Expression,
+        name: &str,
+    ) -> Result<Expression> {
         let ty = Type::parse(&Token {
             text: name.into(),
             ..value.token.clone()
@@ -13,7 +17,7 @@ impl Checker<'_> {
         Ok(checked)
     }
 
-    fn memory_reference(
+    pub(super) fn memory_reference(
         &mut self,
         value: &syntax::Expression,
         kind: Kind,

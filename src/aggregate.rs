@@ -265,6 +265,9 @@ impl Types {
         for (name, ty) in [("Ok", success), ("Err", error)] {
             let payload = if ty == Type::Void {
                 None
+            } else if self.exclusive_reference(ty) && !self.is_reference(ty) {
+                let shape = Shape::Tuple(vec![ty]);
+                Some(self.insert(&serde_json::to_vec(&shape).unwrap(), shape))
             } else {
                 Some(self.tuple(vec![ty], token)?)
             };
@@ -379,8 +382,20 @@ impl Types {
     }
 
     pub fn exclusive_reference(&self, ty: Type) -> bool {
-        self.reference_parts(ty).is_some_and(|(_, mutable)| mutable)
-            || self.memory_kind(ty) == Some(crate::memory::Kind::SliceMut)
+        let Type::Aggregate(key) = ty else {
+            return false;
+        };
+        match self.get(key) {
+            Shape::Reference { mutable, .. } => *mutable,
+            Shape::Memory(kind) => *kind == crate::memory::Kind::SliceMut,
+            Shape::Tuple(fields) => fields.iter().any(|ty| self.exclusive_reference(*ty)),
+            Shape::Enumeration { variants, .. } => variants.iter().any(|variant| {
+                variant
+                    .payload
+                    .is_some_and(|ty| self.exclusive_reference(ty))
+            }),
+            _ => false,
+        }
     }
 
     pub fn reference_parts(&self, ty: Type) -> Option<(Type, bool)> {
@@ -394,7 +409,7 @@ impl Types {
     }
 
     pub fn value_type(&self, ty: Type, token: &Token) -> Result<()> {
-        if self.memory_kind(ty) == Some(crate::memory::Kind::SliceMut) {
+        if self.exclusive_reference(ty) && !self.is_reference(ty) {
             return Err(Diagnostic::new(
                 token.offset,
                 "storing exclusive slices in aggregates is not supported in this slice",

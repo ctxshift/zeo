@@ -270,6 +270,8 @@ impl Emitter<'_> {
             use crate::memory::Kind;
             let storage = match kind {
                 Kind::FixedAllocator => "chalk_fixed_allocator",
+                Kind::Arena => "chalk_arena",
+                Kind::Region => "chalk_region",
                 Kind::Buffer | Kind::UninitBuffer => "chalk_buffer",
                 Kind::Slice => "chalk_slice",
                 Kind::SliceMut => "chalk_slice_mut",

@@ -759,6 +759,47 @@ contain a data pointer and length, without per-allocation headers. On MSVC the
 allocation helper remains out of line to avoid an observed MSVC 19.44 `/O2`
 miscompilation covered by the runtime-input tests. Other compilers may inline it.
 
+### Scoped byte arenas
+
+`arena.init(&mut backing)` borrows a caller-owned `[u8; N]` array. Start one
+session with `arena.begin(&mut arena)`, then allocate multiple disjoint views:
+
+```chalk
+var backing: [u8; 64] = [0; 64];
+var arena = arena.init(&mut backing);
+defer arena.end(move arena);
+var session = arena.begin(&mut arena);
+defer region.end(move session);
+const first = try region.allocate(&session, 16, 0);
+const second = try region.allocate(&session, 16, 0);
+first[0] = 40;
+second[0] = 2;
+const answer = first[0] + second[0];
+region.reset(&mut session); // Both views have reached their last use.
+```
+
+`region.allocate(&session, length, fill)` returns
+`Result<SliceMut, AllocError>`. Allocation advances a byte offset; exhaustion
+returns `AllocError.OutOfMemory` without changing it. Zero-length allocations
+are allowed. There is no heap allocation or per-allocation header. Each view
+holds a pointer and length; the compiler tracks its session dependency and
+disjointness. Slice views and Results containing exclusive views require
+explicit moves. Such Results may cross function boundaries but cannot be
+embedded in user aggregates in this slice.
+
+Reset and end require all dependent views to have reached their last use.
+`region.end(move session)` consumes the session and resets its arena;
+`arena.end(move arena)` then releases the backing-array borrow. Both operations
+leave the byte contents alone. Reset does not perform resource cleanup.
+Allocation exhaustion remains a typed error with runtime checks disabled;
+only slice bounds checks follow the runtime-check setting.
+
+`Arena<'a>`, `Region<'a>`, and `SliceMut<'a>` use the existing lifetime contracts.
+A helper returning a view from a session is conservatively treated as borrowing
+that session; its signature does not promise a fresh disjoint allocation.
+Arbitrary typed arena objects and unrestricted region relationships are not
+part of the byte-allocation interface.
+
 ## Future self-hosting
 
 Chalk is intended eventually to compile a compiler written in Chalk. The Rust

@@ -11,6 +11,31 @@ impl Emitter<'_> {
         }
         let first = &values[0];
         match op {
+            Op::Arena(length) => {
+                let data = if length == 0 {
+                    format!("&{first}->chalk_empty")
+                } else {
+                    format!("{first}->items")
+                };
+                self.temporary(ty, &format!("{{{data}, {length}, 0}}"))
+            }
+            Op::RegionBegin => {
+                self.line(&format!("{first}->offset = 0;"));
+                self.temporary(ty, &format!("{{{first}}}"))
+            }
+            Op::RegionEnd => {
+                self.line(&format!("{first}.arena->offset = 0;"));
+                String::new()
+            }
+            Op::RegionReset => {
+                self.line(&format!("{first}->arena->offset = 0;"));
+                String::new()
+            }
+            Op::RegionAllocate => {
+                let result = self.storage(ty);
+                self.line(&format!("if (chalk_region_allocate({first}, {}, {}, &{result}.payload.v0.f0)) {{ {result}.tag = 0; }} else {{ {result}.tag = 1; {result}.payload.v1.f0.tag = 0; }}", values[1], values[2]));
+                result
+            }
             Op::Fixed(length) => {
                 let data = if length == 0 {
                     format!("&{first}->chalk_empty")

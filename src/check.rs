@@ -12,6 +12,7 @@ mod lifetimes;
 mod liveness;
 mod memory;
 mod ownership;
+mod region;
 mod statements;
 
 use crate::syntax::{self, Diagnostic, ExpressionKind as E, Result, Statement as S, Token};
@@ -413,6 +414,7 @@ pub fn check(project: &Project) -> std::result::Result<Program, crate::diagnosti
                             root: borrow::Root::Parameter(id),
                             path: Some(Vec::new()),
                             opaque: false,
+                            region_slot: None,
                         }],
                         mutable,
                         Default::default(),
@@ -1439,6 +1441,12 @@ impl Checker<'_> {
                 )
             }
             E::Call(callee, arguments) => {
+                if let Some(name) = callee.token.text.strip_prefix("arena.") {
+                    return self.region_operation(true, name, arguments, &value.token);
+                }
+                if let Some(name) = callee.token.text.strip_prefix("region.") {
+                    return self.region_operation(false, name, arguments, &value.token);
+                }
                 if let Some(name) = callee.token.text.strip_prefix("mem.") {
                     return self.memory_operation(name, arguments, &value.token);
                 }

@@ -20,6 +20,55 @@ impl Workspace {
         std::fs::write(&path, source).unwrap();
         path
     }
+    fn compile_driver(
+        &self,
+        driver: &std::path::Path,
+        executable: &std::path::Path,
+        optimized: bool,
+    ) {
+        let compiler = std::env::var_os("CC").unwrap_or_else(|| {
+            if cfg!(windows) {
+                "cl".into()
+            } else {
+                "cc".into()
+            }
+        });
+        let stem = std::path::Path::new(&compiler)
+            .file_stem()
+            .unwrap()
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        let mut command = Command::new(compiler);
+        if matches!(stem.as_str(), "cl" | "clang-cl") {
+            command
+                .args([
+                    "/nologo",
+                    "/std:c17",
+                    "/TC",
+                    if optimized { "/O2" } else { "/Od" },
+                ])
+                .arg(format!("/Fo{}", self.0.join("driver.obj").display()))
+                .arg(format!("/Fe{}", executable.display()))
+                .arg(driver);
+        } else {
+            command
+                .args([
+                    "-std=c17",
+                    "-pedantic-errors",
+                    if optimized { "-O2" } else { "-O0" },
+                ])
+                .arg(driver)
+                .arg("-o")
+                .arg(executable);
+        }
+        let compile = command.output().unwrap();
+        assert!(
+            compile.status.success(),
+            "{} {}",
+            String::from_utf8_lossy(&compile.stdout),
+            String::from_utf8_lossy(&compile.stderr)
+        );
+    }
     fn emit(&self, source: &str) -> std::process::Output {
         Command::new(env!("CARGO_BIN_EXE_chalk"))
             .arg("emit-c")
@@ -124,6 +173,187 @@ impl Drop for Workspace {
 }
 
 #[test]
+fn allocates_disjoint_region_bytes_and_resets_after_last_use() {
+    let workspace = Workspace::new();
+    let source = workspace.source(r#"
+fn work() -> Result<i32, AllocError> {
+    var backing: [u8; 4] = [0; 4];
+    var arena = arena.init(&mut backing);
+    defer arena.end(move arena);
+    var session = arena.begin(&mut arena);
+    defer region.end(move session);
+    const first = try region.allocate(&session, 2, 0);
+    const second = try region.allocate(&session, 2, 0);
+    const empty = try region.allocate(&session, 0, 0);
+    if mem.len(empty) != 0 { return Result.Ok(1); }
+    first[0] = 20;
+    second[0] = 22;
+    match region.allocate(&session, 1, 0) {
+        Result.Ok(unexpected) => { return Result.Ok(1); }
+        Result.Err(error) => {}
+    }
+    const answer = num.assert_exact(i32, first[0]) + num.assert_exact(i32, second[0]);
+    region.reset(&mut session);
+    const reused = try region.allocate(&session, 4, 7);
+    if reused[3] != 7 { return Result.Ok(1); }
+    return Result.Ok(answer);
+}
+fn main() -> i32 { match work() { Result.Ok(value) => { return value; } Result.Err(error) => { return 1; } } }
+"#);
+    let executable = workspace
+        .0
+        .join(format!("program{}", std::env::consts::EXE_SUFFIX));
+    let output = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        .arg("build")
+        .arg(source)
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(Command::new(executable).status().unwrap().code(), Some(42));
+}
+
+#[test]
+fn rejects_invalid_region_invalidation_and_view_copies() {
+    for (body, expected) in [
+        (
+            "const bytes = try region.allocate(&session, 2, 0); region.reset(&mut session); return Result.Ok(num.assert_exact(i32, bytes[0]));",
+            "live borrow",
+        ),
+        (
+            "const bytes = try region.allocate(&session, 2, 0); region.end(move session); const x = bytes[0]; arena.end(move arena); return Result.Ok(0);",
+            "live borrow",
+        ),
+        (
+            "const bytes = try region.allocate(&session, 2, 0); arena.end(move arena); const x = bytes[0]; region.end(move session); return Result.Ok(0);",
+            "live borrow",
+        ),
+        (
+            "const bytes = try region.allocate(&session, 2, 0); backing[0] = 1; const x = bytes[0]; region.end(move session); arena.end(move arena); return Result.Ok(0);",
+            "live borrow",
+        ),
+        (
+            "const other = arena.begin(&mut arena); region.end(move other); region.end(move session); arena.end(move arena); return Result.Ok(0);",
+            "live borrow",
+        ),
+        (
+            "const result = region.allocate(&session, 2, 0); const duplicate = result;",
+            "explicit move",
+        ),
+        (
+            "const bytes = try region.allocate(&session, 2, 0); const duplicate = bytes;",
+            "explicit move",
+        ),
+        (
+            "const bytes = try region.allocate(&session, 2, 0); const child = &mut bytes[0]; bytes[0] = 1; const x = *child;",
+            "live borrow",
+        ),
+        (
+            "const bytes = try region.allocate(&session, 2, 0); defer { const x = bytes[0]; } region.reset(&mut session);",
+            "live borrow",
+        ),
+    ] {
+        let workspace = Workspace::new();
+        let output = workspace.emit(&format!("fn work() -> Result<i32, AllocError> {{ var backing: [u8; 4] = [0; 4]; var arena = arena.init(&mut backing); errdefer arena.end(move arena); var session = arena.begin(&mut arena); errdefer region.end(move session); {body} }} fn main() -> i32 {{ return 0; }}"));
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && error.contains(expected),
+            "{body}: expected {expected}, got {error}"
+        );
+    }
+    let workspace = Workspace::new();
+    let output = workspace.emit("fn escape<'a>(input: &'a i32) -> Result<SliceMut<'a>, AllocError> { var backing: [u8; 4] = [0; 4]; var arena = arena.init(&mut backing); var session = arena.begin(&mut arena); defer region.end(move session); defer arena.end(move arena); return region.allocate(&session, 2, 0); } fn main() -> i32 { return 0; }");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("input lifetime relationships"));
+}
+
+#[test]
+fn runs_region_exhaustion_and_reuse_with_runtime_inputs() {
+    let workspace = Workspace::new();
+    let source = workspace.source(r#"
+fn scenario(length: usize) -> i32 {
+    var backing: [u8; 4] = [0; 4];
+    var arena = arena.init(&mut backing);
+    defer arena.end(move arena);
+    var session = arena.begin(&mut arena);
+    defer region.end(move session);
+    match region.allocate(&session, length, 20) {
+        Result.Ok(first) => {
+            match region.allocate(&session, 2, 22) {
+                Result.Ok(second) => {
+                    const answer = num.assert_exact(i32, first[0]) + num.assert_exact(i32, second[0]);
+                    region.reset(&mut session);
+                    match region.allocate(&session, 4, 7) {
+                        Result.Ok(reused) => { if reused[3] == 7 { return answer; } return 1; }
+                        Result.Err(error) => { return 2; }
+                    }
+                }
+                Result.Err(error) => { return num.assert_exact(i32, first[0]); }
+            }
+        }
+        Result.Err(error) => {
+            match region.allocate(&session, 4, 42) {
+                Result.Ok(reused) => { return num.assert_exact(i32, reused[3]); }
+                Result.Err(error) => { return 3; }
+            }
+        }
+    }
+}
+fn main() -> i32 { return 0; }
+"#);
+    let generated = workspace.0.join("generated.c");
+    let driver = workspace.0.join("driver.c");
+    let executable = workspace
+        .0
+        .join(format!("driver{}", std::env::consts::EXE_SUFFIX));
+    for checks in ["on", "off"] {
+        let emit = Command::new(env!("CARGO_BIN_EXE_chalk"))
+            .arg("emit-c")
+            .arg(&source)
+            .arg("-o")
+            .arg(&generated)
+            .args(["--runtime-checks", checks])
+            .output()
+            .unwrap();
+        assert!(
+            emit.status.success(),
+            "{}",
+            String::from_utf8_lossy(&emit.stderr)
+        );
+        let code = std::fs::read_to_string(&generated).unwrap();
+        assert!(
+            !code.contains("malloc(") && !code.contains("calloc(") && !code.contains("realloc(")
+        );
+        let prototype = code
+            .lines()
+            .find(|line| {
+                line.starts_with("int32_t chalk_") && line.ends_with("(uintptr_t chalk_v0);")
+            })
+            .unwrap();
+        let symbol = prototype
+            .trim_start_matches("int32_t ")
+            .trim_end_matches("(uintptr_t chalk_v0);");
+        std::fs::write(&driver, format!("#define main chalk_generated_main\n#include \"generated.c\"\n#undef main\nint main(int argc, char **argv) {{ if (argc != 2) return 1; return {symbol}((uintptr_t)strtoul(argv[1], 0, 10)); }}")).unwrap();
+        for optimized in [false, true] {
+            workspace.compile_driver(&driver, &executable, optimized);
+            for (length, expected) in [("2", 42), ("3", 20), ("5", 42)] {
+                let run = Command::new(&executable).arg(length).output().unwrap();
+                assert_eq!(
+                    run.status.code(),
+                    Some(expected),
+                    "checks={checks}, optimized={optimized}, length={length}: {}",
+                    String::from_utf8_lossy(&run.stderr)
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn checks_runtime_slice_bounds_and_explicit_allocation_panics() {
     let workspace = Workspace::new();
     let source = workspace.source(
@@ -178,48 +408,7 @@ fn main() -> i32 { return 0; }
             .trim_end_matches("(uintptr_t chalk_v0, bool chalk_v1);");
         std::fs::write(&driver, format!("#define main chalk_generated_main\n#include \"generated.c\"\n#undef main\nint main(int argc, char **argv) {{ if (argc != 3) return 1; return {symbol}((uintptr_t)strtoul(argv[1], 0, 10), argv[2][0] == '1'); }}")).unwrap();
         for optimized in [false, true] {
-            let compiler = std::env::var_os("CC").unwrap_or_else(|| {
-                if cfg!(windows) {
-                    "cl".into()
-                } else {
-                    "cc".into()
-                }
-            });
-            let stem = std::path::Path::new(&compiler)
-                .file_stem()
-                .unwrap()
-                .to_string_lossy()
-                .to_ascii_lowercase();
-            let mut command = Command::new(compiler);
-            if matches!(stem.as_str(), "cl" | "clang-cl") {
-                command
-                    .args([
-                        "/nologo",
-                        "/std:c17",
-                        "/TC",
-                        if optimized { "/O2" } else { "/Od" },
-                    ])
-                    .arg(format!("/Fo{}", workspace.0.join("driver.obj").display()))
-                    .arg(format!("/Fe{}", executable.display()))
-                    .arg(&driver);
-            } else {
-                command
-                    .args([
-                        "-std=c17",
-                        "-pedantic-errors",
-                        if optimized { "-O2" } else { "-O0" },
-                    ])
-                    .arg(&driver)
-                    .arg("-o")
-                    .arg(&executable);
-            }
-            let compile = command.output().unwrap();
-            assert!(
-                compile.status.success(),
-                "{} {}",
-                String::from_utf8_lossy(&compile.stdout),
-                String::from_utf8_lossy(&compile.stderr)
-            );
+            workspace.compile_driver(&driver, &executable, optimized);
             for (index, fail, expected) in [("0", "0", 42), ("0", "1", 101), ("2", "0", 101)] {
                 if checks == "off" && index == "2" {
                     continue;

@@ -13,6 +13,9 @@ pub(super) struct Origin {
     pub root: Root,
     pub path: Option<Vec<usize>>,
     pub opaque: bool,
+    /// A trusted disjoint allocation within a region session. Ordinary
+    /// session borrows refer to its metadata; writes invalidate every slot.
+    pub region_slot: Option<usize>,
 }
 
 #[derive(Clone)]
@@ -197,6 +200,7 @@ impl Checker<'_> {
                     root: Root::Local(place.binding.id),
                     path: (!place.dynamic).then(|| place.path.clone()),
                     opaque: false,
+                    region_slot: None,
                 }]
             },
             |loan| loan.origins.clone(),
@@ -235,9 +239,11 @@ impl Checker<'_> {
             }
             let conflicts = matches!(access, Access::Write) || loan.mutable;
             if conflicts
-                && origins
-                    .iter()
-                    .any(|origin| loan.origins.iter().any(|other| overlap(origin, other)))
+                && origins.iter().any(|origin| {
+                    loan.origins
+                        .iter()
+                        .any(|other| access_conflicts_with_origin(origin, other, access))
+                })
             {
                 return Err(Diagnostic::new(
                     offset,
@@ -283,6 +289,7 @@ impl Checker<'_> {
                 root: Root::Local(id),
                 path: Some(path),
                 opaque: false,
+                ..
             },
         ] = origins.as_slice()
         {
@@ -410,10 +417,18 @@ impl Checker<'_> {
     }
 }
 
-fn overlap(left: &Origin, right: &Origin) -> bool {
-    left.root == right.root
-        && match (&left.path, &right.path) {
-            (Some(left), Some(right)) => left.starts_with(right) || right.starts_with(left),
-            _ => true,
-        }
+fn access_conflicts_with_origin(requested: &Origin, borrowed: &Origin, access: Access) -> bool {
+    if requested.root != borrowed.root {
+        return false;
+    }
+    match (requested.region_slot, borrowed.region_slot) {
+        (Some(left), Some(right)) if left != right => return false,
+        (Some(_), None) => return false,
+        (None, Some(_)) => return matches!(access, Access::Write),
+        _ => {}
+    }
+    match (&requested.path, &borrowed.path) {
+        (Some(left), Some(right)) => left.starts_with(right) || right.starts_with(left),
+        _ => true,
+    }
 }
