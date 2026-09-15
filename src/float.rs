@@ -23,12 +23,22 @@ impl Format {
             Self::F64 => "double",
         }
     }
+    pub fn fraction_bits(self) -> u8 {
+        match self {
+            Self::F32 => 23,
+            Self::F64 => 52,
+        }
+    }
+    pub fn exponent_bias(self) -> i64 {
+        match self {
+            Self::F32 => 127,
+            Self::F64 => 1023,
+        }
+    }
     fn finite_maximum(self) -> num_bigint::BigUint {
-        let (precision, shift) = match self {
-            Self::F32 => (24, 104),
-            Self::F64 => (53, 971),
-        };
-        num_bigint::BigUint::from((1_u64 << precision) - 1) << shift as usize
+        let precision = self.fraction_bits() + 1;
+        num_bigint::BigUint::from((1_u64 << precision) - 1)
+            << (self.exponent_bias() + 1 - i64::from(precision)) as usize
     }
 }
 

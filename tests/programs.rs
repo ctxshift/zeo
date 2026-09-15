@@ -1423,6 +1423,265 @@ fn compile_float_driver(workspace: &Workspace, source: &Path, optimized: bool) -
     command.output().unwrap()
 }
 
+#[test]
+fn converts_integer_values_explicitly_across_logical_widths() {
+    let workspace = Workspace::new();
+    let source = workspace.source(
+        "fn convert(a: i128, b: u128) -> bool {
+        const small = num.exact(i7, a);
+        return num.is_ok(small) && num.value_or(small, 0) == -64
+            && !num.is_ok(num.exact(u7, a))
+            && !num.is_ok(num.exact(i64, b))
+            && num.assert_exact(i128, num.assert_exact(i8, a)) == a
+            && num.truncate(u8, a) == 192
+            && num.truncate(i8, b) == -1
+            && num.assert_exact(u128, num.assert_exact(u64, b)) == b;
+    } fn main() -> i32 { if convert(-64, 18446744073709551615) { return 42; } return 1; }",
+    );
+    for checks in ["on", "off"] {
+        let build = Command::new(env!("CARGO_BIN_EXE_chalk"))
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(workspace.executable())
+            .args(["--runtime-checks", checks])
+            .output()
+            .unwrap();
+        assert!(build.status.success(), "{build:?}");
+        assert_eq!(workspace.run().code(), Some(42));
+    }
+}
+
+#[test]
+fn converts_floats_with_explicit_rounding_and_range_errors() {
+    let workspace = Workspace::new();
+    let source = workspace.source(
+        "fn convert(x: f64, large: u128) -> bool {
+        const narrowed = num.exact(f32, x);
+        const rounded = num.round(f32, x, num.nearest_even);
+        const nan: f64 = 0.0 / 0.0;
+        const infinity: f64 = 1.0 / 0.0;
+        const negative_zero: f64 = -0.0;
+        return !num.is_ok(narrowed) && num.is_ok(rounded)
+            && num.value_or(rounded, 0.0) == 0.1
+            && num.value_or(num.round(i8, -1.5, num.nearest_even), 0) == -2
+            && num.value_or(num.round(i8, 2.5, num.nearest_even), 0) == 2
+            && num.value_or(num.round(i8, -1.5, num.toward_zero), 0) == -1
+            && num.value_or(num.round(i8, -1.5, num.toward_positive), 0) == -1
+            && num.value_or(num.round(i8, -1.5, num.toward_negative), 0) == -2
+            && !num.is_ok(num.round(u8, -1.0, num.nearest_even))
+            && !num.is_ok(num.round(i128, infinity, num.nearest_even))
+            && !num.is_ok(num.exact(f64, nan))
+            && !num.is_ok(num.round(i8, nan, num.toward_zero))
+            && !num.is_ok(num.round(i8, 127.5, num.nearest_even))
+            && num.signbit(num.assert_exact(f32, negative_zero))
+            && num.is_ok(num.exact(f64, large))
+            && num.assert_exact(u128, num.assert_exact(f64, large)) == large;
+    } fn main() -> i32 { if convert(0.1, 18446744073709551616) { return 42; } return 1; }",
+    );
+    for profile in ["debug", "shipping"] {
+        let build = Command::new(env!("CARGO_BIN_EXE_chalk"))
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(workspace.executable())
+            .args(["--profile", profile])
+            .output()
+            .unwrap();
+        assert!(build.status.success(), "{build:?}");
+        assert_eq!(workspace.run().code(), Some(42));
+    }
+}
+
+#[test]
+fn converts_original_exact_literals_before_contextual_rounding() {
+    let workspace = Workspace::new();
+    let source = workspace.source("fn main() -> i32 {
+        const rounded: f32 = 0.1;
+        if num.is_ok(num.exact(f32, 0.1)) || num.is_ok(num.exact(f64, 0.1)) || num.is_ok(num.exact(f64, -(0.1))) { return 1; }
+        if !num.is_ok(num.exact(f64, rounded)) { return 2; }
+        if num.is_ok(num.exact(f64, 9007199254740993)) { return 3; }
+        if num.assert_exact(u128, 340282366920938463463374607431768211455) != 340282366920938463463374607431768211455 { return 4; }
+        if num.truncate(u8, 0x100000000000000000000000000000000ff) != 255 { return 5; }
+        if num.is_ok(num.exact(i8, 127.000000000000000000000000000001)) { return 6; }
+        if num.value_or(num.round(i8, 2.500000000000000000000000000001, num.nearest_even), 0) != 3 { return 7; }
+        if !num.is_inf(num.value_or(num.round(f32, 1e100, num.nearest_even), 0.0)) { return 8; }
+        if num.value_or(num.round(f64, 1e-99999999999999999999, num.toward_positive), 0.0) != 4.9406564584124654e-324 { return 9; }
+        if !num.signbit(num.assert_exact(f32, -0.0)) { return 10; }
+        return 42;
+    }");
+    let build = workspace.build(&source);
+    assert!(build.status.success(), "{build:?}");
+    assert_eq!(workspace.run().code(), Some(42));
+}
+
+#[test]
+fn executes_numeric_conversions_with_runtime_inputs() {
+    let workspace = Workspace::new();
+    let source = workspace.source("pub fn wide(x: u128, floor: bool) -> f32 { if floor { return num.value_or(num.round(f32, x, num.toward_zero), 0.0); } return num.value_or(num.round(f32, x, num.nearest_even), 0.0); } pub fn narrow(x: f64) -> i32 { return num.value_or(num.round(i32, x, num.nearest_even), -1); } fn main() -> i32 { return 0; }");
+    let generated = workspace.0.join("generated.c");
+    let emit = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        .arg("emit-c")
+        .arg(source)
+        .arg("-o")
+        .arg(&generated)
+        .output()
+        .unwrap();
+    assert!(emit.status.success(), "{emit:?}");
+    let code = std::fs::read_to_string(&generated).unwrap();
+    let wide = code
+        .lines()
+        .find_map(|line| line.strip_prefix("float "))
+        .unwrap()
+        .split('(')
+        .next()
+        .unwrap();
+    let narrow = code
+        .lines()
+        .filter(|line| line.contains("(double "))
+        .find_map(|line| line.strip_prefix("int32_t "))
+        .unwrap()
+        .split('(')
+        .next()
+        .unwrap();
+    let driver = workspace.write("driver.c", &format!(r#"
+        #define main chalk_test_entry
+        #include "generated.c"
+        #undef main
+        #include <inttypes.h>
+        int main(int argc, char **argv) {{
+            if (argc != 5) return 2;
+            uint64_t hi = strtoull(argv[3], NULL, 10), lo = strtoull(argv[4], NULL, 10);
+            if (argv[1][0] == 'w') {{
+                chalk_wide x = {{lo, hi}}; float value = {wide}(x, argv[2][0] == '1');
+                uint32_t bits; memcpy(&bits, &value, 4); printf("%" PRIu32 "\n", bits);
+            }} else {{ double value; memcpy(&value, &lo, 8); printf("%" PRId32 "\n", {narrow}(value)); }}
+            return 0;
+        }}
+    "#));
+    for optimized in [false, true] {
+        let build = compile_float_driver(&workspace, &driver, optimized);
+        assert!(build.status.success(), "{build:?}");
+        for (mode, floor, high, low, expected) in [
+            ("w", "0", 0x8000008000000000_u64, 1_u64, "2130706433"),
+            ("w", "0", u64::MAX, u64::MAX, "2139095040"),
+            ("w", "1", u64::MAX, u64::MAX, "2139095039"),
+            ("n", "0", 0, 2.5_f64.to_bits(), "2"),
+            ("n", "0", 0, 3.5_f64.to_bits(), "4"),
+            ("n", "0", 0, (-1.5_f64).to_bits(), "-2"),
+            ("n", "0", 0, f64::NAN.to_bits(), "-1"),
+            ("n", "0", 0, f64::INFINITY.to_bits(), "-1"),
+            ("n", "0", 0, 2147483648_f64.to_bits(), "-1"),
+        ] {
+            let result = Command::new(workspace.executable())
+                .args([mode, floor, &high.to_string(), &low.to_string()])
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{result:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&result.stdout).trim(),
+                expected,
+                "{mode} {high} {low}"
+            );
+        }
+    }
+}
+
+#[test]
+fn converts_all_integer_widths_without_losing_sign_or_range() {
+    let workspace = Workspace::new();
+    let mut source = String::new();
+    let mut calls = Vec::new();
+    for bits in 1..=128 {
+        let unsigned_max = if bits == 128 {
+            u128::MAX
+        } else {
+            (1_u128 << bits) - 1
+        };
+        let sign = 1_u128 << (bits - 1);
+        source.push_str(&format!(
+            "fn width_{bits}(a: u128, b: i128) -> bool {{
+            const u = num.exact(u{bits}, a); const s = num.exact(i{bits}, b);
+            return num.is_ok(u) && num.is_ok(s)
+                && num.assert_exact(u128, num.value_or(u, 0)) == a
+                && num.assert_exact(i128, num.value_or(s, 0)) == b
+                && !num.is_ok(num.exact(u{bits}, b))
+                && !num.is_ok(num.exact(i{bits}, {sign}))
+                && num.truncate(i{bits}, a) == -1;
+        }}\n"
+        ));
+        calls.push(format!(
+            "if !width_{bits}({unsigned_max}, -{sign}) {{ return 1; }}\n"
+        ));
+    }
+    source.push_str(&format!(
+        "fn main() -> i32 {{ {} return 42; }}",
+        calls.join("")
+    ));
+    let build = workspace.build(&workspace.source(&source));
+    assert!(build.status.success(), "{build:?}");
+    assert_eq!(workspace.run().code(), Some(42));
+}
+
+#[test]
+fn preserves_asserted_conversion_failures_and_rejects_invalid_conversion_requests() {
+    let workspace = Workspace::new();
+    for body in [
+        "const n: i128 = 256; const x = num.assert_exact(u8, n);",
+        "const x = num.assert_exact(f32, 0.1);",
+    ] {
+        let source = workspace.source(&format!("fn main() -> i32 {{ {body} return 0; }}"));
+        let build = Command::new(env!("CARGO_BIN_EXE_chalk"))
+            .arg("build")
+            .arg(source)
+            .arg("-o")
+            .arg(workspace.executable())
+            .args(["--runtime-checks", "off"])
+            .output()
+            .unwrap();
+        assert!(build.status.success(), "{build:?}");
+        assert_eq!(workspace.run().code(), Some(101));
+    }
+    for (body, expected) in [
+        (
+            "const x = num.exact(bool, 1);",
+            "numeric conversion destination",
+        ),
+        (
+            "const x = num.truncate(i32, 1.0);",
+            "truncate requires integer",
+        ),
+        ("const x = num.round(i32, 1.0);", "explicit mode"),
+        (
+            "const x = num.round(i32, 1.0, num.unknown);",
+            "unknown rounding mode",
+        ),
+        (
+            "const x = num.exact(u8, 1__0);",
+            "malformed numeric literal",
+        ),
+        ("const x = num.exact(u8, 1e+);", "malformed numeric literal"),
+        (
+            "const x: i64 = 1; const y: i8 = x;",
+            "expected i8, found i64",
+        ),
+    ] {
+        let source = workspace.source(&format!("fn main() -> i32 {{ {body} return 0; }}"));
+        let result = Command::new(env!("CARGO_BIN_EXE_chalk"))
+            .arg("emit-c")
+            .arg(source)
+            .arg("-o")
+            .arg(workspace.0.join("invalid.c"))
+            .output()
+            .unwrap();
+        assert!(!result.status.success(), "{body}");
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains(expected),
+            "{result:?}"
+        );
+    }
+}
+
 struct Workspace(PathBuf);
 
 impl Workspace {

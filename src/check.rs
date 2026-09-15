@@ -1,3 +1,4 @@
+use crate::convert::{Mode, Number, Rounding};
 use crate::integer::Integer;
 use crate::project::{Project, symbol};
 use crate::syntax::Visibility;
@@ -10,7 +11,7 @@ use crate::syntax::{self, Diagnostic, ExpressionKind as E, Result, Statement as 
 pub enum Type {
     Bool,
     Integer(Integer),
-    Checked(Integer),
+    Checked(Number),
     Float(crate::float::Format),
     Void,
 }
@@ -49,7 +50,8 @@ impl Type {
     pub fn is_index(self) -> bool {
         matches!(
             self,
-            Self::Integer(Integer { index: true, .. }) | Self::Checked(Integer { index: true, .. })
+            Self::Integer(Integer { index: true, .. })
+                | Self::Checked(Number::Integer(Integer { index: true, .. }))
         )
     }
 }
@@ -101,6 +103,8 @@ pub enum ExpressionKind {
     Binary(String, Box<Expression>, Box<Expression>),
     Call(usize, Vec<Expression>),
     Numeric(String, Vec<Expression>),
+    Convert(crate::convert::Mode, Number, Box<Expression>),
+    ConvertedLiteral(crate::convert::Mode, Box<Expression>, bool),
     Assign(usize, Box<Expression>),
 }
 
@@ -504,6 +508,15 @@ impl Checker<'_> {
                 .or_else(|| {
                     if self.numeric_builtins && callee.token.text.starts_with("num.") {
                         let name = &callee.token.text[4..];
+                        if let Some(mode) = Mode::parse(name) {
+                            let target =
+                                Number::from_type(Type::parse(&args.first()?.token).ok()?)?;
+                            return Some(if mode.checked() {
+                                Type::Checked(target)
+                            } else {
+                                target.ty()
+                            });
+                        }
                         if matches!(name, "is_ok" | "is_nan" | "is_inf" | "signbit") {
                             return Some(Type::Bool);
                         }
@@ -513,9 +526,9 @@ impl Checker<'_> {
                             args.iter().find_map(|arg| self.hint(arg))
                         }?;
                         match (name, ty) {
-                            ("value_or", Type::Checked(integer)) => Some(Type::Integer(integer)),
+                            ("value_or", Type::Checked(number)) => Some(number.ty()),
                             (name, Type::Integer(integer)) if name.starts_with("checked_") => {
-                                Some(Type::Checked(integer))
+                                Some(Type::Checked(Number::Integer(integer)))
                             }
                             (_, ty) => Some(ty),
                         }
@@ -783,6 +796,58 @@ impl Checker<'_> {
                 .end(token.end)
                 .code("E0302")
         };
+        if let Some(mut mode) = Mode::parse(name) {
+            let arity = if name == "round" { 3 } else { 2 };
+            if args.len() != arity {
+                return Err(invalid(
+                    "conversion expects a destination type, a value, and an explicit mode for round",
+                ));
+            }
+            if !matches!(args[0].kind, E::Name) {
+                return Err(invalid("conversion destination must be a numeric type"));
+            }
+            let target = Number::from_type(Type::parse(&args[0].token)?)
+                .ok_or_else(|| invalid("numeric conversion destination required"))?;
+            if name == "round" {
+                if !matches!(args[2].kind, E::Name) {
+                    return Err(invalid("explicit rounding mode required"));
+                }
+                mode = Mode::Round(
+                    Rounding::parse(&args[2].token.text)
+                        .ok_or_else(|| invalid("unknown rounding mode"))?,
+                );
+            }
+            if let Some(spelling) = literal_spelling(&args[1]) {
+                let (value, error) = crate::number_literal::convert(&spelling, target, mode)
+                    .map_err(|message| {
+                        Diagnostic::new(args[1].token.offset, message).end(args[1].token.end)
+                    })?;
+                return Ok(Expression {
+                    ty: if mode.checked() {
+                        Type::Checked(target)
+                    } else {
+                        target.ty()
+                    },
+                    kind: ExpressionKind::ConvertedLiteral(mode, Box::new(value), error),
+                });
+            }
+            let value = self.expression(&args[1])?;
+            let source = Number::from_type(value.ty)
+                .ok_or_else(|| invalid("numeric conversion source required"))?;
+            if mode == Mode::Truncate
+                && (!matches!(source, Number::Integer(_)) || !matches!(target, Number::Integer(_)))
+            {
+                return Err(invalid("truncate requires integer source and destination"));
+            }
+            return Ok(Expression {
+                ty: if mode.checked() {
+                    Type::Checked(target)
+                } else {
+                    target.ty()
+                },
+                kind: ExpressionKind::Convert(mode, target, Box::new(value)),
+            });
+        }
         if matches!(name, "fma" | "is_nan" | "is_inf" | "signbit") {
             let arity = if name == "fma" { 3 } else { 1 };
             if args.len() != arity {
@@ -835,25 +900,25 @@ impl Checker<'_> {
         }
         if matches!(name, "is_ok" | "value_or") {
             let context = if name == "value_or" {
-                match self.hint(&args[1]).or(expected) {
-                    Some(Type::Integer(integer)) => Some(Type::Checked(integer)),
-                    _ => None,
-                }
+                self.hint(&args[1])
+                    .or(expected)
+                    .and_then(Number::from_type)
+                    .map(Type::Checked)
             } else {
                 None
             };
             let value = self.expression_with(&args[0], context)?;
-            let Type::Checked(integer) = value.ty else {
-                return Err(invalid("expected a checked integer result"));
+            let Type::Checked(number) = value.ty else {
+                return Err(invalid("expected a checked numeric result"));
             };
             let mut checked = vec![value];
             let ty = if name == "is_ok" {
                 Type::Bool
             } else {
-                let fallback = self.expression_with(&args[1], Some(Type::Integer(integer)))?;
-                require(fallback.ty, Type::Integer(integer), args[1].span())?;
+                let fallback = self.expression_with(&args[1], Some(number.ty()))?;
+                require(fallback.ty, number.ty(), args[1].span())?;
                 checked.push(fallback);
-                Type::Integer(integer)
+                number.ty()
             };
             return Ok(Expression {
                 ty,
@@ -871,7 +936,7 @@ impl Checker<'_> {
                 }
             })
             .or(expected.map(|ty| match ty {
-                Type::Checked(integer) => Type::Integer(integer),
+                Type::Checked(number) => number.ty(),
                 ty => ty,
             }));
         let first = self.expression_with(&args[0], context)?;
@@ -898,12 +963,29 @@ impl Checker<'_> {
         }
         Ok(Expression {
             ty: if name.starts_with("checked_") {
-                Type::Checked(integer)
+                Type::Checked(Number::Integer(integer))
             } else {
                 Type::Integer(integer)
             },
             kind: ExpressionKind::Numeric(name.into(), checked),
         })
+    }
+}
+
+fn literal_spelling(value: &syntax::Expression) -> Option<String> {
+    match &value.kind {
+        E::Literal if value.token.text.bytes().any(|b| b.is_ascii_digit()) => {
+            Some(value.token.text.clone())
+        }
+        E::Unary(inner) if value.token.text == "-" => {
+            let spelling = literal_spelling(inner)?;
+            Some(
+                spelling
+                    .strip_prefix('-')
+                    .map_or_else(|| format!("-{spelling}"), str::to_owned),
+            )
+        }
+        _ => None,
     }
 }
 

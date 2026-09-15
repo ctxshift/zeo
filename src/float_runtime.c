@@ -33,6 +33,8 @@ static void chalk_float_environment(void) {
 }
 
 #define CHALK_FLOAT(BITS, TYPE, UINT, SIGN, EXPONENT, FRACTION, FMA) \
+typedef struct { UINT bits; int error; } chalk_f##BITS##_number; \
+static UINT chalk_f##BITS##_bits(TYPE value) { UINT bits; memcpy(&bits, &value, sizeof(bits)); return bits; } \
 static TYPE chalk_f##BITS##_literal(UINT bits) { TYPE value; memcpy(&value, &bits, sizeof(value)); return value; } \
 static TYPE chalk_f##BITS##_neg(TYPE value) { UINT bits; memcpy(&bits, &value, sizeof(bits)); return chalk_f##BITS##_literal(bits ^ SIGN); } \
 static bool chalk_f##BITS##_classify(unsigned op, TYPE value) { \

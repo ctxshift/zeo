@@ -351,7 +351,7 @@ This is a subset, not full 0.1 conformance. Uninitialized locals, void bindings
 and parameters, allocations, resources, generics, foreign
 calls, and the other design features are not implemented. Non-void functions
 need a structurally guaranteed return; the checker conservatively assumes a
-loop may terminate. Floating-point and conversions follow in `lang-14/15`.
+loop may terminate. Floating-point and explicit numeric conversions are supported.
 Language execution here uses stack locals and direct calls with
 no language heap allocation or implicit cleanup. The hosted Rust compiler uses
 its own standard-library allocations.
@@ -392,6 +392,43 @@ function-entry/helper costs have not been benchmarked.
 Use these options when compiling float-containing `emit-c` output independently.
 Fast-math, finite-math-only, and detected MSVC contraction modes are rejected.
 Disabling integer runtime checks does not change these floating-point rules.
+
+### Explicit numeric conversions
+
+Conversions name the destination type and never silently narrow a typed value:
+
+```text
+const n: i64 = 300;
+const checked = num.exact(u8, n);       // failed result
+const fallback: u8 = num.value_or(checked, 0);
+const low: u8 = num.truncate(u8, n);    // 44, low bits of the integer
+const whole = num.round(i32, 2.5, num.nearest_even); // success: 2
+```
+
+| Primitive | Contract |
+| --- | --- |
+| `num.exact(T, value)` | Checked result; requires an exactly representable value |
+| `num.assert_exact(T, value)` | Returns `T`; panics if exact conversion fails, even with runtime checks off |
+| `num.truncate(T, value)` | Integer-to-integer only; keeps destination-width low bits, with two's-complement interpretation |
+| `num.round(T, value, mode)` | Checked result after explicitly requested rounding; integer destinations still reject nonfinite or out-of-range results |
+
+Rounding modes are `num.nearest_even`, `num.toward_zero`, `num.toward_positive`,
+and `num.toward_negative`. Floating destinations permit directed overflow to
+infinity or the largest finite value, gradual underflow, and rounded NaNs without
+payload identity. Exact float conversions reject NaNs and inexact values;
+infinities are preserved between float types. Floating zero sign is preserved.
+
+`num.is_ok` and `num.value_or` work with both integer and float conversion results.
+The fallback is evaluated eagerly, as with other primitive arguments. General
+language `Result` construction and matching remain a later slice.
+
+Conversion of a literal examines its original exact spelling:
+`num.exact(f32, 0.1)` is a failed result, while `const x: f32 = 0.1;` constructs a
+rounded value and `num.exact(f64, x)` succeeds. Integer literals in conversions
+can exceed the ordinary default `i32` range. Explicit rounding can produce
+infinity from a literal such as `1e100`; ordinary out-of-range `f32` initialization
+still fails during compilation. Runtime conversions use bits and unsigned
+magnitudes, avoiding double rounding through `f64` and invalid C numeric casts.
 
 ### Integer safety and explicit alternatives
 

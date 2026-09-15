@@ -10,11 +10,15 @@ pub struct Unit {
 struct Features {
     indices: bool,
     floating: bool,
+    conversions: bool,
 }
 impl Features {
     fn observe(&mut self, ty: Type) {
         self.indices |= ty.is_index();
-        self.floating |= matches!(ty, Type::Float(_));
+        self.floating |= matches!(
+            ty,
+            Type::Float(_) | Type::Checked(crate::convert::Number::Float(_))
+        );
     }
 }
 
@@ -44,6 +48,7 @@ pub fn emit(
             emitter.line(&format!("_Static_assert(sizeof(uintptr_t) * CHAR_BIT == {}, \"unsupported C target index width: host bootstrap and C target must agree\");", usize::BITS));
         }
         if features.floating { emitter.output.push_str(crate::float::helpers()); }
+        if features.conversions { emitter.output.push_str(crate::convert::helpers()); if features.floating { emitter.output.push_str(crate::convert::float_helpers()); } }
         for function in program.functions.iter().filter(|f| f.file == file) {
             emitter.next = 0;
             let source = &project.sources[file];
@@ -109,6 +114,10 @@ fn collect_expression(
                 collect_expression(arg, calls, features);
             }
         }
+        E::Convert(_, _, value) | E::ConvertedLiteral(_, value, _) => {
+            features.conversions = true;
+            collect_expression(value, calls, features);
+        }
         E::Not(value) | E::Unary(_, value) | E::Assign(_, value) => {
             collect_expression(value, calls, features)
         }
@@ -165,9 +174,13 @@ impl Emitter<'_> {
     }
 
     fn temporary(&mut self, ty: Type, value: &str) -> String {
+        self.temporary_c(&c_type(ty), value)
+    }
+
+    fn temporary_c(&mut self, ty: &str, value: &str) -> String {
         let name = format!("chalk_t{}", self.next);
         self.next += 1;
-        self.line(&format!("{} {name} = {value};", c_type(ty)));
+        self.line(&format!("{ty} {name} = {value};"));
         name
     }
 
@@ -317,6 +330,88 @@ impl Emitter<'_> {
                     self.temporary(expression.ty, &call)
                 }
             }
+            E::ConvertedLiteral(mode, value, error) => {
+                let number = crate::convert::Number::from_type(value.ty).unwrap();
+                let value = self.expression(value);
+                let value = self.temporary(number.ty(), &value);
+                if mode.checked() {
+                    let bits = match number {
+                        crate::convert::Number::Integer(integer) if integer.bits > 64 => {
+                            value.clone()
+                        }
+                        crate::convert::Number::Integer(integer) => {
+                            format!("((uint64_t){value} & chalk_mask({}))", integer.bits)
+                        }
+                        crate::convert::Number::Float(_) => {
+                            format!("{}_bits({value})", number.runtime())
+                        }
+                    };
+                    self.temporary(expression.ty, &format!("{{{bits}, {}}}", u8::from(*error)))
+                } else {
+                    if *mode == crate::convert::Mode::Assert {
+                        self.line(&format!("chalk_require_conversion({});", u8::from(*error)));
+                    }
+                    value
+                }
+            }
+            E::Convert(mode, target, value) => {
+                use crate::convert::{Mode, Number};
+                let source = Number::from_type(value.ty).unwrap();
+                let value = self.expression(value);
+                let value = self.temporary(source.ty(), &value);
+                let call =
+                    if let (Number::Integer(source), Number::Integer(target)) = (source, *target) {
+                        format!(
+                            "chalk_convert_integer({}, {}, {}, {}, {}, {})",
+                            source.operand(&value, true),
+                            source.bits,
+                            source.signed,
+                            target.bits,
+                            target.signed,
+                            *mode == Mode::Truncate
+                        )
+                    } else {
+                        let input = match source {
+                            Number::Integer(integer) => format!(
+                                "chalk_conversion_integer({}, {}, {})",
+                                integer.operand(&value, true),
+                                integer.bits,
+                                integer.signed
+                            ),
+                            Number::Float(format) => format!(
+                                "chalk_conversion_float((uint64_t){}_bits({value}), {})",
+                                source.runtime(),
+                                format.bits()
+                            ),
+                        };
+                        let rounding = if let Mode::Round(rounding) = mode {
+                            rounding.code()
+                        } else {
+                            0
+                        };
+                        format!(
+                            "chalk_convert_number({input}, {}, {}, {}, {}, {rounding})",
+                            target.width(),
+                            target.signed(),
+                            matches!(target, Number::Float(_)),
+                            !matches!(mode, Mode::Round(_))
+                        )
+                    };
+                let converted = self.temporary_c("chalk_wide_number", &call);
+                let bits = if target.wide() {
+                    format!("{converted}.bits")
+                } else {
+                    format!("{converted}.bits.lo")
+                };
+                if mode.checked() {
+                    self.temporary(expression.ty, &format!("{{{bits}, {converted}.error}}"))
+                } else {
+                    if *mode == Mode::Assert {
+                        self.line(&format!("chalk_require_conversion({converted}.error);"));
+                    }
+                    self.temporary(expression.ty, &target.decode(&bits))
+                }
+            }
             E::Numeric(name, arguments) => {
                 let mut values = Vec::new();
                 for argument in arguments {
@@ -341,15 +436,13 @@ impl Emitter<'_> {
                 if name == "is_ok" {
                     self.temporary(Type::Bool, &format!("({}.error == 0)", values[0]))
                 } else if name == "value_or" {
-                    let Type::Integer(integer) = expression.ty else {
-                        unreachable!()
-                    };
+                    let number = crate::convert::Number::from_type(expression.ty).unwrap();
                     self.temporary(
                         expression.ty,
                         &format!(
                             "({}.error == 0 ? {} : {})",
                             values[0],
-                            integer.decode(&format!("{}.bits", values[0])),
+                            number.decode(&format!("{}.bits", values[0])),
                             values[1]
                         ),
                     )
