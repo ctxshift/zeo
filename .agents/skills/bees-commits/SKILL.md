@@ -12,9 +12,15 @@ workflow. Apply these tracker-specific rules within that workflow.
 Use the issue ID as the conventional-commit scope:
 
 ```text
-feat(zeo-5): bind indirect draws and dispatches
-fix(zeo-12): wait for the final present
+feat(<issue-id>): bind indirect draws and dispatches
+fix(<issue-id>): wait for the final present
 ```
+
+Keep concrete Bees issue IDs in tracker records and commit messages. Persistent
+documentation (README, ADRs, research, and other docs), code, and comments must
+describe behavior or decisions without issue numbers. Link to relevant
+documentation sections when context is needed; use placeholders in workflow
+examples.
 
 For each issue:
 

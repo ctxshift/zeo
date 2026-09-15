@@ -4,10 +4,10 @@ Zeo is a systems programming language. Its domain is [zeolang.com](https://zeola
 and its repository is [ctxshift/zeo](https://github.com/ctxshift/zeo).
 
 The bootstrap parses and checks Zeo sources, lowers each source file to C11,
-and compiles and links a host executable. This implements Bees `zeo-7` and
-`zeo-8` through `zeo-11` under [ADR 0012](docs/adr/0012-c-output-first.md) and
+and compiles and links a host executable, following
+[ADR 0012](docs/adr/0012-c-output-first.md) and
 [ADR 0013](docs/adr/0013-multi-file-modules-with-separate-compilation.md).
-The `zeo-2` milestone adds numeric values, aggregates, variants, typed errors,
+The bootstrap supports numeric values, aggregates, variants, typed errors,
 explicit cleanup, ownership, checked borrows, buffers, and scoped arenas.
 The executable [resource-region example](examples/region_owners.lang) combines
 the ownership, lifetime, error, collection, and allocation rules; the integration
@@ -303,7 +303,7 @@ SHA-256 encodings of logical declaration identities, independent of cache paths.
 
 ### Source diagnostics
 
-The diagnostic slice (`zeo-57`) provides source highlights, actual/expected
+Source diagnostics provide source highlights, actual/expected
 types, related declarations, and repair guidance. For example, returning `true`
 from an `i32` function highlights `true` and points back to the declared `i32`
 return type. Argument mismatches point to the parameter declaration, including
@@ -534,9 +534,9 @@ implicitly zeroed.
 
 Local shared references use `const reference = &value` and `*reference`.
 Borrowing requires the selected value to be fully initialized. A borrowed root
-cannot be mutated until those reference bindings leave scope. Reference
-signatures, stored references, mutable borrows, and last-use lifetime analysis
-remain the later lifetime-checking slice (`zeo-20`).
+cannot be mutated while its shared borrow is live. See
+[References and lifetime contracts](#references-and-lifetime-contracts) for
+reference signatures, mutable borrows, and last-use lifetime analysis.
 
 Statically out-of-range indices are errors in every build. Dynamic out-of-range
 indices panic with status 101 when runtime checks are on. Unchecked builds omit
@@ -863,8 +863,8 @@ dependencies or pending Results. Capability lifetime arguments, for example
 
 Zeo is intended eventually to compile a compiler written in Zeo. The Rust
 implementation remains the bootstrap and reference while the required language
-and host-library facilities mature. Bees `zeo-56` records this deferred work
-and its readiness and verification criteria.
+and host-library facilities mature. Self-hosting remains deferred until those
+prerequisites and bootstrap verification are ready.
 
 The proposed source-bootstrap route uses a **generated C bootstrap snapshot**:
 a versioned C representation of the Zeo-written compiler, including required
