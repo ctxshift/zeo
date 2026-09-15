@@ -486,6 +486,303 @@ fn configured_compiler() -> std::ffi::OsString {
     std::env::var_os("CC").unwrap_or_else(|| if cfg!(windows) { "cl" } else { "cc" }.into())
 }
 
+#[test]
+fn executes_native_integer_operations() {
+    let workspace = Workspace::new();
+    let mut source = String::new();
+    let mut calls = Vec::new();
+    for ty in ["i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64"] {
+        source.push_str(&format!(
+            "fn check_{ty}(a: {ty}, b: {ty}) -> bool {{
+            return a + b == 9 && a - b == 5 && a * b == 14 && a / b == 3 && a % b == 1
+                && (a << b) == 28 && (a >> b) == 1 && (a & b) == 2 && (a | b) == 7
+                && (a ^ b) == 5 && ~~a == a && 1 + 2 * 3 == a;
+        }}\n"
+        ));
+        calls.push(format!("check_{ty}(7, 2)"));
+    }
+    source.push_str(&format!(
+        "fn main() -> i32 {{ if {} {{ return 42; }} return 1; }}",
+        calls.join(" && ")
+    ));
+    let source = workspace.source(&source);
+    let build = workspace.build(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run().code(), Some(42));
+}
+
+#[test]
+fn executes_explicit_integer_alternatives_across_profiles() {
+    let workspace = Workspace::new();
+    let source = workspace.source(
+        "fn edges(a: i64, b: u64, minimum: i64) -> bool {
+        const overflow = num.checked_add(a, 1);
+        const valid = num.checked_sub(a, 1);
+        return !num.is_ok(overflow) && num.value_or(overflow, 42) == 42
+            && num.is_ok(valid) && num.value_or(valid, 0) == 9223372036854775806
+            && num.wrapping_add(a, 1) == minimum
+            && num.saturating_add(a, 1) == a
+            && num.wrapping_add(b, 1) == 0 && num.saturating_add(b, 1) == b
+            && num.wrapping_sub(b, b) == 0 && num.saturating_sub(0, 1) == -1
+            && num.wrapping_mul(a, 2) == -2 && num.saturating_mul(a, 2) == a
+            && num.wrapping_neg(minimum) == minimum && num.saturating_neg(minimum) == a
+            && num.wrapping_div(minimum, -1) == minimum && num.saturating_div(minimum, -1) == a
+            && num.is_ok(num.checked_rem(minimum, -1))
+            && minimum % -1 == 0 && minimum >> 63 == -1
+            && num.wrapping_shl(b, 1) == 18446744073709551614
+            && num.saturating_shl(a, 1) == a;
+    }
+    fn signed(a: i8, count: u64) -> bool {
+        return a < 0 && 0 > a && a <= 0 && 0 >= a && a != 0
+            && a << 1 == -128 && a >> count == -1 && -a == 64 && ~a == 63
+            && -7 / 2 == -3 && -7 % 2 == -1 && -3 >> 1 == -2
+            && !num.is_ok(num.checked_shl(a, -1))
+            && !num.is_ok(num.checked_shr(a, 8))
+            && !num.is_ok(num.checked_div(a, 0))
+            && num.saturating_sub(a, 100) == -128
+            && num.saturating_mul(a, 3) == -128;
+    }
+    fn unsigned(a: u64) -> bool {
+        return a / 3 == 6148914691236517205 && a >> 63 == 1
+            && ~a == 0 && num.wrapping_mul(a, a) == 1;
+    }
+    fn main() -> i32 { if edges(9223372036854775807, 18446744073709551615, -9223372036854775808)
+        && signed(-64, 7) && unsigned(18446744073709551615) { return 42; } return 1; }",
+    );
+    for profile in ["debug", "iteration", "shipping"] {
+        let build = Command::new(env!("CARGO_BIN_EXE_chalk"))
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(workspace.executable())
+            .args(["--profile", profile])
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "{profile}: {}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        assert_eq!(workspace.run().code(), Some(42), "{profile}");
+    }
+}
+
+#[test]
+fn guards_invalid_integer_operations_in_every_profile() {
+    let workspace = Workspace::new();
+    for (ty, expression, a, b, reason) in [
+        (
+            "i64",
+            "a + b",
+            "9223372036854775807",
+            "1",
+            "integer overflow",
+        ),
+        (
+            "u64",
+            "a + b",
+            "18446744073709551615",
+            "1",
+            "integer overflow",
+        ),
+        ("u8", "a - b", "0", "1", "integer overflow"),
+        ("i8", "a * b", "-128", "-1", "integer overflow"),
+        (
+            "i64",
+            "a / b",
+            "-9223372036854775808",
+            "-1",
+            "integer overflow",
+        ),
+        ("i32", "a / b", "7", "0", "division by zero"),
+        ("u64", "a % b", "7", "0", "division by zero"),
+        ("i64", "-a", "-9223372036854775808", "0", "integer overflow"),
+        ("i8", "a << b", "-65", "1", "integer overflow"),
+        ("u8", "a << b", "128", "1", "integer overflow"),
+        ("i8", "a >> b", "-8", "-1", "invalid shift count"),
+        ("u64", "a << b", "0", "64", "invalid shift count"),
+        (
+            "u8",
+            "num.wrapping_shl(a, b)",
+            "1",
+            "8",
+            "invalid shift count",
+        ),
+        (
+            "i32",
+            "num.saturating_div(a, b)",
+            "1",
+            "0",
+            "division by zero",
+        ),
+    ] {
+        let source = workspace.source(&format!("fn edge(a: {ty}, b: {ty}) -> {ty} {{ return {expression}; }} fn main() -> i32 {{ edge({a}, {b}); return 42; }}"));
+        for profile in ["debug", "iteration", "shipping"] {
+            let build = Command::new(env!("CARGO_BIN_EXE_chalk"))
+                .arg("build")
+                .arg(&source)
+                .arg("-o")
+                .arg(workspace.executable())
+                .args(["--profile", profile])
+                .output()
+                .unwrap();
+            assert!(
+                build.status.success(),
+                "{ty} {expression} {profile}: {}",
+                String::from_utf8_lossy(&build.stderr)
+            );
+            let run = Command::new(workspace.executable()).output().unwrap();
+            assert_eq!(run.status.code(), Some(101), "{ty} {expression} {profile}");
+            assert!(
+                String::from_utf8_lossy(&run.stderr).contains(reason),
+                "{run:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn infers_integer_values_independently_of_shift_counts() {
+    let workspace = Workspace::new();
+    let source = workspace.source(
+        "fn main() -> i32 {
+        const count: u64 = 1;
+        const x: u8 = 1 + (1 << count);
+        const y: u8 = 1 + num.wrapping_shl(1, count);
+        var result = num.checked_add(x, 1);
+        result = num.checked_add(1, 1);
+        const z: u8 = num.value_or(num.checked_add(1, 1), 0);
+        if x == 3 && y == 3 && z == 2 && num.value_or(result, 0) == 2 { return 42; } return 1;
+    }",
+    );
+    let build = workspace.build(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run().code(), Some(42));
+}
+
+#[test]
+fn executes_emitted_integer_code_with_runtime_inputs() {
+    let workspace = Workspace::new();
+    let generated = workspace.0.join("generated.c");
+    let emit = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        .args(["emit-c", "tests/fixtures/native_integer_edges.lang", "-o"])
+        .arg(&generated)
+        .output()
+        .unwrap();
+    assert!(
+        emit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&emit.stderr)
+    );
+    // At the emit-c boundary, discover the emitted function's C name from its
+    // public declaration rather than depending on the symbol hash algorithm.
+    let code = std::fs::read_to_string(&generated).unwrap();
+    let function = code
+        .lines()
+        .find_map(|line| line.strip_prefix("int64_t "))
+        .and_then(|line| line.split('(').next())
+        .unwrap();
+    let driver = workspace.write(
+        "driver.c",
+        &format!(
+            r#"
+        #define main chalk_test_entry
+        #include "generated.c"
+        #undef main
+        #include <inttypes.h>
+        int main(int argc, char **argv) {{
+            if (argc != 4) return 2;
+            int32_t operation = (int32_t)strtol(argv[1], NULL, 10);
+            int64_t a = strtoll(argv[2], NULL, 10);
+            int64_t b = strtoll(argv[3], NULL, 10);
+            printf("%" PRId64 "\n", {function}(operation, a, b));
+            return 0;
+        }}
+    "#
+        ),
+    );
+    let compiler = configured_compiler();
+    let msvc = Path::new(&compiler)
+        .file_stem()
+        .unwrap()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    for optimized in [false, true] {
+        let mut command = Command::new(&compiler);
+        if matches!(msvc.as_str(), "cl" | "clang-cl") {
+            command
+                .args([
+                    "/nologo",
+                    "/std:c11",
+                    "/TC",
+                    if optimized { "/O2" } else { "/Od" },
+                ])
+                .arg(format!("/Fo{}", workspace.0.join("driver.obj").display()))
+                .arg(format!("/Fe{}", workspace.executable().display()));
+        } else {
+            command
+                .args([
+                    "-std=c11",
+                    "-pedantic-errors",
+                    if optimized { "-O3" } else { "-O0" },
+                ])
+                .arg("-o")
+                .arg(workspace.executable());
+        }
+        let build = command.arg(&driver).output().unwrap();
+        assert!(build.status.success(), "{build:?}");
+        for (arguments, expected) in [
+            (["0", "40", "2"], Some("42")),
+            (["0", "9223372036854775807", "1"], None),
+            (["1", "-7", "2"], Some("-3")),
+            (["1", "-9223372036854775808", "-1"], None),
+            (["1", "7", "0"], None),
+            (["2", "-9223372036854775808", "-1"], Some("0")),
+            (["3", "-1", "63"], Some("-9223372036854775808")),
+            (["3", "1", "63"], None),
+            (["4", "-3", "1"], Some("-2")),
+            (["4", "1", "64"], None),
+            (["4", "1", "-1"], None),
+            (
+                ["5", "9223372036854775807", "1"],
+                Some("-9223372036854775808"),
+            ),
+            (
+                ["6", "-9223372036854775808", "2"],
+                Some("-9223372036854775808"),
+            ),
+            (["7", "9223372036854775807", "1"], Some("42")),
+        ] {
+            let output = Command::new(workspace.executable())
+                .args(arguments)
+                .output()
+                .unwrap();
+            if let Some(expected) = expected {
+                assert!(output.status.success(), "{arguments:?}: {output:?}");
+                assert_eq!(
+                    String::from_utf8_lossy(&output.stdout).trim(),
+                    expected,
+                    "{arguments:?}"
+                );
+            } else {
+                assert_eq!(output.status.code(), Some(101), "{arguments:?}: {output:?}");
+                assert!(
+                    String::from_utf8_lossy(&output.stderr).contains("Chalk panic:"),
+                    "{output:?}"
+                );
+            }
+        }
+    }
+}
+
 struct Workspace(PathBuf);
 
 impl Workspace {
@@ -860,10 +1157,15 @@ fn invalidates_objects_when_an_observed_c_header_changes() {
     }
     let workspace = Workspace::new();
     let source = workspace.source("fn main() -> i32 { return 42; }");
-    let header = workspace.write(
-        "include/stdint.h",
-        "typedef int int32_t;\n#define INT32_MAX 2147483647\n#define INT32_C(x) x\n",
+    let stdint = std::env::split_paths(&std::env::var_os("INCLUDE").unwrap_or_default())
+        .map(|path| path.join("stdint.h"))
+        .find(|path| path.is_file())
+        .expect("MSVC stdint.h");
+    let original = format!(
+        "#include \"{}\"\n",
+        stdint.to_string_lossy().replace('\\', "/")
     );
+    let header = workspace.write("include/stdint.h", &original);
     let include = std::env::join_paths(std::iter::once(workspace.0.join("include")).chain(
         std::env::split_paths(&std::env::var_os("INCLUDE").unwrap_or_default()),
     ))
@@ -890,7 +1192,9 @@ fn invalidates_objects_when_an_observed_c_header_changes() {
     // Simulate a changed external toolchain input with unchanged Chalk source.
     std::fs::write(
         header,
-        "typedef int int32_t;\n#define INT32_MAX 2147483647\n#define INT32_C(x) 41\n",
+        format!(
+            "{original}#undef UINT64_C\n#define UINT64_C(x) ((x##ULL) == 42 ? 41 : (x##ULL))\n"
+        ),
     )
     .unwrap();
     let changed = build();
@@ -1059,10 +1363,13 @@ fn rejects_invalid_programs_before_invoking_the_c_toolchain() {
         ),
         ("fn main() -> i32 { var x: i32; return x; }", "expected '='"),
         (
-            "fn main() -> i32 { const x: u8 = 1; return 0; }",
+            "fn main() -> i32 { const x: u7 = 1; return 0; }",
             "unsupported type",
         ),
-        ("fn main() -> i32 { return 1 + 2; }", "unexpected character"),
+        (
+            "fn main() -> i32 { return true + 2; }",
+            "integer operands required",
+        ),
     ];
     for (source, expected) in cases {
         let workspace = Workspace::new();

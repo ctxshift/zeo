@@ -293,15 +293,20 @@ bootstrap supports:
 
 - Ordinary named functions with explicit parameter and return types, direct
   calls, forward references, and recursion. Parameters are non-reassignable.
-- `bool`, `i32`, and `void` results; `bool` and `i32` parameters and bindings.
+- `bool`, `i8/u8`, `i16/u16`, `i32/u32`, `i64/u64`, and `void` results;
+  boolean and integer parameters and bindings.
 - Initialized `const` and `var` locals, optional type annotations, assignment to
   mutable locals, and nested lexical scopes. Duplicate names in one scope fail;
   a nested scope can shadow an outer binding.
 - Explicit `return`, `if` / `else if` / `else`, `while`, `break`, and `continue`.
 - Boolean literals, `!`, short-circuit `&&` / `||`, and same-type equality.
-  `i32` also supports `<`, `<=`, `>`, and `>=`; comparisons cannot chain.
-- Decimal, hexadecimal, octal, and binary `i32` literals, digit separators, and
-  signed literal initialization including `-2147483648`. Out-of-range literals
+  integers also support `<`, `<=`, `>`, and `>=`; comparisons cannot chain.
+- Checked `+ - * / %`, runtime negation, `~ & | ^`, and `<< >>` on integers.
+  Typed operands must agree, except that a shift count may have any integer type.
+- Decimal, hexadecimal, octal, and binary integer literals, digit separators, and
+  signed literal initialization including the signed minimum. Literal types
+  follow annotations, returns, parameters, and typed operands; otherwise they
+  default to `i32`. Typed values never convert implicitly. Out-of-range literals
   fail before code generation. `()` is the void value; assignment produces void.
 - UTF-8 files, an optional initial BOM, ASCII identifiers, comments, and trailing
   commas in parameter and argument lists.
@@ -316,11 +321,40 @@ This is a subset, not full 0.1 conformance. Uninitialized locals, void bindings
 and parameters, allocations, resources, generics, foreign
 calls, and the other design features are not implemented. Non-void functions
 need a structurally guaranteed return; the checker conservatively assumes a
-loop may terminate. Integer arithmetic and runtime negation remain in
-`lang-12`; unsupported operations are rejected rather than lowered to unchecked
-C arithmetic. Language execution here uses stack locals and direct calls with
+loop may terminate. Odd-width integers, 128-bit integers and target-sized indices
+remain in `lang-13`; floating-point and conversions follow in `lang-14/15`.
+Language execution here uses stack locals and direct calls with
 no language heap allocation or implicit cleanup. The hosted Rust compiler uses
 its own standard-library allocations.
+
+### Integer safety and explicit alternatives
+
+Ordinary overflow, division by zero, signed-minimum division by minus one,
+and invalid shift counts panic in every profile. The hosted panic handler
+writes a diagnostic to stderr and terminates with status 101 without unwinding
+or running Chalk cleanup. Signed-minimum remainder by minus one is zero;
+division truncates toward zero. Left shifts check representability (including
+negative signed values); signed right shifts preserve the sign. Counts must be
+nonnegative and less than the left operand's width, even for wrapping shifts.
+
+The compiler-provided `num` family supports `checked_`, `wrapping_`, and
+`saturating_` forms of `add`, `sub`, `mul`, `div`, `rem`, `neg`, `shl`, and `shr`.
+Wrapping discards overflowing high bits; saturating clamps to the appropriate
+bound. Both still panic on zero divisors and invalid shift counts. Checked
+operations return an inferred copyable result, including for these errors:
+
+```text
+const result = num.checked_add(value, 1);
+if num.is_ok(result) { return num.value_or(result, 0); }
+return 0;
+```
+
+`num.value_or(result, fallback)` returns the value on success and the fallback
+on failure; both arguments evaluate left to right, eagerly, like ordinary calls.
+These inspection spellings are provisional until general variants and typed
+errors land. Checked-result types cannot yet be named in signatures or compared;
+bind them with an inferred local type. A local binding or imported alias named
+`num` takes precedence over this primitive namespace.
 
 ## Future self-hosting
 

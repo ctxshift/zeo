@@ -1,3 +1,4 @@
+use crate::integer::Integer;
 use crate::project::{Project, symbol};
 use crate::syntax::Visibility;
 use serde::{Deserialize, Serialize};
@@ -8,15 +9,22 @@ use crate::syntax::{self, Diagnostic, ExpressionKind as E, Result, Statement as 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Type {
     Bool,
-    I32,
+    Integer(Integer),
+    Checked(Integer),
     Void,
 }
 
 impl Type {
+    pub const I32: Self = Self::Integer(Integer {
+        signed: true,
+        bits: 32,
+    });
     fn parse(token: &Token) -> Result<Self> {
         match token.text.as_str() {
             "bool" => Ok(Self::Bool),
-            "i32" => Ok(Self::I32),
+            text if Integer::parse(text).is_some() => {
+                Ok(Self::Integer(Integer::parse(text).unwrap()))
+            }
             "void" => Ok(Self::Void),
             _ => Err(
                 Diagnostic::new(token.offset, format!("unsupported type '{}'", token.text))
@@ -25,11 +33,12 @@ impl Type {
         }
     }
 
-    pub fn name(self) -> &'static str {
+    pub fn name(self) -> String {
         match self {
-            Self::Bool => "bool",
-            Self::I32 => "i32",
-            Self::Void => "void",
+            Self::Bool => "bool".into(),
+            Self::Integer(integer) => integer.name(),
+            Self::Checked(integer) => format!("checked {}", integer.name()),
+            Self::Void => "void".into(),
         }
     }
 }
@@ -72,12 +81,14 @@ pub struct Expression {
 #[derive(Serialize, Deserialize)]
 pub enum ExpressionKind {
     Bool(bool),
-    Integer(i32),
+    Integer(i128),
     Void,
     Local(usize),
     Not(Box<Expression>),
+    Unary(String, Box<Expression>),
     Binary(String, Box<Expression>, Box<Expression>),
     Call(usize, Vec<Expression>),
+    Numeric(String, Vec<Expression>),
     Assign(usize, Box<Expression>),
 }
 
@@ -109,6 +120,7 @@ struct Checker<'a> {
     result: Type,
     result_offset: usize,
     loops: usize,
+    numeric_builtins: bool,
 }
 
 pub fn check(project: &Project) -> std::result::Result<Program, crate::diagnostics::Failure> {
@@ -239,6 +251,11 @@ pub fn check(project: &Project) -> std::result::Result<Program, crate::diagnosti
                 result: signature.result,
                 result_offset: function.result.offset,
                 loops: 0,
+                numeric_builtins: !source
+                    .unit
+                    .imports
+                    .iter()
+                    .any(|import| import.alias.text == "num"),
             };
             let mut parameters = Vec::new();
             for ((name, token), &ty) in function.parameters.iter().zip(&signature.parameters) {
@@ -380,7 +397,8 @@ impl Checker<'_> {
                     value,
                 } => {
                     let value_span = value.span();
-                    let value = self.expression(value)?;
+                    let expected = ty.as_ref().map(Type::parse).transpose()?;
+                    let value = self.expression_with(value, expected)?;
                     if value.ty == Type::Void {
                         return Err(Diagnostic::new(
                             name.offset,
@@ -407,7 +425,7 @@ impl Checker<'_> {
                         .map_or(token.offset..token.end, |value| value.span());
                     let value = value
                         .as_ref()
-                        .map(|value| self.expression(value))
+                        .map(|value| self.expression_with(value, Some(self.result)))
                         .transpose()?;
                     require(
                         value.as_ref().map_or(Type::Void, |value| value.ty),
@@ -461,16 +479,74 @@ impl Checker<'_> {
     }
 
     fn expression(&mut self, value: &syntax::Expression) -> Result<Expression> {
+        self.expression_with(value, None)
+    }
+
+    fn hint(&self, value: &syntax::Expression) -> Option<Type> {
+        match &value.kind {
+            E::Name => self.lookup(&value.token).map(|binding| binding.ty),
+            E::Call(callee, args) => self
+                .signatures
+                .get(&callee.token.text)
+                .map(|signature| signature.result)
+                .or_else(|| {
+                    if self.numeric_builtins && callee.token.text.starts_with("num.") {
+                        let name = &callee.token.text[4..];
+                        if name == "is_ok" {
+                            return Some(Type::Bool);
+                        }
+                        let ty = if name.ends_with("_shl") || name.ends_with("_shr") {
+                            args.first().and_then(|arg| self.hint(arg))
+                        } else {
+                            args.iter().find_map(|arg| self.hint(arg))
+                        }?;
+                        match (name, ty) {
+                            ("value_or", Type::Checked(integer)) => Some(Type::Integer(integer)),
+                            (name, Type::Integer(integer)) if name.starts_with("checked_") => {
+                                Some(Type::Checked(integer))
+                            }
+                            (_, ty) => Some(ty),
+                        }
+                    } else {
+                        None
+                    }
+                }),
+            E::Binary(left, right) => self.hint(left).or_else(|| {
+                if matches!(value.token.text.as_str(), "<<" | ">>") {
+                    None
+                } else {
+                    self.hint(right)
+                }
+            }),
+            E::Unary(inner) => self.hint(inner),
+            _ => None,
+        }
+    }
+
+    fn expression_with(
+        &mut self,
+        value: &syntax::Expression,
+        expected: Option<Type>,
+    ) -> Result<Expression> {
         let offset = value.token.offset;
         let (ty, kind) = match &value.kind {
             E::Literal => match value.token.text.as_str() {
                 "true" | "false" => (Type::Bool, ExpressionKind::Bool(value.token.text == "true")),
-                text => (
-                    Type::I32,
-                    ExpressionKind::Integer(
-                        integer(text, offset).map_err(|error| error.end(value.token.end))?,
-                    ),
-                ),
+                text => {
+                    let ty = expected
+                        .filter(|ty| matches!(ty, Type::Integer(_)))
+                        .unwrap_or(Type::I32);
+                    let Type::Integer(int) = ty else {
+                        unreachable!()
+                    };
+                    (
+                        ty,
+                        ExpressionKind::Integer(
+                            integer(text, offset, int)
+                                .map_err(|error| error.end(value.token.end))?,
+                        ),
+                    )
+                }
             },
             E::Void => (Type::Void, ExpressionKind::Void),
             E::Name => {
@@ -489,32 +565,71 @@ impl Checker<'_> {
                 Type::Bool,
                 ExpressionKind::Not(Box::new(self.condition(inner)?)),
             ),
+            E::Unary(inner) => {
+                let inner = self.expression_with(inner, expected)?;
+                if !matches!(inner.ty, Type::Integer(_)) {
+                    return Err(Diagnostic::new(offset, "integer operand required"));
+                }
+                (
+                    inner.ty,
+                    ExpressionKind::Unary(value.token.text.clone(), Box::new(inner)),
+                )
+            }
             E::Binary(left, right) => {
                 let left_span = left.span();
                 let right_span = right.span();
-                let left = self.expression(left)?;
-                let right = self.expression(right)?;
                 let op = &value.token.text;
+                let comparison = matches!(op.as_str(), "==" | "!=" | "<" | "<=" | ">" | ">=");
+                let shift = matches!(op.as_str(), "<<" | ">>");
+                let context = self
+                    .hint(left)
+                    .or_else(|| if shift { None } else { self.hint(right) })
+                    .or(if comparison { None } else { expected });
+                let left = self.expression_with(left, context)?;
+                let right =
+                    self.expression_with(right, if shift { None } else { Some(left.ty) })?;
                 match op.as_str() {
                     "&&" | "||" => {
                         require(left.ty, Type::Bool, left_span)?;
                         require(right.ty, Type::Bool, right_span)?;
                     }
-                    "==" | "!=" if left.ty != Type::Void => require(right.ty, left.ty, right_span)
-                        .map_err(|e| {
+                    "==" | "!=" if matches!(left.ty, Type::Bool | Type::Integer(_)) => {
+                        require(right.ty, left.ty, right_span).map_err(|e| {
                             e.local(
                                 left_span.start,
                                 "left operand establishes the comparison type",
                             )
-                        })?,
-                    "<" | "<=" | ">" | ">=" => {
-                        require(left.ty, Type::I32, left_span)?;
-                        require(right.ty, Type::I32, right_span)?;
+                        })?
                     }
-                    _ => return Err(Diagnostic::new(offset, "cannot compare void values")),
+                    "<" | "<=" | ">" | ">=" => {
+                        if !matches!(left.ty, Type::Integer(_)) {
+                            return Err(Diagnostic::new(offset, "integer operands required"));
+                        }
+                        require(right.ty, left.ty, right_span)?;
+                    }
+                    "==" | "!=" => {
+                        return Err(Diagnostic::new(
+                            offset,
+                            "cannot compare void or checked-result values",
+                        ));
+                    }
+                    _ => {
+                        if !matches!(left.ty, Type::Integer(_))
+                            || !matches!(right.ty, Type::Integer(_))
+                        {
+                            return Err(Diagnostic::new(offset, "integer operands required"));
+                        }
+                        if !shift {
+                            require(right.ty, left.ty, right_span)?;
+                        }
+                    }
                 }
                 (
-                    Type::Bool,
+                    if comparison || matches!(op.as_str(), "&&" | "||") {
+                        Type::Bool
+                    } else {
+                        left.ty
+                    },
                     ExpressionKind::Binary(op.clone(), Box::new(left), Box::new(right)),
                 )
             }
@@ -532,6 +647,11 @@ impl Checker<'_> {
                         Diagnostic::new(callee.token.offset, "expected a function name")
                             .end(callee.token.end),
                     );
+                }
+                if self.numeric_builtins
+                    && let Some(name) = callee.token.text.strip_prefix("num.")
+                {
+                    return self.numeric(name, arguments, expected, &callee.token);
                 }
                 let signature = self.signatures.get(&callee.token.text).ok_or_else(|| {
                     if let Some((message, file, offset, label)) =
@@ -568,7 +688,7 @@ impl Checker<'_> {
                 for (index, (argument, &ty)) in
                     arguments.iter().zip(&signature.parameters).enumerate()
                 {
-                    let value = self.expression(argument)?;
+                    let value = self.expression_with(argument, Some(ty))?;
                     require(value.ty, ty, argument.span()).map_err(|e| {
                         e.related(self.project.sources[signature.file].label(
                             signature.parameter_offsets[index],
@@ -604,7 +724,7 @@ impl Checker<'_> {
                         "cannot assign to a const binding or parameter",
                     ).code("E0302").local(binding.offset, "immutable binding declared here").note("If this value is intended to change, declare a mutable local with var; parameters cannot be reassigned."));
                 }
-                let checked = self.expression(value)?;
+                let checked = self.expression_with(value, Some(binding.ty))?;
                 require(checked.ty, binding.ty, value.span())
                     .map_err(|e| e.local(binding.type_offset, "binding type established here"))?;
                 (
@@ -614,6 +734,114 @@ impl Checker<'_> {
             }
         };
         Ok(Expression { ty, kind })
+    }
+
+    fn numeric(
+        &mut self,
+        name: &str,
+        args: &[syntax::Expression],
+        expected: Option<Type>,
+        token: &Token,
+    ) -> Result<Expression> {
+        let invalid = |message: &str| {
+            Diagnostic::new(token.offset, message)
+                .end(token.end)
+                .code("E0302")
+        };
+        let arity = if name == "is_ok" || name.ends_with("_neg") {
+            1
+        } else {
+            2
+        };
+        let operation = name.split_once('_');
+        if !matches!(name, "is_ok" | "value_or")
+            && !operation.is_some_and(|(mode, op)| {
+                matches!(mode, "checked" | "wrapping" | "saturating")
+                    && matches!(
+                        op,
+                        "add" | "sub" | "mul" | "div" | "rem" | "neg" | "shl" | "shr"
+                    )
+            })
+        {
+            return Err(invalid("unknown numeric primitive"));
+        }
+        if args.len() != arity {
+            return Err(invalid(&format!(
+                "expected {arity} arguments, found {}",
+                args.len()
+            )));
+        }
+        if matches!(name, "is_ok" | "value_or") {
+            let context = if name == "value_or" {
+                match self.hint(&args[1]).or(expected) {
+                    Some(Type::Integer(integer)) => Some(Type::Checked(integer)),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let value = self.expression_with(&args[0], context)?;
+            let Type::Checked(integer) = value.ty else {
+                return Err(invalid("expected a checked integer result"));
+            };
+            let mut checked = vec![value];
+            let ty = if name == "is_ok" {
+                Type::Bool
+            } else {
+                let fallback = self.expression_with(&args[1], Some(Type::Integer(integer)))?;
+                require(fallback.ty, Type::Integer(integer), args[1].span())?;
+                checked.push(fallback);
+                Type::Integer(integer)
+            };
+            return Ok(Expression {
+                ty,
+                kind: ExpressionKind::Numeric(name.into(), checked),
+            });
+        }
+        let shift = name.ends_with("_shl") || name.ends_with("_shr");
+        let context = self
+            .hint(&args[0])
+            .or_else(|| {
+                if shift {
+                    None
+                } else {
+                    args.get(1).and_then(|arg| self.hint(arg))
+                }
+            })
+            .or(expected.map(|ty| match ty {
+                Type::Checked(integer) => Type::Integer(integer),
+                ty => ty,
+            }));
+        let first = self.expression_with(&args[0], context)?;
+        let Type::Integer(integer) = first.ty else {
+            return Err(invalid("integer operands required"));
+        };
+        let mut checked = vec![first];
+        if let Some(arg) = args.get(1) {
+            let second = self.expression_with(
+                arg,
+                if shift {
+                    None
+                } else {
+                    Some(Type::Integer(integer))
+                },
+            )?;
+            if !matches!(second.ty, Type::Integer(_)) {
+                return Err(invalid("integer operands required"));
+            }
+            if !shift {
+                require(second.ty, Type::Integer(integer), arg.span())?;
+            }
+            checked.push(second);
+        }
+        Ok(Expression {
+            ty: if name.starts_with("checked_") {
+                Type::Checked(integer)
+            } else {
+                Type::Integer(integer)
+            },
+            kind: ExpressionKind::Numeric(name.into(), checked),
+        })
     }
 }
 
@@ -646,7 +874,7 @@ fn require(actual: Type, expected: Type, span: std::ops::Range<usize>) -> Result
     }
 }
 
-fn integer(text: &str, offset: usize) -> Result<i32> {
+fn integer(text: &str, offset: usize, ty: Integer) -> Result<i128> {
     let (negative, digits) = text
         .strip_prefix('-')
         .map_or((false, text), |digits| (true, digits));
@@ -667,8 +895,16 @@ fn integer(text: &str, offset: usize) -> Result<i32> {
     {
         return Err(Diagnostic::new(offset, "malformed integer literal"));
     }
-    let magnitude = i64::from_str_radix(&digits.replace('_', ""), radix)
-        .map_err(|_| Diagnostic::new(offset, "integer literal is outside i32 range"))?;
-    i32::try_from(if negative { -magnitude } else { magnitude })
-        .map_err(|_| Diagnostic::new(offset, "integer literal is outside i32 range"))
+    let outside = || {
+        Diagnostic::new(
+            offset,
+            format!("integer literal is outside {} range", ty.name()),
+        )
+    };
+    let magnitude = i128::from_str_radix(&digits.replace('_', ""), radix).map_err(|_| outside())?;
+    let value = if negative { -magnitude } else { magnitude };
+    if value < ty.min() || value > ty.max() {
+        return Err(outside());
+    }
+    Ok(value)
 }

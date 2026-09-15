@@ -62,7 +62,9 @@ impl Expression {
                 left.span().start..right.span().end
             }
             ExpressionKind::Call(callee, _) => callee.span().start..self.token.end,
-            ExpressionKind::Not(inner) => self.token.offset..inner.span().end,
+            ExpressionKind::Not(inner) | ExpressionKind::Unary(inner) => {
+                self.token.offset..inner.span().end
+            }
             _ => self.token.offset..self.token.end,
         }
     }
@@ -73,6 +75,7 @@ pub enum ExpressionKind {
     Name,
     Void,
     Not(Box<Expression>),
+    Unary(Box<Expression>),
     Binary(Box<Expression>, Box<Expression>),
     Call(Box<Expression>, Vec<Expression>),
     Assign(Box<Expression>, Box<Expression>),
@@ -186,12 +189,12 @@ fn lex(source: &str) -> Result<Vec<Token>> {
             rest.bytes()
                 .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
                 .count()
-        } else if ["->", "==", "!=", "<=", ">=", "&&", "||"]
+        } else if ["->", "==", "!=", "<=", ">=", "&&", "||", "<<", ">>"]
             .iter()
             .any(|op| rest.starts_with(op))
         {
             2
-        } else if "(){};:,=!<>-.".contains(char::from(byte)) {
+        } else if "(){};:,=!<>-.+*/%~&|^".contains(char::from(byte)) {
             1
         } else {
             return Err(Diagnostic::new(offset, "unexpected character"));
@@ -373,6 +376,12 @@ impl Parser {
                 "||" => 2,
                 "&&" => 3,
                 "==" | "!=" | "<" | "<=" | ">" | ">=" => 4,
+                "|" => 5,
+                "^" => 6,
+                "&" => 7,
+                "<<" | ">>" => 8,
+                "+" | "-" => 9,
+                "*" | "/" | "%" => 10,
                 _ => break,
             };
             if precedence < minimum {
@@ -404,7 +413,10 @@ impl Parser {
                 token,
                 kind: ExpressionKind::Not(Box::new(self.prefix()?)),
             },
-            "-" => {
+            "-" if self.tokens[self.index]
+                .text
+                .starts_with(|c: char| c.is_ascii_digit()) =>
+            {
                 let number = self.take();
                 if !number.text.starts_with(|c: char| c.is_ascii_digit()) {
                     return Err(Diagnostic::new(
@@ -421,6 +433,10 @@ impl Parser {
                     kind: ExpressionKind::Literal,
                 }
             }
+            "-" | "~" => Expression {
+                token,
+                kind: ExpressionKind::Unary(Box::new(self.prefix()?)),
+            },
             "(" => {
                 let mut inner = if self.at(")") {
                     Expression {

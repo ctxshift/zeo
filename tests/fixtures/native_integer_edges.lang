@@ -1,0 +1,12 @@
+fn calculate(operation: i32, a: i64, b: i64) -> i64 {
+    if operation == 0 { return a + b; }
+    if operation == 1 { return a / b; }
+    if operation == 2 { return a % b; }
+    if operation == 3 { return a << b; }
+    if operation == 4 { return a >> b; }
+    if operation == 5 { return num.wrapping_add(a, b); }
+    if operation == 6 { return num.saturating_mul(a, b); }
+    return num.value_or(num.checked_add(a, b), 42);
+}
+
+fn main() -> i32 { return 0; }

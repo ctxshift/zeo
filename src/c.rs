@@ -9,6 +9,7 @@ pub fn emit(program: &Program, project: &crate::project::Project) -> Vec<Unit> {
     (0..project.sources.len()).map(|file| {
         let mut emitter = Emitter { output: String::from("#include <stdbool.h>\n#include <stdint.h>\n#include <limits.h>\n_Static_assert(INT_MAX >= INT32_MAX, \"host requires at least 32-bit int\");\n"), next: 0, program, mapping: String::new() };
         let mut needed = std::collections::BTreeSet::new();
+        emitter.output.push_str(&crate::integer::helpers());
         for (id, function) in program.functions.iter().enumerate().filter(|(_, f)| f.file == file) {
             needed.insert(id);
             collect_statements(&function.body, &mut needed);
@@ -62,7 +63,14 @@ fn collect_expression(expression: &Expression, calls: &mut std::collections::BTr
                 collect_expression(arg, calls);
             }
         }
-        E::Not(value) | E::Assign(_, value) => collect_expression(value, calls),
+        E::Numeric(_, args) => {
+            for arg in args {
+                collect_expression(arg, calls);
+            }
+        }
+        E::Not(value) | E::Unary(_, value) | E::Assign(_, value) => {
+            collect_expression(value, calls)
+        }
         E::Binary(_, left, right) => {
             collect_expression(left, calls);
             collect_expression(right, calls);
@@ -71,11 +79,12 @@ fn collect_expression(expression: &Expression, calls: &mut std::collections::BTr
     }
 }
 
-fn c_type(ty: Type) -> &'static str {
+fn c_type(ty: Type) -> String {
     match ty {
-        Type::Bool => "bool",
-        Type::I32 => "int32_t",
-        Type::Void => "void",
+        Type::Bool => "bool".into(),
+        Type::Integer(integer) => integer.c_type(),
+        Type::Checked(_) => "chalk_number".into(),
+        Type::Void => "void".into(),
     }
 }
 
@@ -169,19 +178,23 @@ impl Emitter<'_> {
         match &expression.kind {
             E::Bool(value) => value.to_string(),
             E::Integer(value) => {
-                if *value == i32::MIN {
-                    "(-INT32_C(2147483647) - INT32_C(1))".into()
-                } else if *value < 0 {
-                    format!("(-INT32_C({}))", -value)
+                let literal = if *value < 0 {
+                    format!("(-INT64_C({}) - INT64_C(1))", -(value + 1))
                 } else {
-                    format!("INT32_C({value})")
-                }
+                    format!("UINT64_C({value})")
+                };
+                format!("(({})({literal}))", c_type(expression.ty))
             }
             E::Void => String::new(),
             E::Local(id) => format!("chalk_v{id}"),
             E::Not(inner) => {
                 let inner = self.expression(inner);
                 format!("(!({inner}))")
+            }
+            E::Unary(op, inner) => {
+                let operand = self.expression(inner);
+                let op = if op == "-" { "neg" } else { op };
+                self.integer_operation(op, inner.ty, &operand, "0")
             }
             E::Binary(op, left, right) => {
                 let left_value = self.expression(left);
@@ -199,7 +212,11 @@ impl Emitter<'_> {
                     left_value
                 } else {
                     let right = self.expression(right);
-                    self.temporary(Type::Bool, &format!("({left_value} {op} {right})"))
+                    if expression.ty == Type::Bool {
+                        self.temporary(Type::Bool, &format!("({left_value} {op} {right})"))
+                    } else {
+                        self.integer_operation(op, left.ty, &left_value, &right)
+                    }
                 }
             }
             E::Call(id, arguments) => {
@@ -220,11 +237,85 @@ impl Emitter<'_> {
                     self.temporary(expression.ty, &call)
                 }
             }
+            E::Numeric(name, arguments) => {
+                let mut values = Vec::new();
+                for argument in arguments {
+                    let value = self.expression(argument);
+                    values.push(self.temporary(argument.ty, &value));
+                }
+                if name == "is_ok" {
+                    self.temporary(Type::Bool, &format!("({}.error == 0)", values[0]))
+                } else if name == "value_or" {
+                    let Type::Integer(integer) = expression.ty else {
+                        unreachable!()
+                    };
+                    self.temporary(
+                        expression.ty,
+                        &format!(
+                            "({}.error == 0 ? {} : {})",
+                            values[0],
+                            integer.decode(&format!("{}.bits", values[0])),
+                            values[1]
+                        ),
+                    )
+                } else {
+                    let Type::Integer(integer) = arguments[0].ty else {
+                        unreachable!()
+                    };
+                    let (mode, op) = name.split_once('_').unwrap();
+                    let symbol = match op {
+                        "add" => "+",
+                        "sub" => "-",
+                        "mul" => "*",
+                        "div" => "/",
+                        "rem" => "%",
+                        "shl" => "<<",
+                        "shr" => ">>",
+                        "neg" => "neg",
+                        _ => unreachable!(),
+                    };
+                    let mode = match mode {
+                        "checked" => 0,
+                        "wrapping" => 1,
+                        "saturating" => 2,
+                        _ => unreachable!(),
+                    };
+                    let call = format!(
+                        "chalk_number_mode({}, (uint64_t)({}), (uint64_t)({}), {}, {}, {mode})",
+                        crate::integer::operation(symbol),
+                        values[0],
+                        values.get(1).map_or("0", String::as_str),
+                        integer.bits,
+                        integer.signed
+                    );
+                    if mode == 0 {
+                        self.temporary(expression.ty, &call)
+                    } else {
+                        self.temporary(
+                            expression.ty,
+                            &integer.decode(&format!("chalk_require_number({call})")),
+                        )
+                    }
+                }
+            }
             E::Assign(id, value) => {
                 let value = self.expression(value);
                 self.line(&format!("chalk_v{id} = {value};"));
                 String::new()
             }
         }
+    }
+
+    fn integer_operation(&mut self, op: &str, ty: Type, left: &str, right: &str) -> String {
+        let Type::Integer(integer) = ty else {
+            unreachable!()
+        };
+        let call = format!(
+            "chalk_require_number(chalk_calculate({}, (uint64_t)({left}), (uint64_t)({right}), {}, {}))",
+            crate::integer::operation(op),
+            integer.bits,
+            integer.signed
+        );
+        self.temporary(ty, &integer.decode(&call))
     }
 }
