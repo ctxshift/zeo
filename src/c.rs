@@ -122,7 +122,7 @@ pub fn emit(
         }
         features.expand(&program.types);
         if features.indices {
-            emitter.line(&format!("_Static_assert(sizeof(uintptr_t) * CHAR_BIT == {}, \"unsupported C target index width: host bootstrap and C target must agree\");", usize::BITS));
+            emitter.line(&format!("_Static_assert(sizeof(uintptr_t) * CHAR_BIT == {}, \"unsupported C target index width: selected Zeo and C target must agree\");", crate::comptime::settings().pointer_bits));
         }
         if features.floating { emitter.output.push_str(crate::arithmetic::float::helpers()); }
         if features.conversions { emitter.output.push_str(crate::arithmetic::convert::helpers()); if features.floating { emitter.output.push_str(crate::arithmetic::convert::float_helpers()); } }
@@ -584,6 +584,7 @@ impl Emitter<'_> {
                 let value = self.expression(value);
                 format!("(*({value}))")
             }
+            E::Comptime(..) => unreachable!("comptime must finish before C emission"),
             E::Bool(value) => value.to_string(),
             E::Integer(value) => {
                 let Type::Integer(integer) = expression.ty else {

@@ -506,6 +506,39 @@ errors land. Checked-result types cannot yet be named in signatures or compared;
 bind them with an inferred local type. A local binding or imported alias named
 `num` takes precedence over this primitive namespace.
 
+## Bounded compile-time execution
+
+`comptime.eval(expression)` executes checked integer/boolean code and substitutes
+its result before C emission. Eligible functions use scalar parameters, locals,
+assignments, branches, loops, and calls to other eligible functions. Logical
+integer widths, checked arithmetic, and short-circuit evaluation match runtime
+semantics. Invalid arithmetic remains an error with runtime checks disabled.
+Floats, aggregates, references, allocation, numeric library primitives, native
+calls, and other effects are outside the initial evaluator subset. A comptime
+expression cannot capture runtime locals.
+
+`comptime.pointer_bits()` exposes the selected pointer width. The
+`--target-pointer-bits 16|32|64` option controls `usize`/`isize` checking and defaults
+to the bootstrap host width. Generated C using pointer-sized types asserts that
+the C target agrees; this option alone does not configure a cross C toolchain.
+
+Declare an integer or boolean input file with `--comptime-input NAME=FILE`, then
+read its value with `comptime.input.NAME()`. Each file is limited to 4096 bytes.
+The compiler snapshots declared file contents before checking; contents, target
+width, and evaluator limits participate in checked-cache keys. Ambient file,
+environment, and native-tool access are unavailable to evaluated code.
+
+Limits apply across evaluations in a compilation:
+
+- `--comptime-steps N`: statement/expression steps (default 100000).
+- `--comptime-memory N`: conservative cumulative allocation charge in bytes
+  (default 16777216; each evaluator step charges 1024 bytes, without refunds).
+- `--comptime-ms N`: wall-clock time (default 1000 milliseconds).
+- Calls have an additional fixed depth limit of 128.
+
+A zero limit disables evaluation by making it fail immediately. Limit failures
+produce a source diagnostic and publish no successful checked result or executable.
+
 ## Constrained generic functions
 
 Ordinary generic functions declare their required operations through interfaces.

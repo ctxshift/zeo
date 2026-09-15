@@ -1,0 +1,356 @@
+//! Bounded execution of checked scalar code; no native calls or ambient inputs.
+pub mod config;
+use crate::check::{Expression, ExpressionKind as E, Program, Statement as S, Type};
+use crate::project::Project;
+use crate::syntax::Diagnostic;
+pub use config::settings;
+use num_bigint::BigInt;
+
+use std::collections::BTreeMap;
+use std::time::Instant;
+
+#[derive(Clone)]
+enum Value {
+    Integer(BigInt),
+    Bool(bool),
+    Void,
+}
+
+enum Flow {
+    Next,
+    Return(Value),
+    Break,
+    Continue,
+}
+
+struct Evaluator<'a> {
+    program: &'a Program,
+    start: Instant,
+    steps: u64,
+    memory_charge: u64,
+    depth: usize,
+}
+
+pub fn evaluate(
+    program: &mut Program,
+    project: &Project,
+) -> Result<(), crate::diagnostics::Failure> {
+    let mut evaluator = Evaluator {
+        program,
+        start: Instant::now(),
+        steps: 0,
+        memory_charge: 0,
+        depth: 0,
+    };
+    let mut bodies = Vec::new();
+    for function in &program.functions {
+        let mut body = function.body.clone();
+        evaluator
+            .rewrite_statements(&mut body)
+            .map_err(|(offset, message)| {
+                project.sources[function.file].diagnostic(Diagnostic::new(offset, message))
+            })?;
+        bodies.push(body);
+    }
+    for (function, body) in program.functions.iter_mut().zip(bodies) {
+        function.body = body;
+    }
+    Ok(())
+}
+
+impl Evaluator<'_> {
+    fn tick(&mut self) -> Result<(), String> {
+        self.steps += 1;
+        // Charge conservatively for scalar temporaries, frames and map entries;
+        // this cumulative budget is deliberately not a resident-memory meter.
+        self.memory_charge += 1024;
+        if self.steps > settings().steps {
+            return Err("comptime step limit exceeded".into());
+        }
+        if self.memory_charge > settings().memory {
+            return Err("comptime memory limit exceeded".into());
+        }
+        if self.start.elapsed().as_millis() >= u128::from(settings().milliseconds) {
+            return Err("comptime time limit exceeded".into());
+        }
+        Ok(())
+    }
+
+    fn rewrite_statements(&mut self, statements: &mut [S]) -> Result<(), (usize, String)> {
+        for statement in statements {
+            match statement {
+                S::Local(_, value) | S::Expression(value) => self.rewrite(value)?,
+                S::Return { value, cleanup } => {
+                    if let Some(value) = value {
+                        self.rewrite(value)?;
+                    }
+                    self.rewrite_statements(&mut cleanup.normal)?;
+                    self.rewrite_statements(&mut cleanup.error)?;
+                }
+                S::If(value, yes, no) => {
+                    self.rewrite(value)?;
+                    self.rewrite_statements(yes)?;
+                    self.rewrite_statements(no)?;
+                }
+                S::While(value, body) => {
+                    self.rewrite(value)?;
+                    self.rewrite_statements(body)?;
+                }
+                S::Block(body) => self.rewrite_statements(body)?,
+                S::Match(value, arms) => {
+                    self.rewrite(value)?;
+                    for arm in arms {
+                        if let Some(guard) = &mut arm.guard {
+                            self.rewrite(guard)?;
+                        }
+                        self.rewrite_statements(&mut arm.body)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn rewrite(&mut self, value: &mut Expression) -> Result<(), (usize, String)> {
+        match &mut value.kind {
+            E::Comptime(inner, offset) => {
+                let result = self
+                    .expression(inner, &mut BTreeMap::new())
+                    .map_err(|e| (*offset, e))?;
+                value.kind = match result {
+                    Value::Integer(value) => E::Integer(value.to_string()),
+                    Value::Bool(value) => E::Bool(value),
+                    Value::Void => return Err((*offset, "comptime needs a value".into())),
+                };
+            }
+            E::Not(inner)
+            | E::Unary(_, inner)
+            | E::Convert(_, _, inner)
+            | E::ConvertedLiteral(_, inner, _)
+            | E::Repeat(inner, _)
+            | E::Field(inner, _)
+            | E::Borrow(inner)
+            | E::Deref(inner)
+            | E::Discard(inner)
+            | E::Reference(inner, _) => self.rewrite(inner)?,
+            E::Binary(_, a, b) | E::Assign(a, b) | E::Index(a, b, _) | E::SliceIndex(a, b) => {
+                self.rewrite(a)?;
+                self.rewrite(b)?;
+            }
+            E::Call(_, args) | E::Numeric(_, args) | E::Memory(_, args) => {
+                for arg in args {
+                    self.rewrite(arg)?;
+                }
+            }
+            E::Aggregate(fields) => {
+                for (_, field) in fields {
+                    self.rewrite(field)?;
+                }
+            }
+            E::Variant(_, Some(inner)) => self.rewrite(inner)?,
+            E::Try(inner, _, cleanup) => {
+                self.rewrite(inner)?;
+                self.rewrite_statements(cleanup)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn expression(
+        &mut self,
+        expression: &Expression,
+        locals: &mut BTreeMap<usize, Value>,
+    ) -> Result<Value, String> {
+        self.tick()?;
+        let value = match &expression.kind {
+            E::Bool(value) => Value::Bool(*value),
+            E::Integer(value) => Value::Integer(value.parse().map_err(|_| "invalid comptime integer")?),
+            E::Void => Value::Void,
+            E::Local(id) => locals.get(id).cloned().ok_or("comptime cannot read runtime locals")?,
+            E::Comptime(inner, _) => self.expression(inner, locals)?,
+            E::Not(inner) => Value::Bool(!self.boolean(inner, locals)?),
+            E::Unary(operator, inner) => {
+                let Value::Integer(value) = self.expression(inner, locals)? else { return Err("comptime unary operation needs an integer".into()); };
+                                Value::Integer(match operator.as_str() {
+                    "-" => -value,
+                    "~" => if let Type::Integer(integer) = expression.ty && !integer.signed { ((BigInt::from(1) << integer.bits) - 1) ^ value } else { !value },
+                    _ => return Err("unsupported comptime unary operation".into()),
+                })
+            }
+            E::Binary(operator, left, right) => {
+                let operand_type = left.ty;
+                let left = self.expression(left, locals)?;
+                if operator == "&&" && matches!(left, Value::Bool(false)) { return Ok(Value::Bool(false)); }
+                if operator == "||" && matches!(left, Value::Bool(true)) { return Ok(Value::Bool(true)); }
+                let right = self.expression(right, locals)?;
+                self.binary(operator, left, right, operand_type)?
+            }
+            E::Assign(place, value) => {
+                let E::Local(id) = place.kind else { return Err("comptime assignment needs a scalar local".into()); };
+                let value = self.expression(value, locals)?;
+                locals.insert(id, value.clone());
+                value
+            }
+            E::Call(id, args) => {
+                if self.depth >= 128 { return Err("comptime call depth limit exceeded (128)".into()); }
+                let function = &self.program.functions[*id];
+                if !matches!(function.result, Type::Bool | Type::Integer(_) | Type::Void) || function.parameters.iter().any(|(_, ty)| !matches!(ty, Type::Bool | Type::Integer(_))) {
+                    return Err("comptime function requires scalar parameters and result".into());
+                }
+                let mut frame = BTreeMap::new();
+                for ((id, _), arg) in function.parameters.iter().zip(args) { frame.insert(*id, self.expression(arg, locals)?); }
+                self.depth += 1;
+                let result = self.statements(&function.body, &mut frame);
+                self.depth -= 1;
+                match result? { Flow::Return(value) => value, Flow::Next if function.result == Type::Void => Value::Void, _ => return Err("comptime function did not return".into()) }
+            }
+            _ => return Err("operation is not eligible for comptime; native calls, memory effects and non-scalar values are unavailable".into()),
+        };
+        self.range(value, expression.ty)
+    }
+
+    fn range(&self, value: Value, ty: Type) -> Result<Value, String> {
+        if let (Value::Integer(value), Type::Integer(integer)) = (&value, ty) {
+            let magnitude = BigInt::from(1) << (integer.bits - u8::from(integer.signed));
+            let minimum = if integer.signed {
+                -&magnitude
+            } else {
+                BigInt::from(0)
+            };
+            if value < &minimum || value >= &magnitude {
+                return Err(format!("comptime integer overflow for {}", integer.name()));
+            }
+        }
+        Ok(value)
+    }
+
+    fn boolean(
+        &mut self,
+        value: &Expression,
+        locals: &mut BTreeMap<usize, Value>,
+    ) -> Result<bool, String> {
+        match self.expression(value, locals)? {
+            Value::Bool(value) => Ok(value),
+            _ => Err("comptime condition needs bool".into()),
+        }
+    }
+
+    fn binary(
+        &self,
+        op: &str,
+        left: Value,
+        right: Value,
+        operand_type: Type,
+    ) -> Result<Value, String> {
+        match (left, right) {
+            (Value::Bool(a), Value::Bool(b)) => Ok(Value::Bool(match op {
+                "&&" => a && b,
+                "||" => a || b,
+                "==" => a == b,
+                "!=" => a != b,
+                _ => return Err("unsupported comptime boolean operation".into()),
+            })),
+            (Value::Integer(a), Value::Integer(b)) => {
+                let comparison = match op {
+                    "==" => Some(a == b),
+                    "!=" => Some(a != b),
+                    "<" => Some(a < b),
+                    "<=" => Some(a <= b),
+                    ">" => Some(a > b),
+                    ">=" => Some(a >= b),
+                    _ => None,
+                };
+                if let Some(value) = comparison {
+                    return Ok(Value::Bool(value));
+                }
+                Ok(Value::Integer(match op {
+                    "+" => a + b,
+                    "-" => a - b,
+                    "*" => a * b,
+                    "/" | "%" if b == BigInt::from(0) => {
+                        return Err("comptime division by zero".into());
+                    }
+                    "/" => a / b,
+                    "%" => a % b,
+                    "&" => a & b,
+                    "|" => a | b,
+                    "^" => a ^ b,
+                    "<<" | ">>" => {
+                        let Type::Integer(integer) = operand_type else {
+                            return Err("shift needs integer type".into());
+                        };
+                        let count = usize::try_from(&b)
+                            .ok()
+                            .filter(|n| *n < usize::from(integer.bits))
+                            .ok_or("invalid comptime shift count")?;
+                        if op == "<<" { a << count } else { a >> count }
+                    }
+                    _ => return Err("unsupported comptime integer operation".into()),
+                }))
+            }
+            _ => Err("comptime operand types do not match".into()),
+        }
+    }
+
+    fn statements(
+        &mut self,
+        statements: &[S],
+        locals: &mut BTreeMap<usize, Value>,
+    ) -> Result<Flow, String> {
+        for statement in statements {
+            self.tick()?;
+            let flow = match statement {
+                S::Local(id, value) => {
+                    let value = self.expression(value, locals)?;
+                    locals.insert(*id, value);
+                    Flow::Next
+                }
+                S::Uninitialized(_, _) => Flow::Next,
+                S::Expression(value) => {
+                    self.expression(value, locals)?;
+                    Flow::Next
+                }
+                S::Return { value, cleanup } => {
+                    if !cleanup.normal.is_empty() || !cleanup.error.is_empty() {
+                        return Err("deferred effects are unavailable in comptime".into());
+                    }
+                    Flow::Return(if let Some(value) = value {
+                        self.expression(value, locals)?
+                    } else {
+                        Value::Void
+                    })
+                }
+                S::If(condition, yes, no) => {
+                    if self.boolean(condition, locals)? {
+                        self.statements(yes, locals)?
+                    } else {
+                        self.statements(no, locals)?
+                    }
+                }
+                S::While(condition, body) => {
+                    loop {
+                        if !self.boolean(condition, locals)? {
+                            break;
+                        }
+                        match self.statements(body, locals)? {
+                            Flow::Return(value) => return Ok(Flow::Return(value)),
+                            Flow::Break => break,
+                            _ => {}
+                        }
+                    }
+                    Flow::Next
+                }
+                S::Block(body) => self.statements(body, locals)?,
+                S::Break => Flow::Break,
+                S::Continue => Flow::Continue,
+                _ => return Err("statement is not eligible for scalar comptime execution".into()),
+            };
+            if !matches!(flow, Flow::Next) {
+                return Ok(flow);
+            }
+        }
+        Ok(Flow::Next)
+    }
+}

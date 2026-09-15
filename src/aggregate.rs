@@ -859,7 +859,7 @@ impl Types {
 pub fn length(token: &Token) -> Result<usize> {
     let integer = crate::arithmetic::integer::Integer {
         signed: false,
-        bits: usize::BITS as u8,
+        bits: crate::comptime::settings().pointer_bits,
         index: true,
     };
     crate::check::integer(&token.text, token.offset, integer)?

@@ -17,7 +17,7 @@ impl Integer {
         if matches!(name, "isize" | "usize") {
             return Some(Self {
                 signed,
-                bits: usize::BITS as u8,
+                bits: crate::comptime::settings().pointer_bits,
                 index: true,
             });
         }

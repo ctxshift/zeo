@@ -70,7 +70,7 @@ impl Type {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Program {
     pub types: crate::aggregate::Types,
     pub functions: Vec<Function>,
@@ -85,7 +85,7 @@ pub struct DispatchBinding {
     pub receiver: bool,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Function {
     pub offset: usize,
     pub symbol: String,
@@ -97,7 +97,7 @@ pub struct Function {
     pub body: Vec<Statement>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub enum Statement {
     Local(usize, Expression),
     Uninitialized(usize, Type),
@@ -114,13 +114,13 @@ pub enum Statement {
     Match(Expression, Vec<Arm>),
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct ExitCleanup {
     pub normal: Vec<Statement>,
     pub error: Vec<Statement>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Arm {
     pub tag: Option<usize>,
     pub bindings: Vec<(usize, usize, Type)>,
@@ -128,17 +128,18 @@ pub struct Arm {
     pub body: Vec<Statement>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Expression {
     pub ty: Type,
     pub kind: ExpressionKind,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub enum ExpressionKind {
     Bool(bool),
     Integer(String),
     Float(u64),
+    Comptime(Box<Expression>, usize),
     Void,
     Local(usize),
     Not(Box<Expression>),
@@ -237,11 +238,13 @@ struct Checker<'a> {
 
 pub fn check(project: &Project) -> std::result::Result<Program, crate::diagnostics::Failure> {
     let expanded = crate::generics::expand(project)?;
-    if let Some(expanded) = expanded {
-        check_expanded(&expanded.project, expanded.types)
+    let mut program = if let Some(expanded) = expanded {
+        check_expanded(&expanded.project, expanded.types)?
     } else {
-        check_expanded(project, crate::aggregate::Types::default())
-    }
+        check_expanded(project, crate::aggregate::Types::default())?
+    };
+    crate::comptime::evaluate(&mut program, project)?;
+    Ok(program)
 }
 
 pub(crate) fn check_expanded(
@@ -925,7 +928,7 @@ impl Checker<'_> {
             value,
             Some(Type::Integer(Integer {
                 signed: false,
-                bits: usize::BITS as u8,
+                bits: crate::comptime::settings().pointer_bits,
                 index: true,
             })),
         )?;
@@ -1149,6 +1152,53 @@ impl Checker<'_> {
         expected: Option<Type>,
     ) -> Result<Expression> {
         let offset = value.token.offset;
+        if let E::Call(callee, arguments) = &value.kind {
+            if callee.token.text == "comptime.pointer_bits"
+                || callee.token.text.starts_with("comptime.input.")
+            {
+                if !arguments.is_empty() {
+                    return Err(Diagnostic::new(
+                        offset,
+                        "comptime property expects no arguments",
+                    ));
+                }
+                let text = if callee.token.text == "comptime.pointer_bits" {
+                    crate::comptime::settings().pointer_bits.to_string()
+                } else {
+                    let name = &callee.token.text[15..];
+                    crate::comptime::settings().inputs.get(name).ok_or_else(|| Diagnostic::new(offset, format!("undeclared comptime input '{name}'; declare it with --comptime-input NAME=FILE")))?.trim().to_owned()
+                };
+                return self.expression_with(
+                    &syntax::Expression {
+                        token: Token {
+                            text,
+                            ..value.token.clone()
+                        },
+                        kind: E::Literal,
+                    },
+                    expected,
+                );
+            }
+            if callee.token.text == "comptime.eval" {
+                if arguments.len() != 1 {
+                    return Err(Diagnostic::new(
+                        offset,
+                        "comptime.eval expects one expression",
+                    ));
+                }
+                let inner = self.expression_with(&arguments[0], expected)?;
+                if !matches!(inner.ty, Type::Bool | Type::Integer(_)) {
+                    return Err(Diagnostic::new(
+                        offset,
+                        "comptime currently returns an integer or boolean",
+                    ));
+                }
+                return Ok(Expression {
+                    ty: inner.ty,
+                    kind: ExpressionKind::Comptime(Box::new(inner), offset),
+                });
+            }
+        }
         if let E::Call(callee, arguments) = &value.kind {
             if let Some(name) = callee.token.text.strip_prefix("arena.") {
                 return self.region_operation(true, name, arguments, &value.token);

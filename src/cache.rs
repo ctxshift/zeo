@@ -82,8 +82,13 @@ impl Cache {
             .map(|s| (&s.logical, &s.module, &s.imports, &s.text))
             .collect();
         let key = fingerprint::bytes(
-            &serde_json::to_vec(&(&self.compiler, &project.entry, inputs))
-                .map_err(|e| e.to_string())?,
+            &serde_json::to_vec(&(
+                &self.compiler,
+                &project.entry,
+                inputs,
+                crate::comptime::settings(),
+            ))
+            .map_err(|e| e.to_string())?,
         );
         let path = self.root.join("checked").join(format!("{key}.json"));
         if let Ok(bytes) = std::fs::read(&path)

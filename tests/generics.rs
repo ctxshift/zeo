@@ -888,3 +888,168 @@ fn invalidates_generic_dependencies_and_erases_lifetime_names() {
         );
     }
 }
+
+#[test]
+fn evaluates_typed_functions_at_compile_time() {
+    let workspace = Workspace::new();
+    let result = workspace.compile(
+        r#"
+fn sum(n: i32) -> i32 {
+    var total = 0;
+    var i = 0;
+    while i < n { total = total + i; i = i + 1; }
+    return total;
+}
+fn main() -> i32 { return comptime.eval(sum(7)) + 21; }
+"#,
+        "build",
+    );
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        Command::new(workspace.0.join("out.exe"))
+            .status()
+            .unwrap()
+            .code(),
+        Some(42)
+    );
+}
+
+#[test]
+fn tracks_comptime_inputs_targets_and_execution_limits() {
+    let workspace = Workspace::new();
+    let source = workspace.0.join("main.lang");
+    let input = workspace.0.join("answer.txt");
+    std::fs::write(&input, "10").unwrap();
+    std::fs::write(&source, "fn calculate() -> i32 { return comptime.input.answer() + comptime.pointer_bits(); } fn main() -> i32 { return comptime.eval(calculate()); }").unwrap();
+    let build = |bits: &str, options: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(workspace.0.join("out.exe"))
+            .args(["--target-pointer-bits", bits, "--comptime-input"])
+            .arg(format!("answer={}", input.display()))
+            .args(options)
+            .output()
+            .unwrap()
+    };
+    for (bits, contents, expected) in [("32", "10", 42), ("64", "10", 74), ("64", "11", 75)] {
+        std::fs::write(&input, contents).unwrap();
+        let output = build(bits, &[]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            Command::new(workspace.0.join("out.exe"))
+                .status()
+                .unwrap()
+                .code(),
+            Some(expected)
+        );
+    }
+    for (option, expected) in [
+        ("--comptime-steps", "step limit"),
+        ("--comptime-memory", "memory limit"),
+        ("--comptime-ms", "time limit"),
+    ] {
+        let output = build("64", &[option, "0"]);
+        assert!(
+            !output.status.success() && String::from_utf8_lossy(&output.stderr).contains(expected),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            Command::new(workspace.0.join("out.exe"))
+                .status()
+                .unwrap()
+                .code(),
+            Some(75)
+        );
+    }
+    assert!(build("64", &[]).status.success());
+}
+
+#[test]
+fn rejects_invalid_comptime_arithmetic_and_runtime_effects() {
+    for (source, expected) in [
+        (
+            "fn bad(x: u8) -> u8 { return x + 1; } fn main() -> i32 { const value = comptime.eval(bad(255)); return 0; }",
+            "overflow",
+        ),
+        (
+            "fn bad(x: i32) -> i32 { return 1 / x; } fn main() -> i32 { return comptime.eval(bad(0)); }",
+            "division by zero",
+        ),
+        (
+            "fn bad() -> i32 { return bad(); } fn main() -> i32 { return comptime.eval(bad()); }",
+            "call depth limit",
+        ),
+        (
+            "fn bad() -> i32 { while true {} return 0; } fn main() -> i32 { return comptime.eval(bad()); }",
+            "limit exceeded",
+        ),
+        (
+            "fn main() -> i32 { const x = 42; return comptime.eval(x); }",
+            "runtime locals",
+        ),
+        (
+            "fn main() -> i32 { return comptime.input.secret(); }",
+            "undeclared comptime input",
+        ),
+        (
+            "fn native() -> i32 { return num.wrapping_add(41, 1); } fn main() -> i32 { return comptime.eval(native()); }",
+            "not eligible",
+        ),
+    ] {
+        let workspace = Workspace::new();
+        let output = workspace.compile(source, "emit-c");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && error.contains(expected),
+            "expected {expected}: {error}"
+        );
+    }
+}
+
+#[test]
+fn preserves_comptime_integer_widths_and_short_circuiting() {
+    let workspace = Workspace::new();
+    let output = workspace.compile(
+        r#"
+fn inverse(x: u8) -> u8 { return ~x; }
+fn remainder(x: i8) -> i8 { return x % -1; }
+fn safe(x: i32) -> bool { return x == 0 || 1 / x == 1; }
+fn main() -> i32 {
+    if comptime.eval(inverse(0)) != 255 { return 1; }
+    if comptime.eval(remainder(-128)) != 0 { return 2; }
+    if !comptime.eval(safe(0)) { return 3; }
+    return 42;
+}
+"#,
+        "build",
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        Command::new(workspace.0.join("out.exe"))
+            .status()
+            .unwrap()
+            .code(),
+        Some(42)
+    );
+    let bad = workspace.compile("fn shift(x: u8, n: i32) -> u8 { return x >> n; } fn main() -> i32 { const x = comptime.eval(shift(1, 8)); return 0; }", "emit-c");
+    assert!(
+        !bad.status.success() && String::from_utf8_lossy(&bad.stderr).contains("shift count"),
+        "{}",
+        String::from_utf8_lossy(&bad.stderr)
+    );
+}

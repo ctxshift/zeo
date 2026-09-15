@@ -1153,7 +1153,7 @@ impl Parser {
                 kind: ExpressionKind::Literal,
             },
             text if text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-                && !reserved(text) =>
+                && (!reserved(text) || text == "comptime") =>
             {
                 Expression {
                     token,

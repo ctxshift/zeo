@@ -1,0 +1,83 @@
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
+
+#[derive(serde::Serialize)]
+pub struct Settings {
+    pub pointer_bits: u8,
+    pub steps: u64,
+    pub memory: u64,
+    pub milliseconds: u64,
+    pub inputs: BTreeMap<String, String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            pointer_bits: usize::BITS as u8,
+            steps: 100_000,
+            memory: 16 * 1024 * 1024,
+            milliseconds: 1000,
+            inputs: BTreeMap::new(),
+        }
+    }
+}
+
+static SETTINGS: OnceLock<Settings> = OnceLock::new();
+
+pub fn settings() -> &'static Settings {
+    SETTINGS.get_or_init(Settings::default)
+}
+
+pub fn configure(settings: Settings) -> Result<(), String> {
+    SETTINGS
+        .set(settings)
+        .map_err(|_| "comptime settings already configured".into())
+}
+
+impl Settings {
+    pub fn option(&mut self, name: &str, value: &std::ffi::OsStr) -> Result<(), String> {
+        let value = value.to_str().ok_or("comptime options must be UTF-8")?;
+        if name == "--comptime-input" {
+            let (name, path) = value
+                .split_once('=')
+                .ok_or("--comptime-input expects NAME=FILE")?;
+            if name.is_empty()
+                || !name.bytes().enumerate().all(|(i, b)| {
+                    b == b'_' || b.is_ascii_alphabetic() || (i > 0 && b.is_ascii_digit())
+                })
+            {
+                return Err("comptime input needs an identifier".into());
+            }
+            use std::io::Read;
+            let mut contents = String::new();
+            std::fs::File::open(path)
+                .map_err(|e| format!("comptime input {name}: {e}"))?
+                .take(4097)
+                .read_to_string(&mut contents)
+                .map_err(|e| e.to_string())?;
+            if contents.len() > 4096 {
+                return Err("comptime input exceeds 4096 bytes".into());
+            }
+            if self.inputs.insert(name.into(), contents).is_some() {
+                return Err(format!("duplicate comptime input '{name}'"));
+            }
+            return Ok(());
+        }
+        let number: u64 = value
+            .parse()
+            .map_err(|_| format!("{name} expects a nonnegative integer"))?;
+        match name {
+            "--target-pointer-bits" if matches!(number, 16 | 32 | 64) => {
+                self.pointer_bits = number as u8
+            }
+            "--target-pointer-bits" => {
+                return Err("target pointer bits must be 16, 32 or 64".into());
+            }
+            "--comptime-steps" => self.steps = number,
+            "--comptime-memory" => self.memory = number,
+            "--comptime-ms" => self.milliseconds = number,
+            _ => return Err("unknown comptime option".into()),
+        }
+        Ok(())
+    }
+}

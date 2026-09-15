@@ -3,6 +3,7 @@ mod arithmetic;
 mod c;
 mod cache;
 mod check;
+mod comptime;
 mod config;
 mod diagnostics;
 mod fingerprint;
@@ -78,9 +79,23 @@ fn run() -> Result<(), diagnostics::Failure> {
     let mut target = None;
     let mut profile_name = String::from("debug");
     let mut runtime_checks = None;
+    let mut comptime = comptime::config::Settings::default();
     let mut index = 4;
     while index < args.len() {
-        if args[index] == "--explain" {
+        if matches!(
+            args[index].to_str(),
+            Some(
+                "--target-pointer-bits"
+                    | "--comptime-steps"
+                    | "--comptime-memory"
+                    | "--comptime-ms"
+                    | "--comptime-input"
+            )
+        ) && index + 1 < args.len()
+        {
+            comptime.option(args[index].to_str().unwrap(), &args[index + 1])?;
+            index += 1;
+        } else if args[index] == "--explain" {
             explain = true;
         } else if args[index] == "--diagnostic-format=json"
             || args[index] == "--diagnostic-format=human"
@@ -123,6 +138,7 @@ fn run() -> Result<(), diagnostics::Failure> {
         }
         index += 1;
     }
+    comptime::config::configure(comptime)?;
     let manifest = if source_path.extension().is_some_and(|e| e == "toml") {
         Some(config::Manifest::load(source_path)?)
     } else {

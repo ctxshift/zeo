@@ -247,7 +247,7 @@ fn byte() -> Type {
 fn index_type() -> Type {
     Type::Integer(crate::arithmetic::integer::Integer {
         signed: false,
-        bits: usize::BITS as u8,
+        bits: crate::comptime::settings().pointer_bits,
         index: true,
     })
 }
