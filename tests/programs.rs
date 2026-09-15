@@ -6,6 +6,162 @@ use std::time::{Duration, Instant};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 #[test]
+fn builds_locked_versions_and_editable_dependencies() {
+    let workspace = Workspace::new();
+    let root = workspace.write("app/package.toml", "manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = ''\n[dependencies]\nold = { registry = 'team', package = 'codec', version = '1.0.0' }\nlatest = { registry = 'team', package = 'codec', version = '2.0.0' }\nlocal = { path = '../local' }\n");
+    workspace.write("app/src/main.lang", "use old; use latest; use local; fn main() -> i32 { if old.value() == 1 && latest.value() == 2 { return local.answer(); } return 0; }");
+    workspace.write(
+        "local/package.toml",
+        "manifest-version = 1\n[package]\nname = 'local'\nversion = '0.1.0'\nsource-root = 'src'\n",
+    );
+    workspace.write(
+        "local/src/local.lang",
+        "pub fn answer() -> i32 { return 42; }",
+    );
+    for (version, value) in [("1.0.0", 1), ("2.0.0", 2)] {
+        workspace.write(&format!("packages/team/codec/{version}/package.toml"), &format!("manifest-version = 1\n[package]\nname = 'codec'\nversion = '{version}'\nsource-root = 'src'\n"));
+        workspace.write(
+            &format!("packages/team/codec/{version}/src/codec.lang"),
+            &format!("pub fn value() -> i32 {{ return {value}; }}"),
+        );
+    }
+    let package_cache = workspace.0.join("packages");
+    workspace.write(
+        "packages/team/codec/1.0.0/src/assets.lang/metadata.txt",
+        "data",
+    );
+    let lock = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        .arg("lock")
+        .arg(&root)
+        .arg("--package-cache")
+        .arg(&package_cache)
+        .output()
+        .unwrap();
+    assert!(
+        lock.status.success(),
+        "{}",
+        String::from_utf8_lossy(&lock.stderr)
+    );
+    let lock_path = workspace.0.join("app/package.lock");
+    let locked = std::fs::read(&lock_path).unwrap();
+    let build = || {
+        Command::new(env!("CARGO_BIN_EXE_chalk"))
+            .arg("build")
+            .arg(&root)
+            .arg("-o")
+            .arg(workspace.executable())
+            .arg("--package-cache")
+            .arg(&package_cache)
+            .args(["--locked", "--explain"])
+            .output()
+            .unwrap()
+    };
+    let first = build();
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    assert_eq!(workspace.run().code(), Some(42));
+    workspace.write(
+        "local/src/local.lang",
+        "pub fn answer() -> i32 { return 43; }",
+    );
+    let edited = build();
+    assert!(
+        edited.status.success(),
+        "{}",
+        String::from_utf8_lossy(&edited.stderr)
+    );
+    let reasons = String::from_utf8_lossy(&edited.stderr);
+    if !reasons.contains("reuse disabled") {
+        assert!(
+            reasons
+                .lines()
+                .any(|line| line.contains("object ") && line.contains("/main.lang: reused")),
+            "{reasons}"
+        );
+    }
+    assert_eq!(workspace.run().code(), Some(43));
+    assert_eq!(std::fs::read(&lock_path).unwrap(), locked);
+    workspace.write(
+        "packages/team/codec/2.0.0/src/codec.lang",
+        "pub fn value() -> i32 { return 99; }",
+    );
+    let tampered = build();
+    assert!(!tampered.status.success());
+    assert!(String::from_utf8_lossy(&tampered.stderr).contains("integrity"));
+    assert_eq!(std::fs::read(&lock_path).unwrap(), locked);
+    std::fs::remove_file(workspace.0.join("packages/team/codec/1.0.0/package.toml")).unwrap();
+    let missing = build();
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("missing locked package"));
+}
+
+#[test]
+fn rejects_package_cycles_and_stale_alias_resolution() {
+    let workspace = Workspace::new();
+    let base = "manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = ''\n";
+    let manifest = workspace.write(
+        "app/package.toml",
+        &format!("{base}[dependencies]\nsupport = {{ path = '../support' }}\n"),
+    );
+    workspace.write(
+        "app/src/main.lang",
+        "use support; fn main() -> i32 { return support.answer(); }",
+    );
+    let support = "manifest-version = 1\n[package]\nname = 'support'\nversion = '0.1.0'\nsource-root = 'src'\n";
+    workspace.write(
+        "support/package.toml",
+        &format!("{support}[dependencies]\napp = {{ path = '../app' }}\n"),
+    );
+    workspace.write(
+        "support/src/support.lang",
+        "use app; pub fn answer() -> i32 { return 42; }",
+    );
+    let lock = || {
+        Command::new(env!("CARGO_BIN_EXE_chalk"))
+            .arg("lock")
+            .arg(&manifest)
+            .output()
+            .unwrap()
+    };
+    let cycle = lock();
+    assert!(!cycle.status.success());
+    assert!(
+        String::from_utf8_lossy(&cycle.stderr).contains("cross-package dependency/import cycle")
+    );
+    assert!(!workspace.0.join("app/package.lock").exists());
+    workspace.write("support/package.toml", support);
+    workspace.write(
+        "support/src/support.lang",
+        "pub fn answer() -> i32 { return 42; }",
+    );
+    let result = lock();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let original = std::fs::read(workspace.0.join("app/package.lock")).unwrap();
+    workspace.write(
+        "app/package.toml",
+        &format!("{base}[dependencies]\nrenamed = {{ path = '../support' }}\n"),
+    );
+    let stale = workspace.build(&manifest);
+    assert!(!stale.status.success());
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("differs from the lockfile"));
+    assert_eq!(
+        std::fs::read(workspace.0.join("app/package.lock")).unwrap(),
+        original
+    );
+    std::fs::remove_file(workspace.0.join("app/package.lock")).unwrap();
+    let missing = workspace.build(&manifest);
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("missing lockfile"));
+}
+
+#[test]
 fn builds_manifest_profiles_and_preserves_safety() {
     let workspace = Workspace::new();
     let manifest = workspace.write("package.toml", "manifest-version = 1\n[package]\nname = 'sample'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n");

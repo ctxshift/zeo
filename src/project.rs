@@ -8,6 +8,7 @@ pub struct Source {
     pub module: String,
     pub text: String,
     pub unit: syntax::Unit,
+    pub imports: BTreeMap<String, String>,
 }
 
 pub struct Project {
@@ -48,6 +49,8 @@ impl Project {
         };
         project.load_module(
             root,
+            None,
+            "",
             "",
             if input.is_dir() { None } else { Some(input) },
             &mut BTreeSet::new(),
@@ -55,28 +58,48 @@ impl Project {
         Ok(project)
     }
 
-    pub fn target(root: &Path, module: &str) -> Result<Self, String> {
+    pub fn target(graph: &crate::packages::Graph, module: &str) -> Result<Self, String> {
         let mut project = Self {
-            entry: module.into(),
+            entry: module_key(&graph.root, module),
             sources: Vec::new(),
             modules: BTreeMap::new(),
         };
-        project.load_module(root, module, None, &mut BTreeSet::new())?;
+        let root = &graph.packages[&graph.root].directory;
+        project.load_module(
+            root,
+            Some(graph),
+            &graph.root,
+            module,
+            None,
+            &mut BTreeSet::new(),
+        )?;
         Ok(project)
     }
 
     fn load_module(
         &mut self,
         root: &Path,
+        graph: Option<&crate::packages::Graph>,
+        package: &str,
         module: &str,
         single: Option<&Path>,
         visiting: &mut BTreeSet<String>,
     ) -> Result<(), String> {
-        if self.modules.contains_key(module) {
+        let key = module_key(package, module);
+        if visiting.contains(&key) {
+            return Err(format!("module import cycle involving '{module}'"));
+        }
+        if self.modules.contains_key(&key) {
             return Ok(());
         }
-        visiting.insert(module.into());
-        let directory = root.join(module.replace('.', "/"));
+        visiting.insert(key.clone());
+        let source_root = graph
+            .map(|graph| {
+                let node = &graph.packages[package];
+                node.directory.join(&node.manifest.package.source_root)
+            })
+            .unwrap_or_else(|| root.to_owned());
+        let directory = source_root.join(module.replace('.', "/"));
         let mut paths = if let Some(path) = single {
             vec![path.to_owned()]
         } else {
@@ -90,6 +113,28 @@ impl Project {
                 .collect()
         };
         paths.sort();
+        let published = graph.and_then(|graph| {
+            let node = &graph.packages[package];
+            node.payload.as_ref().map(|payload| (node, payload))
+        });
+        if let Some((node, payload)) = published {
+            let mut expected: Vec<_> = payload
+                .iter()
+                .filter(|(_, digest)| digest.as_str() != "directory")
+                .map(|(name, _)| node.directory.join(name))
+                .filter(|path| {
+                    path.parent() == Some(directory.as_path())
+                        && path.extension().is_some_and(|e| e == "lang")
+                })
+                .collect();
+            expected.sort();
+            if paths != expected {
+                return Err(format!(
+                    "{}: locked package source membership changed during resolution; retry",
+                    directory.display()
+                ));
+            }
+        }
         if paths.is_empty() {
             return Err(format!(
                 "{}: module has no .lang files",
@@ -100,6 +145,20 @@ impl Project {
         for path in paths {
             let text =
                 std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            if let Some((node, payload)) = published {
+                let relative = path
+                    .strip_prefix(&node.directory)
+                    .unwrap()
+                    .to_str()
+                    .ok_or("source path must be UTF-8")?
+                    .replace('\\', "/");
+                if payload.get(&relative) != Some(&crate::fingerprint::bytes(text.as_bytes())) {
+                    return Err(format!(
+                        "{}: locked package source integrity changed during resolution; retry",
+                        path.display()
+                    ));
+                }
+            }
             let unit = syntax::parse(&text).map_err(|e| e.render(&path, &text))?;
             let mut aliases = BTreeSet::new();
             for import in &unit.imports {
@@ -109,13 +168,6 @@ impl Project {
                             .render(&path, &text),
                     );
                 }
-                if visiting.contains(&import.path.text) {
-                    return Err(Diagnostic::new(
-                        import.path.offset,
-                        format!("module import cycle involving '{}'", import.path.text),
-                    )
-                    .render(&path, &text));
-                }
             }
             let file = self.sources.len();
             let filename = path
@@ -123,13 +175,14 @@ impl Project {
                 .unwrap()
                 .to_str()
                 .ok_or("source filename must be UTF-8")?;
-            let logical = format!("{module}/{filename}");
+            let logical = format!("{key}/{filename}");
             self.sources.push(Source {
                 path,
                 logical,
-                module: module.into(),
+                module: key.clone(),
                 text,
                 unit,
+                imports: BTreeMap::new(),
             });
             members.push(file);
         }
@@ -138,25 +191,40 @@ impl Project {
                 .unit
                 .imports
                 .iter()
-                .map(|i| (i.path.text.clone(), i.path.offset))
+                .map(|i| (i.path.text.clone(), i.path.offset, i.alias.text.clone()))
                 .collect();
-            for (name, offset) in imports {
-                self.load_module(root, &name, None, visiting)
+            for (name, offset, alias) in imports {
+                let (first, rest) = name.split_once('.').unwrap_or((&name, ""));
+                let dependency =
+                    graph.and_then(|graph| graph.packages[package].dependencies.get(first));
+                let (import_package, import_module) = if let Some(dependency) = dependency {
+                    (dependency.as_str(), rest)
+                } else {
+                    (package, name.as_str())
+                };
+                self.sources[file]
+                    .imports
+                    .insert(alias, module_key(import_package, import_module));
+                self.load_module(root, graph, import_package, import_module, None, visiting)
                     .map_err(|message| {
                         self.sources[file].diagnostic(Diagnostic::new(offset, message))
                     })?;
             }
         }
-        visiting.remove(module);
-        self.modules.insert(module.into(), members);
+        visiting.remove(&key);
+        self.modules.insert(key, members);
         Ok(())
     }
 }
 
 pub fn symbol(identity: &str) -> String {
-    let mut name = String::from("chalk_");
-    for byte in identity.bytes() {
-        name.push_str(&format!("{byte:02x}"));
+    format!("chalk_{}", crate::fingerprint::bytes(identity.as_bytes()))
+}
+
+fn module_key(package: &str, module: &str) -> String {
+    if package.is_empty() {
+        module.into()
+    } else {
+        format!("{package}:{module}")
     }
-    name
 }

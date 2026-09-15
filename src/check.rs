@@ -197,7 +197,7 @@ pub fn check(project: &Project) -> std::result::Result<Program, String> {
                     }
                 }
                 for import in &source.unit.imports {
-                    if project.sources[other_file].module == import.path.text {
+                    if project.sources[other_file].module == source.imports[&import.alias.text] {
                         let name = format!("{}.{}", import.alias.text, other.name.text);
                         if other.visibility == Visibility::Public {
                             visible.insert(name, signatures[id].clone());

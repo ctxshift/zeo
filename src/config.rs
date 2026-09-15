@@ -5,12 +5,25 @@ use std::path::{Path, PathBuf};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Manifest {
+    #[serde(skip)]
+    pub fingerprint: String,
     pub manifest_version: u32,
     pub package: Package,
+    #[serde(default)]
+    pub dependencies: BTreeMap<String, Dependency>,
     #[serde(default)]
     pub targets: BTreeMap<String, Target>,
     #[serde(default)]
     profiles: BTreeMap<String, ProfileOverrides>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Dependency {
+    pub path: Option<PathBuf>,
+    pub registry: Option<String>,
+    pub package: Option<String>,
+    pub version: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -64,13 +77,14 @@ impl Profile {
 impl Manifest {
     pub fn load(path: &Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let manifest: Self = toml::from_str(&text).map_err(|e| {
+        let mut manifest: Self = toml::from_str(&text).map_err(|e| {
             crate::syntax::Diagnostic::new(e.span().map_or(0, |s| s.start), e.message())
                 .render(path, &text)
         })?;
         manifest
             .validate()
             .map_err(|e| format!("{}: {e}", path.display()))?;
+        manifest.fingerprint = crate::fingerprint::bytes(text.as_bytes());
         Ok(manifest)
     }
 
@@ -82,6 +96,47 @@ impl Manifest {
             return Err("package name and version must be nonempty".into());
         }
         relative_path(&self.package.source_root)?;
+        for (alias, dependency) in &self.dependencies {
+            if alias.contains('.') || module_path(alias).is_err() || alias.is_empty() {
+                return Err(format!("invalid dependency alias '{alias}'"));
+            }
+            match (
+                &dependency.path,
+                &dependency.registry,
+                &dependency.package,
+                &dependency.version,
+            ) {
+                (Some(path), None, None, None) if !path.as_os_str().is_empty() => {}
+                (None, Some(registry), Some(package), Some(version)) => {
+                    for part in [registry, package] {
+                        if part.is_empty()
+                            || !part
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                        {
+                            return Err(format!("invalid published source component '{part}'"));
+                        }
+                    }
+                    let parts: Vec<_> = version.split('.').collect();
+                    if parts.len() != 3
+                        || parts.iter().any(|part| {
+                            part.is_empty()
+                                || !part.bytes().all(|b| b.is_ascii_digit())
+                                || (part.len() > 1 && part.starts_with('0'))
+                        })
+                    {
+                        return Err(
+                            "published versions must be exact major.minor.patch versions".into(),
+                        );
+                    }
+                }
+                _ => {
+                    return Err(format!(
+                        "dependency '{alias}' must select either path or registry/package/version"
+                    ));
+                }
+            }
+        }
         for target in self.targets.values() {
             if target.kind != "executable" {
                 return Err(format!("unsupported target kind '{}'", target.kind));

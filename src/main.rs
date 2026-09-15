@@ -3,6 +3,7 @@ mod cache;
 mod check;
 mod config;
 mod fingerprint;
+mod packages;
 mod project;
 mod syntax;
 mod toolchain;
@@ -18,6 +19,22 @@ fn main() {
 
 fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "lock") {
+        if args.len() != 2 && !(args.len() == 4 && args[2] == "--package-cache") {
+            return Err("usage: chalk lock MANIFEST [--package-cache DIR]".into());
+        }
+        let manifest = Path::new(&args[1]);
+        let package_cache = if args.len() == 4 {
+            PathBuf::from(&args[3])
+        } else {
+            manifest
+                .parent()
+                .unwrap_or(Path::new("."))
+                .join(".chalk-packages")
+        };
+        packages::Graph::load(manifest, &package_cache, true, false)?;
+        return Ok(());
+    }
     if args.len() < 4 || args[2] != "-o" || (args[0] != "build" && args[0] != "emit-c") {
         return Err(
             "usage: chalk <build|emit-c> SOURCE_OR_MANIFEST -o OUTPUT [--target NAME] [--profile NAME] [--cache-dir DIR] [--explain]".into(),
@@ -37,12 +54,22 @@ fn run() -> Result<(), String> {
         .unwrap_or(Path::new("."))
         .join(".chalk-cache");
     let mut explain = false;
+    let mut locked = false;
+    let mut package_cache = source_path
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join(".chalk-packages");
     let mut target = None;
     let mut profile_name = String::from("debug");
     let mut index = 4;
     while index < args.len() {
         if args[index] == "--explain" {
             explain = true;
+        } else if args[index] == "--locked" {
+            locked = true;
+        } else if args[index] == "--package-cache" && index + 1 < args.len() {
+            index += 1;
+            package_cache = PathBuf::from(&args[index]);
         } else if args[index] == "--cache-dir" && index + 1 < args.len() {
             index += 1;
             cache_directory = PathBuf::from(&args[index]);
@@ -79,12 +106,28 @@ fn run() -> Result<(), String> {
         config::Profile::named(&profile_name)?
     };
     let project = if let Some(manifest) = &manifest {
-        let root = source_path
-            .parent()
-            .unwrap_or(Path::new("."))
-            .join(&manifest.package.source_root);
-        project::Project::target(&root, &manifest.target(target.as_deref())?.root_module)?
+        let graph = packages::Graph::load(source_path, &package_cache, false, locked)?;
+        for package in graph.packages.values() {
+            if output.canonicalize().ok().is_some_and(|path| {
+                Some(path) == package.directory.join("package.toml").canonicalize().ok()
+            }) {
+                return Err("output must differ from package manifests".into());
+            }
+        }
+        if output.canonicalize().ok().is_some_and(|path| {
+            Some(path)
+                == source_path
+                    .with_file_name("package.lock")
+                    .canonicalize()
+                    .ok()
+        }) {
+            return Err("output must differ from the package lockfile".into());
+        }
+        project::Project::target(&graph, &manifest.target(target.as_deref())?.root_module)?
     } else {
+        if locked {
+            return Err("--locked requires a TOML manifest".into());
+        }
         if target.is_some() {
             return Err("--target requires a TOML manifest".into());
         }

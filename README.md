@@ -2,7 +2,7 @@
 
 The bootstrap parses and checks Chalk sources, lowers each source file to C11,
 and compiles and links a host executable. This implements Bees `lang-7` and
-`lang-8`, `lang-9`, and `lang-10` under [ADR 0012](docs/adr/0012-c-output-first.md) and
+`lang-8` through `lang-11` under [ADR 0012](docs/adr/0012-c-output-first.md) and
 [ADR 0013](docs/adr/0013-multi-file-modules-with-separate-compilation.md).
 
 ## Toolchain
@@ -175,6 +175,58 @@ cache for debugging. GCC embeds debug information in the executable.
 toolchain, and profile changes separately. Changed inputs cause checking or
 native work; an unchanged downstream C artifact can still preserve object reuse.
 Profile changes affect object/link fingerprints without changing type checking.
+
+### Locked source packages
+
+Manifest dependencies use file-local import aliases:
+
+```toml
+[dependencies]
+support = { path = "../support" }
+codec_v1 = { registry = "team", package = "codec", version = "1.0.0" }
+codec_v2 = { registry = "team", package = "codec", version = "2.0.0" }
+```
+
+`use support;` imports the dependency's source-root module; `use codec_v1.read
+as reader;` imports its `read` submodule. The leading dependency alias selects
+the package and takes precedence over a same-named local module. Only declared
+dependencies are available. Imported functions must be public.
+
+The bootstrap uses an **offline source store**. Install published payloads at
+`STORE/REGISTRY/PACKAGE/VERSION/package.toml`, with the manifest's source root
+beside it. Each dependency package has a `package.toml`; library packages may
+omit targets. Source names and versions must match their requested coordinates.
+Versions currently require exact `major.minor.patch` values; version ranges,
+registry network transport, and fetching are not yet implemented.
+
+```text
+chalk lock package.toml --package-cache STORE
+chalk build package.toml -o build/app.exe --package-cache STORE --locked
+```
+
+The default store is `.chalk-packages` beside the root manifest. `chalk lock`
+explicitly resolves the installed source graph and atomically writes
+`package.lock`. Builds never change resolution or access the network; a missing
+lock, missing installed dependency, changed alias/source relationship, or damaged
+published payload is an error. Every manifest with dependencies requires a lock;
+`--locked` also requires one for dependency-free manifests.
+
+The TOML lock records package source/name/version, dependency-alias edges,
+editable path relationships relative to the root package, and published payload
+SHA-256 integrity. Integrity covers relative file/directory names and bytes in
+`package.toml` and the complete source-root tree; links and external payload paths
+are rejected. Loaded published module membership and source bytes are checked
+against that snapshot before compilation. Published packages cannot depend on
+editable paths. Dependency cycles are rejected even before loading imports.
+
+Logical identities include the published source/name/version or the editable
+package's name and relative source relationship. Content hashes remain separate:
+ordinary editable source changes require no lock update and preserve declaration
+identities and unobserving caller objects. Two published versions have different
+symbol identities even when their declarations have the same names. Nominal user
+types are not implemented yet; they will use these package-qualified identities
+when their language slices land. Native symbols and artifact filenames use stable
+SHA-256 encodings of logical declaration identities, independent of cache paths.
 
 ## Implemented source subset
 

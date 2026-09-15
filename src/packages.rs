@@ -1,0 +1,335 @@
+use crate::{config::Manifest, fingerprint};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+pub struct Package {
+    pub manifest: Manifest,
+    pub directory: PathBuf,
+    pub dependencies: BTreeMap<String, String>,
+    pub payload: Option<BTreeMap<String, String>>,
+}
+
+pub struct Graph {
+    pub root: String,
+    pub packages: BTreeMap<String, Package>,
+}
+
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct Lock {
+    lock_version: u32,
+    root: String,
+    packages: Vec<LockedPackage>,
+}
+
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct LockedPackage {
+    id: String,
+    name: String,
+    version: String,
+    source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content_hash: Option<String>,
+    dependencies: BTreeMap<String, String>,
+}
+
+struct Resolver<'a> {
+    workspace: PathBuf,
+    cache: &'a Path,
+    graph: Graph,
+    records: BTreeMap<String, LockedPackage>,
+    visiting: BTreeSet<PathBuf>,
+    visited: BTreeMap<PathBuf, String>,
+}
+
+impl Graph {
+    pub fn load(
+        manifest: &Path,
+        cache: &Path,
+        update: bool,
+        require_lock: bool,
+    ) -> Result<Self, String> {
+        let manifest = manifest.canonicalize().map_err(|e| e.to_string())?;
+        let workspace = manifest.parent().unwrap().to_owned();
+        let lock_path = workspace.join("package.lock");
+        let saved = if !update && lock_path.exists() {
+            let text = std::fs::read_to_string(&lock_path).map_err(|e| e.to_string())?;
+            let saved: Lock =
+                toml::from_str(&text).map_err(|e| format!("{}: {e}", lock_path.display()))?;
+            if saved.lock_version != 1 {
+                return Err(format!("{}: unsupported lock-version", lock_path.display()));
+            }
+            Some(saved)
+        } else {
+            None
+        };
+        let root_manifest = Manifest::load(&manifest)?;
+        if !update && saved.is_none() && (require_lock || !root_manifest.dependencies.is_empty()) {
+            return Err(format!(
+                "{}: missing lockfile; run chalk lock explicitly before building dependencies",
+                lock_path.display()
+            ));
+        }
+        let mut resolver = Resolver {
+            workspace,
+            cache,
+            graph: Graph {
+                root: String::new(),
+                packages: BTreeMap::new(),
+            },
+            records: BTreeMap::new(),
+            visiting: BTreeSet::new(),
+            visited: BTreeMap::new(),
+        };
+        let root = resolver.package(&manifest, None)?;
+        resolver.graph.root = root.clone();
+        let actual = Lock {
+            lock_version: 1,
+            root,
+            packages: resolver.records.into_values().collect(),
+        };
+        if update {
+            let text = toml::to_string_pretty(&actual).map_err(|e| e.to_string())?;
+            crate::cache::publish(&lock_path, text.as_bytes())?;
+        } else if let Some(saved) = saved {
+            for record in &actual.packages {
+                if let Some(previous) = saved.packages.iter().find(|p| p.id == record.id)
+                    && previous.content_hash != record.content_hash
+                {
+                    return Err(format!(
+                        "locked package {} {} from {} failed content integrity verification; restore its locked source",
+                        record.name, record.version, record.source
+                    ));
+                }
+            }
+            if saved != actual {
+                return Err(format!(
+                    "{}: dependency resolution differs from the lockfile; run chalk lock explicitly to update it",
+                    lock_path.display()
+                ));
+            }
+        }
+        Ok(resolver.graph)
+    }
+}
+
+impl Resolver<'_> {
+    fn package(
+        &mut self,
+        manifest_path: &Path,
+        published: Option<(&str, &str, &str)>,
+    ) -> Result<String, String> {
+        let directory = manifest_path.parent().unwrap().canonicalize().map_err(|e| format!("{}: missing locked package source ({e}); populate the package cache explicitly", manifest_path.display()))?;
+        if !manifest_path.is_file() {
+            return Err(format!(
+                "{}: missing locked package manifest; populate the package cache explicitly",
+                manifest_path.display()
+            ));
+        }
+        if self.visiting.contains(&directory) {
+            return Err(format!(
+                "{}: cross-package dependency/import cycle",
+                manifest_path.display()
+            ));
+        }
+        if let Some(id) = self.visited.get(&directory) {
+            // Published instances must not acquire identity from a path alias.
+            let record = &self.records[id];
+            let expected = published.map(|(registry, _, _)| format!("registry:{registry}"));
+            if expected.as_deref().unwrap_or("path") != record.source {
+                return Err(
+                    "one package directory cannot represent different source identities".into(),
+                );
+            }
+            if published
+                .is_some_and(|(_, name, version)| name != record.name || version != record.version)
+            {
+                return Err("published package alias has inconsistent name/version".into());
+            }
+            return Ok(id.clone());
+        }
+        self.visiting.insert(directory.clone());
+        let manifest = Manifest::load(manifest_path)?;
+        let payload = if published.is_some() {
+            Some(content_payload(&directory, &manifest)?)
+        } else {
+            None
+        };
+        let (source, path, content_hash) = if let Some((registry, name, version)) = published {
+            if manifest.package.name != name || manifest.package.version != version {
+                return Err(format!(
+                    "{}: published package name/version does not match the requested source",
+                    manifest_path.display()
+                ));
+            }
+            (
+                format!("registry:{registry}"),
+                None,
+                Some(format!(
+                    "sha256:{}",
+                    fingerprint::bytes(
+                        &serde_json::to_vec(payload.as_ref().unwrap()).map_err(|e| e.to_string())?
+                    )
+                )),
+            )
+        } else {
+            (
+                String::from("path"),
+                Some(relative(&self.workspace, &directory)?),
+                None,
+            )
+        };
+        let identity = serde_json::to_vec(&(
+            &source,
+            &path,
+            &manifest.package.name,
+            if published.is_some() {
+                Some(&manifest.package.version)
+            } else {
+                None
+            },
+        ))
+        .map_err(|e| e.to_string())?;
+        let id = format!(
+            "{}@{}:{}",
+            manifest.package.name,
+            if published.is_some() {
+                manifest.package.version.as_str()
+            } else {
+                "editable"
+            },
+            fingerprint::bytes(&identity)
+        );
+        let mut dependencies = BTreeMap::new();
+        for (alias, dependency) in &manifest.dependencies {
+            let child = if let Some(path) = &dependency.path {
+                if published.is_some() {
+                    return Err(format!(
+                        "published package '{}' cannot depend on editable paths",
+                        manifest.package.name
+                    ));
+                }
+                self.package(&directory.join(path).join("package.toml"), None)?
+            } else {
+                let registry = dependency.registry.as_deref().unwrap();
+                let name = dependency.package.as_deref().unwrap();
+                let version = dependency.version.as_deref().unwrap();
+                let path = self
+                    .cache
+                    .join(registry)
+                    .join(name)
+                    .join(version)
+                    .join("package.toml");
+                self.package(&path, Some((registry, name, version)))?
+            };
+            dependencies.insert(alias.clone(), child);
+        }
+        self.records.insert(
+            id.clone(),
+            LockedPackage {
+                id: id.clone(),
+                name: manifest.package.name.clone(),
+                version: manifest.package.version.clone(),
+                source,
+                path,
+                content_hash,
+                dependencies: dependencies.clone(),
+            },
+        );
+        self.graph.packages.insert(
+            id.clone(),
+            Package {
+                manifest,
+                directory: directory.clone(),
+                dependencies,
+                payload,
+            },
+        );
+        self.visiting.remove(&directory);
+        self.visited.insert(directory, id.clone());
+        Ok(id)
+    }
+}
+
+fn relative(base: &Path, target: &Path) -> Result<String, String> {
+    let base: Vec<_> = base.components().collect();
+    let target: Vec<_> = target.components().collect();
+    let common = base.iter().zip(&target).take_while(|(a, b)| a == b).count();
+    if common == 0 {
+        return Err("editable packages must share the workspace filesystem root".into());
+    }
+    let mut result = PathBuf::new();
+    for _ in common..base.len() {
+        result.push("..");
+    }
+    for part in &target[common..] {
+        result.push(part.as_os_str());
+    }
+    if result.as_os_str().is_empty() {
+        result.push(".");
+    }
+    Ok(result
+        .to_str()
+        .ok_or("package paths must be UTF-8")?
+        .replace('\\', "/"))
+}
+
+// The supported package payload is its manifest and complete source-root tree.
+// Relative names and byte digests make integrity independent of cache location.
+fn content_payload(
+    directory: &Path,
+    manifest: &Manifest,
+) -> Result<BTreeMap<String, String>, String> {
+    let mut files = BTreeMap::new();
+    collect_content(directory, &directory.join("package.toml"), &mut files)?;
+    collect_content(
+        directory,
+        &directory.join(&manifest.package.source_root),
+        &mut files,
+    )?;
+    if files.get("package.toml") != Some(&manifest.fingerprint) {
+        return Err("package manifest changed during resolution; retry".into());
+    }
+    Ok(files)
+}
+
+fn collect_content(
+    root: &Path,
+    path: &Path,
+    files: &mut BTreeMap<String, String>,
+) -> Result<(), String> {
+    let metadata =
+        std::fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if metadata.file_type().is_symlink()
+        || !path
+            .canonicalize()
+            .map_err(|e| e.to_string())?
+            .starts_with(root)
+    {
+        return Err(format!(
+            "{}: published package payload must not contain links or external paths",
+            path.display()
+        ));
+    }
+    let name = path
+        .strip_prefix(root)
+        .unwrap()
+        .to_str()
+        .ok_or("package paths must be UTF-8")?
+        .replace('\\', "/");
+    if metadata.is_file() {
+        files.insert(name, fingerprint::file(path)?);
+    } else if metadata.is_dir() {
+        files.insert(name, String::from("directory"));
+        for entry in std::fs::read_dir(path).map_err(|e| e.to_string())? {
+            collect_content(root, &entry.map_err(|e| e.to_string())?.path(), files)?;
+        }
+    } else {
+        return Err("unsupported package payload file kind".into());
+    }
+    Ok(())
+}

@@ -70,7 +70,7 @@ impl Cache {
         let inputs: Vec<_> = project
             .sources
             .iter()
-            .map(|s| (&s.logical, &s.module, &s.text))
+            .map(|s| (&s.logical, &s.module, &s.imports, &s.text))
             .collect();
         let key = fingerprint::bytes(
             &serde_json::to_vec(&(&self.compiler, &project.entry, inputs))
@@ -336,7 +336,7 @@ fn integrity_path(path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-fn publish(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn publish(path: &Path, bytes: &[u8]) -> Result<(), String> {
     publish_with_permissions(path, bytes, None)
 }
 
