@@ -1,0 +1,26 @@
+{
+  "name": "zeo",
+  "displayName": "Zeo",
+  "description": "Syntax highlighting and editing support for the Zeo language.",
+  "version": "0.1.0",
+  "publisher": "ctxshift",
+  "license": "UNLICENSED",
+  "engines": { "vscode": "^1.90.0", "node": ">=22" },
+  "categories": ["Programming Languages"],
+  "repository": { "type": "git", "url": "https://github.com/ctxshift/zeo.git", "directory": "editors/vscode" },
+  "homepage": "https://zeolang.com",
+  "files": ["syntaxes/**", "language-configuration.json", "README.md"],
+  "contributes": {
+    "languages": [{ "id": "zeo", "aliases": ["Zeo", "zeo"], "extensions": [".lang"], "configuration": "./language-configuration.json" }],
+    "grammars": [{ "language": "zeo", "scopeName": "source.zeo", "path": "./syntaxes/zeo.tmLanguage.json" }]
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "package": "npm test && node -e \"require('node:fs').mkdirSync('dist', { recursive: true })\" && vsce package --no-dependencies --skip-license --out dist/zeo.vsix"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "4.0.0",
+    "vscode-oniguruma": "2.0.1",
+    "vscode-textmate": "9.3.2"
+  }
+}

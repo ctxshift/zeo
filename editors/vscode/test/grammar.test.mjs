@@ -1,0 +1,99 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import test from 'node:test';
+import textmate from 'vscode-textmate';
+import oniguruma from 'vscode-oniguruma';
+
+const require = createRequire(import.meta.url);
+const wasm = await readFile(require.resolve('vscode-oniguruma/release/onig.wasm'));
+await oniguruma.loadWASM(wasm.buffer.slice(wasm.byteOffset, wasm.byteOffset + wasm.byteLength));
+const grammarPath = new URL('../syntaxes/zeo.tmLanguage.json', import.meta.url);
+const registry = new textmate.Registry({
+  onigLib: Promise.resolve({
+    createOnigScanner: patterns => new oniguruma.OnigScanner(patterns),
+    createOnigString: text => new oniguruma.OnigString(text),
+  }),
+  loadGrammar: async scope => scope === 'source.zeo'
+    ? textmate.parseRawGrammar(await readFile(grammarPath, 'utf8'), grammarPath.pathname)
+    : null,
+});
+const grammar = await registry.loadGrammar('source.zeo');
+
+function tokenize(source) {
+  let state = textmate.INITIAL;
+  return source.split('\n').map(line => {
+    const result = grammar.tokenizeLine(line, state);
+    assert.equal(result.stoppedEarly, false);
+    state = result.ruleStack;
+    return result.tokens.map(token => ({
+      text: line.slice(token.startIndex, token.endIndex),
+      scopes: token.scopes,
+    }));
+  });
+}
+
+function expectScope(source, word, scope) {
+  const tokens = tokenize(source).flat();
+  assert.ok(tokens.some(token => token.text === word && token.scopes.includes(scope)),
+    `${JSON.stringify(word)} should have ${scope}: ${JSON.stringify(tokens)}`);
+}
+
+test('declarations, generics, lifetimes, and primitive widths', () => {
+  const source = "pub fn borrow<'a, T: Value>(value: &'a T) -> &'a T { return value; }";
+  expectScope(source, 'borrow', 'entity.name.function.zeo');
+  expectScope(source, "'a", 'entity.name.label.lifetime.zeo');
+  expectScope(source, 'return', 'keyword.control.zeo');
+  expectScope('fn    spaced() -> void {}', 'spaced', 'entity.name.function.zeo');
+  for (const type of ['i1', 'u7', 'i32', 'u99', 'i100', 'i119', 'u128', 'usize', 'f64', 'bool', 'void']) {
+    expectScope(`const x: ${type};`, type, 'support.type.primitive.zeo');
+  }
+  for (const name of ['i0', 'u129', 'i320', 'i32_suffix', 'falsehood']) {
+    assert.ok(tokenize(name).flat().every(token => token.scopes.length === 1));
+  }
+});
+
+test('schemas, generated functions, and generic calls', () => {
+  expectScope('schema Shape = reflect.fields(Source);', 'Shape', 'entity.name.type.zeo');
+  expectScope('comptime struct Packet = reflect.record(Shape);', 'Packet', 'entity.name.type.zeo');
+  expectScope('comptime fn total(value: &Packet) -> i32 = reflect.sum(Shape);', 'total', 'entity.name.function.zeo');
+  expectScope('score::<Packet, comptime 1>(&packet)', 'score', 'entity.name.function.call.zeo');
+  expectScope('reflect.fields(Source)', 'reflect', 'support.other.namespace.zeo');
+  expectScope('return Result<i32, AllocError>;', 'Result', 'support.type.zeo');
+});
+
+test('numeric bases, exponents, operators, and boundaries', () => {
+  for (const literal of ['0', '42', '1_024', '0xff', '0b1010', '0o755', '1.25', '1e3', '1.2e-3', '9E+10']) {
+    expectScope(`return ${literal};`, literal, 'constant.numeric.zeo');
+  }
+  expectScope('left >> right', '>>', 'keyword.operator.zeo');
+  assert.ok(tokenize('value42').flat().every(token => !token.scopes.includes('constant.numeric.zeo')));
+});
+
+test('comments mask syntax and recover across lines without nesting', () => {
+  const lines = tokenize("/* fn fake() -> i32\nstill /* comment */ const real = 42; // return false\nfn next<'a>() {} ");
+  assert.ok(lines[0].every(token => token.scopes.includes('comment.block.zeo')));
+  assert.ok(lines[1].some(token => token.text === 'const' && token.scopes.includes('storage.type.zeo')));
+  assert.ok(lines[1].some(token => token.text.includes('return false') && token.scopes.includes('comment.line.double-slash.zeo')));
+  assert.ok(lines[2].some(token => token.text === 'next' && token.scopes.includes('entity.name.function.zeo')));
+});
+
+test('repository examples tokenize completely and leave no open comment', async () => {
+  for (const name of ['region_owners.lang', 'generics_comptime.lang']) {
+    const source = await readFile(new URL(`../../../examples/${name}`, import.meta.url), 'utf8');
+    const lines = tokenize(`${source}\nfn sentinel() -> i32 { return 0; }`);
+    assert.ok(lines.at(-1).some(token => token.text === 'sentinel' && token.scopes.includes('entity.name.function.zeo')));
+    assert.ok(lines.flat().some(token => token.scopes.includes('constant.numeric.zeo')));
+  }
+});
+
+test('manifest and editing rules connect .lang files without closing lifetimes', async () => {
+  const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  const config = JSON.parse(await readFile(new URL('../language-configuration.json', import.meta.url), 'utf8'));
+  const rawGrammar = JSON.parse(await readFile(grammarPath, 'utf8'));
+  assert.equal(manifest.contributes.grammars[0].scopeName, rawGrammar.scopeName);
+  assert.deepEqual(manifest.contributes.languages[0].extensions, ['.lang']);
+  assert.equal(config.comments.lineComment, '//');
+  assert.ok(config.autoClosingPairs.every(pair => pair.open !== "'"));
+  assert.deepEqual("'borrow".match(new RegExp(config.wordPattern))?.[0], "'borrow");
+});

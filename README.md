@@ -18,6 +18,12 @@ schemas, generated records/functions, associated items and defaults, generic
 methods/operators, and compile-time evaluation. It exits with code 42 in debug
 and optimized builds, including with runtime checks disabled.
 
+## VS Code
+
+The [Zeo extension](editors/vscode/README.md) adds syntax highlighting, comment
+toggling, and bracket support for `.lang` files. Its README covers building and
+installing a local VSIX. It runs without Node or a Zeo compiler installation.
+
 ## Toolchain
 
 | Component | Bootstrap version |

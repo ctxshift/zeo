@@ -1,0 +1,10 @@
+[tools]
+node = "25.6.1"
+
+[tasks."editor:test"]
+description = "Test the Zeo VS Code grammar (run npm ci first)"
+run = "npm test"
+
+[tasks."editor:package"]
+description = "Test and package the Zeo VS Code extension"
+run = "npm run package"
