@@ -1,5 +1,7 @@
 # Language design interview
 
+Runtime safety policy update: [ADR-0035](adr/0035-explicit-unchecked-builds.md) supersedes the historical all-profile runtime-check requirement recorded below. Checks still default on; an explicit build-wide opt-out is independent of optimization and preserves compile-time checks and explicit numeric contracts.
+
 ## Status
 
 Decisions Q1–Q80 are accepted at the policy level. The 0.1 design package is ready for shared-understanding review; confirmation has not yet been recorded. Q78 authorizes a reviewable specification draft, not compiler implementation. The working codename is temporary. Round summaries preserve the order of agreement; later rounds settle some questions described as open in earlier rounds. See design-overview.md for a consolidated account and language-spec-draft.md for the candidate specification and its companion documents.

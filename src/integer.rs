@@ -147,8 +147,24 @@ pub fn operation(op: &str) -> u8 {
 
 // Arithmetic is performed on unsigned bits and magnitudes. No signed C
 // overflow, negative shift, or out-of-range unsigned-to-signed cast is used.
-pub fn helpers() -> String {
-    let mut code = include_str!("integer_runtime.c").to_owned();
-    code.push_str(include_str!("wide_integer_runtime.c"));
+pub fn helpers(runtime_checks: bool) -> String {
+    let mut code = String::new();
+    // Instantiate the same arithmetic with and without validation. The C
+    // preprocessor removes validation expressions even in unoptimized builds.
+    // Explicit numeric operations always use the checked specialization.
+    for checked in [true, false] {
+        if !checked && runtime_checks {
+            continue;
+        }
+        let suffix = if checked {
+            "calculate"
+        } else {
+            "unchecked_calculate"
+        };
+        code.push_str(&format!("#define CHALK_CHECKED {}\n#define CHALK_CHECK(expression) {}\n#define CHALK_CALCULATE chalk_{suffix}\n#define CHALK_WIDE_CALCULATE chalk_wide_{suffix}\n", u8::from(checked), if checked { "(expression)" } else { "0" }));
+        code.push_str(include_str!("integer_runtime.c"));
+        code.push_str(include_str!("wide_integer_runtime.c"));
+        code.push_str("#undef CHALK_CHECKED\n#undef CHALK_CHECK\n#undef CHALK_CALCULATE\n#undef CHALK_WIDE_CALCULATE\n");
+    }
     code
 }

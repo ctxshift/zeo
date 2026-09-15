@@ -5,12 +5,16 @@ pub struct Unit {
     pub code: String,
 }
 
-pub fn emit(program: &Program, project: &crate::project::Project) -> Vec<Unit> {
+pub fn emit(
+    program: &Program,
+    project: &crate::project::Project,
+    runtime_checks: bool,
+) -> Vec<Unit> {
     (0..project.sources.len()).map(|file| {
-        let mut emitter = Emitter { output: String::from("#include <stdbool.h>\n#include <stdint.h>\n#include <limits.h>\n_Static_assert(INT_MAX >= INT32_MAX, \"host requires at least 32-bit int\");\n"), next: 0, program, mapping: String::new() };
+        let mut emitter = Emitter { output: String::from("#include <stdbool.h>\n#include <stdint.h>\n#include <limits.h>\n_Static_assert(INT_MAX >= INT32_MAX, \"host requires at least 32-bit int\");\n"), next: 0, program, mapping: String::new(), runtime_checks };
         let mut needed = std::collections::BTreeSet::new();
         let mut indices = false;
-        emitter.output.push_str(&crate::integer::helpers());
+        emitter.output.push_str(&crate::integer::helpers(runtime_checks));
         for (id, function) in program.functions.iter().enumerate().filter(|(_, f)| f.file == file) {
             needed.insert(id);
             collect_statements(&function.body, &mut needed, &mut indices);
@@ -129,6 +133,7 @@ struct Emitter<'a> {
     output: String,
     next: usize,
     mapping: String,
+    runtime_checks: bool,
 }
 
 impl Emitter<'_> {
@@ -354,14 +359,19 @@ impl Emitter<'_> {
             unreachable!()
         };
         let runtime = integer.runtime();
-        let call = format!(
-            "{runtime}_require_number({runtime}_calculate({}, {}, {}, {}, {}))",
+        let arguments = format!(
+            "{}, {}, {}, {}, {}",
             crate::integer::operation(op),
             integer.operand(left, integer.bits > 64),
             right_type.operand(right, integer.bits > 64),
             integer.bits,
             integer.signed
         );
+        let call = if self.runtime_checks {
+            format!("{runtime}_require_number({runtime}_calculate({arguments}))")
+        } else {
+            format!("{runtime}_unchecked_calculate({arguments}).bits")
+        };
         self.temporary(ty, &integer.decode(&call))
     }
 }

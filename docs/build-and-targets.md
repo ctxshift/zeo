@@ -76,7 +76,7 @@ The comptime limits shown are illustrative configuration values, not measured de
 | `package` | Required name/version/source root; paths resolve relative to this manifest |
 | `dependencies` | Each alias chooses a path source or explicit published source/version requirement; ambiguous source combinations fail |
 | `targets` | Named executable/static-library/shared-library artifacts; root module must resolve |
-| `profiles` | Named configuration; safety cannot be disabled by an optimization profile |
+| `profiles` | Named configuration; runtime checks default on, with explicit `runtime-checks = false` independent of optimization (ADR-0035) |
 | `comptime.inputs` | Read-only declared data available to target-semantic evaluation; contents and relevant paths are dependencies |
 | `build.steps` | Unique names, language entry points, declared tools/inputs/environment/outputs, explicit cache policy |
 | `generated-modules` | Logical module-to-generated-directory mapping; no generated/source declaration collisions |

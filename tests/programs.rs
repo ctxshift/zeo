@@ -673,28 +673,30 @@ fn infers_integer_values_independently_of_shift_counts() {
 fn executes_emitted_integer_code_with_runtime_inputs() {
     let workspace = Workspace::new();
     let generated = workspace.0.join("generated.c");
-    let emit = Command::new(env!("CARGO_BIN_EXE_chalk"))
-        .args(["emit-c", "tests/fixtures/native_integer_edges.lang", "-o"])
-        .arg(&generated)
-        .output()
-        .unwrap();
-    assert!(
-        emit.status.success(),
-        "{}",
-        String::from_utf8_lossy(&emit.stderr)
-    );
-    // At the emit-c boundary, discover the emitted function's C name from its
-    // public declaration rather than depending on the symbol hash algorithm.
-    let code = std::fs::read_to_string(&generated).unwrap();
-    let function = code
-        .lines()
-        .find_map(|line| line.strip_prefix("int64_t "))
-        .and_then(|line| line.split('(').next())
-        .unwrap();
-    let driver = workspace.write(
-        "driver.c",
-        &format!(
-            r#"
+    for checks in ["on", "off"] {
+        let emit = Command::new(env!("CARGO_BIN_EXE_chalk"))
+            .args(["emit-c", "tests/fixtures/native_integer_edges.lang", "-o"])
+            .arg(&generated)
+            .args(["--runtime-checks", checks])
+            .output()
+            .unwrap();
+        assert!(
+            emit.status.success(),
+            "{}",
+            String::from_utf8_lossy(&emit.stderr)
+        );
+        // At the emit-c boundary, discover the emitted function's C name from its
+        // public declaration rather than depending on the symbol hash algorithm.
+        let code = std::fs::read_to_string(&generated).unwrap();
+        let function = code
+            .lines()
+            .find_map(|line| line.strip_prefix("int64_t "))
+            .and_then(|line| line.split('(').next())
+            .unwrap();
+        let driver = workspace.write(
+            "driver.c",
+            &format!(
+                r#"
         #define main chalk_test_entry
         #include "generated.c"
         #undef main
@@ -708,77 +710,81 @@ fn executes_emitted_integer_code_with_runtime_inputs() {
             return 0;
         }}
     "#
-        ),
-    );
-    let compiler = configured_compiler();
-    let msvc = Path::new(&compiler)
-        .file_stem()
-        .unwrap()
-        .to_string_lossy()
-        .to_ascii_lowercase();
-    for optimized in [false, true] {
-        let mut command = Command::new(&compiler);
-        if matches!(msvc.as_str(), "cl" | "clang-cl") {
-            command
-                .args([
-                    "/nologo",
-                    "/std:c11",
-                    "/TC",
-                    if optimized { "/O2" } else { "/Od" },
-                ])
-                .arg(format!("/Fo{}", workspace.0.join("driver.obj").display()))
-                .arg(format!("/Fe{}", workspace.executable().display()));
-        } else {
-            command
-                .args([
-                    "-std=c11",
-                    "-pedantic-errors",
-                    if optimized { "-O3" } else { "-O0" },
-                ])
-                .arg("-o")
-                .arg(workspace.executable());
-        }
-        let build = command.arg(&driver).output().unwrap();
-        assert!(build.status.success(), "{build:?}");
-        for (arguments, expected) in [
-            (["0", "40", "2"], Some("42")),
-            (["0", "9223372036854775807", "1"], None),
-            (["1", "-7", "2"], Some("-3")),
-            (["1", "-9223372036854775808", "-1"], None),
-            (["1", "7", "0"], None),
-            (["2", "-9223372036854775808", "-1"], Some("0")),
-            (["3", "-1", "63"], Some("-9223372036854775808")),
-            (["3", "1", "63"], None),
-            (["4", "-3", "1"], Some("-2")),
-            (["4", "1", "64"], None),
-            (["4", "1", "-1"], None),
-            (
-                ["5", "9223372036854775807", "1"],
-                Some("-9223372036854775808"),
             ),
-            (
-                ["6", "-9223372036854775808", "2"],
-                Some("-9223372036854775808"),
-            ),
-            (["7", "9223372036854775807", "1"], Some("42")),
-        ] {
-            let output = Command::new(workspace.executable())
-                .args(arguments)
-                .output()
-                .unwrap();
-            if let Some(expected) = expected {
-                assert!(output.status.success(), "{arguments:?}: {output:?}");
-                assert_eq!(
-                    String::from_utf8_lossy(&output.stdout).trim(),
-                    expected,
-                    "{arguments:?}"
-                );
+        );
+        let compiler = configured_compiler();
+        let msvc = Path::new(&compiler)
+            .file_stem()
+            .unwrap()
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        for optimized in [false, true] {
+            let mut command = Command::new(&compiler);
+            if matches!(msvc.as_str(), "cl" | "clang-cl") {
+                command
+                    .args([
+                        "/nologo",
+                        "/std:c11",
+                        "/TC",
+                        if optimized { "/O2" } else { "/Od" },
+                    ])
+                    .arg(format!("/Fo{}", workspace.0.join("driver.obj").display()))
+                    .arg(format!("/Fe{}", workspace.executable().display()));
             } else {
-                assert_eq!(output.status.code(), Some(101), "{arguments:?}: {output:?}");
-                assert!(
-                    String::from_utf8_lossy(&output.stderr).contains("Chalk panic:"),
-                    "{output:?}"
-                );
+                command
+                    .args([
+                        "-std=c11",
+                        "-pedantic-errors",
+                        if optimized { "-O3" } else { "-O0" },
+                    ])
+                    .arg("-o")
+                    .arg(workspace.executable());
+            }
+            let build = command.arg(&driver).output().unwrap();
+            assert!(build.status.success(), "{build:?}");
+            for (arguments, expected) in [
+                (["0", "40", "2"], Some("42")),
+                (["0", "9223372036854775807", "1"], None),
+                (["1", "-7", "2"], Some("-3")),
+                (["1", "-9223372036854775808", "-1"], None),
+                (["1", "7", "0"], None),
+                (["2", "-9223372036854775808", "-1"], Some("0")),
+                (["3", "-1", "63"], Some("-9223372036854775808")),
+                (["3", "1", "63"], None),
+                (["4", "-3", "1"], Some("-2")),
+                (["4", "1", "64"], None),
+                (["4", "1", "-1"], None),
+                (
+                    ["5", "9223372036854775807", "1"],
+                    Some("-9223372036854775808"),
+                ),
+                (
+                    ["6", "-9223372036854775808", "2"],
+                    Some("-9223372036854775808"),
+                ),
+                (["7", "9223372036854775807", "1"], Some("42")),
+            ] {
+                if checks == "off" && expected.is_none() {
+                    continue;
+                }
+                let output = Command::new(workspace.executable())
+                    .args(arguments)
+                    .output()
+                    .unwrap();
+                if let Some(expected) = expected {
+                    assert!(output.status.success(), "{arguments:?}: {output:?}");
+                    assert_eq!(
+                        String::from_utf8_lossy(&output.stdout).trim(),
+                        expected,
+                        "{arguments:?}"
+                    );
+                } else {
+                    assert_eq!(output.status.code(), Some(101), "{arguments:?}: {output:?}");
+                    assert!(
+                        String::from_utf8_lossy(&output.stderr).contains("Chalk panic:"),
+                        "{output:?}"
+                    );
+                }
             }
         }
     }
@@ -820,13 +826,22 @@ fn executes_every_logical_integer_width() {
     }
     source.push_str("return 42; }");
     let source = workspace.source(&source);
-    let build = workspace.build(&source);
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
-    assert_eq!(workspace.run().code(), Some(42));
+    for checks in ["on", "off"] {
+        let build = Command::new(env!("CARGO_BIN_EXE_chalk"))
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(workspace.executable())
+            .args(["--runtime-checks", checks])
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        assert_eq!(workspace.run().code(), Some(42));
+    }
 }
 
 #[test]
@@ -957,6 +972,180 @@ fn rejects_out_of_range_logical_integer_literals() {
         assert!(
             String::from_utf8_lossy(&result.stderr).contains(&format!("outside {ty} range")),
             "{result:?}"
+        );
+    }
+}
+
+#[test]
+fn configures_runtime_checks_independently_of_profiles() {
+    let workspace = Workspace::new();
+    let source = workspace.source("fn main() -> i32 { const a: i32 = 40; return a + 2; }");
+    for profile in ["debug", "iteration", "shipping"] {
+        for checks in ["off", "on"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_chalk"))
+                .arg("build")
+                .arg(&source)
+                .arg("-o")
+                .arg(workspace.executable())
+                .args([
+                    "--profile",
+                    profile,
+                    "--runtime-checks",
+                    checks,
+                    "--explain",
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                String::from_utf8_lossy(&output.stderr)
+                    .contains(&format!("runtime-checks={checks}"))
+            );
+            if checks == "on" {
+                let reasons = String::from_utf8_lossy(&output.stderr);
+                assert!(reasons.contains("profile changed"), "{reasons}");
+                assert!(!reasons.contains("reuse object"), "{reasons}");
+            }
+            assert_eq!(workspace.run().code(), Some(42));
+        }
+    }
+}
+
+#[test]
+fn emits_unchecked_arithmetic_without_implicit_guards() {
+    let workspace = Workspace::new();
+    let source = workspace.source("fn main() -> i32 { const a: i64 = -7; const b: i128 = -7; if a / 2 != -3 || b / 2 != -3 { return 1; } return 42; }");
+    let generated = workspace.0.join("unchecked.c");
+    let output = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        .arg("emit-c")
+        .arg(&source)
+        .arg("-o")
+        .arg(&generated)
+        .args(["--runtime-checks", "off"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let code = std::fs::read_to_string(generated).unwrap();
+    // The public emitted-C boundary must not call panic guards for ordinary
+    // arithmetic, even before the downstream C optimizer runs.
+    let bodies = code.split_once("#line ").unwrap().1;
+    assert!(!bodies.contains("require_number"), "{bodies}");
+}
+
+#[test]
+fn preserves_explicit_numeric_contracts_in_unchecked_builds() {
+    let workspace = Workspace::new();
+    let source = workspace.source("fn main() -> i32 {
+        const a: i64 = -9223372036854775808;
+        const b: i128 = -170141183460469231731687303715884105728;
+        if a % -1 != 0 || b % -1 != 0 { return 1; }
+        if a >> 63 != -1 || b >> 127 != -1 { return 2; }
+        if num.is_ok(num.checked_div(a, 0)) || num.is_ok(num.checked_div(b, 0)) { return 3; }
+        if num.is_ok(num.checked_shl(a, -1)) || num.is_ok(num.checked_shl(b, 128)) { return 4; }
+        if num.wrapping_neg(a) != a || num.saturating_neg(b) != 170141183460469231731687303715884105727 { return 5; }
+        const c: u128 = 18446744073709551616;
+        if c * 2 != 36893488147419103232 || c / 2 != 9223372036854775808 { return 6; }
+        return 42;
+    }");
+    for profile in ["debug", "shipping"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_chalk"))
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(workspace.executable())
+            .args(["--profile", profile, "--runtime-checks", "off"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(workspace.run().code(), Some(42));
+    }
+    for expression in ["num.wrapping_div(7, 0)", "num.wrapping_shl(1, 32)"] {
+        let source = workspace.source(&format!("fn main() -> i32 {{ return {expression}; }}"));
+        let output = Command::new(env!("CARGO_BIN_EXE_chalk"))
+            .arg("build")
+            .arg(source)
+            .arg("-o")
+            .arg(workspace.executable())
+            .args(["--runtime-checks", "off"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(workspace.run().code(), Some(101));
+    }
+}
+
+#[test]
+fn validates_runtime_check_configuration_and_cli_precedence() {
+    let workspace = Workspace::new();
+    let base = "manifest-version = 1\n[package]\nname = 'sample'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = ''\n";
+    workspace.write(
+        "src/main.lang",
+        "fn main() -> i32 { const a: i32 = 40; return a + 2; }",
+    );
+    for (setting, override_value, guarded) in [
+        (false, None, false),
+        (false, Some("on"), true),
+        (true, Some("off"), false),
+    ] {
+        let manifest = workspace.write(
+            "package.toml",
+            &format!("{base}[profiles.debug]\nruntime-checks = {setting}\n"),
+        );
+        let output_dir = workspace.0.join(format!("c-{setting}-{guarded}"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_chalk"));
+        command
+            .arg("emit-c")
+            .arg(manifest)
+            .arg("-o")
+            .arg(&output_dir);
+        if let Some(value) = override_value {
+            command.args(["--runtime-checks", value]);
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let generated = std::fs::read_dir(output_dir)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let code = std::fs::read_to_string(generated).unwrap();
+        assert_eq!(
+            code.split_once("#line ")
+                .unwrap()
+                .1
+                .contains("require_number"),
+            guarded
+        );
+    }
+    let manifest = workspace.write(
+        "package.toml",
+        &format!("{base}[profiles.debug]\nruntime-checks = 'off'\n"),
+    );
+    assert!(!workspace.build(&manifest).status.success());
+    let source = workspace.source("fn main() -> i32 { return true; }");
+    for value in ["off", "invalid"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_chalk"))
+            .arg("emit-c")
+            .arg(&source)
+            .arg("-o")
+            .arg(workspace.0.join("invalid.c"))
+            .args(["--runtime-checks", value])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            error.contains(if value == "off" {
+                "expected i32"
+            } else {
+                "expects on or off"
+            }),
+            "{error}"
         );
     }
 }

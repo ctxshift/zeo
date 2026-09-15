@@ -150,12 +150,13 @@ impl Cache {
         profile: &crate::config::Profile,
     ) -> Result<(), String> {
         self.report(format!(
-            "profile: {}; optimization={}, debug-info={}, cross-unit={}, lto={}",
+            "profile: {}; optimization={}, debug-info={}, cross-unit={}, lto={}, runtime-checks={}",
             profile.name,
             if profile.optimized { "enabled" } else { "none" },
             profile.debug_info,
             if profile.lto { "allowed" } else { "explicit" },
-            profile.lto
+            profile.lto,
+            if profile.runtime_checks { "on" } else { "off" }
         ));
         let profile_input = serde_json::to_string(profile).map_err(|e| e.to_string())?;
         let toolchain = Toolchain::new(profile)?;

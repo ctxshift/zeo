@@ -1,3 +1,5 @@
+#ifndef CHALK_WIDE_BASE
+#define CHALK_WIDE_BASE
 
 /* A logical 65..128-bit integer occupies two limbs, independently of packing. */
 typedef struct { uint64_t lo, hi; } chalk_wide;
@@ -86,7 +88,9 @@ static chalk_wide chalk_wide_divide(chalk_wide a, chalk_wide b, chalk_wide *rema
     return quotient;
 }
 
-static chalk_wide_number chalk_wide_calculate(unsigned op, chalk_wide a, chalk_wide b,
+#endif
+
+static chalk_wide_number CHALK_WIDE_CALCULATE(unsigned op, chalk_wide a, chalk_wide b,
                                                unsigned width, bool is_signed) {
     chalk_wide mask = chalk_wide_mask(width);
     chalk_wide sign = chalk_wide_make(0, UINT64_C(1) << (width - 65));
@@ -97,7 +101,7 @@ static chalk_wide_number chalk_wide_calculate(unsigned op, chalk_wide a, chalk_w
     chalk_wide magnitude_a, magnitude_b;
     a = chalk_wide_and(a, mask);
     if (op == 5 || op == 6) {
-        if (b.hi != 0 || b.lo >= width) { chalk_wide_number bad = {{0, 0}, 3}; return bad; }
+        if (CHALK_CHECK(b.hi != 0 || b.lo >= width)) { chalk_wide_number bad = {{0, 0}, 3}; return bad; }
     } else b = chalk_wide_and(b, mask);
     negative_a = chalk_wide_negative(a, width, is_signed);
     negative_b = chalk_wide_negative(b, width, is_signed);
@@ -106,11 +110,11 @@ static chalk_wide_number chalk_wide_calculate(unsigned op, chalk_wide a, chalk_w
     switch (op) {
         case 0:
             result = chalk_wide_and(chalk_wide_add(a, b), mask);
-            error = is_signed ? negative_a == negative_b && chalk_wide_negative(result, width, true) != negative_a : chalk_wide_unsigned_compare(result, a) < 0;
+            error = CHALK_CHECK(is_signed ? negative_a == negative_b && chalk_wide_negative(result, width, true) != negative_a : chalk_wide_unsigned_compare(result, a) < 0);
             break;
         case 1:
             result = chalk_wide_and(chalk_wide_sub(a, b), mask);
-            error = is_signed ? negative_a != negative_b && chalk_wide_negative(result, width, true) != negative_a : chalk_wide_unsigned_compare(a, b) < 0;
+            error = CHALK_CHECK(is_signed ? negative_a != negative_b && chalk_wide_negative(result, width, true) != negative_a : chalk_wide_unsigned_compare(a, b) < 0);
             break;
         case 2: {
             bool negative = negative_a != negative_b;
@@ -118,24 +122,24 @@ static chalk_wide_number chalk_wide_calculate(unsigned op, chalk_wide a, chalk_w
             chalk_wide product = chalk_wide_multiply(magnitude_a, magnitude_b);
             chalk_wide unused;
             result = negative ? chalk_wide_negate(product) : product;
-            if (!chalk_wide_zero(magnitude_b)) error = chalk_wide_unsigned_compare(magnitude_a, chalk_wide_divide(limit, magnitude_b, &unused)) > 0;
+            if (CHALK_CHECK(!chalk_wide_zero(magnitude_b))) error = CHALK_CHECK(chalk_wide_unsigned_compare(magnitude_a, chalk_wide_divide(limit, magnitude_b, &unused)) > 0);
             break;
         }
         case 3:
         case 4: {
             chalk_wide remainder;
             chalk_wide quotient;
-            if (chalk_wide_zero(b)) { error = 2; break; }
+            if (CHALK_CHECK(chalk_wide_zero(b))) { error = 2; break; }
             quotient = chalk_wide_divide(magnitude_a, magnitude_b, &remainder);
             if (op == 3) {
                 result = negative_a != negative_b ? chalk_wide_negate(quotient) : quotient;
-                error = is_signed && chalk_wide_unsigned_compare(a, sign) == 0 && chalk_wide_unsigned_compare(b, mask) == 0;
+                error = CHALK_CHECK(is_signed && chalk_wide_unsigned_compare(a, sign) == 0 && chalk_wide_unsigned_compare(b, mask) == 0);
             } else result = negative_a ? chalk_wide_negate(remainder) : remainder;
             break;
         }
         case 5:
             result = chalk_wide_left(a, (unsigned)b.lo);
-            error = chalk_wide_unsigned_compare(magnitude_a, chalk_wide_right(negative_a ? sign : maximum, (unsigned)b.lo)) > 0;
+            error = CHALK_CHECK(chalk_wide_unsigned_compare(magnitude_a, chalk_wide_right(negative_a ? sign : maximum, (unsigned)b.lo)) > 0);
             break;
         case 6:
             result = chalk_wide_right(a, (unsigned)b.lo);
@@ -146,13 +150,14 @@ static chalk_wide_number chalk_wide_calculate(unsigned op, chalk_wide a, chalk_w
         case 9: result = chalk_wide_xor(a, b); break;
         case 10:
             result = chalk_wide_negate(a);
-            error = is_signed ? chalk_wide_unsigned_compare(a, sign) == 0 : !chalk_wide_zero(a);
+            error = CHALK_CHECK(is_signed ? chalk_wide_unsigned_compare(a, sign) == 0 : !chalk_wide_zero(a));
             break;
         case 11: result = chalk_wide_xor(a, mask); break;
     }
     { chalk_wide_number value = {chalk_wide_and(result, mask), error}; return value; }
 }
 
+#if CHALK_CHECKED
 static chalk_wide_number chalk_wide_number_mode(unsigned op, chalk_wide a, chalk_wide b,
                                                 unsigned width, bool is_signed, unsigned mode) {
     chalk_wide_number value = chalk_wide_calculate(op, a, b, width, is_signed);
@@ -175,3 +180,4 @@ static chalk_wide chalk_wide_require_number(chalk_wide_number value) {
     chalk_require_number(status);
     return value.bits;
 }
+#endif

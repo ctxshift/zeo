@@ -78,6 +78,13 @@ Negative cases must fail for the stated semantic reason. Positive counterparts p
 
 ## Numeric cases in every build profile
 
+Implicit panic expectations below assume the default `runtime-checks = true`.
+With checks explicitly disabled, valid operands must retain the same results;
+invalid implicit operations have undefined behavior and must not be executed
+as result-based conformance tests. Explicit numeric alternatives retain their
+failure behavior in both modes. Check CLI precedence, emitted-C guard omission,
+and native cache invalidation when the setting changes (ADR-0035).
+
 Use runtime inputs as well as constants so constant evaluation does not hide C-lowering defects. Undefined C shifts/divisions must never execute before the language check.
 
 | ID | Input | Expected result |

@@ -48,6 +48,7 @@ struct ProfileOverrides {
     debug_info: Option<bool>,
     cross_unit_inlining: Option<String>,
     lto: Option<String>,
+    runtime_checks: Option<bool>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -56,6 +57,7 @@ pub struct Profile {
     pub optimized: bool,
     pub debug_info: bool,
     pub lto: bool,
+    pub runtime_checks: bool,
 }
 
 impl Profile {
@@ -70,6 +72,7 @@ impl Profile {
             optimized: name != "debug",
             debug_info: name != "shipping",
             lto: name == "shipping",
+            runtime_checks: true,
         })
     }
 }
@@ -193,6 +196,9 @@ impl Manifest {
             }
             if let Some(debug) = options.debug_info {
                 profile.debug_info = debug;
+            }
+            if let Some(checks) = options.runtime_checks {
+                profile.runtime_checks = checks;
             }
         }
         Ok(profile)

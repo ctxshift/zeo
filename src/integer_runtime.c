@@ -1,3 +1,5 @@
+#ifndef CHALK_NATIVE_BASE
+#define CHALK_NATIVE_BASE
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -15,7 +17,9 @@ static int64_t chalk_decode_signed(uint64_t a, unsigned width) {
 }
 
 /* Errors: 1 overflow, 2 division by zero, 3 invalid shift count. */
-static chalk_number chalk_calculate(unsigned op, uint64_t a, uint64_t b,
+#endif
+
+static chalk_number CHALK_CALCULATE(unsigned op, uint64_t a, uint64_t b,
                                     unsigned width, bool is_signed) {
     uint64_t mask = chalk_mask(width);
     uint64_t sign = UINT64_C(1) << (width - 1);
@@ -27,7 +31,7 @@ static chalk_number chalk_calculate(unsigned op, uint64_t a, uint64_t b,
     a &= mask;
     /* Preserve the count's own type/range until count validation. */
     if (op == 5 || op == 6) {
-        if (b >= width) { chalk_number bad = {0, 3}; return bad; }
+        if (CHALK_CHECK(b >= width)) { chalk_number bad = {0, 3}; return bad; }
     } else {
         b &= mask;
     }
@@ -38,27 +42,27 @@ static chalk_number chalk_calculate(unsigned op, uint64_t a, uint64_t b,
     switch (op) {
         case 0:
             result = (a + b) & mask;
-            error = is_signed ? (negative_a == negative_b && ((result & sign) != 0) != negative_a) : a > mask - b;
+            error = CHALK_CHECK(is_signed ? (negative_a == negative_b && ((result & sign) != 0) != negative_a) : a > mask - b);
             break;
         case 1:
             result = (a - b) & mask;
-            error = is_signed ? (negative_a != negative_b && ((result & sign) != 0) != negative_a) : a < b;
+            error = CHALK_CHECK(is_signed ? (negative_a != negative_b && ((result & sign) != 0) != negative_a) : a < b);
             break;
         case 2: {
             bool negative = negative_a != negative_b;
             uint64_t limit = negative ? sign : maximum;
             uint64_t product = magnitude_a * magnitude_b;
             result = (negative ? UINT64_C(0) - product : product) & mask;
-            error = magnitude_b != 0 && magnitude_a > limit / magnitude_b;
+            error = CHALK_CHECK(magnitude_b != 0 && magnitude_a > limit / magnitude_b);
             break;
         }
         case 3:
         case 4:
-            if (b == 0) { error = 2; break; }
+            if (CHALK_CHECK(b == 0)) { error = 2; break; }
             if (op == 3) {
                 uint64_t quotient = magnitude_a / magnitude_b;
                 result = ((negative_a != negative_b) ? UINT64_C(0) - quotient : quotient) & mask;
-                error = is_signed && a == sign && b == mask;
+                error = CHALK_CHECK(is_signed && a == sign && b == mask);
             } else {
                 uint64_t remainder = magnitude_a % magnitude_b;
                 result = (negative_a ? UINT64_C(0) - remainder : remainder) & mask;
@@ -66,7 +70,7 @@ static chalk_number chalk_calculate(unsigned op, uint64_t a, uint64_t b,
             break;
         case 5:
             result = (a << b) & mask;
-            error = magnitude_a > ((negative_a ? sign : maximum) >> b);
+            error = CHALK_CHECK(magnitude_a > ((negative_a ? sign : maximum) >> b));
             break;
         case 6:
             result = a >> b;
@@ -77,13 +81,14 @@ static chalk_number chalk_calculate(unsigned op, uint64_t a, uint64_t b,
         case 9: result = a ^ b; break;
         case 10:
             result = (UINT64_C(0) - a) & mask;
-            error = is_signed ? a == sign : a != 0;
+            error = CHALK_CHECK(is_signed ? a == sign : a != 0);
             break;
         case 11: result = (~a) & mask; break;
     }
     { chalk_number value = {result, error}; return value; }
 }
 
+#if CHALK_CHECKED
 static chalk_number chalk_number_mode(unsigned op, uint64_t a, uint64_t b,
                                       unsigned width, bool is_signed, unsigned mode) {
     chalk_number value = chalk_calculate(op, a, b, width, is_signed);
@@ -112,3 +117,4 @@ static uint64_t chalk_require_number(chalk_number value) {
     }
     return value.bits;
 }
+#endif

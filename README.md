@@ -185,8 +185,38 @@ Unsupported keys, profile names, conflicting profile boundaries, non-executable
 targets, and unknown manifest versions fail explicitly. Build scripts and machine
 targets remain future work. `--profile` also works for direct source inputs.
 
-All profiles run the same semantic checks and C lowering. Optimizations do not
-disable safety checks. Current source diagnostics retain original locations;
+All profiles run the same compile-time semantic checks. Optimizations alone do
+not disable runtime safety checks. Set `runtime-checks = false` in any profile,
+including debug, to explicitly omit implicit dynamic guards:
+
+```toml
+[profiles.shipping]
+runtime-checks = false
+
+[profiles.debug]
+runtime-checks = false
+```
+
+For either a source file or a manifest, `--runtime-checks on|off` overrides the
+selected profile in both `build` and `emit-c`:
+
+```text
+chalk build main.lang -o app --profile shipping --runtime-checks off
+chalk build package.toml -o app --profile debug --runtime-checks off
+```
+
+Checks default to **on**. With checks off, violating an implicit arithmetic
+precondition (overflow, zero divisor, or invalid shift count) is undefined
+behavior; neither wrapping nor a panic is guaranteed. Explicit `num.checked_*`,
+`num.wrapping_*`, and `num.saturating_*` operations keep their contracts and
+failure behavior. Type checking and literal-range diagnostics remain enabled.
+The option does not change floating-point accuracy, error returns, or cleanup.
+Future implicit bounds and other dynamic safety guards will use the same
+setting. This option does not by itself provide microcontroller or freestanding
+target support. `--explain` reports the effective setting; changing it invalidates
+native output, and generated C preserves it for independent compilation.
+
+Current source diagnostics retain original locations;
 generated C has function-level `#line` mappings. Full statement-level debugger
 stepping is not yet implemented. MSVC debug builds keep integrity-checked PDBs
 in the cache, with their absolute paths embedded in the executable; retain the
@@ -342,7 +372,9 @@ cached checked programs preserve the full 128-bit range without floating-point
 serialization.
 
 Ordinary overflow, division by zero, signed-minimum division by minus one,
-and invalid shift counts panic in every profile. The hosted panic handler
+and invalid shift counts panic in every profile with runtime checks enabled.
+Explicit numeric alternatives preserve their own checks even in unchecked builds.
+The hosted panic handler
 writes a diagnostic to stderr and terminates with status 101 without unwinding
 or running Chalk cleanup. Signed-minimum remainder by minus one is zero;
 division truncates toward zero. Left shifts check representability (including

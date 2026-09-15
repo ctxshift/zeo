@@ -53,7 +53,7 @@ fn run() -> Result<(), diagnostics::Failure> {
     }
     if args.len() < 4 || args[2] != "-o" || (args[0] != "build" && args[0] != "emit-c") {
         return Err(
-            "usage: chalk <build|emit-c> SOURCE_OR_MANIFEST -o OUTPUT [--target NAME] [--profile NAME] [--cache-dir DIR] [--explain]".into(),
+            "usage: chalk <build|emit-c> SOURCE_OR_MANIFEST -o OUTPUT [--target NAME] [--profile NAME] [--runtime-checks on|off] [--cache-dir DIR] [--explain]".into(),
         );
     }
     let source_path = Path::new(&args[1]);
@@ -77,6 +77,7 @@ fn run() -> Result<(), diagnostics::Failure> {
         .join(".chalk-packages");
     let mut target = None;
     let mut profile_name = String::from("debug");
+    let mut runtime_checks = None;
     let mut index = 4;
     while index < args.len() {
         if args[index] == "--explain" {
@@ -92,6 +93,13 @@ fn run() -> Result<(), diagnostics::Failure> {
         } else if args[index] == "--cache-dir" && index + 1 < args.len() {
             index += 1;
             cache_directory = PathBuf::from(&args[index]);
+        } else if args[index] == "--runtime-checks" && index + 1 < args.len() {
+            index += 1;
+            runtime_checks = Some(match args[index].to_str() {
+                Some("on") => true,
+                Some("off") => false,
+                _ => return Err("--runtime-checks expects on or off".into()),
+            });
         } else if (args[index] == "--target" || args[index] == "--profile")
             && index + 1 < args.len()
         {
@@ -120,11 +128,14 @@ fn run() -> Result<(), diagnostics::Failure> {
     } else {
         None
     };
-    let profile = if let Some(manifest) = &manifest {
+    let mut profile = if let Some(manifest) = &manifest {
         manifest.profile(&profile_name)?
     } else {
         config::Profile::named(&profile_name)?
     };
+    if let Some(checks) = runtime_checks {
+        profile.runtime_checks = checks;
+    }
     let project = if let Some(manifest) = &manifest {
         let graph = packages::Graph::load(source_path, &package_cache, false, locked)?;
         for package in graph.packages.values() {
@@ -172,7 +183,7 @@ fn run() -> Result<(), diagnostics::Failure> {
     } else {
         check::check(&project)?
     };
-    let generated = c::emit(&program, &project);
+    let generated = c::emit(&program, &project, profile.runtime_checks);
     if args[0] == "emit-c" {
         if manifest.is_none() && source_path.is_file() && generated.len() == 1 {
             return std::fs::write(output, &generated[0].code)

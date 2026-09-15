@@ -1,5 +1,7 @@
 # Preserve runtime safety and integer behavior across build profiles
 
+The build-wide opt-out policy in [ADR-0035](0035-explicit-unchecked-builds.md) supersedes this decision's requirement that bypassing runtime checks always needs a source-level unsafe operation. The guarantees below apply when runtime checks are enabled, which remains the default in every profile; explicit numeric operations retain their contracts in both modes.
+
 Checked code retains its safety guarantees across debug, optimized iteration, and shipping builds; checks may be eliminated when proven unnecessary, while bypassing required checks needs an explicit unsafe operation. Ordinary integer overflow panics in every profile, with explicitly wrapping, saturating, and checked-result arithmetic available. Accept checks that cannot be optimized away to keep program behavior consistent, and require the C backend to preserve these semantics rather than inherit C undefined behavior.
 
 Numeric conversions are explicit with contextual literal inference. Narrowing integer conversions return typed errors when values do not fit; distinct asserted conversions may panic and distinct truncating conversions discard bits. Lossy conversions must always be explicitly requested. Exact floating conversions fail for unpreservable values and NaNs; explicitly rounded conversions permit specified loss, while float-to-integer operations reject nonfinite and out-of-range results.
