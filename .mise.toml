@@ -1,2 +1,3 @@
 [tools]
 "github:ctxshift/bees" = "0.4.0"
+zig = "0.16.0"

@@ -1,0 +1,439 @@
+use std::path::Path;
+
+#[derive(Debug)]
+pub struct Diagnostic {
+    pub offset: usize,
+    pub message: String,
+}
+
+impl Diagnostic {
+    pub fn new(offset: usize, message: impl Into<String>) -> Self {
+        Self {
+            offset,
+            message: message.into(),
+        }
+    }
+
+    pub fn render(&self, path: &Path, source: &str) -> String {
+        let before = &source[..self.offset];
+        let line = before.bytes().filter(|&byte| byte == b'\n').count() + 1;
+        let column = before.rsplit('\n').next().unwrap().chars().count() + 1;
+        format!(
+            "{}:{line}:{column}: error: {}",
+            path.display(),
+            self.message
+        )
+    }
+}
+
+pub type Result<T> = std::result::Result<T, Diagnostic>;
+
+#[derive(Clone)]
+pub struct Token {
+    pub text: String,
+    pub offset: usize,
+}
+
+pub struct Function {
+    pub name: Token,
+    pub parameters: Vec<(Token, Token)>,
+    pub result: Token,
+    pub body: Vec<Statement>,
+}
+
+pub enum Statement {
+    Local {
+        name: Token,
+        mutable: bool,
+        ty: Option<Token>,
+        value: Expression,
+    },
+    Return(Token, Option<Expression>),
+    If(Expression, Vec<Statement>, Vec<Statement>),
+    While(Expression, Vec<Statement>),
+    Break(Token),
+    Continue(Token),
+    Block(Vec<Statement>),
+    Expression(Expression),
+}
+
+pub struct Expression {
+    pub token: Token,
+    pub kind: ExpressionKind,
+}
+
+pub enum ExpressionKind {
+    Literal,
+    Name,
+    Void,
+    Not(Box<Expression>),
+    Binary(Box<Expression>, Box<Expression>),
+    Call(Box<Expression>, Vec<Expression>),
+    Assign(Box<Expression>, Box<Expression>),
+}
+
+pub fn parse(source: &str) -> Result<Vec<Function>> {
+    let mut parser = Parser {
+        tokens: lex(source)?,
+        index: 0,
+    };
+    let mut functions = Vec::new();
+    while !parser.at("") {
+        parser.expect("fn")?;
+        let name = parser.name()?;
+        parser.expect("(")?;
+        let mut parameters = Vec::new();
+        while !parser.at(")") {
+            let name = parser.name()?;
+            parser.expect(":")?;
+            parameters.push((name, parser.take()));
+            if !parser.comma()? {
+                break;
+            }
+        }
+        parser.expect(")")?;
+        parser.expect("->")?;
+        let result = parser.take();
+        let body = parser.block()?;
+        functions.push(Function {
+            name,
+            parameters,
+            result,
+            body,
+        });
+    }
+    Ok(functions)
+}
+
+fn lex(source: &str) -> Result<Vec<Token>> {
+    let mut tokens = Vec::new();
+    let mut offset = if source.starts_with('\u{feff}') { 3 } else { 0 };
+    while offset < source.len() {
+        let rest = &source[offset..];
+        let byte = rest.as_bytes()[0];
+        if byte.is_ascii_whitespace() {
+            offset += 1;
+            continue;
+        }
+        if rest.starts_with("//") {
+            offset += rest.find('\n').unwrap_or(rest.len());
+            continue;
+        }
+        if rest.starts_with("/*") {
+            offset += rest
+                .find("*/")
+                .ok_or_else(|| Diagnostic::new(offset, "unterminated comment"))?
+                + 2;
+            continue;
+        }
+        let length = if byte.is_ascii_alphanumeric() || byte == b'_' {
+            rest.bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                .count()
+        } else if ["->", "==", "!=", "<=", ">=", "&&", "||"]
+            .iter()
+            .any(|op| rest.starts_with(op))
+        {
+            2
+        } else if "(){};:,=!<>-".contains(char::from(byte)) {
+            1
+        } else {
+            return Err(Diagnostic::new(offset, "unexpected character"));
+        };
+        tokens.push(Token {
+            text: rest[..length].into(),
+            offset,
+        });
+        offset += length;
+    }
+    tokens.push(Token {
+        text: String::new(),
+        offset: source.len(),
+    });
+    Ok(tokens)
+}
+
+struct Parser {
+    tokens: Vec<Token>,
+    index: usize,
+}
+
+impl Parser {
+    fn at(&self, text: &str) -> bool {
+        self.tokens[self.index].text == text
+    }
+
+    fn take(&mut self) -> Token {
+        let token = self.tokens[self.index].clone();
+        if !token.text.is_empty() {
+            self.index += 1;
+        }
+        token
+    }
+
+    fn expect(&mut self, text: &str) -> Result<Token> {
+        if self.at(text) {
+            Ok(self.take())
+        } else {
+            Err(Diagnostic::new(
+                self.tokens[self.index].offset,
+                format!("expected '{text}'"),
+            ))
+        }
+    }
+
+    fn name(&mut self) -> Result<Token> {
+        let token = self.take();
+        if token
+            .text
+            .starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && !reserved(&token.text)
+        {
+            Ok(token)
+        } else {
+            Err(Diagnostic::new(token.offset, "expected identifier"))
+        }
+    }
+    fn comma(&mut self) -> Result<bool> {
+        if self.at(")") {
+            return Ok(false);
+        }
+        self.expect(",")?;
+        Ok(true)
+    }
+
+    fn block(&mut self) -> Result<Vec<Statement>> {
+        self.expect("{")?;
+        let mut statements = Vec::new();
+        while !self.at("}") {
+            if self.at("") {
+                return Err(Diagnostic::new(
+                    self.tokens[self.index].offset,
+                    "expected '}'",
+                ));
+            }
+            statements.push(self.statement()?);
+        }
+        self.expect("}")?;
+        Ok(statements)
+    }
+
+    fn statement(&mut self) -> Result<Statement> {
+        Ok(match self.tokens[self.index].text.as_str() {
+            "const" | "var" => {
+                let mutable = self.take().text == "var";
+                let name = self.name()?;
+                let ty = if self.at(":") {
+                    self.take();
+                    Some(self.take())
+                } else {
+                    None
+                };
+                self.expect("=")?;
+                let value = self.expression(0)?;
+                self.expect(";")?;
+                Statement::Local {
+                    name,
+                    mutable,
+                    ty,
+                    value,
+                }
+            }
+            "return" => {
+                let token = self.take();
+                let value = if self.at(";") {
+                    None
+                } else {
+                    Some(self.expression(0)?)
+                };
+                self.expect(";")?;
+                Statement::Return(token, value)
+            }
+            "if" => {
+                self.take();
+                let condition = self.expression(0)?;
+                let yes = self.block()?;
+                let no = if self.at("else") {
+                    self.take();
+                    if self.at("if") {
+                        vec![self.statement()?]
+                    } else {
+                        self.block()?
+                    }
+                } else {
+                    Vec::new()
+                };
+                Statement::If(condition, yes, no)
+            }
+            "while" => {
+                self.take();
+                let condition = self.expression(0)?;
+                Statement::While(condition, self.block()?)
+            }
+            "break" | "continue" => {
+                let token = self.take();
+                self.expect(";")?;
+                if token.text == "break" {
+                    Statement::Break(token)
+                } else {
+                    Statement::Continue(token)
+                }
+            }
+            "{" => Statement::Block(self.block()?),
+            _ => {
+                let expression = self.expression(0)?;
+                self.expect(";")?;
+                Statement::Expression(expression)
+            }
+        })
+    }
+
+    fn expression(&mut self, minimum: u8) -> Result<Expression> {
+        let mut left = self.prefix()?;
+        let mut compared = false;
+        loop {
+            let precedence = match self.tokens[self.index].text.as_str() {
+                "=" => 1,
+                "||" => 2,
+                "&&" => 3,
+                "==" | "!=" | "<" | "<=" | ">" | ">=" => 4,
+                _ => break,
+            };
+            if precedence < minimum {
+                break;
+            }
+            let token = self.take();
+            if precedence == 4 && compared {
+                return Err(Diagnostic::new(
+                    token.offset,
+                    "comparisons cannot chain; use parentheses",
+                ));
+            }
+            compared |= precedence == 4;
+            let right = self.expression(if precedence == 1 { 1 } else { precedence + 1 })?;
+            let kind = if token.text == "=" {
+                ExpressionKind::Assign(Box::new(left), Box::new(right))
+            } else {
+                ExpressionKind::Binary(Box::new(left), Box::new(right))
+            };
+            left = Expression { token, kind };
+        }
+        Ok(left)
+    }
+
+    fn prefix(&mut self) -> Result<Expression> {
+        let token = self.take();
+        let mut expression = match token.text.as_str() {
+            "!" => Expression {
+                token,
+                kind: ExpressionKind::Not(Box::new(self.prefix()?)),
+            },
+            "-" => {
+                let number = self.take();
+                if !number.text.starts_with(|c: char| c.is_ascii_digit()) {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        "runtime negation is not supported in the bootstrap",
+                    ));
+                }
+                Expression {
+                    token: Token {
+                        text: format!("-{}", number.text),
+                        offset: token.offset,
+                    },
+                    kind: ExpressionKind::Literal,
+                }
+            }
+            "(" => {
+                let inner = if self.at(")") {
+                    Expression {
+                        token,
+                        kind: ExpressionKind::Void,
+                    }
+                } else {
+                    self.expression(0)?
+                };
+                self.expect(")")?;
+                inner
+            }
+            "true" | "false" => Expression {
+                token,
+                kind: ExpressionKind::Literal,
+            },
+            text if text.starts_with(|c: char| c.is_ascii_digit()) => Expression {
+                token,
+                kind: ExpressionKind::Literal,
+            },
+            text if text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && !reserved(text) =>
+            {
+                Expression {
+                    token,
+                    kind: ExpressionKind::Name,
+                }
+            }
+            _ => return Err(Diagnostic::new(token.offset, "expected expression")),
+        };
+        while self.at("(") {
+            let token = self.take();
+            let mut arguments = Vec::new();
+            while !self.at(")") {
+                arguments.push(self.expression(0)?);
+                if !self.comma()? {
+                    break;
+                }
+            }
+            self.expect(")")?;
+            expression = Expression {
+                token,
+                kind: ExpressionKind::Call(Box::new(expression), arguments),
+            };
+        }
+        Ok(expression)
+    }
+}
+
+fn reserved(text: &str) -> bool {
+    matches!(
+        text,
+        "fn" | "const"
+            | "var"
+            | "return"
+            | "if"
+            | "else"
+            | "while"
+            | "break"
+            | "continue"
+            | "true"
+            | "false"
+            | "pub"
+            | "private"
+            | "use"
+            | "as"
+            | "type"
+            | "static"
+            | "mut"
+            | "resource"
+            | "struct"
+            | "enum"
+            | "interface"
+            | "impl"
+            | "for"
+            | "in"
+            | "comptime"
+            | "unsafe"
+            | "async"
+            | "where"
+            | "extern"
+            | "yield"
+            | "match"
+            | "defer"
+            | "errdefer"
+            | "move"
+            | "try"
+            | "await"
+            | "new"
+            | "ref"
+            | "dyn"
+    )
+}

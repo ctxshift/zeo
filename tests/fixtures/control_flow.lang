@@ -1,0 +1,45 @@
+// Forward calls and source names that are reserved in C must work.
+fn main() -> i32 {
+    const switch: bool = choose(true, false,);
+    var pending = switch;
+    while pending {
+        pending = false;
+        if !pending && switch {
+            continue;
+        }
+        return 1;
+    }
+    while true {
+        break;
+    }
+    noop();
+    if (false && forever()) || (true || forever()) {
+        return answer(switch);
+    } else {
+        return 2;
+    }
+}
+
+fn answer(ok: bool) -> i32 {
+    const value: i32 = 42;
+    if ok == true {
+        return value;
+    } else if ok != false {
+        return 3;
+    } else {
+        return 4;
+    }
+}
+
+fn choose(first: bool, second: bool) -> bool {
+    return first && !second;
+}
+
+fn noop() -> void {
+    return;
+}
+
+fn forever() -> bool {
+    while true {}
+    return false;
+}
