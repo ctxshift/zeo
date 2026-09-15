@@ -20,7 +20,7 @@ impl Key {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Field {
     pub name: String,
     pub ty: Type,
@@ -33,7 +33,7 @@ pub struct Variant {
     pub payload: Option<Type>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub enum EnumerationKind {
     Declared,
     Option,
@@ -41,7 +41,7 @@ pub enum EnumerationKind {
     Allocation,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub enum Shape {
     Object {
         kind: crate::memory::objects::Kind,
@@ -68,14 +68,14 @@ pub enum Shape {
     },
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Definition {
     pub key: Key,
     pub name: String,
     pub shape: Shape,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Types {
     pub definitions: Vec<Definition>,
     #[serde(skip)]
@@ -466,6 +466,7 @@ impl Types {
     ) -> Result<Type> {
         let token = &expression.token;
         match &expression.kind {
+            TypeKind::Resolved(ty) => Ok(*ty),
             TypeKind::Name => self.named(project, file, token),
             TypeKind::Applied(arguments) => {
                 if let Some(kind) = crate::memory::objects::Kind::parse(&token.text)

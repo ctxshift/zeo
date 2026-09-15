@@ -100,6 +100,7 @@ fn before(statement: &S, mut live: Names, frame: &LoopNames) -> Names {
 
 pub(super) fn expression(value: &Expression, names: &mut Names) {
     match &value.kind {
+        E::Specialize(callee, _) => expression(callee, names),
         E::Name => {
             names.insert(value.token.text.split('.').next().unwrap().to_owned());
         }

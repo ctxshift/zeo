@@ -9,6 +9,7 @@ pub struct Token {
     pub end: usize,
 }
 
+#[derive(Clone)]
 pub struct Function {
     pub name: Token,
     pub visibility: Visibility,
@@ -17,14 +18,45 @@ pub struct Function {
     pub body: Vec<Statement>,
     pub lifetimes: Vec<Token>,
     pub outlives: Vec<(Token, Token)>,
+    pub generics: Vec<GenericParameter>,
+    pub signature_only: bool,
 }
 
+#[derive(Clone)]
+pub enum GenericParameter {
+    Type(Token, Vec<Token>),
+    Value(Token, TypeExpr),
+}
+
+#[derive(Clone)]
+pub enum GenericArgument {
+    Type(TypeExpr),
+    Value(Expression),
+}
+
+#[derive(Clone)]
+pub struct Interface {
+    pub name: Token,
+    pub visibility: Visibility,
+    pub methods: Vec<Function>,
+}
+
+#[derive(Clone)]
+pub struct Implementation {
+    pub interface: Token,
+    pub ty: TypeExpr,
+    pub methods: Vec<Function>,
+}
+
+#[derive(Clone)]
 pub struct TypeExpr {
     pub token: Token,
     pub kind: TypeKind,
 }
 
+#[derive(Clone)]
 pub enum TypeKind {
+    Resolved(crate::check::Type),
     Name,
     Applied(Vec<TypeExpr>),
     Tuple(Vec<TypeExpr>),
@@ -36,6 +68,7 @@ pub enum TypeKind {
     },
 }
 
+#[derive(Clone)]
 pub struct Record {
     pub name: Token,
     pub visibility: Visibility,
@@ -43,18 +76,21 @@ pub struct Record {
     pub resource: bool,
 }
 
+#[derive(Clone)]
 pub struct Enumeration {
     pub name: Token,
     pub visibility: Visibility,
     pub variants: Vec<(Token, Payload)>,
 }
 
+#[derive(Clone)]
 pub enum Payload {
     Unit,
     Tuple(Vec<TypeExpr>),
     Record(Vec<(Token, TypeExpr, Visibility)>),
 }
 
+#[derive(Clone)]
 pub struct Arm {
     pub name: Token,
     pub bindings: PatternBindings,
@@ -62,6 +98,7 @@ pub struct Arm {
     pub body: Vec<Statement>,
 }
 
+#[derive(Clone)]
 pub enum PatternBindings {
     Unit,
     Tuple(Vec<Token>),
@@ -75,18 +112,23 @@ pub enum Visibility {
     Private,
 }
 
+#[derive(Clone)]
 pub struct Import {
     pub path: Token,
     pub alias: Token,
 }
 
+#[derive(Clone)]
 pub struct Unit {
     pub imports: Vec<Import>,
     pub functions: Vec<Function>,
     pub records: Vec<Record>,
     pub enumerations: Vec<Enumeration>,
+    pub interfaces: Vec<Interface>,
+    pub implementations: Vec<Implementation>,
 }
 
+#[derive(Clone)]
 pub enum Statement {
     Local {
         name: Token,
@@ -110,6 +152,7 @@ pub enum Statement {
     },
 }
 
+#[derive(Clone)]
 pub struct Expression {
     pub token: Token,
     pub kind: ExpressionKind,
@@ -136,6 +179,7 @@ impl Expression {
     }
 }
 
+#[derive(Clone)]
 pub enum ExpressionKind {
     Literal,
     Name,
@@ -144,6 +188,7 @@ pub enum ExpressionKind {
     Unary(Box<Expression>),
     Binary(Box<Expression>, Box<Expression>),
     Call(Box<Expression>, Vec<Expression>),
+    Specialize(Box<Expression>, Vec<GenericArgument>),
     Assign(Box<Expression>, Box<Expression>),
     Record(Token, Vec<(Token, Expression)>),
     Tuple(Vec<Expression>),
@@ -170,6 +215,8 @@ pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
     let mut imports = Vec::new();
     let mut records = Vec::new();
     let mut enumerations = Vec::new();
+    let mut interfaces = Vec::new();
+    let mut implementations = Vec::new();
     let mut errors = Vec::new();
     while !parser.at("") {
         let start = parser.index;
@@ -254,56 +301,39 @@ pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
                 });
                 return Ok(());
             }
-            parser.expect("fn")?;
-            let name = parser.name()?;
-            let mut lifetimes = Vec::new();
-            if parser.at("<") {
+            if parser.at("interface") {
                 parser.take();
-                loop {
-                    lifetimes.push(parser.lifetime()?);
-                    if parser.at(">") {
-                        parser.take();
-                        break;
-                    }
-                    parser.expect(",")?;
-                }
-            }
-            parser.expect("(")?;
-            let mut parameters = Vec::new();
-            while !parser.at(")") {
                 let name = parser.name()?;
-                parser.expect(":")?;
-                parameters.push((name, parser.type_expr()?));
-                if !parser.comma()? {
-                    break;
+                parser.expect("{")?;
+                let mut methods = Vec::new();
+                while !parser.at("}") {
+                    methods.push(parser.function(Visibility::Public, true)?);
                 }
-            }
-            parser.expect(")")?;
-            parser.expect("->")?;
-            let result = parser.type_expr()?;
-            let mut outlives = Vec::new();
-            if parser.at("where") {
+                parser.expect("}")?;
+                interfaces.push(Interface {
+                    name,
+                    visibility,
+                    methods,
+                });
+            } else if parser.at("impl") {
                 parser.take();
-                loop {
-                    let longer = parser.lifetime()?;
-                    parser.expect(":")?;
-                    outlives.push((longer, parser.lifetime()?));
-                    if !parser.at(",") {
-                        break;
-                    }
-                    parser.take();
+                let interface = parser.path()?;
+                parser.expect("for")?;
+                let ty = parser.type_expr()?;
+                parser.expect("{")?;
+                let mut methods = Vec::new();
+                while !parser.at("}") {
+                    methods.push(parser.function(Visibility::Module, false)?);
                 }
+                parser.expect("}")?;
+                implementations.push(Implementation {
+                    interface,
+                    ty,
+                    methods,
+                });
+            } else {
+                functions.push(parser.function(visibility, false)?);
             }
-            let body = parser.block()?;
-            functions.push(Function {
-                name,
-                visibility,
-                parameters,
-                result,
-                body,
-                lifetimes,
-                outlives,
-            });
             Ok(())
         })();
         if let Err(error) = result {
@@ -331,6 +361,8 @@ pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
             functions,
             records,
             enumerations,
+            interfaces,
+            implementations,
         })
     } else {
         Err(errors)
@@ -439,6 +471,89 @@ struct Parser {
 }
 
 impl Parser {
+    fn function(&mut self, visibility: Visibility, requirement: bool) -> Result<Function> {
+        self.expect("fn")?;
+        let name = self.name()?;
+        let mut lifetimes = Vec::new();
+        let mut generics = Vec::new();
+        if self.at("<") {
+            self.take();
+            loop {
+                if self.tokens[self.index].text.starts_with('\'') {
+                    lifetimes.push(self.lifetime()?);
+                } else if self.at("comptime") {
+                    self.take();
+                    let name = self.name()?;
+                    self.expect(":")?;
+                    generics.push(GenericParameter::Value(name, self.type_expr()?));
+                } else {
+                    let name = self.name()?;
+                    let mut bounds = Vec::new();
+                    if self.at(":") {
+                        self.take();
+                        loop {
+                            bounds.push(self.path()?);
+                            if !self.at("+") {
+                                break;
+                            }
+                            self.take();
+                        }
+                    }
+                    generics.push(GenericParameter::Type(name, bounds));
+                }
+                if self.at(">") {
+                    self.take();
+                    break;
+                }
+                self.expect(",")?;
+            }
+        }
+        self.expect("(")?;
+        let mut parameters = Vec::new();
+        while !self.at(")") {
+            let name = self.name()?;
+            self.expect(":")?;
+            parameters.push((name, self.type_expr()?));
+            if !self.comma()? {
+                break;
+            }
+        }
+        self.expect(")")?;
+        self.expect("->")?;
+        let result = self.type_expr()?;
+        let mut outlives = Vec::new();
+        if self.at("where") {
+            self.take();
+            loop {
+                let longer = self.lifetime()?;
+                self.expect(":")?;
+                outlives.push((longer, self.lifetime()?));
+                if !self.at(",") {
+                    break;
+                }
+                self.take();
+            }
+        }
+        let signature_only = requirement && self.at(";");
+        let body = if signature_only {
+            self.take();
+            Vec::new()
+        } else {
+            self.block()?
+        };
+        Ok(Function {
+            name,
+            visibility,
+            parameters,
+            result,
+            body,
+            lifetimes,
+            outlives,
+            generics,
+            signature_only,
+        })
+    }
+
     fn fields(&mut self) -> Result<Vec<(Token, TypeExpr, Visibility)>> {
         self.expect("{")?;
         let mut fields = Vec::new();
@@ -984,6 +1099,33 @@ impl Parser {
                         };
                     }
                 }
+            } else if self.at(":")
+                && self
+                    .tokens
+                    .get(self.index + 1)
+                    .is_some_and(|t| t.text == ":")
+            {
+                self.take();
+                self.take();
+                self.expect("<")?;
+                let mut arguments = Vec::new();
+                loop {
+                    arguments.push(if self.at("comptime") {
+                        self.take();
+                        GenericArgument::Value(self.prefix()?)
+                    } else {
+                        GenericArgument::Type(self.type_expr()?)
+                    });
+                    if self.at(">") {
+                        self.take();
+                        break;
+                    }
+                    self.expect(",")?;
+                }
+                expression = Expression {
+                    token: expression.token.clone(),
+                    kind: ExpressionKind::Specialize(Box::new(expression), arguments),
+                };
             } else if self.at("[") {
                 let mut token = self.take();
                 let index = self.expression(0)?;

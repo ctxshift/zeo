@@ -66,6 +66,8 @@ remain unvalidated.
   explicit numeric conversions.
 - `src/runtime/`: C helper templates embedded into generated translation units.
 - `src/memory/`: byte capabilities and typed resource-slot definitions.
+- `src/generics.rs` and `src/generics/`: interface contracts, abstract template
+  checking, and concrete static specialization.
 - `src/syntax.rs` and `src/aggregate.rs`: parsing and aggregate types.
 - `src/check.rs` and `src/check/`: type checking, statement flow, initialization,
   and deferred cleanup.
@@ -369,9 +371,8 @@ is a bootstrap convention, not a completed application/runtime API. C lowering
 sequences call arguments and non-short-circuit operands left to right using
 local temporaries; logical right operands execute only when required.
 
-This is a subset, not full 0.1 conformance. Uninitialized locals, void bindings
-and parameters, allocations, resources, generics, foreign
-calls, and the other design features are not implemented. Non-void functions
+This is a subset, not full 0.1 conformance. Generic record declarations, foreign
+calls, and other deferred design features are not implemented. Non-void functions
 need a structurally guaranteed return; the checker conservatively assumes a
 loop may terminate. Floating-point and explicit numeric conversions are supported.
 Language execution here uses stack locals and direct calls with
@@ -496,6 +497,47 @@ errors land. Checked-result types cannot yet be named in signatures or compared;
 bind them with an inferred local type. A local binding or imported alias named
 `num` takes precedence over this primitive namespace.
 
+## Constrained generic functions
+
+Ordinary generic functions declare their required operations through interfaces.
+Their bodies are checked even when never called. Explicit type arguments use
+`function::<Type>(arguments)`; `comptime` value arguments specialize a function
+on an integer or boolean literal, or a forwarded comptime parameter.
+
+```text
+interface Measure { fn measure(value: &Self) -> i32; }
+impl Measure for i32 {
+    fn measure(value: &Self) -> i32 { return *value; }
+}
+fn score<T: Measure, comptime Bonus: i32>(value: &T) -> i32 {
+    return T.measure(value) + Bonus;
+}
+fn main() -> i32 {
+    const value = 41;
+    return score::<i32, comptime 1>(&value);
+}
+```
+
+Implementations must match the interface's parameter, result, and lifetime
+contracts. Their package must own either the interface or the implementing
+type; overlapping implementations are errors. Calls select concrete functions
+with static dispatch, without an interface allocation or runtime method table.
+Nested generic calls retain the defining function's lookup and privacy context.
+
+Unknown type parameters are conservatively treated as non-copy values: transfer
+them with `move`, or borrow them using `&T` and `&mut T`. Their fields and numeric
+operations are unavailable without an interface operation. Concrete type
+arguments can be scalars or aggregates, but cannot currently contain checked
+borrows or pending Results. Lifetime parameters on function references remain
+supported and are inferred at calls.
+
+The initial subset supports function templates and concrete implementations.
+Generic record declarations, generic implementations, associated items, default
+methods, operator interfaces, arbitrary comptime expressions, and value-dependent
+types remain outside this subset. Comptime parameters keep their declared types
+inside specialized bodies. Generic-parameter shadowing is rejected, and each
+compilation is limited to 256 concrete specializations.
+
 ## Structured values
 
 Records, tuples, and fixed arrays are ordinary copyable values in this initial
@@ -576,8 +618,8 @@ The bootstrap provides `Option<T>` with `Option.Some(value)` and `Option.None()`
 `Some` can infer `T` from its argument; `None` requires context. Nested options,
 record/array payloads, and copies through function boundaries are supported.
 A visible declaration or module alias named `Option` shadows the bootstrap
-name. General generic declarations remain later work, and stored references and
-resource payload obligations retain their respective later slices.
+name. Generic record declarations and stored references remain later work;
+resource payloads follow the explicit ownership rules below.
 
 Lowering uses a tag and a C union with naturally aligned payloads. No native tag
 encoding or C ABI is promised. Match selection remains ordinary program control

@@ -224,7 +224,18 @@ struct Checker<'a> {
 }
 
 pub fn check(project: &Project) -> std::result::Result<Program, crate::diagnostics::Failure> {
-    let mut types = crate::aggregate::Types::default();
+    let expanded = crate::generics::expand(project)?;
+    if let Some(expanded) = expanded {
+        check_expanded(&expanded.project, expanded.types)
+    } else {
+        check_expanded(project, crate::aggregate::Types::default())
+    }
+}
+
+pub(crate) fn check_expanded(
+    project: &Project,
+    mut types: crate::aggregate::Types,
+) -> std::result::Result<Program, crate::diagnostics::Failure> {
     for (file, source) in project.sources.iter().enumerate() {
         for name in source
             .unit
@@ -425,7 +436,11 @@ pub fn check(project: &Project) -> std::result::Result<Program, crate::diagnosti
                 }
                 parameters.push((id, ty));
             }
-            let (body, returns) = checker.statements(&function.body)?;
+            let (body, returns) = if function.signature_only {
+                (Vec::new(), true)
+            } else {
+                checker.statements(&function.body)?
+            };
             if signature.result != Type::Void && !returns {
                 return Err(Diagnostic::new(
                     function.name.offset,
@@ -1126,6 +1141,12 @@ impl Checker<'_> {
             return self.read_place(value, true);
         }
         let (ty, kind) = match &value.kind {
+            E::Specialize(..) => {
+                return Err(Diagnostic::new(
+                    value.token.offset,
+                    "generic specialization requires a direct function call",
+                ));
+            }
             E::Move(inner) => return self.move_value(inner),
             E::Try(inner) => {
                 if self.in_deferred {

@@ -3,6 +3,7 @@ use crate::syntax::{self, Diagnostic};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+#[derive(Clone)]
 pub struct Source {
     pub path: PathBuf,
     pub logical: String,
@@ -12,6 +13,7 @@ pub struct Source {
     pub imports: BTreeMap<String, String>,
 }
 
+#[derive(Clone)]
 pub struct Project {
     pub entry: String,
     pub sources: Vec<Source>,

@@ -1,0 +1,186 @@
+use super::*;
+
+pub(super) fn ty(value: &mut TypeExpr, env: &Environment) {
+    if matches!(value.kind, TypeKind::Name)
+        && let Some(replacement) = env.types.get(&value.token.text)
+    {
+        *value = TypeExpr {
+            token: value.token.clone(),
+            kind: replacement.kind.clone(),
+        };
+        return;
+    }
+    match &mut value.kind {
+        TypeKind::Applied(values) | TypeKind::Tuple(values) => {
+            for value in values {
+                ty(value, env);
+            }
+        }
+        TypeKind::Reference { inner, .. } | TypeKind::Array(inner, _) => ty(inner, env),
+        _ => {}
+    }
+}
+
+pub(super) fn signature(function: &mut Function, env: &Environment) {
+    for (_, value) in &mut function.parameters {
+        ty(value, env);
+    }
+    ty(&mut function.result, env);
+}
+
+impl Expansion {
+    pub(super) fn rewrite_function(
+        &mut self,
+        file: usize,
+        function: &mut Function,
+        env: &Environment,
+    ) -> Result<()> {
+        signature(function, env);
+        self.statements(file, &mut function.body, env)
+    }
+
+    fn statements(&mut self, file: usize, statements: &mut [S], env: &Environment) -> Result<()> {
+        for statement in statements {
+            match statement {
+                S::Local {
+                    name,
+                    ty: annotation,
+                    value,
+                    ..
+                } => {
+                    if env.types.contains_key(&name.text)
+                        || env.value_types.contains_key(&name.text)
+                    {
+                        return Err(Diagnostic::new(
+                            name.offset,
+                            "local binding cannot shadow a generic parameter",
+                        ));
+                    }
+                    if let Some(annotation) = annotation {
+                        ty(annotation, env);
+                    }
+                    if let Some(value) = value {
+                        self.expression(file, value, env)?;
+                    }
+                }
+                S::Return(_, value) => {
+                    if let Some(value) = value {
+                        self.expression(file, value, env)?;
+                    }
+                }
+                S::If(condition, yes, no) => {
+                    self.expression(file, condition, env)?;
+                    self.statements(file, yes, env)?;
+                    self.statements(file, no, env)?;
+                }
+                S::While(condition, body) => {
+                    self.expression(file, condition, env)?;
+                    self.statements(file, body, env)?;
+                }
+                S::Block(body) | S::Unsafe(body) | S::Defer { body, .. } => {
+                    self.statements(file, body, env)?
+                }
+                S::Expression(value) => self.expression(file, value, env)?,
+                S::Match(value, arms) => {
+                    self.expression(file, value, env)?;
+                    for arm in arms {
+                        let bindings: Vec<_> = match &arm.bindings {
+                            syntax::PatternBindings::Unit => Vec::new(),
+                            syntax::PatternBindings::Tuple(names) => names.iter().collect(),
+                            syntax::PatternBindings::Record(fields) => {
+                                fields.iter().map(|(_, name)| name).collect()
+                            }
+                        };
+                        for name in bindings {
+                            if env.types.contains_key(&name.text)
+                                || env.value_types.contains_key(&name.text)
+                            {
+                                return Err(Diagnostic::new(
+                                    name.offset,
+                                    "pattern binding cannot shadow a generic parameter",
+                                ));
+                            }
+                        }
+                        if let Some(guard) = &mut arm.guard {
+                            self.expression(file, guard, env)?;
+                        }
+                        self.statements(file, &mut arm.body, env)?;
+                    }
+                }
+                S::Break(_) | S::Continue(_) => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn expression(&mut self, file: usize, value: &mut Expression, env: &Environment) -> Result<()> {
+        match &mut value.kind {
+            E::Call(callee, arguments) => {
+                if let E::Specialize(target, parameters) = &callee.kind {
+                    if !matches!(target.kind, E::Name) {
+                        return Err(Diagnostic::new(
+                            target.token.offset,
+                            "generic call requires a function name",
+                        ));
+                    }
+                    let name = self.specialize(file, &target.token, parameters, env)?;
+                    callee.token = renamed(&target.token, name);
+                    callee.kind = E::Name;
+                } else if let Some((owner, name)) = env.methods.get(&callee.token.text) {
+                    callee.token.text = self.qualify(file, *owner, name, &callee.token);
+                } else if callee
+                    .token
+                    .text
+                    .split_once('.')
+                    .is_some_and(|(name, _)| env.types.contains_key(name))
+                {
+                    return Err(Diagnostic::new(
+                        callee.token.offset,
+                        "operation is not declared by the generic parameter's interface constraints",
+                    ));
+                }
+                self.expression(file, callee, env)?;
+                for argument in arguments {
+                    self.expression(file, argument, env)?;
+                }
+            }
+            E::Specialize(..) => {
+                return Err(Diagnostic::new(
+                    value.token.offset,
+                    "generic specialization requires a direct function call",
+                ));
+            }
+            E::Record(name, fields) => {
+                if env.types.contains_key(&name.text) {
+                    return Err(Diagnostic::new(
+                        name.offset,
+                        "ordinary generics cannot construct unknown fields",
+                    ));
+                }
+                for (_, field) in fields {
+                    self.expression(file, field, env)?;
+                }
+            }
+            E::Not(inner)
+            | E::Unary(inner)
+            | E::Deref(inner)
+            | E::Try(inner)
+            | E::Await(inner)
+            | E::Move(inner)
+            | E::Borrow { inner, .. }
+            | E::Repeat(inner, _)
+            | E::Field(inner, _) => self.expression(file, inner, env)?,
+            E::Binary(left, right) | E::Assign(left, right) | E::Index(left, right) => {
+                self.expression(file, left, env)?;
+                self.expression(file, right, env)?;
+            }
+            E::Tuple(values) | E::Array(values) => {
+                for value in values {
+                    self.expression(file, value, env)?;
+                }
+            }
+            E::Name | E::Literal | E::Void => {}
+        }
+        Ok(())
+    }
+}
