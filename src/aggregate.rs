@@ -299,7 +299,7 @@ impl Types {
 }
 
 pub fn length(token: &Token) -> Result<usize> {
-    let integer = crate::integer::Integer {
+    let integer = crate::arithmetic::integer::Integer {
         signed: false,
         bits: usize::BITS as u8,
         index: true,

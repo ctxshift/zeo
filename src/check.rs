@@ -1,5 +1,5 @@
-use crate::convert::{Mode, Number, Rounding};
-use crate::integer::Integer;
+use crate::arithmetic::convert::{Mode, Number, Rounding};
+use crate::arithmetic::integer::Integer;
 use crate::project::{Project, symbol};
 use crate::syntax::Visibility;
 use serde::{Deserialize, Serialize};
@@ -12,7 +12,7 @@ pub enum Type {
     Bool,
     Integer(Integer),
     Checked(Number),
-    Float(crate::float::Format),
+    Float(crate::arithmetic::float::Format),
     Void,
     Aggregate(crate::aggregate::Key),
 }
@@ -26,8 +26,8 @@ impl Type {
     pub(crate) fn parse(token: &Token) -> Result<Self> {
         match token.text.as_str() {
             "bool" => Ok(Self::Bool),
-            "f32" => Ok(Self::Float(crate::float::Format::F32)),
-            "f64" => Ok(Self::Float(crate::float::Format::F64)),
+            "f32" => Ok(Self::Float(crate::arithmetic::float::Format::F32)),
+            "f64" => Ok(Self::Float(crate::arithmetic::float::Format::F64)),
             text if Integer::parse(text).is_some() => {
                 Ok(Self::Integer(Integer::parse(text).unwrap()))
             }
@@ -107,8 +107,8 @@ pub enum ExpressionKind {
     Binary(String, Box<Expression>, Box<Expression>),
     Call(usize, Vec<Expression>),
     Numeric(String, Vec<Expression>),
-    Convert(crate::convert::Mode, Number, Box<Expression>),
-    ConvertedLiteral(crate::convert::Mode, Box<Expression>, bool),
+    Convert(crate::arithmetic::convert::Mode, Number, Box<Expression>),
+    ConvertedLiteral(crate::arithmetic::convert::Mode, Box<Expression>, bool),
     Assign(Box<Expression>, Box<Expression>),
     Aggregate(Vec<(usize, Expression)>),
     Repeat(Box<Expression>, usize),
@@ -991,14 +991,17 @@ impl Checker<'_> {
             E::Literal => match value.token.text.as_str() {
                 "true" | "false" => (Type::Bool, ExpressionKind::Bool(value.token.text == "true")),
                 text => {
-                    if matches!(expected, Some(Type::Float(_))) || crate::float::is_literal(text) {
+                    if matches!(expected, Some(Type::Float(_)))
+                        || crate::arithmetic::float::is_literal(text)
+                    {
                         let bits = match expected {
                             Some(Type::Float(bits)) => bits,
-                            _ => crate::float::Format::F64,
+                            _ => crate::arithmetic::float::Format::F64,
                         };
-                        let encoded = crate::float::literal(text, bits).map_err(|message| {
-                            Diagnostic::new(offset, message).end(value.token.end)
-                        })?;
+                        let encoded =
+                            crate::arithmetic::float::literal(text, bits).map_err(|message| {
+                                Diagnostic::new(offset, message).end(value.token.end)
+                            })?;
                         return Ok(Expression {
                             ty: Type::Float(bits),
                             kind: ExpressionKind::Float(encoded),
@@ -1258,10 +1261,12 @@ impl Checker<'_> {
                 );
             }
             if let Some(spelling) = literal_spelling(&args[1]) {
-                let (value, error) = crate::number_literal::convert(&spelling, target, mode)
-                    .map_err(|message| {
-                        Diagnostic::new(args[1].token.offset, message).end(args[1].token.end)
-                    })?;
+                let (value, error) = crate::arithmetic::number_literal::convert(
+                    &spelling, target, mode,
+                )
+                .map_err(|message| {
+                    Diagnostic::new(args[1].token.offset, message).end(args[1].token.end)
+                })?;
                 return Ok(Expression {
                     ty: if mode.checked() {
                         Type::Checked(target)
@@ -1300,7 +1305,7 @@ impl Checker<'_> {
                 .iter()
                 .find_map(|arg| self.hint(arg))
                 .or(expected.filter(|ty| matches!(ty, Type::Float(_))))
-                .unwrap_or(Type::Float(crate::float::Format::F64));
+                .unwrap_or(Type::Float(crate::arithmetic::float::Format::F64));
             let Type::Float(_) = context else {
                 return Err(invalid("floating operands required"));
             };

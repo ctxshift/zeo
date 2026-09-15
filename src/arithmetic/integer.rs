@@ -162,8 +162,8 @@ pub fn helpers(runtime_checks: bool) -> String {
             "unchecked_calculate"
         };
         code.push_str(&format!("#define CHALK_CHECKED {}\n#define CHALK_CHECK(expression) {}\n#define CHALK_CALCULATE chalk_{suffix}\n#define CHALK_WIDE_CALCULATE chalk_wide_{suffix}\n", u8::from(checked), if checked { "(expression)" } else { "0" }));
-        code.push_str(include_str!("integer_runtime.c"));
-        code.push_str(include_str!("wide_integer_runtime.c"));
+        code.push_str(include_str!("../runtime/integer.c"));
+        code.push_str(include_str!("../runtime/wide_integer.c"));
         code.push_str("#undef CHALK_CHECKED\n#undef CHALK_CHECK\n#undef CHALK_CALCULATE\n#undef CHALK_WIDE_CALCULATE\n");
     }
     code

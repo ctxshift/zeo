@@ -22,7 +22,7 @@ impl Features {
         self.indices |= ty.is_index();
         self.floating |= matches!(
             ty,
-            Type::Float(_) | Type::Checked(crate::convert::Number::Float(_))
+            Type::Float(_) | Type::Checked(crate::arithmetic::convert::Number::Float(_))
         );
     }
     fn expand(&mut self, types: &crate::aggregate::Types) {
@@ -57,7 +57,7 @@ pub fn emit(
         let mut emitter = Emitter { output: String::from("#include <stdbool.h>\n#include <stdint.h>\n#include <limits.h>\n_Static_assert(INT_MAX >= INT32_MAX, \"host requires at least 32-bit int\");\n"), next: 0, program, mapping: String::new(), runtime_checks };
         let mut needed = std::collections::BTreeSet::new();
         let mut features = Features::default();
-        emitter.output.push_str(&crate::integer::helpers(runtime_checks));
+        emitter.output.push_str(&crate::arithmetic::integer::helpers(runtime_checks));
         for (id, function) in program.functions.iter().enumerate().filter(|(_, f)| f.file == file) {
             needed.insert(id);
             collect_statements(&function.body, &mut needed, &mut features);
@@ -73,8 +73,8 @@ pub fn emit(
         if features.indices {
             emitter.line(&format!("_Static_assert(sizeof(uintptr_t) * CHAR_BIT == {}, \"unsupported C target index width: host bootstrap and C target must agree\");", usize::BITS));
         }
-        if features.floating { emitter.output.push_str(crate::float::helpers()); }
-        if features.conversions { emitter.output.push_str(crate::convert::helpers()); if features.floating { emitter.output.push_str(crate::convert::float_helpers()); } }
+        if features.floating { emitter.output.push_str(crate::arithmetic::float::helpers()); }
+        if features.conversions { emitter.output.push_str(crate::arithmetic::convert::helpers()); if features.floating { emitter.output.push_str(crate::arithmetic::convert::float_helpers()); } }
         if features.bounds && runtime_checks { emitter.line("static inline void chalk_bounds_failure(void) { fputs(\"Chalk panic: array index out of bounds\\n\", stderr); fflush(stderr); _Exit(101); }"); }
         for definition in &program.types.definitions {
             if features.aggregates.contains(&definition.key) { emitter.definition(definition); }
@@ -420,7 +420,7 @@ impl Emitter<'_> {
                             "<=" => ("compare", 3),
                             ">" => ("compare", 4),
                             ">=" => ("compare", 5),
-                            op => ("binary", crate::integer::operation(op)),
+                            op => ("binary", crate::arithmetic::integer::operation(op)),
                         };
                         return self.temporary(
                             expression.ty,
@@ -463,31 +463,33 @@ impl Emitter<'_> {
                 }
             }
             E::ConvertedLiteral(mode, value, error) => {
-                let number = crate::convert::Number::from_type(value.ty).unwrap();
+                let number = crate::arithmetic::convert::Number::from_type(value.ty).unwrap();
                 let value = self.expression(value);
                 let value = self.temporary(number.ty(), &value);
                 if mode.checked() {
                     let bits = match number {
-                        crate::convert::Number::Integer(integer) if integer.bits > 64 => {
+                        crate::arithmetic::convert::Number::Integer(integer)
+                            if integer.bits > 64 =>
+                        {
                             value.clone()
                         }
-                        crate::convert::Number::Integer(integer) => {
+                        crate::arithmetic::convert::Number::Integer(integer) => {
                             format!("((uint64_t){value} & chalk_mask({}))", integer.bits)
                         }
-                        crate::convert::Number::Float(_) => {
+                        crate::arithmetic::convert::Number::Float(_) => {
                             format!("{}_bits({value})", number.runtime())
                         }
                     };
                     self.temporary(expression.ty, &format!("{{{bits}, {}}}", u8::from(*error)))
                 } else {
-                    if *mode == crate::convert::Mode::Assert {
+                    if *mode == crate::arithmetic::convert::Mode::Assert {
                         self.line(&format!("chalk_require_conversion({});", u8::from(*error)));
                     }
                     value
                 }
             }
             E::Convert(mode, target, value) => {
-                use crate::convert::{Mode, Number};
+                use crate::arithmetic::convert::{Mode, Number};
                 let source = Number::from_type(value.ty).unwrap();
                 let value = self.expression(value);
                 let value = self.temporary(source.ty(), &value);
@@ -568,7 +570,8 @@ impl Emitter<'_> {
                 if name == "is_ok" {
                     self.temporary(Type::Bool, &format!("({}.error == 0)", values[0]))
                 } else if name == "value_or" {
-                    let number = crate::convert::Number::from_type(expression.ty).unwrap();
+                    let number =
+                        crate::arithmetic::convert::Number::from_type(expression.ty).unwrap();
                     self.temporary(
                         expression.ty,
                         &format!(
@@ -607,7 +610,7 @@ impl Emitter<'_> {
                     let runtime = integer.runtime();
                     let call = format!(
                         "{runtime}_number_mode({}, {}, {}, {}, {}, {mode})",
-                        crate::integer::operation(symbol),
+                        crate::arithmetic::integer::operation(symbol),
                         integer.operand(&values[0], integer.bits > 64),
                         right_type
                             .operand(values.get(1).map_or("0", String::as_str), integer.bits > 64),
@@ -699,7 +702,7 @@ impl Emitter<'_> {
         let runtime = integer.runtime();
         let arguments = format!(
             "{}, {}, {}, {}, {}",
-            crate::integer::operation(op),
+            crate::arithmetic::integer::operation(op),
             integer.operand(left, integer.bits > 64),
             right_type.operand(right, integer.bits > 64),
             integer.bits,

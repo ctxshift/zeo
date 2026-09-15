@@ -52,6 +52,18 @@ remain unvalidated.
 
 ## Rust development checks
 
+### Source layout
+
+- `src/arithmetic/`: integer and floating representations, exact literals, and
+  explicit numeric conversions.
+- `src/runtime/`: C helper templates embedded into generated translation units.
+- `src/syntax.rs`, `src/check.rs`, `src/aggregate.rs`, and
+  `src/initialization.rs`: parsing, type checking, and value analysis.
+- `src/c.rs`: C lowering; `project.rs`, `packages.rs`, `config.rs`, `cache.rs`,
+  and `toolchain.rs`: source discovery and native build orchestration.
+
+### Precommit
+
 Run the checks before committing:
 
 ```sh

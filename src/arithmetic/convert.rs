@@ -1,4 +1,5 @@
-use crate::{check::Type, float::Format, integer::Integer};
+use super::{float::Format, integer::Integer};
+use crate::check::Type;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Number {
@@ -102,9 +103,9 @@ impl Mode {
 }
 
 pub fn helpers() -> &'static str {
-    include_str!("conversion_runtime.c")
+    include_str!("../runtime/conversion.c")
 }
 
 pub fn float_helpers() -> &'static str {
-    include_str!("float_conversion_runtime.c")
+    include_str!("../runtime/float_conversion.c")
 }

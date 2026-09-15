@@ -1,15 +1,12 @@
 mod aggregate;
+mod arithmetic;
 mod c;
 mod cache;
 mod check;
 mod config;
-mod convert;
 mod diagnostics;
 mod fingerprint;
-mod float;
 mod initialization;
-mod integer;
-mod number_literal;
 mod packages;
 mod project;
 mod syntax;

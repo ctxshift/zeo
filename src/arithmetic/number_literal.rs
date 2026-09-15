@@ -1,5 +1,5 @@
+use crate::arithmetic::convert::{Mode, Number, Rounding};
 use crate::check::{Expression, ExpressionKind, Type};
-use crate::convert::{Mode, Number, Rounding};
 use num_bigint::BigUint;
 
 struct Ratio {
@@ -142,7 +142,7 @@ impl Ratio {
 
 pub fn convert(text: &str, target: Number, mode: Mode) -> Result<(Expression, bool), String> {
     if mode == Mode::Truncate
-        && (crate::float::is_literal(text) || matches!(target, Number::Float(_)))
+        && (crate::arithmetic::float::is_literal(text) || matches!(target, Number::Float(_)))
     {
         return Err("truncate requires integer source and destination".into());
     }
