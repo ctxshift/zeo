@@ -3,15 +3,20 @@
 Zeo is a systems programming language. Its domain is [zeolang.com](https://zeolang.com),
 and its repository is [ctxshift/zeo](https://github.com/ctxshift/zeo).
 
-The bootstrap parses and checks Zeo sources, lowers each source file to C11,
+The bootstrap parses and checks Zeo sources, lowers checked code to C11,
 and compiles and links a host executable, following
 [ADR 0012](docs/adr/0012-c-output-first.md) and
 [ADR 0013](docs/adr/0013-multi-file-modules-with-separate-compilation.md).
 The bootstrap supports numeric values, aggregates, variants, typed errors,
-explicit cleanup, ownership, checked borrows, buffers, and scoped arenas.
+explicit cleanup, ownership, checked borrows, buffers, scoped arenas, constrained
+generics, and bounded compile-time generation.
 The executable [resource-region example](examples/region_owners.lang) combines
 the ownership, lifetime, error, collection, and allocation rules; the integration
 suite covers the remaining numeric and value cases and their rejected counterparts.
+The [generics and comptime example](examples/generics_comptime.lang) combines
+schemas, generated records/functions, associated items and defaults, generic
+methods/operators, and compile-time evaluation. It exits with code 42 in debug
+and optimized builds, including with runtime checks disabled.
 
 ## Toolchain
 
@@ -68,6 +73,8 @@ remain unvalidated.
 - `src/memory/`: byte capabilities and typed resource-slot definitions.
 - `src/generics.rs` and `src/generics/`: interface contracts, abstract template
   checking, and concrete static specialization.
+- `src/comptime.rs` and `src/comptime/`: bounded scalar evaluation and tracked inputs.
+- `src/reflection.rs` and `src/reflection/`: typed schemas and record/function builders.
 - `src/syntax.rs` and `src/aggregate.rs`: parsing and aggregate types.
 - `src/check.rs` and `src/check/`: type checking, statement flow, initialization,
   and deferred cleanup.
@@ -564,6 +571,31 @@ reflection of the original private fields is still rejected. These generators
 operate on typed declarations, never source-text macros. Ordinary generic
 functions still cannot inspect unknown fields of unconstrained parameters.
 Reflection uses the configured execution budgets and a dependency-depth limit.
+
+### Typed function builders
+
+A concrete function signature can receive a body from an authorized schema:
+
+```text
+comptime fn total(value: &Generated) -> i32 = reflect.sum(Shape);
+comptime fn first(value: &Generated) -> i32 = reflect.project(Shape, x);
+comptime fn view<'a>(value: &'a Generated) -> &'a i32 = reflect.borrow(Shape, x);
+```
+
+The initial builders accept one concrete record parameter (or a reference),
+with at most 128 schema fields. `sum` adds nonempty numeric fields in schema
+order using typed temporaries. `project` returns a selected field value, and
+`borrow` returns its shared reference. Field names and types must agree with
+the parameter, and normal field visibility still applies at the function's
+own declaration. An exported schema does not grant access to private values.
+
+Generated operations pass through ordinary signature, lifetime, ownership,
+and arithmetic checks before C emission. Borrowing a temporary or copying a
+resource remains invalid. Bodies contain no runtime reflection. Generated
+functions use the same independently reusable native artifacts as generic
+specializations; schema and builder changes recheck code and rebuild changed
+outputs. Generic function builders and arbitrary statement-builder APIs remain
+outside this initial contract.
 
 ## Constrained generic functions
 

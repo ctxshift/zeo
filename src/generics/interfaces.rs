@@ -610,5 +610,6 @@ fn constant_function(
         outlives: Vec::new(),
         generics: Vec::new(),
         methods: Vec::new(),
+        generator: None,
     }
 }

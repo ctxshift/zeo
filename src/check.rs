@@ -492,7 +492,8 @@ pub(crate) fn check_expanded(
                 symbol: symbol(&format!("{identity}\0{}", function.name.text)),
                 file,
                 private: function.visibility == Visibility::Private,
-                specialization: function.name.text.starts_with("$specialize_"),
+                specialization: function.name.text.starts_with("$specialize_")
+                    || function.generator.is_some(),
                 parameters,
                 result: signature.result,
                 body,

@@ -8,6 +8,7 @@ use crate::syntax::{
     TypeKind, Visibility,
 };
 use std::collections::{HashMap, HashSet};
+mod functions;
 
 #[derive(Clone)]
 struct Schema {
@@ -80,6 +81,17 @@ pub fn expand(project: &Project) -> std::result::Result<(Project, Types), Failur
         reflection
             .record(id)
             .map_err(|e| project.sources[file].diagnostic(e))?;
+    }
+    for (file, source) in project.sources.iter().enumerate() {
+        for (id, function) in source.unit.functions.iter().enumerate() {
+            if function.generator.is_some() {
+                let mut function = function.clone();
+                reflection
+                    .function(file, &mut function)
+                    .map_err(|e| source.diagnostic(e))?;
+                reflection.project.sources[file].unit.functions[id] = function;
+            }
+        }
     }
     Ok((reflection.project, reflection.types))
 }

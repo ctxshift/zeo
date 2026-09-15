@@ -1241,3 +1241,206 @@ fn bounds_work_while_resolving_shared_type_dependencies() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn generates_a_checked_function_from_a_schema() {
+    let workspace = Workspace::new();
+    let output = workspace.compile(
+        r#"
+struct Source { x: i32, y: i32 }
+schema Shape = reflect.fields(Source);
+comptime struct Packet = reflect.record(Shape);
+comptime fn total(value: &Packet) -> i32 = reflect.sum(Shape);
+fn main() -> i32 { const packet = new Packet { x: 19, y: 23 }; return total(&packet); }
+"#,
+        "build",
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        Command::new(workspace.0.join("out.exe"))
+            .status()
+            .unwrap()
+            .code(),
+        Some(42)
+    );
+}
+
+#[test]
+fn checks_generated_function_lifetimes_ownership_and_signatures() {
+    let workspace = Workspace::new();
+    let output = workspace.compile(
+        r#"
+struct Data { value: i32 }
+schema Shape = reflect.fields(Data);
+comptime fn borrow<'a>(value: &'a Data) -> &'a i32 = reflect.borrow(Shape, value);
+comptime fn project(value: &Data) -> i32 = reflect.project(Shape, value);
+fn main() -> i32 { const data = new Data { value: 21 }; return *borrow(&data) + project(&data); }
+"#,
+        "build",
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        Command::new(workspace.0.join("out.exe"))
+            .status()
+            .unwrap()
+            .code(),
+        Some(42)
+    );
+    for (source, expected) in [
+        (
+            "struct Data { value: i32 } schema S = reflect.fields(Data); comptime fn bad(value: &Data) -> bool = reflect.project(S, value); fn main() -> i32 { return 0; }",
+            "expected bool",
+        ),
+        (
+            "struct Data { value: i32 } schema S = reflect.fields(Data); comptime fn bad(value: Data) -> &i32 = reflect.borrow(S, value); fn main() -> i32 { return 0; }",
+            "borrow",
+        ),
+        (
+            "resource struct Owner { value: i32 } struct Data { item: Owner } schema S = reflect.fields(Data); comptime fn bad(value: &Data) -> Owner = reflect.project(S, item); fn main() -> i32 { return 0; }",
+            "move",
+        ),
+        (
+            "struct Data { value: i32 } struct Wrong { value: bool } schema S = reflect.fields(Data); comptime fn bad(value: &Wrong) -> i32 = reflect.project(S, value); fn main() -> i32 { return 0; }",
+            "does not match its schema",
+        ),
+        (
+            "struct Data { value: i32 } schema S = reflect.fields(Data); comptime fn bad(value: &Data) -> i32 = reflect.project(S, missing); fn main() -> i32 { return 0; }",
+            "unknown schema field",
+        ),
+    ] {
+        let output = workspace.compile(source, "emit-c");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && error.contains(expected),
+            "expected {expected}: {error}"
+        );
+    }
+}
+
+#[test]
+fn reuses_generated_functions_and_invalidates_schema_and_builder_changes() {
+    let workspace = Workspace::new();
+    let input = workspace.0.join("main.lang");
+    let source = "struct Data { x: i32, y: i32 }\nschema Shape = reflect.fields(Data);\ncomptime fn total(value: &Data) -> i32 = reflect.sum(Shape);\nfn main() -> i32 { const value = new Data { x: 19, y: 23 }; return total(&value); }";
+    let build = |source: &str| {
+        std::fs::write(&input, source).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("build")
+            .arg(&input)
+            .arg("-o")
+            .arg(workspace.0.join("out.exe"))
+            .arg("--explain")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stderr).unwrap()
+    };
+    build(source);
+    assert_eq!(
+        Command::new(workspace.0.join("out.exe"))
+            .status()
+            .unwrap()
+            .code(),
+        Some(42)
+    );
+    let warm = build(source);
+    if !warm.contains("reuse disabled") {
+        assert!(
+            warm.lines()
+                .any(|line| line.starts_with("specialization ") && line.contains(": reused")),
+            "{warm}"
+        );
+    }
+    for changed in [
+        source.replace(
+            "reflect.fields(Data)",
+            "reflect.select(reflect.fields(Data), x)",
+        ),
+        source.replace("reflect.sum(Shape)", "reflect.project(Shape, x)"),
+    ] {
+        build(&changed);
+        assert_eq!(
+            Command::new(workspace.0.join("out.exe"))
+                .status()
+                .unwrap()
+                .code(),
+            Some(19)
+        );
+    }
+}
+
+#[test]
+fn bounds_generated_function_expression_depth() {
+    let workspace = Workspace::new();
+    let allowed = (0..128)
+        .map(|i| format!("field{i}: i32"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let valid = workspace.compile(&format!("struct Data {{ {allowed} }} schema S = reflect.fields(Data); comptime fn sum(value: &Data) -> i32 = reflect.sum(S); fn main() -> i32 {{ return 0; }}"), "emit-c");
+    assert!(
+        valid.status.success(),
+        "{}",
+        String::from_utf8_lossy(&valid.stderr)
+    );
+    let fields = (0..129)
+        .map(|i| format!("field{i}: i32"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let output = workspace.compile(&format!("struct Data {{ {fields} }} schema S = reflect.fields(Data); comptime fn sum(value: &Data) -> i32 = reflect.sum(S); fn main() -> i32 {{ return 0; }}"), "emit-c");
+    assert!(
+        !output.status.success() && String::from_utf8_lossy(&output.stderr).contains("128 fields"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn runs_the_combined_generics_and_comptime_example() {
+    let workspace = Workspace::new();
+    let source = include_str!("../examples/generics_comptime.lang");
+    let output = workspace.compile(source, "build");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        Command::new(workspace.0.join("out.exe"))
+            .status()
+            .unwrap()
+            .code(),
+        Some(42)
+    );
+    let shipping = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .arg("build")
+        .arg(workspace.0.join("main.lang"))
+        .arg("-o")
+        .arg(workspace.0.join("shipping.exe"))
+        .args(["--profile", "shipping", "--runtime-checks", "off"])
+        .output()
+        .unwrap();
+    assert!(
+        shipping.status.success(),
+        "{}",
+        String::from_utf8_lossy(&shipping.stderr)
+    );
+    assert_eq!(
+        Command::new(workspace.0.join("shipping.exe"))
+            .status()
+            .unwrap()
+            .code(),
+        Some(42)
+    );
+}

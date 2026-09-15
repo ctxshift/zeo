@@ -21,6 +21,7 @@ pub struct Function {
     pub generics: Vec<GenericParameter>,
     pub signature_only: bool,
     pub methods: Vec<Method>,
+    pub generator: Option<Expression>,
 }
 
 #[derive(Clone)]
@@ -290,6 +291,10 @@ pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
             };
             if parser.at("schema") || parser.at("comptime") {
                 let schema = parser.take().text == "schema";
+                if !schema && parser.at("fn") {
+                    functions.push(parser.function(visibility, false, true)?);
+                    return Ok(());
+                }
                 if !schema {
                     parser.expect("struct")?;
                 }
@@ -376,7 +381,7 @@ pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
                     } else if parser.at("const") {
                         constants.push(parser.associated_constant(true)?);
                     } else {
-                        methods.push(parser.function(Visibility::Public, true)?);
+                        methods.push(parser.function(Visibility::Public, true, false)?);
                     }
                 }
                 parser.expect("}")?;
@@ -402,7 +407,7 @@ pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
                     } else if parser.at("const") {
                         constants.push(parser.associated_constant(false)?);
                     } else {
-                        methods.push(parser.function(Visibility::Module, false)?);
+                        methods.push(parser.function(Visibility::Module, false, false)?);
                     }
                 }
                 parser.expect("}")?;
@@ -414,7 +419,7 @@ pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
                     constants,
                 });
             } else {
-                functions.push(parser.function(visibility, false)?);
+                functions.push(parser.function(visibility, false, false)?);
             }
             Ok(())
         })();
@@ -594,7 +599,12 @@ impl Parser {
         Ok(AssociatedConstant { name, ty, value })
     }
 
-    fn function(&mut self, visibility: Visibility, requirement: bool) -> Result<Function> {
+    fn function(
+        &mut self,
+        visibility: Visibility,
+        requirement: bool,
+        generated: bool,
+    ) -> Result<Function> {
         self.expect("fn")?;
         let name = self.name()?;
         let mut lifetimes = Vec::new();
@@ -658,7 +668,17 @@ impl Parser {
             }
         }
         let signature_only = requirement && self.at(";");
-        let body = if signature_only {
+        let generator = if generated {
+            self.expect("=")?;
+            let expression = self.expression(0)?;
+            self.expect(";")?;
+            Some(expression)
+        } else {
+            None
+        };
+        let body = if generated {
+            Vec::new()
+        } else if signature_only {
             self.take();
             Vec::new()
         } else {
@@ -675,6 +695,7 @@ impl Parser {
             generics,
             signature_only,
             methods: Vec::new(),
+            generator,
         })
     }
 
