@@ -1,0 +1,151 @@
+//! The deliberately restricted, explicitly reviewed C ABI boundary.
+use crate::aggregate::{Shape, Types};
+use crate::check::Type;
+use crate::syntax::{self, Diagnostic, Result, Token};
+
+impl Types {
+    pub fn representation(&self, ty: Type) -> Option<syntax::Representation> {
+        let Type::Aggregate(key) = ty else {
+            return None;
+        };
+        self.definitions
+            .iter()
+            .find(|d| d.key == key)?
+            .representation
+    }
+
+    pub fn c_scalar(ty: Type) -> bool {
+        matches!(ty, Type::Bool | Type::Float(_))
+            || matches!(ty, Type::Integer(i) if i.index || matches!(i.bits, 8 | 16 | 32 | 64))
+    }
+
+    pub fn c_value(&self, ty: Type) -> bool {
+        if Self::c_scalar(ty) {
+            return true;
+        }
+        let Type::Aggregate(key) = ty else {
+            return false;
+        };
+        match self.get(key) {
+            Shape::Memory(crate::memory::Kind::RawPointer) | Shape::Callback { .. } => true,
+            Shape::Record {
+                fields,
+                resource: false,
+                ..
+            } => {
+                self.representation(ty).is_some()
+                    && !fields.is_empty()
+                    && fields
+                        .iter()
+                        .all(|f| c_identifier(&f.name) && self.c_value(f.ty))
+            }
+            _ => false,
+        }
+    }
+
+    pub fn callback(&mut self, parameters: Vec<Type>, result: Type, token: &Token) -> Result<Type> {
+        if parameters.iter().any(|ty| !Self::c_scalar(*ty))
+            || !(result == Type::Void || Self::c_scalar(result))
+        {
+            return Err(Diagnostic::new(
+                token.offset,
+                "C callbacks currently require scalar parameters and a scalar or void result",
+            ));
+        }
+        let shape = Shape::Callback { parameters, result };
+        Ok(self.intern_callback(shape))
+    }
+}
+
+pub fn validate(
+    project: &crate::project::Project,
+    types: &Types,
+    declarations: &[(usize, &syntax::Function)],
+    signatures: &[(Vec<Type>, Type)],
+) -> std::result::Result<(), crate::diagnostics::Failure> {
+    let mut symbols = std::collections::BTreeSet::new();
+    for ((file, function), (parameters, result)) in declarations.iter().zip(signatures) {
+        if function.boundary.is_none() {
+            continue;
+        }
+        let invalid = if function.name.text == "main"
+            || function.name.text.starts_with("zeo_")
+            || !c_identifier(&function.name.text)
+        {
+            Some("C boundary symbol is reserved")
+        } else if !symbols.insert(&function.name.text) {
+            Some("duplicate C boundary symbol across modules")
+        } else if function.visibility == syntax::Visibility::Private {
+            Some("C boundary declarations cannot be file-private")
+        } else if parameters.iter().any(|ty| !types.c_value(*ty))
+            || !(*result == Type::Void || types.c_value(*result))
+        {
+            Some(
+                "C boundaries require ABI scalars, RawPointer, Callback, or nonempty repr(C) value records",
+            )
+        } else {
+            None
+        };
+        if let Some(message) = invalid {
+            return Err(
+                project.sources[*file].diagnostic(Diagnostic::new(function.name.offset, message))
+            );
+        }
+    }
+    for definition in &types.definitions {
+        if definition.representation.is_some() && !types.c_value(Type::Aggregate(definition.key)) {
+            let Shape::Record { file, .. } = definition.shape else {
+                unreachable!()
+            };
+            return Err(project.sources[file].diagnostic(Diagnostic::new(
+                0,
+                "repr(C) records require nonempty C-compatible fields without resource ownership",
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn c_identifier(name: &str) -> bool {
+    !name.starts_with('_')
+        && !matches!(
+            name,
+            "auto"
+                | "break"
+                | "case"
+                | "char"
+                | "const"
+                | "continue"
+                | "default"
+                | "do"
+                | "double"
+                | "else"
+                | "enum"
+                | "extern"
+                | "float"
+                | "for"
+                | "goto"
+                | "if"
+                | "inline"
+                | "int"
+                | "long"
+                | "register"
+                | "restrict"
+                | "return"
+                | "short"
+                | "signed"
+                | "sizeof"
+                | "static"
+                | "struct"
+                | "switch"
+                | "typedef"
+                | "union"
+                | "unsigned"
+                | "void"
+                | "volatile"
+                | "while"
+                | "bool"
+                | "true"
+                | "false"
+        )
+}

@@ -43,6 +43,10 @@ pub enum EnumerationKind {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum Shape {
+    Callback {
+        parameters: Vec<Type>,
+        result: Type,
+    },
     Object {
         kind: crate::memory::objects::Kind,
         element: Type,
@@ -70,6 +74,7 @@ pub enum Shape {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Definition {
+    pub representation: Option<crate::syntax::Representation>,
     pub key: Key,
     pub name: String,
     pub shape: Shape,
@@ -104,6 +109,9 @@ impl Declaration<'_> {
 }
 
 impl Types {
+    pub(crate) fn intern_callback(&mut self, shape: Shape) -> Type {
+        self.insert(&serde_json::to_vec(&shape).unwrap(), shape)
+    }
     pub fn get(&self, key: Key) -> &Shape {
         &self
             .definitions
@@ -156,8 +164,14 @@ impl Types {
                 ),
                 Shape::Enumeration { .. } => "enum".into(),
                 Shape::Record { .. } => "record payload".into(),
+                Shape::Callback { .. } => "C callback".into(),
             };
-            self.definitions.push(Definition { key, name, shape });
+            self.definitions.push(Definition {
+                key,
+                name,
+                shape,
+                representation: None,
+            });
         }
         Type::Aggregate(key)
     }
@@ -401,6 +415,7 @@ impl Types {
         };
         match self.get(key) {
             Shape::Reference { .. } => true,
+            Shape::Callback { .. } => false,
             Shape::Memory(kind) => kind.borrows(),
             Shape::Object { kind, .. } => kind.owns(),
             Shape::Record { fields, .. } => {
@@ -469,6 +484,20 @@ impl Types {
             TypeKind::Resolved(ty) => Ok(*ty),
             TypeKind::Name => self.named(project, file, token),
             TypeKind::Applied(arguments) => {
+                if token.text == "Callback" && Self::builtin_generic(project, file, &token.text) {
+                    let Some((result, parameters)) = arguments.split_last() else {
+                        return Err(Diagnostic::new(
+                            token.offset,
+                            "Callback requires parameter types followed by a result type",
+                        ));
+                    };
+                    let parameters = parameters
+                        .iter()
+                        .map(|p| self.resolve(project, file, p))
+                        .collect::<Result<Vec<_>>>()?;
+                    let result = self.resolve(project, file, result)?;
+                    return self.callback(parameters, result, token);
+                }
                 if let Some(kind) = crate::memory::objects::Kind::parse(&token.text)
                     && Self::builtin_generic(project, file, &token.text)
                 {
@@ -681,6 +710,10 @@ impl Types {
             })();
             self.resolving.pop();
             self.definitions.push(Definition {
+                representation: match record {
+                    Declaration::Record(record) => record.representation,
+                    _ => None,
+                },
                 key,
                 name: format!("{identity}::{name}"),
                 shape: result?,
@@ -779,6 +812,7 @@ impl Types {
                 Shape::Reference { .. }
                 | Shape::Enumeration { .. }
                 | Shape::Memory(_)
+                | Shape::Callback { .. }
                 | Shape::Object { .. } => (0, None),
             },
             _ => (0, None),
@@ -799,7 +833,10 @@ impl Types {
             Shape::Record { fields, .. } => fields.iter().any(|f| self.contains_result(f.ty)),
             Shape::Tuple(fields) => fields.iter().any(|ty| self.contains_result(*ty)),
             Shape::Array { element, length } => *length > 0 && self.contains_result(*element),
-            Shape::Reference { .. } | Shape::Memory(_) | Shape::Object { .. } => false,
+            Shape::Reference { .. }
+            | Shape::Memory(_)
+            | Shape::Object { .. }
+            | Shape::Callback { .. } => false,
         }
     }
 
@@ -823,6 +860,7 @@ impl Types {
                 .iter()
                 .any(|v| v.payload.is_some_and(|ty| self.owns_resources(ty))),
             Shape::Reference { .. } => false,
+            Shape::Callback { .. } => false,
             Shape::Memory(kind) => kind.owns(),
             Shape::Object { kind, .. } => kind.owns(),
         }
@@ -839,6 +877,7 @@ impl Types {
             Shape::Reference { .. }
             | Shape::Enumeration { .. }
             | Shape::Memory(_)
+            | Shape::Callback { .. }
             | Shape::Object { .. } => {
                 unreachable!()
             }

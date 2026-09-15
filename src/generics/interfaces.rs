@@ -367,6 +367,7 @@ impl Expansion {
             .unit
             .records
             .push(syntax::Record {
+                representation: None,
                 name: token.clone(),
                 visibility: Visibility::Private,
                 fields: Vec::new(),
@@ -598,6 +599,7 @@ fn constant_function(
     value: Option<Expression>,
 ) -> Function {
     Function {
+        boundary: None,
         name: renamed(token, name.into()),
         visibility: Visibility::Public,
         parameters: Vec::new(),

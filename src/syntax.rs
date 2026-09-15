@@ -11,6 +11,7 @@ pub struct Token {
 
 #[derive(Clone)]
 pub struct Function {
+    pub boundary: Option<Boundary>,
     pub name: Token,
     pub visibility: Visibility,
     pub parameters: Vec<(Token, TypeExpr)>,
@@ -100,10 +101,23 @@ pub enum TypeKind {
 
 #[derive(Clone)]
 pub struct Record {
+    pub representation: Option<Representation>,
     pub name: Token,
     pub visibility: Visibility,
     pub fields: Vec<(Token, TypeExpr, Visibility)>,
     pub resource: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Boundary {
+    Import,
+    Export,
+}
+
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct Representation {
+    pub packed: bool,
+    pub alignment: Option<usize>,
 }
 
 #[derive(Clone)]
@@ -314,6 +328,87 @@ pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
                 }
                 return Ok(());
             }
+            if parser.at("extern") || parser.at("export") {
+                let boundary = if parser.take().text == "extern" {
+                    Boundary::Import
+                } else {
+                    Boundary::Export
+                };
+                parser.expect("C")?;
+                let mut function =
+                    parser.function(visibility, boundary == Boundary::Import, false)?;
+                if boundary == Boundary::Import && !function.signature_only {
+                    return Err(Diagnostic::new(
+                        function.name.offset,
+                        "extern C declarations require a semicolon, without a body",
+                    ));
+                }
+                if !function.generics.is_empty() {
+                    return Err(Diagnostic::new(
+                        function.name.offset,
+                        "C boundaries cannot have generic parameters",
+                    ));
+                }
+                function.boundary = Some(boundary);
+                functions.push(function);
+                return Ok(());
+            }
+            let representation = if parser.at("repr") {
+                parser.take();
+                parser.expect("(")?;
+                parser.expect("C")?;
+                let mut representation = Representation {
+                    packed: false,
+                    alignment: None,
+                };
+                while parser.at(",") {
+                    parser.take();
+                    let option = parser.take();
+                    match option.text.as_str() {
+                        "packed" if !representation.packed => representation.packed = true,
+                        "align" if representation.alignment.is_none() => {
+                            parser.expect("(")?;
+                            let value = parser.take();
+                            let alignment: usize = value.text.parse().map_err(|_| {
+                                Diagnostic::new(
+                                    value.offset,
+                                    "alignment must be a decimal power of two",
+                                )
+                            })?;
+                            if !alignment.is_power_of_two() || alignment > 8192 {
+                                return Err(Diagnostic::new(
+                                    value.offset,
+                                    "alignment must be a power of two up to 8192",
+                                ));
+                            }
+                            representation.alignment = Some(alignment);
+                            parser.expect(")")?;
+                        }
+                        _ => {
+                            return Err(Diagnostic::new(
+                                option.offset,
+                                "unknown or duplicate C representation option",
+                            ));
+                        }
+                    }
+                }
+                parser.expect(")")?;
+                if representation.packed && representation.alignment.is_some() {
+                    return Err(Diagnostic::new(
+                        parser.tokens[parser.index - 1].offset,
+                        "packed and explicit alignment cannot be combined",
+                    ));
+                }
+                if !parser.at("struct") {
+                    return Err(Diagnostic::new(
+                        parser.tokens[parser.index].offset,
+                        "repr(C) requires a struct",
+                    ));
+                }
+                Some(representation)
+            } else {
+                None
+            };
             if parser.at("struct") || parser.at("resource") {
                 let resource = parser.at("resource");
                 if resource {
@@ -325,6 +420,7 @@ pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
                 let name = parser.name()?;
                 let fields = parser.fields()?;
                 records.push(Record {
+                    representation,
                     name,
                     visibility,
                     fields,
@@ -685,6 +781,7 @@ impl Parser {
             self.block()?
         };
         Ok(Function {
+            boundary: None,
             name,
             visibility,
             parameters,

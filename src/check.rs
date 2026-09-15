@@ -8,6 +8,7 @@ use std::collections::HashMap;
 mod borrow;
 mod cleanup;
 mod flow;
+mod interop;
 mod lifetimes;
 mod liveness;
 mod memory;
@@ -87,6 +88,7 @@ pub struct DispatchBinding {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Function {
+    pub boundary: Option<syntax::Boundary>,
     pub offset: usize,
     pub symbol: String,
     pub file: usize,
@@ -136,6 +138,7 @@ pub struct Expression {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum ExpressionKind {
+    FunctionPointer(usize),
     Bool(bool),
     Integer(String),
     Float(u64),
@@ -166,6 +169,7 @@ pub enum ExpressionKind {
 
 #[derive(Clone)]
 struct Signature {
+    boundary: Option<syntax::Boundary>,
     id: usize,
     parameters: Vec<Type>,
     result: Type,
@@ -311,6 +315,7 @@ pub(crate) fn check_expanded(
                 parameters.push(ty);
             }
             Ok(Signature {
+                boundary: function.boundary,
                 lifetimes: lifetimes::Contract::check(function)?,
                 id,
                 parameters,
@@ -332,6 +337,15 @@ pub(crate) fn check_expanded(
     if !failures.diagnostics.is_empty() {
         return Err(failures);
     }
+    crate::interop::validate(
+        project,
+        &types,
+        &declarations,
+        &signatures
+            .iter()
+            .map(|s| (s.parameters.clone(), s.result))
+            .collect::<Vec<_>>(),
+    )?;
     let entries: Vec<_> = declarations
         .iter()
         .enumerate()
@@ -488,8 +502,13 @@ pub(crate) fn check_expanded(
                 &source.module
             };
             Ok(Function {
+                boundary: function.boundary,
                 offset: function.name.offset,
-                symbol: symbol(&format!("{identity}\0{}", function.name.text)),
+                symbol: if function.boundary.is_some() {
+                    function.name.text.clone()
+                } else {
+                    symbol(&format!("{identity}\0{}", function.name.text))
+                },
                 file,
                 private: function.visibility == Visibility::Private,
                 specialization: function.name.text.starts_with("$specialize_")
@@ -1581,6 +1600,11 @@ impl Checker<'_> {
                 {
                     return self.numeric(name, arguments, expected, &callee.token);
                 }
+                if crate::aggregate::Types::builtin_generic(self.project, self.file, "ffi")
+                    && callee.token.text == "ffi.callback"
+                {
+                    return self.callback(arguments, &callee.token);
+                }
                 if crate::aggregate::Types::builtin_generic(self.project, self.file, "ownership")
                     && let Some(name) = callee.token.text.strip_prefix("ownership.")
                 {
@@ -1607,6 +1631,12 @@ impl Checker<'_> {
                         )
                     }
                 })?;
+                if signature.boundary == Some(syntax::Boundary::Import) && self.unsafe_depth == 0 {
+                    return Err(Diagnostic::new(
+                        callee.token.offset,
+                        "foreign calls require an unsafe block and a reviewed C safety contract",
+                    ));
+                }
                 if arguments.len() != signature.parameters.len() {
                     return Err(Diagnostic::new(
                         offset,

@@ -196,6 +196,7 @@ impl Evaluator<'_> {
             E::Call(id, args) => {
                 if self.depth >= 128 { return Err("comptime call depth limit exceeded (128)".into()); }
                 let function = &self.program.functions[*id];
+                if function.boundary == Some(crate::syntax::Boundary::Import) { return Err("foreign calls are unavailable during comptime evaluation".into()); }
                 if !matches!(function.result, Type::Bool | Type::Integer(_) | Type::Void) || function.parameters.iter().any(|(_, ty)| !matches!(ty, Type::Bool | Type::Integer(_))) {
                     return Err("comptime function requires scalar parameters and result".into());
                 }

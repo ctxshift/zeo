@@ -10,6 +10,8 @@ and compiles and links a host executable, following
 The bootstrap supports numeric values, aggregates, variants, typed errors,
 explicit cleanup, ownership, checked borrows, buffers, scoped arenas, constrained
 generics, and bounded compile-time generation.
+The [C interoperability guide](docs/c-interop.md) covers reviewed foreign calls,
+explicit C layouts, packed values, exports, and scalar callbacks.
 The executable [resource-region example](examples/region_owners.zeo) combines
 the ownership, lifetime, error, collection, and allocation rules; the integration
 suite covers the remaining numeric and value cases and their rejected counterparts.

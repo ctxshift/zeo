@@ -33,6 +33,9 @@ impl Features {
         let mut pending: Vec<_> = self.aggregates.iter().copied().collect();
         while let Some(key) = pending.pop() {
             let children: Vec<_> = match types.get(key) {
+                crate::aggregate::Shape::Callback { parameters, result } => {
+                    parameters.iter().copied().chain([*result]).collect()
+                }
                 crate::aggregate::Shape::Object { kind, element } => {
                     self.memory = true;
                     self.indices = true;
@@ -135,6 +138,7 @@ pub fn emit(
         for &id in &members {
             let function = &program.functions[id];
             emitter.next = 0;
+            if function.boundary == Some(crate::syntax::Boundary::Import) { continue; }
             let source = &project.sources[file];
             let line = source.text[..function.offset].bytes().filter(|&b| b == b'\n').count() + 1;
             let path = std::path::absolute(&source.path).unwrap_or_else(|_| source.path.clone());
@@ -208,6 +212,9 @@ fn collect_expression(
 ) {
     features.observe(expression.ty);
     match &expression.kind {
+        E::FunctionPointer(id) => {
+            calls.insert(*id);
+        }
         E::Memory(_, args) => {
             features.memory = true;
             for argument in args {
@@ -291,7 +298,7 @@ fn signature(function: &Function, separate: bool) -> String {
     };
     format!(
         "{}{} {}({parameters})",
-        if function.private && !separate {
+        if function.private && !separate && function.boundary.is_none() {
             "static "
         } else {
             ""
@@ -310,9 +317,34 @@ struct Emitter<'a> {
 }
 
 impl Emitter<'_> {
+    fn member(&self, ty: Type, index: usize) -> String {
+        if self.program.types.representation(ty).is_some()
+            && let Type::Aggregate(key) = ty
+            && let crate::aggregate::Shape::Record { fields, .. } = self.program.types.get(key)
+        {
+            return fields[index].name.clone();
+        }
+        format!("f{index}")
+    }
     fn definition(&mut self, definition: &crate::aggregate::Definition) {
         use crate::aggregate::Shape;
         let name = definition.key.c_name();
+        if let Shape::Callback { parameters, result } = &definition.shape {
+            let arguments = if parameters.is_empty() {
+                "void".into()
+            } else {
+                parameters
+                    .iter()
+                    .map(|ty| c_type(*ty))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            self.line(&format!(
+                "typedef {} (*{name})({arguments});",
+                c_type(*result)
+            ));
+            return;
+        }
         if let Shape::Object { kind, element } = definition.shape {
             self.object_definition(&name, kind, element);
             return;
@@ -339,6 +371,10 @@ impl Emitter<'_> {
             ));
             return;
         }
+        let packed = definition.representation.is_some_and(|r| r.packed);
+        if packed {
+            self.line("#pragma pack(push, 1)");
+        }
         self.line("typedef struct {");
         match &definition.shape {
             Shape::Record { fields, .. } => {
@@ -346,7 +382,20 @@ impl Emitter<'_> {
                     self.line("unsigned char zeo_empty;");
                 }
                 for (i, field) in fields.iter().enumerate() {
-                    self.line(&format!("{} f{i};", c_type(field.ty)));
+                    if i == 0
+                        && let Some(alignment) = definition.representation.and_then(|r| r.alignment)
+                    {
+                        self.line(&format!(
+                            "_Alignas(_Alignof({}) > {alignment} ? _Alignof({}) : {alignment})",
+                            c_type(field.ty),
+                            c_type(field.ty)
+                        ));
+                    }
+                    self.line(&format!(
+                        "{} {};",
+                        c_type(field.ty),
+                        self.member(Type::Aggregate(definition.key), i)
+                    ));
                 }
             }
             Shape::Tuple(elements) => {
@@ -361,7 +410,10 @@ impl Emitter<'_> {
                     self.line(&format!("{} items[{length}];", c_type(*element)));
                 }
             }
-            Shape::Reference { .. } | Shape::Memory(_) | Shape::Object { .. } => unreachable!(),
+            Shape::Reference { .. }
+            | Shape::Memory(_)
+            | Shape::Object { .. }
+            | Shape::Callback { .. } => unreachable!(),
             Shape::Enumeration { variants, .. } => {
                 self.line("uint32_t tag; union { unsigned char zeo_empty;");
                 for (tag, variant) in variants.iter().enumerate() {
@@ -373,6 +425,9 @@ impl Emitter<'_> {
             }
         }
         self.line(&format!("}} {name};"));
+        if packed {
+            self.line("#pragma pack(pop)");
+        }
     }
 
     fn storage(&mut self, ty: Type) -> String {
@@ -496,6 +551,7 @@ impl Emitter<'_> {
 
     fn expression(&mut self, expression: &Expression) -> String {
         match &expression.kind {
+            E::FunctionPointer(id) => format!("&{}", self.program.functions[*id].symbol),
             E::Reference(value, _) => self.expression(value),
             E::Try(value, result, cleanup) => {
                 let checked = self.expression(value);
@@ -552,7 +608,7 @@ impl Emitter<'_> {
                     let member = if array {
                         format!("items[{i}]")
                     } else {
-                        format!("f{i}")
+                        self.member(expression.ty, *i)
                     };
                     self.line(&format!("{result}.{member} = {value};"));
                 }
@@ -872,8 +928,9 @@ impl Emitter<'_> {
                 format!("{value}.data[{index_value}]")
             }
             E::Field(base, index) => {
+                let member = self.member(base.ty, *index);
                 let base = self.place(base, mutable);
-                format!("({base}).f{index}")
+                format!("({base}).{member}")
             }
             E::Index(base, index, length) => {
                 let base_type = base.ty;

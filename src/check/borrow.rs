@@ -304,6 +304,12 @@ impl Checker<'_> {
         token: &Token,
     ) -> Result<Expression> {
         let place = self.place(value)?;
+        if self.packed_projection(&place.expression) {
+            return Err(Diagnostic::new(
+                token.offset,
+                "packed fields may be copied by value but cannot form aligned references",
+            ));
+        }
         self.check_place_read(&place, token.offset)?;
         if mutable
             && !place

@@ -8,6 +8,7 @@ mod config;
 mod diagnostics;
 mod fingerprint;
 mod generics;
+mod interop;
 mod memory;
 mod packages;
 mod project;
