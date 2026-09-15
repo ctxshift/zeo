@@ -12,12 +12,30 @@ pub struct Token {
 pub struct Function {
     pub name: Token,
     pub visibility: Visibility,
-    pub parameters: Vec<(Token, Token)>,
-    pub result: Token,
+    pub parameters: Vec<(Token, TypeExpr)>,
+    pub result: TypeExpr,
     pub body: Vec<Statement>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct TypeExpr {
+    pub token: Token,
+    pub kind: TypeKind,
+}
+
+pub enum TypeKind {
+    Name,
+    Tuple(Vec<TypeExpr>),
+    Array(Box<TypeExpr>, Token),
+    Reference(Box<TypeExpr>),
+}
+
+pub struct Record {
+    pub name: Token,
+    pub visibility: Visibility,
+    pub fields: Vec<(Token, TypeExpr, Visibility)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Visibility {
     Module,
     Public,
@@ -32,14 +50,15 @@ pub struct Import {
 pub struct Unit {
     pub imports: Vec<Import>,
     pub functions: Vec<Function>,
+    pub records: Vec<Record>,
 }
 
 pub enum Statement {
     Local {
         name: Token,
         mutable: bool,
-        ty: Option<Token>,
-        value: Expression,
+        ty: Option<TypeExpr>,
+        value: Option<Expression>,
     },
     Return(Token, Option<Expression>),
     If(Expression, Vec<Statement>, Vec<Statement>),
@@ -61,10 +80,13 @@ impl Expression {
             ExpressionKind::Binary(left, right) | ExpressionKind::Assign(left, right) => {
                 left.span().start..right.span().end
             }
-            ExpressionKind::Call(callee, _) => callee.span().start..self.token.end,
-            ExpressionKind::Not(inner) | ExpressionKind::Unary(inner) => {
-                self.token.offset..inner.span().end
-            }
+            ExpressionKind::Call(callee, _)
+            | ExpressionKind::Field(callee, _)
+            | ExpressionKind::Index(callee, _) => callee.span().start..self.token.end,
+            ExpressionKind::Not(inner)
+            | ExpressionKind::Unary(inner)
+            | ExpressionKind::Borrow(inner)
+            | ExpressionKind::Deref(inner) => self.token.offset..inner.span().end,
             _ => self.token.offset..self.token.end,
         }
     }
@@ -79,6 +101,14 @@ pub enum ExpressionKind {
     Binary(Box<Expression>, Box<Expression>),
     Call(Box<Expression>, Vec<Expression>),
     Assign(Box<Expression>, Box<Expression>),
+    Record(Token, Vec<(Token, Expression)>),
+    Tuple(Vec<Expression>),
+    Array(Vec<Expression>),
+    Repeat(Box<Expression>, Token),
+    Field(Box<Expression>, Token),
+    Index(Box<Expression>, Box<Expression>),
+    Borrow(Box<Expression>),
+    Deref(Box<Expression>),
 }
 
 pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
@@ -88,6 +118,7 @@ pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
     };
     let mut functions = Vec::new();
     let mut imports = Vec::new();
+    let mut records = Vec::new();
     let mut errors = Vec::new();
     while !parser.at("") {
         let start = parser.index;
@@ -118,6 +149,36 @@ pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
             } else {
                 Visibility::Module
             };
+            if parser.at("struct") {
+                parser.take();
+                let name = parser.name()?;
+                parser.expect("{")?;
+                let mut fields = Vec::new();
+                while !parser.at("}") {
+                    let visibility = if parser.at("pub") {
+                        parser.take();
+                        Visibility::Public
+                    } else if parser.at("private") {
+                        parser.take();
+                        Visibility::Private
+                    } else {
+                        Visibility::Module
+                    };
+                    let name = parser.name()?;
+                    parser.expect(":")?;
+                    fields.push((name, parser.type_expr()?, visibility));
+                    if !parser.comma()? {
+                        break;
+                    }
+                }
+                parser.expect("}")?;
+                records.push(Record {
+                    name,
+                    visibility,
+                    fields,
+                });
+                return Ok(());
+            }
             parser.expect("fn")?;
             let name = parser.name()?;
             parser.expect("(")?;
@@ -125,14 +186,14 @@ pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
             while !parser.at(")") {
                 let name = parser.name()?;
                 parser.expect(":")?;
-                parameters.push((name, parser.take()));
+                parameters.push((name, parser.type_expr()?));
                 if !parser.comma()? {
                     break;
                 }
             }
             parser.expect(")")?;
             parser.expect("->")?;
-            let result = parser.take();
+            let result = parser.type_expr()?;
             let body = parser.block()?;
             functions.push(Function {
                 name,
@@ -157,7 +218,11 @@ pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
         }
     }
     if errors.is_empty() {
-        Ok(Unit { imports, functions })
+        Ok(Unit {
+            imports,
+            functions,
+            records,
+        })
     } else {
         Err(errors)
     }
@@ -229,7 +294,7 @@ fn lex(source: &str) -> Result<Vec<Token>> {
             .any(|op| rest.starts_with(op))
         {
             2
-        } else if "(){};:,=!<>-.+*/%~&|^".contains(char::from(byte)) {
+        } else if "(){}[];:,=!<>-.+*/%~&|^".contains(char::from(byte)) {
             1
         } else {
             return Err(Diagnostic::new(offset, "unexpected character"));
@@ -255,6 +320,38 @@ struct Parser {
 }
 
 impl Parser {
+    fn type_expr(&mut self) -> Result<TypeExpr> {
+        let mut token = self.tokens[self.index].clone();
+        let kind = if self.at("[") {
+            self.take();
+            let element = self.type_expr()?;
+            self.expect(";")?;
+            let count = self.take();
+            token.end = self.expect("]")?.end;
+            TypeKind::Array(Box::new(element), count)
+        } else if self.at("(") {
+            self.take();
+            let mut elements = vec![self.type_expr()?];
+            self.expect(",")?;
+            while !self.at(")") {
+                elements.push(self.type_expr()?);
+                if !self.comma()? {
+                    break;
+                }
+            }
+            token.end = self.expect(")")?.end;
+            TypeKind::Tuple(elements)
+        } else if self.at("&") {
+            self.take();
+            let inner = self.type_expr()?;
+            token.end = inner.token.end;
+            TypeKind::Reference(Box::new(inner))
+        } else {
+            token = self.path()?;
+            TypeKind::Name
+        };
+        Ok(TypeExpr { token, kind })
+    }
     fn path(&mut self) -> Result<Token> {
         let mut name = self.name()?;
         while self.at(".") {
@@ -309,7 +406,7 @@ impl Parser {
         }
     }
     fn comma(&mut self) -> Result<bool> {
-        if self.at(")") {
+        if self.at(")") || self.at("]") || self.at("}") {
             return Ok(false);
         }
         self.expect(",")?;
@@ -339,12 +436,16 @@ impl Parser {
                 let name = self.name()?;
                 let ty = if self.at(":") {
                     self.take();
-                    Some(self.take())
+                    Some(self.type_expr()?)
                 } else {
                     None
                 };
-                self.expect("=")?;
-                let value = self.expression(0)?;
+                let value = if self.at("=") {
+                    self.take();
+                    Some(self.expression(0)?)
+                } else {
+                    None
+                };
                 self.expect(";")?;
                 Statement::Local {
                     name,
@@ -444,6 +545,55 @@ impl Parser {
     fn prefix(&mut self) -> Result<Expression> {
         let token = self.take();
         let mut expression = match token.text.as_str() {
+            "&" => Expression {
+                token,
+                kind: ExpressionKind::Borrow(Box::new(self.prefix()?)),
+            },
+            "*" => Expression {
+                token,
+                kind: ExpressionKind::Deref(Box::new(self.prefix()?)),
+            },
+            "new" => {
+                let name = self.path()?;
+                self.expect("{")?;
+                let mut fields = Vec::new();
+                while !self.at("}") {
+                    let field = self.name()?;
+                    self.expect(":")?;
+                    fields.push((field, self.expression(0)?));
+                    if !self.comma()? {
+                        break;
+                    }
+                }
+                let end = self.expect("}")?.end;
+                Expression {
+                    token: Token { end, ..token },
+                    kind: ExpressionKind::Record(name, fields),
+                }
+            }
+            "[" => {
+                let mut values = Vec::new();
+                while !self.at("]") {
+                    values.push(self.expression(0)?);
+                    if values.len() == 1 && self.at(";") {
+                        break;
+                    }
+                    if !self.comma()? {
+                        break;
+                    }
+                }
+                let kind = if self.at(";") {
+                    self.take();
+                    ExpressionKind::Repeat(Box::new(values.pop().unwrap()), self.take())
+                } else {
+                    ExpressionKind::Array(values)
+                };
+                let end = self.expect("]")?.end;
+                Expression {
+                    token: Token { end, ..token },
+                    kind,
+                }
+            }
             "!" => Expression {
                 token,
                 kind: ExpressionKind::Not(Box::new(self.prefix()?)),
@@ -481,8 +631,22 @@ impl Parser {
                 } else {
                     self.expression(0)?
                 };
+                if self.at(",") {
+                    self.take();
+                    let mut values = vec![inner];
+                    while !self.at(")") {
+                        values.push(self.expression(0)?);
+                        if !self.comma()? {
+                            break;
+                        }
+                    }
+                    inner = Expression {
+                        token: self.tokens[self.index].clone(),
+                        kind: ExpressionKind::Tuple(values),
+                    };
+                }
                 let close = self.expect(")")?;
-                if matches!(inner.kind, ExpressionKind::Void) {
+                if matches!(inner.kind, ExpressionKind::Void | ExpressionKind::Tuple(_)) {
                     inner.token.end = close.end;
                 }
                 inner
@@ -505,29 +669,58 @@ impl Parser {
             }
             _ => return Err(Diagnostic::new(token.offset, "expected expression").end(token.end)),
         };
-        if matches!(expression.kind, ExpressionKind::Name) {
-            while self.at(".") {
+        loop {
+            if self.at(".") {
                 self.take();
-                expression.token.text.push('.');
-                let next = self.name()?;
-                expression.token.text.push_str(&next.text);
-                expression.token.end = next.end;
-            }
-        }
-        while self.at("(") {
-            let mut token = self.take();
-            let mut arguments = Vec::new();
-            while !self.at(")") {
-                arguments.push(self.expression(0)?);
-                if !self.comma()? {
-                    break;
+                let next = if self.tokens[self.index]
+                    .text
+                    .starts_with(|c: char| c.is_ascii_digit())
+                {
+                    self.take()
+                } else {
+                    self.name()?
+                };
+                if matches!(expression.kind, ExpressionKind::Name) {
+                    expression.token.text.push('.');
+                    expression.token.text.push_str(&next.text);
+                    expression.token.end = next.end;
+                } else {
+                    for part in next.text.split('.') {
+                        let field = Token {
+                            text: part.into(),
+                            ..next.clone()
+                        };
+                        expression = Expression {
+                            token: field.clone(),
+                            kind: ExpressionKind::Field(Box::new(expression), field),
+                        };
+                    }
                 }
+            } else if self.at("[") {
+                let mut token = self.take();
+                let index = self.expression(0)?;
+                token.end = self.expect("]")?.end;
+                expression = Expression {
+                    token,
+                    kind: ExpressionKind::Index(Box::new(expression), Box::new(index)),
+                };
+            } else if self.at("(") {
+                let mut token = self.take();
+                let mut arguments = Vec::new();
+                while !self.at(")") {
+                    arguments.push(self.expression(0)?);
+                    if !self.comma()? {
+                        break;
+                    }
+                }
+                token.end = self.expect(")")?.end;
+                expression = Expression {
+                    token,
+                    kind: ExpressionKind::Call(Box::new(expression), arguments),
+                };
+            } else {
+                break;
             }
-            token.end = self.expect(")")?.end;
-            expression = Expression {
-                token,
-                kind: ExpressionKind::Call(Box::new(expression), arguments),
-            };
         }
         Ok(expression)
     }

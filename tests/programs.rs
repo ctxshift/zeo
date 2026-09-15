@@ -6,6 +6,246 @@ use std::time::{Duration, Instant};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 #[test]
+fn constructs_and_copies_structured_values() {
+    let workspace = Workspace::new();
+    let source = workspace.source(
+        r#"
+struct Point { x: i32, y: i32 }
+struct Shape { points: [Point; 2], extra: (i7, f32) }
+fn copy(value: Shape) -> Shape { return value; }
+fn main() -> i32 {
+    var p: Point;
+    p.x = 10;
+    p.y = 20;
+    var shape = new Shape { extra: (3, 0.5), points: [p, new Point { y: 9, x: 8 }] };
+    const original = copy(shape);
+    shape.points[0].x = 100;
+    const borrowed = &original;
+    if (*borrowed).extra.0 != 3 || original.extra.1 != 0.5 { return 1; }
+    return original.points[0].x + original.points[0].y + original.points[1].x + 4;
+}
+"#,
+    );
+    let output = workspace.build(&source);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(workspace.run().code(), Some(42));
+}
+
+#[test]
+fn tracks_structured_initialization_across_control_flow() {
+    let workspace = Workspace::new();
+    let source = workspace.source(
+        r#"
+struct Pair { x: i32, y: i32 }
+struct Empty {}
+fn choose(ok: bool) -> Pair {
+    const p: Pair;
+    if ok { p.x = 10; } else { p.x = 11; }
+    p.y = 20;
+    return p;
+}
+fn main() -> i32 {
+    var matrix: [[i32; 2]; 2];
+    matrix[0][0] = 1; matrix[0][1] = 2;
+    matrix[1] = [3, 4];
+    var p = choose(true);
+    { const r = &p; if (*r).x != 10 { return 1; } }
+    p.x = 11;
+    const empty: [Empty; 0] = [];
+    const copied = empty;
+    const repeated: [i7; 3] = [2; 3];
+    const tuple: ((i32,), bool) = ((6,), true);
+    return p.y + p.x + matrix[1][1] + num.assert_exact(i32, repeated[2]) + tuple.0.0 - 1;
+}
+"#,
+    );
+    let build = workspace.build(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run().code(), Some(42));
+}
+
+#[test]
+fn rejects_invalid_structured_construction_and_initialization() {
+    let cases = [
+        ("return 0; const invalid: i32 = true;", "expected i32"),
+        (
+            "while flag() { break; const invalid: i32 = true; } return 0;",
+            "expected i32",
+        ),
+        (
+            "while flag() { continue; const invalid: i32 = true; } return 0;",
+            "expected i32",
+        ),
+        (
+            "if flag() { return 0; } else { return 1; } const invalid: i32 = true;",
+            "expected i32",
+        ),
+        ("var p: Pair; p.x = 1; return p.y;", "uninitialized"),
+        (
+            "var p: Pair; p.x = 1; const copy = p; return 0;",
+            "uninitialized",
+        ),
+        (
+            "var p: Pair; p.x = 1; const r = &p; return 0;",
+            "uninitialized",
+        ),
+        (
+            "var p: Pair; if flag() { p.x = 1; } p.y = 2; return p.x;",
+            "uninitialized",
+        ),
+        (
+            "var p: Pair; while flag() { p.x = 1; break; } return p.x;",
+            "uninitialized",
+        ),
+        ("var p: Pair; p.x = p.y; return 0;", "uninitialized"),
+        (
+            "var a: [i32; 2]; a[0] = 1; const i: usize = 0; return a[i];",
+            "uninitialized",
+        ),
+        (
+            "var a: [i32; 2]; const i: usize = 0; a[i] = 1; return a[0];",
+            "uninitialized",
+        ),
+        ("const p = new Pair { x: 1 }; return 0;", "every field"),
+        (
+            "const p = new Pair { x: 1, x: 2 }; return 0;",
+            "duplicate field",
+        ),
+        (
+            "const p = new Pair { x: 1, z: 2 }; return 0;",
+            "unknown field",
+        ),
+        (
+            "const p = new Pair { x: 1, y: true }; return 0;",
+            "expected i32",
+        ),
+        (
+            "const p: Pair; p.x = 1; p.x = 2; return 0;",
+            "cannot assign",
+        ),
+        (
+            "const p: Pair; if flag() { p.x = 1; } p.x = 2; return 0;",
+            "cannot assign",
+        ),
+        (
+            "const p: Pair; while flag() { p.x = 1; } return 0;",
+            "cannot assign",
+        ),
+        (
+            "var p = new Pair { x: 1, y: 2 }; const r = &p; p.x = 2; return (*r).x;",
+            "shared reference",
+        ),
+        ("const t = (1, 2); return t.2;", "out of bounds"),
+        ("const a = [1, 2]; return a[2];", "out of bounds"),
+        (
+            "const a = [1, 2]; return a[true];",
+            "index must be an integer",
+        ),
+        ("var p; return 0;", "explicit type"),
+        ("const a = [1, true]; return 0;", "expected i32"),
+        ("const a: [i32; 3] = [1, 2]; return 0;", "expected"),
+        (
+            "const p: Pair = new Other { x: 1, y: 2 }; return 0;",
+            "expected",
+        ),
+    ];
+    let workspace = Workspace::new();
+    for (body, message) in cases {
+        let source = workspace.source(&format!("struct Pair {{ x: i32, y: i32 }} struct Other {{ x: i32, y: i32 }} fn flag() -> bool {{ return true; }} fn main() -> i32 {{ {body} }}"));
+        let build = workspace.build(&source);
+        let stderr = String::from_utf8_lossy(&build.stderr);
+        assert!(
+            !build.status.success() && stderr.contains(message),
+            "{body}: {stderr}"
+        );
+    }
+    for declaration in [
+        "struct Bad { x: Bad }",
+        "struct Bad { x: [Bad; 1] }",
+        "struct Bad { x: void }",
+        "struct Bad { x: i32, x: i32 }",
+        "struct Bad {} struct Bad {}",
+    ] {
+        let source = workspace.source(&format!("{declaration} fn main() -> i32 {{ return 0; }}"));
+        assert!(!workspace.build(&source).status.success(), "{declaration}");
+    }
+}
+
+#[test]
+fn enforces_structured_visibility_across_modules() {
+    let workspace = Workspace::new();
+    workspace.write("app/lib/point.lang", "pub struct Point { pub x: i32, pub y: i32 } pub fn sum(p: Point) -> i32 { return p.x + p.y; }");
+    let source = workspace.write("app/main.lang", "use lib; fn main() -> i32 { const p = new lib.Point { x: 12, y: 30 }; return lib.sum(p); }");
+    let build = workspace.build(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run().code(), Some(42));
+    workspace.write(
+        "app/lib/point.lang",
+        "pub struct Point { pub x: i32, y: i32 } pub fn sum(p: Point) -> i32 { return p.x + p.y; }",
+    );
+    let build = workspace.build(&source);
+    assert!(
+        !build.status.success() && String::from_utf8_lossy(&build.stderr).contains("not visible")
+    );
+    workspace.write(
+        "app/lib/point.lang",
+        "struct Point { pub x: i32, pub y: i32 } pub fn sum(p: Point) -> i32 { return p.x + p.y; }",
+    );
+    assert!(!workspace.build(&source).status.success());
+}
+
+#[test]
+fn guards_structured_indices_and_can_omit_dynamic_checks() {
+    let workspace = Workspace::new();
+    for (ty, index) in [
+        ("i32", "-1"),
+        ("u128", "18446744073709551616"),
+        ("usize", "2"),
+    ] {
+        let source = workspace.source(&format!("fn at(index: {ty}) -> i32 {{ const a = [40, 42]; return a[index]; }} fn main() -> i32 {{ return at({index}); }}"));
+        let build = workspace.build(&source);
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = Command::new(workspace.executable()).output().unwrap();
+        assert_eq!(run.status.code(), Some(101));
+        assert!(String::from_utf8_lossy(&run.stderr).contains("array index out of bounds"));
+    }
+    let source = workspace.source("fn at(index: usize) -> i32 { var a = [40, 1]; a[index] = 42; return a[index]; } fn main() -> i32 { return at(1); }");
+    for profile in ["debug", "shipping"] {
+        for checks in ["on", "off"] {
+            let build = Command::new(env!("CARGO_BIN_EXE_chalk"))
+                .arg("build")
+                .arg(&source)
+                .arg("-o")
+                .arg(workspace.executable())
+                .args(["--profile", profile, "--runtime-checks", checks])
+                .output()
+                .unwrap();
+            assert!(
+                build.status.success(),
+                "{}",
+                String::from_utf8_lossy(&build.stderr)
+            );
+            assert_eq!(workspace.run().code(), Some(42));
+        }
+    }
+}
+#[test]
 fn renders_structured_source_diagnostics_and_validated_repairs() {
     let workspace = Workspace::new();
     let text = "/* café */\r\nfn main() -> i32 {\r\n\treturn true;\r\n}\r\nfn other() -> i32 { return missing; }\r\n";
@@ -65,6 +305,85 @@ fn renders_structured_source_diagnostics_and_validated_repairs() {
         String::from_utf8_lossy(&build.stderr)
     );
     assert_eq!(workspace.run().code(), Some(42));
+}
+
+#[test]
+fn validates_structured_layout_and_indices_in_independent_c() {
+    let workspace = Workspace::new();
+    let source = workspace.source("struct Value { flag: bool, small: u7, wide: i128 } fn sample() -> Value { return new Value { flag: true, small: 42, wide: -170141183460469231731687303715884105728 }; } fn at(index: u128) -> i32 { const a = [40, 42]; return a[index]; } fn main() -> i32 { return 0; }");
+    let generated = workspace.0.join("generated.c");
+    for checks in ["on", "off"] {
+        let emit = Command::new(env!("CARGO_BIN_EXE_chalk"))
+            .arg("emit-c")
+            .arg(&source)
+            .arg("-o")
+            .arg(&generated)
+            .args(["--runtime-checks", checks])
+            .output()
+            .unwrap();
+        assert!(
+            emit.status.success(),
+            "{}",
+            String::from_utf8_lossy(&emit.stderr)
+        );
+        let code = std::fs::read_to_string(&generated).unwrap();
+        assert_eq!(code.contains("chalk_bounds_failure"), checks == "on");
+        let prototype = code
+            .lines()
+            .find(|line| line.starts_with("chalk_type_") && line.ends_with("(void);"))
+            .unwrap();
+        let (ty, sample) = prototype
+            .trim_end_matches("(void);")
+            .split_once(' ')
+            .unwrap();
+        let at = code
+            .lines()
+            .find(|line| {
+                line.starts_with("int32_t chalk_") && line.ends_with("(chalk_wide chalk_v0);")
+            })
+            .unwrap();
+        let at = at
+            .trim_start_matches("int32_t ")
+            .trim_end_matches("(chalk_wide chalk_v0);");
+        let driver = workspace.write("driver.c", &format!(r#"
+        #define main chalk_generated_main
+        #include "generated.c"
+        #undef main
+        #include <stddef.h>
+        _Static_assert(offsetof({ty}, f2) % _Alignof(chalk_wide) == 0, "wide field alignment");
+        _Static_assert(sizeof({ty}) % _Alignof({ty}) == 0, "array element alignment");
+        int main(int argc, char **argv) {{
+            if (argc != 3) return 1;
+            {ty} values[2]; values[0] = {sample}(); values[1] = values[0];
+            values[0].f1 = 0;
+            if (!values[1].f0 || values[1].f1 != 42 || values[1].f2.lo != 0 || values[1].f2.hi != UINT64_C(9223372036854775808)) return 2;
+            chalk_wide index = {{ strtoull(argv[1], 0, 10), strtoull(argv[2], 0, 10) }};
+            return {at}(index);
+        }}
+        "#));
+        for optimized in [false, true] {
+            let compile = compile_float_driver(&workspace, &driver, optimized);
+            assert!(
+                compile.status.success(),
+                "{}",
+                String::from_utf8_lossy(&compile.stderr)
+            );
+            let run = Command::new(workspace.executable())
+                .args(["1", "0"])
+                .output()
+                .unwrap();
+            assert_eq!(run.status.code(), Some(42));
+            if checks == "on" {
+                for index in [["2", "0"], ["1", "1"]] {
+                    let run = Command::new(workspace.executable())
+                        .args(index)
+                        .output()
+                        .unwrap();
+                    assert_eq!(run.status.code(), Some(101));
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -2260,7 +2579,10 @@ fn rejects_invalid_programs_before_invoking_the_c_toolchain() {
             "fn main() -> i32 { const return = 0; return 0; }",
             "expected identifier",
         ),
-        ("fn main() -> i32 { var x: i32; return x; }", "expected '='"),
+        (
+            "fn main() -> i32 { var x: i32; return x; }",
+            "uninitialized",
+        ),
         (
             "fn main() -> i32 { const x: u129 = 1; return 0; }",
             "unsupported type",

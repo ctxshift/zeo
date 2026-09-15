@@ -11,14 +11,40 @@ struct Features {
     indices: bool,
     floating: bool,
     conversions: bool,
+    aggregates: std::collections::BTreeSet<crate::aggregate::Key>,
+    bounds: bool,
 }
 impl Features {
     fn observe(&mut self, ty: Type) {
+        if let Type::Aggregate(key) = ty {
+            self.aggregates.insert(key);
+        }
         self.indices |= ty.is_index();
         self.floating |= matches!(
             ty,
             Type::Float(_) | Type::Checked(crate::convert::Number::Float(_))
         );
+    }
+    fn expand(&mut self, types: &crate::aggregate::Types) {
+        let mut pending: Vec<_> = self.aggregates.iter().copied().collect();
+        while let Some(key) = pending.pop() {
+            let children: Vec<_> = match types.get(key) {
+                crate::aggregate::Shape::Record { fields, .. } => {
+                    fields.iter().map(|f| f.ty).collect()
+                }
+                crate::aggregate::Shape::Tuple(elements) => elements.clone(),
+                crate::aggregate::Shape::Array { element, .. }
+                | crate::aggregate::Shape::Reference(element) => vec![*element],
+            };
+            for ty in children {
+                if let Type::Aggregate(key) = ty
+                    && !self.aggregates.contains(&key)
+                {
+                    pending.push(key);
+                }
+                self.observe(ty);
+            }
+        }
     }
 }
 
@@ -38,17 +64,22 @@ pub fn emit(
         }
         let mut needed: Vec<_> = needed.into_iter().collect();
         needed.sort_by_key(|&id| &program.functions[id].symbol);
-        for id in needed {
+        for &id in &needed {
             let function = &program.functions[id];
             features.observe(function.result);
             for (_, ty) in &function.parameters { features.observe(*ty); }
-            emitter.line(&format!("{};", signature(function)));
         }
+        features.expand(&program.types);
         if features.indices {
             emitter.line(&format!("_Static_assert(sizeof(uintptr_t) * CHAR_BIT == {}, \"unsupported C target index width: host bootstrap and C target must agree\");", usize::BITS));
         }
         if features.floating { emitter.output.push_str(crate::float::helpers()); }
         if features.conversions { emitter.output.push_str(crate::convert::helpers()); if features.floating { emitter.output.push_str(crate::convert::float_helpers()); } }
+        if features.bounds && runtime_checks { emitter.line("static inline void chalk_bounds_failure(void) { fputs(\"Chalk panic: array index out of bounds\\n\", stderr); fflush(stderr); _Exit(101); }"); }
+        for definition in &program.types.definitions {
+            if features.aggregates.contains(&definition.key) { emitter.definition(definition); }
+        }
+        for id in needed { emitter.line(&format!("{};", signature(&program.functions[id]))); }
         for function in program.functions.iter().filter(|f| f.file == file) {
             emitter.next = 0;
             let source = &project.sources[file];
@@ -61,6 +92,7 @@ pub fn emit(
             collect_statements(&function.body, &mut std::collections::BTreeSet::new(), &mut function_features);
             function_features.observe(function.result);
             for (_, ty) in &function.parameters { function_features.observe(*ty); }
+            function_features.expand(&program.types);
             if function_features.floating { emitter.line("chalk_float_environment();"); }
             emitter.statements(&function.body);
             emitter.line("}");
@@ -81,6 +113,7 @@ fn collect_statements(
     for statement in statements {
         match statement {
             S::Local(_, value) | S::Expression(value) => collect_expression(value, calls, features),
+            S::Uninitialized(_, ty) => features.observe(*ty),
             S::Return(Some(value)) => collect_expression(value, calls, features),
             S::If(value, yes, no) => {
                 collect_expression(value, calls, features);
@@ -118,12 +151,26 @@ fn collect_expression(
             features.conversions = true;
             collect_expression(value, calls, features);
         }
-        E::Not(value) | E::Unary(_, value) | E::Assign(_, value) => {
-            collect_expression(value, calls, features)
-        }
-        E::Binary(_, left, right) => {
+        E::Not(value)
+        | E::Unary(_, value)
+        | E::Repeat(value, _)
+        | E::Field(value, _)
+        | E::Borrow(value)
+        | E::Deref(value) => collect_expression(value, calls, features),
+        E::Binary(_, left, right) | E::Assign(left, right) => {
             collect_expression(left, calls, features);
             collect_expression(right, calls, features);
+        }
+        E::Index(base, index, _) => {
+            features.bounds = true;
+            features.indices = true;
+            collect_expression(base, calls, features);
+            collect_expression(index, calls, features);
+        }
+        E::Aggregate(fields) => {
+            for (_, field) in fields {
+                collect_expression(field, calls, features);
+            }
         }
         _ => {}
     }
@@ -136,6 +183,7 @@ fn c_type(ty: Type) -> String {
         Type::Checked(integer) => format!("{}_number", integer.runtime()),
         Type::Float(format) => format.c_type().into(),
         Type::Void => "void".into(),
+        Type::Aggregate(key) => key.c_name(),
     }
 }
 
@@ -167,6 +215,46 @@ struct Emitter<'a> {
 }
 
 impl Emitter<'_> {
+    fn definition(&mut self, definition: &crate::aggregate::Definition) {
+        use crate::aggregate::Shape;
+        let name = definition.key.c_name();
+        if let Shape::Reference(inner) = definition.shape {
+            self.line(&format!("typedef {} const *{name};", c_type(inner)));
+            return;
+        }
+        self.line("typedef struct {");
+        match &definition.shape {
+            Shape::Record { fields, .. } => {
+                if fields.is_empty() {
+                    self.line("unsigned char chalk_empty;");
+                }
+                for (i, field) in fields.iter().enumerate() {
+                    self.line(&format!("{} f{i};", c_type(field.ty)));
+                }
+            }
+            Shape::Tuple(elements) => {
+                for (i, ty) in elements.iter().enumerate() {
+                    self.line(&format!("{} f{i};", c_type(*ty)));
+                }
+            }
+            Shape::Array { element, length } => {
+                if *length == 0 {
+                    self.line("unsigned char chalk_empty;");
+                } else {
+                    self.line(&format!("{} items[{length}];", c_type(*element)));
+                }
+            }
+            Shape::Reference(_) => unreachable!(),
+        }
+        self.line(&format!("}} {name};"));
+    }
+
+    fn storage(&mut self, ty: Type) -> String {
+        let name = format!("chalk_t{}", self.next);
+        self.next += 1;
+        self.line(&format!("{} {name};", c_type(ty)));
+        name
+    }
     fn line(&mut self, text: &str) {
         self.output.push_str(&self.mapping);
         self.output.push_str(text);
@@ -191,6 +279,7 @@ impl Emitter<'_> {
                     let expression = self.expression(value);
                     self.line(&format!("{} chalk_v{id} = {expression};", c_type(value.ty)));
                 }
+                S::Uninitialized(id, ty) => self.line(&format!("{} chalk_v{id};", c_type(*ty))),
                 S::Return(value) => {
                     let expression = value
                         .as_ref()
@@ -232,6 +321,49 @@ impl Emitter<'_> {
 
     fn expression(&mut self, expression: &Expression) -> String {
         match &expression.kind {
+            E::Aggregate(fields) => {
+                let result = self.storage(expression.ty);
+                let Type::Aggregate(key) = expression.ty else {
+                    unreachable!()
+                };
+                let array = matches!(
+                    self.program.types.get(key),
+                    crate::aggregate::Shape::Array { .. }
+                );
+                if fields.is_empty() {
+                    self.line(&format!("{result}.chalk_empty = 0;"));
+                }
+                for (i, field) in fields {
+                    let value = self.expression(field);
+                    let member = if array {
+                        format!("items[{i}]")
+                    } else {
+                        format!("f{i}")
+                    };
+                    self.line(&format!("{result}.{member} = {value};"));
+                }
+                result
+            }
+            E::Repeat(value, length) => {
+                let result = self.storage(expression.ty);
+                let initial = self.expression(value);
+                let initial = self.temporary(value.ty, &initial);
+                if *length == 0 {
+                    self.line(&format!("{result}.chalk_empty = 0;"));
+                } else {
+                    self.line(&format!("for (uintptr_t chalk_i = 0; chalk_i < {length}; ++chalk_i) {result}.items[chalk_i] = {initial};"));
+                }
+                result
+            }
+            E::Field(_, _) | E::Index(_, _, _) => self.place(expression, false),
+            E::Borrow(place) => {
+                let place = self.expression(place);
+                format!("&({place})")
+            }
+            E::Deref(value) => {
+                let value = self.expression(value);
+                format!("(*({value}))")
+            }
             E::Bool(value) => value.to_string(),
             E::Integer(value) => {
                 let Type::Integer(integer) = expression.ty else {
@@ -492,11 +624,61 @@ impl Emitter<'_> {
                     }
                 }
             }
-            E::Assign(id, value) => {
+            E::Assign(place, value) => {
+                let target = self.place(place, true);
+                let target =
+                    self.temporary_c(&format!("{} *", c_type(place.ty)), &format!("&({target})"));
                 let value = self.expression(value);
-                self.line(&format!("chalk_v{id} = {value};"));
+                self.line(&format!("*{target} = {value};"));
                 String::new()
             }
+        }
+    }
+
+    fn place(&mut self, expression: &Expression, mutable: bool) -> String {
+        match &expression.kind {
+            E::Field(base, index) => {
+                let base = self.place(base, mutable);
+                format!("({base}).f{index}")
+            }
+            E::Index(base, index, length) => {
+                let base_type = base.ty;
+                let base = self.place(base, mutable);
+                let qualifier = if mutable { "" } else { "const " };
+                let base = self.temporary_c(
+                    &format!("{} {qualifier}*", c_type(base_type)),
+                    &format!("&({base})"),
+                );
+                let value = self.expression(index);
+                let value = self.temporary(index.ty, &value);
+                let Type::Integer(integer) = index.ty else {
+                    unreachable!()
+                };
+                if self.runtime_checks {
+                    let invalid = if integer.bits > 64 {
+                        format!("{value}.hi != 0 || {value}.lo >= UINT64_C({length})")
+                    } else {
+                        format!("(uint64_t){value} >= UINT64_C({length})")
+                    };
+                    self.line(&format!("if ({invalid}) chalk_bounds_failure();"));
+                }
+                let value = if integer.bits > 64 {
+                    format!("{value}.lo")
+                } else {
+                    value
+                };
+                // No valid element exists here. The guard always exits in checked
+                // builds; unchecked invalid indexing has no defined result.
+                if *length == 0 {
+                    format!(
+                        "(({} {qualifier}*)(void const *){base})[(uintptr_t){value}]",
+                        c_type(expression.ty)
+                    )
+                } else {
+                    format!("({base})->items[(uintptr_t){value}]")
+                }
+            }
+            _ => self.expression(expression),
         }
     }
 

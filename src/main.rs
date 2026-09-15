@@ -1,3 +1,4 @@
+mod aggregate;
 mod c;
 mod cache;
 mod check;
@@ -6,6 +7,7 @@ mod convert;
 mod diagnostics;
 mod fingerprint;
 mod float;
+mod initialization;
 mod integer;
 mod number_literal;
 mod packages;

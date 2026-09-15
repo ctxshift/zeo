@@ -14,6 +14,7 @@ pub enum Type {
     Checked(Number),
     Float(crate::float::Format),
     Void,
+    Aggregate(crate::aggregate::Key),
 }
 
 impl Type {
@@ -22,7 +23,7 @@ impl Type {
         bits: 32,
         index: false,
     });
-    fn parse(token: &Token) -> Result<Self> {
+    pub(crate) fn parse(token: &Token) -> Result<Self> {
         match token.text.as_str() {
             "bool" => Ok(Self::Bool),
             "f32" => Ok(Self::Float(crate::float::Format::F32)),
@@ -45,6 +46,7 @@ impl Type {
             Self::Checked(integer) => format!("checked {}", integer.name()),
             Self::Float(format) => format.name().into(),
             Self::Void => "void".into(),
+            Self::Aggregate(_) => "structured value".into(),
         }
     }
     pub fn is_index(self) -> bool {
@@ -58,6 +60,7 @@ impl Type {
 
 #[derive(Serialize, Deserialize)]
 pub struct Program {
+    pub types: crate::aggregate::Types,
     pub functions: Vec<Function>,
     pub main: usize,
 }
@@ -76,6 +79,7 @@ pub struct Function {
 #[derive(Serialize, Deserialize)]
 pub enum Statement {
     Local(usize, Expression),
+    Uninitialized(usize, Type),
     Return(Option<Expression>),
     If(Expression, Vec<Statement>, Vec<Statement>),
     While(Expression, Vec<Statement>),
@@ -105,7 +109,13 @@ pub enum ExpressionKind {
     Numeric(String, Vec<Expression>),
     Convert(crate::convert::Mode, Number, Box<Expression>),
     ConvertedLiteral(crate::convert::Mode, Box<Expression>, bool),
-    Assign(usize, Box<Expression>),
+    Assign(Box<Expression>, Box<Expression>),
+    Aggregate(Vec<(usize, Expression)>),
+    Repeat(Box<Expression>, usize),
+    Field(Box<Expression>, usize),
+    Index(Box<Expression>, Box<Expression>, usize),
+    Borrow(Box<Expression>),
+    Deref(Box<Expression>),
 }
 
 #[derive(Clone)]
@@ -127,6 +137,15 @@ struct Binding {
     type_offset: usize,
 }
 
+struct Place {
+    expression: Expression,
+    binding: Binding,
+    /// Static projections before the first dynamic index. A dynamic read needs
+    /// this entire ancestor initialized; a dynamic write proves no new field.
+    path: Vec<usize>,
+    dynamic: bool,
+}
+
 struct Checker<'a> {
     project: &'a Project,
     signatures: &'a HashMap<String, Signature>,
@@ -137,9 +156,22 @@ struct Checker<'a> {
     result_offset: usize,
     loops: usize,
     numeric_builtins: bool,
+    types: &'a mut crate::aggregate::Types,
+    file: usize,
+    initialized: crate::initialization::State,
+    borrowed: HashMap<usize, usize>,
+    loop_locals: Vec<usize>,
 }
 
 pub fn check(project: &Project) -> std::result::Result<Program, crate::diagnostics::Failure> {
+    let mut types = crate::aggregate::Types::default();
+    for (file, source) in project.sources.iter().enumerate() {
+        for record in &source.unit.records {
+            types
+                .named(project, file, &record.name)
+                .map_err(|e| source.diagnostic(e))?;
+        }
+    }
     let declarations: Vec<_> = project
         .sources
         .iter()
@@ -168,10 +200,11 @@ pub fn check(project: &Project) -> std::result::Result<Program, crate::diagnosti
             }
             let mut parameters = Vec::new();
             for (_, token) in &function.parameters {
-                let ty = Type::parse(token)?;
+                let ty = types.resolve(project, file, token)?;
+                if types.is_reference(ty) { return Err(Diagnostic::new(token.token.offset, "reference signatures require the lifetime-checking slice")); }
                 if ty == Type::Void {
                     return Err(Diagnostic::new(
-                        token.offset,
+                        token.token.offset,
                         "void parameters are not supported",
                     ));
                 }
@@ -180,10 +213,14 @@ pub fn check(project: &Project) -> std::result::Result<Program, crate::diagnosti
             Ok(Signature {
                 id,
                 parameters,
-                result: Type::parse(&function.result)?,
+                result: {
+                    let ty = types.resolve(project, file, &function.result)?;
+                    if types.is_reference(ty) { return Err(Diagnostic::new(function.result.token.offset, "reference signatures require the lifetime-checking slice")); }
+                    ty
+                },
                 file,
                 offset: function.name.offset,
-                parameter_offsets: function.parameters.iter().map(|(_, ty)| ty.offset).collect(),
+                parameter_offsets: function.parameters.iter().map(|(_, ty)| ty.token.offset).collect(),
             })
         })()
         .map_err(|e| source.diagnostic(e.default_code("E0302")));
@@ -259,13 +296,18 @@ pub fn check(project: &Project) -> std::result::Result<Program, crate::diagnosti
         let signature = &visible[&function.name.text];
         let body = (|| -> Result<Function> {
             let mut checker = Checker {
+                types: &mut types,
+                file,
+                initialized: Default::default(),
+                borrowed: HashMap::new(),
+                loop_locals: Vec::new(),
                 project,
                 signatures: &visible,
                 forbidden: &forbidden,
                 scopes: vec![HashMap::new()],
                 next_local: 0,
                 result: signature.result,
-                result_offset: function.result.offset,
+                result_offset: function.result.token.offset,
                 loops: 0,
                 numeric_builtins: !source
                     .unit
@@ -275,7 +317,9 @@ pub fn check(project: &Project) -> std::result::Result<Program, crate::diagnosti
             };
             let mut parameters = Vec::new();
             for ((name, token), &ty) in function.parameters.iter().zip(&signature.parameters) {
-                parameters.push((checker.bind(name, ty, false, token.offset)?, ty));
+                let id = checker.bind(name, ty, false, token.token.offset)?;
+                checker.initialized.initialize(id, &[], ty, checker.types);
+                parameters.push((id, ty));
             }
             let (body, returns) = checker.statements(&function.body)?;
             if signature.result != Type::Void && !returns {
@@ -315,12 +359,188 @@ pub fn check(project: &Project) -> std::result::Result<Program, crate::diagnosti
         return Err(failures);
     }
     Ok(Program {
+        types,
         functions: checked,
         main,
     })
 }
 
 impl Checker<'_> {
+    fn reference_origin(&self, value: &Expression) -> Option<usize> {
+        match &value.kind {
+            ExpressionKind::Local(id) => self.borrowed.get(id).copied(),
+            ExpressionKind::Borrow(place) => Self::root(place),
+            _ => None,
+        }
+    }
+
+    fn root(value: &Expression) -> Option<usize> {
+        match &value.kind {
+            ExpressionKind::Local(id) => Some(*id),
+            ExpressionKind::Field(base, _) | ExpressionKind::Index(base, _, _) => Self::root(base),
+            _ => None,
+        }
+    }
+
+    fn is_place(value: &syntax::Expression) -> bool {
+        match &value.kind {
+            E::Name => true,
+            E::Field(base, _) | E::Index(base, _) => Self::is_place(base),
+            _ => false,
+        }
+    }
+
+    fn place(&mut self, value: &syntax::Expression) -> Result<Place> {
+        match &value.kind {
+            E::Name => {
+                let mut names = value.token.text.split('.');
+                let name = Token {
+                    text: names.next().unwrap().into(),
+                    ..value.token.clone()
+                };
+                let binding = self.lookup(&name).ok_or_else(|| {
+                    self.unknown(
+                        &name,
+                        "binding",
+                        self.scopes
+                            .iter()
+                            .flat_map(|scope| scope.keys().map(String::as_str)),
+                    )
+                })?;
+                let mut place = Expression {
+                    ty: binding.ty,
+                    kind: ExpressionKind::Local(binding.id),
+                };
+                let mut path = Vec::new();
+                for name in names {
+                    let token = Token {
+                        text: name.into(),
+                        ..value.token.clone()
+                    };
+                    let (index, ty) =
+                        self.types
+                            .field(self.project, self.file, place.ty, &token)?;
+                    path.push(index);
+                    place = Expression {
+                        ty,
+                        kind: ExpressionKind::Field(Box::new(place), index),
+                    };
+                }
+                Ok(Place {
+                    expression: place,
+                    binding,
+                    path,
+                    dynamic: false,
+                })
+            }
+            E::Field(base, token) => {
+                let Place {
+                    expression: base,
+                    binding,
+                    mut path,
+                    dynamic,
+                } = self.place(base)?;
+                let (index, ty) = self.types.field(self.project, self.file, base.ty, token)?;
+                if !dynamic {
+                    path.push(index);
+                }
+                Ok(Place {
+                    expression: Expression {
+                        ty,
+                        kind: ExpressionKind::Field(Box::new(base), index),
+                    },
+                    binding,
+                    path,
+                    dynamic,
+                })
+            }
+            E::Index(base, index) => {
+                let Place {
+                    expression: base,
+                    binding,
+                    mut path,
+                    dynamic,
+                } = self.place(base)?;
+                let (ty, length) = self.array_element(base.ty, &value.token)?;
+                let index = self.index(index, length)?;
+                let constant = if let ExpressionKind::Integer(text) = &index.kind {
+                    text.parse::<usize>().ok()
+                } else {
+                    None
+                };
+                if !dynamic && let Some(index) = constant {
+                    path.push(index);
+                }
+                Ok(Place {
+                    expression: Expression {
+                        ty,
+                        kind: ExpressionKind::Index(Box::new(base), Box::new(index), length),
+                    },
+                    binding,
+                    path,
+                    dynamic: dynamic || constant.is_none(),
+                })
+            }
+            _ => Err(Diagnostic::new(
+                value.token.offset,
+                "assignment or borrow requires a local place",
+            )),
+        }
+    }
+
+    fn read_place(&mut self, value: &syntax::Expression) -> Result<Expression> {
+        let Place {
+            expression: place,
+            binding,
+            path,
+            ..
+        } = self.place(value)?;
+        if !self.initialized.contains(binding.id, &path) {
+            return Err(Diagnostic::new(
+                value.token.offset,
+                "read or borrow of an uninitialized value or field",
+            )
+            .end(value.token.end)
+            .local(binding.offset, "storage declared here"));
+        }
+        Ok(place)
+    }
+
+    fn array_element(&self, ty: Type, token: &Token) -> Result<(Type, usize)> {
+        if let Type::Aggregate(key) = ty
+            && let crate::aggregate::Shape::Array { element, length } = self.types.get(key)
+        {
+            return Ok((*element, *length));
+        }
+        Err(Diagnostic::new(token.offset, "indexing requires an array"))
+    }
+
+    fn index(&mut self, value: &syntax::Expression, length: usize) -> Result<Expression> {
+        let checked = self.expression_with(
+            value,
+            Some(Type::Integer(Integer {
+                signed: false,
+                bits: usize::BITS as u8,
+                index: true,
+            })),
+        )?;
+        if !matches!(checked.ty, Type::Integer(_)) {
+            return Err(Diagnostic::new(
+                value.token.offset,
+                "array index must be an integer",
+            ));
+        }
+        if let ExpressionKind::Integer(text) = &checked.kind
+            && text.parse::<usize>().ok().is_none_or(|i| i >= length)
+        {
+            return Err(
+                Diagnostic::new(value.token.offset, "array index is out of bounds")
+                    .end(value.token.end),
+            );
+        }
+        Ok(checked)
+    }
+
     fn unknown<'a>(
         &self,
         token: &Token,
@@ -396,13 +616,16 @@ impl Checker<'_> {
     fn block(&mut self, statements: &[syntax::Statement]) -> Result<(Vec<Statement>, bool)> {
         self.scopes.push(HashMap::new());
         let result = self.statements(statements);
-        self.scopes.pop();
+        for binding in self.scopes.pop().unwrap().values() {
+            self.borrowed.remove(&binding.id);
+        }
         result
     }
 
     fn statements(&mut self, statements: &[syntax::Statement]) -> Result<(Vec<Statement>, bool)> {
         let mut checked = Vec::new();
         let mut returns = false;
+        let mut exit_state = None;
         for statement in statements {
             let mut exits = false;
             checked.push(match statement {
@@ -412,8 +635,15 @@ impl Checker<'_> {
                     ty,
                     value,
                 } => {
+                    let expected = ty.as_ref().map(|t| self.types.resolve(self.project, self.file, t)).transpose()?;
+                    let Some(value) = value else {
+                        let expected = expected.ok_or_else(|| Diagnostic::new(name.offset, "uninitialized local requires an explicit type"))?;
+                        self.types.value_type(expected, name)?;
+                        let id = self.bind(name, expected, *mutable, ty.as_ref().unwrap().token.offset)?;
+                        checked.push(Statement::Uninitialized(id, expected));
+                        continue;
+                    };
                     let value_span = value.span();
-                    let expected = ty.as_ref().map(Type::parse).transpose()?;
                     let value = self.expression_with(value, expected)?;
                     if value.ty == Type::Void {
                         return Err(Diagnostic::new(
@@ -422,18 +652,22 @@ impl Checker<'_> {
                         ));
                     }
                     if let Some(token) = ty {
-                        require(value.ty, Type::parse(token)?, value_span)
-                            .map_err(|e| e.local(token.offset, "binding type declared here"))?;
+                        require(value.ty, expected.unwrap(), value_span)
+                            .map_err(|e| e.local(token.token.offset, "binding type declared here"))?;
                     }
-                    Statement::Local(
-                        self.bind(
+                    let id = self.bind(
                             name,
                             value.ty,
                             *mutable,
-                            ty.as_ref().map_or(name.offset, |token| token.offset),
-                        )?,
-                        value,
-                    )
+                            ty.as_ref().map_or(name.offset, |token| token.token.offset),
+                        )?;
+                    if self.types.is_reference(value.ty) {
+                        if *mutable { return Err(Diagnostic::new(name.offset, "local shared references must use const until general lifetime checking is available")); }
+                        let root = self.reference_origin(&value).expect("local borrow origin");
+                        self.borrowed.insert(id, root);
+                    }
+                    self.initialized.initialize(id, &[], value.ty, self.types);
+                    Statement::Local(id, value)
                 }
                 S::Return(token, value) => {
                     let value_span = value
@@ -454,15 +688,27 @@ impl Checker<'_> {
                 }
                 S::If(condition, yes, no) => {
                     let condition = self.condition(condition)?;
+                    let before = self.initialized.clone();
                     let (yes, yes_returns) = self.block(yes)?;
+                    let after_yes = self.initialized.clone();
+                    self.initialized = before;
                     let (no, no_returns) = self.block(no)?;
+                    self.initialized = match (yes_returns, no_returns) {
+                        (true, false) => self.initialized.clone(),
+                        (false, true) => after_yes,
+                        _ => after_yes.merge(&self.initialized),
+                    };
                     exits = yes_returns && no_returns;
                     Statement::If(condition, yes, no)
                 }
                 S::While(condition, body) => {
                     let condition = self.condition(condition)?;
+                    let before = self.initialized.clone();
                     self.loops += 1;
+                    self.loop_locals.push(self.next_local);
                     let (body, _) = self.block(body)?;
+                    self.loop_locals.pop();
+                    self.initialized = before.merge(&self.initialized);
                     self.loops -= 1;
                     Statement::While(condition, body)
                 }
@@ -470,6 +716,7 @@ impl Checker<'_> {
                     if self.loops == 0 {
                         return Err(Diagnostic::new(token.offset, "loop control outside a loop"));
                     }
+                    exits = true;
                     if matches!(statement, S::Break(_)) {
                         Statement::Break
                     } else {
@@ -483,7 +730,15 @@ impl Checker<'_> {
                 }
                 S::Expression(value) => Statement::Expression(self.expression(value)?),
             });
+            if exits && !returns {
+                exit_state = Some(self.initialized.clone());
+            }
             returns |= exits;
+        }
+        // Unreachable syntax is still checked, but cannot establish facts on a
+        // reachable exit (in particular, after break or continue).
+        if let Some(state) = exit_state {
+            self.initialized = state;
         }
         Ok((checked, returns))
     }
@@ -500,7 +755,49 @@ impl Checker<'_> {
 
     fn hint(&self, value: &syntax::Expression) -> Option<Type> {
         match &value.kind {
-            E::Name => self.lookup(&value.token).map(|binding| binding.ty),
+            E::Name => {
+                let mut names = value.token.text.split('.');
+                let root = Token {
+                    text: names.next()?.into(),
+                    ..value.token.clone()
+                };
+                let mut ty = self.lookup(&root)?.ty;
+                for name in names {
+                    ty = self
+                        .types
+                        .field(
+                            self.project,
+                            self.file,
+                            ty,
+                            &Token {
+                                text: name.into(),
+                                ..value.token.clone()
+                            },
+                        )
+                        .ok()?
+                        .1;
+                }
+                Some(ty)
+            }
+            E::Field(base, token) => self
+                .types
+                .field(self.project, self.file, self.hint(base)?, token)
+                .ok()
+                .map(|(_, ty)| ty),
+            E::Index(base, _) => self
+                .array_element(self.hint(base)?, &value.token)
+                .ok()
+                .map(|(ty, _)| ty),
+            E::Deref(inner) => {
+                let Type::Aggregate(key) = self.hint(inner)? else {
+                    return None;
+                };
+                if let crate::aggregate::Shape::Reference(ty) = self.types.get(key) {
+                    Some(*ty)
+                } else {
+                    None
+                }
+            }
             E::Call(callee, args) => self
                 .signatures
                 .get(&callee.token.text)
@@ -554,7 +851,143 @@ impl Checker<'_> {
         expected: Option<Type>,
     ) -> Result<Expression> {
         let offset = value.token.offset;
+        if Self::is_place(value) {
+            return self.read_place(value);
+        }
         let (ty, kind) = match &value.kind {
+            E::Record(name, fields) => {
+                let ty = self.types.named(self.project, self.file, name)?;
+                let Type::Aggregate(key) = ty else {
+                    return Err(Diagnostic::new(
+                        offset,
+                        "record construction requires a record type",
+                    ));
+                };
+                let crate::aggregate::Shape::Record {
+                    fields: declared, ..
+                } = self.types.get(key)
+                else {
+                    return Err(Diagnostic::new(
+                        offset,
+                        "record construction requires a record type",
+                    ));
+                };
+                let count = declared.len();
+                let mut values = Vec::new();
+                for (name, value) in fields {
+                    let (index, expected) = self.types.field(self.project, self.file, ty, name)?;
+                    if values.iter().any(|(i, _)| *i == index) {
+                        return Err(Diagnostic::new(name.offset, "duplicate field initializer"));
+                    }
+                    let checked = self.expression_with(value, Some(expected))?;
+                    require(checked.ty, expected, value.span())?;
+                    values.push((index, checked));
+                }
+                if values.len() != count {
+                    return Err(Diagnostic::new(
+                        offset,
+                        "record construction must initialize every field",
+                    ));
+                }
+                (ty, ExpressionKind::Aggregate(values))
+            }
+            E::Tuple(values) | E::Array(values) => {
+                let tuple = matches!(value.kind, E::Tuple(_));
+                let mut checked = Vec::new();
+                for (index, value) in values.iter().enumerate() {
+                    let context = expected
+                        .and_then(|ty| {
+                            let Type::Aggregate(key) = ty else {
+                                return None;
+                            };
+                            match self.types.get(key) {
+                                crate::aggregate::Shape::Tuple(elements) if tuple => {
+                                    elements.get(index).copied()
+                                }
+                                crate::aggregate::Shape::Array { element, .. } if !tuple => {
+                                    Some(*element)
+                                }
+                                _ => None,
+                            }
+                        })
+                        .or_else(|| {
+                            if tuple {
+                                None
+                            } else {
+                                checked.first().map(|(_, v): &(usize, Expression)| v.ty)
+                            }
+                        });
+                    let item = self.expression_with(value, context)?;
+                    if let Some(context) = context {
+                        require(item.ty, context, value.span())?;
+                    }
+                    checked.push((index, item));
+                }
+                let ty = if tuple {
+                    self.types
+                        .tuple(checked.iter().map(|(_, v)| v.ty).collect(), &value.token)?
+                } else {
+                    let element = checked
+                        .first()
+                        .map(|(_, v)| v.ty)
+                        .or_else(|| {
+                            expected.and_then(|ty| {
+                                self.array_element(ty, &value.token).ok().map(|(ty, _)| ty)
+                            })
+                        })
+                        .ok_or_else(|| {
+                            Diagnostic::new(
+                                offset,
+                                "empty array requires a contextual element type",
+                            )
+                        })?;
+                    self.types.array(element, checked.len(), &value.token)?
+                };
+                (ty, ExpressionKind::Aggregate(checked))
+            }
+            E::Repeat(inner, count) => {
+                let length = crate::aggregate::length(count)?;
+                let context = expected
+                    .and_then(|ty| self.array_element(ty, &value.token).ok().map(|(ty, _)| ty));
+                let inner = self.expression_with(inner, context)?;
+                let ty = self.types.array(inner.ty, length, &value.token)?;
+                (ty, ExpressionKind::Repeat(Box::new(inner), length))
+            }
+            E::Field(base, token) => {
+                let base = self.expression(base)?;
+                let (index, ty) = self.types.field(self.project, self.file, base.ty, token)?;
+                (ty, ExpressionKind::Field(Box::new(base), index))
+            }
+            E::Index(base, index) => {
+                let base = self.expression(base)?;
+                let (ty, length) = self.array_element(base.ty, &value.token)?;
+                let index = self.index(index, length)?;
+                (
+                    ty,
+                    ExpressionKind::Index(Box::new(base), Box::new(index), length),
+                )
+            }
+            E::Borrow(inner) => {
+                let place = self.read_place(inner)?;
+                let ty = self.types.reference(place.ty, &value.token)?;
+                (ty, ExpressionKind::Borrow(Box::new(place)))
+            }
+            E::Deref(inner) => {
+                let inner = self.expression(inner)?;
+                let Type::Aggregate(key) = inner.ty else {
+                    return Err(Diagnostic::new(
+                        offset,
+                        "dereference requires a checked reference",
+                    ));
+                };
+                let crate::aggregate::Shape::Reference(ty) = self.types.get(key) else {
+                    return Err(Diagnostic::new(
+                        offset,
+                        "dereference requires a checked reference",
+                    ));
+                };
+                (*ty, ExpressionKind::Deref(Box::new(inner)))
+            }
             E::Literal => match value.token.text.as_str() {
                 "true" | "false" => (Type::Bool, ExpressionKind::Bool(value.token.text == "true")),
                 text => {
@@ -587,18 +1020,7 @@ impl Checker<'_> {
                 }
             },
             E::Void => (Type::Void, ExpressionKind::Void),
-            E::Name => {
-                let binding = self.lookup(&value.token).ok_or_else(|| {
-                    self.unknown(
-                        &value.token,
-                        "binding",
-                        self.scopes
-                            .iter()
-                            .flat_map(|scope| scope.keys().map(String::as_str)),
-                    )
-                })?;
-                (binding.ty, ExpressionKind::Local(binding.id))
-            }
+            E::Name => unreachable!("places checked before values"),
             E::Not(inner) => (
                 Type::Bool,
                 ExpressionKind::Not(Box::new(self.condition(inner)?)),
@@ -626,8 +1048,12 @@ impl Checker<'_> {
                     .or_else(|| if shift { None } else { self.hint(right) })
                     .or(if comparison { None } else { expected });
                 let left = self.expression_with(left, context)?;
+                let before_right = self.initialized.clone();
                 let right =
                     self.expression_with(right, if shift { None } else { Some(left.ty) })?;
+                if matches!(op.as_str(), "&&" | "||") {
+                    self.initialized = before_right.merge(&self.initialized);
+                }
                 match op.as_str() {
                     "&&" | "||" => {
                         require(left.ty, Type::Bool, left_span)?;
@@ -751,33 +1177,47 @@ impl Checker<'_> {
                 )
             }
             E::Assign(target, value) => {
-                if !matches!(target.kind, E::Name) {
+                let Place {
+                    expression: place,
+                    binding,
+                    path,
+                    dynamic,
+                } = self.place(target)?;
+                if self.borrowed.values().any(|root| *root == binding.id) {
                     return Err(Diagnostic::new(
                         offset,
-                        "assignment requires a mutable binding",
+                        "cannot mutate a value while a shared reference is in scope",
                     ));
                 }
-                let binding = self.lookup(&target.token).ok_or_else(|| {
-                    self.unknown(
-                        &target.token,
-                        "binding",
-                        self.scopes
-                            .iter()
-                            .flat_map(|scope| scope.keys().map(String::as_str)),
-                    )
-                })?;
-                if !binding.mutable {
+                if self.types.is_reference(place.ty) {
+                    return Err(Diagnostic::new(
+                        offset,
+                        "local shared reference reassignment is not supported",
+                    ));
+                }
+                if !binding.mutable
+                    && (dynamic
+                        || self.initialized.overlaps(binding.id, &path)
+                        || self
+                            .loop_locals
+                            .last()
+                            .is_some_and(|start| binding.id < *start))
+                {
                     return Err(Diagnostic::new(
                         target.token.offset,
                         "cannot assign to a const binding or parameter",
                     ).code("E0302").local(binding.offset, "immutable binding declared here").note("If this value is intended to change, declare a mutable local with var; parameters cannot be reassigned."));
                 }
-                let checked = self.expression_with(value, Some(binding.ty))?;
-                require(checked.ty, binding.ty, value.span())
+                let checked = self.expression_with(value, Some(place.ty))?;
+                require(checked.ty, place.ty, value.span())
                     .map_err(|e| e.local(binding.type_offset, "binding type established here"))?;
+                if !dynamic {
+                    self.initialized
+                        .initialize(binding.id, &path, binding.ty, self.types);
+                }
                 (
                     Type::Void,
-                    ExpressionKind::Assign(binding.id, Box::new(checked)),
+                    ExpressionKind::Assign(Box::new(place), Box::new(checked)),
                 )
             }
         };
@@ -1018,7 +1458,7 @@ fn require(actual: Type, expected: Type, span: std::ops::Range<usize>) -> Result
     }
 }
 
-fn integer(text: &str, offset: usize, ty: Integer) -> Result<String> {
+pub(crate) fn integer(text: &str, offset: usize, ty: Integer) -> Result<String> {
     let (negative, digits) = text
         .strip_prefix('-')
         .map_or((false, text), |digits| (true, digits));

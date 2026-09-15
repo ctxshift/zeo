@@ -474,6 +474,53 @@ errors land. Checked-result types cannot yet be named in signatures or compared;
 bind them with an inferred local type. A local binding or imported alias named
 `num` takes precedence over this primitive namespace.
 
+## Structured values
+
+Records, tuples, and fixed arrays are ordinary copyable values in this initial
+non-resource subset. They can nest, pass to functions, and return by value:
+
+```text
+struct Point { x: i32, y: i32 }
+fn main() -> i32 {
+    var point: Point;
+    point.x = 12;
+    point.y = 30;
+    const points = [point, new Point { x: 0, y: 0 }];
+    const pair: (i32, bool) = (points[0].x + points[0].y, true);
+    return pair.0;
+}
+```
+
+Array types use `[T; N]`; `[value; N]` evaluates its value once and copies it to
+each element. Lengths currently require nonnegative integer literals. Empty
+arrays need an element type from context. Records are nominal types; tuples and
+arrays with equal element types and lengths are the same structural type.
+Fields follow module/public/file-private visibility. Tuple fields use `.0`,
+`.1`, and so on. C storage uses naturally aligned structs, including wrappers
+for arrays so that copies and function boundaries preserve value semantics.
+Empty records and arrays use a dummy byte. Native layout is compiler-controlled;
+there is no C ABI, packing, or exact byte-size promise for these types.
+
+Locals without initializers require an explicit type. The checker tracks nested
+fields and constant array indices, merges initialization across continuing
+branches, and rejects incomplete copies and reads. Dynamic-index reads require
+the entire indexed array to be initialized; dynamic-index writes do not prove
+which element was initialized. A loop body alone does not prove initialization
+after the loop. `const` fields can be initialized once; repeated loop writes to
+an outer uninitialized `const` are conservatively rejected. Storage is not
+implicitly zeroed.
+
+Local shared references use `const reference = &value` and `*reference`.
+Borrowing requires the selected value to be fully initialized. A borrowed root
+cannot be mutated until those reference bindings leave scope. Reference
+signatures, stored references, mutable borrows, and last-use lifetime analysis
+remain the later lifetime-checking slice (`lang-20`).
+
+Statically out-of-range indices are errors in every build. Dynamic out-of-range
+indices panic with status 101 when runtime checks are on. Unchecked builds omit
+these guards, and the programmer must supply valid indices. Index values are
+validated at their logical integer width before conversion to the C index type.
+
 ## Future self-hosting
 
 Chalk is intended eventually to compile a compiler written in Chalk. The Rust
