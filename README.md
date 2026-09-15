@@ -158,7 +158,7 @@ Generated C is recomputed and compared, not assumed reusable merely because
 checking was cached. Artifacts have SHA-256 integrity records; a missing or
 damaged artifact is rebuilt. Link inputs are persisted separately. A cache lock
 prevents concurrent writers and is released by the OS when the process exits;
-a competing build reports that the cache is busy. Final output publication is
+a competing build waits, then reuses the published artifacts. Final output publication is
 atomic and failed builds preserve an existing executable.
 
 Native reuse is currently validated for the normal Windows MSVC installation
@@ -171,6 +171,15 @@ families build normally with native reuse disabled; they still benefit from
 cached successful checks. These conservative toolchain scans are intentionally
 broader than actual header/library reads and do not meet a measured iteration
 latency target. Persistent caches currently have no automatic eviction policy.
+
+Programs with generic specializations use one native object per function.
+Equivalent type/value applications share a canonical specialization across
+importing modules. Object reuse depends on the emitted body, referenced types
+and selected function symbols, compiler identity, profile, and toolchain inputs.
+Changes to defaults or implementations rebuild their changed objects and relink;
+unchanged callers remain reusable. Lifetime names do not enter native type keys.
+`--explain` reports specialization compilation and reuse separately.
+Source-oriented `emit-c` output still groups functions by source file.
 
 ### Targets and profiles
 

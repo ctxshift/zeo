@@ -32,8 +32,8 @@ impl Cache {
             .write(true)
             .open(root.join("lock"))
             .map_err(|e| e.to_string())?;
-        lock.try_lock()
-            .map_err(|e| format!("build cache is busy: {e}"))?;
+        lock.lock()
+            .map_err(|e| format!("cannot lock build cache: {e}"))?;
         for directory in ["checked", "generated", "objects", "links", "observed"] {
             std::fs::create_dir_all(root.join(directory)).map_err(|e| e.to_string())?;
         }
@@ -144,7 +144,6 @@ impl Cache {
 
     pub fn build(
         &self,
-        project: &Project,
         units: &[c::Unit],
         output: &Path,
         profile: &crate::config::Profile,
@@ -176,21 +175,21 @@ impl Cache {
         let mut pending = Vec::new();
         let mut object_inputs = Vec::new();
         for unit in units {
-            let source = &project.sources[unit.file];
+            let artifact = &unit.identity;
             let c_path = self
                 .root
                 .join("generated")
-                .join(format!("{}.c", project::symbol(&source.logical)));
+                .join(format!("{}.c", project::symbol(artifact)));
             if std::fs::read(&c_path).ok().as_deref() == Some(unit.code.as_bytes()) {
                 self.report(format!(
                     "C {}: reused; regenerated contents match",
-                    source.logical
+                    artifact
                 ));
             } else {
                 publish(&c_path, unit.code.as_bytes())?;
                 self.report(format!(
                     "C {}: generated; checked output changed or artifact missing/invalid",
-                    source.logical
+                    artifact
                 ));
             }
             let key = fingerprint::bytes(
@@ -205,7 +204,7 @@ impl Cache {
                 .map_err(|e| e.to_string())?,
             );
             self.observe(
-                &format!("object {}", source.logical),
+                &format!("object {}", artifact),
                 &[
                     ("generated C", fingerprint::bytes(unit.code.as_bytes())),
                     (
@@ -218,18 +217,25 @@ impl Cache {
                 ],
             )?;
             let cached = self.root.join("objects").join(format!("{key}.obj"));
-            let object = if identity.is_some() && verified(&cached) {
+            let reused = identity.is_some() && verified(&cached);
+            if unit.specialization {
+                self.report(format!(
+                    "specialization {artifact}: {}",
+                    if reused { "reused" } else { "compiled" }
+                ));
+            }
+            let object = if reused {
                 self.report(format!(
                     "object {}: reused; C, toolchain inputs and integrity match",
-                    source.logical
+                    artifact
                 ));
                 cached.clone()
             } else {
-                let object = scratch.0.join(format!("{}.obj", unit.file));
+                let object = scratch.0.join(format!("{}.obj", project::symbol(artifact)));
                 toolchain.compile(&c_path, &object)?;
                 self.report(format!(
                     "object {}: compiled; C/toolchain inputs changed or object missing/invalid",
-                    source.logical
+                    artifact
                 ));
                 pending.push((object.clone(), cached));
                 object

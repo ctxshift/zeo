@@ -733,3 +733,158 @@ fn main() -> i32 { return chain::<Value>(new Value { number: 40 }); }
         Some(42)
     );
 }
+
+#[test]
+fn shares_specialization_artifacts_across_processes_and_source_edits() {
+    let workspace = Workspace::new();
+    let source = workspace.0.join("main.lang");
+    let text = "fn identity<T>(value: T) -> T { return move value; }\nfn other() -> i32 { return 0; }\nfn main() -> i32 { return identity::<i32>(19) + identity::<i32>(23) + other(); }";
+    std::fs::write(&source, text).unwrap();
+    let command = |output: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_zeo"));
+        command
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(workspace.0.join(output))
+            .arg("--explain")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        command
+    };
+    let first = command("first.exe").spawn().unwrap();
+    let second = command("second.exe").spawn().unwrap();
+    let mut reports = String::new();
+    for child in [first, second] {
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        reports.push_str(&String::from_utf8(output.stderr).unwrap());
+    }
+    assert_eq!(
+        Command::new(workspace.0.join("second.exe"))
+            .status()
+            .unwrap()
+            .code(),
+        Some(42)
+    );
+    if reports.contains("reuse disabled") {
+        return;
+    }
+    assert_eq!(
+        reports
+            .lines()
+            .filter(|line| line.starts_with("specialization ") && line.contains(": compiled"))
+            .count(),
+        1,
+        "{reports}"
+    );
+    assert_eq!(
+        reports
+            .lines()
+            .filter(|line| line.starts_with("specialization ") && line.contains(": reused"))
+            .count(),
+        1,
+        "{reports}"
+    );
+    std::fs::write(&source, text.replace("return 0;", "return 1;")).unwrap();
+    let changed = command("changed.exe").output().unwrap();
+    let report = String::from_utf8_lossy(&changed.stderr);
+    assert!(
+        changed.status.success()
+            && report
+                .lines()
+                .any(|line| line.starts_with("specialization ") && line.contains(": reused")),
+        "{report}"
+    );
+    assert_eq!(
+        Command::new(workspace.0.join("changed.exe"))
+            .status()
+            .unwrap()
+            .code(),
+        Some(43)
+    );
+}
+
+#[test]
+fn invalidates_generic_dependencies_and_erases_lifetime_names() {
+    let workspace = Workspace::new();
+    for module in ["a", "b", "g"] {
+        std::fs::create_dir(workspace.0.join(module)).unwrap();
+    }
+    let generic = "pub interface Read { fn read(value: &Self) -> i32; fn score(value: &Self) -> i32 { return Self.read(value) + 0; } }\nimpl Read for i32 { fn read(value: &Self) -> i32 { return *value; } }\npub fn score<T: Read>(value: &T) -> i32 { return T.score(value); }\npub fn retain<'a, T>(value: &'a T) -> &'a T { return value; }";
+    let generic_path = workspace.0.join("g/lib.lang");
+    std::fs::write(&generic_path, generic).unwrap();
+    for (module, value) in [("a", 19), ("b", 23)] {
+        std::fs::write(workspace.0.join(module).join("lib.lang"), format!("use g; pub fn run() -> i32 {{ const value = {value}; return g.score::<i32>(g.retain::<i32>(&value)); }}")).unwrap();
+    }
+    std::fs::write(
+        workspace.0.join("main.lang"),
+        "use a; use b; fn main() -> i32 { return a.run() + b.run(); }",
+    )
+    .unwrap();
+    let build = || {
+        let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("build")
+            .arg(&workspace.0)
+            .arg("-o")
+            .arg(workspace.0.join("out.exe"))
+            .arg("--explain")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let cold = build();
+    assert_eq!(
+        cold.lines()
+            .filter(|line| line.starts_with("specialization "))
+            .count(),
+        2,
+        "{cold}"
+    );
+    assert_eq!(
+        Command::new(workspace.0.join("out.exe"))
+            .status()
+            .unwrap()
+            .code(),
+        Some(42)
+    );
+    std::fs::write(&generic_path, generic.replace("'a", "'life")).unwrap();
+    let erased = build();
+    if !erased.contains("reuse disabled") {
+        assert_eq!(
+            erased
+                .lines()
+                .filter(|line| line.starts_with("specialization ") && line.contains(": reused"))
+                .count(),
+            2,
+            "{erased}"
+        );
+    }
+    for (replacement, expected) in [
+        (generic.replace("+ 0", "+ 1"), 44),
+        (generic.replace("return *value;", "return *value + 2;"), 46),
+        (
+            generic.replace("return T.score(value);", "return T.score(value) + 3;"),
+            48,
+        ),
+    ] {
+        std::fs::write(&generic_path, replacement).unwrap();
+        build();
+        assert_eq!(
+            Command::new(workspace.0.join("out.exe"))
+                .status()
+                .unwrap()
+                .code(),
+            Some(expected)
+        );
+    }
+}

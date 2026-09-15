@@ -183,7 +183,12 @@ fn run() -> Result<(), diagnostics::Failure> {
     } else {
         check::check(&project)?
     };
-    let generated = c::emit(&program, &project, profile.runtime_checks);
+    let generated = c::emit(
+        &program,
+        &project,
+        profile.runtime_checks,
+        args[0] == "build",
+    );
     if args[0] == "emit-c" {
         if manifest.is_none() && source_path.is_file() && generated.len() == 1 {
             return std::fs::write(output, &generated[0].code)
@@ -192,10 +197,7 @@ fn run() -> Result<(), diagnostics::Failure> {
         std::fs::create_dir(output).map_err(|e| format!("create C output directory: {e}"))?;
         for unit in &generated {
             std::fs::write(
-                output.join(format!(
-                    "{}.c",
-                    project::symbol(&project.sources[unit.file].logical)
-                )),
+                output.join(format!("{}.c", project::symbol(&unit.identity))),
                 &unit.code,
             )
             .map_err(|e| e.to_string())?;
@@ -204,7 +206,7 @@ fn run() -> Result<(), diagnostics::Failure> {
     }
     cache
         .unwrap()
-        .build(&project, &generated, output, &profile)
+        .build(&generated, output, &profile)
         .map_err(Into::into)
 }
 

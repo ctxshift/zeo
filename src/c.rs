@@ -3,7 +3,8 @@ mod memory;
 mod region_owners;
 
 pub struct Unit {
-    pub file: usize,
+    pub identity: String,
+    pub specialization: bool,
     pub code: String,
     pub floating: bool,
 }
@@ -72,13 +73,43 @@ pub fn emit(
     program: &Program,
     project: &crate::project::Project,
     runtime_checks: bool,
+    artifacts: bool,
 ) -> Vec<Unit> {
-    (0..project.sources.len()).map(|file| {
+    let separate = artifacts
+        && program
+            .functions
+            .iter()
+            .any(|function| function.specialization);
+    let groups: Vec<(usize, Vec<usize>)> = if separate {
+        program
+            .functions
+            .iter()
+            .enumerate()
+            .map(|(id, function)| (function.file, vec![id]))
+            .collect()
+    } else {
+        (0..project.sources.len())
+            .map(|file| {
+                (
+                    file,
+                    program
+                        .functions
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, function)| function.file == file)
+                        .map(|(id, _)| id)
+                        .collect(),
+                )
+            })
+            .collect()
+    };
+    groups.into_iter().map(|(file, members)| {
         let mut emitter = Emitter { output: String::from("#include <stdbool.h>\n#include <stdint.h>\n#include <limits.h>\n_Static_assert(INT_MAX >= INT32_MAX, \"host requires at least 32-bit int\");\n"), next: 0, program, mapping: String::new(), runtime_checks };
         let mut needed = std::collections::BTreeSet::new();
         let mut features = Features::default();
         emitter.output.push_str(&crate::arithmetic::integer::helpers(runtime_checks));
-        for (id, function) in program.functions.iter().enumerate().filter(|(_, f)| f.file == file) {
+        for &id in &members {
+            let function = &program.functions[id];
             needed.insert(id);
             collect_statements(&function.body, &mut needed, &mut features);
         }
@@ -100,15 +131,16 @@ pub fn emit(
         for definition in &program.types.definitions {
             if features.aggregates.contains(&definition.key) { emitter.definition(definition); }
         }
-        for id in needed { emitter.line(&format!("{};", signature(&program.functions[id]))); }
-        for function in program.functions.iter().filter(|f| f.file == file) {
+        for id in needed { emitter.line(&format!("{};", signature(&program.functions[id], separate))); }
+        for &id in &members {
+            let function = &program.functions[id];
             emitter.next = 0;
             let source = &project.sources[file];
             let line = source.text[..function.offset].bytes().filter(|&b| b == b'\n').count() + 1;
             let path = std::path::absolute(&source.path).unwrap_or_else(|_| source.path.clone());
             let path = path.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\r', "\\r");
             emitter.mapping = format!("#line {line} \"{path}\"\n");
-            emitter.line(&format!("{} {{", signature(function)));
+            emitter.line(&format!("{} {{", signature(function, separate)));
             let mut function_features = Features::default();
             collect_statements(&function.body, &mut std::collections::BTreeSet::new(), &mut function_features);
             function_features.observe(function.result);
@@ -118,11 +150,12 @@ pub fn emit(
             emitter.statements(&function.body);
             emitter.line("}");
         }
-        if program.functions[program.main].file == file {
+        if members.contains(&program.main) {
             emitter.mapping = "#line 1 \"<zeo-generated>\"\n".into();
             emitter.line(&format!("int main(void) {{ return (int){}(); }}", program.functions[program.main].symbol));
         }
-        Unit { file, code: emitter.output, floating: features.floating }
+        let identity = if separate { format!("{}#{}", project.sources[file].logical, program.functions[members[0]].symbol) } else { project.sources[file].logical.clone() };
+        Unit { identity, specialization: separate && program.functions[members[0]].specialization, code: emitter.output, floating: features.floating }
     }).collect()
 }
 
@@ -245,7 +278,7 @@ fn c_type(ty: Type) -> String {
     }
 }
 
-fn signature(function: &Function) -> String {
+fn signature(function: &Function, separate: bool) -> String {
     let parameters = if function.parameters.is_empty() {
         "void".into()
     } else {
@@ -258,7 +291,11 @@ fn signature(function: &Function) -> String {
     };
     format!(
         "{}{} {}({parameters})",
-        if function.private { "static " } else { "" },
+        if function.private && !separate {
+            "static "
+        } else {
+            ""
+        },
         c_type(function.result),
         function.symbol
     )
