@@ -256,6 +256,128 @@ fn emits_stable_separate_c_units_for_directory_modules() {
     assert_eq!(workspace.run().code(), Some(43));
 }
 
+#[test]
+fn reuses_objects_across_restart_and_rejects_stale_artifacts() {
+    let workspace = Workspace::new();
+    workspace.write("app/main.lang", "fn main() -> i32 { return answer(); }");
+    workspace.write("app/helper.lang", "fn answer() -> i32 { return 42; }");
+    let cache = workspace.0.join("cache");
+    let build = || {
+        let output = Command::new(env!("CARGO_BIN_EXE_chalk"))
+            .arg("build")
+            .arg(workspace.0.join("app"))
+            .arg("-o")
+            .arg(workspace.executable())
+            .arg("--cache-dir")
+            .arg(&cache)
+            .arg("--explain")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let cold = build();
+    assert!(cold.contains("object /main.lang: compiled"), "{cold}");
+    assert_eq!(workspace.run().code(), Some(42));
+    let warm = build();
+    // Every call launches a fresh compiler process; no in-memory cache survives.
+    if warm.contains("reuse disabled") {
+        return;
+    } // Unvalidated toolchains rebuild conservatively.
+    assert!(warm.contains("check: reused"), "{warm}");
+    assert!(warm.contains("object /main.lang: reused"), "{warm}");
+    assert!(warm.contains("link: reused"), "{warm}");
+    workspace.write("app/helper.lang", "fn answer() -> i32 { return 43; }");
+    let edited = build();
+    assert!(edited.contains("object /main.lang: reused"), "{edited}");
+    assert!(edited.contains("object /helper.lang: compiled"), "{edited}");
+    assert_eq!(workspace.run().code(), Some(43));
+    for entry in std::fs::read_dir(cache.join("objects")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e == "obj") {
+            std::fs::write(path, "corrupt").unwrap();
+        }
+    }
+    let repaired = build();
+    assert!(
+        repaired.contains("object /main.lang: compiled"),
+        "{repaired}"
+    );
+    assert_eq!(workspace.run().code(), Some(43));
+    workspace.write("app/helper.lang", "fn answer() -> bool { return true; }");
+    let invalid = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        .arg("build")
+        .arg(workspace.0.join("app"))
+        .arg("-o")
+        .arg(workspace.executable())
+        .arg("--cache-dir")
+        .arg(&cache)
+        .output()
+        .unwrap();
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("expected i32, found bool"));
+}
+
+#[test]
+#[cfg(windows)]
+fn invalidates_objects_when_an_observed_c_header_changes() {
+    if Path::new(&configured_compiler())
+        .file_stem()
+        .unwrap()
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        != "cl"
+    {
+        return;
+    }
+    let workspace = Workspace::new();
+    let source = workspace.source("fn main() -> i32 { return 42; }");
+    let header = workspace.write(
+        "include/stdint.h",
+        "typedef int int32_t;\n#define INT32_MAX 2147483647\n#define INT32_C(x) x\n",
+    );
+    let include = std::env::join_paths(std::iter::once(workspace.0.join("include")).chain(
+        std::env::split_paths(&std::env::var_os("INCLUDE").unwrap_or_default()),
+    ))
+    .unwrap();
+    let build = || {
+        let result = Command::new(env!("CARGO_BIN_EXE_chalk"))
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(workspace.executable())
+            .arg("--explain")
+            .env("INCLUDE", &include)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stderr).unwrap()
+    };
+    build();
+    assert_eq!(workspace.run().code(), Some(42));
+    // Simulate a changed external toolchain input with unchanged Chalk source.
+    std::fs::write(
+        header,
+        "typedef int int32_t;\n#define INT32_MAX 2147483647\n#define INT32_C(x) 41\n",
+    )
+    .unwrap();
+    let changed = build();
+    assert!(changed.contains("check: reused"), "{changed}");
+    assert!(
+        changed.contains("object /input.lang: compiled"),
+        "{changed}"
+    );
+    assert_eq!(workspace.run().code(), Some(41));
+}
+
 impl Drop for Workspace {
     fn drop(&mut self) {
         std::fs::remove_dir_all(&self.0).unwrap();
@@ -664,6 +786,6 @@ fn reports_both_compiler_output_streams_and_preserves_existing_output() {
             .unwrap()
             .file_name()
             .to_string_lossy()
-            .starts_with(".chalk-")
+            .starts_with(".chalk-publish-")
     }));
 }

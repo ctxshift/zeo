@@ -9,12 +9,12 @@ and compiles and links a host executable. This implements Bees `lang-7` and
 
 | Component | Bootstrap version |
 | --- | --- |
-| Implementation language | Rust, edition 2024; standard library only |
+| Implementation language | Rust, edition 2024; serialization and SHA-256 dependencies pinned in `Cargo.lock` |
 | Rust compiler | `rustc 1.91.1 (ed61e7d7e 2025-11-07)` |
 | Cargo | `1.91.1 (ea2d97820 2025-10-10)` |
-| Validated C compiler | MSVC `19.44.35222` for x64 (Visual Studio 2022 Build Tools) |
+| Validated C compilers | MSVC `19.44.35222` for x64; GCC `11.4.0` on Ubuntu x64 under WSL |
 | C dialect / options | C11; MSVC `/std:c11 /TC /Od`, GCC/Clang `-std=c11 -pedantic-errors -O0` |
-| Validated host | Windows x86-64; Rust MSVC host and MSVC C output |
+| Validated hosts | Windows x86-64 and Ubuntu x86-64 under WSL |
 
 `rust-toolchain.toml` pins Rust and `.mise.toml` pins Bees. Install Rust through
 rustup and use a C11-capable C toolchain. On Windows the Visual Studio C++ build
@@ -45,8 +45,8 @@ CC=gcc cargo test --locked
 The project does not impose a particular C compiler version. The selected
 compiler must compile and link the generated C11 and provide the host headers
 and libraries. Generated C checks for a host with a C `int` that can represent
-`i32`. MSVC has been exercised end to end; the GCC/Clang driver options are
-supported, with validation on other compilers and targets still pending.
+`i32`. MSVC and GCC have been exercised end to end; Clang and other targets
+remain unvalidated.
 
 ## Build and run
 
@@ -63,8 +63,8 @@ $LASTEXITCODE # 42
 The CLI accepts `chalk build SOURCE -o OUTPUT` and
 `chalk emit-c SOURCE -o OUTPUT`. `emit-c` exposes checked C without invoking a C
 compiler, for inspection or independent compilation. Output directories must
-already exist. Build staging uses a temporary directory next to the requested
-output; the executable is published only after successful C compilation. A
+already exist. Build staging uses a temporary directory in the cache;
+the executable is published only after successful C compilation. A
 failed build leaves an existing output untouched, so callers must check the
 compiler's exit status before running it. Neither command can overwrite its
 source file. CLI and compilation failures return status 1 and diagnostics on
@@ -94,6 +94,38 @@ implementation edit does not change an unobserving caller's generated C.
 For an isolated single-file input, `emit-c` retains the single-output-file form;
 if that file imports other modules, it also requires a new output directory.
 The explicit single-file mode loads just that root file, for standalone examples.
+
+### Persistent builds
+
+Builds store separate checked-program, generated-C, object, and link artifacts
+in `.chalk-cache` beside the requested executable. Use `--cache-dir DIR` to
+choose another cache and `--explain` to report checking, C-content reuse, object
+compilation/reuse, and linking/reuse with their input reasons. For example:
+
+```text
+chalk build app -o build/app.exe --cache-dir build/cache --explain
+```
+
+Successful checked results depend on source contents, module membership, and
+the Chalk compiler executable. Source changes recheck the program; identical
+generated caller C can still reuse caller objects after a private body edit.
+Generated C is recomputed and compared, not assumed reusable merely because
+checking was cached. Artifacts have SHA-256 integrity records; a missing or
+damaged artifact is rebuilt. Link inputs are persisted separately. A cache lock
+prevents concurrent writers and is released by the OS when the process exits;
+a competing build reports that the cache is busy. Final output publication is
+atomic and failed builds preserve an existing executable.
+
+Native reuse is currently validated for the normal Windows MSVC installation
+layout with explicit `INCLUDE` and `LIB` paths. Content fingerprints cover its
+compiler/tool binaries, include and library search trees (including directory
+membership), selected runtime DLLs, environment, driver implementation, and
+options. Tool inputs are verified again before new artifacts are published.
+Ambient `CL`/`_CL_` flags are rejected. Unknown driver layouts and other compiler
+families build normally with native reuse disabled; they still benefit from
+cached successful checks. These conservative toolchain scans are intentionally
+broader than actual header/library reads and do not meet a measured iteration
+latency target. Persistent caches currently have no automatic eviction policy.
 
 ## Implemented source subset
 
@@ -171,6 +203,7 @@ short-circuit evaluation, and build failures. Negative semantic cases run with
 an empty `PATH` to verify rejection occurs before the C toolchain is invoked.
 Tests use the same `CC` selection as the compiler; the C toolchain is required
 for executable tests. They also compile emitted C independently in C17 mode.
-These are correctness checks,
-not evidence of persistent object reuse or the optimized-iteration performance
-target; those belong to later issues.
+Restart tests verify persisted checks, caller-object reuse after a private body
+edit, corruption recovery, and invalidation after an observed C header changes
+on MSVC. GCC exercises conservative native rebuilding and executable publication.
+These checks do not establish the optimized-iteration performance target.

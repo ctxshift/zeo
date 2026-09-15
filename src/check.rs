@@ -1,10 +1,11 @@
 use crate::project::{Project, symbol};
 use crate::syntax::Visibility;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 use crate::syntax::{self, Diagnostic, ExpressionKind as E, Result, Statement as S, Token};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Type {
     Bool,
     I32,
@@ -33,11 +34,13 @@ impl Type {
     }
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct Program {
     pub functions: Vec<Function>,
     pub main: usize,
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct Function {
     pub symbol: String,
     pub file: usize,
@@ -47,6 +50,7 @@ pub struct Function {
     pub body: Vec<Statement>,
 }
 
+#[derive(Serialize, Deserialize)]
 pub enum Statement {
     Local(usize, Expression),
     Return(Option<Expression>),
@@ -58,11 +62,13 @@ pub enum Statement {
     Expression(Expression),
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct Expression {
     pub ty: Type,
     pub kind: ExpressionKind,
 }
 
+#[derive(Serialize, Deserialize)]
 pub enum ExpressionKind {
     Bool(bool),
     Integer(i32),
