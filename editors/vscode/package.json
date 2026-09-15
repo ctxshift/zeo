@@ -2,7 +2,7 @@
   "name": "zeo",
   "displayName": "Zeo",
   "description": "Syntax highlighting and editing support for the Zeo language.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "ctxshift",
   "license": "UNLICENSED",
   "engines": { "vscode": "^1.90.0", "node": ">=22" },
@@ -11,7 +11,7 @@
   "homepage": "https://zeolang.com",
   "files": ["syntaxes/**", "language-configuration.json", "README.md"],
   "contributes": {
-    "languages": [{ "id": "zeo", "aliases": ["Zeo", "zeo"], "extensions": [".lang"], "configuration": "./language-configuration.json" }],
+    "languages": [{ "id": "zeo", "aliases": ["Zeo", "zeo"], "extensions": [".zeo"], "configuration": "./language-configuration.json" }],
     "grammars": [{ "language": "zeo", "scopeName": "source.zeo", "path": "./syntaxes/zeo.tmLanguage.json" }]
   },
   "scripts": {

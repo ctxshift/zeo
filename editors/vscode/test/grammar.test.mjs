@@ -79,7 +79,7 @@ test('comments mask syntax and recover across lines without nesting', () => {
 });
 
 test('repository examples tokenize completely and leave no open comment', async () => {
-  for (const name of ['region_owners.lang', 'generics_comptime.lang']) {
+  for (const name of ['region_owners.zeo', 'generics_comptime.zeo']) {
     const source = await readFile(new URL(`../../../examples/${name}`, import.meta.url), 'utf8');
     const lines = tokenize(`${source}\nfn sentinel() -> i32 { return 0; }`);
     assert.ok(lines.at(-1).some(token => token.text === 'sentinel' && token.scopes.includes('entity.name.function.zeo')));
@@ -87,12 +87,12 @@ test('repository examples tokenize completely and leave no open comment', async 
   }
 });
 
-test('manifest and editing rules connect .lang files without closing lifetimes', async () => {
+test('manifest and editing rules connect .zeo files without closing lifetimes', async () => {
   const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   const config = JSON.parse(await readFile(new URL('../language-configuration.json', import.meta.url), 'utf8'));
   const rawGrammar = JSON.parse(await readFile(grammarPath, 'utf8'));
   assert.equal(manifest.contributes.grammars[0].scopeName, rawGrammar.scopeName);
-  assert.deepEqual(manifest.contributes.languages[0].extensions, ['.lang']);
+  assert.deepEqual(manifest.contributes.languages[0].extensions, ['.zeo']);
   assert.equal(config.comments.lineComment, '//');
   assert.ok(config.autoClosingPairs.every(pair => pair.open !== "'"));
   assert.deepEqual("'borrow".match(new RegExp(config.wordPattern))?.[0], "'borrow");

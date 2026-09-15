@@ -99,7 +99,7 @@ For many resources, an explicit owning collection stores the handles and provide
 
 ### Executable bootstrap slice
 
-[`examples/region_owners.lang`](../examples/region_owners.lang) implements these
+[`examples/region_owners.zeo`](../examples/region_owners.zeo) implements these
 transfers with typed caller-owned storage. Create an array with
 `[region.storage(File); N]`, borrow it with `arena.owners(&mut backing)`, and
 start its session with `arena.begin(&mut arena)`. The slot type determines the

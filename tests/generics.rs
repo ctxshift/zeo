@@ -18,7 +18,7 @@ impl Workspace {
     }
 
     fn compile(&self, source: &str, command: &str) -> Output {
-        let input = self.0.join("main.lang");
+        let input = self.0.join("main.zeo");
         std::fs::write(&input, source).unwrap();
         Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg(command)
@@ -307,7 +307,7 @@ fn rejects_changed_capability_lifetimes_and_shadowed_comptime_parameters() {
 #[test]
 fn distinguishes_file_private_interface_identities() {
     let workspace = Workspace::new();
-    for (file, name, number) in [("a.lang", "one", 19), ("b.lang", "two", 23)] {
+    for (file, name, number) in [("a.zeo", "one", 19), ("b.zeo", "two", 23)] {
         std::fs::write(
             workspace.0.join(file),
             format!(
@@ -322,7 +322,7 @@ fn {name}() -> i32 {{ const value = {number}; return get::<i32>(&value); }}
         .unwrap();
     }
     std::fs::write(
-        workspace.0.join("main.lang"),
+        workspace.0.join("main.zeo"),
         "fn main() -> i32 { return one() + two(); }",
     )
     .unwrap();
@@ -414,11 +414,11 @@ fn keeps_default_lookup_and_coherence_across_packages() {
     write("contracts/package.toml", &package("contracts"));
     write("models/package.toml", &package("models"));
     write(
-        "models/src/model.lang",
+        "models/src/model.zeo",
         "pub struct Value { pub value: i32 }",
     );
     write(
-        "contracts/src/api.lang",
+        "contracts/src/api.zeo",
         r#"
 private fn adjustment() -> i32 { return 21; }
 pub interface Source {
@@ -444,7 +444,7 @@ fn main() -> i32 {
 }
 "#;
     write(
-        "app/src/main.lang",
+        "app/src/main.zeo",
         &("use contracts; use models;".to_owned() + body),
     );
     let manifest = workspace.0.join("app/package.toml");
@@ -459,7 +459,7 @@ fn main() -> i32 {
         String::from_utf8_lossy(&lock.stderr)
     );
     for imports in ["use contracts; use models;", "use models; use contracts;"] {
-        write("app/src/main.lang", &(imports.to_owned() + body));
+        write("app/src/main.zeo", &(imports.to_owned() + body));
         let result = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("build")
             .arg(&manifest)
@@ -482,7 +482,7 @@ fn main() -> i32 {
         );
     }
     write(
-        "app/src/main.lang",
+        "app/src/main.zeo",
         r#"
 use contracts; use models;
 impl contracts.Source for models.Value {
@@ -737,7 +737,7 @@ fn main() -> i32 { return chain::<Value>(new Value { number: 40 }); }
 #[test]
 fn shares_specialization_artifacts_across_processes_and_source_edits() {
     let workspace = Workspace::new();
-    let source = workspace.0.join("main.lang");
+    let source = workspace.0.join("main.zeo");
     let text = "fn identity<T>(value: T) -> T { return move value; }\nfn other() -> i32 { return 0; }\nfn main() -> i32 { return identity::<i32>(19) + identity::<i32>(23) + other(); }";
     std::fs::write(&source, text).unwrap();
     let command = |output: &str| {
@@ -816,13 +816,13 @@ fn invalidates_generic_dependencies_and_erases_lifetime_names() {
         std::fs::create_dir(workspace.0.join(module)).unwrap();
     }
     let generic = "pub interface Read { fn read(value: &Self) -> i32; fn score(value: &Self) -> i32 { return Self.read(value) + 0; } }\nimpl Read for i32 { fn read(value: &Self) -> i32 { return *value; } }\npub fn score<T: Read>(value: &T) -> i32 { return T.score(value); }\npub fn retain<'a, T>(value: &'a T) -> &'a T { return value; }";
-    let generic_path = workspace.0.join("g/lib.lang");
+    let generic_path = workspace.0.join("g/lib.zeo");
     std::fs::write(&generic_path, generic).unwrap();
     for (module, value) in [("a", 19), ("b", 23)] {
-        std::fs::write(workspace.0.join(module).join("lib.lang"), format!("use g; pub fn run() -> i32 {{ const value = {value}; return g.score::<i32>(g.retain::<i32>(&value)); }}")).unwrap();
+        std::fs::write(workspace.0.join(module).join("lib.zeo"), format!("use g; pub fn run() -> i32 {{ const value = {value}; return g.score::<i32>(g.retain::<i32>(&value)); }}")).unwrap();
     }
     std::fs::write(
-        workspace.0.join("main.lang"),
+        workspace.0.join("main.zeo"),
         "use a; use b; fn main() -> i32 { return a.run() + b.run(); }",
     )
     .unwrap();
@@ -921,7 +921,7 @@ fn main() -> i32 { return comptime.eval(sum(7)) + 21; }
 #[test]
 fn tracks_comptime_inputs_targets_and_execution_limits() {
     let workspace = Workspace::new();
-    let source = workspace.0.join("main.lang");
+    let source = workspace.0.join("main.zeo");
     let input = workspace.0.join("answer.txt");
     std::fs::write(&input, "10").unwrap();
     std::fs::write(&source, "fn calculate() -> i32 { return comptime.input.answer() + comptime.pointer_bits(); } fn main() -> i32 { return comptime.eval(calculate()); }").unwrap();
@@ -1087,8 +1087,8 @@ fn main() -> i32 {
 fn keeps_reflection_at_the_defining_scope_and_checks_generated_fields() {
     let workspace = Workspace::new();
     std::fs::create_dir(workspace.0.join("model")).unwrap();
-    std::fs::write(workspace.0.join("model/lib.lang"), "pub struct Secret { private value: i32, private other: bool } pub schema Public = reflect.select(reflect.fields(Secret), value);").unwrap();
-    let source = workspace.0.join("main.lang");
+    std::fs::write(workspace.0.join("model/lib.zeo"), "pub struct Secret { private value: i32, private other: bool } pub schema Public = reflect.select(reflect.fields(Secret), value);").unwrap();
+    let source = workspace.0.join("main.zeo");
     let compile = |body: &str| {
         std::fs::write(&source, body).unwrap();
         Command::new(env!("CARGO_BIN_EXE_zeo"))
@@ -1194,7 +1194,7 @@ fn resolves_nested_generator_dependencies_and_bounds_schema_copies() {
         .map(|i| format!("field{i}: i32"))
         .collect::<Vec<_>>()
         .join(", ");
-    let source = workspace.0.join("large.lang");
+    let source = workspace.0.join("large.zeo");
     std::fs::write(&source, format!("struct Source {{ {fields} }} schema S = reflect.fields(Source); comptime struct A = reflect.record(S); comptime struct B = reflect.record(S); fn main() -> i32 {{ return 0; }}")).unwrap();
     let limited = Command::new(env!("CARGO_BIN_EXE_zeo"))
         .arg("emit-c")
@@ -1224,7 +1224,7 @@ fn bounds_work_while_resolving_shared_type_dependencies() {
         ));
     }
     source.push_str("schema Shape = reflect.fields(T10); fn main() -> i32 { return 0; }");
-    let input = workspace.0.join("main.lang");
+    let input = workspace.0.join("main.zeo");
     std::fs::write(&input, source).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
         .arg("emit-c")
@@ -1328,7 +1328,7 @@ fn main() -> i32 { const data = new Data { value: 21 }; return *borrow(&data) + 
 #[test]
 fn reuses_generated_functions_and_invalidates_schema_and_builder_changes() {
     let workspace = Workspace::new();
-    let input = workspace.0.join("main.lang");
+    let input = workspace.0.join("main.zeo");
     let source = "struct Data { x: i32, y: i32 }\nschema Shape = reflect.fields(Data);\ncomptime fn total(value: &Data) -> i32 = reflect.sum(Shape);\nfn main() -> i32 { const value = new Data { x: 19, y: 23 }; return total(&value); }";
     let build = |source: &str| {
         std::fs::write(&input, source).unwrap();
@@ -1409,7 +1409,7 @@ fn bounds_generated_function_expression_depth() {
 #[test]
 fn runs_the_combined_generics_and_comptime_example() {
     let workspace = Workspace::new();
-    let source = include_str!("../examples/generics_comptime.lang");
+    let source = include_str!("../examples/generics_comptime.zeo");
     let output = workspace.compile(source, "build");
     assert!(
         output.status.success(),
@@ -1425,7 +1425,7 @@ fn runs_the_combined_generics_and_comptime_example() {
     );
     let shipping = Command::new(env!("CARGO_BIN_EXE_zeo"))
         .arg("build")
-        .arg(workspace.0.join("main.lang"))
+        .arg(workspace.0.join("main.zeo"))
         .arg("-o")
         .arg(workspace.0.join("shipping.exe"))
         .args(["--profile", "shipping", "--runtime-checks", "off"])

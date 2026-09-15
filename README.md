@@ -10,10 +10,10 @@ and compiles and links a host executable, following
 The bootstrap supports numeric values, aggregates, variants, typed errors,
 explicit cleanup, ownership, checked borrows, buffers, scoped arenas, constrained
 generics, and bounded compile-time generation.
-The executable [resource-region example](examples/region_owners.lang) combines
+The executable [resource-region example](examples/region_owners.zeo) combines
 the ownership, lifetime, error, collection, and allocation rules; the integration
 suite covers the remaining numeric and value cases and their rejected counterparts.
-The [generics and comptime example](examples/generics_comptime.lang) combines
+The [generics and comptime example](examples/generics_comptime.zeo) combines
 schemas, generated records/functions, associated items and defaults, generic
 methods/operators, and compile-time evaluation. It exits with code 42 in debug
 and optimized builds, including with runtime checks disabled.
@@ -21,7 +21,7 @@ and optimized builds, including with runtime checks disabled.
 ## VS Code
 
 The [Zeo extension](editors/vscode/README.md) adds syntax highlighting, comment
-toggling, and bracket support for `.lang` files. Its README covers building and
+toggling, and bracket support for `.zeo` files. Its README covers building and
 installing a local VSIX. It runs without Node or a Zeo compiler installation.
 
 ## Toolchain
@@ -42,7 +42,7 @@ Use a C11-capable C toolchain. On Windows the Visual Studio C++ build
 tools and Windows SDK can provide both the Rust host linker and the C compiler.
 Use an **x64 Developer Command Prompt or Developer PowerShell** so `cl`, the
 linker, headers, and libraries are available. A prebuilt Zeo compiler does
-not require a Rust installation to compile `.lang` programs.
+not require a Rust installation to compile `.zeo` programs.
 
 ### Selecting the C compiler
 
@@ -113,7 +113,7 @@ From the repository root, in the configured toolchain environment:
 ```powershell
 cargo build --locked
 New-Item -ItemType Directory -Force build
-cargo run --locked -- build tests/fixtures/control_flow.lang -o build/program.exe
+cargo run --locked -- build tests/fixtures/control_flow.zeo -o build/program.exe
 ./build/program.exe
 $LASTEXITCODE # 42
 ```
@@ -130,7 +130,7 @@ stderr; source diagnostics use `path:line:column: error: message`.
 
 ### Directory modules
 
-`zeo build path/to/app -o program.exe` builds a directory module. All `.lang`
+`zeo build path/to/app -o program.exe` builds a directory module. All `.zeo`
 files directly in a module directory are members; subdirectories define other
 modules. `use math;` loads `app/math`, and `use util.math as calc;` loads
 `app/util/math` with the file-local alias `calc`. Import paths resolve from the
@@ -247,7 +247,7 @@ For either a source file or a manifest, `--runtime-checks on|off` overrides the
 selected profile in both `build` and `emit-c`:
 
 ```text
-zeo build main.lang -o app --profile shipping --runtime-checks off
+zeo build main.zeo -o app --profile shipping --runtime-checks off
 zeo build package.toml -o app --profile debug --runtime-checks off
 ```
 
@@ -1046,7 +1046,7 @@ or end, including when they have no further reads. Borrowing a stored resource
 prevents taking its handle until the borrow ends. Reset never releases external
 resources. Fallible construction should use `errdefer region.cancel(move slot)`
 before acquiring the resource, as shown in
-[`examples/region_owners.lang`](examples/region_owners.lang).
+[`examples/region_owners.zeo`](examples/region_owners.zeo).
 
 That executable example also provides a concrete two-entry owning collection:
 `insert` returns the collection on success, or both the collection and the

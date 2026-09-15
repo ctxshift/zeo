@@ -4,7 +4,9 @@
 
 This is the reviewable TOML/CLI proposal under Q78. Q60/Q67/Q75–Q77 supply the accepted build, identity, cache, and target policies. Filenames, field names, and commands below are draft spellings. No compiler, package registry, cache service, linker integration, or device port is implemented.
 
-Use the placeholder executable name `compiler` in examples. Propose `package.toml`, `package.lock`, and `.lang` source files while the language name remains unsettled. These are replaceable naming choices, not a claim that those tools/files already exist.
+Use the placeholder executable name `compiler` in these proposal examples. The
+language is now named Zeo and uses `.zeo` source files. The proposed `package.toml`
+and `package.lock` spellings below remain draft choices.
 
 ## Manifest schema
 
@@ -59,7 +61,7 @@ cache = true
 inputs = ["schema/messages.json"]
 tools = ["protocol-generator"]
 environment = ["PROTOCOL_VARIANT"]
-outputs = ["generated/protocol/protocol.lang"]
+outputs = ["generated/protocol/protocol.zeo"]
 
 [generated-modules]
 protocol = "generated/protocol"
@@ -86,7 +88,7 @@ Unknown keys, duplicate target/step names, overlapping output ownership, cyclic 
 
 ## Source membership and configuration
 
-Ordinary modules comprise all `.lang` files directly in their directory; subdirectories are separate modules. Files cannot depend on declaration order. Adding/removing/renaming a member file changes the module membership input. Public imports use declared dependency aliases, never an accidental filesystem search path.
+Ordinary modules comprise all `.zeo` files directly in their directory; subdirectories are separate modules. Files cannot depend on declaration order. Adding/removing/renaming a member file changes the module membership input. Public imports use declared dependency aliases, never an accidental filesystem search path.
 
 The build entry `build.generate_protocol` resolves from a separate host build root, proposed as `build/`; it is compiled for the host and is not part of the target application merely because it is in the same package. Its imports must not depend on outputs it is responsible for creating.
 

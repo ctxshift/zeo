@@ -1099,8 +1099,8 @@ fn rejects_invalid_variant_construction_and_matches() {
 fn preserves_variant_visibility_and_option_shadowing() {
     let workspace = Workspace::new();
     let declaration = "pub enum Answer { Missing, Number(i32), Pair { pub x: i32, pub y: i32 } } pub fn make() -> Answer { return new Answer.Pair { x: 12, y: 30 }; }";
-    workspace.write("app/lib/answer.lang", declaration);
-    let source = workspace.write("app/main.lang", "use lib; fn main() -> i32 { match lib.make() { lib.Answer.Missing => { return 1; } lib.Answer.Number(n) => { return n; } lib.Answer.Pair { x: a, y: b } => { return a + b; } } }");
+    workspace.write("app/lib/answer.zeo", declaration);
+    let source = workspace.write("app/main.zeo", "use lib; fn main() -> i32 { match lib.make() { lib.Answer.Missing => { return 1; } lib.Answer.Number(n) => { return n; } lib.Answer.Pair { x: a, y: b } => { return a + b; } } }");
     let build = workspace.build(&source);
     assert!(
         build.status.success(),
@@ -1108,7 +1108,7 @@ fn preserves_variant_visibility_and_option_shadowing() {
         String::from_utf8_lossy(&build.stderr)
     );
     assert_eq!(workspace.run().code(), Some(42));
-    workspace.write("app/lib/answer.lang", &declaration.replace("pub x", "x"));
+    workspace.write("app/lib/answer.zeo", &declaration.replace("pub x", "x"));
     let build = workspace.build(&source);
     assert!(
         !build.status.success() && String::from_utf8_lossy(&build.stderr).contains("not visible")
@@ -1369,8 +1369,8 @@ fn rejects_invalid_structured_construction_and_initialization() {
 #[test]
 fn enforces_structured_visibility_across_modules() {
     let workspace = Workspace::new();
-    workspace.write("app/lib/point.lang", "pub struct Point { pub x: i32, pub y: i32 } pub fn sum(p: Point) -> i32 { return p.x + p.y; }");
-    let source = workspace.write("app/main.lang", "use lib; fn main() -> i32 { const p = new lib.Point { x: 12, y: 30 }; return lib.sum(p); }");
+    workspace.write("app/lib/point.zeo", "pub struct Point { pub x: i32, pub y: i32 } pub fn sum(p: Point) -> i32 { return p.x + p.y; }");
+    let source = workspace.write("app/main.zeo", "use lib; fn main() -> i32 { const p = new lib.Point { x: 12, y: 30 }; return lib.sum(p); }");
     let build = workspace.build(&source);
     assert!(
         build.status.success(),
@@ -1379,7 +1379,7 @@ fn enforces_structured_visibility_across_modules() {
     );
     assert_eq!(workspace.run().code(), Some(42));
     workspace.write(
-        "app/lib/point.lang",
+        "app/lib/point.zeo",
         "pub struct Point { pub x: i32, y: i32 } pub fn sum(p: Point) -> i32 { return p.x + p.y; }",
     );
     let build = workspace.build(&source);
@@ -1387,7 +1387,7 @@ fn enforces_structured_visibility_across_modules() {
         !build.status.success() && String::from_utf8_lossy(&build.stderr).contains("not visible")
     );
     workspace.write(
-        "app/lib/point.lang",
+        "app/lib/point.zeo",
         "struct Point { pub x: i32, pub y: i32 } pub fn sum(p: Point) -> i32 { return p.x + p.y; }",
     );
     assert!(!workspace.build(&source).status.success());
@@ -1652,9 +1652,9 @@ fn recovers_at_function_boundaries_without_type_cascades() {
             .iter()
             .any(|n| n.as_str().unwrap().contains("Stopped after 20"))
     );
-    workspace.write("app/a.lang", "fn broken() -> i32 { return 42 }");
+    workspace.write("app/a.zeo", "fn broken() -> i32 { return 42 }");
     workspace.write(
-        "app/b.lang",
+        "app/b.zeo",
         "use math as m; use math as m; fn main() -> i32 { return 42; }",
     );
     let mixed = Command::new(env!("CARGO_BIN_EXE_zeo"))
@@ -1676,8 +1676,8 @@ fn diagnoses_cross_file_types_and_tentative_name_repairs() {
     let workspace = Workspace::new();
     let main = "use math; fn main() -> i32 { return math.take(true); }";
     let library = "/* café */\r\npub fn take(value: i32) -> i32 { return value; }";
-    workspace.write("app/main.lang", main);
-    let library_path = workspace.write("app/math/math.lang", library);
+    workspace.write("app/main.zeo", main);
+    let library_path = workspace.write("app/math/math.zeo", library);
     let diagnose = || {
         let result = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("build")
@@ -1707,7 +1707,7 @@ fn diagnoses_cross_file_types_and_tentative_name_repairs() {
         library.find("i32").unwrap()
     );
     let typo = "use math; fn main() -> i32 { return math . /* π */ tak(42); }";
-    workspace.write("app/main.lang", typo);
+    workspace.write("app/main.zeo", typo);
     let report = diagnose();
     let diagnostic = &report["diagnostics"][0];
     let suggestion = &diagnostic["suggestions"][0];
@@ -1716,8 +1716,8 @@ fn diagnoses_cross_file_types_and_tentative_name_repairs() {
     assert_eq!(suggestion["byte_start"], typo.find("math .").unwrap());
     assert_eq!(suggestion["byte_end"], typo.find("tak(42)").unwrap() + 3);
     let hidden = "use math; fn main() -> i32 { return math . /* π */ take(42); }";
-    workspace.write("app/main.lang", hidden);
-    workspace.write("app/math/math.lang", &library.replace("pub fn", "fn"));
+    workspace.write("app/main.zeo", hidden);
+    workspace.write("app/math/math.zeo", &library.replace("pub fn", "fn"));
     let visibility = diagnose();
     assert_eq!(visibility["diagnostics"][0]["code"], "E0203");
     assert_eq!(
@@ -1728,8 +1728,8 @@ fn diagnoses_cross_file_types_and_tentative_name_repairs() {
         visibility["diagnostics"][0]["primary"]["byte_end"],
         hidden.find("take(42)").unwrap() + 4
     );
-    workspace.write("app/math/math.lang", library);
-    workspace.write("app/main.lang", &main.replace("true", "42"));
+    workspace.write("app/math/math.zeo", library);
+    workspace.write("app/main.zeo", &main.replace("true", "42"));
     let result = workspace.build(&workspace.0.join("app"));
     assert!(
         result.status.success(),
@@ -1738,7 +1738,7 @@ fn diagnoses_cross_file_types_and_tentative_name_repairs() {
     );
     assert_eq!(workspace.run().code(), Some(42));
     // Successful cache entries must not supply stale diagnostic snippets later.
-    workspace.write("app/main.lang", &format!("// changed\r\n{main}"));
+    workspace.write("app/main.zeo", &format!("// changed\r\n{main}"));
     let changed = diagnose();
     assert_eq!(changed["diagnostics"][0]["primary"]["line"], 2);
     assert_eq!(
@@ -1751,25 +1751,25 @@ fn diagnoses_cross_file_types_and_tentative_name_repairs() {
 fn builds_locked_versions_and_editable_dependencies() {
     let workspace = Workspace::new();
     let root = workspace.write("app/package.toml", "manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = ''\n[dependencies]\nold = { registry = 'team', package = 'codec', version = '1.0.0' }\nlatest = { registry = 'team', package = 'codec', version = '2.0.0' }\nlocal = { path = '../local' }\n");
-    workspace.write("app/src/main.lang", "use old; use latest; use local; fn main() -> i32 { if old.value() == 1 && latest.value() == 2 { return local.answer(); } return 0; }");
+    workspace.write("app/src/main.zeo", "use old; use latest; use local; fn main() -> i32 { if old.value() == 1 && latest.value() == 2 { return local.answer(); } return 0; }");
     workspace.write(
         "local/package.toml",
         "manifest-version = 1\n[package]\nname = 'local'\nversion = '0.1.0'\nsource-root = 'src'\n",
     );
     workspace.write(
-        "local/src/local.lang",
+        "local/src/local.zeo",
         "pub fn answer() -> i32 { return 42; }",
     );
     for (version, value) in [("1.0.0", 1), ("2.0.0", 2)] {
         workspace.write(&format!("packages/team/codec/{version}/package.toml"), &format!("manifest-version = 1\n[package]\nname = 'codec'\nversion = '{version}'\nsource-root = 'src'\n"));
         workspace.write(
-            &format!("packages/team/codec/{version}/src/codec.lang"),
+            &format!("packages/team/codec/{version}/src/codec.zeo"),
             &format!("pub fn value() -> i32 {{ return {value}; }}"),
         );
     }
     let package_cache = workspace.0.join("packages");
     workspace.write(
-        "packages/team/codec/1.0.0/src/assets.lang/metadata.txt",
+        "packages/team/codec/1.0.0/src/assets.zeo/metadata.txt",
         "data",
     );
     let lock = Command::new(env!("CARGO_BIN_EXE_zeo"))
@@ -1806,7 +1806,7 @@ fn builds_locked_versions_and_editable_dependencies() {
     );
     assert_eq!(workspace.run().code(), Some(42));
     workspace.write(
-        "local/src/local.lang",
+        "local/src/local.zeo",
         "pub fn answer() -> i32 { return 43; }",
     );
     let edited = build();
@@ -1820,14 +1820,14 @@ fn builds_locked_versions_and_editable_dependencies() {
         assert!(
             reasons
                 .lines()
-                .any(|line| line.contains("object ") && line.contains("/main.lang: reused")),
+                .any(|line| line.contains("object ") && line.contains("/main.zeo: reused")),
             "{reasons}"
         );
     }
     assert_eq!(workspace.run().code(), Some(43));
     assert_eq!(std::fs::read(&lock_path).unwrap(), locked);
     workspace.write(
-        "packages/team/codec/2.0.0/src/codec.lang",
+        "packages/team/codec/2.0.0/src/codec.zeo",
         "pub fn value() -> i32 { return 99; }",
     );
     let tampered = build();
@@ -1849,7 +1849,7 @@ fn rejects_package_cycles_and_stale_alias_resolution() {
         &format!("{base}[dependencies]\nsupport = {{ path = '../support' }}\n"),
     );
     workspace.write(
-        "app/src/main.lang",
+        "app/src/main.zeo",
         "use support; fn main() -> i32 { return support.answer(); }",
     );
     let support = "manifest-version = 1\n[package]\nname = 'support'\nversion = '0.1.0'\nsource-root = 'src'\n";
@@ -1858,7 +1858,7 @@ fn rejects_package_cycles_and_stale_alias_resolution() {
         &format!("{support}[dependencies]\napp = {{ path = '../app' }}\n"),
     );
     workspace.write(
-        "support/src/support.lang",
+        "support/src/support.zeo",
         "use app; pub fn answer() -> i32 { return 42; }",
     );
     let lock = || {
@@ -1876,7 +1876,7 @@ fn rejects_package_cycles_and_stale_alias_resolution() {
     assert!(!workspace.0.join("app/package.lock").exists());
     workspace.write("support/package.toml", support);
     workspace.write(
-        "support/src/support.lang",
+        "support/src/support.zeo",
         "pub fn answer() -> i32 { return 42; }",
     );
     let result = lock();
@@ -1908,13 +1908,10 @@ fn builds_manifest_profiles_and_preserves_safety() {
     let workspace = Workspace::new();
     let manifest = workspace.write("package.toml", "manifest-version = 1\n[package]\nname = 'sample'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n");
     workspace.write(
-        "src/app/main.lang",
+        "src/app/main.zeo",
         "use math; fn main() -> i32 { return math.answer(); }",
     );
-    workspace.write(
-        "src/math/math.lang",
-        "pub fn answer() -> i32 { return 42; }",
-    );
+    workspace.write("src/math/math.zeo", "pub fn answer() -> i32 { return 42; }");
     for profile in ["debug", "iteration", "shipping"] {
         let result = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("build")
@@ -1937,7 +1934,7 @@ fn builds_manifest_profiles_and_preserves_safety() {
         assert_eq!(workspace.run().code(), Some(42));
     }
     workspace.write(
-        "src/math/math.lang",
+        "src/math/math.zeo",
         "pub fn answer() -> i32 { return true; }",
     );
     for profile in ["debug", "iteration", "shipping"] {
@@ -1953,7 +1950,7 @@ fn builds_manifest_profiles_and_preserves_safety() {
         let diagnostic = String::from_utf8_lossy(&result.stderr);
         assert!(!result.status.success());
         assert!(
-            diagnostic.contains("math.lang:1:") && diagnostic.contains("expected i32, found bool"),
+            diagnostic.contains("math.zeo:1:") && diagnostic.contains("expected i32, found bool"),
             "{diagnostic}"
         );
     }
@@ -2179,7 +2176,7 @@ fn executes_emitted_integer_code_with_runtime_inputs() {
     let generated = workspace.0.join("generated.c");
     for checks in ["on", "off"] {
         let emit = Command::new(env!("CARGO_BIN_EXE_zeo"))
-            .args(["emit-c", "tests/fixtures/native_integer_edges.lang", "-o"])
+            .args(["emit-c", "tests/fixtures/native_integer_edges.zeo", "-o"])
             .arg(&generated)
             .args(["--runtime-checks", checks])
             .output()
@@ -2587,7 +2584,7 @@ fn validates_runtime_check_configuration_and_cli_precedence() {
     let workspace = Workspace::new();
     let base = "manifest-version = 1\n[package]\nname = 'sample'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = ''\n";
     workspace.write(
-        "src/main.lang",
+        "src/main.zeo",
         "fn main() -> i32 { const a: i32 = 40; return a + 2; }",
     );
     for (setting, override_value, guarded) in [
@@ -3215,7 +3212,7 @@ impl Workspace {
     }
 
     fn source(&self, text: &str) -> PathBuf {
-        let path = self.0.join("input.lang");
+        let path = self.0.join("input.zeo");
         std::fs::write(&path, text).unwrap();
         path
     }
@@ -3247,10 +3244,11 @@ impl Workspace {
 #[test]
 fn builds_directory_modules_with_mutual_references_and_public_imports() {
     let workspace = Workspace::new();
-    workspace.write("app/main.lang", "use math as calc; fn main() -> i32 { return first(calc.enabled()); } fn second() -> i32 { return 42; }");
-    workspace.write("app/helpers.lang", "fn first(ok: bool) -> i32 { if ok { return second(); } return hidden(); } private fn hidden() -> i32 { return 1; }");
+    workspace.write("app/notes.txt", "This is not a Zeo source file.");
+    workspace.write("app/main.zeo", "use math as calc; fn main() -> i32 { return first(calc.enabled()); } fn second() -> i32 { return 42; }");
+    workspace.write("app/helpers.zeo", "fn first(ok: bool) -> i32 { if ok { return second(); } return hidden(); } private fn hidden() -> i32 { return 1; }");
     workspace.write(
-        "app/math/flags.lang",
+        "app/math/flags.zeo",
         "pub fn enabled() -> bool { return true; }",
     );
     let build = workspace.build(&workspace.0.join("app"));
@@ -3304,10 +3302,10 @@ fn rejects_module_visibility_violations_and_import_cycles() {
     ];
     for (main, helper, lib, expected) in cases {
         let workspace = Workspace::new();
-        workspace.write("app/main.lang", main);
-        workspace.write("app/helper.lang", helper);
-        workspace.write("app/lib/lib.lang", lib);
-        workspace.write("app/other/other.lang", "use lib; fn ignored() -> void {}");
+        workspace.write("app/main.zeo", main);
+        workspace.write("app/helper.zeo", helper);
+        workspace.write("app/lib/lib.zeo", lib);
+        workspace.write("app/other/other.zeo", "use lib; fn ignored() -> void {}");
         let result = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("build")
             .arg(workspace.0.join("app"))
@@ -3319,13 +3317,13 @@ fn rejects_module_visibility_violations_and_import_cycles() {
         assert!(!result.status.success());
         let diagnostic = String::from_utf8_lossy(&result.stderr);
         assert!(diagnostic.contains(expected), "{diagnostic}");
-        assert!(diagnostic.contains(".lang:1:"), "{diagnostic}");
+        assert!(diagnostic.contains(".zeo:1:"), "{diagnostic}");
         if expected == "not visible" || expected == "duplicate function" {
             assert!(diagnostic.contains("declared here"), "{diagnostic}");
             let related = if lib.is_empty() {
-                "helper.lang:1:"
+                "helper.zeo:1:"
             } else {
-                "lib.lang:1:"
+                "lib.zeo:1:"
             };
             assert!(diagnostic.contains(related), "{diagnostic}");
         }
@@ -3335,8 +3333,8 @@ fn rejects_module_visibility_violations_and_import_cycles() {
 #[test]
 fn emits_stable_separate_c_units_for_directory_modules() {
     let workspace = Workspace::new();
-    workspace.write("app/main.lang", "fn main() -> i32 { return answer(); }");
-    workspace.write("app/helper.lang", "fn answer() -> i32 { return 42; }");
+    workspace.write("app/main.zeo", "fn main() -> i32 { return answer(); }");
+    workspace.write("app/helper.zeo", "fn answer() -> i32 { return 42; }");
     let emit = |output: &str| {
         let directory = workspace.0.join(output);
         let result = Command::new(env!("CARGO_BIN_EXE_zeo"))
@@ -3387,13 +3385,13 @@ fn emits_stable_separate_c_units_for_directory_modules() {
                     mapped_line, 1,
                     "generated code blames a nonexistent Zeo line: {line}"
                 );
-                assert!(mapped_source.contains("main.lang"));
+                assert!(mapped_source.contains("main.zeo"));
             }
             mapped_line += 1;
         }
     }
     workspace.write(
-        "app/helper.lang",
+        "app/helper.zeo",
         "private fn unrelated() -> void {} fn answer() -> i32 { return 43; }",
     );
     let after = emit("after");
@@ -3458,8 +3456,8 @@ fn emits_stable_separate_c_units_for_directory_modules() {
 #[test]
 fn reuses_objects_across_restart_and_rejects_stale_artifacts() {
     let workspace = Workspace::new();
-    workspace.write("app/main.lang", "fn main() -> i32 { return answer(); }");
-    workspace.write("app/helper.lang", "fn answer() -> i32 { return 42; }");
+    workspace.write("app/main.zeo", "fn main() -> i32 { return answer(); }");
+    workspace.write("app/helper.zeo", "fn answer() -> i32 { return 42; }");
     let mut cache = workspace.0.join("cache");
     let build = |cache: &Path| {
         let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
@@ -3480,7 +3478,7 @@ fn reuses_objects_across_restart_and_rejects_stale_artifacts() {
         String::from_utf8(output.stderr).unwrap()
     };
     let cold = build(&cache);
-    assert!(cold.contains("object /main.lang: compiled"), "{cold}");
+    assert!(cold.contains("object /main.zeo: compiled"), "{cold}");
     assert_eq!(workspace.run().code(), Some(42));
     let warm = build(&cache);
     // Every call launches a fresh compiler process; no in-memory cache survives.
@@ -3488,12 +3486,12 @@ fn reuses_objects_across_restart_and_rejects_stale_artifacts() {
         return;
     } // Unvalidated toolchains rebuild conservatively.
     assert!(warm.contains("check: reused"), "{warm}");
-    assert!(warm.contains("object /main.lang: reused"), "{warm}");
+    assert!(warm.contains("object /main.zeo: reused"), "{warm}");
     assert!(warm.contains("link: reused"), "{warm}");
-    workspace.write("app/helper.lang", "fn answer() -> i32 { return 43; }");
+    workspace.write("app/helper.zeo", "fn answer() -> i32 { return 43; }");
     let edited = build(&cache);
-    assert!(edited.contains("object /main.lang: reused"), "{edited}");
-    assert!(edited.contains("object /helper.lang: compiled"), "{edited}");
+    assert!(edited.contains("object /main.zeo: reused"), "{edited}");
+    assert!(edited.contains("object /helper.zeo: compiled"), "{edited}");
     assert_eq!(workspace.run().code(), Some(43));
     for entry in std::fs::read_dir(cache.join("objects")).unwrap() {
         let path = entry.unwrap().path();
@@ -3503,7 +3501,7 @@ fn reuses_objects_across_restart_and_rejects_stale_artifacts() {
     }
     let repaired = build(&cache);
     assert!(
-        repaired.contains("object /main.lang: compiled"),
+        repaired.contains("object /main.zeo: compiled"),
         "{repaired}"
     );
     assert_eq!(workspace.run().code(), Some(43));
@@ -3529,10 +3527,10 @@ fn reuses_objects_across_restart_and_rejects_stale_artifacts() {
             repaired.contains("link: PDB missing or failed integrity"),
             "{repaired}"
         );
-        assert!(repaired.contains("object /main.lang: reused"), "{repaired}");
+        assert!(repaired.contains("object /main.zeo: reused"), "{repaired}");
         assert!(repaired.contains("link: linked"), "{repaired}");
     }
-    workspace.write("app/helper.lang", "fn answer() -> bool { return true; }");
+    workspace.write("app/helper.zeo", "fn answer() -> bool { return true; }");
     let invalid = Command::new(env!("CARGO_BIN_EXE_zeo"))
         .arg("build")
         .arg(workspace.0.join("app"))
@@ -3602,10 +3600,7 @@ fn invalidates_objects_when_an_observed_c_header_changes() {
     .unwrap();
     let changed = build();
     assert!(changed.contains("check: reused"), "{changed}");
-    assert!(
-        changed.contains("object /input.lang: compiled"),
-        "{changed}"
-    );
+    assert!(changed.contains("object /input.zeo: compiled"), "{changed}");
     assert_eq!(workspace.run().code(), Some(41));
 }
 
@@ -3618,7 +3613,7 @@ impl Drop for Workspace {
 #[test]
 fn builds_and_runs_a_minimal_program() {
     let workspace = Workspace::new();
-    let build = workspace.build(Path::new("tests/fixtures/minimal.lang"));
+    let build = workspace.build(Path::new("tests/fixtures/minimal.zeo"));
     assert!(
         build.status.success(),
         "{}",
@@ -3631,7 +3626,7 @@ fn builds_and_runs_a_minimal_program() {
 #[test]
 fn runs_typed_calls_bindings_and_control_flow() {
     let workspace = Workspace::new();
-    let build = workspace.build(Path::new("tests/fixtures/control_flow.lang"));
+    let build = workspace.build(Path::new("tests/fixtures/control_flow.zeo"));
     assert!(
         build.status.success(),
         "{}",
@@ -3645,10 +3640,10 @@ fn runs_typed_calls_bindings_and_control_flow() {
 fn rejects_typed_and_malformed_counterparts_with_source_locations() {
     for (fixture, expected) in [
         (
-            "tests/fixtures/incorrect_type.lang",
+            "tests/fixtures/incorrect_type.zeo",
             ":2:12: error: expected i32, found bool",
         ),
-        ("tests/fixtures/malformed.lang", ":3:1: error: expected ';'"),
+        ("tests/fixtures/malformed.zeo", ":3:1: error: expected ';'"),
     ] {
         let workspace = Workspace::new();
         let build = workspace.build(Path::new(fixture));
@@ -3868,7 +3863,7 @@ fn emitted_c_can_be_compiled_independently_as_c17() {
     let workspace = Workspace::new();
     let c_file = workspace.0.join("program.c");
     let emit = Command::new(env!("CARGO_BIN_EXE_zeo"))
-        .args(["emit-c", "tests/fixtures/control_flow.lang", "-o"])
+        .args(["emit-c", "tests/fixtures/control_flow.zeo", "-o"])
         .arg(&c_file)
         .env("PATH", "")
         .output()

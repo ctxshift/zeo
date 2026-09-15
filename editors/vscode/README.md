@@ -1,7 +1,7 @@
 # Zeo for VS Code
 
 Syntax highlighting, comment toggling, bracket matching, automatic bracket
-closing, and brace folding for Zeo's current `.lang` source files.
+closing, and brace folding for Zeo's current `.zeo` source files.
 
 The grammar covers declarations, constrained generics, lifetimes, schemas,
 compile-time generation, builtin types, numeric literals, and comments. Colors
@@ -16,10 +16,10 @@ Build the VSIX using the commands below, then run:
 code --install-extension dist/zeo.vsix
 ```
 
-Alternatively, use **Extensions: Install from VSIX…** in VS Code. Open a `.lang`
+Alternatively, use **Extensions: Install from VSIX…** in VS Code. Open a `.zeo`
 file and check that the language mode in the status bar says **Zeo**. If another
-extension owns `.lang`, select **Change Language Mode → Configure File Association
-for '.lang' → Zeo**. No Node or compiler installation is needed to use the VSIX.
+extension owns `.zeo`, select **Change Language Mode → Configure File Association
+for '.zeo' → Zeo**. No Node or compiler installation is needed to use the VSIX.
 
 ## Develop
 
@@ -39,7 +39,7 @@ only declarative language files; development dependencies are excluded.
 To preview changes without installing, run from the repository root:
 
 ```sh
-code --extensionDevelopmentPath=editors/vscode examples/generics_comptime.lang
+code --extensionDevelopmentPath=editors/vscode examples/generics_comptime.zeo
 ```
 
 The grammar intentionally treats apostrophes as lifetime prefixes and follows

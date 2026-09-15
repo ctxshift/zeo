@@ -106,7 +106,7 @@ impl Project {
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|e| e.to_string())?
                 .into_iter()
-                .filter(|path| path.is_file() && path.extension().is_some_and(|e| e == "lang"))
+                .filter(|path| path.is_file() && path.extension().is_some_and(|e| e == "zeo"))
                 .collect()
         };
         paths.sort();
@@ -121,7 +121,7 @@ impl Project {
                 .map(|(name, _)| node.directory.join(name))
                 .filter(|path| {
                     path.parent() == Some(directory.as_path())
-                        && path.extension().is_some_and(|e| e == "lang")
+                        && path.extension().is_some_and(|e| e == "zeo")
                 })
                 .collect();
             expected.sort();
@@ -134,7 +134,7 @@ impl Project {
             }
         }
         if paths.is_empty() {
-            return Err(format!("{}: module has no .lang files", directory.display()).into());
+            return Err(format!("{}: module has no .zeo files", directory.display()).into());
         }
         let mut members = Vec::new();
         let mut failures = Failure::default();

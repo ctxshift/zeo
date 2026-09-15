@@ -16,7 +16,7 @@ impl Workspace {
         Self(path)
     }
     fn source(&self, source: &str) -> PathBuf {
-        let path = self.0.join("input.lang");
+        let path = self.0.join("input.zeo");
         std::fs::write(&path, source).unwrap();
         path
     }
@@ -384,7 +384,7 @@ fn rejects_region_resource_loss_and_invalid_handle_access() {
 #[test]
 fn preserves_failed_collection_insertions_and_partial_owner_construction() {
     let workspace = Workspace::new();
-    let source = workspace.source(include_str!("../examples/region_owners.lang"));
+    let source = workspace.source(include_str!("../examples/region_owners.zeo"));
     let executable = workspace
         .0
         .join(format!("program{}", std::env::consts::EXE_SUFFIX));
