@@ -34,6 +34,7 @@ pub struct Record {
     pub name: Token,
     pub visibility: Visibility,
     pub fields: Vec<(Token, TypeExpr, Visibility)>,
+    pub resource: bool,
 }
 
 pub struct Enumeration {
@@ -93,6 +94,7 @@ pub enum Statement {
     Break(Token),
     Continue(Token),
     Block(Vec<Statement>),
+    Unsafe(Vec<Statement>),
     Expression(Expression),
     Match(Expression, Vec<Arm>),
     Defer {
@@ -120,9 +122,9 @@ impl Expression {
             | ExpressionKind::Unary(inner)
             | ExpressionKind::Borrow(inner)
             | ExpressionKind::Deref(inner) => self.token.offset..inner.span().end,
-            ExpressionKind::Try(inner) | ExpressionKind::Await(inner) => {
-                self.token.offset..inner.span().end
-            }
+            ExpressionKind::Try(inner)
+            | ExpressionKind::Await(inner)
+            | ExpressionKind::Move(inner) => self.token.offset..inner.span().end,
             _ => self.token.offset..self.token.end,
         }
     }
@@ -147,6 +149,7 @@ pub enum ExpressionKind {
     Deref(Box<Expression>),
     Try(Box<Expression>),
     Await(Box<Expression>),
+    Move(Box<Expression>),
 }
 
 pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
@@ -188,14 +191,21 @@ pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
             } else {
                 Visibility::Module
             };
-            if parser.at("struct") {
-                parser.take();
+            if parser.at("struct") || parser.at("resource") {
+                let resource = parser.at("resource");
+                if resource {
+                    parser.take();
+                    parser.expect("struct")?;
+                } else {
+                    parser.take();
+                }
                 let name = parser.name()?;
                 let fields = parser.fields()?;
                 records.push(Record {
                     name,
                     visibility,
                     fields,
+                    resource,
                 });
                 return Ok(());
             }
@@ -536,6 +546,10 @@ impl Parser {
 
     fn statement(&mut self) -> Result<Statement> {
         Ok(match self.tokens[self.index].text.as_str() {
+            "unsafe" => {
+                self.take();
+                Statement::Unsafe(self.block()?)
+            }
             "defer" | "errdefer" => {
                 let token = self.take();
                 let error_only = token.text == "errdefer";
@@ -724,6 +738,10 @@ impl Parser {
             "try" => Expression {
                 token,
                 kind: ExpressionKind::Try(Box::new(self.prefix()?)),
+            },
+            "move" => Expression {
+                token,
+                kind: ExpressionKind::Move(Box::new(self.prefix()?)),
             },
             "await" => Expression {
                 token,

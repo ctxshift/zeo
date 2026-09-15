@@ -45,6 +45,7 @@ pub enum Shape {
     Record {
         file: usize,
         fields: Vec<Field>,
+        resource: bool,
     },
     Tuple(Vec<Type>),
     Array {
@@ -445,7 +446,11 @@ impl Types {
             self.resolving.push(key);
             let result = (|| match record {
                 Declaration::Record(record) => {
-                    self.record_shape(project, *record_file, &record.fields)
+                    let mut shape = self.record_shape(project, *record_file, &record.fields)?;
+                    if let Shape::Record { resource, .. } = &mut shape {
+                        *resource = record.resource;
+                    }
+                    Ok(shape)
                 }
                 Declaration::Enumeration(enumeration) => {
                     let mut variants: Vec<Variant> = Vec::new();
@@ -531,6 +536,7 @@ impl Types {
         Ok(Shape::Record {
             file,
             fields: checked,
+            resource: false,
         })
     }
 
@@ -551,6 +557,7 @@ impl Types {
             Shape::Record {
                 file: owner,
                 fields,
+                ..
             } => {
                 let (index, field) = fields
                     .iter()
@@ -614,6 +621,27 @@ impl Types {
             Shape::Record { fields, .. } => fields.iter().any(|f| self.contains_result(f.ty)),
             Shape::Tuple(fields) => fields.iter().any(|ty| self.contains_result(*ty)),
             Shape::Array { element, length } => *length > 0 && self.contains_result(*element),
+            Shape::Reference(_) => false,
+        }
+    }
+
+    pub fn is_resource(&self, ty: Type) -> bool {
+        matches!(ty, Type::Aggregate(key) if matches!(self.get(key), Shape::Record { resource: true, .. }))
+    }
+
+    pub fn owns_resources(&self, ty: Type) -> bool {
+        let Type::Aggregate(key) = ty else {
+            return false;
+        };
+        match self.get(key) {
+            Shape::Record {
+                resource, fields, ..
+            } => *resource || fields.iter().any(|f| self.owns_resources(f.ty)),
+            Shape::Tuple(fields) => fields.iter().any(|ty| self.owns_resources(*ty)),
+            Shape::Array { element, length } => *length > 0 && self.owns_resources(*element),
+            Shape::Enumeration { variants, .. } => variants
+                .iter()
+                .any(|v| v.payload.is_some_and(|ty| self.owns_resources(ty))),
             Shape::Reference(_) => false,
         }
     }

@@ -5,12 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Sparse subtree overrides avoid expanding large arrays to track their results.
 #[derive(Clone, Default)]
-struct Pending {
+struct FieldMask {
     whole: bool,
-    fields: BTreeMap<usize, Pending>,
+    fields: BTreeMap<usize, FieldMask>,
 }
 
-impl Pending {
+impl FieldMask {
     fn uniform(whole: bool) -> Self {
         Self {
             whole,
@@ -18,38 +18,47 @@ impl Pending {
         }
     }
 
-    fn set(&mut self, path: &[usize], pending: bool) {
+    fn set(&mut self, path: &[usize], value: bool) {
         if let Some((first, rest)) = path.split_first() {
             self.fields
                 .entry(*first)
                 .or_insert_with(|| Self::uniform(self.whole))
-                .set(rest, pending);
+                .set(rest, value);
         } else {
-            *self = Self::uniform(pending);
+            *self = Self::uniform(value);
         }
     }
 
-    fn has(&self, path: &[usize], ty: Type, types: &Types) -> bool {
+    fn has(
+        &self,
+        path: &[usize],
+        ty: Type,
+        types: &Types,
+        relevant: fn(&Types, Type) -> bool,
+    ) -> bool {
         if let Some((first, rest)) = path.split_first() {
             return self
                 .fields
                 .get(first)
                 .unwrap_or(&Self::uniform(self.whole))
-                .has(rest, types.child(ty, *first), types);
+                .has(rest, types.child(ty, *first), types, relevant);
         }
         if self.fields.is_empty() {
-            return self.whole && types.contains_result(ty);
+            return self.whole && relevant(types, ty);
         }
         let (count, element) = types.children(ty);
         if let Some(element) = element {
-            (self.whole && self.fields.len() < count && types.contains_result(element))
-                || self.fields.values().any(|v| v.has(&[], element, types))
+            (self.whole && self.fields.len() < count && relevant(types, element))
+                || self
+                    .fields
+                    .values()
+                    .any(|v| v.has(&[], element, types, relevant))
         } else {
             (0..count).any(|i| {
                 self.fields
                     .get(&i)
                     .unwrap_or(&Self::uniform(self.whole))
-                    .has(&[], types.child(ty, i), types)
+                    .has(&[], types.child(ty, i), types, relevant)
             })
         }
     }
@@ -159,7 +168,9 @@ impl Init {
 pub struct State {
     definite: BTreeMap<usize, Init>,
     possible: BTreeMap<usize, Init>,
-    pending_results: BTreeMap<usize, Pending>,
+    pending_results: BTreeMap<usize, FieldMask>,
+    owners: BTreeMap<usize, FieldMask>,
+    moved: BTreeMap<usize, FieldMask>,
 }
 
 impl State {
@@ -175,6 +186,9 @@ impl State {
     }
     pub fn initialize(&mut self, root: usize, path: &[usize], ty: Type, types: &Types) {
         self.store_result(root, path, ty, types);
+        if let Some(moved) = self.moved.get_mut(&root) {
+            moved.set(path, false);
+        }
         self.definite
             .entry(root)
             .or_default()
@@ -183,6 +197,28 @@ impl State {
             .entry(root)
             .or_default()
             .initialize(path, ty, types);
+        let mut target = ty;
+        for field in path {
+            target = types.child(target, *field);
+        }
+        if types.owns_resources(target) {
+            self.owners.entry(root).or_default().set(path, true);
+        }
+        // A designated resource acquires its intrinsic obligation when its
+        // representation becomes complete. Plain-field writes must preserve it.
+        let mut ancestor = ty;
+        for depth in 0..=path.len() {
+            let prefix = &path[..depth];
+            if types.is_resource(ancestor)
+                && self.contains(root, prefix)
+                && !self.is_moved(root, prefix, ty, types)
+            {
+                self.owners.entry(root).or_default().set(prefix, true);
+            }
+            if let Some(field) = path.get(depth) {
+                ancestor = types.child(ancestor, *field);
+            }
+        }
     }
     pub fn merge(&self, other: &Self) -> Self {
         let combine = |left: &BTreeMap<usize, Init>, right: &BTreeMap<usize, Init>, union| {
@@ -203,25 +239,9 @@ impl State {
         Self {
             definite: combine(&self.definite, &other.definite, false),
             possible: combine(&self.possible, &other.possible, true),
-            pending_results: self
-                .pending_results
-                .keys()
-                .chain(other.pending_results.keys())
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .map(|id| {
-                    (
-                        *id,
-                        self.pending_results
-                            .get(id)
-                            .unwrap_or(&Pending::default())
-                            .combine(
-                                other.pending_results.get(id).unwrap_or(&Pending::default()),
-                                |a, b| a || b,
-                            ),
-                    )
-                })
-                .collect(),
+            owners: merge_pending(&self.owners, &other.owners),
+            moved: merge_pending(&self.moved, &other.moved),
+            pending_results: merge_pending(&self.pending_results, &other.pending_results),
         }
     }
 
@@ -243,7 +263,7 @@ impl State {
     pub fn has_result(&self, root: usize, path: &[usize], ty: Type, types: &Types) -> bool {
         self.pending_results
             .get(&root)
-            .is_some_and(|p| p.has(path, ty, types))
+            .is_some_and(|p| p.has(path, ty, types, Types::contains_result))
     }
 
     pub fn has_new_result(&self, before: &Self, root: usize, ty: Type, types: &Types) -> bool {
@@ -253,10 +273,73 @@ impl State {
                     before
                         .pending_results
                         .get(&root)
-                        .unwrap_or(&Pending::default()),
+                        .unwrap_or(&FieldMask::default()),
                     |a, b| a && !b,
                 )
-                .has(&[], ty, types)
+                .has(&[], ty, types, Types::contains_result)
         })
     }
+
+    pub fn has_owner(&self, root: usize, path: &[usize], ty: Type, types: &Types) -> bool {
+        self.owners
+            .get(&root)
+            .is_some_and(|p| p.has(path, ty, types, Types::owns_resources))
+    }
+
+    pub fn is_moved(&self, root: usize, path: &[usize], ty: Type, types: &Types) -> bool {
+        self.moved
+            .get(&root)
+            .is_some_and(|p| p.has(path, ty, types, |_, _| true))
+    }
+
+    pub fn move_out(&mut self, root: usize, path: &[usize]) {
+        self.moved.entry(root).or_default().set(path, true);
+        if let Some(owner) = self.owners.get_mut(&root) {
+            owner.set(path, false);
+        }
+        self.handle_result(root, path);
+    }
+
+    pub fn has_new_owner(&self, before: &Self, root: usize, ty: Type, types: &Types) -> bool {
+        self.owners.get(&root).is_some_and(|pending| {
+            pending
+                .combine(
+                    before.owners.get(&root).unwrap_or(&FieldMask::default()),
+                    |a, b| a && !b,
+                )
+                .has(&[], ty, types, Types::owns_resources)
+        })
+    }
+
+    pub fn has_new_move(&self, before: &Self, root: usize, ty: Type, types: &Types) -> bool {
+        self.moved.get(&root).is_some_and(|moved| {
+            moved
+                .combine(
+                    before.moved.get(&root).unwrap_or(&FieldMask::default()),
+                    |a, b| a && !b,
+                )
+                .has(&[], ty, types, |_, _| true)
+        })
+    }
+}
+
+fn merge_pending(
+    left: &BTreeMap<usize, FieldMask>,
+    right: &BTreeMap<usize, FieldMask>,
+) -> BTreeMap<usize, FieldMask> {
+    left.keys()
+        .chain(right.keys())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(|id| {
+            (
+                *id,
+                left.get(id)
+                    .unwrap_or(&FieldMask::default())
+                    .combine(right.get(id).unwrap_or(&FieldMask::default()), |a, b| {
+                        a || b
+                    }),
+            )
+        })
+        .collect()
 }

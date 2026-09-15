@@ -7,6 +7,7 @@ use std::collections::HashMap;
 
 mod cleanup;
 mod flow;
+mod ownership;
 mod statements;
 
 use crate::syntax::{self, Diagnostic, ExpressionKind as E, Result, Statement as S, Token};
@@ -176,6 +177,7 @@ struct Loop {
     cleanup_depth: usize,
     scope_depth: usize,
     entry: flow::State,
+    breaks: Vec<flow::State>,
 }
 
 #[derive(Clone)]
@@ -203,7 +205,9 @@ struct Checker<'a> {
     cleanups: Vec<Vec<cleanup::Deferred<'a>>>,
     in_deferred: bool,
     validating_deferred: bool,
-    result_temporaries: Vec<usize>,
+    pending_values: Vec<(Type, usize)>,
+    unsafe_depth: usize,
+    deferred_moves: Vec<ownership::Move>,
 }
 
 pub fn check(project: &Project) -> std::result::Result<Program, crate::diagnostics::Failure> {
@@ -364,7 +368,9 @@ pub fn check(project: &Project) -> std::result::Result<Program, crate::diagnosti
                 cleanups: Vec::new(),
                 in_deferred: false,
                 validating_deferred: false,
-                result_temporaries: Vec::new(),
+                pending_values: Vec::new(),
+                unsafe_depth: 0,
+                deferred_moves: Vec::new(),
                 project,
                 signatures: &visible,
                 forbidden: &forbidden,
@@ -489,6 +495,15 @@ impl Checker<'_> {
                     fields.push((name, index, ty));
                 }
                 if (0..self.types.children(ty).0).any(|i| {
+                    self.types.owns_resources(self.types.child(ty, i))
+                        && !fields.iter().any(|(_, field, _)| *field == i)
+                }) {
+                    return Err(Diagnostic::new(
+                        arm.name.offset,
+                        "pattern must bind every owning payload field",
+                    ));
+                }
+                if (0..self.types.children(ty).0).any(|i| {
                     self.types.contains_result(self.types.child(ty, i))
                         && !fields.iter().any(|(_, field, _)| *field == i)
                 }) {
@@ -504,6 +519,12 @@ impl Checker<'_> {
         let mut bindings = Vec::new();
         for (name, field, ty) in fields {
             if name.text == "_" {
+                if self.types.owns_resources(ty) {
+                    return Err(Diagnostic::new(
+                        name.offset,
+                        "cannot discard an owning payload; bind and release or transfer it",
+                    ));
+                }
                 continue;
             }
             let id = self.bind(name, ty, false, name.offset)?;
@@ -786,6 +807,14 @@ impl Checker<'_> {
             .end(value.token.end)
             .local(binding.offset, "storage declared here"));
         }
+        self.check_moved(binding, &path, value.token.offset)?;
+        if consume && self.types.owns_resources(place.ty) {
+            return Err(Diagnostic::new(
+                value.token.offset,
+                "resource transfer requires explicit move",
+            )
+            .local(binding.offset, "owner declared here"));
+        }
         if consume && !dynamic && self.types.contains_result(place.ty) {
             self.flow.handle_result(binding.id, &path);
         }
@@ -1009,11 +1038,11 @@ impl Checker<'_> {
         value: &syntax::Expression,
         expected: Option<Type>,
     ) -> Result<Expression> {
-        let depth = self.result_temporaries.len();
+        let depth = self.pending_values.len();
         let checked = self.expression_inner(value, expected)?;
-        self.result_temporaries.truncate(depth);
-        if self.types.contains_result(checked.ty) {
-            self.result_temporaries.push(value.token.offset);
+        self.pending_values.truncate(depth);
+        if self.types.contains_result(checked.ty) || self.types.owns_resources(checked.ty) {
+            self.pending_values.push((checked.ty, value.token.offset));
         }
         Ok(checked)
     }
@@ -1050,6 +1079,7 @@ impl Checker<'_> {
             return self.read_place(value, true);
         }
         let (ty, kind) = match &value.kind {
+            E::Move(inner) => return self.move_value(inner),
             E::Try(inner) => {
                 if self.in_deferred {
                     return Err(Diagnostic::new(
@@ -1069,16 +1099,20 @@ impl Checker<'_> {
                 self.require(error, expected_error, value.span())?;
                 // The tried Result is handled by this branch. Earlier operands
                 // remain live until their enclosing call/construction executes.
-                self.result_temporaries.pop();
-                if let Some(offset) = self.result_temporaries.first() {
+                self.pending_values.pop();
+                if let Some((ty, offset)) = self.pending_values.first() {
                     return Err(Diagnostic::new(
                         *offset,
-                        "unhandled Result temporary on propagation; bind and handle it before evaluating a later try",
+                        if self.types.owns_resources(*ty) {
+                            "resource temporary would be lost on propagation; finish its transfer before evaluating a later try"
+                        } else {
+                            "unhandled Result temporary on propagation; bind and handle it before evaluating a later try"
+                        },
                     ));
                 }
                 let state = self.flow.clone();
                 let cleanup = self.exit_cleanup(0, true)?;
-                self.check_pending_results(0)?;
+                self.check_exit_obligations(0)?;
                 self.flow = state;
                 (
                     ty,
@@ -1178,11 +1212,27 @@ impl Checker<'_> {
                     ));
                 }
                 let ty = self.types.array(inner.ty, length, &value.token)?;
+                if self.types.owns_resources(inner.ty) && length != 1 {
+                    return Err(Diagnostic::new(
+                        offset,
+                        "resource repetition requires exactly one element; owners cannot be copied or discarded",
+                    ));
+                }
                 (ty, ExpressionKind::Repeat(Box::new(inner), length))
             }
             E::Field(base, token) => {
                 let base = self.expression(base)?;
                 let (index, ty) = self.types.field(self.project, self.file, base.ty, token)?;
+                if self.types.is_resource(base.ty)
+                    || (0..self.types.children(base.ty).0).any(|i| {
+                        i != index && self.types.owns_resources(self.types.child(base.ty, i))
+                    })
+                {
+                    return Err(Diagnostic::new(
+                        offset,
+                        "field selection would discard a resource owner; bind the aggregate first",
+                    ));
+                }
                 if (0..self.types.children(base.ty).0)
                     .any(|i| i != index && self.types.contains_result(self.types.child(base.ty, i)))
                 {
@@ -1196,6 +1246,12 @@ impl Checker<'_> {
             E::Index(base, index) => {
                 let base = self.expression(base)?;
                 let (ty, length) = self.array_element(base.ty, &value.token)?;
+                if length > 1 && self.types.owns_resources(ty) {
+                    return Err(Diagnostic::new(
+                        offset,
+                        "index selection would discard resource owners; bind the array first",
+                    ));
+                }
                 if length > 1 && self.types.contains_result(ty) {
                     return Err(Diagnostic::new(
                         offset,
@@ -1228,6 +1284,12 @@ impl Checker<'_> {
                     ));
                 };
                 let ty = *ty;
+                if self.types.owns_resources(ty) {
+                    return Err(Diagnostic::new(
+                        offset,
+                        "cannot copy a resource owner through a shared reference",
+                    ));
+                }
                 if self.types.contains_result(ty)
                     && let Some(origin) = self.reference_origin(&inner)
                     && let Some(path) = origin.path
@@ -1378,6 +1440,11 @@ impl Checker<'_> {
                 {
                     return self.numeric(name, arguments, expected, &callee.token);
                 }
+                if crate::aggregate::Types::builtin_generic(self.project, self.file, "ownership")
+                    && let Some(name) = callee.token.text.strip_prefix("ownership.")
+                {
+                    return self.ownership_operation(name, arguments, &callee.token);
+                }
                 if !self.signatures.contains_key(&callee.token.text)
                     && let Some(value) = self.variant_call(&callee.token, arguments, expected)?
                 {
@@ -1438,6 +1505,12 @@ impl Checker<'_> {
                     && self.lookup(&target.token).is_none()
                 {
                     let value = self.expression(value)?;
+                    if self.types.owns_resources(value.ty) {
+                        return Err(Diagnostic::new(
+                            offset,
+                            "cannot discard a resource owner; release, transfer, or explicitly leak it",
+                        ));
+                    }
                     return Ok(Expression {
                         ty: Type::Void,
                         kind: ExpressionKind::Discard(Box::new(value)),
@@ -1490,6 +1563,22 @@ impl Checker<'_> {
                         "cannot overwrite an unhandled Result",
                     )
                     .local(binding.offset, "Result binding declared here"));
+                }
+                if self
+                    .flow
+                    .has_owner(binding.id, &path, binding.ty, self.types)
+                {
+                    return Err(Diagnostic::new(
+                        target.token.offset,
+                        "cannot overwrite an unreleased resource owner",
+                    )
+                    .local(binding.offset, "owner declared here"));
+                }
+                if dynamic && self.types.owns_resources(place.ty) {
+                    return Err(Diagnostic::new(
+                        target.token.offset,
+                        "resource assignment requires a statically known field or index",
+                    ));
                 }
                 if !dynamic {
                     self.flow

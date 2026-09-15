@@ -611,7 +611,63 @@ return from the enclosing function, break an enclosing loop, or suspend.
 Loops inside cleanup may use their own break and continue. Panic invokes the
 non-returning hosted handler with no cleanup unwinding. Result selection,
 propagation, and explicit cleanup remain active with runtime safety checks off.
-Resource ownership and general borrowing are the next implementation slices.
+General borrowing is the next implementation slice.
+
+## Resource ownership and explicit moves
+
+`resource struct` designates a non-copy owner. Records, tuples, arrays, enums,
+Option, and Result containing owners inherit cleanup obligations. Every normal
+exit, including a typed error return, must release, transfer, or explicitly leak
+each initialized owner. The compiler inserts no destructor.
+
+```text
+resource struct Handle { id: i32 }
+fn acquire() -> Handle { return new Handle { id: 1 }; }
+fn transfer(handle: Handle) -> Handle { return move handle; }
+fn use_handle() -> void {
+    const handle = acquire();
+    defer release(move handle);
+    const id = handle.id;
+}
+```
+
+Here `release` is an explicitly implemented function. Existing owners need
+`move` when passed by value, returned, or placed into another aggregate. Fresh
+values can transfer directly. Reads, borrows, and repeated transfers of moved
+storage are rejected. Static fields of ordinary aggregates can move separately;
+designated resources transfer whole. Replacing a live owner requires discharging
+the previous obligation first. Arrays require static indices for owner transfers
+and assignments, and repetition cannot duplicate or discard owners.
+
+An unconditional deferred transfer reserves that place immediately, while its
+move executes only during cleanup. `errdefer` permits success transfer and
+releases on error; an error path that would read an already moved place is
+rejected. Partial construction tracks only initialized fields. New owners must
+be resolved before a loop repeats; a break may carry an owner out of the loop.
+Moved outer storage must be reinitialized before another iteration. Loop
+conditions cannot consume existing outer owners; express that decision inside
+the body with an explicit break instead.
+
+Consuming matches use `match move value` for existing owners, or match a fresh
+value directly. Payload bindings receive ownership. Each variant must be handled
+without guards or a discarding fallback; owning payloads cannot be omitted or
+bound to `_`. Cleanup functions may return `Result<void, Error>` after consuming
+an owner, or return it inside an error payload for retry. The caller must resolve
+the returned owner's obligation.
+
+The bootstrap exposes two explicit ownership operations:
+
+- `ownership.leak(move value)` abandons cleanup intentionally. It performs no
+  reclamation and does not waive borrowing or lifetime validity.
+- `unsafe { ownership.assume_released(move value); }` is a trusted assertion for
+  a release implementation, after it performs its actual resource-specific
+  cleanup. The assertion itself performs no cleanup; auditing that contract is
+  the unsafe block's responsibility. It is also useful for model resource tokens
+  in conformance fixtures.
+
+Unsafe blocks do not suppress ownership or borrowing checks. Local shared
+borrows still use the earlier conservative lexical rules; general reference
+access, returned borrows, and last-use lifetime inference belong to `lang-20`.
 
 ## Future self-hosting
 

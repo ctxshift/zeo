@@ -6,11 +6,29 @@ pub(super) struct Deferred<'a> {
     body: &'a [syntax::Statement],
     scopes: Vec<HashMap<String, Binding>>,
     error_only: bool,
+    unsafe_depth: usize,
+    moves: Vec<ownership::Move>,
 }
 
 impl<'a> Checker<'a> {
-    pub(super) fn check_loop_results(&self) -> Result<()> {
+    pub(super) fn check_loop_obligations(&self) -> Result<()> {
         let frame = self.loops.last().unwrap();
+        if let Some(binding) = self
+            .scopes
+            .iter()
+            .flat_map(|scope| scope.values())
+            .find(|binding| {
+                binding.id < frame.locals
+                    && self
+                        .flow
+                        .has_new_move(&frame.entry, binding.id, binding.ty, self.types)
+            })
+        {
+            return Err(Diagnostic::new(
+                binding.offset,
+                "moved resource would be reused on a later loop iteration; reinitialize it or exit the loop",
+            ));
+        }
         let pending = self
             .scopes
             .iter()
@@ -28,10 +46,39 @@ impl<'a> Checker<'a> {
                 "unhandled Result crosses a loop iteration; handle newly stored results before continuing",
             ));
         }
+        if let Some(binding) = self
+            .scopes
+            .iter()
+            .flat_map(|scope| scope.values())
+            .find(|binding| {
+                binding.id < frame.locals
+                    && self
+                        .flow
+                        .has_new_owner(&frame.entry, binding.id, binding.ty, self.types)
+            })
+        {
+            return Err(Diagnostic::new(
+                binding.offset,
+                "unreleased resource crosses a loop iteration; release or transfer it before continuing",
+            ));
+        }
         Ok(())
     }
 
-    pub(super) fn check_pending_results(&self, depth: usize) -> Result<()> {
+    pub(super) fn check_exit_obligations(&self, depth: usize) -> Result<()> {
+        if let Some((name, binding)) = self.scopes[depth..]
+            .iter()
+            .flat_map(|scope| scope.iter())
+            .filter(|(_, binding)| self.flow.has_owner(binding.id, &[], binding.ty, self.types))
+            .min_by_key(|(_, binding)| binding.offset)
+        {
+            return Err(Diagnostic::new(
+                binding.offset,
+                format!(
+                    "unreleased resource owner '{name}': release, transfer, or explicitly leak it"
+                ),
+            ));
+        }
         let pending = self.scopes[depth..]
             .iter()
             .flat_map(|scope| scope.iter())
@@ -56,17 +103,21 @@ impl<'a> Checker<'a> {
         body: &'a [syntax::Statement],
         error_only: bool,
     ) -> Result<()> {
-        let deferred = Deferred {
+        let mut deferred = Deferred {
             body,
             scopes: self.scopes.clone(),
             error_only,
+            unsafe_depth: self.unsafe_depth,
+            moves: Vec::new(),
         };
         // Even a defer with no reachable execution must receive type checks.
         // Initialization is checked against the state at execution, below.
         let state = self.flow.clone();
         let validating = self.validating_deferred;
         self.validating_deferred = true;
+        let move_depth = self.deferred_moves.len();
         let result = self.check_cleanup(&deferred);
+        deferred.moves = self.deferred_moves.split_off(move_depth);
         self.flow = state;
         self.validating_deferred = validating;
         result?;
@@ -85,15 +136,40 @@ impl<'a> Checker<'a> {
         self.borrowed.retain(|id, _| active_bindings.contains(id));
         let scopes = std::mem::replace(&mut self.scopes, deferred.scopes.clone());
         let in_deferred = self.in_deferred;
+        let unsafe_depth = self.unsafe_depth;
+        self.unsafe_depth = deferred.unsafe_depth;
         let loop_boundary = self.loop_boundary;
         self.in_deferred = true;
         self.loop_boundary = self.loops.len();
         let checked = self.block(deferred.body);
         self.loop_boundary = loop_boundary;
         self.in_deferred = in_deferred;
+        self.unsafe_depth = unsafe_depth;
         self.scopes = scopes;
         self.borrowed = borrowed;
         checked.map(|(body, _)| body)
+    }
+
+    pub(super) fn check_reserved_move(&self, value: &ownership::Move) -> Result<()> {
+        for deferred in self
+            .cleanups
+            .iter()
+            .flatten()
+            .filter(|deferred| !deferred.error_only)
+        {
+            if let Some(reserved) = deferred.moves.iter().find(|reserved| {
+                reserved.binding.id == value.binding.id
+                    && (reserved.path.starts_with(&value.path)
+                        || value.path.starts_with(&reserved.path))
+            }) {
+                return Err(Diagnostic::new(
+                    value.offset,
+                    "owner is reserved by unconditional deferred cleanup",
+                )
+                .local(reserved.offset, "deferred transfer registered here"));
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn exit_cleanup(&mut self, depth: usize, error: bool) -> Result<Vec<Statement>> {
@@ -127,7 +203,7 @@ impl<'a> Checker<'a> {
         };
         let normal = if known != Some(true) {
             let body = self.exit_cleanup(0, false)?;
-            self.check_pending_results(0)?;
+            self.check_exit_obligations(0)?;
             body
         } else {
             Vec::new()
@@ -135,7 +211,7 @@ impl<'a> Checker<'a> {
         self.flow = state.clone();
         let error = if known != Some(false) {
             let body = self.exit_cleanup(0, true)?;
-            self.check_pending_results(0)?;
+            self.check_exit_obligations(0)?;
             body
         } else {
             Vec::new()
@@ -150,7 +226,7 @@ impl<'a> Checker<'a> {
             Ok(Vec::new())
         } else {
             let body = self.exit_cleanup(depth, false)?;
-            self.check_pending_results(self.scopes.len() - 1)?;
+            self.check_exit_obligations(self.scopes.len() - 1)?;
             Ok(body)
         };
         self.cleanups.pop();

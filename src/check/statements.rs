@@ -24,7 +24,21 @@ impl<'a> Checker<'a> {
         let mut exit_state = None;
         for statement in statements {
             let mut exits = false;
+            let ignored_breaks = returns.then(|| {
+                self.loops
+                    .iter()
+                    .map(|frame| frame.breaks.len())
+                    .collect::<Vec<_>>()
+            });
             checked.push(match statement {
+                S::Unsafe(body) => {
+                    self.unsafe_depth += 1;
+                    let result = self.block(body);
+                    self.unsafe_depth -= 1;
+                    let (body, body_returns) = result?;
+                    exits = body_returns;
+                    Statement::Block(body)
+                }
                 S::Defer { token, error_only, body } => {
                     if *error_only && self.types.result_parts(self.result).is_none() { return Err(Diagnostic::new(token.offset, "errdefer requires a function returning Result")); }
                     self.register_cleanup(body, *error_only)?;
@@ -46,7 +60,7 @@ impl<'a> Checker<'a> {
                     };
                     let value_span = value.span();
                     let value = self.expression_with(value, expected)?;
-                    self.result_temporaries.clear();
+                    self.pending_values.clear();
                     if value.ty == Type::Void {
                         return Err(Diagnostic::new(
                             name.offset,
@@ -87,7 +101,7 @@ impl<'a> Checker<'a> {
                     )
                     .map_err(|e| e.local(self.result_offset, "return type declared here"))?;
                     exits = true;
-                    self.result_temporaries.clear();
+                    self.pending_values.clear();
                     let cleanup = self.return_cleanup(value.as_ref())?;
                     Statement::Return { value, cleanup }
                 }
@@ -107,13 +121,18 @@ impl<'a> Checker<'a> {
                     Statement::If(condition, yes, no)
                 }
                 S::While(condition, body) => {
+                    let before_condition = self.flow.clone();
                     let condition = self.condition(condition)?;
+                    if let Some(binding) = self.scopes.iter().flat_map(|scope| scope.values()).find(|binding| self.flow.has_new_move(&before_condition, binding.id, binding.ty, self.types)) {
+                        return Err(Diagnostic::new(binding.offset, "loop condition cannot consume an outer resource; use a loop body with explicit break"));
+                    }
                     let before = self.flow.clone();
-                    self.loops.push(Loop { locals: self.next_local, cleanup_depth: self.cleanups.len(), scope_depth: self.scopes.len(), entry: before.clone() });
+                    self.loops.push(Loop { locals: self.next_local, cleanup_depth: self.cleanups.len(), scope_depth: self.scopes.len(), entry: before.clone(), breaks: Vec::new() });
                     let (body, exits) = self.block(body)?;
-                    if !exits { self.check_loop_results()?; }
-                    self.loops.pop();
-                    self.flow = before.merge(&self.flow);
+                    if !exits { self.check_loop_obligations()?; }
+                    let frame = self.loops.pop().unwrap();
+                    self.flow = if exits { before } else { before.merge(&self.flow) };
+                    for exit in frame.breaks { self.flow = self.flow.merge(&exit); }
                     Statement::While(condition, body)
                 }
                 S::Break(token) | S::Continue(token) => {
@@ -124,8 +143,9 @@ impl<'a> Checker<'a> {
                     let depth = self.loops.last().unwrap().cleanup_depth;
                     let scope_depth = self.loops.last().unwrap().scope_depth;
                     let mut cleanup = self.exit_cleanup(depth, false)?;
-                    self.check_pending_results(scope_depth)?;
-                    if matches!(statement, S::Continue(_)) { self.check_loop_results()?; }
+                    self.check_exit_obligations(scope_depth)?;
+                    if matches!(statement, S::Continue(_)) { self.check_loop_obligations()?; }
+                    else { self.loops.last_mut().unwrap().breaks.push(self.flow.clone()); }
                     cleanup.push(if matches!(statement, S::Break(_)) { Statement::Break } else { Statement::Continue });
                     Statement::Block(cleanup)
                 }
@@ -136,7 +156,10 @@ impl<'a> Checker<'a> {
                 }
                 S::Match(value, arms) => {
                     let checked = self.expression(value)?;
-                    self.result_temporaries.clear();
+                    self.pending_values.clear();
+                    if self.types.owns_resources(checked.ty) && arms.iter().any(|arm| arm.guard.is_some() || arm.name.text == "_") {
+                        return Err(Diagnostic::new(value.token.offset, "owning match must handle every variant without guards or discarding fallback"));
+                    }
                     let variants = self.types.variants(checked.ty, &value.token)?.len();
                     let before = self.flow.clone();
                     let mut after: Option<flow::State> = None;
@@ -170,10 +193,16 @@ impl<'a> Checker<'a> {
                 }
                 S::Expression(value) => {
                     let checked = self.expression(value)?;
+                    if self.types.owns_resources(checked.ty) { return Err(Diagnostic::new(value.token.offset, "expression leaves an unreleased resource owner")); }
                     if self.types.contains_result(checked.ty) { return Err(Diagnostic::new(value.token.offset, "Result must be handled, propagated, or explicitly discarded with _ = value")); }
                     Statement::Expression(checked)
                 }
             });
+            if let Some(lengths) = ignored_breaks {
+                for (frame, length) in self.loops.iter_mut().zip(lengths) {
+                    frame.breaks.truncate(length);
+                }
+            }
             if exits && !returns {
                 exit_state = Some(self.flow.clone());
             }
