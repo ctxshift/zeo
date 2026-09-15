@@ -35,6 +35,9 @@ impl Features {
                 crate::aggregate::Shape::Tuple(elements) => elements.clone(),
                 crate::aggregate::Shape::Array { element, .. }
                 | crate::aggregate::Shape::Reference(element) => vec![*element],
+                crate::aggregate::Shape::Enumeration { variants, .. } => {
+                    variants.iter().filter_map(|v| v.payload).collect()
+                }
             };
             for ty in children {
                 if let Type::Aggregate(key) = ty
@@ -125,6 +128,18 @@ fn collect_statements(
                 collect_statements(body, calls, features);
             }
             S::Block(body) => collect_statements(body, calls, features),
+            S::Match(value, arms) => {
+                collect_expression(value, calls, features);
+                for arm in arms {
+                    for (_, _, ty) in &arm.bindings {
+                        features.observe(*ty);
+                    }
+                    if let Some(guard) = &arm.guard {
+                        collect_expression(guard, calls, features);
+                    }
+                    collect_statements(&arm.body, calls, features);
+                }
+            }
             _ => {}
         }
     }
@@ -172,6 +187,7 @@ fn collect_expression(
                 collect_expression(field, calls, features);
             }
         }
+        E::Variant(_, Some(payload)) => collect_expression(payload, calls, features),
         _ => {}
     }
 }
@@ -245,6 +261,15 @@ impl Emitter<'_> {
                 }
             }
             Shape::Reference(_) => unreachable!(),
+            Shape::Enumeration { variants, .. } => {
+                self.line("uint32_t tag; union { unsigned char chalk_empty;");
+                for (tag, variant) in variants.iter().enumerate() {
+                    if let Some(ty) = variant.payload {
+                        self.line(&format!("{} v{tag};", c_type(ty)));
+                    }
+                }
+                self.line("} payload;");
+            }
         }
         self.line(&format!("}} {name};"));
     }
@@ -315,12 +340,52 @@ impl Emitter<'_> {
                         self.line(&format!("(void)({result});"));
                     }
                 }
+                S::Match(value, arms) => {
+                    let subject = self.expression(value);
+                    let subject = self.temporary(value.ty, &subject);
+                    let matched = self.temporary(Type::Bool, "false");
+                    for arm in arms {
+                        let condition = arm.tag.map_or_else(
+                            || format!("!{matched}"),
+                            |tag| format!("!{matched} && {subject}.tag == {tag}"),
+                        );
+                        self.line(&format!("if ({condition}) {{"));
+                        for (id, field, ty) in &arm.bindings {
+                            self.line(&format!(
+                                "{} chalk_v{id} = {subject}.payload.v{}.f{field};",
+                                c_type(*ty),
+                                arm.tag.unwrap()
+                            ));
+                        }
+                        if let Some(guard) = &arm.guard {
+                            let guard = self.expression(guard);
+                            self.line(&format!("if ({guard}) {{"));
+                        }
+                        self.line(&format!("{matched} = true;"));
+                        self.statements(&arm.body);
+                        if arm.guard.is_some() {
+                            self.line("}");
+                        }
+                        self.line("}");
+                    }
+                }
             }
         }
     }
 
     fn expression(&mut self, expression: &Expression) -> String {
         match &expression.kind {
+            E::Variant(tag, payload) => {
+                let result = self.storage(expression.ty);
+                self.line(&format!("{result}.tag = {tag};"));
+                if let Some(payload) = payload {
+                    let value = self.expression(payload);
+                    self.line(&format!("{result}.payload.v{tag} = {value};"));
+                } else {
+                    self.line(&format!("{result}.payload.chalk_empty = 0;"));
+                }
+                result
+            }
             E::Aggregate(fields) => {
                 let result = self.storage(expression.ty);
                 let Type::Aggregate(key) = expression.ty else {

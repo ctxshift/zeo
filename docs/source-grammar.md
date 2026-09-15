@@ -126,7 +126,7 @@ closure       = "async"? "[" list(capture) "]" "|" list(parameter_or_name)
                 "|" block ;
 capture       = "move" name | "&" "mut"? name ;
 parameter_or_name = name (":" type_expr)? ;
-pattern       = "_" | "move" name | "ref" "mut"? name | literal |
+pattern       = "_" | name | "move" name | "ref" "mut"? name | literal |
                 path ("(" list(pattern) ")" | "{" list(name ":" pattern) "}")? |
                 "(" pattern "," list(pattern) ")" ;
 ```
@@ -151,7 +151,7 @@ Normal function blocks use explicit `return`; reaching their end yields `void` o
 
 `move` consumes an existing non-copy place. Fresh temporaries transfer directly. Fields can move separately when the remaining field obligations are tracked. Assignment cannot overwrite a live owner. An unconditional deferred use reserves the required owner through cleanup; deferred `move` occurs when cleanup executes. An error-only deferred use must be valid on every subsequent error path.
 
-`match move value` consumes the subject; every owning payload must be bound/consumed on the selected arm. `_` cannot discard an owner. `match &value` and `match &mut value` borrow, with `ref`/`ref mut` payload bindings. Proposed plain name bindings for copy payloads can be added during parser review; these examples use explicit bindings to avoid ownership ambiguity. Guard-false paths do not consume payloads; an owning move occurs only after its guard succeeds. Guarded cases do not count toward exhaustiveness. `for` consumes its iterable only when explicitly passed with `move`; the initial standard iterators over references yield borrows.
+`match move value` consumes the subject; every owning payload must be bound/consumed on the selected arm. `_` cannot discard an owner. `match &value` and `match &mut value` borrow, with `ref`/`ref mut` payload bindings. Plain names bind immutable copies of copyable payloads; they do not implicitly consume owners. The initial executable variant slice supports these copy bindings, unit/positional/named variant patterns, and `_` fallbacks; consuming and borrowing patterns follow with ownership and lifetime checking. Guard-false paths do not consume payloads; an owning move occurs only after its guard succeeds. Guarded cases do not count toward exhaustiveness. `for` consumes its iterable only when explicitly passed with `move`; the initial standard iterators over references yield borrows.
 
 ## Comptime and primitive operations
 

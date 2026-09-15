@@ -87,6 +87,15 @@ pub enum Statement {
     Continue,
     Block(Vec<Statement>),
     Expression(Expression),
+    Match(Expression, Vec<Arm>),
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Arm {
+    pub tag: Option<usize>,
+    pub bindings: Vec<(usize, usize, Type)>,
+    pub guard: Option<Expression>,
+    pub body: Vec<Statement>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -116,6 +125,7 @@ pub enum ExpressionKind {
     Index(Box<Expression>, Box<Expression>, usize),
     Borrow(Box<Expression>),
     Deref(Box<Expression>),
+    Variant(usize, Option<Box<Expression>>),
 }
 
 #[derive(Clone)]
@@ -166,9 +176,27 @@ struct Checker<'a> {
 pub fn check(project: &Project) -> std::result::Result<Program, crate::diagnostics::Failure> {
     let mut types = crate::aggregate::Types::default();
     for (file, source) in project.sources.iter().enumerate() {
+        for name in source
+            .unit
+            .records
+            .iter()
+            .map(|r| &r.name)
+            .chain(source.unit.enumerations.iter().map(|e| &e.name))
+        {
+            if Type::parse(name).is_ok() {
+                return Err(source.diagnostic(
+                    Diagnostic::new(name.offset, "cannot redeclare a built-in type").end(name.end),
+                ));
+            }
+        }
         for record in &source.unit.records {
             types
                 .named(project, file, &record.name)
+                .map_err(|e| source.diagnostic(e))?;
+        }
+        for enumeration in &source.unit.enumerations {
+            types
+                .named(project, file, &enumeration.name)
                 .map_err(|e| source.diagnostic(e))?;
         }
     }
@@ -366,6 +394,195 @@ pub fn check(project: &Project) -> std::result::Result<Program, crate::diagnosti
 }
 
 impl Checker<'_> {
+    fn require(&self, actual: Type, expected: Type, span: std::ops::Range<usize>) -> Result<()> {
+        if actual == expected {
+            Ok(())
+        } else {
+            Err(Diagnostic::new(
+                span.start,
+                format!(
+                    "expected {}, found {}",
+                    self.types.name(expected),
+                    self.types.name(actual)
+                ),
+            )
+            .end(span.end)
+            .code("E0301"))
+        }
+    }
+
+    fn pattern_bindings(
+        &mut self,
+        arm: &syntax::Arm,
+        payload: Option<Type>,
+    ) -> Result<Vec<(usize, usize, Type)>> {
+        use crate::aggregate::Shape;
+        use syntax::PatternBindings;
+        let invalid = || {
+            Diagnostic::new(
+                arm.name.offset,
+                "pattern bindings do not match the variant payload",
+            )
+        };
+        let fields = match (&arm.bindings, payload) {
+            (PatternBindings::Unit, None) => return Ok(Vec::new()),
+            (PatternBindings::Tuple(names), Some(Type::Aggregate(key))) => {
+                let Shape::Tuple(types) = self.types.get(key) else {
+                    return Err(invalid());
+                };
+                if names.len() != types.len() {
+                    return Err(invalid());
+                }
+                names
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| (name, i, types[i]))
+                    .collect::<Vec<_>>()
+            }
+            (PatternBindings::Record(names), Some(ty @ Type::Aggregate(key))) => {
+                if !matches!(self.types.get(key), Shape::Record { .. }) {
+                    return Err(invalid());
+                }
+                let mut fields = Vec::new();
+                for (field, name) in names {
+                    let (index, ty) = self.types.field(self.project, self.file, ty, field)?;
+                    if fields.iter().any(|(_, i, _)| *i == index) {
+                        return Err(Diagnostic::new(field.offset, "duplicate pattern field"));
+                    }
+                    fields.push((name, index, ty));
+                }
+                fields
+            }
+            _ => return Err(invalid()),
+        };
+        let mut bindings = Vec::new();
+        for (name, field, ty) in fields {
+            if name.text == "_" {
+                continue;
+            }
+            let id = self.bind(name, ty, false, name.offset)?;
+            self.initialized.initialize(id, &[], ty, self.types);
+            bindings.push((id, field, ty));
+        }
+        Ok(bindings)
+    }
+
+    fn record_value(
+        &mut self,
+        ty: Type,
+        fields: &[(Token, syntax::Expression)],
+        token: &Token,
+    ) -> Result<Expression> {
+        let Type::Aggregate(key) = ty else {
+            return Err(Diagnostic::new(
+                token.offset,
+                "record construction requires a record type",
+            ));
+        };
+        let crate::aggregate::Shape::Record {
+            fields: declared, ..
+        } = self.types.get(key)
+        else {
+            return Err(Diagnostic::new(
+                token.offset,
+                "record construction requires a record type",
+            ));
+        };
+        let count = declared.len();
+        let mut values = Vec::new();
+        for (name, value) in fields {
+            let (index, expected) = self.types.field(self.project, self.file, ty, name)?;
+            if values.iter().any(|(i, _)| *i == index) {
+                return Err(Diagnostic::new(name.offset, "duplicate field initializer"));
+            }
+            let checked = self.expression_with(value, Some(expected))?;
+            self.require(checked.ty, expected, value.span())?;
+            values.push((index, checked));
+        }
+        if values.len() != count {
+            return Err(Diagnostic::new(
+                token.offset,
+                "record construction must initialize every field",
+            ));
+        }
+        Ok(Expression {
+            ty,
+            kind: ExpressionKind::Aggregate(values),
+        })
+    }
+
+    fn variant_call(
+        &mut self,
+        name: &Token,
+        args: &[syntax::Expression],
+        expected: Option<Type>,
+    ) -> Result<Option<Expression>> {
+        let inferred = if name.text == "Option.Some"
+            && expected.is_none()
+            && args.len() == 1
+            && crate::aggregate::Types::builtin_option(self.project, self.file)
+        {
+            let value = self.expression(&args[0])?;
+            let ty = self.types.optional(value.ty, name)?;
+            Some((ty, value))
+        } else {
+            None
+        };
+        let Some((ty, tag, variant)) = self.types.variant(
+            self.project,
+            self.file,
+            name,
+            expected.or(inferred.as_ref().map(|(ty, _)| *ty)),
+        )?
+        else {
+            return Ok(None);
+        };
+        let payload = if let Some(payload) = variant.payload {
+            let Type::Aggregate(key) = payload else {
+                unreachable!()
+            };
+            let crate::aggregate::Shape::Tuple(types) = self.types.get(key) else {
+                return Err(Diagnostic::new(
+                    name.offset,
+                    "named variant payload requires new Type.Variant { fields }",
+                ));
+            };
+            let types = types.clone();
+            if args.len() != types.len() {
+                return Err(Diagnostic::new(
+                    name.offset,
+                    "wrong number of variant payload arguments",
+                ));
+            }
+            let mut values = Vec::new();
+            if let Some((_, value)) = inferred {
+                values.push((0, value));
+            } else {
+                for (index, (value, ty)) in args.iter().zip(types).enumerate() {
+                    let checked = self.expression_with(value, Some(ty))?;
+                    self.require(checked.ty, ty, value.span())?;
+                    values.push((index, checked));
+                }
+            }
+            Some(Box::new(Expression {
+                ty: payload,
+                kind: ExpressionKind::Aggregate(values),
+            }))
+        } else {
+            if !args.is_empty() {
+                return Err(Diagnostic::new(
+                    name.offset,
+                    "unit variant does not take payload arguments",
+                ));
+            }
+            None
+        };
+        Ok(Some(Expression {
+            ty,
+            kind: ExpressionKind::Variant(tag, payload),
+        }))
+    }
+
     fn reference_origin(&self, value: &Expression) -> Option<usize> {
         match &value.kind {
             ExpressionKind::Local(id) => self.borrowed.get(id).copied(),
@@ -652,7 +869,7 @@ impl Checker<'_> {
                         ));
                     }
                     if let Some(token) = ty {
-                        require(value.ty, expected.unwrap(), value_span)
+                        self.require(value.ty, expected.unwrap(), value_span)
                             .map_err(|e| e.local(token.token.offset, "binding type declared here"))?;
                     }
                     let id = self.bind(
@@ -677,7 +894,7 @@ impl Checker<'_> {
                         .as_ref()
                         .map(|value| self.expression_with(value, Some(self.result)))
                         .transpose()?;
-                    require(
+                    self.require(
                         value.as_ref().map_or(Type::Void, |value| value.ty),
                         self.result,
                         value_span,
@@ -728,6 +945,39 @@ impl Checker<'_> {
                     exits = body_returns;
                     Statement::Block(body)
                 }
+                S::Match(value, arms) => {
+                    let checked = self.expression(value)?;
+                    let variants = self.types.variants(checked.ty, &value.token)?.len();
+                    let before = self.initialized.clone();
+                    let mut after: Option<crate::initialization::State> = None;
+                    let mut covered = vec![false; variants];
+                    let mut result = Vec::new();
+                    for arm in arms {
+                        self.initialized = before.clone();
+                        self.scopes.push(HashMap::new());
+                        let (tag, payload) = if arm.name.text == "_" { (None, None) }
+                        else {
+                            let (ty, tag, variant) = self.types.variant(self.project, self.file, &arm.name, Some(checked.ty))?
+                                .ok_or_else(|| Diagnostic::new(arm.name.offset, "expected a variant of the matched type"))?;
+                            self.require(ty, checked.ty, arm.name.offset..arm.name.end)?;
+                            (Some(tag), variant.payload)
+                        };
+                        if tag.is_some_and(|tag| covered[tag]) || covered.iter().all(|c| *c) { return Err(Diagnostic::new(arm.name.offset, "unreachable match arm")); }
+                        let bindings = self.pattern_bindings(arm, payload)?;
+                        let guard = arm.guard.as_ref().map(|g| self.condition(g)).transpose()?;
+                        let (body, exits) = self.statements(&arm.body)?;
+                        for binding in self.scopes.pop().unwrap().values() { self.borrowed.remove(&binding.id); }
+                        if !exits { after = Some(after.map_or_else(|| self.initialized.clone(), |state| state.merge(&self.initialized))); }
+                        if guard.is_none() {
+                            if let Some(tag) = tag { covered[tag] = true; } else { covered.fill(true); }
+                        }
+                        result.push(Arm { tag, bindings, guard, body });
+                    }
+                    if covered.iter().any(|c| !c) { return Err(Diagnostic::new(value.token.offset, "non-exhaustive match: cover every variant or add an unguarded fallback").end(value.token.end)); }
+                    exits = after.is_none();
+                    self.initialized = after.unwrap_or(before);
+                    Statement::Match(checked, result)
+                }
                 S::Expression(value) => Statement::Expression(self.expression(value)?),
             });
             if exits && !returns {
@@ -745,7 +995,7 @@ impl Checker<'_> {
 
     fn condition(&mut self, value: &syntax::Expression) -> Result<Expression> {
         let checked = self.expression(value)?;
-        require(checked.ty, Type::Bool, value.span())?;
+        self.require(checked.ty, Type::Bool, value.span())?;
         Ok(checked)
     }
 
@@ -851,45 +1101,48 @@ impl Checker<'_> {
         expected: Option<Type>,
     ) -> Result<Expression> {
         let offset = value.token.offset;
+        if matches!(value.kind, E::Name)
+            && self
+                .lookup(&Token {
+                    text: value.token.text.split('.').next().unwrap().into(),
+                    ..value.token.clone()
+                })
+                .is_none()
+            && let Some((ty, tag, variant)) =
+                self.types
+                    .variant(self.project, self.file, &value.token, expected)?
+        {
+            if variant.payload.is_some() {
+                return Err(Diagnostic::new(
+                    offset,
+                    "variant requires payload construction",
+                ));
+            }
+            return Ok(Expression {
+                ty,
+                kind: ExpressionKind::Variant(tag, None),
+            });
+        }
         if Self::is_place(value) {
             return self.read_place(value);
         }
         let (ty, kind) = match &value.kind {
             E::Record(name, fields) => {
+                if let Some((ty, tag, variant)) =
+                    self.types
+                        .variant(self.project, self.file, name, expected)?
+                {
+                    let payload = variant.payload.ok_or_else(|| {
+                        Diagnostic::new(offset, "unit variant has no named payload")
+                    })?;
+                    let payload = self.record_value(payload, fields, &value.token)?;
+                    return Ok(Expression {
+                        ty,
+                        kind: ExpressionKind::Variant(tag, Some(Box::new(payload))),
+                    });
+                }
                 let ty = self.types.named(self.project, self.file, name)?;
-                let Type::Aggregate(key) = ty else {
-                    return Err(Diagnostic::new(
-                        offset,
-                        "record construction requires a record type",
-                    ));
-                };
-                let crate::aggregate::Shape::Record {
-                    fields: declared, ..
-                } = self.types.get(key)
-                else {
-                    return Err(Diagnostic::new(
-                        offset,
-                        "record construction requires a record type",
-                    ));
-                };
-                let count = declared.len();
-                let mut values = Vec::new();
-                for (name, value) in fields {
-                    let (index, expected) = self.types.field(self.project, self.file, ty, name)?;
-                    if values.iter().any(|(i, _)| *i == index) {
-                        return Err(Diagnostic::new(name.offset, "duplicate field initializer"));
-                    }
-                    let checked = self.expression_with(value, Some(expected))?;
-                    require(checked.ty, expected, value.span())?;
-                    values.push((index, checked));
-                }
-                if values.len() != count {
-                    return Err(Diagnostic::new(
-                        offset,
-                        "record construction must initialize every field",
-                    ));
-                }
-                (ty, ExpressionKind::Aggregate(values))
+                return self.record_value(ty, fields, &value.token);
             }
             E::Tuple(values) | E::Array(values) => {
                 let tuple = matches!(value.kind, E::Tuple(_));
@@ -919,7 +1172,7 @@ impl Checker<'_> {
                         });
                     let item = self.expression_with(value, context)?;
                     if let Some(context) = context {
-                        require(item.ty, context, value.span())?;
+                        self.require(item.ty, context, value.span())?;
                     }
                     checked.push((index, item));
                 }
@@ -1059,13 +1312,13 @@ impl Checker<'_> {
                 }
                 match op.as_str() {
                     "&&" | "||" => {
-                        require(left.ty, Type::Bool, left_span)?;
-                        require(right.ty, Type::Bool, right_span)?;
+                        self.require(left.ty, Type::Bool, left_span)?;
+                        self.require(right.ty, Type::Bool, right_span)?;
                     }
                     "==" | "!="
                         if matches!(left.ty, Type::Bool | Type::Integer(_) | Type::Float(_)) =>
                     {
-                        require(right.ty, left.ty, right_span).map_err(|e| {
+                        self.require(right.ty, left.ty, right_span).map_err(|e| {
                             e.local(
                                 left_span.start,
                                 "left operand establishes the comparison type",
@@ -1076,7 +1329,7 @@ impl Checker<'_> {
                         if !matches!(left.ty, Type::Integer(_) | Type::Float(_)) {
                             return Err(Diagnostic::new(offset, "integer operands required"));
                         }
-                        require(right.ty, left.ty, right_span)?;
+                        self.require(right.ty, left.ty, right_span)?;
                     }
                     "==" | "!=" => {
                         return Err(Diagnostic::new(
@@ -1088,7 +1341,7 @@ impl Checker<'_> {
                         if matches!(left.ty, Type::Float(_))
                             && matches!(op.as_str(), "+" | "-" | "*" | "/")
                         {
-                            require(right.ty, left.ty, right_span)?;
+                            self.require(right.ty, left.ty, right_span)?;
                         } else {
                             if !matches!(left.ty, Type::Integer(_))
                                 || !matches!(right.ty, Type::Integer(_))
@@ -1096,7 +1349,7 @@ impl Checker<'_> {
                                 return Err(Diagnostic::new(offset, "integer operands required"));
                             }
                             if !shift {
-                                require(right.ty, left.ty, right_span)?;
+                                self.require(right.ty, left.ty, right_span)?;
                             }
                         }
                     }
@@ -1129,6 +1382,11 @@ impl Checker<'_> {
                     && let Some(name) = callee.token.text.strip_prefix("num.")
                 {
                     return self.numeric(name, arguments, expected, &callee.token);
+                }
+                if !self.signatures.contains_key(&callee.token.text)
+                    && let Some(value) = self.variant_call(&callee.token, arguments, expected)?
+                {
+                    return Ok(value);
                 }
                 let signature = self.signatures.get(&callee.token.text).ok_or_else(|| {
                     if let Some((message, file, offset, label)) =
@@ -1166,7 +1424,7 @@ impl Checker<'_> {
                     arguments.iter().zip(&signature.parameters).enumerate()
                 {
                     let value = self.expression_with(argument, Some(ty))?;
-                    require(value.ty, ty, argument.span()).map_err(|e| {
+                    self.require(value.ty, ty, argument.span()).map_err(|e| {
                         e.related(self.project.sources[signature.file].label(
                             signature.parameter_offsets[index],
                             "parameter type declared here",
@@ -1212,7 +1470,7 @@ impl Checker<'_> {
                     ).code("E0302").local(binding.offset, "immutable binding declared here").note("If this value is intended to change, declare a mutable local with var; parameters cannot be reassigned."));
                 }
                 let checked = self.expression_with(value, Some(place.ty))?;
-                require(checked.ty, place.ty, value.span())
+                self.require(checked.ty, place.ty, value.span())
                     .map_err(|e| e.local(binding.type_offset, "binding type established here"))?;
                 if !dynamic {
                     self.initialized
@@ -1312,7 +1570,7 @@ impl Checker<'_> {
             let mut checked = Vec::new();
             for arg in args {
                 let value = self.expression_with(arg, Some(context))?;
-                require(value.ty, context, arg.span())?;
+                self.require(value.ty, context, arg.span())?;
                 checked.push(value);
             }
             return Ok(Expression {
@@ -1361,7 +1619,7 @@ impl Checker<'_> {
                 Type::Bool
             } else {
                 let fallback = self.expression_with(&args[1], Some(number.ty()))?;
-                require(fallback.ty, number.ty(), args[1].span())?;
+                self.require(fallback.ty, number.ty(), args[1].span())?;
                 checked.push(fallback);
                 number.ty()
             };
@@ -1402,7 +1660,7 @@ impl Checker<'_> {
                 return Err(invalid("integer operands required"));
             }
             if !shift {
-                require(second.ty, Type::Integer(integer), arg.span())?;
+                self.require(second.ty, Type::Integer(integer), arg.span())?;
             }
             checked.push(second);
         }
@@ -1448,19 +1706,6 @@ fn edit_distance(left: &str, right: &str) -> usize {
         }
     }
     row[right.len()]
-}
-
-fn require(actual: Type, expected: Type, span: std::ops::Range<usize>) -> Result<()> {
-    if actual == expected {
-        Ok(())
-    } else {
-        Err(Diagnostic::new(
-            span.start,
-            format!("expected {}, found {}", expected.name(), actual.name()),
-        )
-        .end(span.end)
-        .code("E0301"))
-    }
 }
 
 pub(crate) fn integer(text: &str, offset: usize, ty: Integer) -> Result<String> {

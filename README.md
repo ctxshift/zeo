@@ -533,6 +533,46 @@ indices panic with status 101 when runtime checks are on. Unchecked builds omit
 these guards, and the programmer must supply valid indices. Index values are
 validated at their logical integer width before conversion to the C index type.
 
+## Tagged variants and Option
+
+Enums have unit, positional, or named payload variants. Construct only the
+selected payload and inspect it through a match:
+
+```text
+enum Reading { Missing, Number(i32), Point { x: i32, y: i32 } }
+fn read(value: Reading) -> i32 {
+    match value {
+        Reading.Missing => { return 0; }
+        Reading.Number(number) => { return number; }
+        Reading.Point { x: a, y: b } => { return a + b; }
+    }
+}
+```
+
+Unit construction accepts `Reading.Missing` or `Reading.Missing()`; positional
+construction uses `Reading.Number(42)` and named construction uses
+`new Reading.Point { x: 12, y: 30 }`. Named payload fields obey field visibility.
+Every constructed payload must be completely initialized. Payload fields cannot
+be accessed directly on an enum; matches expose only the selected variant.
+
+Pattern names bind immutable copies; `_` discards a copyable payload. Named
+patterns may select a subset of fields. Arms run in source order, and an `if`
+guard may reject an otherwise matching arm. Guarded arms do not establish
+exhaustiveness: every variant needs an unguarded arm, or an unguarded `_`
+fallback. Initialization after a match uses only arms that continue there.
+`break`, `continue`, and `return` retain their enclosing targets inside arms.
+
+The bootstrap provides `Option<T>` with `Option.Some(value)` and `Option.None()`.
+`Some` can infer `T` from its argument; `None` requires context. Nested options,
+record/array payloads, and copies through function boundaries are supported.
+A visible declaration or module alias named `Option` shadows the bootstrap
+name. General generic declarations remain later work, and stored references and
+resource payload obligations retain their respective later slices.
+
+Lowering uses a tag and a C union with naturally aligned payloads. No native tag
+encoding or C ABI is promised. Match selection remains ordinary program control
+flow in both checked and unchecked builds.
+
 ## Future self-hosting
 
 Chalk is intended eventually to compile a compiler written in Chalk. The Rust

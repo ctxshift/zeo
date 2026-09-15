@@ -24,6 +24,7 @@ pub struct TypeExpr {
 
 pub enum TypeKind {
     Name,
+    Applied(Vec<TypeExpr>),
     Tuple(Vec<TypeExpr>),
     Array(Box<TypeExpr>, Token),
     Reference(Box<TypeExpr>),
@@ -33,6 +34,31 @@ pub struct Record {
     pub name: Token,
     pub visibility: Visibility,
     pub fields: Vec<(Token, TypeExpr, Visibility)>,
+}
+
+pub struct Enumeration {
+    pub name: Token,
+    pub visibility: Visibility,
+    pub variants: Vec<(Token, Payload)>,
+}
+
+pub enum Payload {
+    Unit,
+    Tuple(Vec<TypeExpr>),
+    Record(Vec<(Token, TypeExpr, Visibility)>),
+}
+
+pub struct Arm {
+    pub name: Token,
+    pub bindings: PatternBindings,
+    pub guard: Option<Expression>,
+    pub body: Vec<Statement>,
+}
+
+pub enum PatternBindings {
+    Unit,
+    Tuple(Vec<Token>),
+    Record(Vec<(Token, Token)>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -51,6 +77,7 @@ pub struct Unit {
     pub imports: Vec<Import>,
     pub functions: Vec<Function>,
     pub records: Vec<Record>,
+    pub enumerations: Vec<Enumeration>,
 }
 
 pub enum Statement {
@@ -67,6 +94,7 @@ pub enum Statement {
     Continue(Token),
     Block(Vec<Statement>),
     Expression(Expression),
+    Match(Expression, Vec<Arm>),
 }
 
 pub struct Expression {
@@ -119,6 +147,7 @@ pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
     let mut functions = Vec::new();
     let mut imports = Vec::new();
     let mut records = Vec::new();
+    let mut enumerations = Vec::new();
     let mut errors = Vec::new();
     while !parser.at("") {
         let start = parser.index;
@@ -152,30 +181,47 @@ pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
             if parser.at("struct") {
                 parser.take();
                 let name = parser.name()?;
+                let fields = parser.fields()?;
+                records.push(Record {
+                    name,
+                    visibility,
+                    fields,
+                });
+                return Ok(());
+            }
+            if parser.at("enum") {
+                parser.take();
+                let name = parser.name()?;
                 parser.expect("{")?;
-                let mut fields = Vec::new();
+                let mut variants = Vec::new();
                 while !parser.at("}") {
-                    let visibility = if parser.at("pub") {
-                        parser.take();
-                        Visibility::Public
-                    } else if parser.at("private") {
-                        parser.take();
-                        Visibility::Private
-                    } else {
-                        Visibility::Module
-                    };
                     let name = parser.name()?;
-                    parser.expect(":")?;
-                    fields.push((name, parser.type_expr()?, visibility));
+                    let payload = if parser.at("(") {
+                        parser.take();
+                        let mut elements = Vec::new();
+                        while !parser.at(")") {
+                            elements.push(parser.type_expr()?);
+                            if !parser.comma()? {
+                                break;
+                            }
+                        }
+                        parser.expect(")")?;
+                        Payload::Tuple(elements)
+                    } else if parser.at("{") {
+                        Payload::Record(parser.fields()?)
+                    } else {
+                        Payload::Unit
+                    };
+                    variants.push((name, payload));
                     if !parser.comma()? {
                         break;
                     }
                 }
                 parser.expect("}")?;
-                records.push(Record {
+                enumerations.push(Enumeration {
                     name,
                     visibility,
-                    fields,
+                    variants,
                 });
                 return Ok(());
             }
@@ -212,7 +258,13 @@ pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
             if parser.index == start {
                 parser.take();
             }
-            while !parser.at("") && !parser.at("fn") && !parser.at("pub") && !parser.at("private") {
+            while !parser.at("")
+                && !parser.at("fn")
+                && !parser.at("pub")
+                && !parser.at("private")
+                && !parser.at("struct")
+                && !parser.at("enum")
+            {
                 parser.take();
             }
         }
@@ -222,6 +274,7 @@ pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
             imports,
             functions,
             records,
+            enumerations,
         })
     } else {
         Err(errors)
@@ -289,7 +342,7 @@ fn lex(source: &str) -> Result<Vec<Token>> {
             rest.bytes()
                 .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
                 .count()
-        } else if ["->", "==", "!=", "<=", ">=", "&&", "||", "<<", ">>"]
+        } else if ["->", "=>", "==", "!=", "<=", ">=", "&&", "||", "<<", ">>"]
             .iter()
             .any(|op| rest.starts_with(op))
         {
@@ -320,6 +373,29 @@ struct Parser {
 }
 
 impl Parser {
+    fn fields(&mut self) -> Result<Vec<(Token, TypeExpr, Visibility)>> {
+        self.expect("{")?;
+        let mut fields = Vec::new();
+        while !self.at("}") {
+            let visibility = if self.at("pub") {
+                self.take();
+                Visibility::Public
+            } else if self.at("private") {
+                self.take();
+                Visibility::Private
+            } else {
+                Visibility::Module
+            };
+            let name = self.name()?;
+            self.expect(":")?;
+            fields.push((name, self.type_expr()?, visibility));
+            if !self.comma()? {
+                break;
+            }
+        }
+        self.expect("}")?;
+        Ok(fields)
+    }
     fn type_expr(&mut self) -> Result<TypeExpr> {
         let mut token = self.tokens[self.index].clone();
         let kind = if self.at("[") {
@@ -348,7 +424,26 @@ impl Parser {
             TypeKind::Reference(Box::new(inner))
         } else {
             token = self.path()?;
-            TypeKind::Name
+            if self.at("<") {
+                self.take();
+                let mut arguments = Vec::new();
+                loop {
+                    arguments.push(self.type_expr()?);
+                    if self.at(">") || self.at(">>") {
+                        break;
+                    }
+                    self.expect(",")?;
+                }
+                if self.at(">>") {
+                    self.tokens[self.index].text = ">".into();
+                    self.tokens[self.index].offset += 1;
+                } else {
+                    self.expect(">")?;
+                }
+                TypeKind::Applied(arguments)
+            } else {
+                TypeKind::Name
+            }
         };
         Ok(TypeExpr { token, kind })
     }
@@ -484,6 +579,61 @@ impl Parser {
                 self.take();
                 let condition = self.expression(0)?;
                 Statement::While(condition, self.block()?)
+            }
+            "match" => {
+                self.take();
+                let value = self.expression(0)?;
+                self.expect("{")?;
+                let mut arms = Vec::new();
+                while !self.at("}") {
+                    let name = self.path()?;
+                    let bindings = if self.at("(") {
+                        self.take();
+                        let mut values = Vec::new();
+                        while !self.at(")") {
+                            values.push(self.name()?);
+                            if !self.comma()? {
+                                break;
+                            }
+                        }
+                        self.expect(")")?;
+                        PatternBindings::Tuple(values)
+                    } else if self.at("{") {
+                        self.take();
+                        let mut fields = Vec::new();
+                        while !self.at("}") {
+                            let field = self.name()?;
+                            self.expect(":")?;
+                            fields.push((field, self.name()?));
+                            if !self.comma()? {
+                                break;
+                            }
+                        }
+                        self.expect("}")?;
+                        PatternBindings::Record(fields)
+                    } else {
+                        PatternBindings::Unit
+                    };
+                    let guard = if self.at("if") {
+                        self.take();
+                        Some(self.expression(0)?)
+                    } else {
+                        None
+                    };
+                    self.expect("=>")?;
+                    let body = self.block()?;
+                    if self.at(",") {
+                        self.take();
+                    }
+                    arms.push(Arm {
+                        name,
+                        bindings,
+                        guard,
+                        body,
+                    });
+                }
+                self.expect("}")?;
+                Statement::Match(value, arms)
             }
             "break" | "continue" => {
                 let token = self.take();

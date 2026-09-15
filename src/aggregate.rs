@@ -27,17 +27,40 @@ pub struct Field {
     pub visibility: Visibility,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Variant {
+    pub name: String,
+    pub payload: Option<Type>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum EnumerationKind {
+    Declared,
+    Option,
+}
+
 #[derive(Serialize, Deserialize)]
 pub enum Shape {
-    Record { file: usize, fields: Vec<Field> },
+    Record {
+        file: usize,
+        fields: Vec<Field>,
+    },
     Tuple(Vec<Type>),
-    Array { element: Type, length: usize },
+    Array {
+        element: Type,
+        length: usize,
+    },
     Reference(Type),
+    Enumeration {
+        kind: EnumerationKind,
+        variants: Vec<Variant>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
 pub struct Definition {
     pub key: Key,
+    pub name: String,
     pub shape: Shape,
 }
 
@@ -46,6 +69,27 @@ pub struct Types {
     pub definitions: Vec<Definition>,
     #[serde(skip)]
     resolving: Vec<Key>,
+}
+
+#[derive(Clone, Copy)]
+enum Declaration<'a> {
+    Record(&'a crate::syntax::Record),
+    Enumeration(&'a crate::syntax::Enumeration),
+}
+
+impl Declaration<'_> {
+    fn name(&self) -> &Token {
+        match self {
+            Self::Record(r) => &r.name,
+            Self::Enumeration(e) => &e.name,
+        }
+    }
+    fn visibility(self) -> Visibility {
+        match self {
+            Self::Record(r) => r.visibility,
+            Self::Enumeration(e) => e.visibility,
+        }
+    }
 }
 
 impl Types {
@@ -61,9 +105,65 @@ impl Types {
     fn insert(&mut self, identity: &[u8], shape: Shape) -> Type {
         let key = Key(Sha256::digest(identity).into());
         if !self.definitions.iter().any(|d| d.key == key) {
-            self.definitions.push(Definition { key, shape });
+            let name = match &shape {
+                Shape::Tuple(elements) => format!(
+                    "({},)",
+                    elements
+                        .iter()
+                        .map(|ty| self.name(*ty))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                Shape::Array { element, length } => format!("[{}; {length}]", self.name(*element)),
+                Shape::Reference(inner) => format!("&{}", self.name(*inner)),
+                Shape::Enumeration {
+                    kind: EnumerationKind::Option,
+                    variants,
+                } => format!(
+                    "Option<{}>",
+                    self.name(self.child(variants[1].payload.unwrap(), 0))
+                ),
+                Shape::Enumeration { .. } => "enum".into(),
+                Shape::Record { .. } => "record payload".into(),
+            };
+            self.definitions.push(Definition { key, name, shape });
         }
         Type::Aggregate(key)
+    }
+
+    pub fn name(&self, ty: Type) -> String {
+        if let Type::Aggregate(key) = ty {
+            self.definitions
+                .iter()
+                .find(|d| d.key == key)
+                .unwrap()
+                .name
+                .clone()
+        } else {
+            ty.name()
+        }
+    }
+
+    pub fn builtin_option(project: &Project, file: usize) -> bool {
+        let source = &project.sources[file];
+        !source.imports.contains_key("Option")
+            && !project
+                .sources
+                .iter()
+                .enumerate()
+                .any(|(other_file, other)| {
+                    other.module == source.module
+                        && other
+                            .unit
+                            .records
+                            .iter()
+                            .map(Declaration::Record)
+                            .chain(other.unit.enumerations.iter().map(Declaration::Enumeration))
+                            .any(|d| {
+                                d.name().text == "Option"
+                                    && (d.visibility() != Visibility::Private || other_file == file)
+                            })
+                })
     }
 
     pub fn tuple(&mut self, elements: Vec<Type>, token: &Token) -> Result<Type> {
@@ -84,6 +184,80 @@ impl Types {
         self.value_type(inner, token)?;
         let shape = Shape::Reference(inner);
         Ok(self.insert(&serde_json::to_vec(&shape).unwrap(), shape))
+    }
+
+    pub fn optional(&mut self, element: Type, token: &Token) -> Result<Type> {
+        let payload = self.tuple(vec![element], token)?;
+        let shape = Shape::Enumeration {
+            kind: EnumerationKind::Option,
+            variants: vec![
+                Variant {
+                    name: "None".into(),
+                    payload: None,
+                },
+                Variant {
+                    name: "Some".into(),
+                    payload: Some(payload),
+                },
+            ],
+        };
+        Ok(self.insert(&serde_json::to_vec(&shape).unwrap(), shape))
+    }
+
+    pub fn variants(&self, ty: Type, token: &Token) -> Result<&[Variant]> {
+        if let Type::Aggregate(key) = ty
+            && let Shape::Enumeration { variants, .. } = self.get(key)
+        {
+            return Ok(variants);
+        }
+        Err(Diagnostic::new(
+            token.offset,
+            "expected an enum or Option value",
+        ))
+    }
+
+    pub fn variant(
+        &mut self,
+        project: &Project,
+        file: usize,
+        token: &Token,
+        expected: Option<Type>,
+    ) -> Result<Option<(Type, usize, Variant)>> {
+        let Some((name, variant)) = token.text.rsplit_once('.') else {
+            return Ok(None);
+        };
+        let ty = if name == "Option" && Self::builtin_option(project, file) {
+            let Some(ty) = expected else {
+                return Ok(None);
+            };
+            if !matches!(ty, Type::Aggregate(key) if matches!(self.get(key), Shape::Enumeration { kind: EnumerationKind::Option, .. }))
+            {
+                return Ok(None);
+            }
+            ty
+        } else {
+            let Ok(ty) = self.named(
+                project,
+                file,
+                &Token {
+                    text: name.into(),
+                    ..token.clone()
+                },
+            ) else {
+                return Ok(None);
+            };
+            if self.variants(ty, token).is_err() {
+                return Ok(None);
+            }
+            ty
+        };
+        let (index, variant) = self
+            .variants(ty, token)?
+            .iter()
+            .enumerate()
+            .find(|(_, v)| v.name == variant)
+            .ok_or_else(|| Diagnostic::new(token.offset, "unknown enum variant").end(token.end))?;
+        Ok(Some((ty, index, variant.clone())))
     }
 
     pub fn is_reference(&self, ty: Type) -> bool {
@@ -110,6 +284,19 @@ impl Types {
         let token = &expression.token;
         match &expression.kind {
             TypeKind::Name => self.named(project, file, token),
+            TypeKind::Applied(arguments) => {
+                if token.text != "Option"
+                    || arguments.len() != 1
+                    || !Self::builtin_option(project, file)
+                {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        "only Option<T> type arguments are supported in this slice",
+                    ));
+                }
+                let element = self.resolve(project, file, &arguments[0])?;
+                self.optional(element, token)
+            }
             TypeKind::Tuple(elements) => {
                 let types = elements
                     .iter()
@@ -143,26 +330,32 @@ impl Types {
             if Some(other.module.as_str()) != module {
                 continue;
             }
-            for record in &other.unit.records {
-                if record.name.text != name {
+            for declaration in other
+                .unit
+                .records
+                .iter()
+                .map(Declaration::Record)
+                .chain(other.unit.enumerations.iter().map(Declaration::Enumeration))
+            {
+                if declaration.name().text != name {
                     continue;
                 }
                 let visible = if imported {
-                    record.visibility == Visibility::Public
+                    declaration.visibility() == Visibility::Public
                 } else {
-                    record.visibility != Visibility::Private || other_file == file
+                    declaration.visibility() != Visibility::Private || other_file == file
                 };
                 if visible {
-                    candidates.push((other_file, record));
+                    candidates.push((other_file, declaration));
                 }
             }
         }
         // File-private declarations shadow module declarations, as functions do.
         if candidates
             .iter()
-            .any(|(_, r)| r.visibility == Visibility::Private)
+            .any(|(_, r)| r.visibility() == Visibility::Private)
         {
-            candidates.retain(|(_, r)| r.visibility == Visibility::Private);
+            candidates.retain(|(_, r)| r.visibility() == Visibility::Private);
         }
         let [(record_file, record)] = candidates.as_slice() else {
             return Err(Diagnostic::new(
@@ -175,7 +368,7 @@ impl Types {
             .end(token.end));
         };
         let owner = &project.sources[*record_file];
-        let identity = if record.visibility == Visibility::Private {
+        let identity = if record.visibility() == Visibility::Private {
             &owner.logical
         } else {
             &owner.module
@@ -189,34 +382,95 @@ impl Types {
         }
         if !self.definitions.iter().any(|d| d.key == key) {
             self.resolving.push(key);
-            let result = (|| {
-                let mut fields: Vec<Field> = Vec::new();
-                for (name, expression, visibility) in &record.fields {
-                    if fields.iter().any(|f| f.name == name.text) {
-                        return Err(
-                            Diagnostic::new(name.offset, "duplicate record field").end(name.end)
-                        );
-                    }
-                    let ty = self.resolve(project, *record_file, expression)?;
-                    self.value_type(ty, &expression.token)?;
-                    fields.push(Field {
-                        name: name.text.clone(),
-                        ty,
-                        visibility: *visibility,
-                    });
+            let result = (|| match record {
+                Declaration::Record(record) => {
+                    self.record_shape(project, *record_file, &record.fields)
                 }
-                Ok(Shape::Record {
-                    file: *record_file,
-                    fields,
-                })
+                Declaration::Enumeration(enumeration) => {
+                    let mut variants: Vec<Variant> = Vec::new();
+                    for (name, payload) in &enumeration.variants {
+                        if variants.iter().any(|v| v.name == name.text) {
+                            return Err(Diagnostic::new(name.offset, "duplicate enum variant"));
+                        }
+                        let payload = match payload {
+                            crate::syntax::Payload::Unit => None,
+                            crate::syntax::Payload::Tuple(elements) => {
+                                if elements.is_empty() {
+                                    return Err(Diagnostic::new(
+                                        name.offset,
+                                        "tuple variant needs at least one payload type",
+                                    ));
+                                }
+                                let elements = elements
+                                    .iter()
+                                    .map(|e| self.resolve(project, *record_file, e))
+                                    .collect::<Result<_>>()?;
+                                Some(self.tuple(elements, name)?)
+                            }
+                            crate::syntax::Payload::Record(fields) => {
+                                let shape = self.record_shape(project, *record_file, fields)?;
+                                Some(
+                                    self.insert(
+                                        format!(
+                                            "variant\0{identity}\0{}\0{}",
+                                            enumeration.name.text, name.text
+                                        )
+                                        .as_bytes(),
+                                        shape,
+                                    ),
+                                )
+                            }
+                        };
+                        variants.push(Variant {
+                            name: name.text.clone(),
+                            payload,
+                        });
+                    }
+                    if variants.is_empty() {
+                        return Err(Diagnostic::new(
+                            enumeration.name.offset,
+                            "empty enums are not supported in this slice",
+                        ));
+                    }
+                    Ok(Shape::Enumeration {
+                        kind: EnumerationKind::Declared,
+                        variants,
+                    })
+                }
             })();
             self.resolving.pop();
             self.definitions.push(Definition {
                 key,
+                name: format!("{identity}::{name}"),
                 shape: result?,
             });
         }
         Ok(Type::Aggregate(key))
+    }
+
+    fn record_shape(
+        &mut self,
+        project: &Project,
+        file: usize,
+        fields: &[(Token, TypeExpr, Visibility)],
+    ) -> Result<Shape> {
+        let mut checked: Vec<Field> = Vec::new();
+        for (name, expression, visibility) in fields {
+            if checked.iter().any(|f| f.name == name.text) {
+                return Err(Diagnostic::new(name.offset, "duplicate record field").end(name.end));
+            }
+            let ty = self.resolve(project, file, expression)?;
+            self.value_type(ty, &expression.token)?;
+            checked.push(Field {
+                name: name.text.clone(),
+                ty,
+                visibility: *visibility,
+            });
+        }
+        Ok(Shape::Record {
+            file,
+            fields: checked,
+        })
     }
 
     pub fn field(
@@ -279,7 +533,7 @@ impl Types {
                 Shape::Record { fields, .. } => (fields.len(), None),
                 Shape::Tuple(elements) => (elements.len(), None),
                 Shape::Array { element, length } => (*length, Some(*element)),
-                Shape::Reference(_) => (0, None),
+                Shape::Reference(_) | Shape::Enumeration { .. } => (0, None),
             },
             _ => (0, None),
         }
@@ -293,7 +547,7 @@ impl Types {
             Shape::Record { fields, .. } => fields[index].ty,
             Shape::Tuple(elements) => elements[index],
             Shape::Array { element, .. } => *element,
-            Shape::Reference(_) => unreachable!(),
+            Shape::Reference(_) | Shape::Enumeration { .. } => unreachable!(),
         }
     }
 }

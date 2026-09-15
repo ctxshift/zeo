@@ -6,6 +6,297 @@ use std::time::{Duration, Instant};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 #[test]
+fn matches_tagged_variants_and_nested_options() {
+    let workspace = Workspace::new();
+    let source = workspace.source(
+        r#"
+enum Reading { Missing, Value(i32), Point { x: i32, y: i32 } }
+fn read(value: Reading) -> i32 {
+    match value {
+        Reading.Missing => { return 0; }
+        Reading.Value(number) => { return number; }
+        Reading.Point { x: a, y: b } => { return a + b; }
+    }
+}
+fn optional(ok: bool) -> Option<Reading> {
+    if ok { return Option.Some(new Reading.Point { y: 30, x: 12 }); }
+    return Option.None();
+}
+fn main() -> i32 {
+    const nested: Option<Option<Reading>> = Option.Some(optional(true));
+    match nested {
+        Option.Some(inner) => {
+            match inner {
+                Option.Some(value) => { return read(value); }
+                Option.None => { return 1; }
+            }
+        }
+        Option.None => { return 2; }
+    }
+}
+"#,
+    );
+    let build = workspace.build(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run().code(), Some(42));
+}
+
+#[test]
+fn matches_variant_guards_copies_and_loop_exits() {
+    let workspace = Workspace::new();
+    let source = workspace.source(
+        r#"
+enum Choice { Number(i32), Pair { values: [i32; 2], enabled: bool }, Empty }
+fn evaluate(choice: Choice) -> i32 {
+    const result: i32;
+    match choice {
+        Choice.Number(n) if n < 0 => { result = -n; }
+        Choice.Number(n) => { result = n; }
+        Choice.Pair { values: a, enabled: enabled } if enabled => { result = a[0] + a[1]; }
+        Choice.Pair { values: _, enabled: _ } => { return 1; }
+        Choice.Empty => { result = 0; }
+    }
+    return result;
+}
+fn main() -> i32 {
+    var choice = new Choice.Pair { values: [12, 30], enabled: true };
+    const copy = choice;
+    choice = Choice.Empty;
+    if evaluate(choice) != 0 || evaluate(Choice.Number(-42)) != 42 { return 1; }
+    const optional = Option.Some(copy);
+    var total = 0; var i = 0;
+    while i < 3 {
+        i = i + 1;
+        match Choice.Number(i) {
+            Choice.Number(n) if n == 1 => { continue; }
+            Choice.Number(n) if n == 3 => { break; }
+            _ => { total = total + 1; }
+        }
+    }
+    if total != 1 { return 2; }
+    match optional {
+        Option.Some(value) => { return evaluate(value); }
+        _ => { return 3; }
+    }
+}
+"#,
+    );
+    for profile in ["debug", "shipping"] {
+        for checks in ["on", "off"] {
+            let build = Command::new(env!("CARGO_BIN_EXE_chalk"))
+                .arg("build")
+                .arg(&source)
+                .arg("-o")
+                .arg(workspace.executable())
+                .args(["--profile", profile, "--runtime-checks", checks])
+                .output()
+                .unwrap();
+            assert!(
+                build.status.success(),
+                "{}",
+                String::from_utf8_lossy(&build.stderr)
+            );
+            assert_eq!(workspace.run().code(), Some(42));
+        }
+    }
+}
+
+#[test]
+fn rejects_invalid_variant_construction_and_matches() {
+    let workspace = Workspace::new();
+    for (body, diagnostic) in [
+        (
+            "match Choice.None { Choice.None => { return 0; } }",
+            "non-exhaustive",
+        ),
+        (
+            "match Choice.None { _ if true => { return 0; } }",
+            "non-exhaustive",
+        ),
+        (
+            "match Choice.Some(1) { Choice.Some(n) if true => { return n; } Choice.None => { return 0; } }",
+            "non-exhaustive",
+        ),
+        (
+            "match Choice.None { Other.None => { return 0; } _ => { return 1; } }",
+            "expected",
+        ),
+        (
+            "match Choice.None { Choice.Missing => { return 0; } _ => { return 1; } }",
+            "unknown enum variant",
+        ),
+        (
+            "match Choice.None { _ => { return 0; } Choice.None => { return 1; } }",
+            "unreachable match arm",
+        ),
+        (
+            "match Choice.None { Choice.Some => { return 0; } _ => { return 1; } }",
+            "pattern bindings",
+        ),
+        (
+            "match Choice.None { Choice.None(n) => { return n; } _ => { return 1; } }",
+            "pattern bindings",
+        ),
+        (
+            "match Choice.None { Choice.Some(a, b) => { return a; } _ => { return 1; } }",
+            "pattern bindings",
+        ),
+        ("const bad = Choice.Some(); return 0;", "number of variant"),
+        ("const bad = Choice.None(1); return 0;", "unit variant"),
+        ("const bad = Choice.Some(true); return 0;", "expected i32"),
+        ("const bad = Choice.Some; return 0;", "requires payload"),
+        ("const bad = Choice.Some(1); return bad.0;", "field access"),
+        (
+            "var bad: Choice; match bad { _ => { return 0; } }",
+            "uninitialized",
+        ),
+        (
+            "var result: i32; match Choice.None { Choice.None => { result = 1; } _ => {} } return result;",
+            "uninitialized",
+        ),
+        (
+            "match Choice.None { Choice.Some(n) => {} _ => {} } return n;",
+            "unknown binding",
+        ),
+        (
+            "match Choice.None { Choice.Some(n) => { n = 2; } _ => {} } return 0;",
+            "cannot assign",
+        ),
+        (
+            "const bad: Option<i32> = Option.Some(true); return 0;",
+            "expected i32",
+        ),
+        (
+            "const bad: Option<i32> = Option.Unknown(); return 0;",
+            "unknown enum variant",
+        ),
+        ("match 1 { _ => { return 0; } }", "expected an enum"),
+    ] {
+        let source = workspace.source(&format!(
+            "enum Choice {{ None, Some(i32) }} enum Other {{ None }} fn main() -> i32 {{ {body} }}"
+        ));
+        let build = workspace.build(&source);
+        let stderr = String::from_utf8_lossy(&build.stderr);
+        assert!(
+            !build.status.success() && stderr.contains(diagnostic),
+            "{body}: {stderr}"
+        );
+    }
+    for declaration in [
+        "enum Bad { X, X }",
+        "enum Bad { X(Bad) }",
+        "enum Bad {}",
+        "enum Bad { X() }",
+        "enum Bad { X(void) }",
+        "enum Bad {} struct Bad {}",
+    ] {
+        let source = workspace.source(&format!("{declaration} fn main() -> i32 {{ return 0; }}"));
+        assert!(!workspace.build(&source).status.success(), "{declaration}");
+    }
+}
+
+#[test]
+fn preserves_variant_visibility_and_option_shadowing() {
+    let workspace = Workspace::new();
+    let declaration = "pub enum Answer { Missing, Number(i32), Pair { pub x: i32, pub y: i32 } } pub fn make() -> Answer { return new Answer.Pair { x: 12, y: 30 }; }";
+    workspace.write("app/lib/answer.lang", declaration);
+    let source = workspace.write("app/main.lang", "use lib; fn main() -> i32 { match lib.make() { lib.Answer.Missing => { return 1; } lib.Answer.Number(n) => { return n; } lib.Answer.Pair { x: a, y: b } => { return a + b; } } }");
+    let build = workspace.build(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run().code(), Some(42));
+    workspace.write("app/lib/answer.lang", &declaration.replace("pub x", "x"));
+    let build = workspace.build(&source);
+    assert!(
+        !build.status.success() && String::from_utf8_lossy(&build.stderr).contains("not visible")
+    );
+
+    let source = workspace.source("enum Option { None, Some(bool) } fn main() -> i32 { const value = Option.Some(true); match value { Option.Some(yes) if yes => { return 42; } _ => { return 1; } } }");
+    let build = workspace.build(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run().code(), Some(42));
+    for declaration in ["enum i32 { Bad }", "struct bool {}"] {
+        let source = workspace.source(&format!("{declaration} fn main() -> i32 {{ return 0; }}"));
+        let build = workspace.build(&source);
+        assert!(
+            !build.status.success()
+                && String::from_utf8_lossy(&build.stderr).contains("built-in type")
+        );
+    }
+}
+
+#[test]
+fn executes_variant_selection_with_runtime_c_inputs() {
+    let workspace = Workspace::new();
+    let source = workspace.source(
+        r#"
+enum Choice { Missing, Number(i32), Pair { x: i32, y: i32 } }
+fn choose(n: i32) -> i32 {
+    var value: Choice;
+    if n < 0 { value = Choice.Missing; }
+    else if n == 100 { value = new Choice.Pair { x: 12, y: 30 }; }
+    else { value = Choice.Number(n); }
+    match value {
+        Choice.Missing => { return 5; }
+        Choice.Number(v) if v == 42 => { return 42; }
+        Choice.Number(v) => { return v + 1; }
+        Choice.Pair { x: a, y: b } => { return a + b; }
+    }
+}
+fn main() -> i32 { return 0; }
+"#,
+    );
+    let generated = workspace.0.join("generated.c");
+    let emit = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        .arg("emit-c")
+        .arg(&source)
+        .arg("-o")
+        .arg(&generated)
+        .output()
+        .unwrap();
+    assert!(
+        emit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&emit.stderr)
+    );
+    let code = std::fs::read_to_string(generated).unwrap();
+    let prototype = code
+        .lines()
+        .find(|line| line.starts_with("int32_t chalk_") && line.ends_with("(int32_t chalk_v0);"))
+        .unwrap();
+    let choose = prototype
+        .trim_start_matches("int32_t ")
+        .trim_end_matches("(int32_t chalk_v0);");
+    let driver = workspace.write("driver.c", &format!("#define main chalk_generated_main\n#include \"generated.c\"\n#undef main\nint main(int argc, char **argv) {{ if (argc != 2) return 1; return {choose}((int32_t)strtol(argv[1], 0, 10)); }}"));
+    for optimized in [false, true] {
+        let compile = compile_float_driver(&workspace, &driver, optimized);
+        assert!(
+            compile.status.success(),
+            "{}",
+            String::from_utf8_lossy(&compile.stderr)
+        );
+        for (input, expected) in [("-1", 5), ("42", 42), ("7", 8), ("100", 42)] {
+            let output = Command::new(workspace.executable())
+                .arg(input)
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(expected));
+        }
+    }
+}
+
+#[test]
 fn constructs_and_copies_structured_values() {
     let workspace = Workspace::new();
     let source = workspace.source(
