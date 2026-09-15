@@ -4,14 +4,15 @@ Zeo is a systems programming language. Its domain is [zeolang.com](https://zeola
 and its repository is [ctxshift/zeo](https://github.com/ctxshift/zeo).
 
 The bootstrap parses and checks Zeo sources, lowers checked code to C11,
-and compiles and links a host executable, following
+and compiles and links host executables or static/shared libraries, following
 [ADR 0012](docs/adr/0012-c-output-first.md) and
 [ADR 0013](docs/adr/0013-multi-file-modules-with-separate-compilation.md).
 The bootstrap supports numeric values, aggregates, variants, typed errors,
 explicit cleanup, ownership, checked borrows, buffers, scoped arenas, constrained
 generics, and bounded compile-time generation.
 The [C interoperability guide](docs/c-interop.md) covers reviewed foreign calls,
-explicit C layouts, packed values, exports, and scalar callbacks.
+explicit C layouts, packed values, exports, scalar callbacks, library builds,
+and C++ exception translation.
 The executable [resource-region example](examples/region_owners.zeo) combines
 the ownership, lifetime, error, collection, and allocation rules; the integration
 suite covers the remaining numeric and value cases and their rejected counterparts.

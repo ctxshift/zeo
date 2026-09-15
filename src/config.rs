@@ -37,8 +37,56 @@ pub struct Package {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Target {
-    kind: String,
+    pub kind: ArtifactKind,
     pub root_module: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum ArtifactKind {
+    #[default]
+    Executable,
+    StaticLibrary,
+    SharedLibrary,
+}
+
+impl ArtifactKind {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        match text {
+            "executable" => Ok(Self::Executable),
+            "static-library" => Ok(Self::StaticLibrary),
+            "shared-library" => Ok(Self::SharedLibrary),
+            _ => Err(format!(
+                "unsupported target kind '{text}'; expected executable, static-library, or shared-library"
+            )),
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Executable => {
+                if cfg!(windows) {
+                    "exe"
+                } else {
+                    "bin"
+                }
+            }
+            Self::StaticLibrary => {
+                if cfg!(windows) {
+                    "lib"
+                } else {
+                    "a"
+                }
+            }
+            Self::SharedLibrary => {
+                if cfg!(windows) {
+                    "dll"
+                } else {
+                    "so"
+                }
+            }
+        }
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -141,9 +189,6 @@ impl Manifest {
             }
         }
         for target in self.targets.values() {
-            if target.kind != "executable" {
-                return Err(format!("unsupported target kind '{}'", target.kind));
-            }
             module_path(&target.root_module)?;
         }
         for name in self.profiles.keys() {

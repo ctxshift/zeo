@@ -2,7 +2,7 @@
 
 ## Status
 
-This is the reviewable TOML/CLI proposal under Q78. Q60/Q67/Q75–Q77 supply the accepted build, identity, cache, and target policies. Filenames, field names, and commands below are draft spellings. No compiler, package registry, cache service, linker integration, or device port is implemented.
+This is the historical TOML/CLI proposal under Q78. Q60/Q67/Q75–Q77 supply the accepted build, identity, cache, and target policies. The sections below retain proposed capabilities and spellings; consult the [README](../README.md) and [C interoperability guide](c-interop.md) for the implemented build driver and library artifacts. Host build steps and device ports remain planned.
 
 Use the placeholder executable name `compiler` in these proposal examples. The
 language is now named Zeo and uses `.zeo` source files. The proposed `package.toml`

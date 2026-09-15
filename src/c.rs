@@ -134,6 +134,8 @@ pub fn emit(
         for definition in &program.types.definitions {
             if features.aggregates.contains(&definition.key) { emitter.definition(definition); }
         }
+        let shared = project.kind == crate::config::ArtifactKind::SharedLibrary;
+        emitter.line(if shared { "#if defined(_WIN32)\n#define ZEO_EXPORT __declspec(dllexport)\n#else\n#define ZEO_EXPORT __attribute__((visibility(\"default\")))\n#endif" } else { "#define ZEO_EXPORT" });
         for id in needed { emitter.line(&format!("{};", signature(&program.functions[id], separate))); }
         for &id in &members {
             let function = &program.functions[id];
@@ -154,9 +156,9 @@ pub fn emit(
             emitter.statements(&function.body);
             emitter.line("}");
         }
-        if members.contains(&program.main) {
+        if let Some(main) = program.main && members.contains(&main) {
             emitter.mapping = "#line 1 \"<zeo-generated>\"\n".into();
-            emitter.line(&format!("int main(void) {{ return (int){}(); }}", program.functions[program.main].symbol));
+            emitter.line(&format!("int main(void) {{ return (int){}(); }}", program.functions[main].symbol));
         }
         let identity = if separate { format!("{}#{}", project.sources[file].logical, program.functions[members[0]].symbol) } else { project.sources[file].logical.clone() };
         Unit { identity, specialization: separate && program.functions[members[0]].specialization, code: emitter.output, floating: features.floating }
@@ -298,7 +300,9 @@ fn signature(function: &Function, separate: bool) -> String {
     };
     format!(
         "{}{} {}({parameters})",
-        if function.private && !separate && function.boundary.is_none() {
+        if function.boundary == Some(crate::syntax::Boundary::Export) {
+            "ZEO_EXPORT "
+        } else if function.private && !separate && function.boundary.is_none() {
             "static "
         } else {
             ""

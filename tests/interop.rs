@@ -7,6 +7,19 @@ static NEXT: AtomicUsize = AtomicUsize::new(0);
 struct Workspace(PathBuf);
 
 impl Workspace {
+    fn build(&self, source: &Path, output: &Path, kind: &str, inputs: &[&Path]) -> Output {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_zeo"));
+        command
+            .arg("build")
+            .arg(source)
+            .arg("-o")
+            .arg(output)
+            .args(["--kind", kind, "--explain"]);
+        for input in inputs {
+            command.arg("--link-input").arg(input);
+        }
+        command.output().unwrap()
+    }
     fn new() -> Self {
         let path = std::env::temp_dir().join(format!(
             "zeo interop {} {}",
@@ -50,12 +63,7 @@ impl Workspace {
         command.current_dir(&self.0);
         if msvc {
             command
-                .args([
-                    "/nologo",
-                    "/std:c11",
-                    "/TC",
-                    if optimized { "/O2" } else { "/Od" },
-                ])
+                .args(["/nologo", "/std:c11", if optimized { "/O2" } else { "/Od" }])
                 .arg(format!("/Fe{}", executable.display()));
         } else {
             command
@@ -85,6 +93,230 @@ fn success(output: &Output) {
         "{}\n{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn builds_static_and_shared_libraries_with_explicit_exports() {
+    let work = Workspace::new();
+    let source = work.0.join("library.zeo");
+    std::fs::write(
+        &source,
+        r#"
+fn identity<T>(value: T) -> T { return move value; }
+export C fn answer_a() -> i32 { return identity::<i32>(20); }
+export C fn answer_b() -> i32 { return identity::<i32>(22); }
+"#,
+    )
+    .unwrap();
+    let c = work.0.join("consumer.c");
+    std::fs::write(&c, "#include <stdint.h>\nint32_t answer_a(void); int32_t answer_b(void);\nint main(void) { return answer_a() + answer_b(); }\n").unwrap();
+    for (kind, extension) in [
+        ("static-library", if cfg!(windows) { "lib" } else { "a" }),
+        ("shared-library", if cfg!(windows) { "dll" } else { "so" }),
+    ] {
+        let library = work.0.join(format!("answers.{extension}"));
+        for _ in 0..2 {
+            let output = work.build(&source, &library, kind, &[]);
+            success(&output);
+            let log = String::from_utf8_lossy(&output.stdout).to_string()
+                + &String::from_utf8_lossy(&output.stderr);
+            assert_eq!(
+                log.lines()
+                    .filter(|line| line.starts_with("specialization "))
+                    .count(),
+                1,
+                "{log}"
+            );
+        }
+        let link_library = if cfg!(windows) && kind == "shared-library" {
+            library.with_extension("lib")
+        } else {
+            library.clone()
+        };
+        assert!(link_library.is_file());
+        let consumer = work.native(&[&c, &link_library], false);
+        assert_eq!(Command::new(consumer).status().unwrap().code(), Some(42));
+        let shipping = Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(&library)
+            .args(["--kind", kind, "--profile", "shipping"])
+            .output()
+            .unwrap();
+        success(&shipping);
+        let consumer = work.native(&[&c, &link_library], true);
+        assert_eq!(Command::new(consumer).status().unwrap().code(), Some(42));
+        if kind == "static-library" {
+            let zeo = work.0.join("consumer.zeo");
+            std::fs::write(&zeo, "extern C fn answer_a() -> i32; extern C fn answer_b() -> i32; fn main() -> i32 { unsafe { return answer_a() + answer_b(); } }").unwrap();
+            let executable = work
+                .0
+                .join(format!("zeo-consumer{}", std::env::consts::EXE_SUFFIX));
+            success(&work.build(&zeo, &executable, "executable", &[&library]));
+            assert_eq!(Command::new(&executable).status().unwrap().code(), Some(42));
+            std::fs::write(&source, "export C fn answer_a() -> i32 { return 21; } export C fn answer_b() -> i32 { return 22; }").unwrap();
+            success(&work.build(&source, &library, kind, &[]));
+            success(&work.build(&zeo, &executable, "executable", &[&library]));
+            assert_eq!(Command::new(executable).status().unwrap().code(), Some(43));
+            std::fs::write(&source, "fn identity<T>(value: T) -> T { return move value; } export C fn answer_a() -> i32 { return identity::<i32>(20); } export C fn answer_b() -> i32 { return identity::<i32>(22); }").unwrap();
+        }
+    }
+}
+
+#[test]
+fn translates_cpp_exceptions_inside_a_native_wrapper() {
+    let work = Workspace::new();
+    let cpp = work.0.join("wrapper.cpp");
+    std::fs::write(
+        &cpp,
+        r#"
+#include <stdint.h>
+struct Outcome { bool ok; int32_t value; };
+extern "C" Outcome cpp_calculate(int32_t value) noexcept {
+    try { if (value < 0) throw value; return Outcome{true, value}; }
+    catch (...) { return Outcome{false, 0}; }
+}
+"#,
+    )
+    .unwrap();
+    let compiler =
+        std::env::var_os("CXX").unwrap_or_else(|| if cfg!(windows) { "cl" } else { "c++" }.into());
+    let object = work.0.join(if cfg!(windows) {
+        "wrapper.obj"
+    } else {
+        "wrapper.o"
+    });
+    let mut compile = Command::new(&compiler);
+    compile.current_dir(&work.0);
+    if cfg!(windows) {
+        compile
+            .args(["/nologo", "/EHsc", "/TP", "/c"])
+            .arg(format!("/Fo{}", object.display()));
+    } else {
+        compile.args(["-std=c++11", "-c"]).arg("-o").arg(&object);
+    }
+    success(&compile.arg(&cpp).output().unwrap());
+    let source = work.0.join("wrapper.zeo");
+    std::fs::write(&source, r#"
+repr(C) struct Outcome { pub ok: bool, pub value: i32 }
+extern C fn cpp_calculate(value: i32) -> Outcome;
+fn checked(value: i32) -> Result<i32, i32> {
+    // C++ catches every exception and returns a fully initialized outcome.
+    unsafe { const result = cpp_calculate(value); if result.ok { return Result.Ok(result.value); } return Result.Err(7); }
+}
+export C fn translated(value: i32) -> i32 {
+    match checked(value) { Result.Ok(answer) => { return answer; } Result.Err(code) => { return 0 - code; } }
+}
+"#).unwrap();
+    let library = work.0.join(if cfg!(windows) {
+        "translated.lib"
+    } else {
+        "translated.a"
+    });
+    success(&work.build(&source, &library, "static-library", &[&object]));
+    let driver = work.0.join("consumer.cpp");
+    std::fs::write(&driver, "#include <stdint.h>\nextern \"C\" int32_t translated(int32_t);\nint main() { return translated(-1) == -7 ? translated(42) : 1; }\n").unwrap();
+    let executable = work
+        .0
+        .join(format!("cpp-consumer{}", std::env::consts::EXE_SUFFIX));
+    let mut link = Command::new(compiler);
+    link.current_dir(&work.0);
+    if cfg!(windows) {
+        link.args(["/nologo", "/EHsc"])
+            .arg(format!("/Fe{}", executable.display()));
+    } else {
+        link.arg("-o").arg(&executable);
+    }
+    success(&link.arg(driver).arg(library).output().unwrap());
+    assert_eq!(Command::new(executable).status().unwrap().code(), Some(42));
+}
+
+#[test]
+fn validates_library_kind_and_link_inputs() {
+    let work = Workspace::new();
+    let source = work.0.join("input.zeo");
+    std::fs::write(&source, "fn helper() -> i32 { return 42; }").unwrap();
+    let library = work.0.join("empty.lib");
+    let result = work.build(&source, &library, "static-library", &[]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("at least one export C"));
+    assert!(!library.exists());
+    std::fs::write(&source, "export C fn answer() -> i32 { return 42; }").unwrap();
+    success(&work.build(&source, &library, "static-library", &[]));
+    let result = work.build(&source, &library, "executable", &[]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("missing entry point"));
+    let result = work.build(&source, &library, "static-library", &[&source]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("requires an object"));
+}
+
+#[cfg(windows)]
+#[test]
+fn restores_import_library_when_the_dll_is_locked() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let work = Workspace::new();
+    let source = work.0.join("library.zeo");
+    let library = work.0.join("api.dll");
+    std::fs::write(&source, "export C fn original() -> i32 { return 42; }").unwrap();
+    success(&work.build(&source, &library, "shared-library", &[]));
+    let previous_import = std::fs::read(library.with_extension("lib")).unwrap();
+    let previous_dll = std::fs::read(&library).unwrap();
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&library)
+        .unwrap();
+    std::fs::write(&source, "export C fn replacement() -> i32 { return 43; }").unwrap();
+    let result = work.build(&source, &library, "shared-library", &[]);
+    assert!(!result.status.success());
+    assert_eq!(
+        std::fs::read(library.with_extension("lib")).unwrap(),
+        previous_import
+    );
+    drop(lock);
+    assert_eq!(std::fs::read(library).unwrap(), previous_dll);
+}
+
+#[test]
+fn emits_a_manifest_library_and_rejects_a_conflicting_cli_kind() {
+    let work = Workspace::new();
+    std::fs::create_dir(work.0.join("src")).unwrap();
+    std::fs::write(
+        work.0.join("src/api.zeo"),
+        "export C fn answer() -> i32 { return 42; }",
+    )
+    .unwrap();
+    let manifest = work.0.join("package.toml");
+    std::fs::write(&manifest, "manifest-version = 1\n[package]\nname = 'api'\nversion = '1.0.0'\nsource-root = 'src'\n[targets.api]\nkind = 'shared-library'\nroot-module = ''\n").unwrap();
+    let output = work.0.join("generated");
+    success(
+        &Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("emit-c")
+            .arg(&manifest)
+            .arg("-o")
+            .arg(&output)
+            .output()
+            .unwrap(),
+    );
+    let generated = std::fs::read_to_string(
+        std::fs::read_dir(output)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path(),
+    )
+    .unwrap();
+    assert!(generated.contains("ZEO_EXPORT int32_t answer(void)"));
+    assert!(!generated.contains("int main(void)"));
+    let result = work.build(&manifest, &work.0.join("bad.exe"), "executable", &[]);
+    assert!(!result.status.success());
+    assert!(
+        String::from_utf8_lossy(&result.stderr)
+            .contains("conflicts with the selected manifest target")
     );
 }
 
@@ -177,7 +409,11 @@ fn main() -> i32 {
             .lines()
             .find(|line| line.contains(&format!(" {function}(")))
             .unwrap();
-        let ty = signature.split_whitespace().next().unwrap().to_owned();
+        let ty = signature
+            .split_whitespace()
+            .find(|word| word.starts_with("zeo_type_"))
+            .unwrap()
+            .to_owned();
         generated.push_str(&format!("\n_Static_assert(sizeof({ty}) == {size}, \"size\");\n_Static_assert(_Alignof({ty}) == {alignment}, \"alignment\");\n"));
         if let Some(offset) = offset {
             let field = if function == "layout_pair" {

@@ -95,7 +95,74 @@ with optimization enabled and disabled. Linux sanitizer runs also check
 unaligned packed access. Negative fixtures reject unsupported representations,
 safe foreign calls, packed field references, and foreign compile-time calls.
 
-Use `zeo emit-c` to compile these declarations with externally supplied C
-translation units. The native build driver can already call symbols available
-from the selected platform's default C libraries. Declaration compatibility
-with the actual foreign header remains a reviewed contract.
+Declaration compatibility with the actual foreign header remains a reviewed
+contract.
+
+## Static and shared libraries
+
+An executable requires `fn main() -> i32`. A library requires at least one
+`export C` function and emits no process entry point. Select the artifact kind
+on the CLI or through a manifest target:
+
+```sh
+zeo build api.zeo -o api.lib --kind static-library
+zeo build api.zeo -o api.dll --kind shared-library
+zeo build app.zeo -o app.exe --link-input api.lib
+```
+
+These filenames suit Windows; use `.a`, `.so`, and an executable filename on
+Linux. A Windows shared build publishes both the DLL and a sibling `.lib` import
+library. Keep the DLL beside its consumer or in an explicitly configured loader
+location. Its basename is part of the link cache key because the import library
+records that name. Debug information remains in the build cache.
+
+```toml
+[targets.api]
+kind = "static-library" # or "shared-library"
+root-module = "api"
+```
+
+Manifest builds use `--target api`; a contradictory `--kind` is rejected. All
+three optimization profiles and the independent runtime-check setting apply.
+`emit-c --kind static-library` or `shared-library` produces C for manual builds.
+
+`--link-input PATH` is repeatable and ordered. It accepts existing object files
+(`.obj`/`.o`) and static/import libraries (`.lib`/`.a`); static-library creation
+accepts objects only, leaving dependent archives to the final consumer. Inputs
+are snapshotted and hashed before linking and rechecked before publishing.
+Changing an archive's bytes invalidates the consuming executable even when its
+filename is unchanged. Failed native builds publish no successful cache entry.
+Thin archives and linker scripts are outside this explicit-input contract.
+Final executable/shared links with supplied native inputs rerun conservatively:
+object files can name additional linker dependencies, whose full closure is not
+yet modeled. Checked code and generated object reuse remain available.
+
+MSVC uses `lib.exe` and its DLL linker; Linux uses `AR` (default `ar`) for archives
+and the C driver for shared objects. Windows exports only explicit C functions.
+Linux compilation hides native symbols and marks C exports with default
+visibility. Supplied native objects retain their own visibility settings.
+Windows x64 MSVC and Linux x64 GCC are the validated library targets; Mach-O,
+automatic runtime search-path setup, generated public headers, and a stable
+native Zeo ABI are outside this slice. See
+[MSVC import libraries](https://learn.microsoft.com/en-us/cpp/build/reference/implib-name-import-library?view=msvc-170).
+
+Generic specializations are shared within one checked program and emitted into
+separate reusable objects. The fixture calls one specialization from two exports,
+observes one specialization artifact per build, rebuilds each library, and runs
+C and Zeo consumers. This does not promise one physical specialization, native
+symbol identity, or shared generic state across separately linked images.
+
+## C++ wrappers
+
+Compile wrappers with a C++ compiler and expose `extern "C"` functions using the
+same reviewed C values. Catch exceptions inside the wrapper and translate them
+to a fully initialized status/value record. Zeo can then expose the result as
+`Result<T, E>`. `noexcept` alone is not translation: the wrapper must catch and
+handle failures before returning through the C ABI.
+
+`tests/interop.rs` compiles such a wrapper with `CXX` (default `cl` on Windows,
+`c++` on Linux), adds its object to a Zeo static library using `--link-input`, and
+links a C++ executable against it. Both success and a real thrown exception pass
+through the Zeo result wrapper; the executable exits with 42. The final C++
+linker supplies the C++ runtime. Zeo does not compile `.cpp` inputs, infer C++
+runtime dependencies, import classes/templates, or transport exceptions.

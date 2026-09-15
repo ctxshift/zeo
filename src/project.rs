@@ -15,6 +15,7 @@ pub struct Source {
 
 #[derive(Clone)]
 pub struct Project {
+    pub kind: crate::config::ArtifactKind,
     pub entry: String,
     pub sources: Vec<Source>,
     pub modules: BTreeMap<String, Vec<usize>>,
@@ -40,6 +41,7 @@ impl Project {
                 .unwrap_or(Path::new("."))
         };
         let mut project = Self {
+            kind: Default::default(),
             entry: String::new(),
             sources: Vec::new(),
             modules: BTreeMap::new(),
@@ -57,6 +59,7 @@ impl Project {
 
     pub fn target(graph: &crate::packages::Graph, module: &str) -> Result<Self, Failure> {
         let mut project = Self {
+            kind: Default::default(),
             entry: module_key(&graph.root, module),
             sources: Vec::new(),
             modules: BTreeMap::new(),

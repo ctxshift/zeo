@@ -74,6 +74,7 @@ impl Cache {
                     .map_err(|e| e.to_string())?,
                 ),
                 ("entry module", project.entry.clone()),
+                ("artifact kind", format!("{:?}", project.kind)),
             ],
         )?;
         let inputs: Vec<_> = project
@@ -85,6 +86,7 @@ impl Cache {
             &serde_json::to_vec(&(
                 &self.compiler,
                 &project.entry,
+                project.kind,
                 inputs,
                 crate::comptime::settings(),
             ))
@@ -152,6 +154,8 @@ impl Cache {
         units: &[c::Unit],
         output: &Path,
         profile: &crate::config::Profile,
+        kind: crate::config::ArtifactKind,
+        link_inputs: &[PathBuf],
     ) -> Result<(), String> {
         self.report(format!(
             "profile: {}; optimization={}, debug-info={}, cross-unit={}, lto={}, runtime-checks={}",
@@ -163,7 +167,7 @@ impl Cache {
             if profile.runtime_checks { "on" } else { "off" }
         ));
         let profile_input = serde_json::to_string(profile).map_err(|e| e.to_string())?;
-        let toolchain = Toolchain::new(profile, units.iter().any(|unit| unit.floating))?;
+        let toolchain = Toolchain::new(profile, units.iter().any(|unit| unit.floating), kind)?;
         let debug_location = if profile.debug_info {
             self.root.to_string_lossy().into_owned()
         } else {
@@ -203,6 +207,7 @@ impl Cache {
                     &unit.code,
                     &self.compiler,
                     profile,
+                    kind,
                     &debug_location,
                     "C11-profile-v1",
                 ))
@@ -248,6 +253,44 @@ impl Cache {
             object_inputs.push((key, fingerprint::file(&object)?));
             objects.push(object);
         }
+        // Snapshot explicit native inputs before linking and hash their exact
+        // bytes. Source paths alone never authorize reuse of an old link.
+        let mut foreign_inputs = Vec::new();
+        for (index, input) in link_inputs.iter().enumerate() {
+            let extension = input
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if !matches!(extension.as_str(), "obj" | "o" | "lib" | "a") {
+                return Err(
+                    "--link-input requires an object (.obj/.o) or static/import library (.lib/.a)"
+                        .into(),
+                );
+            }
+            if kind == crate::config::ArtifactKind::StaticLibrary
+                && !matches!(extension.as_str(), "obj" | "o")
+            {
+                return Err("static-library builds accept object link inputs; link dependent libraries into the consuming image".into());
+            }
+            let bytes = std::fs::read(input).map_err(|e| format!("{}: {e}", input.display()))?;
+            if matches!(extension.as_str(), "lib" | "a") && !bytes.starts_with(b"!<arch>\n") {
+                return Err("native archives must be regular self-contained archives; thin archives and linker scripts are unsupported".into());
+            }
+            if matches!(extension.as_str(), "obj" | "o")
+                && !(bytes.starts_with(b"\x7fELF")
+                    || bytes.starts_with(&[0x64, 0x86])
+                    || bytes.starts_with(&[0, 0, 0xff, 0xff]))
+            {
+                return Err("native objects must be ELF or x64 COFF objects; linker scripts are unsupported".into());
+            }
+            let digest = fingerprint::bytes(&bytes);
+            let snapshot = scratch.0.join(format!("foreign-{index}.{extension}"));
+            std::fs::write(&snapshot, bytes).map_err(|e| e.to_string())?;
+            object_inputs.push((format!("{}", input.display()), digest.clone()));
+            foreign_inputs.push((input, digest));
+            objects.push(snapshot);
+        }
         self.observe(
             "link",
             &[
@@ -256,6 +299,19 @@ impl Cache {
                     serde_json::to_string(&object_inputs).map_err(|e| e.to_string())?,
                 ),
                 ("profile", profile_input),
+                ("artifact kind", format!("{kind:?}")),
+                (
+                    "image name",
+                    if kind == crate::config::ArtifactKind::SharedLibrary {
+                        output
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned()
+                    } else {
+                        String::new()
+                    },
+                ),
                 (
                     "toolchain",
                     identity.clone().unwrap_or_else(|| "unvalidated".into()),
@@ -263,11 +319,25 @@ impl Cache {
                 ("debug directory", debug_location.clone()),
             ],
         )?;
+        // Foreign objects can carry linker directives for dependencies that are
+        // absent from their bytes. Archive creation does not resolve them, but
+        // an executable/shared link must rerun until that closure is modeled.
+        let reusable_link = identity.is_some()
+            && (link_inputs.is_empty() || kind == crate::config::ArtifactKind::StaticLibrary);
+        if !reusable_link && !link_inputs.is_empty() {
+            self.report("link: native inputs supplied; final-image reuse disabled until their transitive linker dependencies are validated");
+        }
         let link_inputs = serde_json::to_vec(&(
             &identity,
             object_inputs,
             &self.compiler,
             profile,
+            kind,
+            if kind == crate::config::ArtifactKind::SharedLibrary {
+                output.file_name()
+            } else {
+                None
+            },
             &debug_location,
             "link-v2",
         ))
@@ -277,11 +347,16 @@ impl Cache {
             &self.root.join("links").join(format!("{link_key}.json")),
             &link_inputs,
         )?;
-        let linked = self.root.join("links").join(format!("{link_key}.exe"));
+        let linked = self
+            .root
+            .join("links")
+            .join(format!("{link_key}.{}", kind.extension()));
         let debug = linked.with_extension("pdb");
-        let executable = if identity.is_some()
+        let import_library = linked.with_extension("lib");
+        let executable = if reusable_link
             && verified(&linked)
             && (!toolchain.separate_debug() || verified(&debug))
+            && (!toolchain.import_library() || verified(&import_library))
         {
             self.report("link: reused; object/toolchain inputs and executable integrity match");
             linked.clone()
@@ -292,9 +367,15 @@ impl Cache {
             if toolchain.separate_debug() && !verified(&debug) {
                 self.report("link: PDB missing or failed integrity verification");
             }
-            let executable = scratch
-                .0
-                .join(format!("program{}", std::env::consts::EXE_SUFFIX));
+            let executable = if kind == crate::config::ArtifactKind::SharedLibrary {
+                scratch.0.join(
+                    output
+                        .file_name()
+                        .ok_or("shared library requires a file name")?,
+                )
+            } else {
+                scratch.0.join(format!("program.{}", kind.extension()))
+            };
             toolchain.link(&objects, &executable, &debug)?;
             self.report(
                 "link: linked; object/toolchain inputs changed or executable missing/invalid",
@@ -303,12 +384,20 @@ impl Cache {
             if toolchain.separate_debug() {
                 pending.push((executable.with_extension("pdb"), debug));
             }
+            if toolchain.import_library() {
+                pending.push((executable.with_extension("lib"), import_library.clone()));
+            }
             executable
         };
         // Tool files can change while a compiler runs. Do not publish candidates
         // from such a build under the pre-build toolchain fingerprint.
         if identity.is_some() && toolchain.fingerprint()? != identity {
             return Err("C toolchain inputs changed during the build; retry".into());
+        }
+        for (path, digest) in foreign_inputs {
+            if fingerprint::file(path)? != digest {
+                return Err("native link inputs changed during the build; retry".into());
+            }
         }
         for (candidate, destination) in pending {
             let bytes = std::fs::read(&candidate).map_err(|e| e.to_string())?;
@@ -329,16 +418,52 @@ impl Cache {
         // Publish next to the requested output so the final rename stays on the
         // same filesystem, even when the cache lives on another volume.
         let output = std::path::absolute(output).map_err(|e| e.to_string())?;
-        publish_with_permissions(
+        publish_image(
             &output,
-            &std::fs::read(&executable).map_err(|e| e.to_string())?,
-            Some(
-                std::fs::metadata(executable)
-                    .map_err(|e| e.to_string())?
-                    .permissions(),
-            ),
+            &executable,
+            toolchain
+                .import_library()
+                .then_some(import_library.as_path()),
         )
     }
+}
+
+fn publish_image(output: &Path, image: &Path, import: Option<&Path>) -> Result<(), String> {
+    let bytes = std::fs::read(image).map_err(|e| e.to_string())?;
+    let permissions = std::fs::metadata(image)
+        .map_err(|e| e.to_string())?
+        .permissions();
+    let destination = output.with_extension("lib");
+    let previous = if let Some(import) = import {
+        let previous = match std::fs::read(&destination) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.to_string()),
+        };
+        publish(
+            &destination,
+            &std::fs::read(import).map_err(|e| e.to_string())?,
+        )?;
+        previous
+    } else {
+        None
+    };
+    let result = publish_with_permissions(output, &bytes, Some(permissions));
+    if let Err(error) = &result
+        && import.is_some()
+    {
+        let rollback = if let Some(previous) = previous {
+            publish(&destination, &previous)
+        } else {
+            std::fs::remove_file(&destination).map_err(|e| e.to_string())
+        };
+        if let Err(rollback) = rollback {
+            return Err(format!(
+                "{error}; restoring the previous import library also failed: {rollback}"
+            ));
+        }
+    }
+    result
 }
 
 fn verified(path: &Path) -> bool {

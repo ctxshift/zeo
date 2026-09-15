@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub struct Toolchain {
+    kind: crate::config::ArtifactKind,
     compiler: OsString,
     msvc: bool,
     profile: crate::config::Profile,
@@ -10,7 +11,11 @@ pub struct Toolchain {
 }
 
 impl Toolchain {
-    pub fn new(profile: &crate::config::Profile, floating: bool) -> Result<Self, String> {
+    pub fn new(
+        profile: &crate::config::Profile,
+        floating: bool,
+        kind: crate::config::ArtifactKind,
+    ) -> Result<Self, String> {
         let compiler = std::env::var_os("CC")
             .unwrap_or_else(|| if cfg!(windows) { "cl" } else { "cc" }.into());
         if compiler.is_empty() {
@@ -28,6 +33,7 @@ impl Toolchain {
             .to_ascii_lowercase();
         let msvc = matches!(stem.as_str(), "cl" | "clang-cl");
         Ok(Self {
+            kind,
             compiler,
             msvc,
             profile: profile.clone(),
@@ -35,7 +41,12 @@ impl Toolchain {
         })
     }
     pub fn separate_debug(&self) -> bool {
-        self.msvc && self.profile.debug_info
+        self.msvc
+            && self.profile.debug_info
+            && self.kind != crate::config::ArtifactKind::StaticLibrary
+    }
+    pub fn import_library(&self) -> bool {
+        self.msvc && self.kind == crate::config::ArtifactKind::SharedLibrary
     }
     pub fn fingerprint(&self) -> Result<Option<String>, String> {
         // Reuse is enabled only for the validated native MSVC layout. Unknown
@@ -133,6 +144,9 @@ impl Toolchain {
                 })
                 .arg("-o")
                 .arg(object);
+            if self.kind == crate::config::ArtifactKind::SharedLibrary {
+                command.args(["-fPIC", "-fvisibility=hidden"]);
+            }
             if self.floating {
                 command.args([
                     "-ffp-contract=off",
@@ -156,6 +170,20 @@ impl Toolchain {
         self.run(command)
     }
     pub fn link(&self, objects: &[PathBuf], executable: &Path, debug: &Path) -> Result<(), String> {
+        if self.kind == crate::config::ArtifactKind::StaticLibrary {
+            let mut command = if self.msvc {
+                Command::new(Path::new(&self.compiler).with_file_name("lib.exe"))
+            } else {
+                Command::new(std::env::var_os("AR").unwrap_or_else(|| "ar".into()))
+            };
+            if self.msvc {
+                command.arg("/NOLOGO").arg(path_option("/OUT:", executable));
+            } else {
+                command.arg("rcs").arg(executable);
+            }
+            command.args(objects);
+            return self.run(command);
+        }
         let mut command = Command::new(&self.compiler);
         if self.msvc {
             command.arg("/nologo").arg(path_option("/Fe", executable));
@@ -163,11 +191,19 @@ impl Toolchain {
             command.arg("-o").arg(executable);
         }
         command.args(objects);
+        if self.kind == crate::config::ArtifactKind::SharedLibrary && !self.msvc {
+            command.arg("-shared").arg("-Wl,-z,defs");
+        }
         if self.floating && !self.msvc {
             command.arg("-lm");
         }
         if self.msvc {
             command.args(["/link", "/INCREMENTAL:NO"]);
+            if self.kind == crate::config::ArtifactKind::SharedLibrary {
+                command
+                    .arg("/DLL")
+                    .arg(path_option("/IMPLIB:", &executable.with_extension("lib")));
+            }
             if self.profile.lto {
                 command.arg("/LTCG");
             }
@@ -188,11 +224,17 @@ impl Toolchain {
         self.run(command)
     }
     fn run(&self, mut command: Command) -> Result<(), String> {
-        let result = command.output().map_err(|error| format!("cannot run C compiler '{}': {error}. Set CC to a C11 compiler executable (cl/clang-cl or a GCC/Clang-compatible driver); for MSVC, use a Developer Command Prompt", self.compiler.to_string_lossy()))?;
+        let program = command.get_program().to_string_lossy().into_owned();
+        let role = if command.get_program() == self.compiler {
+            "C compiler"
+        } else {
+            "native archive tool"
+        };
+        let result = command.output().map_err(|error| format!("cannot run {role} '{program}': {error}. Set CC to a C11 compiler executable (cl/clang-cl or a GCC/Clang-compatible driver); for MSVC, use a Developer Command Prompt"))?;
         if !result.status.success() {
             return Err(format!(
-                "C compiler '{}' failed ({}):\n{}{}",
-                self.compiler.to_string_lossy(),
+                "native build tool '{}' failed ({}):\n{}{}",
+                program,
                 result.status,
                 String::from_utf8_lossy(&result.stdout),
                 String::from_utf8_lossy(&result.stderr)

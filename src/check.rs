@@ -75,7 +75,7 @@ impl Type {
 pub struct Program {
     pub types: crate::aggregate::Types,
     pub functions: Vec<Function>,
-    pub main: usize,
+    pub main: Option<usize>,
     #[serde(skip)]
     pub dispatch_bindings: HashMap<(usize, usize), DispatchBinding>,
 }
@@ -354,7 +354,8 @@ pub(crate) fn check_expanded(
         })
         .map(|(id, _)| id)
         .collect();
-    if entries.len() != 1 {
+    let executable = project.kind == crate::config::ArtifactKind::Executable;
+    if executable && entries.len() != 1 {
         return Err(project.sources[0].diagnostic(Diagnostic::new(
             0,
             if entries.is_empty() {
@@ -364,14 +365,26 @@ pub(crate) fn check_expanded(
             },
         )));
     }
-    let main = entries[0];
-    if !signatures[main].parameters.is_empty() || signatures[main].result != Type::I32 {
+    let main = if executable { Some(entries[0]) } else { None };
+    if let Some(main) = main
+        && (!signatures[main].parameters.is_empty() || signatures[main].result != Type::I32)
+    {
         return Err(
             project.sources[declarations[main].0].diagnostic(Diagnostic::new(
                 declarations[main].1.name.offset,
                 "entry point must be fn main() -> i32",
             )),
         );
+    }
+    if !executable
+        && !declarations
+            .iter()
+            .any(|(_, f)| f.boundary == Some(syntax::Boundary::Export))
+    {
+        return Err(project.sources[0].diagnostic(Diagnostic::new(
+            0,
+            "a library requires at least one export C function",
+        )));
     }
     let mut checked = Vec::new();
     let mut dispatch_bindings = HashMap::new();

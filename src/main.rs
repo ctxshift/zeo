@@ -79,6 +79,8 @@ fn run() -> Result<(), diagnostics::Failure> {
         .unwrap_or(Path::new("."))
         .join(".zeo-packages");
     let mut target = None;
+    let mut kind = None;
+    let mut link_inputs = Vec::new();
     let mut profile_name = String::from("debug");
     let mut runtime_checks = None;
     let mut comptime = comptime::config::Settings::default();
@@ -97,6 +99,18 @@ fn run() -> Result<(), diagnostics::Failure> {
         {
             comptime.option(args[index].to_str().unwrap(), &args[index + 1])?;
             index += 1;
+        } else if args[index] == "--kind" && index + 1 < args.len() {
+            index += 1;
+            kind = Some(config::ArtifactKind::parse(
+                args[index].to_str().ok_or("artifact kind must be UTF-8")?,
+            )?);
+        } else if args[index] == "--link-input" && index + 1 < args.len() {
+            index += 1;
+            link_inputs.push(
+                PathBuf::from(&args[index])
+                    .canonicalize()
+                    .map_err(|e| format!("link input: {e}"))?,
+            );
         } else if args[index] == "--explain" {
             explain = true;
         } else if args[index] == "--diagnostic-format=json"
@@ -154,7 +168,7 @@ fn run() -> Result<(), diagnostics::Failure> {
     if let Some(checks) = runtime_checks {
         profile.runtime_checks = checks;
     }
-    let project = if let Some(manifest) = &manifest {
+    let mut project = if let Some(manifest) = &manifest {
         let graph = packages::Graph::load(source_path, &package_cache, false, locked)?;
         for package in graph.packages.values() {
             if output.canonicalize().ok().is_some_and(|path| {
@@ -172,7 +186,12 @@ fn run() -> Result<(), diagnostics::Failure> {
         }) {
             return Err("output must differ from the package lockfile".into());
         }
-        project::Project::target(&graph, &manifest.target(target.as_deref())?.root_module)?
+        let selected = manifest.target(target.as_deref())?;
+        if kind.is_some_and(|kind| kind != selected.kind) {
+            return Err("--kind conflicts with the selected manifest target".into());
+        }
+        kind = Some(selected.kind);
+        project::Project::target(&graph, &selected.root_module)?
     } else {
         if locked {
             return Err("--locked requires a TOML manifest".into());
@@ -182,8 +201,41 @@ fn run() -> Result<(), diagnostics::Failure> {
         }
         project::Project::load(source_path)?
     };
+    project.kind = kind.unwrap_or_default();
+    if args[0] == "emit-c" && !link_inputs.is_empty() {
+        return Err("--link-input is only supported by build".into());
+    }
+    if args[0] == "build"
+        && cfg!(windows)
+        && project.kind == config::ArtifactKind::SharedLibrary
+        && output
+            .extension()
+            .is_none_or(|extension| extension != "dll")
+    {
+        return Err(
+            "Windows shared-library output must use .dll (its import library uses .lib)".into(),
+        );
+    }
+    let mut destinations = vec![output.to_owned()];
+    if args[0] == "build" && cfg!(windows) && project.kind == config::ArtifactKind::SharedLibrary {
+        destinations.push(output.with_extension("lib"));
+    }
+    for input in &link_inputs {
+        if !input.is_file() {
+            return Err("link inputs must be files".into());
+        }
+        if destinations
+            .iter()
+            .any(|path| path.canonicalize().ok().as_ref() == Some(input))
+        {
+            return Err("output must differ from every link input".into());
+        }
+    }
     for source in &project.sources {
-        if output.canonicalize().ok() == source.path.canonicalize().ok() {
+        if destinations
+            .iter()
+            .any(|path| path.canonicalize().ok() == source.path.canonicalize().ok())
+        {
             return Err("output must differ from the source file".into());
         }
     }
@@ -224,7 +276,7 @@ fn run() -> Result<(), diagnostics::Failure> {
     }
     cache
         .unwrap()
-        .build(&generated, output, &profile)
+        .build(&generated, output, &profile, project.kind, &link_inputs)
         .map_err(Into::into)
 }
 
