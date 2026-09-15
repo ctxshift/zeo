@@ -1,0 +1,3 @@
+# Expose suspension and let applications choose executors
+
+Use explicit async/await with application-selected executors, keeping parallel CPU work a separate facility that async code can await. Accept an explicit distinction between suspending and non-suspending functions to make suspension visible without imposing a global scheduler or actor semantics. Suspended tasks must not allocate heap storage implicitly: support compiler-sized caller/scope-owned storage and explicitly allocated tasks. Exact task representation and movement remain undecided. Cancellation uses the cooperative completion policy in ADR 0016.

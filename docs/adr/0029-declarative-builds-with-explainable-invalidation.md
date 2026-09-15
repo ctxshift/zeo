@@ -1,0 +1,3 @@
+# Use TOML configuration and explainable build dependencies
+
+Use a declarative TOML manifest for package/dependency/target/profile configuration and optional language-written build steps declaring file/tool/environment inputs and outputs. Cacheable steps require enforced or validated controlled execution; tools requiring uncontrolled host access explicitly opt out of step caching, while identical outputs can preserve downstream reuse. Accept those constraints to preserve reliable reuse across generated assets and native tools. A build-explanation mode identifies the changed dependency behind rechecking, C regeneration, object compilation, or linking; the companion build document proposes schema and command syntax.
