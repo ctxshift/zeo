@@ -24,6 +24,9 @@ The [Zeo extension](editors/vscode/README.md) adds syntax highlighting, comment
 toggling, and bracket support for `.zeo` files. Its README covers building and
 installing a local VSIX. It runs without Node or a Zeo compiler installation.
 
+A [bundled language server is planned](docs/language-server.md), starting with
+live diagnostics and followed by navigation, completion, rename, and quick fixes.
+
 ## Toolchain
 
 | Component | Bootstrap version |

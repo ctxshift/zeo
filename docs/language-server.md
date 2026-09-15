@@ -1,0 +1,124 @@
+# Language server plan
+
+## Status and scope
+
+Planned work requested for the Zeo VS Code extension. The current extension
+provides TextMate highlighting and bracket/comment support only. No language
+server is implemented yet. This document describes the implementation direction;
+Bees holds the work breakdown and dependencies.
+
+The first usable release adds diagnostics for unsaved `.zeo` files. Later slices
+add navigation, completion, safe edits, and semantic highlighting. Keep the
+existing grammar available while analysis starts, fails, or is disabled.
+
+## Architecture
+
+Ship a native Rust executable named `zeo-lsp` with the extension. A small
+TypeScript client uses `vscode-languageclient` to start it over standard input
+and output. Use standard Language Server Protocol messages so other editors
+can use the same server. This follows VS Code's documented
+[client/server extension architecture](https://code.visualstudio.com/api/language-extensions/language-server-extension-guide).
+
+Both the CLI and server use one Rust compiler library. Keep protocol handling
+outside the parser, type checker, ownership checker, and comptime evaluator.
+The analysis API accepts a source snapshot and explicit project/target settings,
+and returns diagnostics and available semantic information. It must not require
+C emission, native compilation, or linking. Do not duplicate language rules in
+TypeScript or launch a full build on every keystroke.
+
+The server is a separate binary so its lifecycle and protocol can evolve without
+changing the compiler CLI. Initially use one server per workspace folder, with
+analysis sessions keyed by package, selected target, and configuration. A loose
+file uses its directory for import resolution, matching current CLI behavior.
+Choose and pin a maintained Rust LSP transport library during implementation,
+checking compatibility with the repository's Rust toolchain then.
+
+## Compiler preparation
+
+Current interfaces provide a useful starting point:
+
+- `src/project.rs` loads modules and sources from disk. Introduce a source provider
+  that combines disk content with versioned editor buffers, including unsaved
+  sibling modules. Never save a buffer merely to analyze it.
+- `src/check.rs` exposes checking but returns either a program or a failure.
+  Preserve useful declarations and resolutions from incomplete or invalid files
+  for navigation and completion; mark unavailable information explicitly.
+- `src/diagnostics.rs` already records byte ranges, related locations, codes,
+  notes, and suggested edits. Map those byte ranges from the exact analyzed
+  snapshot to LSP positions; terminal display columns are not protocol positions.
+- `src/comptime/config.rs` uses process-global `OnceLock` settings. Move settings
+  and evaluation state into analysis sessions so projects with different targets
+  and declared inputs cannot contaminate one another.
+
+Start with debounced project analysis and immutable snapshots. Add dependency
+tracking and incremental reuse where measurements justify them. Unsaved results
+must not populate the CLI's persistent build cache. Preserve compiler diagnostics
+for saved files under the same configuration, subject to documented editor
+resource limits and unavailable dependencies.
+
+## Document and workspace behavior
+
+Use LSP initialization, shutdown, document synchronization, and capability
+negotiation. Begin with full document synchronization and push diagnostics;
+incremental synchronization can follow. Negotiate position encoding with UTF-16
+as the baseline. See the [LSP specification](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/).
+
+Track document versions and dependency revisions. Cancel superseded work and
+discard results if any analyzed input changed. Clear obsolete diagnostics on
+fixes, file deletion, project removal, and ownership changes. Closing a buffer
+restores disk content and triggers dependent analysis. Watch `.zeo` membership,
+manifests, lockfiles, and declared comptime inputs. Handle URI escaping, Windows
+paths, CRLF, non-ASCII text, and unsaved/untitled documents explicitly; untitled
+files receive local analysis until they have a resolvable project location.
+
+Expose project/target selection instead of guessing when several manifest targets
+exist. Resolve locally available locked dependencies without fetching packages or
+modifying the lockfile. Report missing dependencies as project diagnostics.
+Apply configured comptime step, memory, and time limits, with cancellation checks;
+do not execute host build steps or native programs during background analysis.
+
+In an untrusted workspace, retain lexical highlighting and disable native server
+startup until trust is granted. Treat an optional custom server path as a trusted
+user setting, not something a repository can silently use to launch a program.
+
+## Delivery slices
+
+| Slice | Deliverable and acceptance |
+| --- | --- |
+| Shared analysis | Library used by CLI and server; source overlays; session-local configuration; saved-source diagnostic parity; two sessions with different targets remain isolated. |
+| Live diagnostics | LSP lifecycle and versioned documents; syntax/type/ownership errors, related ranges and clearing; stale results never replace newer ones; no C toolchain or output files required. |
+| VS Code integration | Bundle and launch the matching server; diagnostics work immediately after VSIX installation; bounded restart handling, output log, enable/disable setting, trust handling, and grammar fallback. |
+| Navigation | Hover types/signatures, definition, document/workspace symbols; use resolved symbol identity and visibility across modules, aliases, generics and generated declarations. |
+| Completion and rename | Context-aware completion, references, and versioned rename edits; respect lexical scope and visibility; reject ambiguous or incomplete rename results and protect read-only dependencies. |
+| Fixes and semantic tokens | Offer validated compiler suggestions as code actions; require user choice for tentative fixes; semantic tokens supplement grammar scopes; generated code points to its source schema/builder when no editable source exists. |
+| Release validation | Test native packages on supported hosts, remote extension hosts, lifecycle recovery, Unicode, cancellation, and responsiveness; publish a support matrix and reproducible packaging commands. |
+
+The first usable milestone is the first three slices. The full editor milestone
+includes all slices. Generated/specialized declarations need origin mapping;
+never return a nonexistent generated file or a misleading source edit.
+
+## Packaging and verification
+
+Begin with Windows x64, the current desktop development host. Add Linux x64
+(including WSL/remote extension hosts) and macOS binaries only after their native
+builds and extension smoke tests pass. Select the binary for the extension host's
+OS/architecture, which may differ from the UI machine. For each supported host,
+ship a matching platform VSIX containing the server and bundled client code;
+unsupported hosts retain highlighting with a clear status message.
+
+Installing a supported VSIX must not require Rust, Cargo, Node, a C compiler,
+or an activation-time download. VS Code supplies the client's JavaScript runtime.
+Developers keep Rust/Node and added tools pinned through mise and lockfiles.
+Version client and server together and diagnose incompatible custom binaries.
+
+Required checks include compiler-library parity, protocol transcript tests,
+multi-file unsaved edits, multi-root isolation, stale-result races, Unicode/CRLF
+ranges, rename collisions, quick-fix version checks, and clean-host VSIX tests.
+Use the repository examples plus intentionally incomplete editing fixtures.
+Record cold-start time, edit-to-diagnostic latency, cancellation latency, and
+memory on a stated corpus before setting performance budgets. Integrate the
+new checks into the development/precommit tasks as each slice lands.
+
+A Zeo-written server can replace the Rust implementation after the self-hosting
+compiler library is ready. The editor-facing protocol and source contracts should
+remain stable through that transition.

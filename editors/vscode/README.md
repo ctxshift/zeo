@@ -8,6 +8,10 @@ compile-time generation, builtin types, numeric literals, and comments. Colors
 come from your VS Code theme. This extension provides lexical highlighting;
 compiler diagnostics, completion, and navigation need a future language server.
 
+The [language server plan](../../docs/language-server.md) describes a bundled Rust
+server sharing the compiler's analysis, starting with diagnostics for unsaved
+files. This is planned support; the current extension provides highlighting only.
+
 ## Install
 
 Build the VSIX using the commands below, then run:
