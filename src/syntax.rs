@@ -1,30 +1,4 @@
-use std::path::Path;
-
-#[derive(Debug)]
-pub struct Diagnostic {
-    pub offset: usize,
-    pub message: String,
-}
-
-impl Diagnostic {
-    pub fn new(offset: usize, message: impl Into<String>) -> Self {
-        Self {
-            offset,
-            message: message.into(),
-        }
-    }
-
-    pub fn render(&self, path: &Path, source: &str) -> String {
-        let before = &source[..self.offset];
-        let line = before.bytes().filter(|&byte| byte == b'\n').count() + 1;
-        let column = before.rsplit('\n').next().unwrap().chars().count() + 1;
-        format!(
-            "{}:{line}:{column}: error: {}",
-            path.display(),
-            self.message
-        )
-    }
-}
+pub use crate::diagnostics::Diagnostic;
 
 pub type Result<T> = std::result::Result<T, Diagnostic>;
 
@@ -32,6 +6,7 @@ pub type Result<T> = std::result::Result<T, Diagnostic>;
 pub struct Token {
     pub text: String,
     pub offset: usize,
+    pub end: usize,
 }
 
 pub struct Function {
@@ -80,6 +55,19 @@ pub struct Expression {
     pub kind: ExpressionKind,
 }
 
+impl Expression {
+    pub fn span(&self) -> std::ops::Range<usize> {
+        match &self.kind {
+            ExpressionKind::Binary(left, right) | ExpressionKind::Assign(left, right) => {
+                left.span().start..right.span().end
+            }
+            ExpressionKind::Call(callee, _) => callee.span().start..self.token.end,
+            ExpressionKind::Not(inner) => self.token.offset..inner.span().end,
+            _ => self.token.offset..self.token.end,
+        }
+    }
+}
+
 pub enum ExpressionKind {
     Literal,
     Name,
@@ -90,64 +78,86 @@ pub enum ExpressionKind {
     Assign(Box<Expression>, Box<Expression>),
 }
 
-pub fn parse(source: &str) -> Result<Unit> {
+pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
     let mut parser = Parser {
-        tokens: lex(source)?,
+        tokens: lex(source).map_err(|error| vec![error])?,
         index: 0,
     };
     let mut functions = Vec::new();
     let mut imports = Vec::new();
+    let mut errors = Vec::new();
     while !parser.at("") {
-        if parser.at("use") {
-            parser.take();
-            let path = parser.path()?;
-            let alias = if parser.at("as") {
+        let start = parser.index;
+        let result = (|| -> Result<()> {
+            if parser.at("use") {
                 parser.take();
-                parser.name()?
+                let path = parser.path()?;
+                let alias = if parser.at("as") {
+                    parser.take();
+                    parser.name()?
+                } else {
+                    Token {
+                        text: path.text.rsplit('.').next().unwrap().into(),
+                        offset: parser.tokens[parser.index - 1].offset,
+                        end: path.end,
+                    }
+                };
+                parser.expect(";")?;
+                imports.push(Import { path, alias });
+                return Ok(());
+            }
+            let visibility = if parser.at("pub") {
+                parser.take();
+                Visibility::Public
+            } else if parser.at("private") {
+                parser.take();
+                Visibility::Private
             } else {
-                Token {
-                    text: path.text.rsplit('.').next().unwrap().into(),
-                    offset: path.offset,
-                }
+                Visibility::Module
             };
-            parser.expect(";")?;
-            imports.push(Import { path, alias });
-            continue;
-        }
-        let visibility = if parser.at("pub") {
-            parser.take();
-            Visibility::Public
-        } else if parser.at("private") {
-            parser.take();
-            Visibility::Private
-        } else {
-            Visibility::Module
-        };
-        parser.expect("fn")?;
-        let name = parser.name()?;
-        parser.expect("(")?;
-        let mut parameters = Vec::new();
-        while !parser.at(")") {
+            parser.expect("fn")?;
             let name = parser.name()?;
-            parser.expect(":")?;
-            parameters.push((name, parser.take()));
-            if !parser.comma()? {
+            parser.expect("(")?;
+            let mut parameters = Vec::new();
+            while !parser.at(")") {
+                let name = parser.name()?;
+                parser.expect(":")?;
+                parameters.push((name, parser.take()));
+                if !parser.comma()? {
+                    break;
+                }
+            }
+            parser.expect(")")?;
+            parser.expect("->")?;
+            let result = parser.take();
+            let body = parser.block()?;
+            functions.push(Function {
+                name,
+                visibility,
+                parameters,
+                result,
+                body,
+            });
+            Ok(())
+        })();
+        if let Err(error) = result {
+            errors.push(error);
+            if errors.len() == crate::diagnostics::LIMIT {
                 break;
             }
+            if parser.index == start {
+                parser.take();
+            }
+            while !parser.at("") && !parser.at("fn") && !parser.at("pub") && !parser.at("private") {
+                parser.take();
+            }
         }
-        parser.expect(")")?;
-        parser.expect("->")?;
-        let result = parser.take();
-        let body = parser.block()?;
-        functions.push(Function {
-            name,
-            visibility,
-            parameters,
-            result,
-            body,
-        });
     }
-    Ok(Unit { imports, functions })
+    if errors.is_empty() {
+        Ok(Unit { imports, functions })
+    } else {
+        Err(errors)
+    }
 }
 
 fn lex(source: &str) -> Result<Vec<Token>> {
@@ -165,10 +175,11 @@ fn lex(source: &str) -> Result<Vec<Token>> {
             continue;
         }
         if rest.starts_with("/*") {
-            offset += rest
-                .find("*/")
-                .ok_or_else(|| Diagnostic::new(offset, "unterminated comment"))?
-                + 2;
+            offset += rest.find("*/").ok_or_else(|| {
+                Diagnostic::new(offset, "unterminated comment")
+                    .end(source.len())
+                    .note("Close this comment with */.")
+            })? + 2;
             continue;
         }
         let length = if byte.is_ascii_alphanumeric() || byte == b'_' {
@@ -188,12 +199,14 @@ fn lex(source: &str) -> Result<Vec<Token>> {
         tokens.push(Token {
             text: rest[..length].into(),
             offset,
+            end: offset + length,
         });
         offset += length;
     }
     tokens.push(Token {
         text: String::new(),
         offset: source.len(),
+        end: source.len(),
     });
     Ok(tokens)
 }
@@ -209,7 +222,9 @@ impl Parser {
         while self.at(".") {
             self.take();
             name.text.push('.');
-            name.text.push_str(&self.name()?.text);
+            let next = self.name()?;
+            name.text.push_str(&next.text);
+            name.end = next.end;
         }
         Ok(name)
     }
@@ -229,10 +244,17 @@ impl Parser {
         if self.at(text) {
             Ok(self.take())
         } else {
-            Err(Diagnostic::new(
-                self.tokens[self.index].offset,
-                format!("expected '{text}'"),
-            ))
+            let mut diagnostic =
+                Diagnostic::new(self.tokens[self.index].offset, format!("expected '{text}'"))
+                    .end(self.tokens[self.index].end);
+            if text == ";" && self.at("}") {
+                diagnostic = diagnostic.insertion(
+                    self.tokens[self.index].offset,
+                    ";",
+                    "Insert the required ';' before this closing brace.",
+                );
+            }
+            Err(diagnostic)
         }
     }
 
@@ -245,7 +267,7 @@ impl Parser {
         {
             Ok(token)
         } else {
-            Err(Diagnostic::new(token.offset, "expected identifier"))
+            Err(Diagnostic::new(token.offset, "expected identifier").end(token.end))
         }
     }
     fn comma(&mut self) -> Result<bool> {
@@ -394,12 +416,13 @@ impl Parser {
                     token: Token {
                         text: format!("-{}", number.text),
                         offset: token.offset,
+                        end: number.end,
                     },
                     kind: ExpressionKind::Literal,
                 }
             }
             "(" => {
-                let inner = if self.at(")") {
+                let mut inner = if self.at(")") {
                     Expression {
                         token,
                         kind: ExpressionKind::Void,
@@ -407,7 +430,10 @@ impl Parser {
                 } else {
                     self.expression(0)?
                 };
-                self.expect(")")?;
+                let close = self.expect(")")?;
+                if matches!(inner.kind, ExpressionKind::Void) {
+                    inner.token.end = close.end;
+                }
                 inner
             }
             "true" | "false" => Expression {
@@ -426,17 +452,19 @@ impl Parser {
                     kind: ExpressionKind::Name,
                 }
             }
-            _ => return Err(Diagnostic::new(token.offset, "expected expression")),
+            _ => return Err(Diagnostic::new(token.offset, "expected expression").end(token.end)),
         };
         if matches!(expression.kind, ExpressionKind::Name) {
             while self.at(".") {
                 self.take();
                 expression.token.text.push('.');
-                expression.token.text.push_str(&self.name()?.text);
+                let next = self.name()?;
+                expression.token.text.push_str(&next.text);
+                expression.token.end = next.end;
             }
         }
         while self.at("(") {
-            let token = self.take();
+            let mut token = self.take();
             let mut arguments = Vec::new();
             while !self.at(")") {
                 arguments.push(self.expression(0)?);
@@ -444,7 +472,7 @@ impl Parser {
                     break;
                 }
             }
-            self.expect(")")?;
+            token.end = self.expect(")")?.end;
             expression = Expression {
                 token,
                 kind: ExpressionKind::Call(Box::new(expression), arguments),

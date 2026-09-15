@@ -11,6 +11,7 @@ pub struct Cache {
     pub root: PathBuf,
     _lock: File,
     explain: bool,
+    explain_stdout: bool,
     compiler: String,
 }
 
@@ -21,7 +22,7 @@ struct Checked {
 }
 
 impl Cache {
-    pub fn open(root: &Path, explain: bool) -> Result<Self, String> {
+    pub fn open(root: &Path, explain: bool, explain_stdout: bool) -> Result<Self, String> {
         let root = std::path::absolute(root).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
         let lock = OpenOptions::new()
@@ -40,15 +41,23 @@ impl Cache {
             root,
             _lock: lock,
             explain,
+            explain_stdout,
             compiler: fingerprint::file(&std::env::current_exe().map_err(|e| e.to_string())?)?,
         })
     }
     pub fn report(&self, message: impl AsRef<str>) {
         if self.explain {
-            eprintln!("{}", message.as_ref());
+            if self.explain_stdout {
+                println!("{}", message.as_ref());
+            } else {
+                eprintln!("{}", message.as_ref());
+            }
         }
     }
-    pub fn checked(&self, project: &Project) -> Result<check::Program, String> {
+    pub fn checked(
+        &self,
+        project: &Project,
+    ) -> Result<check::Program, crate::diagnostics::Failure> {
         self.observe(
             "check",
             &[

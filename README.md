@@ -228,6 +228,43 @@ types are not implemented yet; they will use these package-qualified identities
 when their language slices land. Native symbols and artifact filenames use stable
 SHA-256 encodings of logical declaration identities, independent of cache paths.
 
+### Source diagnostics
+
+The diagnostic slice (`lang-57`) provides source highlights, actual/expected
+types, related declarations, and repair guidance. For example, returning `true`
+from an `i32` function highlights `true` and points back to the declared `i32`
+return type. Argument mismatches point to the parameter declaration, including
+across files. Duplicate and visibility errors retain their earlier declarations.
+
+Use `--diagnostic-format=json` for one JSON object on stderr containing a
+`diagnostics` array. Human-readable output is the default; both formats use the
+same diagnostic records. With JSON diagnostics, `--explain` writes build reasons
+to stdout so stderr remains valid JSON. Successful commands produce no diagnostic
+object. Source syntax, resolution, and type errors use `E0001`, `E0201`–`E0203`,
+and `E0301`–`E0302`; setup, filesystem, configuration, and foreign compiler errors
+use `E9000` and retain their original details.
+
+Each source range has a path, zero-based UTF-8 `byte_start`/`byte_end` (end
+exclusive), one-based Unicode-scalar line/column positions, and rendered snippet
+data. CRLF bytes remain part of offsets; terminal snippets expand tabs at four
+columns and account for Unicode character width. Multiline highlights retain
+their full range while showing at most four source lines. Empty EOF ranges render
+as insertion carets. Qualified names preserve spans across whitespace/comments.
+
+Suggestions include explicit applicability. An unambiguous missing semicolon
+before `}` is `machine-applicable`; tests apply that edit and compile/run the
+repaired program. Nearby-name replacements are `maybe-incorrect`, because the
+compiler cannot know which declaration was intended. Compilation never applies
+edits. Other repair notes are advice, including when mutable locals are needed.
+
+Recovery stops at function boundaries, reports at most one semantic error per
+body, and caps a report at 20 errors. Invalid signatures prevent dependent body
+checking; malformed files prevent semantic checking of that module. Independent
+functions and source files retain deterministic declaration order. Lexing stops
+at its first error per file. These bounds suppress errors caused by guessed types
+or invalid earlier bindings. Errors are never cached; snippets and explanations
+are constructed from the current source snapshot when an error occurs.
+
 ## Implemented source subset
 
 The [source grammar](docs/source-grammar.md) supplies the spellings. This

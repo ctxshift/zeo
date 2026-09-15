@@ -18,10 +18,10 @@ impl Type {
             "bool" => Ok(Self::Bool),
             "i32" => Ok(Self::I32),
             "void" => Ok(Self::Void),
-            _ => Err(Diagnostic::new(
-                token.offset,
-                format!("unsupported type '{}'", token.text),
-            )),
+            _ => Err(
+                Diagnostic::new(token.offset, format!("unsupported type '{}'", token.text))
+                    .end(token.end),
+            ),
         }
     }
 
@@ -86,6 +86,9 @@ struct Signature {
     id: usize,
     parameters: Vec<Type>,
     result: Type,
+    file: usize,
+    offset: usize,
+    parameter_offsets: Vec<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -93,18 +96,22 @@ struct Binding {
     id: usize,
     ty: Type,
     mutable: bool,
+    offset: usize,
+    type_offset: usize,
 }
 
 struct Checker<'a> {
+    project: &'a Project,
     signatures: &'a HashMap<String, Signature>,
-    forbidden: &'a HashMap<String, String>,
+    forbidden: &'a HashMap<String, (String, usize, usize, String)>,
     scopes: Vec<HashMap<String, Binding>>,
     next_local: usize,
     result: Type,
+    result_offset: usize,
     loops: usize,
 }
 
-pub fn check(project: &Project) -> std::result::Result<Program, String> {
+pub fn check(project: &Project) -> std::result::Result<Program, crate::diagnostics::Failure> {
     let declarations: Vec<_> = project
         .sources
         .iter()
@@ -120,6 +127,7 @@ pub fn check(project: &Project) -> std::result::Result<Program, String> {
     let mut signatures = Vec::new();
     let mut shared = HashMap::new();
     let mut local = HashMap::new();
+    let mut failures = crate::diagnostics::Failure::default();
     for (id, &(file, function)) in declarations.iter().enumerate() {
         let source = &project.sources[file];
         let result = (|| -> Result<Signature> {
@@ -128,7 +136,7 @@ pub fn check(project: &Project) -> std::result::Result<Program, String> {
                 shared.insert((source.module.clone(), function.name.text.clone()), (file, function.name.offset))
             } else { None });
             if let Some((earlier_file, earlier_offset)) = previous {
-                return Err(Diagnostic::new(function.name.offset, format!("duplicate function '{}'; each scope permits one declaration with this name\nnote: {}: first declared here", function.name.text, project.sources[earlier_file].location(earlier_offset))));
+                return Err(Diagnostic::new(function.name.offset, format!("duplicate function '{}'; each scope permits one declaration with this name", function.name.text)).code("E0202").related(project.sources[earlier_file].label(earlier_offset, "first declared here")));
             }
             let mut parameters = Vec::new();
             for (_, token) in &function.parameters {
@@ -145,10 +153,22 @@ pub fn check(project: &Project) -> std::result::Result<Program, String> {
                 id,
                 parameters,
                 result: Type::parse(&function.result)?,
+                file,
+                offset: function.name.offset,
+                parameter_offsets: function.parameters.iter().map(|(_, ty)| ty.offset).collect(),
             })
         })()
-        .map_err(|e| source.diagnostic(e))?;
-        signatures.push(result);
+        .map_err(|e| source.diagnostic(e.default_code("E0302")));
+        match result {
+            Ok(signature) => signatures.push(signature),
+            Err(error) => failures.append(error),
+        }
+        if failures.diagnostics.len() == crate::diagnostics::LIMIT {
+            break;
+        }
+    }
+    if !failures.diagnostics.is_empty() {
+        return Err(failures);
     }
     let entries: Vec<_> = declarations
         .iter()
@@ -193,7 +213,7 @@ pub fn check(project: &Project) -> std::result::Result<Program, String> {
                     if !private || other_file == file {
                         visible.insert(other.name.text.clone(), signatures[id].clone());
                     } else {
-                        forbidden.insert(other.name.text.clone(), format!("function '{}' is not visible: file-private functions can only be called from their defining file\nnote: {}: private function declared here", other.name.text, project.sources[other_file].location(other.name.offset)));
+                        forbidden.insert(other.name.text.clone(), (format!("function '{}' is not visible: file-private functions can only be called from their defining file", other.name.text), other_file, other.name.offset, "private function declared here".into()));
                     }
                 }
                 for import in &source.unit.imports {
@@ -202,7 +222,7 @@ pub fn check(project: &Project) -> std::result::Result<Program, String> {
                         if other.visibility == Visibility::Public {
                             visible.insert(name, signatures[id].clone());
                         } else {
-                            forbidden.insert(name.clone(), format!("function '{name}' is not visible: only public functions can be called across modules\nnote: {}: {} function declared here", project.sources[other_file].location(other.name.offset), if private { "file-private" } else { "module-visible" }));
+                            forbidden.insert(name.clone(), (format!("function '{name}' is not visible: only public functions can be called across modules"), other_file, other.name.offset, format!("{} function declared here", if private { "file-private" } else { "module-visible" })));
                         }
                     }
                 }
@@ -211,16 +231,18 @@ pub fn check(project: &Project) -> std::result::Result<Program, String> {
         let signature = &visible[&function.name.text];
         let body = (|| -> Result<Function> {
             let mut checker = Checker {
+                project,
                 signatures: &visible,
                 forbidden: &forbidden,
                 scopes: vec![HashMap::new()],
                 next_local: 0,
                 result: signature.result,
+                result_offset: function.result.offset,
                 loops: 0,
             };
             let mut parameters = Vec::new();
-            for ((name, _), &ty) in function.parameters.iter().zip(&signature.parameters) {
-                parameters.push((checker.bind(name, ty, false)?, ty));
+            for ((name, token), &ty) in function.parameters.iter().zip(&signature.parameters) {
+                parameters.push((checker.bind(name, ty, false, token.offset)?, ty));
             }
             let (body, returns) = checker.statements(&function.body)?;
             if signature.result != Type::Void && !returns {
@@ -247,8 +269,17 @@ pub fn check(project: &Project) -> std::result::Result<Program, String> {
                 body,
             })
         })()
-        .map_err(|e| source.diagnostic(e))?;
-        checked.push(body);
+        .map_err(|e| source.diagnostic(e.default_code("E0302")));
+        match body {
+            Ok(body) => checked.push(body),
+            Err(error) => failures.append(error),
+        }
+        if failures.diagnostics.len() == crate::diagnostics::LIMIT {
+            break;
+        }
+    }
+    if !failures.diagnostics.is_empty() {
+        return Err(failures);
     }
     Ok(Program {
         functions: checked,
@@ -257,17 +288,68 @@ pub fn check(project: &Project) -> std::result::Result<Program, String> {
 }
 
 impl Checker<'_> {
-    fn bind(&mut self, name: &Token, ty: Type, mutable: bool) -> Result<usize> {
-        let scope = self.scopes.last_mut().unwrap();
-        if scope.contains_key(&name.text) {
-            return Err(Diagnostic::new(
-                name.offset,
-                "duplicate binding in this scope",
+    fn unknown<'a>(
+        &self,
+        token: &Token,
+        kind: &str,
+        names: impl Iterator<Item = &'a str>,
+    ) -> Diagnostic {
+        let mut diagnostic =
+            Diagnostic::new(token.offset, format!("unknown {kind} '{}'", token.text))
+                .end(token.end)
+                .code("E0201");
+        let mut candidates: Vec<_> = names
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .filter_map(|name| {
+                if token.text.len() > 128 || name.len() > 128 {
+                    return None;
+                }
+                let distance = edit_distance(&token.text, name);
+                (distance <= 2).then_some((distance, name))
+            })
+            .collect();
+        candidates.sort();
+        if let Some(&(distance, name)) = candidates.first()
+            && candidates.get(1).is_none_or(|next| next.0 > distance)
+        {
+            diagnostic = diagnostic.suggestion(
+                token.offset,
+                token.end,
+                name,
+                &format!(
+                    "If you meant '{name}', replace '{}' with '{name}'.",
+                    token.text
+                ),
+            );
+        } else {
+            diagnostic = diagnostic.note(format!(
+                "Check the spelling and ensure the {kind} is declared and visible in this scope."
             ));
+        }
+        diagnostic
+    }
+    fn bind(&mut self, name: &Token, ty: Type, mutable: bool, type_offset: usize) -> Result<usize> {
+        let scope = self.scopes.last_mut().unwrap();
+        if let Some(previous) = scope.get(&name.text) {
+            return Err(
+                Diagnostic::new(name.offset, "duplicate binding in this scope")
+                    .code("E0202")
+                    .local(previous.offset, "first binding declared here"),
+            );
         }
         let id = self.next_local;
         self.next_local += 1;
-        scope.insert(name.text.clone(), Binding { id, ty, mutable });
+        scope.insert(
+            name.text.clone(),
+            Binding {
+                id,
+                ty,
+                mutable,
+                offset: name.offset,
+                type_offset,
+            },
+        );
         Ok(id)
     }
 
@@ -297,6 +379,7 @@ impl Checker<'_> {
                     ty,
                     value,
                 } => {
+                    let value_span = value.span();
                     let value = self.expression(value)?;
                     if value.ty == Type::Void {
                         return Err(Diagnostic::new(
@@ -305,11 +388,23 @@ impl Checker<'_> {
                         ));
                     }
                     if let Some(token) = ty {
-                        require(value.ty, Type::parse(token)?, token.offset)?;
+                        require(value.ty, Type::parse(token)?, value_span)
+                            .map_err(|e| e.local(token.offset, "binding type declared here"))?;
                     }
-                    Statement::Local(self.bind(name, value.ty, *mutable)?, value)
+                    Statement::Local(
+                        self.bind(
+                            name,
+                            value.ty,
+                            *mutable,
+                            ty.as_ref().map_or(name.offset, |token| token.offset),
+                        )?,
+                        value,
+                    )
                 }
                 S::Return(token, value) => {
+                    let value_span = value
+                        .as_ref()
+                        .map_or(token.offset..token.end, |value| value.span());
                     let value = value
                         .as_ref()
                         .map(|value| self.expression(value))
@@ -317,8 +412,9 @@ impl Checker<'_> {
                     require(
                         value.as_ref().map_or(Type::Void, |value| value.ty),
                         self.result,
-                        token.offset,
-                    )?;
+                        value_span,
+                    )
+                    .map_err(|e| e.local(self.result_offset, "return type declared here"))?;
                     exits = true;
                     Statement::Return(value)
                 }
@@ -360,7 +456,7 @@ impl Checker<'_> {
 
     fn condition(&mut self, value: &syntax::Expression) -> Result<Expression> {
         let checked = self.expression(value)?;
-        require(checked.ty, Type::Bool, value.token.offset)?;
+        require(checked.ty, Type::Bool, value.span())?;
         Ok(checked)
     }
 
@@ -369,12 +465,23 @@ impl Checker<'_> {
         let (ty, kind) = match &value.kind {
             E::Literal => match value.token.text.as_str() {
                 "true" | "false" => (Type::Bool, ExpressionKind::Bool(value.token.text == "true")),
-                text => (Type::I32, ExpressionKind::Integer(integer(text, offset)?)),
+                text => (
+                    Type::I32,
+                    ExpressionKind::Integer(
+                        integer(text, offset).map_err(|error| error.end(value.token.end))?,
+                    ),
+                ),
             },
             E::Void => (Type::Void, ExpressionKind::Void),
             E::Name => {
                 let binding = self.lookup(&value.token).ok_or_else(|| {
-                    Diagnostic::new(offset, format!("unknown binding '{}'", value.token.text))
+                    self.unknown(
+                        &value.token,
+                        "binding",
+                        self.scopes
+                            .iter()
+                            .flat_map(|scope| scope.keys().map(String::as_str)),
+                    )
                 })?;
                 (binding.ty, ExpressionKind::Local(binding.id))
             }
@@ -383,18 +490,26 @@ impl Checker<'_> {
                 ExpressionKind::Not(Box::new(self.condition(inner)?)),
             ),
             E::Binary(left, right) => {
+                let left_span = left.span();
+                let right_span = right.span();
                 let left = self.expression(left)?;
                 let right = self.expression(right)?;
                 let op = &value.token.text;
                 match op.as_str() {
                     "&&" | "||" => {
-                        require(left.ty, Type::Bool, offset)?;
-                        require(right.ty, Type::Bool, offset)?;
+                        require(left.ty, Type::Bool, left_span)?;
+                        require(right.ty, Type::Bool, right_span)?;
                     }
-                    "==" | "!=" if left.ty != Type::Void => require(right.ty, left.ty, offset)?,
+                    "==" | "!=" if left.ty != Type::Void => require(right.ty, left.ty, right_span)
+                        .map_err(|e| {
+                            e.local(
+                                left_span.start,
+                                "left operand establishes the comparison type",
+                            )
+                        })?,
                     "<" | "<=" | ">" | ">=" => {
-                        require(left.ty, Type::I32, offset)?;
-                        require(right.ty, Type::I32, offset)?;
+                        require(left.ty, Type::I32, left_span)?;
+                        require(right.ty, Type::I32, right_span)?;
                     }
                     _ => return Err(Diagnostic::new(offset, "cannot compare void values")),
                 }
@@ -409,22 +524,30 @@ impl Checker<'_> {
                         .lookup(&Token {
                             text: callee.token.text.split('.').next().unwrap().into(),
                             offset: callee.token.offset,
+                            end: callee.token.end,
                         })
                         .is_some()
                 {
-                    return Err(Diagnostic::new(
-                        callee.token.offset,
-                        "expected a function name",
-                    ));
+                    return Err(
+                        Diagnostic::new(callee.token.offset, "expected a function name")
+                            .end(callee.token.end),
+                    );
                 }
                 let signature = self.signatures.get(&callee.token.text).ok_or_else(|| {
-                    Diagnostic::new(
-                        callee.token.offset,
-                        self.forbidden
-                            .get(&callee.token.text)
-                            .cloned()
-                            .unwrap_or_else(|| format!("unknown function '{}'", callee.token.text)),
-                    )
+                    if let Some((message, file, offset, label)) =
+                        self.forbidden.get(&callee.token.text)
+                    {
+                        Diagnostic::new(callee.token.offset, message.clone())
+                            .end(callee.token.end)
+                            .code("E0203")
+                            .related(self.project.sources[*file].label(*offset, label))
+                    } else {
+                        self.unknown(
+                            &callee.token,
+                            "function",
+                            self.signatures.keys().map(String::as_str),
+                        )
+                    }
                 })?;
                 if arguments.len() != signature.parameters.len() {
                     return Err(Diagnostic::new(
@@ -434,12 +557,24 @@ impl Checker<'_> {
                             signature.parameters.len(),
                             arguments.len()
                         ),
+                    )
+                    .code("E0302")
+                    .related(
+                        self.project.sources[signature.file]
+                            .label(signature.offset, "function declared here"),
                     ));
                 }
                 let mut checked = Vec::new();
-                for (argument, &ty) in arguments.iter().zip(&signature.parameters) {
+                for (index, (argument, &ty)) in
+                    arguments.iter().zip(&signature.parameters).enumerate()
+                {
                     let value = self.expression(argument)?;
-                    require(value.ty, ty, argument.token.offset)?;
+                    require(value.ty, ty, argument.span()).map_err(|e| {
+                        e.related(self.project.sources[signature.file].label(
+                            signature.parameter_offsets[index],
+                            "parameter type declared here",
+                        ))
+                    })?;
                     checked.push(value);
                 }
                 (
@@ -454,17 +589,24 @@ impl Checker<'_> {
                         "assignment requires a mutable binding",
                     ));
                 }
-                let binding = self
-                    .lookup(&target.token)
-                    .ok_or_else(|| Diagnostic::new(target.token.offset, "unknown binding"))?;
+                let binding = self.lookup(&target.token).ok_or_else(|| {
+                    self.unknown(
+                        &target.token,
+                        "binding",
+                        self.scopes
+                            .iter()
+                            .flat_map(|scope| scope.keys().map(String::as_str)),
+                    )
+                })?;
                 if !binding.mutable {
                     return Err(Diagnostic::new(
                         target.token.offset,
                         "cannot assign to a const binding or parameter",
-                    ));
+                    ).code("E0302").local(binding.offset, "immutable binding declared here").note("If this value is intended to change, declare a mutable local with var; parameters cannot be reassigned."));
                 }
                 let checked = self.expression(value)?;
-                require(checked.ty, binding.ty, value.token.offset)?;
+                require(checked.ty, binding.ty, value.span())
+                    .map_err(|e| e.local(binding.type_offset, "binding type established here"))?;
                 (
                     Type::Void,
                     ExpressionKind::Assign(binding.id, Box::new(checked)),
@@ -475,14 +617,32 @@ impl Checker<'_> {
     }
 }
 
-fn require(actual: Type, expected: Type, offset: usize) -> Result<()> {
+fn edit_distance(left: &str, right: &str) -> usize {
+    let mut row: Vec<_> = (0..=right.len()).collect();
+    for (i, a) in left.bytes().enumerate() {
+        let mut previous = row[0];
+        row[0] = i + 1;
+        for (j, b) in right.bytes().enumerate() {
+            let old = row[j + 1];
+            row[j + 1] = (previous + usize::from(a != b))
+                .min(row[j] + 1)
+                .min(old + 1);
+            previous = old;
+        }
+    }
+    row[right.len()]
+}
+
+fn require(actual: Type, expected: Type, span: std::ops::Range<usize>) -> Result<()> {
     if actual == expected {
         Ok(())
     } else {
         Err(Diagnostic::new(
-            offset,
+            span.start,
             format!("expected {}, found {}", expected.name(), actual.name()),
-        ))
+        )
+        .end(span.end)
+        .code("E0301"))
     }
 }
 

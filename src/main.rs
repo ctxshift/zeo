@@ -2,6 +2,7 @@ mod c;
 mod cache;
 mod check;
 mod config;
+mod diagnostics;
 mod fingerprint;
 mod packages;
 mod project;
@@ -11,13 +12,27 @@ mod toolchain;
 use std::path::{Path, PathBuf};
 
 fn main() {
-    if let Err(message) = run() {
-        eprintln!("{message}");
+    if let Err(failure) = run() {
+        if json_diagnostics() {
+            eprintln!(
+                "{}",
+                serde_json::to_string(&failure).expect("diagnostic serialization")
+            );
+        } else {
+            eprintln!("{}", failure.render());
+        }
         std::process::exit(1);
     }
 }
 
-fn run() -> Result<(), String> {
+fn json_diagnostics() -> bool {
+    std::env::args_os()
+        .rev()
+        .find(|arg| arg == "--diagnostic-format=json" || arg == "--diagnostic-format=human")
+        .is_some_and(|arg| arg == "--diagnostic-format=json")
+}
+
+fn run() -> Result<(), diagnostics::Failure> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.first().is_some_and(|arg| arg == "lock") {
         if args.len() != 2 && !(args.len() == 4 && args[2] == "--package-cache") {
@@ -65,6 +80,9 @@ fn run() -> Result<(), String> {
     while index < args.len() {
         if args[index] == "--explain" {
             explain = true;
+        } else if args[index] == "--diagnostic-format=json"
+            || args[index] == "--diagnostic-format=human"
+        {
         } else if args[index] == "--locked" {
             locked = true;
         } else if args[index] == "--package-cache" && index + 1 < args.len() {
@@ -91,7 +109,8 @@ fn run() -> Result<(), String> {
             return Err(format!(
                 "unknown or incomplete option: {}",
                 args[index].to_string_lossy()
-            ));
+            )
+            .into());
         }
         index += 1;
     }
@@ -139,7 +158,11 @@ fn run() -> Result<(), String> {
         }
     }
     let cache = if args[0] == "build" {
-        Some(cache::Cache::open(&cache_directory, explain)?)
+        Some(cache::Cache::open(
+            &cache_directory,
+            explain,
+            json_diagnostics(),
+        )?)
     } else {
         None
     };
@@ -151,7 +174,8 @@ fn run() -> Result<(), String> {
     let generated = c::emit(&program, &project);
     if args[0] == "emit-c" {
         if manifest.is_none() && source_path.is_file() && generated.len() == 1 {
-            return std::fs::write(output, &generated[0].code).map_err(|error| error.to_string());
+            return std::fs::write(output, &generated[0].code)
+                .map_err(|error| error.to_string().into());
         }
         std::fs::create_dir(output).map_err(|e| format!("create C output directory: {e}"))?;
         for unit in &generated {
@@ -166,7 +190,10 @@ fn run() -> Result<(), String> {
         }
         return Ok(());
     }
-    cache.unwrap().build(&project, &generated, output, &profile)
+    cache
+        .unwrap()
+        .build(&project, &generated, output, &profile)
+        .map_err(Into::into)
 }
 
 struct Scratch(PathBuf);

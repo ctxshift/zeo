@@ -6,6 +6,244 @@ use std::time::{Duration, Instant};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 #[test]
+fn renders_structured_source_diagnostics_and_validated_repairs() {
+    let workspace = Workspace::new();
+    let text = "/* café */\r\nfn main() -> i32 {\r\n\treturn true;\r\n}\r\nfn other() -> i32 { return missing; }\r\n";
+    let source = workspace.source(text);
+    let diagnose = || {
+        Command::new(env!("CARGO_BIN_EXE_chalk"))
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(workspace.executable())
+            .arg("--diagnostic-format=json")
+            .env("CC", "")
+            .output()
+            .unwrap()
+    };
+    let output = diagnose();
+    assert!(!output.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    let errors = report["diagnostics"].as_array().unwrap();
+    assert_eq!(errors.len(), 2, "{report}");
+    assert_eq!(errors[0]["code"], "E0301");
+    let primary = &errors[0]["primary"];
+    assert_eq!(primary["byte_start"], text.find("true").unwrap());
+    assert_eq!(primary["byte_end"], text.find("true").unwrap() + 4);
+    assert_eq!(primary["line"], 3);
+    assert_eq!(primary["column"], 9);
+    assert_eq!(
+        errors[0]["related"][0]["byte_start"],
+        text.find("i32").unwrap()
+    );
+    assert_eq!(errors[1]["code"], "E0201");
+    assert_eq!(diagnose().stderr, output.stderr);
+    let terminal = workspace.build(&source);
+    let terminal = String::from_utf8_lossy(&terminal.stderr);
+    assert!(
+        terminal.contains("return true;") && terminal.contains("^^^^"),
+        "{terminal}"
+    );
+    assert!(terminal.contains("return type declared here"), "{terminal}");
+    let broken = "fn main() -> i32 { return 42 }";
+    workspace.source(broken);
+    let output = diagnose();
+    let report: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    let suggestion = &report["diagnostics"][0]["suggestions"][0];
+    assert_eq!(suggestion["applicability"], "machine-applicable");
+    let mut repaired = broken.to_owned();
+    repaired.replace_range(
+        suggestion["byte_start"].as_u64().unwrap() as usize
+            ..suggestion["byte_end"].as_u64().unwrap() as usize,
+        suggestion["replacement"].as_str().unwrap(),
+    );
+    workspace.source(&repaired);
+    let build = workspace.build(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run().code(), Some(42));
+}
+
+#[test]
+fn diagnostic_ranges_cover_eof_multiline_and_unicode() {
+    let workspace = Workspace::new();
+    for (text, start, end) in [
+        ("fn main() -> i32 { return 42;", 29, 29),
+        ("/* café\r\nunfinished", 0, "/* café\r\nunfinished".len()),
+        ("fn main() -> i32 { return é; }", 26, 28),
+    ] {
+        let source = workspace.source(text);
+        let output = Command::new(env!("CARGO_BIN_EXE_chalk"))
+            .arg("build")
+            .arg(source)
+            .arg("-o")
+            .arg(workspace.executable())
+            .arg("--diagnostic-format=json")
+            .output()
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert!(!output.status.success());
+        let primary = &report["diagnostics"][0]["primary"];
+        assert_eq!(primary["byte_start"], start, "{report}");
+        assert_eq!(primary["byte_end"], end, "{report}");
+        if text.starts_with("/*") {
+            assert_eq!(primary["end_line"], 2);
+            assert_eq!(primary["snippet"].as_array().unwrap().len(), 2);
+        }
+    }
+}
+
+#[test]
+fn recovers_at_function_boundaries_without_type_cascades() {
+    let workspace = Workspace::new();
+    let diagnose = |text: &str| {
+        let source = workspace.source(text);
+        let result = Command::new(env!("CARGO_BIN_EXE_chalk"))
+            .arg("build")
+            .arg(source)
+            .arg("-o")
+            .arg(workspace.executable())
+            .args(["--diagnostic-format=json", "--explain"])
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        serde_json::from_slice::<serde_json::Value>(&result.stderr).unwrap()
+    };
+    let syntax = diagnose("fn first() -> i32 { return true } fn main() -> i32 { return missing }");
+    assert_eq!(syntax["diagnostics"].as_array().unwrap().len(), 2);
+    assert!(
+        syntax["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|d| d["code"] == "E0001")
+    );
+    let independent = diagnose(
+        "fn main() -> i32 { const bad = missing; return bad; } fn second() -> i32 { return true; }",
+    );
+    assert_eq!(
+        independent["diagnostics"].as_array().unwrap().len(),
+        2,
+        "{independent}"
+    );
+    assert_eq!(independent["diagnostics"][0]["code"], "E0201");
+    assert_eq!(independent["diagnostics"][1]["code"], "E0301");
+    let duplicates =
+        diagnose("fn main() -> i32 { return 42; } fn main() -> i32 { return missing; }");
+    assert_eq!(duplicates["diagnostics"].as_array().unwrap().len(), 1);
+    assert_eq!(duplicates["diagnostics"][0]["related"][0]["byte_start"], 3);
+    let mut many = String::from("fn main() -> i32 { return 42; }");
+    for index in 0..30 {
+        many.push_str(&format!("fn f{index}() -> i32 {{ return missing; }}"));
+    }
+    let bounded = diagnose(&many);
+    assert_eq!(bounded["diagnostics"].as_array().unwrap().len(), 20);
+    assert!(
+        bounded["diagnostics"][19]["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n.as_str().unwrap().contains("Stopped after 20"))
+    );
+    workspace.write("app/a.lang", "fn broken() -> i32 { return 42 }");
+    workspace.write(
+        "app/b.lang",
+        "use math as m; use math as m; fn main() -> i32 { return 42; }",
+    );
+    let mixed = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        .arg("build")
+        .arg(workspace.0.join("app"))
+        .arg("-o")
+        .arg(workspace.executable())
+        .arg("--diagnostic-format=json")
+        .output()
+        .unwrap();
+    let mixed: serde_json::Value = serde_json::from_slice(&mixed.stderr).unwrap();
+    assert_eq!(mixed["diagnostics"].as_array().unwrap().len(), 2, "{mixed}");
+    assert_eq!(mixed["diagnostics"][0]["code"], "E0001");
+    assert_eq!(mixed["diagnostics"][1]["code"], "E0202");
+}
+
+#[test]
+fn diagnoses_cross_file_types_and_tentative_name_repairs() {
+    let workspace = Workspace::new();
+    let main = "use math; fn main() -> i32 { return math.take(true); }";
+    let library = "/* café */\r\npub fn take(value: i32) -> i32 { return value; }";
+    workspace.write("app/main.lang", main);
+    let library_path = workspace.write("app/math/math.lang", library);
+    let diagnose = || {
+        let result = Command::new(env!("CARGO_BIN_EXE_chalk"))
+            .arg("build")
+            .arg(workspace.0.join("app"))
+            .arg("-o")
+            .arg(workspace.executable())
+            .arg("--diagnostic-format=json")
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        serde_json::from_slice::<serde_json::Value>(&result.stderr).unwrap()
+    };
+    let report = diagnose();
+    let diagnostic = &report["diagnostics"][0];
+    assert_eq!(
+        diagnostic["primary"]["byte_start"],
+        main.find("true").unwrap()
+    );
+    assert_eq!(
+        Path::new(diagnostic["related"][0]["path"].as_str().unwrap())
+            .canonicalize()
+            .unwrap(),
+        library_path.canonicalize().unwrap()
+    );
+    assert_eq!(
+        diagnostic["related"][0]["byte_start"],
+        library.find("i32").unwrap()
+    );
+    let typo = "use math; fn main() -> i32 { return math . /* π */ tak(42); }";
+    workspace.write("app/main.lang", typo);
+    let report = diagnose();
+    let diagnostic = &report["diagnostics"][0];
+    let suggestion = &diagnostic["suggestions"][0];
+    assert_eq!(suggestion["applicability"], "maybe-incorrect");
+    assert_eq!(suggestion["replacement"], "math.take");
+    assert_eq!(suggestion["byte_start"], typo.find("math .").unwrap());
+    assert_eq!(suggestion["byte_end"], typo.find("tak(42)").unwrap() + 3);
+    let hidden = "use math; fn main() -> i32 { return math . /* π */ take(42); }";
+    workspace.write("app/main.lang", hidden);
+    workspace.write("app/math/math.lang", &library.replace("pub fn", "fn"));
+    let visibility = diagnose();
+    assert_eq!(visibility["diagnostics"][0]["code"], "E0203");
+    assert_eq!(
+        visibility["diagnostics"][0]["primary"]["byte_start"],
+        hidden.find("math .").unwrap()
+    );
+    assert_eq!(
+        visibility["diagnostics"][0]["primary"]["byte_end"],
+        hidden.find("take(42)").unwrap() + 4
+    );
+    workspace.write("app/math/math.lang", library);
+    workspace.write("app/main.lang", &main.replace("true", "42"));
+    let result = workspace.build(&workspace.0.join("app"));
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(workspace.run().code(), Some(42));
+    // Successful cache entries must not supply stale diagnostic snippets later.
+    workspace.write("app/main.lang", &format!("// changed\r\n{main}"));
+    let changed = diagnose();
+    assert_eq!(changed["diagnostics"][0]["primary"]["line"], 2);
+    assert_eq!(
+        changed["diagnostics"][0]["primary"]["byte_start"],
+        main.find("true").unwrap() + 12
+    );
+}
+
+#[test]
 fn builds_locked_versions_and_editable_dependencies() {
     let workspace = Workspace::new();
     let root = workspace.write("app/package.toml", "manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = ''\n[dependencies]\nold = { registry = 'team', package = 'codec', version = '1.0.0' }\nlatest = { registry = 'team', package = 'codec', version = '2.0.0' }\nlocal = { path = '../local' }\n");
@@ -701,7 +939,7 @@ fn rejects_typed_and_malformed_counterparts_with_source_locations() {
     for (fixture, expected) in [
         (
             "tests/fixtures/incorrect_type.lang",
-            ":2:5: error: expected i32, found bool",
+            ":2:12: error: expected i32, found bool",
         ),
         ("tests/fixtures/malformed.lang", ":3:1: error: expected ';'"),
     ] {

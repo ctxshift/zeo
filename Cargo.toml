@@ -10,6 +10,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 sha2 = "0.11.0"
 toml = { version = "0.9", default-features = false, features = ["display", "parse", "serde"] }
+unicode-width = "0.2"
 
 [profile.dev.package.sha2]
 opt-level = 3

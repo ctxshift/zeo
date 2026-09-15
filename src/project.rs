@@ -1,3 +1,4 @@
+use crate::diagnostics::{Failure, Label};
 use crate::syntax::{self, Diagnostic};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -18,22 +19,16 @@ pub struct Project {
 }
 
 impl Source {
-    pub fn location(&self, offset: usize) -> String {
-        let before = &self.text[..offset];
-        format!(
-            "{}:{}:{}",
-            self.path.display(),
-            before.bytes().filter(|&b| b == b'\n').count() + 1,
-            before.rsplit('\n').next().unwrap().chars().count() + 1
-        )
+    pub fn diagnostic(&self, error: Diagnostic) -> Failure {
+        Failure::source(error, &self.path, &self.text)
     }
-    pub fn diagnostic(&self, error: Diagnostic) -> String {
-        error.render(&self.path, &self.text)
+    pub fn label(&self, offset: usize, label: impl Into<String>) -> Label {
+        Label::new(&self.path, &self.text, offset, None, label.into())
     }
 }
 
 impl Project {
-    pub fn load(input: &Path) -> Result<Self, String> {
+    pub fn load(input: &Path) -> Result<Self, Failure> {
         let root = if input.is_dir() {
             input
         } else {
@@ -58,7 +53,7 @@ impl Project {
         Ok(project)
     }
 
-    pub fn target(graph: &crate::packages::Graph, module: &str) -> Result<Self, String> {
+    pub fn target(graph: &crate::packages::Graph, module: &str) -> Result<Self, Failure> {
         let mut project = Self {
             entry: module_key(&graph.root, module),
             sources: Vec::new(),
@@ -84,10 +79,10 @@ impl Project {
         module: &str,
         single: Option<&Path>,
         visiting: &mut BTreeSet<String>,
-    ) -> Result<(), String> {
+    ) -> Result<(), Failure> {
         let key = module_key(package, module);
         if visiting.contains(&key) {
-            return Err(format!("module import cycle involving '{module}'"));
+            return Err(format!("module import cycle involving '{module}'").into());
         }
         if self.modules.contains_key(&key) {
             return Ok(());
@@ -132,17 +127,19 @@ impl Project {
                 return Err(format!(
                     "{}: locked package source membership changed during resolution; retry",
                     directory.display()
-                ));
+                )
+                .into());
             }
         }
         if paths.is_empty() {
-            return Err(format!(
-                "{}: module has no .lang files",
-                directory.display()
-            ));
+            return Err(format!("{}: module has no .lang files", directory.display()).into());
         }
         let mut members = Vec::new();
+        let mut failures = Failure::default();
         for path in paths {
+            if failures.diagnostics.len() == crate::diagnostics::LIMIT {
+                break;
+            }
             let text =
                 std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             if let Some((node, payload)) = published {
@@ -156,17 +153,32 @@ impl Project {
                     return Err(format!(
                         "{}: locked package source integrity changed during resolution; retry",
                         path.display()
-                    ));
+                    )
+                    .into());
                 }
             }
-            let unit = syntax::parse(&text).map_err(|e| e.render(&path, &text))?;
-            let mut aliases = BTreeSet::new();
+            let unit = match syntax::parse(&text) {
+                Ok(unit) => unit,
+                Err(errors) => {
+                    for error in errors {
+                        failures.append(Failure::source(error, &path, &text));
+                    }
+                    if failures.diagnostics.len() == crate::diagnostics::LIMIT {
+                        break;
+                    }
+                    continue;
+                }
+            };
+            let mut aliases = BTreeMap::new();
             for import in &unit.imports {
-                if !aliases.insert(&import.alias.text) {
-                    return Err(
+                if let Some(previous) = aliases.insert(&import.alias.text, import.alias.offset) {
+                    failures.append(Failure::source(
                         Diagnostic::new(import.alias.offset, "duplicate import alias")
-                            .render(&path, &text),
-                    );
+                            .code("E0202")
+                            .local(previous, "first import alias declared here"),
+                        &path,
+                        &text,
+                    ));
                 }
             }
             let file = self.sources.len();
@@ -185,6 +197,9 @@ impl Project {
                 imports: BTreeMap::new(),
             });
             members.push(file);
+        }
+        if !failures.diagnostics.is_empty() {
+            return Err(failures);
         }
         for &file in &members {
             let imports: Vec<_> = self.sources[file]
@@ -206,8 +221,13 @@ impl Project {
                     .imports
                     .insert(alias, module_key(import_package, import_module));
                 self.load_module(root, graph, import_package, import_module, None, visiting)
-                    .map_err(|message| {
-                        self.sources[file].diagnostic(Diagnostic::new(offset, message))
+                    .map_err(|mut failure| {
+                        for diagnostic in &mut failure.diagnostics {
+                            diagnostic
+                                .related
+                                .push(self.sources[file].label(offset, "imported here"));
+                        }
+                        failure
                     })?;
             }
         }
