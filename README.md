@@ -1,10 +1,13 @@
-# Chalk bootstrap
+# Zeo bootstrap
 
-The bootstrap parses and checks Chalk sources, lowers each source file to C11,
-and compiles and links a host executable. This implements Bees `lang-7` and
-`lang-8` through `lang-11` under [ADR 0012](docs/adr/0012-c-output-first.md) and
+Zeo is a systems programming language. Its domain is [zeolang.com](https://zeolang.com),
+and its repository is [ctxshift/zeo](https://github.com/ctxshift/zeo).
+
+The bootstrap parses and checks Zeo sources, lowers each source file to C11,
+and compiles and links a host executable. This implements Bees `zeo-7` and
+`zeo-8` through `zeo-11` under [ADR 0012](docs/adr/0012-c-output-first.md) and
 [ADR 0013](docs/adr/0013-multi-file-modules-with-separate-compilation.md).
-The `lang-2` milestone adds numeric values, aggregates, variants, typed errors,
+The `zeo-2` milestone adds numeric values, aggregates, variants, typed errors,
 explicit cleanup, ownership, checked borrows, buffers, and scoped arenas.
 The executable [resource-region example](examples/region_owners.lang) combines
 the ownership, lifetime, error, collection, and allocation rules; the integration
@@ -27,7 +30,7 @@ Rust version and components; update both files together when upgrading Rust.
 Use a C11-capable C toolchain. On Windows the Visual Studio C++ build
 tools and Windows SDK can provide both the Rust host linker and the C compiler.
 Use an **x64 Developer Command Prompt or Developer PowerShell** so `cl`, the
-linker, headers, and libraries are available. A prebuilt Chalk compiler does
+linker, headers, and libraries are available. A prebuilt Zeo compiler does
 not require a Rust installation to compile `.lang` programs.
 
 ### Selecting the C compiler
@@ -100,8 +103,8 @@ cargo run --locked -- build tests/fixtures/control_flow.lang -o build/program.ex
 $LASTEXITCODE # 42
 ```
 
-The CLI accepts `chalk build SOURCE -o OUTPUT` and
-`chalk emit-c SOURCE -o OUTPUT`. `emit-c` exposes checked C without invoking a C
+The CLI accepts `zeo build SOURCE -o OUTPUT` and
+`zeo emit-c SOURCE -o OUTPUT`. `emit-c` exposes checked C without invoking a C
 compiler, for inspection or independent compilation. Output directories must
 already exist. Build staging uses a temporary directory in the cache;
 the executable is published only after successful C compilation. A
@@ -112,7 +115,7 @@ stderr; source diagnostics use `path:line:column: error: message`.
 
 ### Directory modules
 
-`chalk build path/to/app -o program.exe` builds a directory module. All `.lang`
+`zeo build path/to/app -o program.exe` builds a directory module. All `.lang`
 files directly in a module directory are members; subdirectories define other
 modules. `use math;` loads `app/math`, and `use util.math as calc;` loads
 `app/util/math` with the file-local alias `calc`. Import paths resolve from the
@@ -130,7 +133,7 @@ Each source file produces an independently compiled C/object unit. Symbols use
 logical module/declaration names (and filenames for private declarations), and
 each unit declares only its own functions and the functions it calls. A private
 implementation edit does not change an unobserving caller's generated C.
-`chalk emit-c path/to/app -o generated` writes these units to a new directory.
+`zeo emit-c path/to/app -o generated` writes these units to a new directory.
 For an isolated single-file input, `emit-c` retains the single-output-file form;
 if that file imports other modules, it also requires a new output directory.
 The explicit single-file mode loads just that root file, for standalone examples.
@@ -138,16 +141,16 @@ The explicit single-file mode loads just that root file, for standalone examples
 ### Persistent builds
 
 Builds store separate checked-program, generated-C, object, and link artifacts
-in `.chalk-cache` beside the requested executable. Use `--cache-dir DIR` to
+in `.zeo-cache` beside the requested executable. Use `--cache-dir DIR` to
 choose another cache and `--explain` to report checking, C-content reuse, object
 compilation/reuse, and linking/reuse with their input reasons. For example:
 
 ```text
-chalk build app -o build/app.exe --cache-dir build/cache --explain
+zeo build app -o build/app.exe --cache-dir build/cache --explain
 ```
 
 Successful checked results depend on source contents, module membership, and
-the Chalk compiler executable. Source changes recheck the program; identical
+the Zeo compiler executable. Source changes recheck the program; identical
 generated caller C can still reuse caller objects after a private body edit.
 Generated C is recomputed and compared, not assumed reusable merely because
 checking was cached. Artifacts have SHA-256 integrity records; a missing or
@@ -169,7 +172,7 @@ latency target. Persistent caches currently have no automatic eviction policy.
 
 ### Targets and profiles
 
-Build a manifest with `chalk build package.toml -o build/app.exe --target app
+Build a manifest with `zeo build package.toml -o build/app.exe --target app
 --profile iteration --explain`. Imports resolve from the package's source root;
 the selected target identifies the module containing `main`. A sole target is
 selected automatically. The supported manifest subset is:
@@ -220,8 +223,8 @@ For either a source file or a manifest, `--runtime-checks on|off` overrides the
 selected profile in both `build` and `emit-c`:
 
 ```text
-chalk build main.lang -o app --profile shipping --runtime-checks off
-chalk build package.toml -o app --profile debug --runtime-checks off
+zeo build main.lang -o app --profile shipping --runtime-checks off
+zeo build package.toml -o app --profile debug --runtime-checks off
 ```
 
 Checks default to **on**. With checks off, violating an implicit arithmetic
@@ -270,11 +273,11 @@ Versions currently require exact `major.minor.patch` values; version ranges,
 registry network transport, and fetching are not yet implemented.
 
 ```text
-chalk lock package.toml --package-cache STORE
-chalk build package.toml -o build/app.exe --package-cache STORE --locked
+zeo lock package.toml --package-cache STORE
+zeo build package.toml -o build/app.exe --package-cache STORE --locked
 ```
 
-The default store is `.chalk-packages` beside the root manifest. `chalk lock`
+The default store is `.zeo-packages` beside the root manifest. `zeo lock`
 explicitly resolves the installed source graph and atomically writes
 `package.lock`. Builds never change resolution or access the network; a missing
 lock, missing installed dependency, changed alias/source relationship, or damaged
@@ -300,7 +303,7 @@ SHA-256 encodings of logical declaration identities, independent of cache paths.
 
 ### Source diagnostics
 
-The diagnostic slice (`lang-57`) provides source highlights, actual/expected
+The diagnostic slice (`zeo-57`) provides source highlights, actual/expected
 types, related declarations, and repair guidance. For example, returning `true`
 from an `i32` function highlights `true` and points back to the declared `i32`
 return type. Argument mismatches point to the parameter declaration, including
@@ -469,7 +472,7 @@ and invalid shift counts panic in every profile with runtime checks enabled.
 Explicit numeric alternatives preserve their own checks even in unchecked builds.
 The hosted panic handler
 writes a diagnostic to stderr and terminates with status 101 without unwinding
-or running Chalk cleanup. Signed-minimum remainder by minus one is zero;
+or running Zeo cleanup. Signed-minimum remainder by minus one is zero;
 division truncates toward zero. Left shifts check representability (including
 negative signed values); signed right shifts preserve the sign. Counts must be
 nonnegative and less than the left operand's width, even for wrapping shifts.
@@ -533,7 +536,7 @@ Local shared references use `const reference = &value` and `*reference`.
 Borrowing requires the selected value to be fully initialized. A borrowed root
 cannot be mutated until those reference bindings leave scope. Reference
 signatures, stored references, mutable borrows, and last-use lifetime analysis
-remain the later lifetime-checking slice (`lang-20`).
+remain the later lifetime-checking slice (`zeo-20`).
 
 Statically out-of-range indices are errors in every build. Dynamic out-of-range
 indices panic with status 101 when runtime checks are on. Unchecked builds omit
@@ -770,7 +773,7 @@ miscompilation covered by the runtime-input tests. Other compilers may inline it
 `arena.init(&mut backing)` borrows a caller-owned `[u8; N]` array. Start one
 session with `arena.begin(&mut arena)`, then allocate multiple disjoint views:
 
-```chalk
+```zeo
 var backing: [u8; 64] = [0; 64];
 var arena = arena.init(&mut backing);
 defer arena.end(move arena);
@@ -812,7 +815,7 @@ Resource storage uses a separate typed slot array so generated C preserves
 object alignment and type rules. The slots contain no initialized resource
 until `region.place` transfers one into a successful reservation:
 
-```chalk
+```zeo
 var backing = [region.storage(File); 4];
 var arena = arena.owners(&mut backing);
 defer arena.end(move arena);
@@ -858,17 +861,17 @@ dependencies or pending Results. Capability lifetime arguments, for example
 
 ## Future self-hosting
 
-Chalk is intended eventually to compile a compiler written in Chalk. The Rust
+Zeo is intended eventually to compile a compiler written in Zeo. The Rust
 implementation remains the bootstrap and reference while the required language
-and host-library facilities mature. Bees `lang-56` records this deferred work
+and host-library facilities mature. Bees `zeo-56` records this deferred work
 and its readiness and verification criteria.
 
 The proposed source-bootstrap route uses a **generated C bootstrap snapshot**:
-a versioned C representation of the Chalk-written compiler, including required
+a versioned C representation of the Zeo-written compiler, including required
 headers, runtime/support sources, and build metadata. A release archive would
-include this snapshot alongside the corresponding Chalk sources. A supported
-C toolchain could build the snapshot into a seed Chalk compiler, which then
-rebuilds the compiler from Chalk source. The C backend supplies this route
+include this snapshot alongside the corresponding Zeo sources. A supported
+C toolchain could build the snapshot into a seed Zeo compiler, which then
+rebuilds the compiler from Zeo source. The C backend supplies this route
 without requiring a separately maintained handwritten implementation in C.
 
 During migration, the Rust implementation supplies the first working compiler

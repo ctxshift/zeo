@@ -22,9 +22,9 @@ _Static_assert(FLT_RADIX == 2 && FLT_MANT_DIG == 24 && DBL_MANT_DIG == 53 &&
 #pragma fp_contract(off)
 #endif
 
-static void chalk_float_environment(void) {
+static void zeo_float_environment(void) {
     if (fesetenv(FE_DFL_ENV) != 0 || fesetround(FE_TONEAREST) != 0) {
-        fputs("Chalk panic: strict floating-point environment unavailable\n", stderr);
+        fputs("Zeo panic: strict floating-point environment unavailable\n", stderr);
         fflush(stderr);
         _Exit(101);
     }
@@ -32,34 +32,34 @@ static void chalk_float_environment(void) {
     _mm_setcsr(0x1f80);
 }
 
-#define CHALK_FLOAT(BITS, TYPE, UINT, SIGN, EXPONENT, FRACTION, FMA) \
-typedef struct { UINT bits; int error; } chalk_f##BITS##_number; \
-static UINT chalk_f##BITS##_bits(TYPE value) { UINT bits; memcpy(&bits, &value, sizeof(bits)); return bits; } \
-static TYPE chalk_f##BITS##_literal(UINT bits) { TYPE value; memcpy(&value, &bits, sizeof(value)); return value; } \
-static TYPE chalk_f##BITS##_neg(TYPE value) { UINT bits; memcpy(&bits, &value, sizeof(bits)); return chalk_f##BITS##_literal(bits ^ SIGN); } \
-static bool chalk_f##BITS##_classify(unsigned op, TYPE value) { \
+#define ZEO_FLOAT(BITS, TYPE, UINT, SIGN, EXPONENT, FRACTION, FMA) \
+typedef struct { UINT bits; int error; } zeo_f##BITS##_number; \
+static UINT zeo_f##BITS##_bits(TYPE value) { UINT bits; memcpy(&bits, &value, sizeof(bits)); return bits; } \
+static TYPE zeo_f##BITS##_literal(UINT bits) { TYPE value; memcpy(&value, &bits, sizeof(value)); return value; } \
+static TYPE zeo_f##BITS##_neg(TYPE value) { UINT bits; memcpy(&bits, &value, sizeof(bits)); return zeo_f##BITS##_literal(bits ^ SIGN); } \
+static bool zeo_f##BITS##_classify(unsigned op, TYPE value) { \
     UINT bits; memcpy(&bits, &value, sizeof(bits)); \
     if (op == 0) return (bits & EXPONENT) == EXPONENT && (bits & FRACTION) != 0; \
     if (op == 1) return (bits & EXPONENT) == EXPONENT && (bits & FRACTION) == 0; \
     return (bits & SIGN) != 0; \
 } \
-static TYPE chalk_f##BITS##_fma(TYPE a, TYPE b, TYPE c) { \
+static TYPE zeo_f##BITS##_fma(TYPE a, TYPE b, TYPE c) { \
     TYPE x = a, y = b, z = c, result = FMA(x, y, z); return result; \
 } \
-static TYPE chalk_f##BITS##_binary(unsigned op, TYPE a, TYPE b) { \
+static TYPE zeo_f##BITS##_binary(unsigned op, TYPE a, TYPE b) { \
     TYPE x = a, y = b, result; \
     switch (op) { case 0: result = x + y; break; case 1: result = x - y; break; \
                   case 2: result = x * y; break; default: result = x / y; break; } \
     return result; \
 } \
-static bool chalk_f##BITS##_compare(unsigned op, TYPE a, TYPE b) { \
+static bool zeo_f##BITS##_compare(unsigned op, TYPE a, TYPE b) { \
     TYPE x = a, y = b; \
     switch (op) { case 0: return x == y; case 1: return x != y; case 2: return x < y; \
                   case 3: return x <= y; case 4: return x > y; default: return x >= y; } \
 }
-CHALK_FLOAT(32, float, uint32_t, UINT32_C(2147483648), UINT32_C(2139095040), UINT32_C(8388607), fmaf)
-CHALK_FLOAT(64, double, uint64_t, UINT64_C(9223372036854775808), UINT64_C(9218868437227405312), UINT64_C(4503599627370495), fma)
-#undef CHALK_FLOAT
+ZEO_FLOAT(32, float, uint32_t, UINT32_C(2147483648), UINT32_C(2139095040), UINT32_C(8388607), fmaf)
+ZEO_FLOAT(64, double, uint64_t, UINT64_C(9223372036854775808), UINT64_C(9218868437227405312), UINT64_C(4503599627370495), fma)
+#undef ZEO_FLOAT
 #ifdef _MSC_VER
 #pragma float_control(pop)
 #endif

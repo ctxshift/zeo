@@ -70,7 +70,7 @@ impl Graph {
         let root_manifest = Manifest::load(&manifest)?;
         if !update && saved.is_none() && (require_lock || !root_manifest.dependencies.is_empty()) {
             return Err(format!(
-                "{}: missing lockfile; run chalk lock explicitly before building dependencies",
+                "{}: missing lockfile; run zeo lock explicitly before building dependencies",
                 lock_path.display()
             ));
         }
@@ -108,7 +108,7 @@ impl Graph {
             }
             if saved != actual {
                 return Err(format!(
-                    "{}: dependency resolution differs from the lockfile; run chalk lock explicitly to update it",
+                    "{}: dependency resolution differs from the lockfile; run zeo lock explicitly to update it",
                     lock_path.display()
                 ));
             }

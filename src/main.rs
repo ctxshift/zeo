@@ -39,7 +39,7 @@ fn run() -> Result<(), diagnostics::Failure> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.first().is_some_and(|arg| arg == "lock") {
         if args.len() != 2 && !(args.len() == 4 && args[2] == "--package-cache") {
-            return Err("usage: chalk lock MANIFEST [--package-cache DIR]".into());
+            return Err("usage: zeo lock MANIFEST [--package-cache DIR]".into());
         }
         let manifest = Path::new(&args[1]);
         let package_cache = if args.len() == 4 {
@@ -48,14 +48,14 @@ fn run() -> Result<(), diagnostics::Failure> {
             manifest
                 .parent()
                 .unwrap_or(Path::new("."))
-                .join(".chalk-packages")
+                .join(".zeo-packages")
         };
         packages::Graph::load(manifest, &package_cache, true, false)?;
         return Ok(());
     }
     if args.len() < 4 || args[2] != "-o" || (args[0] != "build" && args[0] != "emit-c") {
         return Err(
-            "usage: chalk <build|emit-c> SOURCE_OR_MANIFEST -o OUTPUT [--target NAME] [--profile NAME] [--runtime-checks on|off] [--cache-dir DIR] [--explain]".into(),
+            "usage: zeo <build|emit-c> SOURCE_OR_MANIFEST -o OUTPUT [--target NAME] [--profile NAME] [--runtime-checks on|off] [--cache-dir DIR] [--explain]".into(),
         );
     }
     let source_path = Path::new(&args[1]);
@@ -67,16 +67,13 @@ fn run() -> Result<(), diagnostics::Failure> {
     {
         return Err("output must differ from the source file or manifest".into());
     }
-    let mut cache_directory = output
-        .parent()
-        .unwrap_or(Path::new("."))
-        .join(".chalk-cache");
+    let mut cache_directory = output.parent().unwrap_or(Path::new(".")).join(".zeo-cache");
     let mut explain = false;
     let mut locked = false;
     let mut package_cache = source_path
         .parent()
         .unwrap_or(Path::new("."))
-        .join(".chalk-packages");
+        .join(".zeo-packages");
     let mut target = None;
     let mut profile_name = String::from("debug");
     let mut runtime_checks = None;

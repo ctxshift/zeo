@@ -356,7 +356,7 @@ fn publish_with_permissions(
     permissions: Option<std::fs::Permissions>,
 ) -> Result<(), String> {
     let parent = path.parent().ok_or("artifact needs a parent directory")?;
-    let temporary = parent.join(format!(".chalk-publish-{}", std::process::id()));
+    let temporary = parent.join(format!(".zeo-publish-{}", std::process::id()));
     let mut file = OpenOptions::new()
         .create_new(true)
         .write(true)

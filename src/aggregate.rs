@@ -11,7 +11,7 @@ pub struct Key([u8; 32]);
 impl Key {
     pub fn c_name(self) -> String {
         format!(
-            "chalk_type_{}",
+            "zeo_type_{}",
             self.0
                 .iter()
                 .map(|b| format!("{b:02x}"))

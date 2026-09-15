@@ -1,9 +1,11 @@
 [package]
-name = "chalk"
+name = "zeo"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.91"
 publish = false
+homepage = "https://zeolang.com"
+repository = "https://github.com/ctxshift/zeo"
 
 [dependencies]
 num-bigint = "0.5.1"

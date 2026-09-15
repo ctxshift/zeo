@@ -17,7 +17,7 @@ impl Emitter<'_> {
             Op::Object(_) => unreachable!(),
             Op::Arena(length) => {
                 let data = if length == 0 {
-                    format!("&{first}->chalk_empty")
+                    format!("&{first}->zeo_empty")
                 } else {
                     format!("{first}->items")
                 };
@@ -37,12 +37,12 @@ impl Emitter<'_> {
             }
             Op::RegionAllocate => {
                 let result = self.storage(ty);
-                self.line(&format!("if (chalk_region_allocate({first}, {}, {}, &{result}.payload.v0.f0)) {{ {result}.tag = 0; }} else {{ {result}.tag = 1; {result}.payload.v1.f0.tag = 0; }}", values[1], values[2]));
+                self.line(&format!("if (zeo_region_allocate({first}, {}, {}, &{result}.payload.v0.f0)) {{ {result}.tag = 0; }} else {{ {result}.tag = 1; {result}.payload.v1.f0.tag = 0; }}", values[1], values[2]));
                 result
             }
             Op::Fixed(length) => {
                 let data = if length == 0 {
-                    format!("&{first}->chalk_empty")
+                    format!("&{first}->zeo_empty")
                 } else {
                     format!("{first}->items")
                 };
@@ -61,12 +61,12 @@ impl Emitter<'_> {
                 };
                 let fill = if initialized { &values[2] } else { "0" };
                 let call = format!(
-                    "chalk_allocate({first}, {}, {fill}, {initialized}, &{output})",
+                    "zeo_allocate({first}, {}, {fill}, {initialized}, &{output})",
                     values[1]
                 );
                 if panic {
                     self.line(&format!(
-                        "if (!{call}) chalk_memory_panic(\"Chalk panic: allocation failed\\n\");"
+                        "if (!{call}) zeo_memory_panic(\"Zeo panic: allocation failed\\n\");"
                     ));
                 } else {
                     self.line(&format!("if ({call}) {{ {result}.tag = 0; }} else {{ {result}.tag = 1; {result}.payload.v1.f0.tag = 0; }}"));

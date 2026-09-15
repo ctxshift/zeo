@@ -238,7 +238,7 @@ impl Project {
 }
 
 pub fn symbol(identity: &str) -> String {
-    format!("chalk_{}", crate::fingerprint::bytes(identity.as_bytes()))
+    format!("zeo_{}", crate::fingerprint::bytes(identity.as_bytes()))
 }
 
 fn module_key(package: &str, module: &str) -> String {

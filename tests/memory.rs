@@ -8,7 +8,7 @@ struct Workspace(PathBuf);
 impl Workspace {
     fn new() -> Self {
         let path = std::env::temp_dir().join(format!(
-            "chalk memory {} {}",
+            "zeo memory {} {}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -70,7 +70,7 @@ impl Workspace {
         );
     }
     fn emit(&self, source: &str) -> std::process::Output {
-        Command::new(env!("CARGO_BIN_EXE_chalk"))
+        Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("emit-c")
             .arg(self.source(source))
             .arg("-o")
@@ -203,7 +203,7 @@ fn main() -> i32 { match work() { Result.Ok(value) => { return value; } Result.E
     let executable = workspace
         .0
         .join(format!("program{}", std::env::consts::EXE_SUFFIX));
-    let output = Command::new(env!("CARGO_BIN_EXE_chalk"))
+    let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
         .arg("build")
         .arg(source)
         .arg("-o")
@@ -251,7 +251,7 @@ fn main() -> i32 { match work() { Result.Ok(value) => { return value; } Result.E
     let executable = workspace
         .0
         .join(format!("program{}", std::env::consts::EXE_SUFFIX));
-    let output = Command::new(env!("CARGO_BIN_EXE_chalk"))
+    let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
         .arg("build")
         .arg(source)
         .arg("-o")
@@ -391,7 +391,7 @@ fn preserves_failed_collection_insertions_and_partial_owner_construction() {
     let generated = workspace.0.join("generated.c");
     let driver = workspace.0.join("driver.c");
     for checks in ["on", "off"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("emit-c")
             .arg(&source)
             .arg("-o")
@@ -407,12 +407,12 @@ fn preserves_failed_collection_insertions_and_partial_owner_construction() {
         let code = std::fs::read_to_string(&generated).unwrap();
         let prototype = code
             .lines()
-            .find(|line| line.starts_with("int32_t chalk_") && line.ends_with("(bool chalk_v0);"))
+            .find(|line| line.starts_with("int32_t zeo_") && line.ends_with("(bool zeo_v0);"))
             .unwrap();
         let symbol = prototype
             .trim_start_matches("int32_t ")
-            .trim_end_matches("(bool chalk_v0);");
-        std::fs::write(&driver, format!("#define main chalk_generated_main\n#include \"generated.c\"\n#undef main\nint main(int argc, char **argv) {{ if (argc != 2) return 1; return {symbol}(argv[1][0] == '1'); }}")).unwrap();
+            .trim_end_matches("(bool zeo_v0);");
+        std::fs::write(&driver, format!("#define main zeo_generated_main\n#include \"generated.c\"\n#undef main\nint main(int argc, char **argv) {{ if (argc != 2) return 1; return {symbol}(argv[1][0] == '1'); }}")).unwrap();
         for optimized in [false, true] {
             workspace.compile_driver(&driver, &executable, optimized);
             for fail in ["0", "1"] {
@@ -468,7 +468,7 @@ fn main() -> i32 { return 0; }
         .0
         .join(format!("driver{}", std::env::consts::EXE_SUFFIX));
     for checks in ["on", "off"] {
-        let emit = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        let emit = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("emit-c")
             .arg(&source)
             .arg("-o")
@@ -487,14 +487,12 @@ fn main() -> i32 { return 0; }
         );
         let prototype = code
             .lines()
-            .find(|line| {
-                line.starts_with("int32_t chalk_") && line.ends_with("(uintptr_t chalk_v0);")
-            })
+            .find(|line| line.starts_with("int32_t zeo_") && line.ends_with("(uintptr_t zeo_v0);"))
             .unwrap();
         let symbol = prototype
             .trim_start_matches("int32_t ")
-            .trim_end_matches("(uintptr_t chalk_v0);");
-        std::fs::write(&driver, format!("#define main chalk_generated_main\n#include \"generated.c\"\n#undef main\nint main(int argc, char **argv) {{ if (argc != 2) return 1; return {symbol}((uintptr_t)strtoul(argv[1], 0, 10)); }}")).unwrap();
+            .trim_end_matches("(uintptr_t zeo_v0);");
+        std::fs::write(&driver, format!("#define main zeo_generated_main\n#include \"generated.c\"\n#undef main\nint main(int argc, char **argv) {{ if (argc != 2) return 1; return {symbol}((uintptr_t)strtoul(argv[1], 0, 10)); }}")).unwrap();
         for optimized in [false, true] {
             workspace.compile_driver(&driver, &executable, optimized);
             for (length, expected) in [("2", 42), ("3", 20), ("5", 42)] {
@@ -538,7 +536,7 @@ fn main() -> i32 { return 0; }
         .0
         .join(format!("driver{}", std::env::consts::EXE_SUFFIX));
     for checks in ["on", "off"] {
-        let emit = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        let emit = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("emit-c")
             .arg(&source)
             .arg("-o")
@@ -556,14 +554,14 @@ fn main() -> i32 { return 0; }
         let prototype = code
             .lines()
             .find(|line| {
-                line.starts_with("int32_t chalk_")
-                    && line.ends_with("(uintptr_t chalk_v0, bool chalk_v1);")
+                line.starts_with("int32_t zeo_")
+                    && line.ends_with("(uintptr_t zeo_v0, bool zeo_v1);")
             })
             .unwrap();
         let symbol = prototype
             .trim_start_matches("int32_t ")
-            .trim_end_matches("(uintptr_t chalk_v0, bool chalk_v1);");
-        std::fs::write(&driver, format!("#define main chalk_generated_main\n#include \"generated.c\"\n#undef main\nint main(int argc, char **argv) {{ if (argc != 3) return 1; return {symbol}((uintptr_t)strtoul(argv[1], 0, 10), argv[2][0] == '1'); }}")).unwrap();
+            .trim_end_matches("(uintptr_t zeo_v0, bool zeo_v1);");
+        std::fs::write(&driver, format!("#define main zeo_generated_main\n#include \"generated.c\"\n#undef main\nint main(int argc, char **argv) {{ if (argc != 3) return 1; return {symbol}((uintptr_t)strtoul(argv[1], 0, 10), argv[2][0] == '1'); }}")).unwrap();
         for optimized in [false, true] {
             workspace.compile_driver(&driver, &executable, optimized);
             for (index, fail, expected) in [("0", "0", 42), ("0", "1", 101), ("2", "0", 101)] {
@@ -617,7 +615,7 @@ fn main() -> i32 {
     let executable = workspace
         .0
         .join(format!("program{}", std::env::consts::EXE_SUFFIX));
-    let output = Command::new(env!("CARGO_BIN_EXE_chalk"))
+    let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
         .arg("build")
         .arg(source)
         .arg("-o")
@@ -667,7 +665,7 @@ fn main() -> i32 { match work() { Result.Ok(value) => { return value; } Result.E
         .0
         .join(format!("program{}", std::env::consts::EXE_SUFFIX));
     for checks in ["on", "off"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("build")
             .arg(&source)
             .arg("-o")

@@ -213,7 +213,7 @@ All profiles retain safety guarantees by default. `runtime-checks = false` expli
 - Validate diagnostic codes, ranges, related labels and suggestion applicability with fixtures, alongside reviewed terminal examples. Cover UTF-8, tabs, CRLF, multiline spans and end-of-file errors. Recompile after applying automatically applicable suggestions to fixtures; this validates those repairs, not a universal inference of intent.
 - Retain compact source/reason information during successful compilation; construct expensive explanations and render snippets on demand. Cache reuse must never show stale snippets, positions or semantic explanations after edits. Measure successful-build overhead and time to the first useful diagnostic on failing builds without weakening safety checks to improve timing.
 
-Bootstrap follow-up lang-57 implements the initial syntax/name/type diagnostic slice. Subsequent feature issues must add relevant diagnostic fixtures; the initial slice does not claim ownership, generic or async diagnostics before those features exist. The conformance blueprint defines cross-feature cases.
+Bootstrap follow-up zeo-57 implements the initial syntax/name/type diagnostic slice. Subsequent feature issues must add relevant diagnostic fixtures; the initial slice does not claim ownership, generic or async diagnostics before those features exist. The conformance blueprint defines cross-feature cases.
 
 ## 12. Acceptance and outstanding work
 

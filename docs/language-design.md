@@ -188,7 +188,7 @@ These follow from accepted safety/reuse contracts and are not requests to weaken
 
 The user requires Rust-quality compiler error messages: explain exactly what went wrong, identify where it happened, and suggest how to fix it when possible. This is a core usability requirement across language features, not a final polishing milestone. It does not promise that the compiler can infer programmer intent or always supply a correct repair.
 
-The candidate specification records the accepted requirement and proposed diagnostic delivery details. Bootstrap follow-up issue lang-57 establishes the initial implementation; later feature slices extend its coverage for their own rules.
+The candidate specification records the accepted requirement and proposed diagnostic delivery details. Bootstrap follow-up issue zeo-57 establishes the initial implementation; later feature slices extend its coverage for their own rules.
 
 ## Documentation policy
 

@@ -34,7 +34,7 @@ impl Emitter<'_> {
             Op::Begin => self.temporary(ty, &format!("{{{first}->data, {first}->capacity}}")),
             Op::End | Op::Reset => {
                 let access = if matches!(op, Op::End) { "." } else { "->" };
-                self.line(&format!("for (uintptr_t chalk_slot = 0; chalk_slot < {first}{access}capacity; ++chalk_slot) {{ {first}{access}data[chalk_slot].used = false; {first}{access}data[chalk_slot].payload.vacant = 0; }}"));
+                self.line(&format!("for (uintptr_t zeo_slot = 0; zeo_slot < {first}{access}capacity; ++zeo_slot) {{ {first}{access}data[zeo_slot].used = false; {first}{access}data[zeo_slot].payload.vacant = 0; }}"));
                 String::new()
             }
             Op::Reserve => {
@@ -42,7 +42,7 @@ impl Emitter<'_> {
                 self.line(&format!(
                     "{result}.tag = 1; {result}.payload.v1.f0.tag = 0;"
                 ));
-                self.line(&format!("for (uintptr_t chalk_slot = 0; chalk_slot < {first}->capacity; ++chalk_slot) {{ if (!{first}->data[chalk_slot].used) {{ {first}->data[chalk_slot].used = true; {result}.tag = 0; {result}.payload.v0.f0.slot = &{first}->data[chalk_slot]; break; }} }}"));
+                self.line(&format!("for (uintptr_t zeo_slot = 0; zeo_slot < {first}->capacity; ++zeo_slot) {{ if (!{first}->data[zeo_slot].used) {{ {first}->data[zeo_slot].used = true; {result}.tag = 0; {result}.payload.v0.f0.slot = &{first}->data[zeo_slot]; break; }} }}"));
                 result
             }
             Op::Place => {

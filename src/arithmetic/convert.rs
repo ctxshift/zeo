@@ -27,8 +27,8 @@ impl Number {
     pub fn runtime(self) -> &'static str {
         match self {
             Self::Integer(integer) => integer.runtime(),
-            Self::Float(Format::F32) => "chalk_f32",
-            Self::Float(Format::F64) => "chalk_f64",
+            Self::Float(Format::F32) => "zeo_f32",
+            Self::Float(Format::F64) => "zeo_f64",
         }
     }
     pub fn decode(self, bits: &str) -> String {

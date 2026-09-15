@@ -158,7 +158,7 @@ fn rejects_conflicting_borrows_and_unjustified_lifetimes() {
     ] {
         let workspace = Workspace::new();
         let source = workspace.source(&format!("{source}\nfn main() -> i32 {{ return 0; }}"));
-        let result = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        let result = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("emit-c")
             .arg(source)
             .arg("-o")
@@ -225,7 +225,7 @@ fn main() -> i32 { return 0; }
     );
     for checks in ["on", "off"] {
         let generated = workspace.0.join("generated.c");
-        let emit = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        let emit = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("emit-c")
             .arg(&source)
             .arg("-o")
@@ -242,7 +242,7 @@ fn main() -> i32 { return 0; }
         let prototypes: Vec<_> = code
             .lines()
             .filter(|line| {
-                line.ends_with(';') && line.contains("chalk_v0") && line.contains("chalk_v2")
+                line.ends_with(';') && line.contains("zeo_v0") && line.contains("zeo_v2")
             })
             .collect();
         assert_eq!(
@@ -252,14 +252,12 @@ fn main() -> i32 { return 0; }
         );
         let prototype = code
             .lines()
-            .find(|line| {
-                line.starts_with("int32_t chalk_") && line.ends_with("(int32_t chalk_v0);")
-            })
+            .find(|line| line.starts_with("int32_t zeo_") && line.ends_with("(int32_t zeo_v0);"))
             .unwrap();
         let scenario = prototype
             .trim_start_matches("int32_t ")
-            .trim_end_matches("(int32_t chalk_v0);");
-        let driver = workspace.write("driver.c", &format!("#define main chalk_generated_main\n#include \"generated.c\"\n#undef main\nint main(int argc, char **argv) {{ if (argc != 2) return 1; return {scenario}((int32_t)strtol(argv[1], 0, 10)); }}"));
+            .trim_end_matches("(int32_t zeo_v0);");
+        let driver = workspace.write("driver.c", &format!("#define main zeo_generated_main\n#include \"generated.c\"\n#undef main\nint main(int argc, char **argv) {{ if (argc != 2) return 1; return {scenario}((int32_t)strtol(argv[1], 0, 10)); }}"));
         for optimized in [false, true] {
             let compile = compile_float_driver(&workspace, &driver, optimized);
             assert!(
@@ -314,7 +312,7 @@ fn main() -> i32 { return 0; }
     );
     for checks in ["on", "off"] {
         let generated = workspace.0.join("generated.c");
-        let emit = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        let emit = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("emit-c")
             .arg(&source)
             .arg("-o")
@@ -330,14 +328,12 @@ fn main() -> i32 { return 0; }
         let code = std::fs::read_to_string(generated).unwrap();
         let prototype = code
             .lines()
-            .find(|line| {
-                line.starts_with("int32_t chalk_") && line.ends_with("(int32_t chalk_v0);")
-            })
+            .find(|line| line.starts_with("int32_t zeo_") && line.ends_with("(int32_t zeo_v0);"))
             .unwrap();
         let scenario = prototype
             .trim_start_matches("int32_t ")
-            .trim_end_matches("(int32_t chalk_v0);");
-        let driver = workspace.write("driver.c", &format!("#define main chalk_generated_main\n#include \"generated.c\"\n#undef main\nint main(int argc, char **argv) {{ if (argc != 2) return 1; return {scenario}((int32_t)strtol(argv[1], 0, 10)); }}"));
+            .trim_end_matches("(int32_t zeo_v0);");
+        let driver = workspace.write("driver.c", &format!("#define main zeo_generated_main\n#include \"generated.c\"\n#undef main\nint main(int argc, char **argv) {{ if (argc != 2) return 1; return {scenario}((int32_t)strtol(argv[1], 0, 10)); }}"));
         for optimized in [false, true] {
             let compile = compile_float_driver(&workspace, &driver, optimized);
             assert!(
@@ -564,7 +560,7 @@ fn rejects_lost_copied_reserved_and_moved_resources() {
     ] {
         let workspace = Workspace::new();
         let source = workspace.source(&format!("{prefix}{body}"));
-        let emit = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        let emit = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("emit-c")
             .arg(source)
             .arg("-o")
@@ -635,7 +631,7 @@ fn main() -> i32 {
 "#);
     for profile in ["debug", "shipping"] {
         for checks in ["on", "off"] {
-            let build = Command::new(env!("CARGO_BIN_EXE_chalk"))
+            let build = Command::new(env!("CARGO_BIN_EXE_zeo"))
                 .arg("build")
                 .arg(&source)
                 .arg("-o")
@@ -720,7 +716,7 @@ fn rejects_invalid_error_and_deferred_control_flow() {
     ] {
         let workspace = Workspace::new();
         let source = workspace.source(&format!("{prefix}{body}"));
-        let emit = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        let emit = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("emit-c")
             .arg(source)
             .arg("-o")
@@ -815,7 +811,7 @@ fn main() -> i32 {
 fn rejects_unhandled_result_bindings() {
     let workspace = Workspace::new();
     let source = workspace.source("fn failure() -> Result<i32, i32> { return Result.Err(7); } fn main() -> i32 { const ignored = failure(); return 0; }");
-    let emit = Command::new(env!("CARGO_BIN_EXE_chalk"))
+    let emit = Command::new(env!("CARGO_BIN_EXE_zeo"))
         .arg("emit-c")
         .arg(source)
         .arg("-o")
@@ -849,7 +845,7 @@ fn keeps_results_pending_through_aggregates_and_evaluation() {
     ] {
         let workspace = Workspace::new();
         let source = workspace.source(&format!("{prefix}{body}"));
-        let emit = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        let emit = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("emit-c")
             .arg(source)
             .arg("-o")
@@ -987,7 +983,7 @@ fn main() -> i32 {
     );
     for profile in ["debug", "shipping"] {
         for checks in ["on", "off"] {
-            let build = Command::new(env!("CARGO_BIN_EXE_chalk"))
+            let build = Command::new(env!("CARGO_BIN_EXE_zeo"))
                 .arg("build")
                 .arg(&source)
                 .arg("-o")
@@ -1158,7 +1154,7 @@ fn main() -> i32 { return 0; }
 "#,
     );
     let generated = workspace.0.join("generated.c");
-    let emit = Command::new(env!("CARGO_BIN_EXE_chalk"))
+    let emit = Command::new(env!("CARGO_BIN_EXE_zeo"))
         .arg("emit-c")
         .arg(&source)
         .arg("-o")
@@ -1173,12 +1169,12 @@ fn main() -> i32 { return 0; }
     let code = std::fs::read_to_string(generated).unwrap();
     let prototype = code
         .lines()
-        .find(|line| line.starts_with("int32_t chalk_") && line.ends_with("(int32_t chalk_v0);"))
+        .find(|line| line.starts_with("int32_t zeo_") && line.ends_with("(int32_t zeo_v0);"))
         .unwrap();
     let choose = prototype
         .trim_start_matches("int32_t ")
-        .trim_end_matches("(int32_t chalk_v0);");
-    let driver = workspace.write("driver.c", &format!("#define main chalk_generated_main\n#include \"generated.c\"\n#undef main\nint main(int argc, char **argv) {{ if (argc != 2) return 1; return {choose}((int32_t)strtol(argv[1], 0, 10)); }}"));
+        .trim_end_matches("(int32_t zeo_v0);");
+    let driver = workspace.write("driver.c", &format!("#define main zeo_generated_main\n#include \"generated.c\"\n#undef main\nint main(int argc, char **argv) {{ if (argc != 2) return 1; return {choose}((int32_t)strtol(argv[1], 0, 10)); }}"));
     for optimized in [false, true] {
         let compile = compile_float_driver(&workspace, &driver, optimized);
         assert!(
@@ -1419,7 +1415,7 @@ fn guards_structured_indices_and_can_omit_dynamic_checks() {
     let source = workspace.source("fn at(index: usize) -> i32 { var a = [40, 1]; a[index] = 42; return a[index]; } fn main() -> i32 { return at(1); }");
     for profile in ["debug", "shipping"] {
         for checks in ["on", "off"] {
-            let build = Command::new(env!("CARGO_BIN_EXE_chalk"))
+            let build = Command::new(env!("CARGO_BIN_EXE_zeo"))
                 .arg("build")
                 .arg(&source)
                 .arg("-o")
@@ -1442,7 +1438,7 @@ fn renders_structured_source_diagnostics_and_validated_repairs() {
     let text = "/* café */\r\nfn main() -> i32 {\r\n\treturn true;\r\n}\r\nfn other() -> i32 { return missing; }\r\n";
     let source = workspace.source(text);
     let diagnose = || {
-        Command::new(env!("CARGO_BIN_EXE_chalk"))
+        Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("build")
             .arg(&source)
             .arg("-o")
@@ -1504,7 +1500,7 @@ fn validates_structured_layout_and_indices_in_independent_c() {
     let source = workspace.source("struct Value { flag: bool, small: u7, wide: i128 } fn sample() -> Value { return new Value { flag: true, small: 42, wide: -170141183460469231731687303715884105728 }; } fn at(index: u128) -> i32 { const a = [40, 42]; return a[index]; } fn main() -> i32 { return 0; }");
     let generated = workspace.0.join("generated.c");
     for checks in ["on", "off"] {
-        let emit = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        let emit = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("emit-c")
             .arg(&source)
             .arg("-o")
@@ -1518,10 +1514,10 @@ fn validates_structured_layout_and_indices_in_independent_c() {
             String::from_utf8_lossy(&emit.stderr)
         );
         let code = std::fs::read_to_string(&generated).unwrap();
-        assert_eq!(code.contains("chalk_bounds_failure"), checks == "on");
+        assert_eq!(code.contains("zeo_bounds_failure"), checks == "on");
         let prototype = code
             .lines()
-            .find(|line| line.starts_with("chalk_type_") && line.ends_with("(void);"))
+            .find(|line| line.starts_with("zeo_type_") && line.ends_with("(void);"))
             .unwrap();
         let (ty, sample) = prototype
             .trim_end_matches("(void);")
@@ -1529,26 +1525,24 @@ fn validates_structured_layout_and_indices_in_independent_c() {
             .unwrap();
         let at = code
             .lines()
-            .find(|line| {
-                line.starts_with("int32_t chalk_") && line.ends_with("(chalk_wide chalk_v0);")
-            })
+            .find(|line| line.starts_with("int32_t zeo_") && line.ends_with("(zeo_wide zeo_v0);"))
             .unwrap();
         let at = at
             .trim_start_matches("int32_t ")
-            .trim_end_matches("(chalk_wide chalk_v0);");
+            .trim_end_matches("(zeo_wide zeo_v0);");
         let driver = workspace.write("driver.c", &format!(r#"
-        #define main chalk_generated_main
+        #define main zeo_generated_main
         #include "generated.c"
         #undef main
         #include <stddef.h>
-        _Static_assert(offsetof({ty}, f2) % _Alignof(chalk_wide) == 0, "wide field alignment");
+        _Static_assert(offsetof({ty}, f2) % _Alignof(zeo_wide) == 0, "wide field alignment");
         _Static_assert(sizeof({ty}) % _Alignof({ty}) == 0, "array element alignment");
         int main(int argc, char **argv) {{
             if (argc != 3) return 1;
             {ty} values[2]; values[0] = {sample}(); values[1] = values[0];
             values[0].f1 = 0;
             if (!values[1].f0 || values[1].f1 != 42 || values[1].f2.lo != 0 || values[1].f2.hi != UINT64_C(9223372036854775808)) return 2;
-            chalk_wide index = {{ strtoull(argv[1], 0, 10), strtoull(argv[2], 0, 10) }};
+            zeo_wide index = {{ strtoull(argv[1], 0, 10), strtoull(argv[2], 0, 10) }};
             return {at}(index);
         }}
         "#));
@@ -1586,7 +1580,7 @@ fn diagnostic_ranges_cover_eof_multiline_and_unicode() {
         ("fn main() -> i32 { return é; }", 26, 28),
     ] {
         let source = workspace.source(text);
-        let output = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("build")
             .arg(source)
             .arg("-o")
@@ -1611,7 +1605,7 @@ fn recovers_at_function_boundaries_without_type_cascades() {
     let workspace = Workspace::new();
     let diagnose = |text: &str| {
         let source = workspace.source(text);
-        let result = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        let result = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("build")
             .arg(source)
             .arg("-o")
@@ -1663,7 +1657,7 @@ fn recovers_at_function_boundaries_without_type_cascades() {
         "app/b.lang",
         "use math as m; use math as m; fn main() -> i32 { return 42; }",
     );
-    let mixed = Command::new(env!("CARGO_BIN_EXE_chalk"))
+    let mixed = Command::new(env!("CARGO_BIN_EXE_zeo"))
         .arg("build")
         .arg(workspace.0.join("app"))
         .arg("-o")
@@ -1685,7 +1679,7 @@ fn diagnoses_cross_file_types_and_tentative_name_repairs() {
     workspace.write("app/main.lang", main);
     let library_path = workspace.write("app/math/math.lang", library);
     let diagnose = || {
-        let result = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        let result = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("build")
             .arg(workspace.0.join("app"))
             .arg("-o")
@@ -1778,7 +1772,7 @@ fn builds_locked_versions_and_editable_dependencies() {
         "packages/team/codec/1.0.0/src/assets.lang/metadata.txt",
         "data",
     );
-    let lock = Command::new(env!("CARGO_BIN_EXE_chalk"))
+    let lock = Command::new(env!("CARGO_BIN_EXE_zeo"))
         .arg("lock")
         .arg(&root)
         .arg("--package-cache")
@@ -1793,7 +1787,7 @@ fn builds_locked_versions_and_editable_dependencies() {
     let lock_path = workspace.0.join("app/package.lock");
     let locked = std::fs::read(&lock_path).unwrap();
     let build = || {
-        Command::new(env!("CARGO_BIN_EXE_chalk"))
+        Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("build")
             .arg(&root)
             .arg("-o")
@@ -1868,7 +1862,7 @@ fn rejects_package_cycles_and_stale_alias_resolution() {
         "use app; pub fn answer() -> i32 { return 42; }",
     );
     let lock = || {
-        Command::new(env!("CARGO_BIN_EXE_chalk"))
+        Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("lock")
             .arg(&manifest)
             .output()
@@ -1922,7 +1916,7 @@ fn builds_manifest_profiles_and_preserves_safety() {
         "pub fn answer() -> i32 { return 42; }",
     );
     for profile in ["debug", "iteration", "shipping"] {
-        let result = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        let result = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("build")
             .arg(&manifest)
             .arg("-o")
@@ -1947,7 +1941,7 @@ fn builds_manifest_profiles_and_preserves_safety() {
         "pub fn answer() -> i32 { return true; }",
     );
     for profile in ["debug", "iteration", "shipping"] {
-        let result = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        let result = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("build")
             .arg(&manifest)
             .arg("-o")
@@ -2065,7 +2059,7 @@ fn executes_explicit_integer_alternatives_across_profiles() {
         && signed(-64, 7) && unsigned(18446744073709551615) { return 42; } return 1; }",
     );
     for profile in ["debug", "iteration", "shipping"] {
-        let build = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        let build = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("build")
             .arg(&source)
             .arg("-o")
@@ -2133,7 +2127,7 @@ fn guards_invalid_integer_operations_in_every_profile() {
     ] {
         let source = workspace.source(&format!("fn edge(a: {ty}, b: {ty}) -> {ty} {{ return {expression}; }} fn main() -> i32 {{ edge({a}, {b}); return 42; }}"));
         for profile in ["debug", "iteration", "shipping"] {
-            let build = Command::new(env!("CARGO_BIN_EXE_chalk"))
+            let build = Command::new(env!("CARGO_BIN_EXE_zeo"))
                 .arg("build")
                 .arg(&source)
                 .arg("-o")
@@ -2184,7 +2178,7 @@ fn executes_emitted_integer_code_with_runtime_inputs() {
     let workspace = Workspace::new();
     let generated = workspace.0.join("generated.c");
     for checks in ["on", "off"] {
-        let emit = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        let emit = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .args(["emit-c", "tests/fixtures/native_integer_edges.lang", "-o"])
             .arg(&generated)
             .args(["--runtime-checks", checks])
@@ -2207,7 +2201,7 @@ fn executes_emitted_integer_code_with_runtime_inputs() {
             "driver.c",
             &format!(
                 r#"
-        #define main chalk_test_entry
+        #define main zeo_test_entry
         #include "generated.c"
         #undef main
         #include <inttypes.h>
@@ -2291,7 +2285,7 @@ fn executes_emitted_integer_code_with_runtime_inputs() {
                 } else {
                     assert_eq!(output.status.code(), Some(101), "{arguments:?}: {output:?}");
                     assert!(
-                        String::from_utf8_lossy(&output.stderr).contains("Chalk panic:"),
+                        String::from_utf8_lossy(&output.stderr).contains("Zeo panic:"),
                         "{output:?}"
                     );
                 }
@@ -2337,7 +2331,7 @@ fn executes_every_logical_integer_width() {
     source.push_str("return 42; }");
     let source = workspace.source(&source);
     for checks in ["on", "off"] {
-        let build = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        let build = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("build")
             .arg(&source)
             .arg("-o")
@@ -2373,7 +2367,7 @@ fn executes_host_index_types_with_target_layout_validation() {
     );
     assert_eq!(workspace.run().code(), Some(42));
     let generated = workspace.0.join("indices.c");
-    let emit = Command::new(env!("CARGO_BIN_EXE_chalk"))
+    let emit = Command::new(env!("CARGO_BIN_EXE_zeo"))
         .arg("emit-c")
         .arg(&source)
         .arg("-o")
@@ -2439,7 +2433,7 @@ fn executes_wide_products_division_and_cross_limb_shifts() {
             && narrow(1, 18446744073709551616) { return 42; } return 1;
     }");
     for profile in ["debug", "iteration", "shipping"] {
-        let build = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        let build = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("build")
             .arg(&source)
             .arg("-o")
@@ -2471,7 +2465,7 @@ fn rejects_out_of_range_logical_integer_literals() {
         let source = workspace.source(&format!(
             "fn main() -> i32 {{ const x: {ty} = {value}; return 0; }}"
         ));
-        let result = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        let result = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("emit-c")
             .arg(source)
             .arg("-o")
@@ -2492,7 +2486,7 @@ fn configures_runtime_checks_independently_of_profiles() {
     let source = workspace.source("fn main() -> i32 { const a: i32 = 40; return a + 2; }");
     for profile in ["debug", "iteration", "shipping"] {
         for checks in ["off", "on"] {
-            let output = Command::new(env!("CARGO_BIN_EXE_chalk"))
+            let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
                 .arg("build")
                 .arg(&source)
                 .arg("-o")
@@ -2530,7 +2524,7 @@ fn emits_unchecked_arithmetic_without_implicit_guards() {
     let workspace = Workspace::new();
     let source = workspace.source("fn main() -> i32 { const a: i64 = -7; const b: i128 = -7; if a / 2 != -3 || b / 2 != -3 { return 1; } return 42; }");
     let generated = workspace.0.join("unchecked.c");
-    let output = Command::new(env!("CARGO_BIN_EXE_chalk"))
+    let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
         .arg("emit-c")
         .arg(&source)
         .arg("-o")
@@ -2562,7 +2556,7 @@ fn preserves_explicit_numeric_contracts_in_unchecked_builds() {
         return 42;
     }");
     for profile in ["debug", "shipping"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("build")
             .arg(&source)
             .arg("-o")
@@ -2575,7 +2569,7 @@ fn preserves_explicit_numeric_contracts_in_unchecked_builds() {
     }
     for expression in ["num.wrapping_div(7, 0)", "num.wrapping_shl(1, 32)"] {
         let source = workspace.source(&format!("fn main() -> i32 {{ return {expression}; }}"));
-        let output = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("build")
             .arg(source)
             .arg("-o")
@@ -2606,7 +2600,7 @@ fn validates_runtime_check_configuration_and_cli_precedence() {
             &format!("{base}[profiles.debug]\nruntime-checks = {setting}\n"),
         );
         let output_dir = workspace.0.join(format!("c-{setting}-{guarded}"));
-        let mut command = Command::new(env!("CARGO_BIN_EXE_chalk"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_zeo"));
         command
             .arg("emit-c")
             .arg(manifest)
@@ -2639,7 +2633,7 @@ fn validates_runtime_check_configuration_and_cli_precedence() {
     assert!(!workspace.build(&manifest).status.success());
     let source = workspace.source("fn main() -> i32 { return true; }");
     for value in ["off", "invalid"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("emit-c")
             .arg(&source)
             .arg("-o")
@@ -2675,7 +2669,7 @@ fn executes_strict_floating_arithmetic_across_profiles() {
     fn main() -> i32 { if single(2.0, 1.5) && double(2.0, 1.5) { return 42; } return 1; }",
     );
     for profile in ["debug", "iteration", "shipping"] {
-        let build = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        let build = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("build")
             .arg(&source)
             .arg("-o")
@@ -2717,7 +2711,7 @@ fn preserves_float_rounding_special_values_and_explicit_fma() {
             && double(9007199254740992.0, 4.9406564584124654e-324, 1.7976931348623157e308, 1.0000000000000002220446049250313080847263336181640625, 0.9999999999999997779553950749686919152736663818359375) { return 42; } return 1;
     }");
     for profile in ["debug", "iteration", "shipping"] {
-        let build = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        let build = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("build")
             .arg(&source)
             .arg("-o")
@@ -2753,7 +2747,7 @@ fn rejects_invalid_floating_literals_and_implicit_conversions() {
         ("const x: u8 = 1.0;", "expected u8, found f64"),
     ] {
         let source = workspace.source(&format!("fn main() -> i32 {{ {body} return 0; }}"));
-        let output = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("emit-c")
             .arg(source)
             .arg("-o")
@@ -2773,7 +2767,7 @@ fn establishes_float_state_at_function_entry_for_runtime_inputs() {
     let workspace = Workspace::new();
     let source = workspace.source("pub fn single(a: f32, b: f32) -> f32 { return a + b; } pub fn double(a: f64, b: f64) -> f64 { return a + b; } fn main() -> i32 { return 0; }");
     let generated = workspace.0.join("generated.c");
-    let output = Command::new(env!("CARGO_BIN_EXE_chalk"))
+    let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
         .arg("emit-c")
         .arg(source)
         .arg("-o")
@@ -2794,7 +2788,7 @@ fn establishes_float_state_at_function_entry_for_runtime_inputs() {
         "driver.c",
         &format!(
             r#"
-        #define main chalk_test_entry
+        #define main zeo_test_entry
         #include "generated.c"
         #undef main
         #include <inttypes.h>
@@ -2856,7 +2850,7 @@ fn establishes_float_state_at_function_entry_for_runtime_inputs() {
             .split_once("#line ")
             .unwrap()
             .0
-            .contains("chalk_float_environment();")
+            .contains("zeo_float_environment();")
     );
 }
 
@@ -2866,7 +2860,7 @@ fn rejects_c_targets_and_modes_without_strict_float_support() {
     let source = workspace
         .source("fn main() -> i32 { const x: f32 = 0.1; if x > 0.0 { return 42; } return 0; }");
     let generated = workspace.0.join("generated.c");
-    let output = Command::new(env!("CARGO_BIN_EXE_chalk"))
+    let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
         .arg("emit-c")
         .arg(source)
         .arg("-o")
@@ -2949,7 +2943,7 @@ fn converts_integer_values_explicitly_across_logical_widths() {
     } fn main() -> i32 { if convert(-64, 18446744073709551615) { return 42; } return 1; }",
     );
     for checks in ["on", "off"] {
-        let build = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        let build = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("build")
             .arg(&source)
             .arg("-o")
@@ -2990,7 +2984,7 @@ fn converts_floats_with_explicit_rounding_and_range_errors() {
     } fn main() -> i32 { if convert(0.1, 18446744073709551616) { return 42; } return 1; }",
     );
     for profile in ["debug", "shipping"] {
-        let build = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        let build = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("build")
             .arg(&source)
             .arg("-o")
@@ -3030,7 +3024,7 @@ fn executes_numeric_conversions_with_runtime_inputs() {
     let workspace = Workspace::new();
     let source = workspace.source("pub fn wide(x: u128, floor: bool) -> f32 { if floor { return num.value_or(num.round(f32, x, num.toward_zero), 0.0); } return num.value_or(num.round(f32, x, num.nearest_even), 0.0); } pub fn narrow(x: f64) -> i32 { return num.value_or(num.round(i32, x, num.nearest_even), -1); } fn main() -> i32 { return 0; }");
     let generated = workspace.0.join("generated.c");
-    let emit = Command::new(env!("CARGO_BIN_EXE_chalk"))
+    let emit = Command::new(env!("CARGO_BIN_EXE_zeo"))
         .arg("emit-c")
         .arg(source)
         .arg("-o")
@@ -3055,7 +3049,7 @@ fn executes_numeric_conversions_with_runtime_inputs() {
         .next()
         .unwrap();
     let driver = workspace.write("driver.c", &format!(r#"
-        #define main chalk_test_entry
+        #define main zeo_test_entry
         #include "generated.c"
         #undef main
         #include <inttypes.h>
@@ -3063,7 +3057,7 @@ fn executes_numeric_conversions_with_runtime_inputs() {
             if (argc != 5) return 2;
             uint64_t hi = strtoull(argv[3], NULL, 10), lo = strtoull(argv[4], NULL, 10);
             if (argv[1][0] == 'w') {{
-                chalk_wide x = {{lo, hi}}; float value = {wide}(x, argv[2][0] == '1');
+                zeo_wide x = {{lo, hi}}; float value = {wide}(x, argv[2][0] == '1');
                 uint32_t bits; memcpy(&bits, &value, 4); printf("%" PRIu32 "\n", bits);
             }} else {{ double value; memcpy(&value, &lo, 8); printf("%" PRId32 "\n", {narrow}(value)); }}
             return 0;
@@ -3141,7 +3135,7 @@ fn preserves_asserted_conversion_failures_and_rejects_invalid_conversion_request
         "const x = num.assert_exact(f32, 0.1);",
     ] {
         let source = workspace.source(&format!("fn main() -> i32 {{ {body} return 0; }}"));
-        let build = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        let build = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("build")
             .arg(source)
             .arg("-o")
@@ -3177,7 +3171,7 @@ fn preserves_asserted_conversion_failures_and_rejects_invalid_conversion_request
         ),
     ] {
         let source = workspace.source(&format!("fn main() -> i32 {{ {body} return 0; }}"));
-        let result = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        let result = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("emit-c")
             .arg(source)
             .arg("-o")
@@ -3197,7 +3191,7 @@ struct Workspace(PathBuf);
 impl Workspace {
     fn new() -> Self {
         let path = std::env::temp_dir().join(format!(
-            "chalk tests {} {}",
+            "zeo tests {} {}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -3211,7 +3205,7 @@ impl Workspace {
     }
 
     fn build(&self, source: &Path) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_chalk"))
+        Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("build")
             .arg(source)
             .arg("-o")
@@ -3314,7 +3308,7 @@ fn rejects_module_visibility_violations_and_import_cycles() {
         workspace.write("app/helper.lang", helper);
         workspace.write("app/lib/lib.lang", lib);
         workspace.write("app/other/other.lang", "use lib; fn ignored() -> void {}");
-        let result = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        let result = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("build")
             .arg(workspace.0.join("app"))
             .arg("-o")
@@ -3345,7 +3339,7 @@ fn emits_stable_separate_c_units_for_directory_modules() {
     workspace.write("app/helper.lang", "fn answer() -> i32 { return 42; }");
     let emit = |output: &str| {
         let directory = workspace.0.join(output);
-        let result = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        let result = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("emit-c")
             .arg(workspace.0.join("app"))
             .arg("-o")
@@ -3387,11 +3381,11 @@ fn emits_stable_separate_c_units_for_directory_modules() {
             mapped_source = path.into();
         } else if mapped_line != 0 {
             if line.starts_with("int main(void)") {
-                assert!(mapped_source.contains("<chalk-generated>"));
+                assert!(mapped_source.contains("<zeo-generated>"));
             } else {
                 assert_eq!(
                     mapped_line, 1,
-                    "generated code blames a nonexistent Chalk line: {line}"
+                    "generated code blames a nonexistent Zeo line: {line}"
                 );
                 assert!(mapped_source.contains("main.lang"));
             }
@@ -3468,7 +3462,7 @@ fn reuses_objects_across_restart_and_rejects_stale_artifacts() {
     workspace.write("app/helper.lang", "fn answer() -> i32 { return 42; }");
     let mut cache = workspace.0.join("cache");
     let build = |cache: &Path| {
-        let output = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("build")
             .arg(workspace.0.join("app"))
             .arg("-o")
@@ -3539,7 +3533,7 @@ fn reuses_objects_across_restart_and_rejects_stale_artifacts() {
         assert!(repaired.contains("link: linked"), "{repaired}");
     }
     workspace.write("app/helper.lang", "fn answer() -> bool { return true; }");
-    let invalid = Command::new(env!("CARGO_BIN_EXE_chalk"))
+    let invalid = Command::new(env!("CARGO_BIN_EXE_zeo"))
         .arg("build")
         .arg(workspace.0.join("app"))
         .arg("-o")
@@ -3580,7 +3574,7 @@ fn invalidates_objects_when_an_observed_c_header_changes() {
     ))
     .unwrap();
     let build = || {
-        let result = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        let result = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("build")
             .arg(&source)
             .arg("-o")
@@ -3598,7 +3592,7 @@ fn invalidates_objects_when_an_observed_c_header_changes() {
     };
     build();
     assert_eq!(workspace.run().code(), Some(42));
-    // Simulate a changed external toolchain input with unchanged Chalk source.
+    // Simulate a changed external toolchain input with unchanged Zeo source.
     std::fs::write(
         header,
         format!(
@@ -3786,7 +3780,7 @@ fn rejects_invalid_programs_before_invoking_the_c_toolchain() {
     for (source, expected) in cases {
         let workspace = Workspace::new();
         let source = workspace.source(source);
-        let build = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        let build = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("build")
             .arg(&source)
             .arg("-o")
@@ -3831,7 +3825,7 @@ fn build_failure_preserves_existing_output() {
     let workspace = Workspace::new();
     let source = workspace.source("fn main() -> i32 { return 0; }");
     std::fs::write(workspace.executable(), "existing output").unwrap();
-    let build = Command::new(env!("CARGO_BIN_EXE_chalk"))
+    let build = Command::new(env!("CARGO_BIN_EXE_zeo"))
         .arg("build")
         .arg(source)
         .arg("-o")
@@ -3856,7 +3850,7 @@ fn refuses_to_overwrite_the_source_file() {
         let workspace = Workspace::new();
         let text = "fn main() -> i32 { return 0; }";
         let source = workspace.source(text);
-        let result = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        let result = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg(command)
             .arg(&source)
             .arg("-o")
@@ -3873,7 +3867,7 @@ fn refuses_to_overwrite_the_source_file() {
 fn emitted_c_can_be_compiled_independently_as_c17() {
     let workspace = Workspace::new();
     let c_file = workspace.0.join("program.c");
-    let emit = Command::new(env!("CARGO_BIN_EXE_chalk"))
+    let emit = Command::new(env!("CARGO_BIN_EXE_zeo"))
         .args(["emit-c", "tests/fixtures/control_flow.lang", "-o"])
         .arg(&c_file)
         .env("PATH", "")
@@ -3931,7 +3925,7 @@ fn builds_with_an_explicit_c_compiler_path() {
             .expect("configured C compiler must be installed")
     };
     let source = workspace.source("fn main() -> i32 { return 42; }");
-    let build = Command::new(env!("CARGO_BIN_EXE_chalk"))
+    let build = Command::new(env!("CARGO_BIN_EXE_zeo"))
         .arg("build")
         .arg(source)
         .arg("-o")
@@ -3951,7 +3945,7 @@ fn builds_with_an_explicit_c_compiler_path() {
 fn rejects_empty_cc_without_affecting_emit_c() {
     let workspace = Workspace::new();
     let source = workspace.source("fn main() -> i32 { return 0; }");
-    let build = Command::new(env!("CARGO_BIN_EXE_chalk"))
+    let build = Command::new(env!("CARGO_BIN_EXE_zeo"))
         .arg("build")
         .arg(&source)
         .arg("-o")
@@ -3963,7 +3957,7 @@ fn rejects_empty_cc_without_affecting_emit_c() {
     assert!(
         String::from_utf8_lossy(&build.stderr).contains("CC must name a C compiler executable")
     );
-    let emit = Command::new(env!("CARGO_BIN_EXE_chalk"))
+    let emit = Command::new(env!("CARGO_BIN_EXE_zeo"))
         .arg("emit-c")
         .arg(source)
         .arg("-o")
@@ -4001,7 +3995,7 @@ fn reports_both_compiler_output_streams_and_preserves_existing_output() {
     }
     let source = workspace.source("fn main() -> i32 { return 0; }");
     std::fs::write(workspace.executable(), "existing output").unwrap();
-    let build = Command::new(env!("CARGO_BIN_EXE_chalk"))
+    let build = Command::new(env!("CARGO_BIN_EXE_zeo"))
         .arg("build")
         .arg(source)
         .arg("-o")
@@ -4029,6 +4023,6 @@ fn reports_both_compiler_output_streams_and_preserves_existing_output() {
             .unwrap()
             .file_name()
             .to_string_lossy()
-            .starts_with(".chalk-publish-")
+            .starts_with(".zeo-publish-")
     }));
 }

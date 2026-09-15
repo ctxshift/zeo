@@ -95,7 +95,7 @@ pub fn emit(
         }
         if features.floating { emitter.output.push_str(crate::arithmetic::float::helpers()); }
         if features.conversions { emitter.output.push_str(crate::arithmetic::convert::helpers()); if features.floating { emitter.output.push_str(crate::arithmetic::convert::float_helpers()); } }
-        if features.bounds && runtime_checks { emitter.line("static inline void chalk_bounds_failure(void) { fputs(\"Chalk panic: array index out of bounds\\n\", stderr); fflush(stderr); _Exit(101); }"); }
+        if features.bounds && runtime_checks { emitter.line("static inline void zeo_bounds_failure(void) { fputs(\"Zeo panic: array index out of bounds\\n\", stderr); fflush(stderr); _Exit(101); }"); }
         if features.memory { emitter.output.push_str(include_str!("runtime/memory.c")); }
         for definition in &program.types.definitions {
             if features.aggregates.contains(&definition.key) { emitter.definition(definition); }
@@ -114,12 +114,12 @@ pub fn emit(
             function_features.observe(function.result);
             for (_, ty) in &function.parameters { function_features.observe(*ty); }
             function_features.expand(&program.types);
-            if function_features.floating { emitter.line("chalk_float_environment();"); }
+            if function_features.floating { emitter.line("zeo_float_environment();"); }
             emitter.statements(&function.body);
             emitter.line("}");
         }
         if program.functions[program.main].file == file {
-            emitter.mapping = "#line 1 \"<chalk-generated>\"\n".into();
+            emitter.mapping = "#line 1 \"<zeo-generated>\"\n".into();
             emitter.line(&format!("int main(void) {{ return (int){}(); }}", program.functions[program.main].symbol));
         }
         Unit { file, code: emitter.output, floating: features.floating }
@@ -252,7 +252,7 @@ fn signature(function: &Function) -> String {
         function
             .parameters
             .iter()
-            .map(|(id, ty)| format!("{} chalk_v{id}", c_type(*ty)))
+            .map(|(id, ty)| format!("{} zeo_v{id}", c_type(*ty)))
             .collect::<Vec<_>>()
             .join(", ")
     };
@@ -283,12 +283,12 @@ impl Emitter<'_> {
         if let Shape::Memory(kind) = definition.shape {
             use crate::memory::Kind;
             let storage = match kind {
-                Kind::FixedAllocator => "chalk_fixed_allocator",
-                Kind::Arena => "chalk_arena",
-                Kind::Region => "chalk_region",
-                Kind::Buffer | Kind::UninitBuffer => "chalk_buffer",
-                Kind::Slice => "chalk_slice",
-                Kind::SliceMut => "chalk_slice_mut",
+                Kind::FixedAllocator => "zeo_fixed_allocator",
+                Kind::Arena => "zeo_arena",
+                Kind::Region => "zeo_region",
+                Kind::Buffer | Kind::UninitBuffer => "zeo_buffer",
+                Kind::Slice => "zeo_slice",
+                Kind::SliceMut => "zeo_slice_mut",
                 Kind::RawPointer => "uint8_t *",
             };
             self.line(&format!("typedef {storage} {name};"));
@@ -306,7 +306,7 @@ impl Emitter<'_> {
         match &definition.shape {
             Shape::Record { fields, .. } => {
                 if fields.is_empty() {
-                    self.line("unsigned char chalk_empty;");
+                    self.line("unsigned char zeo_empty;");
                 }
                 for (i, field) in fields.iter().enumerate() {
                     self.line(&format!("{} f{i};", c_type(field.ty)));
@@ -319,14 +319,14 @@ impl Emitter<'_> {
             }
             Shape::Array { element, length } => {
                 if *length == 0 {
-                    self.line("unsigned char chalk_empty;");
+                    self.line("unsigned char zeo_empty;");
                 } else {
                     self.line(&format!("{} items[{length}];", c_type(*element)));
                 }
             }
             Shape::Reference { .. } | Shape::Memory(_) | Shape::Object { .. } => unreachable!(),
             Shape::Enumeration { variants, .. } => {
-                self.line("uint32_t tag; union { unsigned char chalk_empty;");
+                self.line("uint32_t tag; union { unsigned char zeo_empty;");
                 for (tag, variant) in variants.iter().enumerate() {
                     if let Some(ty) = variant.payload {
                         self.line(&format!("{} v{tag};", c_type(ty)));
@@ -339,7 +339,7 @@ impl Emitter<'_> {
     }
 
     fn storage(&mut self, ty: Type) -> String {
-        let name = format!("chalk_t{}", self.next);
+        let name = format!("zeo_t{}", self.next);
         self.next += 1;
         self.line(&format!("{} {name};", c_type(ty)));
         name
@@ -355,7 +355,7 @@ impl Emitter<'_> {
     }
 
     fn temporary_c(&mut self, ty: &str, value: &str) -> String {
-        let name = format!("chalk_t{}", self.next);
+        let name = format!("zeo_t{}", self.next);
         self.next += 1;
         self.line(&format!("{ty} {name} = {value};"));
         name
@@ -366,9 +366,9 @@ impl Emitter<'_> {
             match statement {
                 S::Local(id, value) => {
                     let expression = self.expression(value);
-                    self.line(&format!("{} chalk_v{id} = {expression};", c_type(value.ty)));
+                    self.line(&format!("{} zeo_v{id} = {expression};", c_type(value.ty)));
                 }
-                S::Uninitialized(id, ty) => self.line(&format!("{} chalk_v{id};", c_type(*ty))),
+                S::Uninitialized(id, ty) => self.line(&format!("{} zeo_v{id};", c_type(*ty))),
                 S::Return { value, cleanup } => {
                     let mut expression = value
                         .as_ref()
@@ -436,7 +436,7 @@ impl Emitter<'_> {
                         self.line(&format!("if ({condition}) {{"));
                         for (id, field, ty) in &arm.bindings {
                             self.line(&format!(
-                                "{} chalk_v{id} = {subject}.payload.v{}.f{field};",
+                                "{} zeo_v{id} = {subject}.payload.v{}.f{field};",
                                 c_type(*ty),
                                 arm.tag.unwrap()
                             ));
@@ -467,7 +467,7 @@ impl Emitter<'_> {
                 let failure = self.storage(*result);
                 self.line(&format!("{failure}.tag = 1;"));
                 if self.program.types.result_parts(*result).unwrap().1 == Type::Void {
-                    self.line(&format!("{failure}.payload.chalk_empty = 0;"));
+                    self.line(&format!("{failure}.payload.zeo_empty = 0;"));
                 } else {
                     self.line(&format!("{failure}.payload.v1 = {checked}.payload.v1;"));
                 }
@@ -494,7 +494,7 @@ impl Emitter<'_> {
                     let value = self.expression(payload);
                     self.line(&format!("{result}.payload.v{tag} = {value};"));
                 } else {
-                    self.line(&format!("{result}.payload.chalk_empty = 0;"));
+                    self.line(&format!("{result}.payload.zeo_empty = 0;"));
                 }
                 result
             }
@@ -508,7 +508,7 @@ impl Emitter<'_> {
                     crate::aggregate::Shape::Array { .. }
                 );
                 if fields.is_empty() {
-                    self.line(&format!("{result}.chalk_empty = 0;"));
+                    self.line(&format!("{result}.zeo_empty = 0;"));
                 }
                 for (i, field) in fields {
                     let value = self.expression(field);
@@ -526,9 +526,9 @@ impl Emitter<'_> {
                 let initial = self.expression(value);
                 let initial = self.temporary(value.ty, &initial);
                 if *length == 0 {
-                    self.line(&format!("{result}.chalk_empty = 0;"));
+                    self.line(&format!("{result}.zeo_empty = 0;"));
                 } else {
-                    self.line(&format!("for (uintptr_t chalk_i = 0; chalk_i < {length}; ++chalk_i) {result}.items[chalk_i] = {initial};"));
+                    self.line(&format!("for (uintptr_t zeo_i = 0; zeo_i < {length}; ++zeo_i) {result}.items[zeo_i] = {initial};"));
                 }
                 result
             }
@@ -559,10 +559,10 @@ impl Emitter<'_> {
                     unreachable!()
                 };
                 let bits = bits.bits();
-                format!("chalk_f{bits}_literal(UINT{bits}_C({value}))")
+                format!("zeo_f{bits}_literal(UINT{bits}_C({value}))")
             }
             E::Void => String::new(),
-            E::Local(id) => format!("chalk_v{id}"),
+            E::Local(id) => format!("zeo_v{id}"),
             E::Not(inner) => {
                 let inner = self.expression(inner);
                 format!("(!({inner}))")
@@ -571,7 +571,7 @@ impl Emitter<'_> {
                 let operand = self.expression(inner);
                 if let Type::Float(bits) = inner.ty {
                     let bits = bits.bits();
-                    return self.temporary(inner.ty, &format!("chalk_f{bits}_neg({operand})"));
+                    return self.temporary(inner.ty, &format!("zeo_f{bits}_neg({operand})"));
                 }
                 let op = if op == "-" { "neg" } else { op };
                 self.integer_operation(op, inner.ty, &operand, Type::I32, "0")
@@ -607,7 +607,7 @@ impl Emitter<'_> {
                         };
                         return self.temporary(
                             expression.ty,
-                            &format!("chalk_f{bits}_{kind}({operation}, {left_value}, {right})"),
+                            &format!("zeo_f{bits}_{kind}({operation}, {left_value}, {right})"),
                         );
                     }
                     if expression.ty == Type::Bool {
@@ -615,7 +615,7 @@ impl Emitter<'_> {
                             && integer.bits > 64
                         {
                             format!(
-                                "(chalk_wide_compare({left_value}, {right}, {}, {}) {op} 0)",
+                                "(zeo_wide_compare({left_value}, {right}, {}, {}) {op} 0)",
                                 integer.bits, integer.signed
                             )
                         } else {
@@ -657,7 +657,7 @@ impl Emitter<'_> {
                             value.clone()
                         }
                         crate::arithmetic::convert::Number::Integer(integer) => {
-                            format!("((uint64_t){value} & chalk_mask({}))", integer.bits)
+                            format!("((uint64_t){value} & zeo_mask({}))", integer.bits)
                         }
                         crate::arithmetic::convert::Number::Float(_) => {
                             format!("{}_bits({value})", number.runtime())
@@ -666,7 +666,7 @@ impl Emitter<'_> {
                     self.temporary(expression.ty, &format!("{{{bits}, {}}}", u8::from(*error)))
                 } else {
                     if *mode == crate::arithmetic::convert::Mode::Assert {
-                        self.line(&format!("chalk_require_conversion({});", u8::from(*error)));
+                        self.line(&format!("zeo_require_conversion({});", u8::from(*error)));
                     }
                     value
                 }
@@ -679,7 +679,7 @@ impl Emitter<'_> {
                 let call =
                     if let (Number::Integer(source), Number::Integer(target)) = (source, *target) {
                         format!(
-                            "chalk_convert_integer({}, {}, {}, {}, {}, {})",
+                            "zeo_convert_integer({}, {}, {}, {}, {}, {})",
                             source.operand(&value, true),
                             source.bits,
                             source.signed,
@@ -690,13 +690,13 @@ impl Emitter<'_> {
                     } else {
                         let input = match source {
                             Number::Integer(integer) => format!(
-                                "chalk_conversion_integer({}, {}, {})",
+                                "zeo_conversion_integer({}, {}, {})",
                                 integer.operand(&value, true),
                                 integer.bits,
                                 integer.signed
                             ),
                             Number::Float(format) => format!(
-                                "chalk_conversion_float((uint64_t){}_bits({value}), {})",
+                                "zeo_conversion_float((uint64_t){}_bits({value}), {})",
                                 source.runtime(),
                                 format.bits()
                             ),
@@ -707,14 +707,14 @@ impl Emitter<'_> {
                             0
                         };
                         format!(
-                            "chalk_convert_number({input}, {}, {}, {}, {}, {rounding})",
+                            "zeo_convert_number({input}, {}, {}, {}, {}, {rounding})",
                             target.width(),
                             target.signed(),
                             matches!(target, Number::Float(_)),
                             !matches!(mode, Mode::Round(_))
                         )
                     };
-                let converted = self.temporary_c("chalk_wide_number", &call);
+                let converted = self.temporary_c("zeo_wide_number", &call);
                 let bits = if target.wide() {
                     format!("{converted}.bits")
                 } else {
@@ -724,7 +724,7 @@ impl Emitter<'_> {
                     self.temporary(expression.ty, &format!("{{{bits}, {converted}.error}}"))
                 } else {
                     if *mode == Mode::Assert {
-                        self.line(&format!("chalk_require_conversion({converted}.error);"));
+                        self.line(&format!("zeo_require_conversion({converted}.error);"));
                     }
                     self.temporary(expression.ty, &target.decode(&bits))
                 }
@@ -738,7 +738,7 @@ impl Emitter<'_> {
                 if let Type::Float(bits) = arguments[0].ty {
                     let bits = bits.bits();
                     let call = if name == "fma" {
-                        format!("chalk_f{bits}_fma({})", values.join(", "))
+                        format!("zeo_f{bits}_fma({})", values.join(", "))
                     } else {
                         let op = match name.as_str() {
                             "is_nan" => 0,
@@ -746,7 +746,7 @@ impl Emitter<'_> {
                             "signbit" => 2,
                             _ => unreachable!(),
                         };
-                        format!("chalk_f{bits}_classify({op}, {})", values[0])
+                        format!("zeo_f{bits}_classify({op}, {})", values[0])
                     };
                     return self.temporary(expression.ty, &call);
                 }
@@ -829,7 +829,7 @@ impl Emitter<'_> {
                 let index_value = self.expression(index);
                 let index_value = self.temporary(index.ty, &index_value);
                 if self.runtime_checks {
-                    self.line(&format!("if ({index_value} >= {value}.length) chalk_memory_panic(\"Chalk panic: slice index out of bounds\\n\");"));
+                    self.line(&format!("if ({index_value} >= {value}.length) zeo_memory_panic(\"Zeo panic: slice index out of bounds\\n\");"));
                 }
                 format!("{value}.data[{index_value}]")
             }
@@ -856,7 +856,7 @@ impl Emitter<'_> {
                     } else {
                         format!("(uint64_t){value} >= UINT64_C({length})")
                     };
-                    self.line(&format!("if ({invalid}) chalk_bounds_failure();"));
+                    self.line(&format!("if ({invalid}) zeo_bounds_failure();"));
                 }
                 let value = if integer.bits > 64 {
                     format!("{value}.lo")

@@ -12,8 +12,8 @@ workflow. Apply these tracker-specific rules within that workflow.
 Use the issue ID as the conventional-commit scope:
 
 ```text
-feat(lang-5): bind indirect draws and dispatches
-fix(lang-12): wait for the final present
+feat(zeo-5): bind indirect draws and dispatches
+fix(zeo-12): wait for the final present
 ```
 
 For each issue:

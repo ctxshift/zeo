@@ -46,7 +46,7 @@ impl Toolchain {
         for option in ["CL", "_CL_"] {
             if std::env::var_os(option).is_some_and(|value| !value.is_empty()) {
                 return Err(format!(
-                    "unset {option}; ambient compiler flags are not supported by controlled Chalk builds"
+                    "unset {option}; ambient compiler flags are not supported by controlled Zeo builds"
                 ));
             }
         }

@@ -39,7 +39,7 @@ impl Integer {
             return if self.signed { "intptr_t" } else { "uintptr_t" }.into();
         }
         if self.bits > 64 {
-            return "chalk_wide".into();
+            return "zeo_wide".into();
         }
         let storage = self.bits.next_power_of_two().max(8);
         format!("{}int{}_t", if self.signed { "" } else { "u" }, storage)
@@ -57,7 +57,7 @@ impl Integer {
             value.into()
         } else if self.signed {
             format!(
-                "(({})chalk_decode_signed({value}, {}))",
+                "(({})zeo_decode_signed({value}, {}))",
                 self.c_type(),
                 self.bits
             )
@@ -83,7 +83,7 @@ impl Integer {
                 magnitude
             }) & mask;
             format!(
-                "chalk_wide_make(UINT64_C({}), UINT64_C({}))",
+                "zeo_wide_make(UINT64_C({}), UINT64_C({}))",
                 bits as u64,
                 bits >> 64
             )
@@ -98,11 +98,7 @@ impl Integer {
     }
 
     pub fn runtime(self) -> &'static str {
-        if self.bits > 64 {
-            "chalk_wide"
-        } else {
-            "chalk"
-        }
+        if self.bits > 64 { "zeo_wide" } else { "zeo" }
     }
 
     pub fn operand(self, value: &str, wide: bool) -> String {
@@ -110,11 +106,11 @@ impl Integer {
             if wide {
                 value.into()
             } else {
-                format!("chalk_wide_count({value})")
+                format!("zeo_wide_count({value})")
             }
         } else if wide {
             format!(
-                "chalk_wide_from_narrow((uint64_t)({value}), {})",
+                "zeo_wide_from_narrow((uint64_t)({value}), {})",
                 if self.signed {
                     format!("({value}) < 0")
                 } else {
@@ -161,10 +157,10 @@ pub fn helpers(runtime_checks: bool) -> String {
         } else {
             "unchecked_calculate"
         };
-        code.push_str(&format!("#define CHALK_CHECKED {}\n#define CHALK_CHECK(expression) {}\n#define CHALK_CALCULATE chalk_{suffix}\n#define CHALK_WIDE_CALCULATE chalk_wide_{suffix}\n", u8::from(checked), if checked { "(expression)" } else { "0" }));
+        code.push_str(&format!("#define ZEO_CHECKED {}\n#define ZEO_CHECK(expression) {}\n#define ZEO_CALCULATE zeo_{suffix}\n#define ZEO_WIDE_CALCULATE zeo_wide_{suffix}\n", u8::from(checked), if checked { "(expression)" } else { "0" }));
         code.push_str(include_str!("../runtime/integer.c"));
         code.push_str(include_str!("../runtime/wide_integer.c"));
-        code.push_str("#undef CHALK_CHECKED\n#undef CHALK_CHECK\n#undef CHALK_CALCULATE\n#undef CHALK_WIDE_CALCULATE\n");
+        code.push_str("#undef ZEO_CHECKED\n#undef ZEO_CHECK\n#undef ZEO_CALCULATE\n#undef ZEO_WIDE_CALCULATE\n");
     }
     code
 }

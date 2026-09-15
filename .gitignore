@@ -1,4 +1,4 @@
 /target/
 /build/
-.chalk-cache/
-.chalk-packages/
+.zeo-cache/
+.zeo-packages/
