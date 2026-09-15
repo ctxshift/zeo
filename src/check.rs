@@ -10,6 +10,7 @@ mod cleanup;
 mod flow;
 mod lifetimes;
 mod liveness;
+mod memory;
 mod ownership;
 mod statements;
 
@@ -146,6 +147,8 @@ pub enum ExpressionKind {
     Try(Box<Expression>, Type, Vec<Statement>),
     Discard(Box<Expression>),
     Reference(Box<Expression>, #[serde(skip)] usize),
+    Memory(crate::memory::Operation, Vec<Expression>),
+    SliceIndex(Box<Expression>, Box<Expression>),
 }
 
 #[derive(Clone)]
@@ -402,7 +405,9 @@ pub fn check(project: &Project) -> std::result::Result<Program, crate::diagnosti
             for ((name, token), &ty) in function.parameters.iter().zip(&signature.parameters) {
                 let id = checker.bind(name, ty, false, token.token.offset)?;
                 checker.flow.initialize(id, &[], ty, checker.types);
-                if let Some((_, mutable)) = checker.types.reference_parts(ty) {
+                if checker.types.carries_borrow(ty) {
+                    let mutable =
+                        checker.types.exclusive_reference(ty) || checker.types.owns_resources(ty);
                     let loan = checker.new_loan(
                         vec![borrow::Origin {
                             root: borrow::Root::Parameter(id),
@@ -754,6 +759,14 @@ impl Checker<'_> {
                 })
             }
             E::Index(base, index) => {
+                if self.hint(base).is_some_and(|ty| {
+                    matches!(
+                        self.types.memory_kind(ty),
+                        Some(crate::memory::Kind::Slice | crate::memory::Kind::SliceMut)
+                    )
+                }) {
+                    return self.slice_place(base, index, &value.token);
+                }
                 let Place {
                     expression: base,
                     binding,
@@ -837,10 +850,7 @@ impl Checker<'_> {
         self.check_place_read(&place, value.token.offset)?;
         if consume
             && (self.types.owns_resources(place.expression.ty)
-                || self
-                    .types
-                    .reference_parts(place.expression.ty)
-                    .is_some_and(|(_, mutable)| mutable))
+                || self.types.exclusive_reference(place.expression.ty))
         {
             return Err(Diagnostic::new(value.token.offset, "non-copy resource or exclusive reference transfer requires explicit move or reborrow").local(place.binding.offset, "binding declared here"));
         }
@@ -1145,7 +1155,11 @@ impl Checker<'_> {
                     ));
                 }
                 let state = self.flow.clone();
+                // Propagation abandons reference temporaries from the current
+                // expression; the successful payload does not exist on Err.
+                let temporary_loans = std::mem::take(&mut self.temporary_loans);
                 let cleanup = self.exit_cleanup(0, true)?;
+                self.temporary_loans = temporary_loans;
                 self.check_exit_obligations(0)?;
                 self.flow = state;
                 (
@@ -1425,6 +1439,9 @@ impl Checker<'_> {
                 )
             }
             E::Call(callee, arguments) => {
+                if let Some(name) = callee.token.text.strip_prefix("mem.") {
+                    return self.memory_operation(name, arguments, &value.token);
+                }
                 if !matches!(callee.kind, E::Name)
                     || self
                         .lookup(&Token {
@@ -1537,10 +1554,10 @@ impl Checker<'_> {
                     dynamic,
                     ..
                 } = target_place;
-                if self.types.is_reference(place.ty) {
+                if self.types.carries_borrow(place.ty) {
                     return Err(Diagnostic::new(
                         offset,
-                        "local shared reference reassignment is not supported",
+                        "reference or memory capability reassignment is not supported",
                     ));
                 }
                 if !binding.mutable

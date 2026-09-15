@@ -95,6 +95,9 @@ impl Checker<'_> {
         match &value.kind {
             ExpressionKind::Reference(_, id) => self.loans.get(id).cloned(),
             ExpressionKind::Local(id) => self.borrowed.get(id).cloned(),
+            ExpressionKind::Field(inner, _)
+            | ExpressionKind::Index(inner, _, _)
+            | ExpressionKind::Repeat(inner, _) => self.reference_origin(inner),
             _ => None,
         }
     }
@@ -109,7 +112,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn reference_value(&mut self, expression: Expression) -> Result<Expression> {
-        if !self.types.is_reference(expression.ty)
+        if !self.types.carries_borrow(expression.ty)
             || matches!(expression.kind, ExpressionKind::Reference(_, _))
         {
             return Ok(expression);
@@ -141,9 +144,30 @@ impl Checker<'_> {
                     ancestors.insert(loan.id);
                     ancestors.extend(loan.ancestors);
                 }
-                let mutable = self.types.reference_parts(expression.ty).unwrap().1;
+                let mutable = self.types.exclusive_reference(expression.ty)
+                    || self.types.owns_resources(expression.ty);
                 self.new_loan(origins.into_iter().collect(), mutable, ancestors)
             }
+            ExpressionKind::Aggregate(values) => {
+                let loans = values
+                    .iter()
+                    .filter_map(|(_, value)| self.reference_origin(value))
+                    .collect();
+                self.combine_loans(loans, self.types.exclusive_reference(expression.ty))
+            }
+            ExpressionKind::Variant(_, payload) => {
+                let loans = payload
+                    .iter()
+                    .filter_map(|value| self.reference_origin(value))
+                    .collect();
+                self.combine_loans(loans, false)
+            }
+            ExpressionKind::Try(inner, _, _)
+            | ExpressionKind::Field(inner, _)
+            | ExpressionKind::Index(inner, _, _)
+            | ExpressionKind::Repeat(inner, _) => self
+                .reference_origin(inner)
+                .ok_or_else(|| Diagnostic::new(0, "memory value has no valid source capability"))?,
             _ => {
                 return Err(Diagnostic::new(
                     0,
@@ -152,6 +176,18 @@ impl Checker<'_> {
             }
         };
         Ok(self.attach_loan(expression, loan))
+    }
+
+    pub(super) fn combine_loans(&mut self, loans: Vec<Loan>, mutable: bool) -> Loan {
+        let mutable = mutable || loans.iter().any(|loan| loan.mutable);
+        let mut origins = BTreeSet::new();
+        let mut ancestors = BTreeSet::new();
+        for loan in loans {
+            origins.extend(loan.origins);
+            ancestors.insert(loan.id);
+            ancestors.extend(loan.ancestors);
+        }
+        self.new_loan(origins.into_iter().collect(), mutable, ancestors)
     }
 
     pub(super) fn place_origins(&self, place: &Place) -> Vec<Origin> {
@@ -181,10 +217,11 @@ impl Checker<'_> {
             .borrowed
             .iter()
             .filter(|(id, _)| {
-                self.active_bindings.contains(id)
-                    && self.binding_by_id(**id).is_some_and(|binding| {
-                        !self.flow.is_moved(binding.id, &[], binding.ty, self.types)
-                    })
+                self.binding_by_id(**id).is_some_and(|binding| {
+                    self.flow.has_owner(binding.id, &[], binding.ty, self.types)
+                        || (self.active_bindings.contains(id)
+                            && !self.flow.is_moved(binding.id, &[], binding.ty, self.types))
+                })
             })
             .map(|(_, loan)| loan);
         for loan in active
@@ -296,7 +333,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn check_return_borrow(&self, value: &Expression, offset: usize) -> Result<()> {
-        if !self.types.is_reference(value.ty) {
+        if !self.types.carries_borrow(value.ty) {
             return Ok(());
         }
         let loan = self
@@ -319,11 +356,7 @@ impl Checker<'_> {
         ty: &syntax::TypeExpr,
         value: &Expression,
     ) -> Result<()> {
-        if let syntax::TypeKind::Reference {
-            lifetime: Some(name),
-            ..
-        } = &ty.kind
-        {
+        if let Some(lifetimes::LifetimeUse::Named(name)) = lifetimes::lifetime(ty)? {
             let sources = &self.lifetimes.named_sources[&name.text];
             let loan = self
                 .reference_origin(value)
@@ -361,7 +394,7 @@ impl Checker<'_> {
         )?;
         if self.types.owns_resources(place.expression.ty)
             || self.types.contains_result(place.expression.ty)
-            || self.types.is_reference(place.expression.ty)
+            || self.types.carries_borrow(place.expression.ty)
         {
             return Err(Diagnostic::new(
                 token.offset,

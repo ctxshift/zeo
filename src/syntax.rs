@@ -464,6 +464,13 @@ impl Parser {
     }
     fn type_expr(&mut self) -> Result<TypeExpr> {
         let mut token = self.tokens[self.index].clone();
+        if token.text.starts_with('\'') {
+            self.lifetime()?;
+            return Ok(TypeExpr {
+                token,
+                kind: TypeKind::Name,
+            });
+        }
         let kind = if self.at("[") {
             self.take();
             let element = self.type_expr()?;

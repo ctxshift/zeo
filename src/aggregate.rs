@@ -38,10 +38,12 @@ pub enum EnumerationKind {
     Declared,
     Option,
     Result,
+    Allocation,
 }
 
 #[derive(Serialize, Deserialize)]
 pub enum Shape {
+    Memory(crate::memory::Kind),
     Record {
         file: usize,
         fields: Vec<Field>,
@@ -111,6 +113,11 @@ impl Types {
         let key = Key(Sha256::digest(identity).into());
         if !self.definitions.iter().any(|d| d.key == key) {
             let name = match &shape {
+                Shape::Memory(kind) => kind.name().into(),
+                Shape::Enumeration {
+                    kind: EnumerationKind::Allocation,
+                    ..
+                } => "AllocError".into(),
                 Shape::Tuple(elements) => format!(
                     "({},)",
                     elements
@@ -201,6 +208,32 @@ impl Types {
         self.value_type(inner, token)?;
         let shape = Shape::Reference { inner, mutable };
         Ok(self.insert(&serde_json::to_vec(&shape).unwrap(), shape))
+    }
+
+    pub fn memory(&mut self, kind: crate::memory::Kind) -> Type {
+        let shape = Shape::Memory(kind);
+        self.insert(&serde_json::to_vec(&shape).unwrap(), shape)
+    }
+
+    pub fn memory_kind(&self, ty: Type) -> Option<crate::memory::Kind> {
+        if let Type::Aggregate(key) = ty
+            && let Shape::Memory(kind) = self.get(key)
+        {
+            Some(*kind)
+        } else {
+            None
+        }
+    }
+
+    pub fn allocation_error(&mut self) -> Type {
+        let shape = Shape::Enumeration {
+            kind: EnumerationKind::Allocation,
+            variants: vec![Variant {
+                name: "OutOfMemory".into(),
+                payload: None,
+            }],
+        };
+        self.insert(&serde_json::to_vec(&shape).unwrap(), shape)
     }
 
     pub fn optional(&mut self, element: Type, token: &Token) -> Result<Type> {
@@ -327,6 +360,29 @@ impl Types {
         matches!(ty, Type::Aggregate(key) if matches!(self.get(key), Shape::Reference { .. }))
     }
 
+    pub fn carries_borrow(&self, ty: Type) -> bool {
+        let Type::Aggregate(key) = ty else {
+            return false;
+        };
+        match self.get(key) {
+            Shape::Reference { .. } => true,
+            Shape::Memory(kind) => kind.borrows(),
+            Shape::Record { fields, .. } => {
+                fields.iter().any(|field| self.carries_borrow(field.ty))
+            }
+            Shape::Tuple(fields) => fields.iter().any(|ty| self.carries_borrow(*ty)),
+            Shape::Array { element, length } => *length > 0 && self.carries_borrow(*element),
+            Shape::Enumeration { variants, .. } => variants
+                .iter()
+                .any(|variant| variant.payload.is_some_and(|ty| self.carries_borrow(ty))),
+        }
+    }
+
+    pub fn exclusive_reference(&self, ty: Type) -> bool {
+        self.reference_parts(ty).is_some_and(|(_, mutable)| mutable)
+            || self.memory_kind(ty) == Some(crate::memory::Kind::SliceMut)
+    }
+
     pub fn reference_parts(&self, ty: Type) -> Option<(Type, bool)> {
         if let Type::Aggregate(key) = ty
             && let Shape::Reference { inner, mutable } = self.get(key)
@@ -338,6 +394,12 @@ impl Types {
     }
 
     pub fn value_type(&self, ty: Type, token: &Token) -> Result<()> {
+        if self.memory_kind(ty) == Some(crate::memory::Kind::SliceMut) {
+            return Err(Diagnostic::new(
+                token.offset,
+                "storing exclusive slices in aggregates is not supported in this slice",
+            ));
+        }
         if ty == Type::Void || self.is_reference(ty) {
             return Err(Diagnostic::new(
                 token.offset,
@@ -358,6 +420,18 @@ impl Types {
         match &expression.kind {
             TypeKind::Name => self.named(project, file, token),
             TypeKind::Applied(arguments) => {
+                if let Some(kind) = crate::memory::Kind::parse(&token.text)
+                    && kind.borrows()
+                    && Self::builtin_generic(project, file, &token.text)
+                {
+                    if arguments.len() != 1 || !arguments[0].token.text.starts_with('\'') {
+                        return Err(Diagnostic::new(
+                            token.offset,
+                            "memory capability expects one lifetime argument",
+                        ));
+                    }
+                    return Ok(self.memory(kind));
+                }
                 if !matches!(
                     (token.text.as_str(), arguments.len()),
                     ("Option", 1) | ("Result", 2)
@@ -397,6 +471,14 @@ impl Types {
     pub fn named(&mut self, project: &Project, file: usize, token: &Token) -> Result<Type> {
         if let Ok(ty) = Type::parse(token) {
             return Ok(ty);
+        }
+        if Self::builtin_generic(project, file, &token.text) {
+            if let Some(kind) = crate::memory::Kind::parse(&token.text) {
+                return Ok(self.memory(kind));
+            }
+            if token.text == "AllocError" {
+                return Ok(self.allocation_error());
+            }
         }
         let source = &project.sources[file];
         let (module, name, imported) = if let Some((alias, name)) = token.text.split_once('.') {
@@ -618,7 +700,7 @@ impl Types {
                 Shape::Record { fields, .. } => (fields.len(), None),
                 Shape::Tuple(elements) => (elements.len(), None),
                 Shape::Array { element, length } => (*length, Some(*element)),
-                Shape::Reference { .. } | Shape::Enumeration { .. } => (0, None),
+                Shape::Reference { .. } | Shape::Enumeration { .. } | Shape::Memory(_) => (0, None),
             },
             _ => (0, None),
         }
@@ -638,12 +720,13 @@ impl Types {
             Shape::Record { fields, .. } => fields.iter().any(|f| self.contains_result(f.ty)),
             Shape::Tuple(fields) => fields.iter().any(|ty| self.contains_result(*ty)),
             Shape::Array { element, length } => *length > 0 && self.contains_result(*element),
-            Shape::Reference { .. } => false,
+            Shape::Reference { .. } | Shape::Memory(_) => false,
         }
     }
 
     pub fn is_resource(&self, ty: Type) -> bool {
         matches!(ty, Type::Aggregate(key) if matches!(self.get(key), Shape::Record { resource: true, .. }))
+            || self.memory_kind(ty).is_some_and(|kind| kind.owns())
     }
 
     pub fn owns_resources(&self, ty: Type) -> bool {
@@ -660,6 +743,7 @@ impl Types {
                 .iter()
                 .any(|v| v.payload.is_some_and(|ty| self.owns_resources(ty))),
             Shape::Reference { .. } => false,
+            Shape::Memory(kind) => kind.owns(),
         }
     }
 
@@ -671,7 +755,9 @@ impl Types {
             Shape::Record { fields, .. } => fields[index].ty,
             Shape::Tuple(elements) => elements[index],
             Shape::Array { element, .. } => *element,
-            Shape::Reference { .. } | Shape::Enumeration { .. } => unreachable!(),
+            Shape::Reference { .. } | Shape::Enumeration { .. } | Shape::Memory(_) => {
+                unreachable!()
+            }
         }
     }
 }

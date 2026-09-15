@@ -227,6 +227,10 @@ impl<'a> Checker<'a> {
         let result = value.is_some_and(|v| self.types.result_parts(v.ty).is_some());
         let known = if result {
             value.and_then(|v| {
+                let mut v = v;
+                while let ExpressionKind::Reference(inner, _) = &v.kind {
+                    v = inner;
+                }
                 if let ExpressionKind::Variant(tag, _) = v.kind {
                     Some(tag == 1)
                 } else {

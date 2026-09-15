@@ -26,10 +26,7 @@ impl Checker<'_> {
     pub(super) fn move_value(&mut self, value: &syntax::Expression) -> Result<Expression> {
         let place = self.place(value)?;
         self.check_place_read(&place, value.token.offset)?;
-        let exclusive = self
-            .types
-            .reference_parts(place.expression.ty)
-            .is_some_and(|(_, mutable)| mutable);
+        let exclusive = self.types.exclusive_reference(place.expression.ty);
         if !self.types.owns_resources(place.expression.ty) && !exclusive {
             self.handle_result_read(&place);
             return Ok(place.expression);

@@ -1,0 +1,62 @@
+//! Lower trusted storage primitives without introducing allocation services.
+use super::*;
+use crate::memory::Operation as Op;
+
+impl Emitter<'_> {
+    pub(super) fn memory(&mut self, op: Op, arguments: &[Expression], ty: Type) -> String {
+        let mut values = Vec::new();
+        for argument in arguments {
+            let value = self.expression(argument);
+            values.push(self.temporary(argument.ty, &value));
+        }
+        let first = &values[0];
+        match op {
+            Op::Fixed(length) => {
+                let data = if length == 0 {
+                    format!("&{first}->chalk_empty")
+                } else {
+                    format!("{first}->items")
+                };
+                self.temporary(ty, &format!("{{{data}, {length}, false}}"))
+            }
+            Op::End => {
+                self.line(&format!("(void){first};"));
+                String::new()
+            }
+            Op::Allocate { initialized, panic } => {
+                let result = self.storage(ty);
+                let output = if panic {
+                    result.clone()
+                } else {
+                    format!("{result}.payload.v0.f0")
+                };
+                let fill = if initialized { &values[2] } else { "0" };
+                let call = format!(
+                    "chalk_allocate({first}, {}, {fill}, {initialized}, &{output})",
+                    values[1]
+                );
+                if panic {
+                    self.line(&format!(
+                        "if (!{call}) chalk_memory_panic(\"Chalk panic: allocation failed\\n\");"
+                    ));
+                } else {
+                    self.line(&format!("if ({call}) {{ {result}.tag = 0; }} else {{ {result}.tag = 1; {result}.payload.v1.f0.tag = 0; }}"));
+                }
+                result
+            }
+            Op::Release => {
+                self.line(&format!("{first}.allocator->used = false;"));
+                String::new()
+            }
+            Op::Slice { .. } => self.temporary(ty, &format!("{{{first}->data, {first}->length}}")),
+            Op::Length => self.temporary(ty, &format!("{first}.length")),
+            Op::Raw => self.temporary(ty, &format!("{first}->data")),
+            Op::RawRead => self.temporary(ty, &format!("{first}[{}]", values[1])),
+            Op::RawWrite => {
+                self.line(&format!("{first}[{}] = {};", values[1], values[2]));
+                String::new()
+            }
+            Op::AssumeInit => self.temporary(ty, first),
+        }
+    }
+}

@@ -1,0 +1,339 @@
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+struct Workspace(PathBuf);
+impl Workspace {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "chalk memory {} {}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+    fn source(&self, source: &str) -> PathBuf {
+        let path = self.0.join("input.lang");
+        std::fs::write(&path, source).unwrap();
+        path
+    }
+    fn emit(&self, source: &str) -> std::process::Output {
+        Command::new(env!("CARGO_BIN_EXE_chalk"))
+            .arg("emit-c")
+            .arg(self.source(source))
+            .arg("-o")
+            .arg(self.0.join("output.c"))
+            .output()
+            .unwrap()
+    }
+}
+
+#[test]
+fn rejects_invalid_memory_lifetimes_and_raw_access() {
+    for (body, expected) in [
+        (
+            "const bytes = mem.slice(&buffer); mem.release(move buffer); const x = bytes[0];",
+            "live borrow",
+        ),
+        (
+            "mem.end(move allocator); mem.release(move buffer);",
+            "live borrow",
+        ),
+        (
+            "const duplicate = buffer; mem.release(move duplicate); mem.release(move buffer);",
+            "explicit move",
+        ),
+        (
+            "const bytes = mem.slice(&buffer); bytes[0] = 2; mem.release(move buffer);",
+            "shared reference",
+        ),
+        (
+            "const raw = mem.raw(&mut buffer); const x = mem.raw_read(raw, 0); mem.release(move buffer);",
+            "unsafe block",
+        ),
+        (
+            "const raw = mem.raw(&mut buffer); mem.raw_write(raw, 0, 42); mem.release(move buffer);",
+            "unsafe block",
+        ),
+        (
+            "const bytes = mem.slice_mut(&mut buffer); const other = bytes; mem.release(move buffer);",
+            "explicit move",
+        ),
+        (
+            "const raw = mem.raw(&mut buffer); storage[0] = 2; mem.release(move buffer);",
+            "live borrow",
+        ),
+        (
+            "const other = mem.allocate_or_panic(&mut allocator, 1, 0); mem.release(move other); mem.release(move buffer);",
+            "live borrow",
+        ),
+    ] {
+        let workspace = Workspace::new();
+        let source = format!(
+            "fn main() -> i32 {{ var storage: [u8; 8] = [0; 8]; var allocator = mem.fixed(&mut storage); var buffer = mem.allocate_or_panic(&mut allocator, 4, 0); {body} mem.end(move allocator); return 0; }}"
+        );
+        let output = workspace.emit(&source);
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && error.contains(expected),
+            "{body}: expected {expected}, got {error}"
+        );
+    }
+    for (source, expected) in [
+        (
+            "struct Inner { buffer: Buffer } struct Outer { inner: Inner } fn escape<'a>(input: &'a mut i32) -> Buffer<'a> { var storage: [u8; 8] = [0; 8]; var allocator = mem.fixed(&mut storage); const outer = new Outer { inner: new Inner { buffer: mem.allocate_or_panic(&mut allocator, 4, 0) } }; const b = move outer.inner.buffer; mem.end(move allocator); return move b; }",
+            "live borrow",
+        ),
+        (
+            "fn replace(p: &mut Slice, source: Slice) -> void { *p = source; }",
+            "borrowed assignment requires a plain value",
+        ),
+        (
+            "fn replace<'a>(one: Slice<'a>, two: Slice<'a>) -> void { var value = one; value = two; }",
+            "capability reassignment",
+        ),
+        (
+            "fn bad<'a>(p: &'a mut i32) -> Buffer<'a> { var bytes: [u8; 8] = [0; 8]; var allocator = mem.fixed(&mut bytes); return mem.allocate_or_panic(&mut allocator, 4, 0); }",
+            "input lifetime relationships",
+        ),
+        (
+            "fn bad() -> void { var bytes: [u8; 8] = [0; 8]; var allocator = mem.fixed(&mut bytes); const raw = mem.allocate_uninit_or_panic(&mut allocator, 4); const buffer = mem.assume_init(move raw); mem.release(move buffer); mem.end(move allocator); }",
+            "unsafe block",
+        ),
+        (
+            "fn bad() -> void { var bytes: [u8; 8] = [0; 8]; var allocator = mem.fixed(&mut bytes); var raw = mem.allocate_uninit_or_panic(&mut allocator, 4); const bytes = mem.slice(&raw); mem.release(move raw); mem.end(move allocator); }",
+            "expected &Buffer",
+        ),
+    ] {
+        let workspace = Workspace::new();
+        let output = workspace.emit(&format!("{source} fn main() -> i32 {{ return 0; }}"));
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && error.contains(expected),
+            "expected {expected}, got {error}"
+        );
+    }
+}
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn checks_runtime_slice_bounds_and_explicit_allocation_panics() {
+    let workspace = Workspace::new();
+    let source = workspace.source(
+        r#"
+fn scenario(index: usize, fail: bool) -> i32 {
+    var storage: [u8; 4] = [0; 4];
+    var allocator = mem.fixed(&mut storage);
+    defer mem.end(move allocator);
+    if fail {
+        const impossible = mem.allocate_or_panic(&mut allocator, 9, 0);
+        mem.release(move impossible);
+        return 1;
+    }
+    const buffer = mem.allocate_or_panic(&mut allocator, 2, 21);
+    defer mem.release(move buffer);
+    const bytes = mem.slice(&buffer);
+    return num.assert_exact(i32, bytes[index]) + 21;
+}
+fn main() -> i32 { return 0; }
+"#,
+    );
+    let generated = workspace.0.join("generated.c");
+    let driver = workspace.0.join("driver.c");
+    let executable = workspace
+        .0
+        .join(format!("driver{}", std::env::consts::EXE_SUFFIX));
+    for checks in ["on", "off"] {
+        let emit = Command::new(env!("CARGO_BIN_EXE_chalk"))
+            .arg("emit-c")
+            .arg(&source)
+            .arg("-o")
+            .arg(&generated)
+            .args(["--runtime-checks", checks])
+            .output()
+            .unwrap();
+        assert!(
+            emit.status.success(),
+            "{}",
+            String::from_utf8_lossy(&emit.stderr)
+        );
+        let code = std::fs::read_to_string(&generated).unwrap();
+        assert_eq!(code.contains("slice index out of bounds"), checks == "on");
+        let prototype = code
+            .lines()
+            .find(|line| {
+                line.starts_with("int32_t chalk_")
+                    && line.ends_with("(uintptr_t chalk_v0, bool chalk_v1);")
+            })
+            .unwrap();
+        let symbol = prototype
+            .trim_start_matches("int32_t ")
+            .trim_end_matches("(uintptr_t chalk_v0, bool chalk_v1);");
+        std::fs::write(&driver, format!("#define main chalk_generated_main\n#include \"generated.c\"\n#undef main\nint main(int argc, char **argv) {{ if (argc != 3) return 1; return {symbol}((uintptr_t)strtoul(argv[1], 0, 10), argv[2][0] == '1'); }}")).unwrap();
+        for optimized in [false, true] {
+            let compiler = std::env::var_os("CC").unwrap_or_else(|| {
+                if cfg!(windows) {
+                    "cl".into()
+                } else {
+                    "cc".into()
+                }
+            });
+            let stem = std::path::Path::new(&compiler)
+                .file_stem()
+                .unwrap()
+                .to_string_lossy()
+                .to_ascii_lowercase();
+            let mut command = Command::new(compiler);
+            if matches!(stem.as_str(), "cl" | "clang-cl") {
+                command
+                    .args([
+                        "/nologo",
+                        "/std:c17",
+                        "/TC",
+                        if optimized { "/O2" } else { "/Od" },
+                    ])
+                    .arg(format!("/Fo{}", workspace.0.join("driver.obj").display()))
+                    .arg(format!("/Fe{}", executable.display()))
+                    .arg(&driver);
+            } else {
+                command
+                    .args([
+                        "-std=c17",
+                        "-pedantic-errors",
+                        if optimized { "-O2" } else { "-O0" },
+                    ])
+                    .arg(&driver)
+                    .arg("-o")
+                    .arg(&executable);
+            }
+            let compile = command.output().unwrap();
+            assert!(
+                compile.status.success(),
+                "{} {}",
+                String::from_utf8_lossy(&compile.stdout),
+                String::from_utf8_lossy(&compile.stderr)
+            );
+            for (index, fail, expected) in [("0", "0", 42), ("0", "1", 101), ("2", "0", 101)] {
+                if checks == "off" && index == "2" {
+                    continue;
+                }
+                let run = Command::new(&executable)
+                    .args([index, fail])
+                    .output()
+                    .unwrap();
+                assert_eq!(
+                    run.status.code(),
+                    Some(expected),
+                    "checks={checks}, optimized={optimized}, index={index}, fail={fail}: {}",
+                    String::from_utf8_lossy(&run.stderr)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn allocates_checks_and_releases_caller_backed_bytes() {
+    let workspace = Workspace::new();
+    let source = workspace.source(
+        r#"
+fn work() -> Result<i32, AllocError> {
+    var storage: [u8; 8] = [0; 8];
+    var allocator = mem.fixed(&mut storage);
+    defer mem.end(move allocator);
+    var buffer = try mem.allocate(&mut allocator, 4, 0);
+    const bytes = mem.slice_mut(&mut buffer);
+    bytes[0] = 40;
+    bytes[3] = 2;
+    const answer = num.assert_exact(i32, bytes[0]) + num.assert_exact(i32, bytes[3]);
+    mem.release(move buffer);
+    match mem.allocate(&mut allocator, 9, 0) {
+        Result.Ok(unexpected) => { mem.release(move unexpected); return Result.Ok(1); }
+        Result.Err(error) => { return Result.Ok(answer); }
+    }
+}
+
+fn main() -> i32 {
+    match work() {
+        Result.Ok(value) => { return value; }
+        Result.Err(error) => { return 1; }
+    }
+}
+"#,
+    );
+    let executable = workspace
+        .0
+        .join(format!("program{}", std::env::consts::EXE_SUFFIX));
+    let output = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        .arg("build")
+        .arg(source)
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(Command::new(executable).status().unwrap().code(), Some(42));
+}
+
+#[test]
+fn returns_allocator_bound_owners_and_initializes_raw_storage() {
+    let workspace = Workspace::new();
+    let source = workspace.source(r#"
+fn allocate<'a>(allocator: &'a mut FixedAllocator) -> Result<Buffer<'a>, AllocError> {
+    return mem.allocate(&mut *allocator, 2, 21);
+}
+fn read<'a>(buffer: &'a Buffer) -> Slice<'a> { return mem.slice(buffer); }
+fn work() -> Result<i32, AllocError> {
+    var storage: [u8; 4] = [0; 4];
+    var allocator = mem.fixed(&mut storage);
+    defer mem.end(move allocator);
+    const buffer = try allocate(&mut allocator);
+    const slice = read(&buffer);
+    const answer = num.assert_exact(i32, slice[0]) + num.assert_exact(i32, slice[1]);
+    mem.release(move buffer);
+    var uninitialized = try mem.allocate_uninit(&mut allocator, 2);
+    const raw = mem.raw(&mut uninitialized);
+    unsafe {
+        mem.raw_write(raw, 0, 40);
+        mem.raw_write(raw, 1, 2);
+        if mem.raw_read(raw, 0) != 40 { mem.release(move uninitialized); return Result.Ok(1); }
+        const initialized = mem.assume_init(move uninitialized);
+        const bytes = mem.slice(&initialized);
+        if mem.len(bytes) != 2 || bytes[0] + bytes[1] != 42 { mem.release(move initialized); return Result.Ok(1); }
+        mem.release(move initialized);
+    }
+    return Result.Ok(answer);
+}
+fn main() -> i32 { match work() { Result.Ok(value) => { return value; } Result.Err(error) => { return 1; } } }
+"#);
+    let executable = workspace
+        .0
+        .join(format!("program{}", std::env::consts::EXE_SUFFIX));
+    for checks in ["on", "off"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_chalk"))
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(&executable)
+            .args(["--runtime-checks", checks])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(Command::new(&executable).status().unwrap().code(), Some(42));
+    }
+}

@@ -106,8 +106,8 @@ impl<'a> Checker<'a> {
                             *mutable,
                             ty.as_ref().map_or(name.offset, |token| token.token.offset),
                         )?;
-                    if self.types.is_reference(value.ty) {
-                        if *mutable { return Err(Diagnostic::new(name.offset, "reference bindings must use const; mutate the pointee through an exclusive reference")); }
+                    if self.types.carries_borrow(value.ty) {
+                        if *mutable && self.types.is_reference(value.ty) { return Err(Diagnostic::new(name.offset, "reference bindings must use const; mutate the pointee through an exclusive reference")); }
                         let root = self.reference_origin(&value).expect("local borrow origin");
                         self.borrowed.insert(id, root);
                         self.active_bindings.insert(id);
@@ -217,6 +217,11 @@ impl<'a> Checker<'a> {
                         };
                         if tag.is_some_and(|tag| covered[tag]) || covered.iter().all(|c| *c) { return Err(Diagnostic::new(arm.name.offset, "unreachable match arm")); }
                         let bindings = self.pattern_bindings(arm, payload)?;
+                        if let Some(loan) = self.reference_origin(&checked) {
+                            for (id, _, ty) in &bindings {
+                                if self.types.carries_borrow(*ty) { self.borrowed.insert(*id, loan.clone()); }
+                            }
+                        }
                         let frame = self.loops.last().map(|frame| frame.live.clone()).unwrap_or_default();
                         let mut entry = liveness::boundaries(&arm.body, &self.live_names, &frame).remove(0);
                         if let Some(guard) = &arm.guard { liveness::expression(guard, &mut entry); }

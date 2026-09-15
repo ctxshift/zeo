@@ -2,6 +2,60 @@
 use crate::syntax::{Diagnostic, Function, Result, TypeKind};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[derive(Clone, Copy)]
+pub(super) enum LifetimeUse<'a> {
+    Elided,
+    Named(&'a crate::syntax::Token),
+}
+
+impl LifetimeUse<'_> {
+    fn name(&self) -> Option<&str> {
+        match self {
+            Self::Elided => None,
+            Self::Named(token) => Some(&token.text),
+        }
+    }
+}
+
+pub(super) fn lifetime(ty: &crate::syntax::TypeExpr) -> Result<Option<LifetimeUse<'_>>> {
+    if let TypeKind::Reference { lifetime, .. } = &ty.kind {
+        return Ok(Some(
+            lifetime
+                .as_ref()
+                .map_or(LifetimeUse::Elided, LifetimeUse::Named),
+        ));
+    }
+    if crate::memory::Kind::parse(&ty.token.text).is_some_and(|kind| kind.borrows()) {
+        return Ok(Some(if let TypeKind::Applied(arguments) = &ty.kind {
+            arguments.first().map_or(LifetimeUse::Elided, |argument| {
+                LifetimeUse::Named(&argument.token)
+            })
+        } else {
+            LifetimeUse::Elided
+        }));
+    }
+    let children: Vec<_> = match &ty.kind {
+        TypeKind::Applied(arguments) | TypeKind::Tuple(arguments) => arguments.iter().collect(),
+        TypeKind::Array(element, _) => vec![element.as_ref()],
+        _ => Vec::new(),
+    };
+    let mut result: Option<LifetimeUse<'_>> = None;
+    for child in children {
+        if let Some(found) = lifetime(child)? {
+            if let Some(previous) = result
+                && previous.name() != found.name()
+            {
+                return Err(Diagnostic::new(
+                    ty.token.offset,
+                    "compound memory values currently require one common lifetime",
+                ));
+            }
+            result = Some(found);
+        }
+    }
+    Ok(result)
+}
+
 #[derive(Clone)]
 pub(super) struct Contract {
     pub names: BTreeSet<String>,
@@ -11,10 +65,7 @@ pub(super) struct Contract {
 
 impl Contract {
     pub fn validate_local(&self, ty: &crate::syntax::TypeExpr) -> Result<()> {
-        if let TypeKind::Reference {
-            lifetime: Some(name),
-            ..
-        } = &ty.kind
+        if let Some(LifetimeUse::Named(name)) = lifetime(ty)?
             && !self.names.contains(&name.text)
         {
             return Err(Diagnostic::new(name.offset, "undeclared local lifetime"));
@@ -43,8 +94,8 @@ impl Contract {
         }
         let mut inputs = Vec::new();
         for (index, (_, ty)) in function.parameters.iter().enumerate() {
-            if let TypeKind::Reference { lifetime, .. } = &ty.kind {
-                let name = if let Some(name) = lifetime {
+            if let Some(lifetime) = lifetime(ty)? {
+                let name = if let LifetimeUse::Named(name) = lifetime {
                     if !names.contains(&name.text) {
                         return Err(Diagnostic::new(
                             name.offset,
@@ -79,8 +130,8 @@ impl Contract {
             .iter()
             .map(|name| (name.clone(), sources_for(name)))
             .collect();
-        if let TypeKind::Reference { lifetime, .. } = &function.result.kind {
-            let output = if let Some(name) = lifetime {
+        if let Some(lifetime) = lifetime(&function.result)? {
+            let output = if let LifetimeUse::Named(name) = lifetime {
                 if !names.contains(&name.text) {
                     return Err(Diagnostic::new(name.offset, "undeclared return lifetime"));
                 }

@@ -1,4 +1,5 @@
 use crate::check::{Expression, ExpressionKind as E, Function, Program, Statement as S, Type};
+mod memory;
 
 pub struct Unit {
     pub file: usize,
@@ -8,6 +9,7 @@ pub struct Unit {
 
 #[derive(Default)]
 struct Features {
+    memory: bool,
     indices: bool,
     floating: bool,
     conversions: bool,
@@ -29,6 +31,11 @@ impl Features {
         let mut pending: Vec<_> = self.aggregates.iter().copied().collect();
         while let Some(key) = pending.pop() {
             let children: Vec<_> = match types.get(key) {
+                crate::aggregate::Shape::Memory(_) => {
+                    self.memory = true;
+                    self.indices = true;
+                    Vec::new()
+                }
                 crate::aggregate::Shape::Record { fields, .. } => {
                     fields.iter().map(|f| f.ty).collect()
                 }
@@ -79,6 +86,7 @@ pub fn emit(
         if features.floating { emitter.output.push_str(crate::arithmetic::float::helpers()); }
         if features.conversions { emitter.output.push_str(crate::arithmetic::convert::helpers()); if features.floating { emitter.output.push_str(crate::arithmetic::convert::float_helpers()); } }
         if features.bounds && runtime_checks { emitter.line("static inline void chalk_bounds_failure(void) { fputs(\"Chalk panic: array index out of bounds\\n\", stderr); fflush(stderr); _Exit(101); }"); }
+        if features.memory { emitter.output.push_str(include_str!("runtime/memory.c")); }
         for definition in &program.types.definitions {
             if features.aggregates.contains(&definition.key) { emitter.definition(definition); }
         }
@@ -157,6 +165,17 @@ fn collect_expression(
 ) {
     features.observe(expression.ty);
     match &expression.kind {
+        E::Memory(_, args) => {
+            features.memory = true;
+            for argument in args {
+                collect_expression(argument, calls, features);
+            }
+        }
+        E::SliceIndex(base, index) => {
+            features.memory = true;
+            collect_expression(base, calls, features);
+            collect_expression(index, calls, features);
+        }
         E::Call(id, args) => {
             calls.insert(*id);
             for arg in args {
@@ -247,6 +266,18 @@ impl Emitter<'_> {
     fn definition(&mut self, definition: &crate::aggregate::Definition) {
         use crate::aggregate::Shape;
         let name = definition.key.c_name();
+        if let Shape::Memory(kind) = definition.shape {
+            use crate::memory::Kind;
+            let storage = match kind {
+                Kind::FixedAllocator => "chalk_fixed_allocator",
+                Kind::Buffer | Kind::UninitBuffer => "chalk_buffer",
+                Kind::Slice => "chalk_slice",
+                Kind::SliceMut => "chalk_slice_mut",
+                Kind::RawPointer => "uint8_t *",
+            };
+            self.line(&format!("typedef {storage} {name};"));
+            return;
+        }
         if let Shape::Reference { inner, mutable } = definition.shape {
             self.line(&format!(
                 "typedef {} {}*{name};",
@@ -277,7 +308,7 @@ impl Emitter<'_> {
                     self.line(&format!("{} items[{length}];", c_type(*element)));
                 }
             }
-            Shape::Reference { .. } => unreachable!(),
+            Shape::Reference { .. } | Shape::Memory(_) => unreachable!(),
             Shape::Enumeration { variants, .. } => {
                 self.line("uint32_t tag; union { unsigned char chalk_empty;");
                 for (tag, variant) in variants.iter().enumerate() {
@@ -485,7 +516,10 @@ impl Emitter<'_> {
                 }
                 result
             }
-            E::Field(_, _) | E::Index(_, _, _) => self.place(expression, false),
+            E::Field(_, _) | E::Index(_, _, _) | E::SliceIndex(_, _) => {
+                self.place(expression, false)
+            }
+            E::Memory(op, arguments) => self.memory(*op, arguments, expression.ty),
             E::Borrow(place) => {
                 let place = self.place(
                     place,
@@ -773,6 +807,16 @@ impl Emitter<'_> {
 
     fn place(&mut self, expression: &Expression, mutable: bool) -> String {
         match &expression.kind {
+            E::SliceIndex(base, index) => {
+                let value = self.expression(base);
+                let value = self.temporary(base.ty, &value);
+                let index_value = self.expression(index);
+                let index_value = self.temporary(index.ty, &index_value);
+                if self.runtime_checks {
+                    self.line(&format!("if ({index_value} >= {value}.length) chalk_memory_panic(\"Chalk panic: slice index out of bounds\\n\");"));
+                }
+                format!("{value}.data[{index_value}]")
+            }
             E::Field(base, index) => {
                 let base = self.place(base, mutable);
                 format!("({base}).f{index}")

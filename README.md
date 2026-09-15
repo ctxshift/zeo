@@ -702,6 +702,63 @@ nested reference types remain unsupported. Assignment through a reference
 currently accepts plain values; replacing resource owners or pending Results
 requires a future explicit replacement operation.
 
+## Caller-backed byte buffers
+
+The bootstrap memory primitives use explicitly supplied byte storage. There is
+no heap fallback. `mem.fixed(&mut bytes)` creates a `FixedAllocator` retaining
+the exclusive borrow of a `[u8; N]` array. This first allocator supports one
+outstanding allocation; release permits another allocation from its capacity.
+
+```text
+var storage: [u8; 64] = [0; 64];
+var allocator = mem.fixed(&mut storage);
+defer mem.end(move allocator);
+var buffer = try mem.allocate(&mut allocator, 16, 0);
+const bytes = mem.slice_mut(&mut buffer);
+bytes[0] = 42;
+mem.release(move buffer);
+```
+
+`mem.allocate(allocator, length, fill)` returns `Result<Buffer, AllocError>`;
+`AllocError.OutOfMemory` represents unavailable capacity. The initialized bytes
+have the requested fill value. `mem.allocate_or_panic` explicitly chooses panic
+on failure, including when implicit runtime checks are off. Release consumes
+the buffer and uses its retained allocator pointer; callers do not supply an
+allocator again. `mem.end` consumes the allocator after dependent owners and
+borrows end. Neither operation inserts resource destructors.
+
+`mem.slice(&buffer)` produces a shared `Slice`; `mem.slice_mut(&mut buffer)`
+produces an exclusive, non-copy `SliceMut`. Index with `usize`; `mem.len(slice)`
+returns `usize`. Bounds checks follow `--runtime-checks`. An unchecked out-of-range
+access violates the programmer's preconditions. A slice keeps its buffer live,
+and a buffer keeps its allocator live even after its last ordinary read.
+Helpers can express these relationships as `Buffer<'a>` and `Slice<'a>`:
+
+```text
+fn allocate<'a>(allocator: &'a mut FixedAllocator)
+    -> Result<Buffer<'a>, AllocError> {
+    return mem.allocate(&mut *allocator, 16, 0);
+}
+```
+
+`mem.allocate_uninit` and `mem.allocate_uninit_or_panic` return `UninitBuffer`
+owners. They provide no safe initialized slice. `mem.raw(&mut buffer)` exposes
+a `RawPointer`; `mem.raw_read(pointer, index)` and
+`mem.raw_write(pointer, index, byte)` require `unsafe`, valid live storage, and
+an in-range address. Reads additionally require initialized bytes.
+`unsafe { mem.assume_init(move buffer) }` asserts that every byte is initialized
+and returns a `Buffer`. The assertion performs no initialization or validation.
+Raw pointers carry no checked lifetime; auditing raw accesses remains the
+caller's responsibility. These unsafe requirements remain with checks off.
+
+Current limits: byte storage only, initialized bindings for memory capabilities,
+no reassignment of values carrying lifetime dependencies, and no exclusive
+slices inside aggregates. Compound memory types at function boundaries use one
+common lifetime. Buffers contain allocator/data pointers and a length; slices
+contain a data pointer and length, without per-allocation headers. On MSVC the
+allocation helper remains out of line to avoid an observed MSVC 19.44 `/O2`
+miscompilation covered by the runtime-input tests. Other compilers may inline it.
+
 ## Future self-hosting
 
 Chalk is intended eventually to compile a compiler written in Chalk. The Rust
