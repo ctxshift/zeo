@@ -43,6 +43,7 @@ pub enum EnumerationKind {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum Shape {
+    View(crate::dynamic::View),
     Callback {
         parameters: Vec<Type>,
         result: Type,
@@ -121,7 +122,7 @@ impl Types {
             .shape
     }
 
-    fn insert(&mut self, identity: &[u8], shape: Shape) -> Type {
+    pub(crate) fn insert(&mut self, identity: &[u8], shape: Shape) -> Type {
         let key = Key(Sha256::digest(identity).into());
         if !self.definitions.iter().any(|d| d.key == key) {
             let name = match &shape {
@@ -165,6 +166,15 @@ impl Types {
                 Shape::Enumeration { .. } => "enum".into(),
                 Shape::Record { .. } => "record payload".into(),
                 Shape::Callback { .. } => "C callback".into(),
+                Shape::View(view) => format!(
+                    "{}<{}{}>",
+                    if view.mutable { "ViewMut" } else { "View" },
+                    view.interface,
+                    view.associated
+                        .iter()
+                        .map(|ty| format!(", {}", self.name(*ty)))
+                        .collect::<String>()
+                ),
             };
             self.definitions.push(Definition {
                 key,
@@ -415,6 +425,7 @@ impl Types {
         };
         match self.get(key) {
             Shape::Reference { .. } => true,
+            Shape::View(_) => true,
             Shape::Callback { .. } => false,
             Shape::Memory(kind) => kind.borrows(),
             Shape::Object { kind, .. } => kind.owns(),
@@ -435,6 +446,7 @@ impl Types {
         };
         match self.get(key) {
             Shape::Reference { mutable, .. } => *mutable,
+            Shape::View(view) => view.mutable,
             Shape::Memory(kind) => *kind == crate::memory::Kind::SliceMut,
             Shape::Tuple(fields) => fields.iter().any(|ty| self.exclusive_reference(*ty)),
             Shape::Enumeration { variants, .. } => variants.iter().any(|variant| {
@@ -457,6 +469,12 @@ impl Types {
     }
 
     pub fn value_type(&self, ty: Type, token: &Token) -> Result<()> {
+        if self.view(ty).is_some() {
+            return Err(Diagnostic::new(
+                token.offset,
+                "storing borrowed runtime views in aggregates is not supported yet",
+            ));
+        }
         if self.exclusive_reference(ty) && !self.is_reference(ty) {
             return Err(Diagnostic::new(
                 token.offset,
@@ -484,6 +502,11 @@ impl Types {
             TypeKind::Resolved(ty) => Ok(*ty),
             TypeKind::Name => self.named(project, file, token),
             TypeKind::Applied(arguments) => {
+                if matches!(token.text.as_str(), "View" | "ViewMut")
+                    && Self::builtin_generic(project, file, &token.text)
+                {
+                    return self.resolve_view(project, file, token, arguments);
+                }
                 if token.text == "Callback" && Self::builtin_generic(project, file, &token.text) {
                     let Some((result, parameters)) = arguments.split_last() else {
                         return Err(Diagnostic::new(
@@ -813,6 +836,7 @@ impl Types {
                 | Shape::Enumeration { .. }
                 | Shape::Memory(_)
                 | Shape::Callback { .. }
+                | Shape::View(_)
                 | Shape::Object { .. } => (0, None),
             },
             _ => (0, None),
@@ -836,7 +860,8 @@ impl Types {
             Shape::Reference { .. }
             | Shape::Memory(_)
             | Shape::Object { .. }
-            | Shape::Callback { .. } => false,
+            | Shape::Callback { .. }
+            | Shape::View(_) => false,
         }
     }
 
@@ -861,6 +886,7 @@ impl Types {
                 .any(|v| v.payload.is_some_and(|ty| self.owns_resources(ty))),
             Shape::Reference { .. } => false,
             Shape::Callback { .. } => false,
+            Shape::View(_) => false,
             Shape::Memory(kind) => kind.owns(),
             Shape::Object { kind, .. } => kind.owns(),
         }
@@ -878,6 +904,7 @@ impl Types {
             | Shape::Enumeration { .. }
             | Shape::Memory(_)
             | Shape::Callback { .. }
+            | Shape::View(_)
             | Shape::Object { .. } => {
                 unreachable!()
             }

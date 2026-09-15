@@ -369,7 +369,9 @@ impl Checker<'_> {
         ty: &syntax::TypeExpr,
         value: &Expression,
     ) -> Result<()> {
-        if let Some(lifetimes::LifetimeUse::Named(name)) = lifetimes::lifetime(ty)? {
+        if let Some(lifetimes::LifetimeUse::Named(name)) =
+            lifetimes::lifetime(self.project, self.file, ty)?
+        {
             let sources = &self.lifetimes.named_sources[&name.text];
             let loan = self
                 .reference_origin(value)

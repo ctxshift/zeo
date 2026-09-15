@@ -106,7 +106,10 @@ impl Checker<'_> {
             ),
         }
     }
-    fn member(&self, callee: &syntax::Expression) -> Option<(syntax::Expression, String)> {
+    pub(super) fn member(
+        &self,
+        callee: &syntax::Expression,
+    ) -> Option<(syntax::Expression, String)> {
         match &callee.kind {
             E::Field(receiver, name) => Some((receiver.as_ref().clone(), name.text.clone())),
             E::Name => {

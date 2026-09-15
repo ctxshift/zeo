@@ -6,6 +6,7 @@ mod check;
 mod comptime;
 mod config;
 mod diagnostics;
+mod dynamic;
 mod fingerprint;
 mod generics;
 mod interop;

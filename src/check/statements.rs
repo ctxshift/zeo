@@ -76,7 +76,7 @@ impl<'a> Checker<'a> {
                     ty,
                     value,
                 } => {
-                    if let Some(ty) = ty { self.lifetimes.validate_local(ty)?; }
+                    if let Some(ty) = ty { self.lifetimes.validate_local(self.project, self.file, ty)?; }
                     let expected = ty.as_ref().map(|t| self.types.resolve(self.project, self.file, t)).transpose()?;
                     let Some(value) = value else {
                         let expected = expected.ok_or_else(|| Diagnostic::new(name.offset, "uninitialized local requires an explicit type"))?;

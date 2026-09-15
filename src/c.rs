@@ -1,4 +1,5 @@
 use crate::check::{Expression, ExpressionKind as E, Function, Program, Statement as S, Type};
+mod dynamic;
 mod memory;
 mod region_owners;
 
@@ -11,6 +12,7 @@ pub struct Unit {
 
 #[derive(Default)]
 struct Features {
+    tables: Vec<dynamic::Table>,
     memory: bool,
     indices: bool,
     floating: bool,
@@ -33,6 +35,11 @@ impl Features {
         let mut pending: Vec<_> = self.aggregates.iter().copied().collect();
         while let Some(key) = pending.pop() {
             let children: Vec<_> = match types.get(key) {
+                crate::aggregate::Shape::View(view) => view
+                    .methods
+                    .iter()
+                    .flat_map(|method| method.parameters.iter().copied().chain([method.result]))
+                    .collect(),
                 crate::aggregate::Shape::Callback { parameters, result } => {
                     parameters.iter().copied().chain([*result]).collect()
                 }
@@ -137,6 +144,7 @@ pub fn emit(
         let shared = project.kind == crate::config::ArtifactKind::SharedLibrary;
         emitter.line(if shared { "#if defined(_WIN32)\n#define ZEO_EXPORT __declspec(dllexport)\n#else\n#define ZEO_EXPORT __attribute__((visibility(\"default\")))\n#endif" } else { "#define ZEO_EXPORT" });
         for id in needed { emitter.line(&format!("{};", signature(&program.functions[id], separate))); }
+        for table in &features.tables { emitter.view_table(table); }
         for &id in &members {
             let function = &program.functions[id];
             emitter.next = 0;
@@ -214,6 +222,25 @@ fn collect_expression(
 ) {
     features.observe(expression.ty);
     match &expression.kind {
+        E::View { data, methods } => {
+            let table = dynamic::Table {
+                view: expression.ty,
+                methods: methods.clone(),
+            };
+            if !features.tables.contains(&table) {
+                features.tables.push(table);
+            }
+            calls.extend(methods);
+            collect_expression(data, calls, features);
+        }
+        E::DynamicCall {
+            view, arguments, ..
+        } => {
+            collect_expression(view, calls, features);
+            for argument in arguments {
+                collect_expression(argument, calls, features);
+            }
+        }
         E::FunctionPointer(id) => {
             calls.insert(*id);
         }
@@ -333,6 +360,10 @@ impl Emitter<'_> {
     fn definition(&mut self, definition: &crate::aggregate::Definition) {
         use crate::aggregate::Shape;
         let name = definition.key.c_name();
+        if let Shape::View(view) = &definition.shape {
+            self.view_definition(&name, view);
+            return;
+        }
         if let Shape::Callback { parameters, result } = &definition.shape {
             let arguments = if parameters.is_empty() {
                 "void".into()
@@ -417,7 +448,8 @@ impl Emitter<'_> {
             Shape::Reference { .. }
             | Shape::Memory(_)
             | Shape::Object { .. }
-            | Shape::Callback { .. } => unreachable!(),
+            | Shape::Callback { .. }
+            | Shape::View(_) => unreachable!(),
             Shape::Enumeration { variants, .. } => {
                 self.line("uint32_t tag; union { unsigned char zeo_empty;");
                 for (tag, variant) in variants.iter().enumerate() {
@@ -555,6 +587,34 @@ impl Emitter<'_> {
 
     fn expression(&mut self, expression: &Expression) -> String {
         match &expression.kind {
+            E::View { data, methods } => {
+                let name = self.table_name(expression.ty, methods);
+                let data = self.expression(data);
+                self.temporary(
+                    expression.ty,
+                    &format!("({}){{ {data}, &{name} }}", c_type(expression.ty)),
+                )
+            }
+            E::DynamicCall {
+                view,
+                slot,
+                arguments,
+            } => {
+                let value = self.expression(view);
+                let value = self.temporary(view.ty, &value);
+                let mut values = vec![format!("{value}.data")];
+                for argument in arguments {
+                    let value = self.expression(argument);
+                    values.push(self.temporary(argument.ty, &value));
+                }
+                let call = format!("{value}.table->m{slot}({})", values.join(", "));
+                if expression.ty == Type::Void {
+                    self.line(&format!("{call};"));
+                    String::new()
+                } else {
+                    self.temporary(expression.ty, &call)
+                }
+            }
             E::FunctionPointer(id) => format!("&{}", self.program.functions[*id].symbol),
             E::Reference(value, _) => self.expression(value),
             E::Try(value, result, cleanup) => {

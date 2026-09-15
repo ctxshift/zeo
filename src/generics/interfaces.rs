@@ -546,6 +546,7 @@ impl Expansion {
         for file in 0..self.project.sources.len() {
             let source = &self.project.sources[file];
             let mut methods = Vec::new();
+            let mut runtime = Vec::new();
             for implementation in &self.implementations {
                 let interface = &self.interfaces[implementation.interface];
                 let owner = &self.project.sources[interface.file];
@@ -558,9 +559,29 @@ impl Expansion {
                 };
                 if visible {
                     methods.extend(implementation.candidates.clone());
+                    runtime.push(syntax::RuntimeImplementation {
+                        interface_file: interface.file,
+                        interface_name: interface.declaration.name.text.clone(),
+                        concrete: implementation.ty,
+                        associated: interface
+                            .declaration
+                            .types
+                            .iter()
+                            .map(|ty| {
+                                let TypeKind::Resolved(ty) =
+                                    implementation.types[&ty.name.text].kind
+                                else {
+                                    unreachable!()
+                                };
+                                ty
+                            })
+                            .collect(),
+                        methods: implementation.methods.clone(),
+                    });
                 }
             }
             self.project.sources[file].unit.methods = methods;
+            self.project.sources[file].unit.runtime_implementations = runtime;
         }
         Ok(())
     }

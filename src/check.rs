@@ -7,6 +7,7 @@ use std::collections::HashMap;
 
 mod borrow;
 mod cleanup;
+mod dynamic;
 mod flow;
 mod interop;
 mod lifetimes;
@@ -138,6 +139,15 @@ pub struct Expression {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum ExpressionKind {
+    View {
+        data: Box<Expression>,
+        methods: Vec<usize>,
+    },
+    DynamicCall {
+        view: Box<Expression>,
+        slot: usize,
+        arguments: Vec<Expression>,
+    },
     FunctionPointer(usize),
     Bool(bool),
     Integer(String),
@@ -316,7 +326,7 @@ pub(crate) fn check_expanded(
             }
             Ok(Signature {
                 boundary: function.boundary,
-                lifetimes: lifetimes::Contract::check(function)?,
+                lifetimes: lifetimes::Contract::check(project, file, function)?,
                 id,
                 parameters,
                 result: types.resolve(project, file, &function.result)?,
@@ -1183,6 +1193,15 @@ impl Checker<'_> {
     ) -> Result<Expression> {
         let offset = value.token.offset;
         if let E::Call(callee, arguments) = &value.kind {
+            if let Some(interface) = callee.token.text.strip_prefix("$view.") {
+                return self.dynamic_view(
+                    &Token {
+                        text: interface.into(),
+                        ..callee.token.clone()
+                    },
+                    arguments,
+                );
+            }
             if callee.token.text == "comptime.pointer_bits"
                 || callee.token.text.starts_with("comptime.input.")
             {
@@ -1239,6 +1258,9 @@ impl Checker<'_> {
             if let Some(name) = callee.token.text.strip_prefix("mem.") {
                 return self.memory_operation(name, arguments, &value.token);
             }
+        }
+        if let Some(call) = self.dynamic_call(value)? {
+            return Ok(call);
         }
         if let Some(call) = self.method_call(value)? {
             return self.expression_inner(&call, expected);

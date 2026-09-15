@@ -164,6 +164,7 @@ pub struct Import {
 
 #[derive(Clone)]
 pub struct Unit {
+    pub runtime_implementations: Vec<RuntimeImplementation>,
     pub imports: Vec<Import>,
     pub functions: Vec<Function>,
     pub records: Vec<Record>,
@@ -173,6 +174,15 @@ pub struct Unit {
     pub methods: Vec<Method>,
     pub schemas: Vec<Generator>,
     pub generated_records: Vec<Generator>,
+}
+
+#[derive(Clone)]
+pub struct RuntimeImplementation {
+    pub interface_file: usize,
+    pub interface_name: String,
+    pub concrete: crate::check::Type,
+    pub associated: Vec<crate::check::Type>,
+    pub methods: std::collections::BTreeMap<String, (usize, String)>,
 }
 
 #[derive(Clone)]
@@ -540,6 +550,7 @@ pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
     }
     if errors.is_empty() {
         Ok(Unit {
+            runtime_implementations: Vec::new(),
             imports,
             functions,
             records,
@@ -1169,6 +1180,23 @@ impl Parser {
     fn prefix(&mut self) -> Result<Expression> {
         let token = self.take();
         let mut expression = match token.text.as_str() {
+            "dyn" => {
+                let mut interface = self.path()?;
+                interface.text = format!("$view.{}", interface.text);
+                self.expect("(")?;
+                let value = self.expression(0)?;
+                self.expect(")")?;
+                Expression {
+                    token,
+                    kind: ExpressionKind::Call(
+                        Box::new(Expression {
+                            token: interface,
+                            kind: ExpressionKind::Name,
+                        }),
+                        vec![value],
+                    ),
+                }
+            }
             "try" => Expression {
                 token,
                 kind: ExpressionKind::Try(Box::new(self.prefix()?)),
