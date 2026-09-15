@@ -16,8 +16,10 @@ and compiles and links a host executable. This implements Bees `lang-7` and
 | C dialect / options | C11; MSVC `/std:c11 /TC`, GCC/Clang `-std=c11 -pedantic-errors`; optimization follows the selected profile |
 | Validated hosts | Windows x86-64 and Ubuntu x86-64 under WSL |
 
-`rust-toolchain.toml` pins Rust and `.mise.toml` pins Bees. Install Rust through
-rustup and use a C11-capable C toolchain. On Windows the Visual Studio C++ build
+`.mise.toml` pins Rust (including rustfmt and Clippy) and Bees; run `mise install`
+to install them. `rust-toolchain.toml` keeps direct rustup/Cargo use on the same
+Rust version and components; update both files together when upgrading Rust.
+Use a C11-capable C toolchain. On Windows the Visual Studio C++ build
 tools and Windows SDK can provide both the Rust host linker and the C compiler.
 Use an **x64 Developer Command Prompt or Developer PowerShell** so `cl`, the
 linker, headers, and libraries are available. A prebuilt Chalk compiler does

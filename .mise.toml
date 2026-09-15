@@ -1,4 +1,6 @@
 [tools]
+# Keep the Rust version and components in sync with rust-toolchain.toml.
+rust = { version = "1.91.1", profile = "minimal", components = ["rustfmt", "clippy"] }
 "github:ctxshift/bees" = "0.4.0"
 
 [tasks.fmt]
