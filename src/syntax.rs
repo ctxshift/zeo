@@ -36,9 +36,27 @@ pub struct Token {
 
 pub struct Function {
     pub name: Token,
+    pub visibility: Visibility,
     pub parameters: Vec<(Token, Token)>,
     pub result: Token,
     pub body: Vec<Statement>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Visibility {
+    Module,
+    Public,
+    Private,
+}
+
+pub struct Import {
+    pub path: Token,
+    pub alias: Token,
+}
+
+pub struct Unit {
+    pub imports: Vec<Import>,
+    pub functions: Vec<Function>,
 }
 
 pub enum Statement {
@@ -72,13 +90,39 @@ pub enum ExpressionKind {
     Assign(Box<Expression>, Box<Expression>),
 }
 
-pub fn parse(source: &str) -> Result<Vec<Function>> {
+pub fn parse(source: &str) -> Result<Unit> {
     let mut parser = Parser {
         tokens: lex(source)?,
         index: 0,
     };
     let mut functions = Vec::new();
+    let mut imports = Vec::new();
     while !parser.at("") {
+        if parser.at("use") {
+            parser.take();
+            let path = parser.path()?;
+            let alias = if parser.at("as") {
+                parser.take();
+                parser.name()?
+            } else {
+                Token {
+                    text: path.text.rsplit('.').next().unwrap().into(),
+                    offset: path.offset,
+                }
+            };
+            parser.expect(";")?;
+            imports.push(Import { path, alias });
+            continue;
+        }
+        let visibility = if parser.at("pub") {
+            parser.take();
+            Visibility::Public
+        } else if parser.at("private") {
+            parser.take();
+            Visibility::Private
+        } else {
+            Visibility::Module
+        };
         parser.expect("fn")?;
         let name = parser.name()?;
         parser.expect("(")?;
@@ -97,12 +141,13 @@ pub fn parse(source: &str) -> Result<Vec<Function>> {
         let body = parser.block()?;
         functions.push(Function {
             name,
+            visibility,
             parameters,
             result,
             body,
         });
     }
-    Ok(functions)
+    Ok(Unit { imports, functions })
 }
 
 fn lex(source: &str) -> Result<Vec<Token>> {
@@ -135,7 +180,7 @@ fn lex(source: &str) -> Result<Vec<Token>> {
             .any(|op| rest.starts_with(op))
         {
             2
-        } else if "(){};:,=!<>-".contains(char::from(byte)) {
+        } else if "(){};:,=!<>-.".contains(char::from(byte)) {
             1
         } else {
             return Err(Diagnostic::new(offset, "unexpected character"));
@@ -159,6 +204,15 @@ struct Parser {
 }
 
 impl Parser {
+    fn path(&mut self) -> Result<Token> {
+        let mut name = self.name()?;
+        while self.at(".") {
+            self.take();
+            name.text.push('.');
+            name.text.push_str(&self.name()?.text);
+        }
+        Ok(name)
+    }
     fn at(&self, text: &str) -> bool {
         self.tokens[self.index].text == text
     }
@@ -374,6 +428,13 @@ impl Parser {
             }
             _ => return Err(Diagnostic::new(token.offset, "expected expression")),
         };
+        if matches!(expression.kind, ExpressionKind::Name) {
+            while self.at(".") {
+                self.take();
+                expression.token.text.push('.');
+                expression.token.text.push_str(&self.name()?.text);
+            }
+        }
         while self.at("(") {
             let token = self.take();
             let mut arguments = Vec::new();

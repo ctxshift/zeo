@@ -43,6 +43,13 @@ impl Workspace {
         path
     }
 
+    fn write(&self, relative: &str, text: &str) -> PathBuf {
+        let path = self.0.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
     fn run(&self) -> ExitStatus {
         let mut child = Command::new(self.executable()).spawn().unwrap();
         let start = Instant::now();
@@ -58,6 +65,195 @@ impl Workspace {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
+}
+
+#[test]
+fn builds_directory_modules_with_mutual_references_and_public_imports() {
+    let workspace = Workspace::new();
+    workspace.write("app/main.lang", "use math as calc; fn main() -> i32 { return first(calc.enabled()); } fn second() -> i32 { return 42; }");
+    workspace.write("app/helpers.lang", "fn first(ok: bool) -> i32 { if ok { return second(); } return hidden(); } private fn hidden() -> i32 { return 1; }");
+    workspace.write(
+        "app/math/flags.lang",
+        "pub fn enabled() -> bool { return true; }",
+    );
+    let build = workspace.build(&workspace.0.join("app"));
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run().code(), Some(42));
+}
+
+#[test]
+fn rejects_module_visibility_violations_and_import_cycles() {
+    let cases = [
+        (
+            "fn main() -> i32 { return secret(); }",
+            "private fn secret() -> i32 { return 42; }",
+            "",
+            "not visible",
+        ),
+        (
+            "use lib; fn main() -> i32 { return lib.secret(); }",
+            "",
+            "fn secret() -> i32 { return 42; }",
+            "not visible",
+        ),
+        (
+            "use lib; fn main() -> i32 { return lib.secret(); }",
+            "",
+            "private fn secret() -> i32 { return 42; }",
+            "not visible",
+        ),
+        (
+            "use lib; fn main() -> i32 { return 0; }",
+            "",
+            "use other; pub fn secret() -> i32 { return 42; }",
+            "module import cycle",
+        ),
+        (
+            "fn main() -> i32 { return 0; }",
+            "fn main() -> i32 { return 1; }",
+            "",
+            "duplicate function",
+        ),
+        (
+            "use lib; use lib; fn main() -> i32 { return 0; }",
+            "",
+            "pub fn secret() -> i32 { return 42; }",
+            "duplicate import alias",
+        ),
+    ];
+    for (main, helper, lib, expected) in cases {
+        let workspace = Workspace::new();
+        workspace.write("app/main.lang", main);
+        workspace.write("app/helper.lang", helper);
+        workspace.write("app/lib/lib.lang", lib);
+        workspace.write("app/other/other.lang", "use lib; fn ignored() -> void {}");
+        let result = Command::new(env!("CARGO_BIN_EXE_chalk"))
+            .arg("build")
+            .arg(workspace.0.join("app"))
+            .arg("-o")
+            .arg(workspace.executable())
+            .env("CC", workspace.0.join("missing-compiler"))
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        let diagnostic = String::from_utf8_lossy(&result.stderr);
+        assert!(diagnostic.contains(expected), "{diagnostic}");
+        assert!(diagnostic.contains(".lang:1:"), "{diagnostic}");
+        if expected == "not visible" || expected == "duplicate function" {
+            assert!(diagnostic.contains("declared here"), "{diagnostic}");
+            let related = if lib.is_empty() {
+                "helper.lang:1:"
+            } else {
+                "lib.lang:1:"
+            };
+            assert!(diagnostic.contains(related), "{diagnostic}");
+        }
+    }
+}
+
+#[test]
+fn emits_stable_separate_c_units_for_directory_modules() {
+    let workspace = Workspace::new();
+    workspace.write("app/main.lang", "fn main() -> i32 { return answer(); }");
+    workspace.write("app/helper.lang", "fn answer() -> i32 { return 42; }");
+    let emit = |output: &str| {
+        let directory = workspace.0.join(output);
+        let result = Command::new(env!("CARGO_BIN_EXE_chalk"))
+            .arg("emit-c")
+            .arg(workspace.0.join("app"))
+            .arg("-o")
+            .arg(&directory)
+            .env("CC", "")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let mut files: Vec<_> = std::fs::read_dir(directory)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        files.sort();
+        files
+    };
+    let before = emit("before");
+    assert_eq!(before.len(), 2);
+    let caller = before
+        .iter()
+        .find(|path| {
+            std::fs::read_to_string(path)
+                .unwrap()
+                .contains("int main(void)")
+        })
+        .unwrap();
+    let caller_code = std::fs::read_to_string(caller).unwrap();
+    workspace.write(
+        "app/helper.lang",
+        "private fn unrelated() -> void {} fn answer() -> i32 { return 43; }",
+    );
+    let after = emit("after");
+    assert_eq!(
+        std::fs::read_to_string(workspace.0.join("after").join(caller.file_name().unwrap()))
+            .unwrap(),
+        caller_code
+    );
+    // Independently compile every unit, then link; this cannot pass with an
+    // amalgamation or declarations that depend on another unit's include order.
+    let compiler = configured_compiler();
+    let msvc = matches!(
+        Path::new(&compiler)
+            .file_stem()
+            .unwrap()
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .as_str(),
+        "cl" | "clang-cl"
+    );
+    let mut objects = Vec::new();
+    for path in after {
+        let object = path.with_extension("obj");
+        let mut command = Command::new(&compiler);
+        if msvc {
+            command
+                .args(["/nologo", "/std:c17", "/TC", "/c"])
+                .arg(format!("/Fo{}", object.display()));
+        } else {
+            command
+                .args(["-std=c17", "-pedantic-errors", "-c"])
+                .arg("-o")
+                .arg(&object);
+        }
+        let result = command.arg(path).output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        objects.push(object);
+    }
+    let mut command = Command::new(compiler);
+    if msvc {
+        command
+            .arg("/nologo")
+            .arg(format!("/Fe{}", workspace.executable().display()));
+    } else {
+        command.arg("-o").arg(workspace.executable());
+    }
+    let result = command.args(objects).output().unwrap();
+    assert!(
+        result.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(workspace.run().code(), Some(43));
 }
 
 impl Drop for Workspace {

@@ -1,10 +1,10 @@
 mod c;
 mod check;
+mod project;
 mod syntax;
+mod toolchain;
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 fn main() {
     if let Err(message) = run() {
@@ -20,17 +20,30 @@ fn run() -> Result<(), String> {
     }
     let source_path = Path::new(&args[1]);
     let output = Path::new(&args[3]);
-    let source = std::fs::read_to_string(source_path)
-        .map_err(|error| format!("{}: {error}", source_path.display()))?;
-    if output.canonicalize().ok() == source_path.canonicalize().ok() {
-        return Err("output must differ from the source file".into());
+    let project = project::Project::load(source_path)?;
+    for source in &project.sources {
+        if output.canonicalize().ok() == source.path.canonicalize().ok() {
+            return Err("output must differ from the source file".into());
+        }
     }
-    let program = syntax::parse(&source)
-        .and_then(check::check)
-        .map_err(|error| error.render(source_path, &source))?;
-    let generated = c::emit(&program);
+    let program = check::check(&project)?;
+    let generated = c::emit(&program, project.sources.len());
     if args[0] == "emit-c" {
-        return std::fs::write(output, generated).map_err(|error| error.to_string());
+        if source_path.is_file() && generated.len() == 1 {
+            return std::fs::write(output, &generated[0].code).map_err(|error| error.to_string());
+        }
+        std::fs::create_dir(output).map_err(|e| format!("create C output directory: {e}"))?;
+        for unit in &generated {
+            std::fs::write(
+                output.join(format!(
+                    "{}.c",
+                    project::symbol(&project.sources[unit.file].logical)
+                )),
+                &unit.code,
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        return Ok(());
     }
     build(&generated, output)
 }
@@ -43,68 +56,28 @@ impl Drop for Scratch {
     }
 }
 
-fn build(generated: &str, output: &Path) -> Result<(), String> {
-    let compiler =
-        std::env::var_os("CC").unwrap_or_else(|| if cfg!(windows) { "cl" } else { "cc" }.into());
-    if compiler.is_empty() {
-        return Err(
-            "CC must name a C compiler executable; omit CC to use the platform default".into(),
-        );
-    }
+fn build(generated: &[c::Unit], output: &Path) -> Result<(), String> {
+    let toolchain = toolchain::Toolchain::new()?;
     let parent = output
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    // Keep ordinary absolute paths: MSVC does not accept the verbatim Windows
-    // paths produced by canonicalize() as source-file arguments.
-    let parent =
-        std::path::absolute(parent).map_err(|error| format!("output directory: {error}"))?;
+    // MSVC needs ordinary absolute paths, not Windows verbatim paths.
+    let parent = std::path::absolute(parent).map_err(|e| e.to_string())?;
     let scratch_path = parent.join(format!(".chalk-{}", std::process::id()));
-    std::fs::create_dir(&scratch_path)
-        .map_err(|error| format!("create build directory: {error}"))?;
+    std::fs::create_dir(&scratch_path).map_err(|e| format!("create build directory: {e}"))?;
     let scratch = Scratch(scratch_path);
-    let c_path = scratch.0.join("program.c");
     let executable = scratch
         .0
         .join(format!("program{}", std::env::consts::EXE_SUFFIX));
-    std::fs::write(&c_path, generated).map_err(|error| error.to_string())?;
-    let stem = Path::new(&compiler)
-        .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .to_ascii_lowercase();
-    let mut command = Command::new(&compiler);
-    if matches!(stem.as_str(), "cl" | "clang-cl") {
-        command
-            .args(["/nologo", "/std:c11", "/TC", "/Od"])
-            .arg(path_option("/Fo", &scratch.0.join("program.obj")))
-            .arg(path_option("/Fe", &executable));
-    } else {
-        command
-            .args(["-std=c11", "-pedantic-errors", "-O0"])
-            .arg("-o")
-            .arg(&executable);
+    let mut objects = Vec::new();
+    for unit in generated {
+        let c_path = scratch.0.join(format!("unit{}.c", unit.file));
+        let object = scratch.0.join(format!("unit{}.obj", unit.file));
+        std::fs::write(&c_path, &unit.code).map_err(|e| e.to_string())?;
+        toolchain.compile(&c_path, &object)?;
+        objects.push(object);
     }
-    let result = command.arg(&c_path)
-        .output()
-        .map_err(|error| format!(
-            "cannot run C compiler '{}': {error}. Set CC to a C11 compiler executable (cl/clang-cl or a GCC/Clang-compatible driver); for MSVC, use a Developer Command Prompt",
-            compiler.to_string_lossy()
-        ))?;
-    if !result.status.success() {
-        return Err(format!(
-            "C compiler '{}' failed ({}):\n{}{}",
-            compiler.to_string_lossy(),
-            result.status,
-            String::from_utf8_lossy(&result.stdout),
-            String::from_utf8_lossy(&result.stderr)
-        ));
-    }
+    toolchain.link(&objects, &executable)?;
     std::fs::rename(&executable, output).map_err(|error| format!("publish executable: {error}"))
-}
-
-fn path_option(option: &str, path: &Path) -> OsString {
-    let mut argument = OsString::from(option);
-    argument.push(path);
-    argument
 }

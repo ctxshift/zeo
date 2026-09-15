@@ -1,3 +1,5 @@
+use crate::project::{Project, symbol};
+use crate::syntax::Visibility;
 use std::collections::HashMap;
 
 use crate::syntax::{self, Diagnostic, ExpressionKind as E, Result, Statement as S, Token};
@@ -37,6 +39,9 @@ pub struct Program {
 }
 
 pub struct Function {
+    pub symbol: String,
+    pub file: usize,
+    pub private: bool,
     pub parameters: Vec<(usize, Type)>,
     pub result: Type,
     pub body: Vec<Statement>,
@@ -69,6 +74,7 @@ pub enum ExpressionKind {
     Assign(usize, Box<Expression>),
 }
 
+#[derive(Clone)]
 struct Signature {
     id: usize,
     parameters: Vec<Type>,
@@ -84,77 +90,157 @@ struct Binding {
 
 struct Checker<'a> {
     signatures: &'a HashMap<String, Signature>,
+    forbidden: &'a HashMap<String, String>,
     scopes: Vec<HashMap<String, Binding>>,
     next_local: usize,
     result: Type,
     loops: usize,
 }
 
-pub fn check(functions: Vec<syntax::Function>) -> Result<Program> {
-    let mut signatures = HashMap::new();
-    for (id, function) in functions.iter().enumerate() {
-        let mut parameters = Vec::new();
-        for (_, token) in &function.parameters {
-            let ty = Type::parse(token)?;
-            if ty == Type::Void {
+pub fn check(project: &Project) -> std::result::Result<Program, String> {
+    let declarations: Vec<_> = project
+        .sources
+        .iter()
+        .enumerate()
+        .flat_map(|(file, source)| {
+            source
+                .unit
+                .functions
+                .iter()
+                .map(move |function| (file, function))
+        })
+        .collect();
+    let mut signatures = Vec::new();
+    let mut shared = HashMap::new();
+    let mut local = HashMap::new();
+    for (id, &(file, function)) in declarations.iter().enumerate() {
+        let source = &project.sources[file];
+        let result = (|| -> Result<Signature> {
+            let previous = local.insert((file, function.name.text.clone()), (file, function.name.offset));
+            let previous = previous.or_else(|| if function.visibility != Visibility::Private {
+                shared.insert((source.module.clone(), function.name.text.clone()), (file, function.name.offset))
+            } else { None });
+            if let Some((earlier_file, earlier_offset)) = previous {
+                return Err(Diagnostic::new(function.name.offset, format!("duplicate function '{}'; each scope permits one declaration with this name\nnote: {}: first declared here", function.name.text, project.sources[earlier_file].location(earlier_offset))));
+            }
+            let mut parameters = Vec::new();
+            for (_, token) in &function.parameters {
+                let ty = Type::parse(token)?;
+                if ty == Type::Void {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        "void parameters are not supported",
+                    ));
+                }
+                parameters.push(ty);
+            }
+            Ok(Signature {
+                id,
+                parameters,
+                result: Type::parse(&function.result)?,
+            })
+        })()
+        .map_err(|e| source.diagnostic(e))?;
+        signatures.push(result);
+    }
+    let entries: Vec<_> = declarations
+        .iter()
+        .enumerate()
+        .filter(|(_, (file, function))| {
+            project.sources[*file].module.is_empty() && function.name.text == "main"
+        })
+        .map(|(id, _)| id)
+        .collect();
+    if entries.len() != 1 {
+        return Err(project.sources[0].diagnostic(Diagnostic::new(
+            0,
+            if entries.is_empty() {
+                "missing entry point: fn main() -> i32"
+            } else {
+                "ambiguous entry point: fn main() -> i32"
+            },
+        )));
+    }
+    let main = entries[0];
+    if !signatures[main].parameters.is_empty() || signatures[main].result != Type::I32 {
+        return Err(
+            project.sources[declarations[main].0].diagnostic(Diagnostic::new(
+                declarations[main].1.name.offset,
+                "entry point must be fn main() -> i32",
+            )),
+        );
+    }
+    let mut checked = Vec::new();
+    for &(file, function) in &declarations {
+        let source = &project.sources[file];
+        let mut visible = HashMap::new();
+        let mut forbidden = HashMap::new();
+        // Shared module declarations first; this file's private declarations
+        // then take precedence within their own visibility boundary.
+        for private in [false, true] {
+            for (id, &(other_file, other)) in declarations.iter().enumerate() {
+                if (other.visibility == Visibility::Private) != private {
+                    continue;
+                }
+                if project.sources[other_file].module == source.module {
+                    if !private || other_file == file {
+                        visible.insert(other.name.text.clone(), signatures[id].clone());
+                    } else {
+                        forbidden.insert(other.name.text.clone(), format!("function '{}' is not visible: file-private functions can only be called from their defining file\nnote: {}: private function declared here", other.name.text, project.sources[other_file].location(other.name.offset)));
+                    }
+                }
+                for import in &source.unit.imports {
+                    if project.sources[other_file].module == import.path.text {
+                        let name = format!("{}.{}", import.alias.text, other.name.text);
+                        if other.visibility == Visibility::Public {
+                            visible.insert(name, signatures[id].clone());
+                        } else {
+                            forbidden.insert(name.clone(), format!("function '{name}' is not visible: only public functions can be called across modules\nnote: {}: {} function declared here", project.sources[other_file].location(other.name.offset), if private { "file-private" } else { "module-visible" }));
+                        }
+                    }
+                }
+            }
+        }
+        let signature = &visible[&function.name.text];
+        let body = (|| -> Result<Function> {
+            let mut checker = Checker {
+                signatures: &visible,
+                forbidden: &forbidden,
+                scopes: vec![HashMap::new()],
+                next_local: 0,
+                result: signature.result,
+                loops: 0,
+            };
+            let mut parameters = Vec::new();
+            for ((name, _), &ty) in function.parameters.iter().zip(&signature.parameters) {
+                parameters.push((checker.bind(name, ty, false)?, ty));
+            }
+            let (body, returns) = checker.statements(&function.body)?;
+            if signature.result != Type::Void && !returns {
                 return Err(Diagnostic::new(
-                    token.offset,
-                    "void parameters are not supported",
+                    function.name.offset,
+                    format!(
+                        "function may reach its end without returning {}",
+                        signature.result.name()
+                    ),
                 ));
             }
-            parameters.push(ty);
-        }
-        let signature = Signature {
-            id,
-            parameters,
-            result: Type::parse(&function.result)?,
-        };
-        if signatures
-            .insert(function.name.text.clone(), signature)
-            .is_some()
-        {
-            return Err(Diagnostic::new(function.name.offset, "duplicate function"));
-        }
-    }
-    let main = signatures
-        .get("main")
-        .ok_or_else(|| Diagnostic::new(0, "missing entry point: fn main() -> i32"))?;
-    if !main.parameters.is_empty() || main.result != Type::I32 {
-        return Err(Diagnostic::new(
-            functions[main.id].name.offset,
-            "entry point must be fn main() -> i32",
-        ));
-    }
-    let main = main.id;
-    let mut checked = Vec::new();
-    for function in &functions {
-        let signature = &signatures[&function.name.text];
-        let mut checker = Checker {
-            signatures: &signatures,
-            scopes: vec![HashMap::new()],
-            next_local: 0,
-            result: signature.result,
-            loops: 0,
-        };
-        let mut parameters = Vec::new();
-        for ((name, _), &ty) in function.parameters.iter().zip(&signature.parameters) {
-            parameters.push((checker.bind(name, ty, false)?, ty));
-        }
-        let (body, returns) = checker.statements(&function.body)?;
-        if signature.result != Type::Void && !returns {
-            return Err(Diagnostic::new(
-                function.name.offset,
-                format!(
-                    "function may reach its end without returning {}",
-                    signature.result.name()
-                ),
-            ));
-        }
-        checked.push(Function {
-            parameters,
-            result: signature.result,
-            body,
-        });
+            let identity = if function.visibility == Visibility::Private {
+                &source.logical
+            } else {
+                &source.module
+            };
+            Ok(Function {
+                symbol: symbol(&format!("{identity}\0{}", function.name.text)),
+                file,
+                private: function.visibility == Visibility::Private,
+                parameters,
+                result: signature.result,
+                body,
+            })
+        })()
+        .map_err(|e| source.diagnostic(e))?;
+        checked.push(body);
     }
     Ok(Program {
         functions: checked,
@@ -310,7 +396,14 @@ impl Checker<'_> {
                 )
             }
             E::Call(callee, arguments) => {
-                if !matches!(callee.kind, E::Name) || self.lookup(&callee.token).is_some() {
+                if !matches!(callee.kind, E::Name)
+                    || self
+                        .lookup(&Token {
+                            text: callee.token.text.split('.').next().unwrap().into(),
+                            offset: callee.token.offset,
+                        })
+                        .is_some()
+                {
                     return Err(Diagnostic::new(
                         callee.token.offset,
                         "expected a function name",
@@ -319,7 +412,10 @@ impl Checker<'_> {
                 let signature = self.signatures.get(&callee.token.text).ok_or_else(|| {
                     Diagnostic::new(
                         callee.token.offset,
-                        format!("unknown function '{}'", callee.token.text),
+                        self.forbidden
+                            .get(&callee.token.text)
+                            .cloned()
+                            .unwrap_or_else(|| format!("unknown function '{}'", callee.token.text)),
                     )
                 })?;
                 if arguments.len() != signature.parameters.len() {

@@ -1,8 +1,9 @@
 # Chalk bootstrap
 
-The first executable slice of the language design: a single `.lang` source file
-is parsed, checked, lowered to C11, and compiled into a host executable.
-This implements Bees `lang-7` under [ADR 0012](docs/adr/0012-c-output-first.md).
+The bootstrap parses and checks Chalk sources, lowers each source file to C11,
+and compiles and links a host executable. This implements Bees `lang-7` and
+`lang-8` under [ADR 0012](docs/adr/0012-c-output-first.md) and
+[ADR 0013](docs/adr/0013-multi-file-modules-with-separate-compilation.md).
 
 ## Toolchain
 
@@ -69,6 +70,31 @@ compiler's exit status before running it. Neither command can overwrite its
 source file. CLI and compilation failures return status 1 and diagnostics on
 stderr; source diagnostics use `path:line:column: error: message`.
 
+### Directory modules
+
+`chalk build path/to/app -o program.exe` builds a directory module. All `.lang`
+files directly in a module directory are members; subdirectories define other
+modules. `use math;` loads `app/math`, and `use util.math as calc;` loads
+`app/util/math` with the file-local alias `calc`. Import paths resolve from the
+input source root, including imports in submodules. Calls use `math.answer()`
+or `calc.answer()`. A bare call can refer to any module-visible function in the
+same directory, independent of file or declaration order.
+
+Functions default to module visibility. `pub fn` permits imported access;
+`private fn` is visible only in its source file. File-private functions can
+share names across files, and a file's private declaration shadows a shared
+module declaration of the same name. Import cycles are rejected. The root
+module must contain exactly one `main` function with the entry signature.
+
+Each source file produces an independently compiled C/object unit. Symbols use
+logical module/declaration names (and filenames for private declarations), and
+each unit declares only its own functions and the functions it calls. A private
+implementation edit does not change an unobserving caller's generated C.
+`chalk emit-c path/to/app -o generated` writes these units to a new directory.
+For an isolated single-file input, `emit-c` retains the single-output-file form;
+if that file imports other modules, it also requires a new output directory.
+The explicit single-file mode loads just that root file, for standalone examples.
+
 ## Implemented source subset
 
 The [source grammar](docs/source-grammar.md) supplies the spellings. This
@@ -96,7 +122,7 @@ sequences call arguments and non-short-circuit operands left to right using
 local temporaries; logical right operands execute only when required.
 
 This is a subset, not full 0.1 conformance. Uninitialized locals, void bindings
-and parameters, visibility, modules, allocations, resources, generics, foreign
+and parameters, allocations, resources, generics, foreign
 calls, and the other design features are not implemented. Non-void functions
 need a structurally guaranteed return; the checker conservatively assumes a
 loop may terminate. Integer arithmetic and runtime negation remain in

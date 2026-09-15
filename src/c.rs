@@ -1,25 +1,68 @@
 use crate::check::{Expression, ExpressionKind as E, Function, Program, Statement as S, Type};
 
-pub fn emit(program: &Program) -> String {
-    let mut emitter = Emitter {
-        output: String::from(
-            "#include <stdbool.h>\n#include <stdint.h>\n#include <limits.h>\n_Static_assert(INT_MAX >= INT32_MAX, \"host requires at least 32-bit int\");\n",
-        ),
-        next: 0,
-    };
-    for (id, function) in program.functions.iter().enumerate() {
-        emitter.line(&format!("{};", signature(id, function)));
+pub struct Unit {
+    pub file: usize,
+    pub code: String,
+}
+
+pub fn emit(program: &Program, files: usize) -> Vec<Unit> {
+    (0..files).map(|file| {
+        let mut emitter = Emitter { output: String::from("#include <stdbool.h>\n#include <stdint.h>\n#include <limits.h>\n_Static_assert(INT_MAX >= INT32_MAX, \"host requires at least 32-bit int\");\n"), next: 0, program };
+        let mut needed = std::collections::BTreeSet::new();
+        for (id, function) in program.functions.iter().enumerate().filter(|(_, f)| f.file == file) {
+            needed.insert(id);
+            collect_statements(&function.body, &mut needed);
+        }
+        let mut needed: Vec<_> = needed.into_iter().collect();
+        needed.sort_by_key(|&id| &program.functions[id].symbol);
+        for id in needed { emitter.line(&format!("{};", signature(&program.functions[id]))); }
+        for function in program.functions.iter().filter(|f| f.file == file) {
+            emitter.next = 0;
+            emitter.line(&format!("{} {{", signature(function)));
+            emitter.statements(&function.body);
+            emitter.line("}");
+        }
+        if program.functions[program.main].file == file {
+            emitter.line(&format!("int main(void) {{ return (int){}(); }}", program.functions[program.main].symbol));
+        }
+        Unit { file, code: emitter.output }
+    }).collect()
+}
+
+fn collect_statements(statements: &[S], calls: &mut std::collections::BTreeSet<usize>) {
+    for statement in statements {
+        match statement {
+            S::Local(_, value) | S::Expression(value) => collect_expression(value, calls),
+            S::Return(Some(value)) => collect_expression(value, calls),
+            S::If(value, yes, no) => {
+                collect_expression(value, calls);
+                collect_statements(yes, calls);
+                collect_statements(no, calls);
+            }
+            S::While(value, body) => {
+                collect_expression(value, calls);
+                collect_statements(body, calls);
+            }
+            S::Block(body) => collect_statements(body, calls),
+            _ => {}
+        }
     }
-    for (id, function) in program.functions.iter().enumerate() {
-        emitter.line(&format!("{} {{", signature(id, function)));
-        emitter.statements(&function.body);
-        emitter.line("}");
+}
+fn collect_expression(expression: &Expression, calls: &mut std::collections::BTreeSet<usize>) {
+    match &expression.kind {
+        E::Call(id, args) => {
+            calls.insert(*id);
+            for arg in args {
+                collect_expression(arg, calls);
+            }
+        }
+        E::Not(value) | E::Assign(_, value) => collect_expression(value, calls),
+        E::Binary(_, left, right) => {
+            collect_expression(left, calls);
+            collect_expression(right, calls);
+        }
+        _ => {}
     }
-    emitter.line(&format!(
-        "int main(void) {{ return (int)chalk_f{}(); }}",
-        program.main
-    ));
-    emitter.output
 }
 
 fn c_type(ty: Type) -> &'static str {
@@ -30,7 +73,7 @@ fn c_type(ty: Type) -> &'static str {
     }
 }
 
-fn signature(id: usize, function: &Function) -> String {
+fn signature(function: &Function) -> String {
     let parameters = if function.parameters.is_empty() {
         "void".into()
     } else {
@@ -42,17 +85,20 @@ fn signature(id: usize, function: &Function) -> String {
             .join(", ")
     };
     format!(
-        "static {} chalk_f{id}({parameters})",
-        c_type(function.result)
+        "{}{} {}({parameters})",
+        if function.private { "static " } else { "" },
+        c_type(function.result),
+        function.symbol
     )
 }
 
-struct Emitter {
+struct Emitter<'a> {
+    program: &'a Program,
     output: String,
     next: usize,
 }
 
-impl Emitter {
+impl Emitter<'_> {
     fn line(&mut self, text: &str) {
         self.output.push_str(text);
         self.output.push('\n');
@@ -154,7 +200,11 @@ impl Emitter {
                     let value = self.expression(argument);
                     values.push(self.temporary(argument.ty, &value));
                 }
-                let call = format!("chalk_f{id}({})", values.join(", "));
+                let call = format!(
+                    "{}({})",
+                    self.program.functions[*id].symbol,
+                    values.join(", ")
+                );
                 if expression.ty == Type::Void {
                     self.line(&format!("{call};"));
                     String::new()
