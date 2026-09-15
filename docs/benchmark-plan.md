@@ -37,6 +37,7 @@ These are provisional acceptance targets, not proven feasibility. Define aggrega
 | Async frame-layout change | Invalidation of allocating callers |
 | Async lifetime/thread-permission change | Relevant safety rechecking even if machine-code layout is unchanged |
 | Clean debug build | Frontend, comptime, C backend, and link timings |
+| Diagnostic production | Successful-build cost of retaining diagnostic provenance; failing-build time to first useful diagnostic and total diagnostic time, including nested generic/comptime and multiple-error fixtures |
 | Clean optimized build | Same phase timings and executable runtime results |
 | Shipping build | Optimization/link time and reference runtime results |
 | Toolchain/target/options change | Correct cache separation |

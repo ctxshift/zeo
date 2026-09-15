@@ -49,6 +49,12 @@ Initial f32/f64 arithmetic uses nearest/ties-even rounding, gradual underflow, s
 
 A contextually typed floating literal, such as `const ratio: f32 = 0.1;`, explicitly constructs the nearest/ties-even value. Out-of-range finite literal initialization is rejected. Already-typed lossy conversions still require explicit rounding operations.
 
+## Compiler diagnostics
+
+Compiler errors must explain what went wrong in plain language, highlight the relevant source ranges, and offer repair guidance when supported by evidence. Related locations should explain relationships such as an expected type's origin, an earlier move, a conflicting borrow, or a generic constraint. Rust-quality diagnostics are a core user requirement added after Q80.
+
+The [diagnostics contract](language-spec-draft.md#compiler-diagnostics) proposes structured terminal/tool output, source provenance through generated code, conservative fix suggestions, and checks for diagnostic quality and compile-time cost. Each language feature must include diagnostic fixtures as it is implemented.
+
 ## Async and threads
 
 Explicit async/await works with application-selected executors. Parallel CPU work is a separate awaitable facility. Task storage is caller/scope-owned or explicitly allocated; started tasks stay at stable addresses until completion.

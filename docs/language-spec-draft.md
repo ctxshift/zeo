@@ -197,6 +197,24 @@ All profiles retain safety guarantees. Build-time host execution and target-sema
 
 **Accepted target contract (Q77).** Report support per target/ABI/toolchain combination, distinguishing code generation, executable/link validation, and device execution. Hardware floating point, atomic widths, TLS, interrupts, and SDK facilities are individual capabilities. Unsupported facilities produce diagnostics; no mandatory heap/OS or silent global-lock fallback for atomics. Explicit libraries may provide documented alternatives.
 
+## Compiler diagnostics
+
+**Accepted requirement (2026-09-15).** Provide Rust-quality compiler error messages: explain what went wrong, identify precisely where, and suggest how to fix it when possible. Diagnostic quality is part of each language feature's acceptance, including ownership, lifetimes, generics, comptime, async, module boundaries, and foreign calls. A compiler cannot always infer the intended program; accurate explanations take precedence over speculative repairs.
+
+**Derived requirement.** Preserve original source provenance through parsing, checking, lowering and generated code. Related locations must remain available where they explain the failure: the expected type or constraint, the declaration, the earlier move, the conflicting borrow and its later use, or the call that triggered comptime evaluation. A user language error must be explained in user source terms; an internal compiler failure or foreign toolchain failure must be identified honestly rather than misreported as a user type error.
+
+**Proposed delivery contract.**
+
+- Use structured diagnostics shared by terminal and machine-readable output: diagnostic code, severity, concise summary, primary source range, labeled related ranges, explanatory notes, and optional suggestions. Keep wording understandable without requiring knowledge of compiler internals. Exact codes and output schema remain design details.
+- Show actual and expected types or violated obligations where relevant. For generic/comptime failures, show a bounded chain from the user's invocation to the failing definition or generated operation, with additional detail available on request.
+- Distinguish concrete edit suggestions from tentative advice. Only mark an edit automatically applicable when the compiler has sufficient evidence it is valid; syntactic validity alone does not establish intended behavior. Do not suggest adding unsafe, leaking resources, suppressing checks, or lossy conversions merely to silence an error. Never apply changes as a side effect of ordinary compilation.
+- Recover at bounded, meaningful boundaries to report independent errors in deterministic order. Suppress follow-on messages caused only by already-invalid expressions or declarations. Do not guess a missing type and present dependent conclusions as established facts.
+- Map generated C failures back to source when provenance permits; retain tool identity, original backend details, and generated locations for investigation. Do not fabricate source blame when mapping is unavailable.
+- Validate diagnostic codes, ranges, related labels and suggestion applicability with fixtures, alongside reviewed terminal examples. Cover UTF-8, tabs, CRLF, multiline spans and end-of-file errors. Recompile after applying automatically applicable suggestions to fixtures; this validates those repairs, not a universal inference of intent.
+- Retain compact source/reason information during successful compilation; construct expensive explanations and render snippets on demand. Cache reuse must never show stale snippets, positions or semantic explanations after edits. Measure successful-build overhead and time to the first useful diagnostic on failing builds without weakening safety checks to improve timing.
+
+Bootstrap follow-up lang-57 implements the initial syntax/name/type diagnostic slice. Subsequent feature issues must add relevant diagnostic fixtures; the initial slice does not claim ownership, generic or async diagnostics before those features exist. The conformance blueprint defines cross-feature cases.
+
 ## 12. Acceptance and outstanding work
 
 Use [the accepted benchmark plan](benchmark-plan.md): i7-11700K/approximately 32 GiB Windows reference, corpus around 100,000 source lines/1,000 files, under-two-second ordinary private-edit iteration including restarted compiler and linking/launch, and a provisional 5% runtime budget against shipping optimization. These targets have not been demonstrated.

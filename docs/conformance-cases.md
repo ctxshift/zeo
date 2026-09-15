@@ -123,6 +123,20 @@ Use runtime inputs as well as constants so constant evaluation does not hide C-l
 | TGT-02 | Strict floating behavior without matching hardware | Correct explicitly reported software support, or unsupported diagnostic |
 | TGT-03 | C output compiles but has never run on device | Report only demonstrated evidence tier |
 
+## Compiler diagnostics
+
+These cases implement the additional diagnostics requirement of 2026-09-15. Add each case alongside its corresponding language feature; the bootstrap slice covers syntax, names and basic types first.
+
+| ID | Rejected program or action | Expected evidence |
+| --- | --- | --- |
+| DIAG-01 | Syntax error, unresolved name, or type mismatch | Plain-language cause, exact primary range, actual/expected information and related declaration where relevant; corrected counterpart accepted |
+| DIAG-02 | Use after move or conflicting borrow | Label invalid use, earlier move/borrow and relevant later use; explain the violated ownership relationship |
+| DIAG-03 | Generic constraint failure or nested comptime failure | Identify failed requirement/operation and bounded invocation-to-definition provenance in user source |
+| DIAG-04 | Apply an automatically applicable edit suggestion | Correct ranges, repaired fixture recompiles, and no introduced unsafe operation or silently weakened safety policy; uncertain intent produces tentative advice |
+| DIAG-05 | Several independent errors plus dependent invalid expressions | Deterministic independent diagnostics, bounded recovery and suppressed misleading cascades |
+| DIAG-06 | UTF-8, tabs, CRLF, multiline and EOF errors; then source edits with cache reuse | Correct current source ranges and snippets; no stale provenance after restart or reuse |
+| DIAG-07 | C toolchain failure or internal compiler failure | Honest failure category and tool details; mapped user source when available, original backend context retained, no invented blame |
+
 ## Performance gate
 
 Measure the accepted corpus on the recorded workstation with phase timings, artifact counts, specialization counts, output size, and per-workload runtime. Freeze fixtures and statistical treatment before judging results. Include equivalent concrete/static-interface and manual-table/dynamic-interface baselines. No passing result is recorded until those measurements exist; a correct conformance result alone does not satisfy the iteration-time target.

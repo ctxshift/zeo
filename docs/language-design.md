@@ -182,6 +182,12 @@ These follow from accepted safety/reuse contracts and are not requests to weaken
 - Async caller dependencies include observed lifetimes and transfer/shared-access permissions, not only frame size/alignment. A private edit can change a caller's safety verdict without changing machine-code layout; rechecking and rebuilding must be tracked separately.
 - Generic specializations are equivalent only with matching canonical definitions, types/values, selected implementations, and relevant semantic configuration/dependencies. Generic code retains its defining lookup/privacy context; import order or artifact placement cannot change its meaning. Exact package metadata and lookup rules remain to be specified.
 
+## Additional requirement: compiler diagnostics (2026-09-15)
+
+The user requires Rust-quality compiler error messages: explain exactly what went wrong, identify where it happened, and suggest how to fix it when possible. This is a core usability requirement across language features, not a final polishing milestone. It does not promise that the compiler can infer programmer intent or always supply a correct repair.
+
+The candidate specification records the accepted requirement and proposed diagnostic delivery details. Bootstrap follow-up issue lang-57 establishes the initial implementation; later feature slices extend its coverage for their own rules.
+
 ## Documentation policy
 
 Capture confirmed project-specific vocabulary in CONTEXT.md when terms are settled. Record consequential architectural tradeoffs in docs/adr/ after agreement. Keep requirements, proposals, verified external facts, and accepted decisions distinguishable.
