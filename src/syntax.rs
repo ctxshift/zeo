@@ -15,6 +15,8 @@ pub struct Function {
     pub parameters: Vec<(Token, TypeExpr)>,
     pub result: TypeExpr,
     pub body: Vec<Statement>,
+    pub lifetimes: Vec<Token>,
+    pub outlives: Vec<(Token, Token)>,
 }
 
 pub struct TypeExpr {
@@ -27,7 +29,11 @@ pub enum TypeKind {
     Applied(Vec<TypeExpr>),
     Tuple(Vec<TypeExpr>),
     Array(Box<TypeExpr>, Token),
-    Reference(Box<TypeExpr>),
+    Reference {
+        inner: Box<TypeExpr>,
+        mutable: bool,
+        lifetime: Option<Token>,
+    },
 }
 
 pub struct Record {
@@ -120,8 +126,8 @@ impl Expression {
             | ExpressionKind::Index(callee, _) => callee.span().start..self.token.end,
             ExpressionKind::Not(inner)
             | ExpressionKind::Unary(inner)
-            | ExpressionKind::Borrow(inner)
             | ExpressionKind::Deref(inner) => self.token.offset..inner.span().end,
+            ExpressionKind::Borrow { inner, .. } => self.token.offset..inner.span().end,
             ExpressionKind::Try(inner)
             | ExpressionKind::Await(inner)
             | ExpressionKind::Move(inner) => self.token.offset..inner.span().end,
@@ -145,7 +151,10 @@ pub enum ExpressionKind {
     Repeat(Box<Expression>, Token),
     Field(Box<Expression>, Token),
     Index(Box<Expression>, Box<Expression>),
-    Borrow(Box<Expression>),
+    Borrow {
+        inner: Box<Expression>,
+        mutable: bool,
+    },
     Deref(Box<Expression>),
     Try(Box<Expression>),
     Await(Box<Expression>),
@@ -247,6 +256,18 @@ pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
             }
             parser.expect("fn")?;
             let name = parser.name()?;
+            let mut lifetimes = Vec::new();
+            if parser.at("<") {
+                parser.take();
+                loop {
+                    lifetimes.push(parser.lifetime()?);
+                    if parser.at(">") {
+                        parser.take();
+                        break;
+                    }
+                    parser.expect(",")?;
+                }
+            }
             parser.expect("(")?;
             let mut parameters = Vec::new();
             while !parser.at(")") {
@@ -260,6 +281,19 @@ pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
             parser.expect(")")?;
             parser.expect("->")?;
             let result = parser.type_expr()?;
+            let mut outlives = Vec::new();
+            if parser.at("where") {
+                parser.take();
+                loop {
+                    let longer = parser.lifetime()?;
+                    parser.expect(":")?;
+                    outlives.push((longer, parser.lifetime()?));
+                    if !parser.at(",") {
+                        break;
+                    }
+                    parser.take();
+                }
+            }
             let body = parser.block()?;
             functions.push(Function {
                 name,
@@ -267,6 +301,8 @@ pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
                 parameters,
                 result,
                 body,
+                lifetimes,
+                outlives,
             });
             Ok(())
         })();
@@ -358,6 +394,16 @@ fn lex(source: &str) -> Result<Vec<Token>> {
                 end += 1;
             }
             end
+        } else if byte == b'\''
+            && rest
+                .as_bytes()
+                .get(1)
+                .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+        {
+            1 + rest[1..]
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                .count()
         } else if byte.is_ascii_alphanumeric() || byte == b'_' {
             rest.bytes()
                 .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
@@ -439,9 +485,22 @@ impl Parser {
             TypeKind::Tuple(elements)
         } else if self.at("&") {
             self.take();
+            let lifetime = if self.tokens[self.index].text.starts_with('\'') {
+                Some(self.lifetime()?)
+            } else {
+                None
+            };
+            let mutable = self.at("mut");
+            if mutable {
+                self.take();
+            }
             let inner = self.type_expr()?;
             token.end = inner.token.end;
-            TypeKind::Reference(Box::new(inner))
+            TypeKind::Reference {
+                inner: Box::new(inner),
+                mutable,
+                lifetime,
+            }
         } else {
             token = self.path()?;
             if self.at("<") {
@@ -518,6 +577,17 @@ impl Parser {
             Ok(token)
         } else {
             Err(Diagnostic::new(token.offset, "expected identifier").end(token.end))
+        }
+    }
+    fn lifetime(&mut self) -> Result<Token> {
+        let token = self.take();
+        if token.text.starts_with('\'') {
+            Ok(token)
+        } else {
+            Err(Diagnostic::new(
+                token.offset,
+                "expected a lifetime name such as 'a",
+            ))
         }
     }
     fn comma(&mut self) -> Result<bool> {
@@ -747,10 +817,19 @@ impl Parser {
                 token,
                 kind: ExpressionKind::Await(Box::new(self.prefix()?)),
             },
-            "&" => Expression {
-                token,
-                kind: ExpressionKind::Borrow(Box::new(self.prefix()?)),
-            },
+            "&" => {
+                let mutable = self.at("mut");
+                if mutable {
+                    self.take();
+                }
+                Expression {
+                    token,
+                    kind: ExpressionKind::Borrow {
+                        inner: Box::new(self.prefix()?),
+                        mutable,
+                    },
+                }
+            }
             "*" => Expression {
                 token,
                 kind: ExpressionKind::Deref(Box::new(self.prefix()?)),

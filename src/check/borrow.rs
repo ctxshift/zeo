@@ -1,0 +1,386 @@
+//! Borrow origins, alias conflicts, and signature-based returned references.
+use super::*;
+use std::collections::BTreeSet;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Root {
+    Local(usize),
+    Parameter(usize),
+}
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Origin {
+    pub root: Root,
+    pub path: Option<Vec<usize>>,
+    pub opaque: bool,
+}
+
+#[derive(Clone)]
+pub(super) struct Loan {
+    pub id: usize,
+    pub origins: Vec<Origin>,
+    pub mutable: bool,
+    pub ancestors: BTreeSet<usize>,
+}
+
+impl Loan {
+    pub fn project(&mut self, field: Option<usize>) {
+        for origin in &mut self.origins {
+            if origin.opaque {
+                continue;
+            }
+            match (&mut origin.path, field) {
+                (Some(path), Some(field)) => path.push(field),
+                _ => origin.path = None,
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Access {
+    Read,
+    Write,
+}
+
+impl Checker<'_> {
+    pub(super) fn bindings_for_names(&self, names: &liveness::Names) -> BTreeSet<usize> {
+        names
+            .iter()
+            .filter_map(|name| {
+                self.scopes
+                    .iter()
+                    .rev()
+                    .find_map(|scope| scope.get(name))
+                    .map(|binding| binding.id)
+            })
+            .collect()
+    }
+
+    pub(super) fn activate_borrows(&mut self, names: &liveness::Names) {
+        self.active_bindings = self.bindings_for_names(names);
+        self.active_bindings
+            .extend(self.pinned_bindings.iter().copied());
+        for deferred in self.cleanups.iter().flatten() {
+            self.active_bindings
+                .extend(deferred.live_bindings.iter().copied());
+        }
+    }
+
+    pub(super) fn binding_by_id(&self, id: usize) -> Option<Binding> {
+        self.scopes
+            .iter()
+            .flat_map(|scope| scope.values())
+            .find(|binding| binding.id == id)
+            .copied()
+    }
+
+    pub(super) fn new_loan(
+        &mut self,
+        origins: Vec<Origin>,
+        mutable: bool,
+        ancestors: BTreeSet<usize>,
+    ) -> Loan {
+        let id = self.next_loan;
+        self.next_loan += 1;
+        Loan {
+            id,
+            origins,
+            mutable,
+            ancestors,
+        }
+    }
+
+    pub(super) fn reference_origin(&self, value: &Expression) -> Option<Loan> {
+        match &value.kind {
+            ExpressionKind::Reference(_, id) => self.loans.get(id).cloned(),
+            ExpressionKind::Local(id) => self.borrowed.get(id).cloned(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn attach_loan(&mut self, expression: Expression, loan: Loan) -> Expression {
+        let id = loan.id;
+        self.loans.insert(id, loan);
+        Expression {
+            ty: expression.ty,
+            kind: ExpressionKind::Reference(Box::new(expression), id),
+        }
+    }
+
+    pub(super) fn reference_value(&mut self, expression: Expression) -> Result<Expression> {
+        if !self.types.is_reference(expression.ty)
+            || matches!(expression.kind, ExpressionKind::Reference(_, _))
+        {
+            return Ok(expression);
+        }
+        let loan = match &expression.kind {
+            ExpressionKind::Local(id) => self
+                .borrowed
+                .get(id)
+                .cloned()
+                .ok_or_else(|| Diagnostic::new(0, "reference has no valid origin"))?,
+            ExpressionKind::Call(id, arguments) => {
+                let signature = self
+                    .signatures
+                    .values()
+                    .find(|signature| signature.id == *id)
+                    .unwrap();
+                let mut origins = BTreeSet::new();
+                let mut ancestors = BTreeSet::new();
+                for index in &signature.lifetimes.return_sources {
+                    let loan = self
+                        .reference_origin(&arguments[*index])
+                        .expect("checked reference argument");
+                    // The signature identifies source lifetimes, not the
+                    // callee's field/index projection within each source.
+                    origins.extend(loan.origins.into_iter().map(|mut origin| {
+                        origin.opaque = true;
+                        origin
+                    }));
+                    ancestors.insert(loan.id);
+                    ancestors.extend(loan.ancestors);
+                }
+                let mutable = self.types.reference_parts(expression.ty).unwrap().1;
+                self.new_loan(origins.into_iter().collect(), mutable, ancestors)
+            }
+            _ => {
+                return Err(Diagnostic::new(
+                    0,
+                    "unsupported reference-producing expression",
+                ));
+            }
+        };
+        Ok(self.attach_loan(expression, loan))
+    }
+
+    pub(super) fn place_origins(&self, place: &Place) -> Vec<Origin> {
+        place.borrowed.as_ref().map_or_else(
+            || {
+                vec![Origin {
+                    root: Root::Local(place.binding.id),
+                    path: (!place.dynamic).then(|| place.path.clone()),
+                    opaque: false,
+                }]
+            },
+            |loan| loan.origins.clone(),
+        )
+    }
+
+    pub(super) fn check_access(
+        &self,
+        origins: &[Origin],
+        through: Option<&Loan>,
+        access: Access,
+        offset: usize,
+    ) -> Result<()> {
+        if self.validating_deferred {
+            return Ok(());
+        }
+        let active = self
+            .borrowed
+            .iter()
+            .filter(|(id, _)| {
+                self.active_bindings.contains(id)
+                    && self.binding_by_id(**id).is_some_and(|binding| {
+                        !self.flow.is_moved(binding.id, &[], binding.ty, self.types)
+                    })
+            })
+            .map(|(_, loan)| loan);
+        for loan in active
+            .chain(self.temporary_loans.iter())
+            .chain(self.protected_loans.iter())
+        {
+            if through
+                .is_some_and(|parent| parent.id == loan.id || parent.ancestors.contains(&loan.id))
+            {
+                continue;
+            }
+            let conflicts = matches!(access, Access::Write) || loan.mutable;
+            if conflicts
+                && origins
+                    .iter()
+                    .any(|origin| loan.origins.iter().any(|other| overlap(origin, other)))
+            {
+                return Err(Diagnostic::new(
+                    offset,
+                    "access conflicts with a live borrow",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_place_read(&self, place: &Place, offset: usize) -> Result<()> {
+        for origin in self.place_origins(place) {
+            if let Root::Local(id) = origin.root {
+                let binding = self
+                    .binding_by_id(id)
+                    .ok_or_else(|| Diagnostic::new(offset, "borrow outlives its local storage"))?;
+                let path = origin.path.as_deref().unwrap_or(&[]);
+                if !self.validating_deferred && !self.flow.contains(id, path) {
+                    return Err(Diagnostic::new(
+                        offset,
+                        "read or borrow of an uninitialized value or field",
+                    )
+                    .local(binding.offset, "storage declared here"));
+                }
+                self.check_moved(binding, path, offset)?;
+            }
+        }
+        self.check_access(
+            &self.place_origins(place),
+            place.borrowed.as_ref(),
+            Access::Read,
+            offset,
+        )
+    }
+
+    pub(super) fn handle_result_read(&mut self, place: &Place) {
+        if !self.types.contains_result(place.expression.ty) {
+            return;
+        }
+        let origins = self.place_origins(place);
+        if let [
+            Origin {
+                root: Root::Local(id),
+                path: Some(path),
+                opaque: false,
+            },
+        ] = origins.as_slice()
+        {
+            self.flow.handle_result(*id, path);
+        }
+    }
+
+    pub(super) fn borrow_place(
+        &mut self,
+        value: &syntax::Expression,
+        mutable: bool,
+        token: &Token,
+    ) -> Result<Expression> {
+        let place = self.place(value)?;
+        self.check_place_read(&place, token.offset)?;
+        if mutable
+            && !place
+                .borrowed
+                .as_ref()
+                .map_or(place.binding.mutable, |loan| loan.mutable)
+        {
+            return Err(Diagnostic::new(
+                token.offset,
+                "exclusive borrowing requires mutable storage or an exclusive parent reference",
+            ));
+        }
+        let origins = self.place_origins(&place);
+        self.check_access(
+            &origins,
+            place.borrowed.as_ref(),
+            if mutable { Access::Write } else { Access::Read },
+            token.offset,
+        )?;
+        let mut ancestors = BTreeSet::new();
+        if let Some(parent) = &place.borrowed {
+            ancestors.insert(parent.id);
+            ancestors.extend(parent.ancestors.iter().copied());
+        }
+        let loan = self.new_loan(origins, mutable, ancestors);
+        let ty = self.types.reference(place.expression.ty, mutable, token)?;
+        Ok(self.attach_loan(
+            Expression {
+                ty,
+                kind: ExpressionKind::Borrow(Box::new(place.expression)),
+            },
+            loan,
+        ))
+    }
+
+    pub(super) fn check_return_borrow(&self, value: &Expression, offset: usize) -> Result<()> {
+        if !self.types.is_reference(value.ty) {
+            return Ok(());
+        }
+        let loan = self
+            .reference_origin(value)
+            .expect("checked returned reference");
+        for origin in loan.origins {
+            if !matches!(origin.root, Root::Parameter(index) if self.lifetimes.return_sources.contains(&index))
+            {
+                return Err(Diagnostic::new(
+                    offset,
+                    "returned borrow is not justified by the function's input lifetime relationships",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_local_lifetime(
+        &self,
+        ty: &syntax::TypeExpr,
+        value: &Expression,
+    ) -> Result<()> {
+        if let syntax::TypeKind::Reference {
+            lifetime: Some(name),
+            ..
+        } = &ty.kind
+        {
+            let sources = &self.lifetimes.named_sources[&name.text];
+            let loan = self
+                .reference_origin(value)
+                .expect("checked reference initializer");
+            if loan.origins.iter().any(
+                |origin| !matches!(origin.root, Root::Parameter(index) if sources.contains(&index)),
+            ) {
+                return Err(Diagnostic::new(
+                    name.offset,
+                    "local initializer does not satisfy the declared lifetime relationship",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn assign_borrowed(
+        &mut self,
+        place: Place,
+        value: &syntax::Expression,
+        token: &Token,
+    ) -> Result<Expression> {
+        if !place.borrowed.as_ref().unwrap().mutable {
+            return Err(Diagnostic::new(
+                token.offset,
+                "cannot mutate through a shared reference",
+            ));
+        }
+        self.check_place_read(&place, token.offset)?;
+        self.check_access(
+            &self.place_origins(&place),
+            place.borrowed.as_ref(),
+            Access::Write,
+            token.offset,
+        )?;
+        if self.types.owns_resources(place.expression.ty)
+            || self.types.contains_result(place.expression.ty)
+            || self.types.is_reference(place.expression.ty)
+        {
+            return Err(Diagnostic::new(
+                token.offset,
+                "borrowed assignment requires a plain value; resolve ownership and reference replacement explicitly",
+            ));
+        }
+        let value = self.expression_with(value, Some(place.expression.ty))?;
+        self.require(value.ty, place.expression.ty, token.offset..token.end)?;
+        Ok(Expression {
+            ty: Type::Void,
+            kind: ExpressionKind::Assign(Box::new(place.expression), Box::new(value)),
+        })
+    }
+}
+
+fn overlap(left: &Origin, right: &Origin) -> bool {
+    left.root == right.root
+        && match (&left.path, &right.path) {
+            (Some(left), Some(right)) => left.starts_with(right) || right.starts_with(left),
+            _ => true,
+        }
+}

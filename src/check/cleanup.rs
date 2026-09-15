@@ -8,6 +8,7 @@ pub(super) struct Deferred<'a> {
     error_only: bool,
     unsafe_depth: usize,
     moves: Vec<ownership::Move>,
+    pub(super) live_bindings: std::collections::BTreeSet<usize>,
 }
 
 impl<'a> Checker<'a> {
@@ -109,6 +110,9 @@ impl<'a> Checker<'a> {
             error_only,
             unsafe_depth: self.unsafe_depth,
             moves: Vec::new(),
+            live_bindings: self.bindings_for_names(
+                &liveness::boundaries(body, &Default::default(), &Default::default())[0],
+            ),
         };
         // Even a defer with no reachable execution must receive type checks.
         // Initialization is checked against the state at execution, below.
@@ -141,7 +145,9 @@ impl<'a> Checker<'a> {
         let loop_boundary = self.loop_boundary;
         self.in_deferred = true;
         self.loop_boundary = self.loops.len();
+        let live_names = std::mem::take(&mut self.live_names);
         let checked = self.block(deferred.body);
+        self.live_names = live_names;
         self.loop_boundary = loop_boundary;
         self.in_deferred = in_deferred;
         self.unsafe_depth = unsafe_depth;
@@ -181,13 +187,42 @@ impl<'a> Checker<'a> {
             .cloned()
             .collect();
         let mut checked = Vec::new();
-        for deferred in pending {
-            checked.extend(self.check_cleanup(&deferred)?);
+        let cleanups = std::mem::take(&mut self.cleanups);
+        let pinned = self.pinned_bindings.clone();
+        let outer: std::collections::BTreeSet<_> = cleanups[..depth]
+            .iter()
+            .flatten()
+            .flat_map(|deferred| deferred.live_bindings.iter().copied())
+            .collect();
+        let mut result = Ok(());
+        for (index, deferred) in pending.iter().enumerate() {
+            self.pinned_bindings = pinned.clone();
+            self.pinned_bindings.extend(outer.iter().copied());
+            self.pinned_bindings
+                .extend(self.bindings_for_names(&self.live_names));
+            for later in &pending[index + 1..] {
+                self.pinned_bindings
+                    .extend(later.live_bindings.iter().copied());
+            }
+            match self.check_cleanup(deferred) {
+                Ok(body) => checked.extend(body),
+                Err(error) => {
+                    result = Err(error);
+                    break;
+                }
+            }
         }
+        self.cleanups = cleanups;
+        self.pinned_bindings = pinned;
+        result?;
         Ok(checked)
     }
 
     pub(super) fn return_cleanup(&mut self, value: Option<&Expression>) -> Result<ExitCleanup> {
+        let protected_depth = self.protected_loans.len();
+        if let Some(loan) = value.and_then(|value| self.reference_origin(value)) {
+            self.protected_loans.push(loan);
+        }
         let state = self.flow.clone();
         let result = value.is_some_and(|v| self.types.result_parts(v.ty).is_some());
         let known = if result {
@@ -217,6 +252,7 @@ impl<'a> Checker<'a> {
             Vec::new()
         };
         self.flow = state;
+        self.protected_loans.truncate(protected_depth);
         Ok(ExitCleanup { normal, error })
     }
 

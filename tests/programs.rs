@@ -6,6 +6,282 @@ use std::time::{Duration, Instant};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 #[test]
+fn shortens_exclusive_borrows_across_fields_loops_and_cleanup() {
+    let workspace = Workspace::new();
+    let source = workspace.source(
+        r#"
+fn increment(value: &mut i32) -> void { *value = *value + 1; }
+fn shorten<'a, 'b>(value: &'a mut i32) -> &'b mut i32 where 'a: 'b {
+    return move value;
+}
+resource struct Handle { id: i32 }
+fn release(handle: Handle) -> void { unsafe { ownership.assume_released(move handle); } }
+fn main() -> i32 {
+    var values = [19, 20];
+    const left = &mut values[0];
+    const right = &mut values[1];
+    const child = shorten(&mut *left);
+    increment(&mut *child);
+    increment(&mut *left);
+    increment(move right);
+    var count = 0;
+    while count < 2 {
+        const item = &mut values[0];
+        increment(move item);
+        count = count + 1;
+    }
+    const stop = &values[0];
+    while true {
+        const saved = *stop;
+        values[0] = saved;
+        break;
+    }
+    const handle = new Handle { id: 1 };
+    const borrowed = &handle;
+    var observed = 0;
+    {
+        defer { release(move handle); }
+        defer { observed = (*borrowed).id; }
+    }
+    return values[0] + values[1] - observed - 1;
+}
+"#,
+    );
+    let build = workspace.build(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run().code(), Some(42));
+}
+
+#[test]
+fn rejects_conflicting_borrows_and_unjustified_lifetimes() {
+    for (source, message) in [
+        (
+            "fn bad() -> i32 { var x = 1; const p = &x; { x = 2; { const p = 0; } } return *p; }",
+            "live borrow",
+        ),
+        (
+            "struct P { value: i32, pending: Result<i32, i32> } fn get(p: &P) -> &i32 { return &(*p).value; } fn bad() -> i32 { const p = new P { value: 0, pending: Result.Err(1) }; return move *get(&p); }",
+            "unhandled Result",
+        ),
+        (
+            "enum E { A, B } fn change(p: &mut i32) -> bool { *p = 2; return true; } fn bad() -> i32 { var x = 1; const p = &x; match E.B { E.A => {} E.B if change(&mut x) => { return *p; } E.B => {} } return 0; }",
+            "live borrow",
+        ),
+        (
+            "struct Inner { x: i32 } struct Outer { dummy: i32, inner: Inner } fn get(p: &mut Outer) -> &mut Inner { return &mut (*p).inner; } fn bad() -> void { var v = new Outer { dummy: 0, inner: new Inner { x: 0 } }; const p = get(&mut v); const a = &mut (*p).x; const b = &mut v.inner.x; *a = 1; *b = 2; }",
+            "live borrow",
+        ),
+        (
+            "fn bad() -> i32 { var x = 1; const p = &x; { const p = 0; x = 2; } return *p; }",
+            "live borrow",
+        ),
+        (
+            "fn bad<'a>(p: &'a i32) -> void { const x = 1; const invalid: &'a i32 = &x; }",
+            "declared lifetime relationship",
+        ),
+        (
+            "fn consume(p: &mut i32) -> void { *p = 2; } fn bad() -> void { var x = 1; const p = &mut x; const child = &*p; consume(move p); const y = *child; }",
+            "live borrow",
+        ),
+        (
+            "fn bad(p: &mut i32) -> &i32 { defer { *p = 3; } return &*p; }",
+            "live borrow",
+        ),
+        (
+            "fn bad() -> void { var x = 1; const p = &x; defer { const y = *p; } { defer { x = 2; } } }",
+            "live borrow",
+        ),
+        (
+            "resource struct H { id: i32 } fn bad() -> void { const h = new H { id: 1 }; const p = &h; defer { const y = (*p).id; } defer { ownership.leak(move h); } }",
+            "live borrow",
+        ),
+        (
+            "fn bad(a: &i32, b: &i32) -> &i32 { return a; }",
+            "ambiguous returned borrow",
+        ),
+        (
+            "fn bad<'a>(a: &'a i32) -> &'a i32 { const local = 1; return &local; }",
+            "input lifetime relationships",
+        ),
+        (
+            "fn bad<'a, 'b>(a: &'a i32, b: &'b i32) -> &'a i32 { return b; }",
+            "input lifetime relationships",
+        ),
+        (
+            "fn bad(a: &'missing i32) -> void {}",
+            "undeclared parameter lifetime",
+        ),
+        (
+            "fn bad() -> void { var x = 1; const p = &x; x = 2; const y = *p; }",
+            "live borrow",
+        ),
+        (
+            "fn bad() -> void { var x = 1; const p = &mut x; const y = x; *p = 2; }",
+            "live borrow",
+        ),
+        (
+            "fn bad() -> void { const x = 1; const p = &mut x; }",
+            "mutable storage",
+        ),
+        (
+            "fn bad() -> void { var x = 1; const p = &x; *p = 2; }",
+            "shared reference",
+        ),
+        (
+            "fn bad() -> void { var x = 1; const p = &mut x; const child = &mut *p; *p = 2; *child = 3; }",
+            "live borrow",
+        ),
+        (
+            "fn bad() -> void { var x = 1; const p = &mut x; const q = move p; *p = 2; *q = 3; }",
+            "moved value",
+        ),
+        (
+            "fn both(a: &mut i32, b: &i32) -> void {} fn bad() -> void { var x = 1; both(&mut x, &x); }",
+            "live borrow",
+        ),
+        (
+            "fn bad(i: usize) -> void { var x = [1, 2]; const p = &mut x[i]; const q = &x[0]; *p = *q; }",
+            "live borrow",
+        ),
+        (
+            "fn bad() -> void { var x = 1; const p = &x; defer { const y = *p; } x = 2; }",
+            "live borrow",
+        ),
+        (
+            "fn bad() -> void { var x = 1; const p = &x; while x < 3 { const y = *p; x = x + 1; } }",
+            "live borrow",
+        ),
+    ] {
+        let workspace = Workspace::new();
+        let source = workspace.source(&format!("{source}\nfn main() -> i32 {{ return 0; }}"));
+        let result = Command::new(env!("CARGO_BIN_EXE_chalk"))
+            .arg("emit-c")
+            .arg(source)
+            .arg("-o")
+            .arg(workspace.0.join("bad.c"))
+            .output()
+            .unwrap();
+        let diagnostic = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && diagnostic.contains(message),
+            "expected {message}: {diagnostic}"
+        );
+    }
+}
+
+#[test]
+fn returns_borrows_using_declared_lifetime_relationships() {
+    let workspace = Workspace::new();
+    let source = workspace.source(
+        r#"
+fn choose<'a>(left: &'a i32, right: &'a i32, take_left: bool) -> &'a i32 {
+    if take_left { return left; }
+    return right;
+}
+fn identity(value: &i32) -> &i32 { return value; }
+fn main() -> i32 {
+    var left = 41;
+    const right = 7;
+    const selected = choose(&left, &right, true);
+    const value = *identity(selected);
+    left = 1;
+    return value + left;
+}
+"#,
+    );
+    let build = workspace.build(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run().code(), Some(42));
+}
+
+#[test]
+fn executes_returned_borrows_with_runtime_c_inputs() {
+    let workspace = Workspace::new();
+    let source = workspace.source(
+        r#"
+fn choose<'a>(a: &'a i32, b: &'a i32, first: bool) -> &'a i32 {
+    if first { return a; } return b;
+}
+fn increment(value: &mut i32) -> void { *value = *value + 1; }
+fn scenario(input: i32) -> i32 {
+    var left = 40;
+    const right = 6;
+    const selected = choose(&left, &right, input == 0);
+    const answer = *selected;
+    increment(&mut left);
+    const second = choose(&answer, &left, true);
+    return *second + 2;
+}
+fn main() -> i32 { return 0; }
+"#,
+    );
+    for checks in ["on", "off"] {
+        let generated = workspace.0.join("generated.c");
+        let emit = Command::new(env!("CARGO_BIN_EXE_chalk"))
+            .arg("emit-c")
+            .arg(&source)
+            .arg("-o")
+            .arg(&generated)
+            .args(["--runtime-checks", checks])
+            .output()
+            .unwrap();
+        assert!(
+            emit.status.success(),
+            "{}",
+            String::from_utf8_lossy(&emit.stderr)
+        );
+        let code = std::fs::read_to_string(&generated).unwrap();
+        let prototypes: Vec<_> = code
+            .lines()
+            .filter(|line| {
+                line.ends_with(';') && line.contains("chalk_v0") && line.contains("chalk_v2")
+            })
+            .collect();
+        assert_eq!(
+            prototypes.len(),
+            1,
+            "one version of the lifetime-parameterized choose function"
+        );
+        let prototype = code
+            .lines()
+            .find(|line| {
+                line.starts_with("int32_t chalk_") && line.ends_with("(int32_t chalk_v0);")
+            })
+            .unwrap();
+        let scenario = prototype
+            .trim_start_matches("int32_t ")
+            .trim_end_matches("(int32_t chalk_v0);");
+        let driver = workspace.write("driver.c", &format!("#define main chalk_generated_main\n#include \"generated.c\"\n#undef main\nint main(int argc, char **argv) {{ if (argc != 2) return 1; return {scenario}((int32_t)strtol(argv[1], 0, 10)); }}"));
+        for optimized in [false, true] {
+            let compile = compile_float_driver(&workspace, &driver, optimized);
+            assert!(
+                compile.status.success(),
+                "{}",
+                String::from_utf8_lossy(&compile.stderr)
+            );
+            for (input, expected) in [("0", 42), ("1", 8)] {
+                assert_eq!(
+                    Command::new(workspace.executable())
+                        .arg(input)
+                        .status()
+                        .unwrap()
+                        .code(),
+                    Some(expected)
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn executes_resource_transfer_with_runtime_c_inputs() {
     let workspace = Workspace::new();
     let source = workspace.source(
@@ -274,8 +550,8 @@ fn rejects_lost_copied_reserved_and_moved_resources() {
             "moved value",
         ),
         (
-            "fn main() -> i32 { const h = acquire(); const borrowed = &h; release(move h); return 0; }",
-            "while borrowed",
+            "fn main() -> i32 { const h = acquire(); const borrowed = &h; release(move h); return (*borrowed).id; }",
+            "live borrow",
         ),
         (
             "fn main() -> i32 { const h = acquire(); ownership.assume_released(move h); return 0; }",
@@ -1056,7 +1332,7 @@ fn rejects_invalid_structured_construction_and_initialization() {
         ),
         (
             "var p = new Pair { x: 1, y: 2 }; const r = &p; p.x = 2; return (*r).x;",
-            "shared reference",
+            "live borrow",
         ),
         ("const t = (1, 2); return t.2;", "out of bounds"),
         ("const a = [1, 2]; return a[2];", "out of bounds"),

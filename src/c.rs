@@ -34,7 +34,7 @@ impl Features {
                 }
                 crate::aggregate::Shape::Tuple(elements) => elements.clone(),
                 crate::aggregate::Shape::Array { element, .. }
-                | crate::aggregate::Shape::Reference(element) => vec![*element],
+                | crate::aggregate::Shape::Reference { inner: element, .. } => vec![*element],
                 crate::aggregate::Shape::Enumeration { variants, .. } => {
                     variants.iter().filter_map(|v| v.payload).collect()
                 }
@@ -173,6 +173,7 @@ fn collect_expression(
             collect_expression(value, calls, features);
         }
         E::Not(value)
+        | E::Reference(value, _)
         | E::Discard(value)
         | E::Unary(_, value)
         | E::Repeat(value, _)
@@ -246,8 +247,12 @@ impl Emitter<'_> {
     fn definition(&mut self, definition: &crate::aggregate::Definition) {
         use crate::aggregate::Shape;
         let name = definition.key.c_name();
-        if let Shape::Reference(inner) = definition.shape {
-            self.line(&format!("typedef {} const *{name};", c_type(inner)));
+        if let Shape::Reference { inner, mutable } = definition.shape {
+            self.line(&format!(
+                "typedef {} {}*{name};",
+                c_type(inner),
+                if mutable { "" } else { "const " }
+            ));
             return;
         }
         self.line("typedef struct {");
@@ -272,7 +277,7 @@ impl Emitter<'_> {
                     self.line(&format!("{} items[{length}];", c_type(*element)));
                 }
             }
-            Shape::Reference(_) => unreachable!(),
+            Shape::Reference { .. } => unreachable!(),
             Shape::Enumeration { variants, .. } => {
                 self.line("uint32_t tag; union { unsigned char chalk_empty;");
                 for (tag, variant) in variants.iter().enumerate() {
@@ -407,6 +412,7 @@ impl Emitter<'_> {
 
     fn expression(&mut self, expression: &Expression) -> String {
         match &expression.kind {
+            E::Reference(value, _) => self.expression(value),
             E::Try(value, result, cleanup) => {
                 let checked = self.expression(value);
                 let checked = self.temporary(value.ty, &checked);
@@ -481,7 +487,10 @@ impl Emitter<'_> {
             }
             E::Field(_, _) | E::Index(_, _, _) => self.place(expression, false),
             E::Borrow(place) => {
-                let place = self.expression(place);
+                let place = self.place(
+                    place,
+                    self.program.types.reference_parts(expression.ty).unwrap().1,
+                );
                 format!("&({place})")
             }
             E::Deref(value) => {

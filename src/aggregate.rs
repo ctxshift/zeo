@@ -52,7 +52,10 @@ pub enum Shape {
         element: Type,
         length: usize,
     },
-    Reference(Type),
+    Reference {
+        inner: Type,
+        mutable: bool,
+    },
     Enumeration {
         kind: EnumerationKind,
         variants: Vec<Variant>,
@@ -117,7 +120,11 @@ impl Types {
                         .join(", ")
                 ),
                 Shape::Array { element, length } => format!("[{}; {length}]", self.name(*element)),
-                Shape::Reference(inner) => format!("&{}", self.name(*inner)),
+                Shape::Reference { inner, mutable } => format!(
+                    "&{}{}",
+                    if *mutable { "mut " } else { "" },
+                    self.name(*inner)
+                ),
                 Shape::Enumeration {
                     kind: EnumerationKind::Option,
                     variants,
@@ -190,9 +197,9 @@ impl Types {
         Ok(self.insert(&serde_json::to_vec(&shape).unwrap(), shape))
     }
 
-    pub fn reference(&mut self, inner: Type, token: &Token) -> Result<Type> {
+    pub fn reference(&mut self, inner: Type, mutable: bool, token: &Token) -> Result<Type> {
         self.value_type(inner, token)?;
-        let shape = Shape::Reference(inner);
+        let shape = Shape::Reference { inner, mutable };
         Ok(self.insert(&serde_json::to_vec(&shape).unwrap(), shape))
     }
 
@@ -317,7 +324,17 @@ impl Types {
     }
 
     pub fn is_reference(&self, ty: Type) -> bool {
-        matches!(ty, Type::Aggregate(key) if matches!(self.get(key), Shape::Reference(_)))
+        matches!(ty, Type::Aggregate(key) if matches!(self.get(key), Shape::Reference { .. }))
+    }
+
+    pub fn reference_parts(&self, ty: Type) -> Option<(Type, bool)> {
+        if let Type::Aggregate(key) = ty
+            && let Shape::Reference { inner, mutable } = self.get(key)
+        {
+            Some((*inner, *mutable))
+        } else {
+            None
+        }
     }
 
     pub fn value_type(&self, ty: Type, token: &Token) -> Result<()> {
@@ -370,9 +387,9 @@ impl Types {
                 let element = self.resolve(project, file, element)?;
                 self.array(element, length(count)?, token)
             }
-            TypeKind::Reference(inner) => {
+            TypeKind::Reference { inner, mutable, .. } => {
                 let inner = self.resolve(project, file, inner)?;
-                self.reference(inner, token)
+                self.reference(inner, *mutable, token)
             }
         }
     }
@@ -601,7 +618,7 @@ impl Types {
                 Shape::Record { fields, .. } => (fields.len(), None),
                 Shape::Tuple(elements) => (elements.len(), None),
                 Shape::Array { element, length } => (*length, Some(*element)),
-                Shape::Reference(_) | Shape::Enumeration { .. } => (0, None),
+                Shape::Reference { .. } | Shape::Enumeration { .. } => (0, None),
             },
             _ => (0, None),
         }
@@ -621,7 +638,7 @@ impl Types {
             Shape::Record { fields, .. } => fields.iter().any(|f| self.contains_result(f.ty)),
             Shape::Tuple(fields) => fields.iter().any(|ty| self.contains_result(*ty)),
             Shape::Array { element, length } => *length > 0 && self.contains_result(*element),
-            Shape::Reference(_) => false,
+            Shape::Reference { .. } => false,
         }
     }
 
@@ -642,7 +659,7 @@ impl Types {
             Shape::Enumeration { variants, .. } => variants
                 .iter()
                 .any(|v| v.payload.is_some_and(|ty| self.owns_resources(ty))),
-            Shape::Reference(_) => false,
+            Shape::Reference { .. } => false,
         }
     }
 
@@ -654,7 +671,7 @@ impl Types {
             Shape::Record { fields, .. } => fields[index].ty,
             Shape::Tuple(elements) => elements[index],
             Shape::Array { element, .. } => *element,
-            Shape::Reference(_) | Shape::Enumeration { .. } => unreachable!(),
+            Shape::Reference { .. } | Shape::Enumeration { .. } => unreachable!(),
         }
     }
 }

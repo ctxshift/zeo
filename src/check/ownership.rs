@@ -24,12 +24,46 @@ impl Checker<'_> {
     }
 
     pub(super) fn move_value(&mut self, value: &syntax::Expression) -> Result<Expression> {
+        let place = self.place(value)?;
+        self.check_place_read(&place, value.token.offset)?;
+        let exclusive = self
+            .types
+            .reference_parts(place.expression.ty)
+            .is_some_and(|(_, mutable)| mutable);
+        if !self.types.owns_resources(place.expression.ty) && !exclusive {
+            self.handle_result_read(&place);
+            return Ok(place.expression);
+        }
+        if exclusive {
+            let loan = self
+                .reference_origin(&place.expression)
+                .expect("exclusive reference origin");
+            self.check_access(
+                &loan.origins,
+                Some(&loan),
+                borrow::Access::Write,
+                value.token.offset,
+            )?;
+        }
+        if place.borrowed.is_some() {
+            return Err(Diagnostic::new(
+                value.token.offset,
+                "cannot move a non-copy value out of borrowed storage",
+            ));
+        }
+        self.check_access(
+            &self.place_origins(&place),
+            place.borrowed.as_ref(),
+            borrow::Access::Write,
+            value.token.offset,
+        )?;
         let Place {
             expression,
             binding,
             path,
             dynamic,
-        } = self.place(value)?;
+            ..
+        } = place;
         if dynamic {
             return Err(Diagnostic::new(
                 value.token.offset,
@@ -44,18 +78,8 @@ impl Checker<'_> {
         }
         self.check_moved(binding, &path, value.token.offset)?;
         if !self.types.owns_resources(expression.ty) {
-            self.flow.handle_result(binding.id, &path);
+            self.flow.move_out(binding.id, &path);
             return Ok(expression);
-        }
-        if self
-            .borrowed
-            .values()
-            .any(|origin| origin.root == binding.id)
-        {
-            return Err(Diagnostic::new(
-                value.token.offset,
-                "cannot move or release an owner while borrowed",
-            ));
         }
         let mut ty = binding.ty;
         for field in &path {

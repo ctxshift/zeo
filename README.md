@@ -665,9 +665,42 @@ The bootstrap exposes two explicit ownership operations:
   the unsafe block's responsibility. It is also useful for model resource tokens
   in conformance fixtures.
 
-Unsafe blocks do not suppress ownership or borrowing checks. Local shared
-borrows still use the earlier conservative lexical rules; general reference
-access, returned borrows, and last-use lifetime inference belong to `lang-20`.
+Unsafe blocks do not suppress ownership or borrowing checks.
+
+## References and lifetime contracts
+
+`&value` creates a shared reference; `&mut value` grants exclusive access to
+mutable storage. Dereference with `*reference`. Shared references copy, while
+exclusive references transfer with `move reference` or temporarily reborrow
+with `&mut *reference`. A `const` reference binding may still mutate its pointee
+when its type is `&mut T`.
+
+```text
+fn choose<'a>(left: &'a i32, right: &'a i32, take_left: bool) -> &'a i32 {
+    if take_left { return left; }
+    return right;
+}
+fn increment(value: &mut i32) -> void { *value = *value + 1; }
+```
+
+A returned reference must originate from an input permitted by the signature.
+With one distinct input lifetime, the return lifetime can be omitted. Multiple
+possible input lifetimes require named relationships. `where 'long: 'short`
+allows a reference valid for `'long` to be shortened to `'short`. Functions are
+checked independently; lifetime names are erased before C generation and do
+not create extra function versions or runtime checks.
+
+Local borrows end at their last use, including uses in deferred cleanup and
+later loop iterations. Until then, conflicting reads, writes, and owner releases
+are rejected. Static fields and array indices can be borrowed independently;
+dynamic indices conservatively overlap the entire indexed storage. A parent
+exclusive reference remains unavailable while a conflicting child is live.
+
+This bootstrap slice supports references in parameters, returns, and initialized
+`const` locals. Reference reassignment, references stored inside aggregates, and
+nested reference types remain unsupported. Assignment through a reference
+currently accepts plain values; replacing resource owners or pending Results
+requires a future explicit replacement operation.
 
 ## Future self-hosting
 

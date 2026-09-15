@@ -5,8 +5,11 @@ use crate::syntax::Visibility;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+mod borrow;
 mod cleanup;
 mod flow;
+mod lifetimes;
+mod liveness;
 mod ownership;
 mod statements;
 
@@ -142,6 +145,7 @@ pub enum ExpressionKind {
     Variant(usize, Option<Box<Expression>>),
     Try(Box<Expression>, Type, Vec<Statement>),
     Discard(Box<Expression>),
+    Reference(Box<Expression>, #[serde(skip)] usize),
 }
 
 #[derive(Clone)]
@@ -152,6 +156,7 @@ struct Signature {
     file: usize,
     offset: usize,
     parameter_offsets: Vec<usize>,
+    lifetimes: lifetimes::Contract,
 }
 
 #[derive(Clone, Copy)]
@@ -170,21 +175,16 @@ struct Place {
     /// this entire ancestor initialized; a dynamic write proves no new field.
     path: Vec<usize>,
     dynamic: bool,
+    borrowed: Option<borrow::Loan>,
 }
 
 struct Loop {
+    live: liveness::LoopNames,
     locals: usize,
     cleanup_depth: usize,
     scope_depth: usize,
     entry: flow::State,
     breaks: Vec<flow::State>,
-}
-
-#[derive(Clone)]
-struct BorrowOrigin {
-    root: usize,
-    /// Dynamic selection retains the root borrow but cannot prove a handled field.
-    path: Option<Vec<usize>>,
 }
 
 struct Checker<'a> {
@@ -201,13 +201,21 @@ struct Checker<'a> {
     types: &'a mut crate::aggregate::Types,
     file: usize,
     flow: flow::State,
-    borrowed: HashMap<usize, BorrowOrigin>,
+    borrowed: HashMap<usize, borrow::Loan>,
+    loans: HashMap<usize, borrow::Loan>,
+    next_loan: usize,
+    active_bindings: std::collections::BTreeSet<usize>,
+    live_names: liveness::Names,
+    pinned_bindings: std::collections::BTreeSet<usize>,
+    temporary_loans: Vec<borrow::Loan>,
+    protected_loans: Vec<borrow::Loan>,
     cleanups: Vec<Vec<cleanup::Deferred<'a>>>,
     in_deferred: bool,
     validating_deferred: bool,
     pending_values: Vec<(Type, usize)>,
     unsafe_depth: usize,
     deferred_moves: Vec<ownership::Move>,
+    lifetimes: lifetimes::Contract,
 }
 
 pub fn check(project: &Project) -> std::result::Result<Program, crate::diagnostics::Failure> {
@@ -266,7 +274,6 @@ pub fn check(project: &Project) -> std::result::Result<Program, crate::diagnosti
             let mut parameters = Vec::new();
             for (_, token) in &function.parameters {
                 let ty = types.resolve(project, file, token)?;
-                if types.is_reference(ty) { return Err(Diagnostic::new(token.token.offset, "reference signatures require the lifetime-checking slice")); }
                 if ty == Type::Void {
                     return Err(Diagnostic::new(
                         token.token.offset,
@@ -276,13 +283,10 @@ pub fn check(project: &Project) -> std::result::Result<Program, crate::diagnosti
                 parameters.push(ty);
             }
             Ok(Signature {
+                lifetimes: lifetimes::Contract::check(function)?,
                 id,
                 parameters,
-                result: {
-                    let ty = types.resolve(project, file, &function.result)?;
-                    if types.is_reference(ty) { return Err(Diagnostic::new(function.result.token.offset, "reference signatures require the lifetime-checking slice")); }
-                    ty
-                },
+                result: types.resolve(project, file, &function.result)?,
                 file,
                 offset: function.name.offset,
                 parameter_offsets: function.parameters.iter().map(|(_, ty)| ty.token.offset).collect(),
@@ -365,12 +369,20 @@ pub fn check(project: &Project) -> std::result::Result<Program, crate::diagnosti
                 file,
                 flow: Default::default(),
                 borrowed: HashMap::new(),
+                loans: HashMap::new(),
+                next_loan: 0,
+                active_bindings: Default::default(),
+                live_names: Default::default(),
+                pinned_bindings: Default::default(),
+                temporary_loans: Vec::new(),
+                protected_loans: Vec::new(),
                 cleanups: Vec::new(),
                 in_deferred: false,
                 validating_deferred: false,
                 pending_values: Vec::new(),
                 unsafe_depth: 0,
                 deferred_moves: Vec::new(),
+                lifetimes: signature.lifetimes.clone(),
                 project,
                 signatures: &visible,
                 forbidden: &forbidden,
@@ -390,6 +402,19 @@ pub fn check(project: &Project) -> std::result::Result<Program, crate::diagnosti
             for ((name, token), &ty) in function.parameters.iter().zip(&signature.parameters) {
                 let id = checker.bind(name, ty, false, token.token.offset)?;
                 checker.flow.initialize(id, &[], ty, checker.types);
+                if let Some((_, mutable)) = checker.types.reference_parts(ty) {
+                    let loan = checker.new_loan(
+                        vec![borrow::Origin {
+                            root: borrow::Root::Parameter(id),
+                            path: Some(Vec::new()),
+                            opaque: false,
+                        }],
+                        mutable,
+                        Default::default(),
+                    );
+                    checker.borrowed.insert(id, loan);
+                    checker.active_bindings.insert(id);
+                }
                 parameters.push((id, ty));
             }
             let (body, returns) = checker.statements(&function.body)?;
@@ -650,45 +675,9 @@ impl Checker<'_> {
         }))
     }
 
-    fn reference_origin(&self, value: &Expression) -> Option<BorrowOrigin> {
-        match &value.kind {
-            ExpressionKind::Local(id) => self.borrowed.get(id).cloned(),
-            ExpressionKind::Borrow(place) => Self::borrow_origin(place),
-            _ => None,
-        }
-    }
-
-    fn borrow_origin(value: &Expression) -> Option<BorrowOrigin> {
-        match &value.kind {
-            ExpressionKind::Local(id) => Some(BorrowOrigin {
-                root: *id,
-                path: Some(Vec::new()),
-            }),
-            ExpressionKind::Field(base, field) => {
-                let mut origin = Self::borrow_origin(base)?;
-                if let Some(path) = &mut origin.path {
-                    path.push(*field);
-                }
-                Some(origin)
-            }
-            ExpressionKind::Index(base, index, _) => {
-                let mut origin = Self::borrow_origin(base)?;
-                if let ExpressionKind::Integer(value) = &index.kind {
-                    if let Some(path) = &mut origin.path {
-                        path.push(value.parse().ok()?);
-                    }
-                } else {
-                    origin.path = None;
-                }
-                Some(origin)
-            }
-            _ => None,
-        }
-    }
-
     fn is_place(value: &syntax::Expression) -> bool {
         match &value.kind {
-            E::Name => true,
+            E::Name | E::Deref(_) => true,
             E::Field(base, _) | E::Index(base, _) => Self::is_place(base),
             _ => false,
         }
@@ -735,6 +724,7 @@ impl Checker<'_> {
                     binding,
                     path,
                     dynamic: false,
+                    borrowed: None,
                 })
             }
             E::Field(base, token) => {
@@ -743,10 +733,14 @@ impl Checker<'_> {
                     binding,
                     mut path,
                     dynamic,
+                    mut borrowed,
                 } = self.place(base)?;
                 let (index, ty) = self.types.field(self.project, self.file, base.ty, token)?;
                 if !dynamic {
                     path.push(index);
+                }
+                if let Some(loan) = &mut borrowed {
+                    loan.project(Some(index));
                 }
                 Ok(Place {
                     expression: Expression {
@@ -756,6 +750,7 @@ impl Checker<'_> {
                     binding,
                     path,
                     dynamic,
+                    borrowed,
                 })
             }
             E::Index(base, index) => {
@@ -764,6 +759,7 @@ impl Checker<'_> {
                     binding,
                     mut path,
                     dynamic,
+                    mut borrowed,
                 } = self.place(base)?;
                 let (ty, length) = self.array_element(base.ty, &value.token)?;
                 let index = self.index(index, length)?;
@@ -775,6 +771,9 @@ impl Checker<'_> {
                 if !dynamic && let Some(index) = constant {
                     path.push(index);
                 }
+                if let Some(loan) = &mut borrowed {
+                    loan.project(constant);
+                }
                 Ok(Place {
                     expression: Expression {
                         ty,
@@ -783,6 +782,47 @@ impl Checker<'_> {
                     binding,
                     path,
                     dynamic: dynamic || constant.is_none(),
+                    borrowed,
+                })
+            }
+            E::Deref(inner) => {
+                let inner = if Self::is_place(inner) {
+                    let inner = self.read_place(inner, false)?;
+                    self.reference_value(inner)?
+                } else {
+                    self.expression(inner)?
+                };
+                let (ty, _) = self.types.reference_parts(inner.ty).ok_or_else(|| {
+                    Diagnostic::new(
+                        value.token.offset,
+                        "dereference requires a checked reference",
+                    )
+                })?;
+                let loan = self
+                    .reference_origin(&inner)
+                    .expect("checked dereference origin");
+                let first = &loan.origins[0];
+                let (id, parameter) = match first.root {
+                    borrow::Root::Local(id) => (id, false),
+                    borrow::Root::Parameter(id) => (id, true),
+                };
+                let mut binding = self.binding_by_id(id).ok_or_else(|| {
+                    Diagnostic::new(value.token.offset, "borrow outlives its local storage")
+                })?;
+                if parameter {
+                    binding.ty = self.types.reference_parts(binding.ty).unwrap().0;
+                }
+                let path = first.path.clone().unwrap_or_default();
+                let dynamic = first.path.is_none();
+                Ok(Place {
+                    expression: Expression {
+                        ty,
+                        kind: ExpressionKind::Deref(Box::new(inner)),
+                    },
+                    binding,
+                    path,
+                    dynamic,
+                    borrowed: Some(loan),
                 })
             }
             _ => Err(Diagnostic::new(
@@ -793,34 +833,22 @@ impl Checker<'_> {
     }
 
     fn read_place(&mut self, value: &syntax::Expression, consume: bool) -> Result<Expression> {
-        let Place {
-            expression: place,
-            binding,
-            path,
-            dynamic,
-        } = self.place(value)?;
-        if !self.validating_deferred && !self.flow.contains(binding.id, &path) {
-            return Err(Diagnostic::new(
-                value.token.offset,
-                "read or borrow of an uninitialized value or field",
-            )
-            .end(value.token.end)
-            .local(binding.offset, "storage declared here"));
+        let place = self.place(value)?;
+        self.check_place_read(&place, value.token.offset)?;
+        if consume
+            && (self.types.owns_resources(place.expression.ty)
+                || self
+                    .types
+                    .reference_parts(place.expression.ty)
+                    .is_some_and(|(_, mutable)| mutable))
+        {
+            return Err(Diagnostic::new(value.token.offset, "non-copy resource or exclusive reference transfer requires explicit move or reborrow").local(place.binding.offset, "binding declared here"));
         }
-        self.check_moved(binding, &path, value.token.offset)?;
-        if consume && self.types.owns_resources(place.ty) {
-            return Err(Diagnostic::new(
-                value.token.offset,
-                "resource transfer requires explicit move",
-            )
-            .local(binding.offset, "owner declared here"));
+        if consume && self.types.contains_result(place.expression.ty) {
+            self.handle_result_read(&place);
         }
-        if consume && !dynamic && self.types.contains_result(place.ty) {
-            self.flow.handle_result(binding.id, &path);
-        }
-        Ok(place)
+        Ok(place.expression)
     }
-
     fn array_element(&self, ty: Type, token: &Token) -> Result<(Type, usize)> {
         if let Type::Aggregate(key) = ty
             && let crate::aggregate::Shape::Array { element, length } = self.types.get(key)
@@ -977,7 +1005,7 @@ impl Checker<'_> {
                 let Type::Aggregate(key) = self.hint(inner)? else {
                     return None;
                 };
-                if let crate::aggregate::Shape::Reference(ty) = self.types.get(key) {
+                if let crate::aggregate::Shape::Reference { inner: ty, .. } = self.types.get(key) {
                     Some(*ty)
                 } else {
                     None
@@ -1039,8 +1067,14 @@ impl Checker<'_> {
         expected: Option<Type>,
     ) -> Result<Expression> {
         let depth = self.pending_values.len();
+        let loan_depth = self.temporary_loans.len();
         let checked = self.expression_inner(value, expected)?;
+        let checked = self.reference_value(checked)?;
         self.pending_values.truncate(depth);
+        self.temporary_loans.truncate(loan_depth);
+        if let Some(loan) = self.reference_origin(&checked) {
+            self.temporary_loans.push(loan);
+        }
         if self.types.contains_result(checked.ty) || self.types.owns_resources(checked.ty) {
             self.pending_values.push((checked.ty, value.token.offset));
         }
@@ -1264,40 +1298,10 @@ impl Checker<'_> {
                     ExpressionKind::Index(Box::new(base), Box::new(index), length),
                 )
             }
-            E::Borrow(inner) => {
-                let place = self.read_place(inner, false)?;
-                let ty = self.types.reference(place.ty, &value.token)?;
-                (ty, ExpressionKind::Borrow(Box::new(place)))
+            E::Borrow { inner, mutable } => {
+                return self.borrow_place(inner, *mutable, &value.token);
             }
-            E::Deref(inner) => {
-                let inner = self.expression(inner)?;
-                let Type::Aggregate(key) = inner.ty else {
-                    return Err(Diagnostic::new(
-                        offset,
-                        "dereference requires a checked reference",
-                    ));
-                };
-                let crate::aggregate::Shape::Reference(ty) = self.types.get(key) else {
-                    return Err(Diagnostic::new(
-                        offset,
-                        "dereference requires a checked reference",
-                    ));
-                };
-                let ty = *ty;
-                if self.types.owns_resources(ty) {
-                    return Err(Diagnostic::new(
-                        offset,
-                        "cannot copy a resource owner through a shared reference",
-                    ));
-                }
-                if self.types.contains_result(ty)
-                    && let Some(origin) = self.reference_origin(&inner)
-                    && let Some(path) = origin.path
-                {
-                    self.flow.handle_result(origin.root, &path);
-                }
-                (ty, ExpressionKind::Deref(Box::new(inner)))
-            }
+            E::Deref(_) => unreachable!(),
             E::Literal => match value.token.text.as_str() {
                 "true" | "false" => (Type::Bool, ExpressionKind::Bool(value.token.text == "true")),
                 text => {
@@ -1516,22 +1520,23 @@ impl Checker<'_> {
                         kind: ExpressionKind::Discard(Box::new(value)),
                     });
                 }
+                let target_place = self.place(target)?;
+                if target_place.borrowed.is_some() {
+                    return self.assign_borrowed(target_place, value, &target.token);
+                }
+                self.check_access(
+                    &self.place_origins(&target_place),
+                    None,
+                    borrow::Access::Write,
+                    offset,
+                )?;
                 let Place {
                     expression: place,
                     binding,
                     path,
                     dynamic,
-                } = self.place(target)?;
-                if self
-                    .borrowed
-                    .values()
-                    .any(|origin| origin.root == binding.id)
-                {
-                    return Err(Diagnostic::new(
-                        offset,
-                        "cannot mutate a value while a shared reference is in scope",
-                    ));
-                }
+                    ..
+                } = target_place;
                 if self.types.is_reference(place.ty) {
                     return Err(Diagnostic::new(
                         offset,

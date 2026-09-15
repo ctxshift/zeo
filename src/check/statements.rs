@@ -6,11 +6,28 @@ impl<'a> Checker<'a> {
         &mut self,
         statements: &'a [syntax::Statement],
     ) -> Result<(Vec<Statement>, bool)> {
+        // Continuation names refer to the enclosing scope, even if this block
+        // shadows them. Preserve those binding identities through the block.
+        let pinned = self.pinned_bindings.clone();
+        let shadowed = statements
+            .iter()
+            .filter_map(|statement| {
+                if let S::Local { name, .. } = statement {
+                    Some(name.text.clone())
+                } else {
+                    None
+                }
+            })
+            .filter(|name| self.live_names.contains(name))
+            .collect();
+        self.pinned_bindings
+            .extend(self.bindings_for_names(&shadowed));
         self.scopes.push(HashMap::new());
         let result = self.statements(statements);
         for binding in self.scopes.pop().unwrap().values() {
             self.borrowed.remove(&binding.id);
         }
+        self.pinned_bindings = pinned;
         result
     }
 
@@ -22,7 +39,16 @@ impl<'a> Checker<'a> {
         let mut checked = Vec::new();
         let mut returns = false;
         let mut exit_state = None;
-        for statement in statements {
+        let continuation = self.live_names.clone();
+        let frame = self
+            .loops
+            .last()
+            .map(|frame| frame.live.clone())
+            .unwrap_or_default();
+        let boundaries = liveness::boundaries(statements, &continuation, &frame);
+        for (index, statement) in statements.iter().enumerate() {
+            self.live_names = boundaries[index + 1].clone();
+            self.activate_borrows(&boundaries[index]);
             let mut exits = false;
             let ignored_breaks = returns.then(|| {
                 self.loops
@@ -50,6 +76,7 @@ impl<'a> Checker<'a> {
                     ty,
                     value,
                 } => {
+                    if let Some(ty) = ty { self.lifetimes.validate_local(ty)?; }
                     let expected = ty.as_ref().map(|t| self.types.resolve(self.project, self.file, t)).transpose()?;
                     let Some(value) = value else {
                         let expected = expected.ok_or_else(|| Diagnostic::new(name.offset, "uninitialized local requires an explicit type"))?;
@@ -61,6 +88,7 @@ impl<'a> Checker<'a> {
                     let value_span = value.span();
                     let value = self.expression_with(value, expected)?;
                     self.pending_values.clear();
+                    self.temporary_loans.clear();
                     if value.ty == Type::Void {
                         return Err(Diagnostic::new(
                             name.offset,
@@ -70,6 +98,7 @@ impl<'a> Checker<'a> {
                     if let Some(token) = ty {
                         self.require(value.ty, expected.unwrap(), value_span)
                             .map_err(|e| e.local(token.token.offset, "binding type declared here"))?;
+                        self.check_local_lifetime(token, &value)?;
                     }
                     let id = self.bind(
                             name,
@@ -78,9 +107,10 @@ impl<'a> Checker<'a> {
                             ty.as_ref().map_or(name.offset, |token| token.token.offset),
                         )?;
                     if self.types.is_reference(value.ty) {
-                        if *mutable { return Err(Diagnostic::new(name.offset, "local shared references must use const until general lifetime checking is available")); }
+                        if *mutable { return Err(Diagnostic::new(name.offset, "reference bindings must use const; mutate the pointee through an exclusive reference")); }
                         let root = self.reference_origin(&value).expect("local borrow origin");
                         self.borrowed.insert(id, root);
+                        self.active_bindings.insert(id);
                     }
                     self.flow.initialize(id, &[], value.ty, self.types);
                     Statement::Local(id, value)
@@ -102,6 +132,8 @@ impl<'a> Checker<'a> {
                     .map_err(|e| e.local(self.result_offset, "return type declared here"))?;
                     exits = true;
                     self.pending_values.clear();
+                    self.temporary_loans.clear();
+                    if let Some(value) = &value { self.check_return_borrow(value, token.offset)?; }
                     let cleanup = self.return_cleanup(value.as_ref())?;
                     Statement::Return { value, cleanup }
                 }
@@ -121,14 +153,18 @@ impl<'a> Checker<'a> {
                     Statement::If(condition, yes, no)
                 }
                 S::While(condition, body) => {
+                    let after_loop = self.live_names.clone();
+                    let header = liveness::loop_header(condition, body, &after_loop);
                     let before_condition = self.flow.clone();
                     let condition = self.condition(condition)?;
                     if let Some(binding) = self.scopes.iter().flat_map(|scope| scope.values()).find(|binding| self.flow.has_new_move(&before_condition, binding.id, binding.ty, self.types)) {
                         return Err(Diagnostic::new(binding.offset, "loop condition cannot consume an outer resource; use a loop body with explicit break"));
                     }
                     let before = self.flow.clone();
-                    self.loops.push(Loop { locals: self.next_local, cleanup_depth: self.cleanups.len(), scope_depth: self.scopes.len(), entry: before.clone(), breaks: Vec::new() });
+                    self.loops.push(Loop { live: liveness::LoopNames { on_break: after_loop.clone(), on_continue: header.clone() }, locals: self.next_local, cleanup_depth: self.cleanups.len(), scope_depth: self.scopes.len(), entry: before.clone(), breaks: Vec::new() });
+                    self.live_names = header;
                     let (body, exits) = self.block(body)?;
+                    self.live_names = after_loop;
                     if !exits { self.check_loop_obligations()?; }
                     let frame = self.loops.pop().unwrap();
                     self.flow = if exits { before } else { before.merge(&self.flow) };
@@ -155,8 +191,10 @@ impl<'a> Checker<'a> {
                     Statement::Block(body)
                 }
                 S::Match(value, arms) => {
+                    let match_bindings = self.active_bindings.clone();
                     let checked = self.expression(value)?;
                     self.pending_values.clear();
+                    self.temporary_loans.clear();
                     if self.types.owns_resources(checked.ty) && arms.iter().any(|arm| arm.guard.is_some() || arm.name.text == "_") {
                         return Err(Diagnostic::new(value.token.offset, "owning match must handle every variant without guards or discarding fallback"));
                     }
@@ -166,6 +204,8 @@ impl<'a> Checker<'a> {
                     let mut covered = vec![false; variants];
                     let mut result = Vec::new();
                     for arm in arms {
+                        let pinned = self.pinned_bindings.clone();
+                        self.pinned_bindings.extend(self.bindings_for_names(&self.live_names));
                         self.flow = before.clone();
                         self.scopes.push(HashMap::new());
                         let (tag, payload) = if arm.name.text == "_" { (None, None) }
@@ -177,9 +217,17 @@ impl<'a> Checker<'a> {
                         };
                         if tag.is_some_and(|tag| covered[tag]) || covered.iter().all(|c| *c) { return Err(Diagnostic::new(arm.name.offset, "unreachable match arm")); }
                         let bindings = self.pattern_bindings(arm, payload)?;
+                        let frame = self.loops.last().map(|frame| frame.live.clone()).unwrap_or_default();
+                        let mut entry = liveness::boundaries(&arm.body, &self.live_names, &frame).remove(0);
+                        if let Some(guard) = &arm.guard { liveness::expression(guard, &mut entry); }
+                        self.activate_borrows(&entry);
+                        // A false guard can proceed to another arm whose
+                        // borrows must also survive the guard's effects.
+                        self.active_bindings.extend(match_bindings.iter().copied());
                         let guard = arm.guard.as_ref().map(|g| self.condition(g)).transpose()?;
                         let (body, exits) = self.statements(&arm.body)?;
                         for binding in self.scopes.pop().unwrap().values() { self.borrowed.remove(&binding.id); }
+                        self.pinned_bindings = pinned;
                         if !exits { after = Some(after.map_or_else(|| self.flow.clone(), |state| state.merge(&self.flow))); }
                         if guard.is_none() {
                             if let Some(tag) = tag { covered[tag] = true; } else { covered.fill(true); }
@@ -198,6 +246,7 @@ impl<'a> Checker<'a> {
                     Statement::Expression(checked)
                 }
             });
+            self.temporary_loans.clear();
             if let Some(lengths) = ignored_breaks {
                 for (frame, length) in self.loops.iter_mut().zip(lengths) {
                     frame.breaks.truncate(length);
@@ -213,6 +262,8 @@ impl<'a> Checker<'a> {
         if let Some(state) = exit_state {
             self.flow = state;
         }
+        self.live_names = continuation;
+        self.activate_borrows(&self.live_names.clone());
         checked.extend(self.finish_cleanup(returns)?);
         Ok((checked, returns))
     }
