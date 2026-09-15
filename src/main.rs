@@ -2,6 +2,7 @@ mod c;
 mod check;
 mod syntax;
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -43,20 +44,21 @@ impl Drop for Scratch {
 }
 
 fn build(generated: &str, output: &Path) -> Result<(), String> {
-    let version = Command::new("zig")
-        .arg("version")
-        .output()
-        .map_err(|error| format!("cannot run pinned C toolchain (zig 0.16.0): {error}"))?;
-    if !version.status.success() || String::from_utf8_lossy(&version.stdout).trim() != "0.16.0" {
-        return Err("bootstrap requires zig 0.16.0; run mise install".into());
+    let compiler =
+        std::env::var_os("CC").unwrap_or_else(|| if cfg!(windows) { "cl" } else { "cc" }.into());
+    if compiler.is_empty() {
+        return Err(
+            "CC must name a C compiler executable; omit CC to use the platform default".into(),
+        );
     }
     let parent = output
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let parent = parent
-        .canonicalize()
-        .map_err(|error| format!("output directory: {error}"))?;
+    // Keep ordinary absolute paths: MSVC does not accept the verbatim Windows
+    // paths produced by canonicalize() as source-file arguments.
+    let parent =
+        std::path::absolute(parent).map_err(|error| format!("output directory: {error}"))?;
     let scratch_path = parent.join(format!(".chalk-{}", std::process::id()));
     std::fs::create_dir(&scratch_path)
         .map_err(|error| format!("create build directory: {error}"))?;
@@ -66,18 +68,43 @@ fn build(generated: &str, output: &Path) -> Result<(), String> {
         .0
         .join(format!("program{}", std::env::consts::EXE_SUFFIX));
     std::fs::write(&c_path, generated).map_err(|error| error.to_string())?;
-    let result = Command::new("zig")
-        .args(["cc", "-std=c11", "-pedantic-errors", "-O0"])
-        .arg(&c_path)
-        .arg("-o")
-        .arg(&executable)
+    let stem = Path::new(&compiler)
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    let mut command = Command::new(&compiler);
+    if matches!(stem.as_str(), "cl" | "clang-cl") {
+        command
+            .args(["/nologo", "/std:c11", "/TC", "/Od"])
+            .arg(path_option("/Fo", &scratch.0.join("program.obj")))
+            .arg(path_option("/Fe", &executable));
+    } else {
+        command
+            .args(["-std=c11", "-pedantic-errors", "-O0"])
+            .arg("-o")
+            .arg(&executable);
+    }
+    let result = command.arg(&c_path)
         .output()
-        .map_err(|error| format!("cannot run C compiler: {error}"))?;
+        .map_err(|error| format!(
+            "cannot run C compiler '{}': {error}. Set CC to a C11 compiler executable (cl/clang-cl or a GCC/Clang-compatible driver); for MSVC, use a Developer Command Prompt",
+            compiler.to_string_lossy()
+        ))?;
     if !result.status.success() {
         return Err(format!(
-            "C compiler failed:\n{}",
+            "C compiler '{}' failed ({}):\n{}{}",
+            compiler.to_string_lossy(),
+            result.status,
+            String::from_utf8_lossy(&result.stdout),
             String::from_utf8_lossy(&result.stderr)
         ));
     }
     std::fs::rename(&executable, output).map_err(|error| format!("publish executable: {error}"))
+}
+
+fn path_option(option: &str, path: &Path) -> OsString {
+    let mut argument = OsString::from(option);
+    argument.push(path);
+    argument
 }

@@ -4,27 +4,52 @@ The first executable slice of the language design: a single `.lang` source file
 is parsed, checked, lowered to C11, and compiled into a host executable.
 This implements Bees `lang-7` under [ADR 0012](docs/adr/0012-c-output-first.md).
 
-## Pinned toolchain
+## Toolchain
 
 | Component | Bootstrap version |
 | --- | --- |
 | Implementation language | Rust, edition 2024; standard library only |
 | Rust compiler | `rustc 1.91.1 (ed61e7d7e 2025-11-07)` |
 | Cargo | `1.91.1 (ea2d97820 2025-10-10)` |
-| C toolchain | Zig `0.16.0`, `zig cc` reporting Clang `21.1.0` |
-| C dialect / options | C11, `-pedantic-errors -O0` |
-| Validated host | Windows x86-64; Rust MSVC host, Zig Windows GNU output |
+| Validated C compiler | MSVC `19.44.35222` for x64 (Visual Studio 2022 Build Tools) |
+| C dialect / options | C11; MSVC `/std:c11 /TC /Od`, GCC/Clang `-std=c11 -pedantic-errors -O0` |
+| Validated host | Windows x86-64; Rust MSVC host and MSVC C output |
 
-`rust-toolchain.toml` pins Rust and `.mise.toml` pins Zig and Bees. Install Rust
-through rustup and run `mise install` for the mise tools. On Windows the Rust
-MSVC host also needs the Visual Studio C++ build tools and Windows SDK. The
-bootstrap checks Zig's exact version before invoking it, and generated C checks
-for a host with a C `int` that can represent `i32`. Other targets and toolchains
-have not been validated by this slice.
+`rust-toolchain.toml` pins Rust and `.mise.toml` pins Bees. Install Rust through
+rustup and use a C11-capable C toolchain. On Windows the Visual Studio C++ build
+tools and Windows SDK can provide both the Rust host linker and the C compiler.
+Use an **x64 Developer Command Prompt or Developer PowerShell** so `cl`, the
+linker, headers, and libraries are available. A prebuilt Chalk compiler does
+not require a Rust installation to compile `.lang` programs.
+
+### Selecting the C compiler
+
+Set `CC` to one executable name or path. When unset, it defaults to `cl` on
+Windows and `cc` on Unix. The driver uses MSVC options for executables named
+`cl` or `clang-cl` (including `.exe`); other names use GCC/Clang-style options.
+An explicit `CC` is always honored; an empty value is an error. Paths with
+spaces work without embedding quotes in the value. Shell command strings,
+extra arguments in `CC`, and `CFLAGS` are not supported by this bootstrap.
+
+```powershell
+# Optional alternatives to the platform default:
+$env:CC = 'clang'
+$env:CC = 'C:\Program Files\LLVM\bin\clang.exe'
+```
+
+```sh
+CC=gcc cargo test --locked
+```
+
+The project does not impose a particular C compiler version. The selected
+compiler must compile and link the generated C11 and provide the host headers
+and libraries. Generated C checks for a host with a C `int` that can represent
+`i32`. MSVC has been exercised end to end; the GCC/Clang driver options are
+supported, with validation on other compilers and targets still pending.
 
 ## Build and run
 
-From the repository root, with the pinned tools on `PATH`:
+From the repository root, in the configured toolchain environment:
 
 ```powershell
 cargo build --locked
@@ -94,6 +119,8 @@ positive programs, malformed and incorrectly typed counterparts with exact
 locations, scope and mutability checks, return checking, literal boundaries,
 short-circuit evaluation, and build failures. Negative semantic cases run with
 an empty `PATH` to verify rejection occurs before the C toolchain is invoked.
-The C toolchain is required for executable tests. These are correctness checks,
+Tests use the same `CC` selection as the compiler; the C toolchain is required
+for executable tests. They also compile emitted C independently in C17 mode.
+These are correctness checks,
 not evidence of persistent object reuse or the optimized-iteration performance
 target; those belong to later issues.

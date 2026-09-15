@@ -5,6 +5,10 @@ use std::time::{Duration, Instant};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
+fn configured_compiler() -> std::ffi::OsString {
+    std::env::var_os("CC").unwrap_or_else(|| if cfg!(windows) { "cl" } else { "cc" }.into())
+}
+
 struct Workspace(PathBuf);
 
 impl Workspace {
@@ -226,6 +230,7 @@ fn rejects_invalid_programs_before_invoking_the_c_toolchain() {
             .arg(&source)
             .arg("-o")
             .arg(workspace.executable())
+            .env("CC", workspace.0.join("missing-compiler"))
             .env("PATH", "")
             .output()
             .unwrap();
@@ -270,11 +275,14 @@ fn build_failure_preserves_existing_output() {
         .arg(source)
         .arg("-o")
         .arg(workspace.executable())
+        .env("CC", workspace.0.join("missing-compiler"))
         .env("PATH", "")
         .output()
         .unwrap();
     assert!(!build.status.success());
-    assert!(String::from_utf8_lossy(&build.stderr).contains("cannot run pinned C toolchain"));
+    let diagnostic = String::from_utf8_lossy(&build.stderr);
+    assert!(diagnostic.contains("cannot run C compiler"), "{diagnostic}");
+    assert!(diagnostic.contains("CC"), "{diagnostic}");
     assert_eq!(
         std::fs::read_to_string(workspace.executable()).unwrap(),
         "existing output"
@@ -315,11 +323,59 @@ fn emitted_c_can_be_compiled_independently_as_c17() {
         "{}",
         String::from_utf8_lossy(&emit.stderr)
     );
-    let build = Command::new("zig")
-        .args(["cc", "-std=c17", "-pedantic-errors", "-O2"])
-        .arg(c_file)
+    let compiler = configured_compiler();
+    let mut command = Command::new(&compiler);
+    let stem = Path::new(&compiler)
+        .file_stem()
+        .unwrap()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    if matches!(stem.as_str(), "cl" | "clang-cl") {
+        command
+            .args(["/nologo", "/std:c17", "/TC", "/O2"])
+            .arg(format!("/Fo{}", workspace.0.join("program.obj").display()))
+            .arg(format!("/Fe{}", workspace.executable().display()));
+    } else {
+        command
+            .args(["-std=c17", "-pedantic-errors", "-O2"])
+            .arg("-o")
+            .arg(workspace.executable());
+    }
+    let build = command.arg(c_file).output().unwrap();
+    assert!(
+        build.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run().code(), Some(42));
+}
+
+#[test]
+fn builds_with_an_explicit_c_compiler_path() {
+    let workspace = Workspace::new();
+    let compiler = PathBuf::from(configured_compiler());
+    let compiler = if compiler.is_file() {
+        compiler.canonicalize().unwrap()
+    } else {
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .map(|directory| directory.join(&compiler))
+            .flat_map(|path| {
+                [
+                    path.clone(),
+                    path.with_extension(std::env::consts::EXE_EXTENSION),
+                ]
+            })
+            .find(|path| path.is_file())
+            .expect("configured C compiler must be installed")
+    };
+    let source = workspace.source("fn main() -> i32 { return 42; }");
+    let build = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        .arg("build")
+        .arg(source)
         .arg("-o")
         .arg(workspace.executable())
+        .env("CC", compiler)
         .output()
         .unwrap();
     assert!(
@@ -328,4 +384,90 @@ fn emitted_c_can_be_compiled_independently_as_c17() {
         String::from_utf8_lossy(&build.stderr)
     );
     assert_eq!(workspace.run().code(), Some(42));
+}
+
+#[test]
+fn rejects_empty_cc_without_affecting_emit_c() {
+    let workspace = Workspace::new();
+    let source = workspace.source("fn main() -> i32 { return 0; }");
+    let build = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        .arg("build")
+        .arg(&source)
+        .arg("-o")
+        .arg(workspace.executable())
+        .env("CC", "")
+        .output()
+        .unwrap();
+    assert!(!build.status.success());
+    assert!(
+        String::from_utf8_lossy(&build.stderr).contains("CC must name a C compiler executable")
+    );
+    let emit = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        .arg("emit-c")
+        .arg(source)
+        .arg("-o")
+        .arg(workspace.0.join("program.c"))
+        .env("CC", "")
+        .env("PATH", "")
+        .output()
+        .unwrap();
+    assert!(
+        emit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&emit.stderr)
+    );
+}
+
+#[test]
+fn reports_both_compiler_output_streams_and_preserves_existing_output() {
+    let workspace = Workspace::new();
+    // This external-tool stub models a compiler rejecting a build after writing
+    // diagnostics. No parser, typechecker, or code generator is mocked.
+    let compiler = workspace.0.join(if cfg!(windows) {
+        "failing-cc.cmd"
+    } else {
+        "failing-cc"
+    });
+    std::fs::write(&compiler, if cfg!(windows) {
+        "@echo off\r\necho compiler stdout diagnostic\r\necho compiler stderr diagnostic 1>&2\r\nexit /b 17\r\n"
+    } else {
+        "#!/bin/sh\necho compiler stdout diagnostic\necho compiler stderr diagnostic >&2\nexit 17\n"
+    }).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&compiler, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let source = workspace.source("fn main() -> i32 { return 0; }");
+    std::fs::write(workspace.executable(), "existing output").unwrap();
+    let build = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        .arg("build")
+        .arg(source)
+        .arg("-o")
+        .arg(workspace.executable())
+        .env("CC", &compiler)
+        .output()
+        .unwrap();
+    assert!(!build.status.success());
+    let diagnostic = String::from_utf8_lossy(&build.stderr);
+    for expected in [
+        "C compiler",
+        "failed",
+        "17",
+        "compiler stdout diagnostic",
+        "compiler stderr diagnostic",
+    ] {
+        assert!(diagnostic.contains(expected), "{diagnostic}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(workspace.executable()).unwrap(),
+        "existing output"
+    );
+    assert!(!std::fs::read_dir(&workspace.0).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".chalk-")
+    }));
 }
