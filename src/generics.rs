@@ -9,7 +9,9 @@ use crate::syntax::{
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+mod interfaces;
 mod rewrite;
+mod validation;
 
 #[derive(Clone)]
 struct Interface {
@@ -21,8 +23,9 @@ struct Interface {
 struct Implementation {
     interface: usize,
     ty: Type,
-    file: usize,
-    methods: BTreeMap<String, String>,
+    methods: BTreeMap<String, (usize, String)>,
+    types: BTreeMap<String, TypeExpr>,
+    constants: BTreeMap<String, (usize, String)>,
 }
 
 #[derive(Clone, Default)]
@@ -32,6 +35,7 @@ struct Environment {
     value_types: BTreeMap<String, TypeExpr>,
     methods: BTreeMap<String, (usize, String)>,
     bounds: Vec<(Type, usize)>,
+    constants: BTreeMap<String, (usize, String)>,
 }
 
 struct Expansion {
@@ -154,14 +158,22 @@ impl Expansion {
             for interface in &source.unit.interfaces {
                 let mut names = HashSet::new();
                 for method in &interface.methods {
-                    if !names.insert(&method.name.text)
-                        || !method.generics.is_empty()
-                        || !method.signature_only
-                    {
+                    if !names.insert(&method.name.text) || !method.generics.is_empty() {
                         return Err(source.diagnostic(Diagnostic::new(
                             method.name.offset,
                             "interface requires unique non-generic method signatures in this slice",
                         )));
+                    }
+                }
+                for name in interface
+                    .types
+                    .iter()
+                    .map(|t| &t.name)
+                    .chain(interface.constants.iter().map(|c| &c.name))
+                {
+                    if !names.insert(&name.text) {
+                        return Err(source
+                            .diagnostic(Diagnostic::new(name.offset, "duplicate interface item")));
                     }
                 }
                 expansion.interfaces.push(Interface {
@@ -215,308 +227,6 @@ impl Expansion {
             ));
         }
         Ok(candidates[0].0)
-    }
-
-    fn implementation(&mut self, file: usize, declaration: &syntax::Implementation) -> Result<()> {
-        let interface = self.interface(file, &declaration.interface)?;
-        let ty = self.types.resolve(&self.project, file, &declaration.ty)?;
-        let package = |file: usize| {
-            self.project.sources[file]
-                .module
-                .split_once(':')
-                .map_or("", |(package, _)| package)
-                .to_owned()
-        };
-        if package(file) != package(self.interfaces[interface].file) {
-            let declarations: Vec<_> = self
-                .project
-                .sources
-                .iter()
-                .enumerate()
-                .flat_map(|(file, source)| {
-                    source
-                        .unit
-                        .records
-                        .iter()
-                        .map(move |r| (file, r.name.clone()))
-                        .chain(
-                            source
-                                .unit
-                                .enumerations
-                                .iter()
-                                .map(move |e| (file, e.name.clone())),
-                        )
-                })
-                .collect();
-            let mut owns_type = false;
-            for (owner, name) in declarations {
-                if package(owner) == package(file)
-                    && self.types.named(&self.project, owner, &name)? == ty
-                {
-                    owns_type = true;
-                    break;
-                }
-            }
-            if !owns_type {
-                return Err(Diagnostic::new(
-                    declaration.interface.offset,
-                    "implementation package must own the interface or the type; use a local wrapper",
-                ));
-            }
-        }
-        if self
-            .implementations
-            .iter()
-            .any(|i| i.interface == interface && i.ty == ty)
-        {
-            return Err(Diagnostic::new(
-                declaration.interface.offset,
-                "overlapping interface implementation",
-            ));
-        }
-        let contract = self.interfaces[interface].clone();
-        let mut methods = BTreeMap::new();
-        let mut env = Environment::default();
-        env.types.insert(
-            "Self".into(),
-            TypeExpr {
-                token: declaration.ty.token.clone(),
-                kind: TypeKind::Resolved(ty),
-            },
-        );
-        for method in &declaration.methods {
-            if !method.generics.is_empty() {
-                return Err(Diagnostic::new(
-                    method.name.offset,
-                    "generic interface methods are not supported yet",
-                ));
-            }
-            let requirements: Vec<_> = contract
-                .declaration
-                .methods
-                .iter()
-                .filter(|f| f.name.text == method.name.text)
-                .collect();
-            if requirements.len() != 1 || methods.contains_key(&method.name.text) {
-                return Err(Diagnostic::new(
-                    method.name.offset,
-                    "implementation method needs one matching interface requirement",
-                ));
-            }
-            let mut required = requirements[0].clone();
-            let mut actual = method.clone();
-            rewrite::signature(&mut required, &env);
-            rewrite::signature(&mut actual, &env);
-            let signature = |types: &mut Types, owner, function: &Function| -> Result<Vec<Type>> {
-                function
-                    .parameters
-                    .iter()
-                    .map(|(_, t)| t)
-                    .chain(std::iter::once(&function.result))
-                    .map(|t| types.resolve(&self.project, owner, t))
-                    .collect()
-            };
-            let expected = signature(&mut self.types, contract.file, &required)?;
-            let found = signature(&mut self.types, file, &actual)?;
-            if expected != found || lifetime_contract(&required) != lifetime_contract(&actual) {
-                return Err(Diagnostic::new(
-                    method.name.offset,
-                    "implementation signature does not match its interface",
-                ));
-            }
-            let identity = format!(
-                "{}\0{}\0{ty:?}\0{}",
-                if contract.declaration.visibility == Visibility::Private {
-                    &self.project.sources[contract.file].logical
-                } else {
-                    &self.project.sources[contract.file].module
-                },
-                contract.declaration.name.text,
-                method.name.text
-            );
-            let name = format!("$impl_{}", crate::fingerprint::bytes(identity.as_bytes()));
-            actual.name.text.clone_from(&name);
-            actual.visibility = Visibility::Public;
-            self.project.sources[file].unit.functions.push(actual);
-            methods.insert(method.name.text.clone(), name);
-        }
-        if methods.len() != contract.declaration.methods.len() {
-            return Err(Diagnostic::new(
-                declaration.interface.offset,
-                "implementation is missing an interface method",
-            ));
-        }
-        self.implementations.push(Implementation {
-            interface,
-            ty,
-            file,
-            methods,
-        });
-        Ok(())
-    }
-
-    fn method_environment(&self, file: usize, function: &Function) -> Environment {
-        let mut env = Environment::default();
-        if let Some(implementation) = self
-            .implementations
-            .iter()
-            .find(|i| i.file == file && i.methods.values().any(|name| *name == function.name.text))
-        {
-            env.types.insert(
-                "Self".into(),
-                TypeExpr {
-                    token: function.name.clone(),
-                    kind: TypeKind::Resolved(implementation.ty),
-                },
-            );
-            for (name, symbol) in &implementation.methods {
-                env.methods
-                    .insert(format!("Self.{name}"), (file, symbol.clone()));
-            }
-        }
-        env
-    }
-
-    fn validate_templates(&mut self) -> std::result::Result<(), Failure> {
-        let mut abstracted = Self {
-            project: self.project.clone(),
-            types: self.types.clone(),
-            templates: self.templates.clone(),
-            interfaces: self.interfaces.clone(),
-            implementations: self.implementations.clone(),
-            specializations: HashMap::new(),
-            abstract_mode: true,
-        };
-        for source in &mut abstracted.project.sources {
-            for function in &mut source.unit.functions {
-                function.signature_only = true;
-            }
-        }
-        for (id, interface) in self.interfaces.iter().enumerate() {
-            let file = interface.file;
-            let token = renamed(&interface.declaration.name, format!("$interface_self_{id}"));
-            abstracted.project.sources[file]
-                .unit
-                .records
-                .push(syntax::Record {
-                    name: token.clone(),
-                    visibility: Visibility::Private,
-                    fields: Vec::new(),
-                    resource: true,
-                });
-            let ty = abstracted
-                .types
-                .named(&abstracted.project, file, &token)
-                .map_err(|e| self.project.sources[file].diagnostic(e))?;
-            let mut env = Environment::default();
-            env.types.insert(
-                "Self".into(),
-                TypeExpr {
-                    token,
-                    kind: TypeKind::Resolved(ty),
-                },
-            );
-            for method in &interface.declaration.methods {
-                let mut required = method.clone();
-                rewrite::signature(&mut required, &env);
-                required.name.text = format!("$interface_{id}_{}", method.name.text);
-                abstracted.project.sources[file]
-                    .unit
-                    .functions
-                    .push(required);
-            }
-        }
-        for (id, (file, template)) in self.templates.iter().enumerate() {
-            let result = (|| -> Result<()> {
-                let mut env = Environment::default();
-                let mut function = template.clone();
-                let mut names = HashSet::new();
-                for parameter in &template.generics {
-                    let name = match parameter {
-                        P::Type(name, _) | P::Value(name, _) => name,
-                    };
-                    if !names.insert(&name.text)
-                        || template.parameters.iter().any(|(n, _)| n.text == name.text)
-                    {
-                        return Err(Diagnostic::new(name.offset, "duplicate generic parameter"));
-                    }
-                    match parameter {
-                        P::Type(name, bounds) => {
-                            let token = renamed(name, format!("$opaque_{id}_{}", name.text));
-                            abstracted.project.sources[*file]
-                                .unit
-                                .records
-                                .push(syntax::Record {
-                                    name: token.clone(),
-                                    visibility: Visibility::Private,
-                                    fields: Vec::new(),
-                                    resource: true,
-                                });
-                            let ty = abstracted.types.named(&abstracted.project, *file, &token)?;
-                            let expression = TypeExpr {
-                                token,
-                                kind: TypeKind::Resolved(ty),
-                            };
-                            env.types.insert(name.text.clone(), expression.clone());
-                            for bound in bounds {
-                                let interface = abstracted.interface(*file, bound)?;
-                                env.bounds.push((ty, interface));
-                                let contract = abstracted.interfaces[interface].clone();
-                                for method in &contract.declaration.methods {
-                                    let mut required = method.clone();
-                                    let mut method_env = Environment::default();
-                                    method_env.types.insert("Self".into(), expression.clone());
-                                    rewrite::signature(&mut required, &method_env);
-                                    required.name.text = format!(
-                                        "$require_{id}_{}_{}_{}",
-                                        name.text, interface, method.name.text
-                                    );
-                                    required.signature_only = true;
-                                    required.visibility = Visibility::Public;
-                                    let key = format!("{}.{}", name.text, method.name.text);
-                                    if env
-                                        .methods
-                                        .insert(key, (contract.file, required.name.text.clone()))
-                                        .is_some()
-                                    {
-                                        return Err(Diagnostic::new(
-                                            bound.offset,
-                                            "ambiguous interface method requires qualification",
-                                        ));
-                                    }
-                                    abstracted.project.sources[contract.file]
-                                        .unit
-                                        .functions
-                                        .push(required);
-                                }
-                            }
-                        }
-                        P::Value(name, ty) => {
-                            if !matches!(Type::parse(&ty.token), Ok(Type::Bool | Type::Integer(_)))
-                            {
-                                return Err(Diagnostic::new(
-                                    ty.token.offset,
-                                    "comptime value parameters currently require bool or integer types",
-                                ));
-                            }
-                            function.parameters.push((name.clone(), ty.clone()));
-                            env.value_types.insert(name.text.clone(), ty.clone());
-                        }
-                    }
-                }
-                function.generics.clear();
-                function.name.text = format!("$abstract_{id}");
-                abstracted.rewrite_function(*file, &mut function, &env)?;
-                abstracted.project.sources[*file]
-                    .unit
-                    .functions
-                    .push(function);
-                Ok(())
-            })();
-            result.map_err(|e| self.project.sources[*file].diagnostic(e))?;
-        }
-        crate::check::check_expanded(&abstracted.project, abstracted.types)?;
-        Ok(())
     }
 
     fn qualify(&mut self, caller: usize, owner: usize, name: &str, token: &Token) -> String {
@@ -600,6 +310,21 @@ impl Expansion {
                         let interface = self.interface(owner, bound)?;
                         if self.abstract_mode && parent.bounds.contains(&(ty, interface)) {
                             env.bounds.push((ty, interface));
+                            let root = parent.types.iter().find(|(name, expression)| !name.contains('.') && matches!(expression.kind, TypeKind::Resolved(found) if found == ty))
+                                .map(|(name, _)| name).ok_or_else(|| Diagnostic::new(callee.offset, "missing abstract interface type"))?;
+                            for item in &self.interfaces[interface].declaration.types {
+                                let key = format!("{root}.{}", item.name.text);
+                                let value = parent.types.get(&key).ok_or_else(|| {
+                                    Diagnostic::new(
+                                        callee.offset,
+                                        "missing abstract associated type",
+                                    )
+                                })?;
+                                env.types.insert(
+                                    format!("{}.{}", name.text, item.name.text),
+                                    value.clone(),
+                                );
+                            }
                             continue;
                         }
                         let implementation = self
@@ -615,21 +340,12 @@ impl Expansion {
                                     ),
                                 )
                             })?;
-                        for (method, symbol) in &implementation.methods {
-                            if env
-                                .methods
-                                .insert(
-                                    format!("{}.{}", name.text, method),
-                                    (implementation.file, symbol.clone()),
-                                )
-                                .is_some()
-                            {
-                                return Err(Diagnostic::new(
-                                    callee.offset,
-                                    "ambiguous interface method requires qualification",
-                                ));
-                            }
-                        }
+                        interfaces::merge_contract(
+                            &mut env,
+                            implementation.environment("Self", name),
+                            &name.text,
+                            callee,
+                        )?;
                     }
                 }
                 (P::Value(name, ty), A::Value(value)) => {

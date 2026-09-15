@@ -39,6 +39,21 @@ pub struct Interface {
     pub name: Token,
     pub visibility: Visibility,
     pub methods: Vec<Function>,
+    pub types: Vec<AssociatedType>,
+    pub constants: Vec<AssociatedConstant>,
+}
+
+#[derive(Clone)]
+pub struct AssociatedType {
+    pub name: Token,
+    pub value: Option<TypeExpr>,
+}
+
+#[derive(Clone)]
+pub struct AssociatedConstant {
+    pub name: Token,
+    pub ty: TypeExpr,
+    pub value: Option<Expression>,
 }
 
 #[derive(Clone)]
@@ -46,6 +61,8 @@ pub struct Implementation {
     pub interface: Token,
     pub ty: TypeExpr,
     pub methods: Vec<Function>,
+    pub types: Vec<AssociatedType>,
+    pub constants: Vec<AssociatedConstant>,
 }
 
 #[derive(Clone)]
@@ -306,14 +323,24 @@ pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
                 let name = parser.name()?;
                 parser.expect("{")?;
                 let mut methods = Vec::new();
+                let mut types = Vec::new();
+                let mut constants = Vec::new();
                 while !parser.at("}") {
-                    methods.push(parser.function(Visibility::Public, true)?);
+                    if parser.at("type") {
+                        types.push(parser.associated_type(true)?);
+                    } else if parser.at("const") {
+                        constants.push(parser.associated_constant(true)?);
+                    } else {
+                        methods.push(parser.function(Visibility::Public, true)?);
+                    }
                 }
                 parser.expect("}")?;
                 interfaces.push(Interface {
                     name,
                     visibility,
                     methods,
+                    types,
+                    constants,
                 });
             } else if parser.at("impl") {
                 parser.take();
@@ -322,14 +349,24 @@ pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
                 let ty = parser.type_expr()?;
                 parser.expect("{")?;
                 let mut methods = Vec::new();
+                let mut types = Vec::new();
+                let mut constants = Vec::new();
                 while !parser.at("}") {
-                    methods.push(parser.function(Visibility::Module, false)?);
+                    if parser.at("type") {
+                        types.push(parser.associated_type(false)?);
+                    } else if parser.at("const") {
+                        constants.push(parser.associated_constant(false)?);
+                    } else {
+                        methods.push(parser.function(Visibility::Module, false)?);
+                    }
                 }
                 parser.expect("}")?;
                 implementations.push(Implementation {
                     interface,
                     ty,
                     methods,
+                    types,
+                    constants,
                 });
             } else {
                 functions.push(parser.function(visibility, false)?);
@@ -471,6 +508,44 @@ struct Parser {
 }
 
 impl Parser {
+    fn associated_type(&mut self, requirement: bool) -> Result<AssociatedType> {
+        self.expect("type")?;
+        let name = self.name()?;
+        let value = if self.at("=") {
+            self.take();
+            Some(self.type_expr()?)
+        } else if requirement {
+            None
+        } else {
+            return Err(Diagnostic::new(
+                name.offset,
+                "implementation associated type requires a definition",
+            ));
+        };
+        self.expect(";")?;
+        Ok(AssociatedType { name, value })
+    }
+
+    fn associated_constant(&mut self, requirement: bool) -> Result<AssociatedConstant> {
+        self.expect("const")?;
+        let name = self.name()?;
+        self.expect(":")?;
+        let ty = self.type_expr()?;
+        let value = if self.at("=") {
+            self.take();
+            Some(self.expression(0)?)
+        } else if requirement {
+            None
+        } else {
+            return Err(Diagnostic::new(
+                name.offset,
+                "implementation associated constant requires a value",
+            ));
+        };
+        self.expect(";")?;
+        Ok(AssociatedConstant { name, ty, value })
+    }
+
     fn function(&mut self, visibility: Visibility, requirement: bool) -> Result<Function> {
         self.expect("fn")?;
         let name = self.name()?;

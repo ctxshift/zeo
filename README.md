@@ -532,11 +532,45 @@ borrows or pending Results. Lifetime parameters on function references remain
 supported and are inferred at calls.
 
 The initial subset supports function templates and concrete implementations.
-Generic record declarations, generic implementations, associated items, default
-methods, operator interfaces, arbitrary comptime expressions, and value-dependent
+Generic record declarations, generic implementations, generic interface methods,
+operator interfaces, arbitrary comptime expressions, and value-dependent
 types remain outside this subset. Comptime parameters keep their declared types
 inside specialized bodies. Generic-parameter shadowing is rejected, and each
 compilation is limited to 256 concrete specializations.
+
+### Associated items and defaults
+
+Interfaces can declare associated types, integer or boolean constants, and
+default methods. Implementations supply required items and can override defaults:
+
+```text
+interface Source {
+    type Item = i32;
+    const OFFSET: i32 = 1;
+    fn get(value: &Self) -> Self.Item;
+    fn consume(value: Self.Item) -> i32;
+    fn score(value: &Self) -> i32 {
+        return Self.consume(Self.get(value)) + Self.OFFSET;
+    }
+}
+```
+
+An implementation defines an associated type with `type Item = Type;` and a
+constant with `const OFFSET: i32 = 2;`. A constrained function names the items
+through its type parameter, such as `T.Item` or `T.OFFSET`. Associated types are
+opaque while checking a generic body, including when the interface supplies a
+default type. Default method bodies are checked independently of concrete uses.
+
+Default methods and default associated types resolve names in the interface's
+defining file and module. Overrides resolve names in their implementation's
+defining file and module. Import order and caller declarations cannot change
+that lookup. A package can implement a foreign interface for its own wrapper
+around a foreign type; it cannot implement a foreign interface directly for a
+foreign type. Two implementations of the same interface and type are rejected.
+
+Associated type definitions currently require concrete types without embedded
+borrows or pending Results; they cannot depend on another associated item.
+Associated constants currently require integer or boolean literals.
 
 ## Structured values
 

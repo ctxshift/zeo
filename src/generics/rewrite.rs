@@ -179,7 +179,19 @@ impl Expansion {
                     self.expression(file, value, env)?;
                 }
             }
-            E::Name | E::Literal | E::Void => {}
+            E::Name => {
+                if let Some((owner, name)) = env.constants.get(&value.token.text) {
+                    let name = self.qualify(file, *owner, name, &value.token);
+                    value.kind = E::Call(
+                        Box::new(Expression {
+                            token: renamed(&value.token, name),
+                            kind: E::Name,
+                        }),
+                        Vec::new(),
+                    );
+                }
+            }
+            E::Literal | E::Void => {}
         }
         Ok(())
     }

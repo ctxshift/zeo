@@ -346,3 +346,254 @@ fn {name}() -> i32 {{ const value = {number}; return get::<i32>(&value); }}
         Some(42)
     );
 }
+
+#[test]
+fn specializes_associated_items_and_default_methods() {
+    let workspace = Workspace::new();
+    let result = workspace.compile(
+        r#"
+private fn adjustment() -> i32 { return 21; }
+interface Source {
+    type Item;
+    const OFFSET: i32 = 1;
+    fn get(value: &Self) -> Self.Item;
+    fn consume(value: Self.Item) -> i32;
+    fn score(value: &Self) -> i32 {
+        return Self.consume(Self.get(value)) + Self.OFFSET + adjustment();
+    }
+}
+struct Counter { value: i32 }
+impl Source for Counter {
+    type Item = i32;
+    fn get(value: &Self) -> Self.Item { return (*value).value; }
+    fn consume(value: Self.Item) -> i32 { return value; }
+}
+fn score<T: Source>(value: &T) -> i32 { return T.score(value); }
+fn item<T: Source>(value: &T) -> T.Item { return T.get(value); }
+fn relay<T: Source>(value: &T) -> T.Item { return item::<T>(value); }
+fn main() -> i32 {
+    const value = new Counter { value: 20 };
+    if relay::<Counter>(&value) != 20 { return 1; }
+    return score::<Counter>(&value);
+}
+"#,
+        "build",
+    );
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        Command::new(workspace.0.join("out.exe"))
+            .status()
+            .unwrap()
+            .code(),
+        Some(42)
+    );
+}
+
+#[test]
+fn keeps_default_lookup_and_coherence_across_packages() {
+    let workspace = Workspace::new();
+    let write = |path: &str, text: &str| {
+        let path = workspace.0.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let package = |name: &str| {
+        format!(
+            "manifest-version = 1\n[package]\nname = '{name}'\nversion = '0.1.0'\nsource-root = 'src'\n"
+        )
+    };
+    write(
+        "app/package.toml",
+        &(package("app")
+            + "[targets.app]\nkind = 'executable'\nroot-module = ''\n[dependencies]\ncontracts = { path = '../contracts' }\nmodels = { path = '../models' }\n"),
+    );
+    write("contracts/package.toml", &package("contracts"));
+    write("models/package.toml", &package("models"));
+    write(
+        "models/src/model.lang",
+        "pub struct Value { pub value: i32 }",
+    );
+    write(
+        "contracts/src/api.lang",
+        r#"
+private fn adjustment() -> i32 { return 21; }
+pub interface Source {
+    type Item = i32;
+    const OFFSET: i32 = 1;
+    fn get(value: &Self) -> Self.Item;
+    fn consume(value: Self.Item) -> i32;
+    fn score(value: &Self) -> i32 { return Self.consume(Self.get(value)) + Self.OFFSET + adjustment(); }
+}
+pub fn score<T: Source>(value: &T) -> i32 { return T.score(value); }
+"#,
+    );
+    let body = r#"
+private fn adjustment() -> i32 { return 999; }
+struct Wrapper { inner: models.Value }
+impl contracts.Source for Wrapper {
+    fn get(value: &Self) -> Self.Item { return (*value).inner.value; }
+    fn consume(value: Self.Item) -> i32 { return value; }
+}
+fn main() -> i32 {
+    const value = new Wrapper { inner: new models.Value { value: 20 } };
+    return contracts.score::<Wrapper>(&value);
+}
+"#;
+    write(
+        "app/src/main.lang",
+        &("use contracts; use models;".to_owned() + body),
+    );
+    let manifest = workspace.0.join("app/package.toml");
+    let lock = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .arg("lock")
+        .arg(&manifest)
+        .output()
+        .unwrap();
+    assert!(
+        lock.status.success(),
+        "{}",
+        String::from_utf8_lossy(&lock.stderr)
+    );
+    for imports in ["use contracts; use models;", "use models; use contracts;"] {
+        write("app/src/main.lang", &(imports.to_owned() + body));
+        let result = Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("build")
+            .arg(&manifest)
+            .arg("-o")
+            .arg(workspace.0.join("out.exe"))
+            .arg("--locked")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            Command::new(workspace.0.join("out.exe"))
+                .status()
+                .unwrap()
+                .code(),
+            Some(42)
+        );
+    }
+    write(
+        "app/src/main.lang",
+        r#"
+use contracts; use models;
+impl contracts.Source for models.Value {
+    fn get(value: &Self) -> Self.Item { return (*value).value; }
+    fn consume(value: Self.Item) -> i32 { return value; }
+}
+fn main() -> i32 { return 0; }
+"#,
+    );
+    let rejected = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .arg("emit-c")
+        .arg(&manifest)
+        .arg("-o")
+        .arg(workspace.0.join("generated"))
+        .arg("--locked")
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&rejected.stderr);
+    assert!(
+        !rejected.status.success() && error.contains("must own"),
+        "{error}"
+    );
+}
+
+#[test]
+fn checks_associated_contracts_before_concrete_use() {
+    for (source, expected) in [
+        (
+            "interface I { type Item; } impl I for i32 {}",
+            "missing associated type",
+        ),
+        (
+            "interface I { type Item; } impl I for i32 { type Other = i32; }",
+            "unknown associated type",
+        ),
+        (
+            "interface I { type Item; type Item; }",
+            "duplicate interface",
+        ),
+        (
+            "interface I { const N: i32; } impl I for i32 {}",
+            "missing associated constant",
+        ),
+        (
+            "interface I { const N: i32; } impl I for i32 { const N: bool = true; }",
+            "constant type",
+        ),
+        ("interface I { const N: u8 = 256; }", "literal matching"),
+        (
+            "interface I { const N: i32 = unknown(); }",
+            "literal matching",
+        ),
+        (
+            "interface I { type Item; fn bad(value: Self.Item) -> i32 { return value.hidden; } }",
+            "field",
+        ),
+        (
+            "interface I { fn bad(value: &Self) -> i32 { return Self.missing(value); } }",
+            "not declared",
+        ),
+        (
+            "interface I { fn bad(value: &Self) -> i32 { return 0; } } impl I for i32 { fn bad(value: &Self) -> bool { return true; } }",
+            "signature",
+        ),
+        (
+            "interface I { type Item; } fn bad<T: I>(value: T.Item) -> i32 { return value.field; }",
+            "field",
+        ),
+    ] {
+        let workspace = Workspace::new();
+        let result = workspace.compile(
+            &format!("{source} fn main() -> i32 {{ return 0; }}"),
+            "emit-c",
+        );
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && error.contains(expected),
+            "expected {expected}: {error}"
+        );
+    }
+}
+
+#[test]
+fn preserves_signed_associated_constants_and_overrides() {
+    let workspace = Workspace::new();
+    let result = workspace.compile(
+        r#"
+interface I { const N: i8 = -128; }
+impl I for i32 {}
+impl I for i64 { const N: i8 = -1; }
+fn get<T: I>() -> i8 { return T.N; }
+fn value<comptime N: i8>() -> i8 { return N; }
+fn main() -> i32 {
+    if get::<i32>() != -128 { return 1; }
+    if get::<i64>() != -1 { return 2; }
+    if value::<comptime -128>() != -128 { return 3; }
+    return 42;
+}
+"#,
+        "build",
+    );
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        Command::new(workspace.0.join("out.exe"))
+            .status()
+            .unwrap()
+            .code(),
+        Some(42)
+    );
+}
