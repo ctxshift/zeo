@@ -6,6 +6,332 @@ use std::time::{Duration, Instant};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 #[test]
+fn runs_result_cleanup_on_every_structured_exit() {
+    let workspace = Workspace::new();
+    let source = workspace.source(r#"
+fn fail() -> Result<void, i32> { return Result.Err(7); }
+fn work(propagate: bool) -> Result<i32, i32> {
+    var order = 0;
+    defer { if order != 321 { num.assert_exact(i8, 1000); } }
+    errdefer { order = order * 10 + 1; }
+    defer { order = order * 10 + 2; }
+    {
+        errdefer { order = order * 10 + 3; }
+        if propagate { try fail(); }
+        return Result.Err(7);
+    }
+}
+fn success() -> Result<void, i32> {
+    errdefer { num.assert_exact(i8, 1000); }
+    return Result.Ok();
+}
+struct Both { operation: i32, cleanup: i32 }
+fn preserve() -> Result<void, Both> {
+    var cleanup = 0;
+    var operation = 0;
+    {
+        defer { match fail() { Result.Err(code) => { cleanup = code; } Result.Ok => {} } }
+        match fail() { Result.Err(code) => { operation = code; } Result.Ok => {} }
+    }
+    return Result.Err(new Both { operation: operation, cleanup: cleanup });
+}
+fn main() -> i32 {
+    _ = success();
+    match work(true) { Result.Err(code) => { if code != 7 { return 1; } } _ => { return 2; } }
+    match work(false) { Result.Err(code) => { if code != 7 { return 3; } } _ => { return 4; } }
+    match preserve() { Result.Err(both) => { if both.operation != 7 || both.cleanup != 7 { return 5; } } _ => { return 6; } }
+    var count = 0;
+    var i = 0;
+    while i < 3 {
+        defer { count = count + 1; }
+        i = i + 1;
+        if i == 1 { continue; }
+        if i == 3 { break; }
+    }
+    if count != 3 { return 7; }
+    var later: i32;
+    var saved = 0;
+    {
+        defer { saved = later; }
+        later = 42;
+        const later = 1;
+    }
+    return saved;
+}
+"#);
+    for profile in ["debug", "shipping"] {
+        for checks in ["on", "off"] {
+            let build = Command::new(env!("CARGO_BIN_EXE_chalk"))
+                .arg("build")
+                .arg(&source)
+                .arg("-o")
+                .arg(workspace.executable())
+                .args(["--profile", profile, "--runtime-checks", checks])
+                .output()
+                .unwrap();
+            assert!(
+                build.status.success(),
+                "{}",
+                String::from_utf8_lossy(&build.stderr)
+            );
+            assert_eq!(workspace.run().code(), Some(42), "{profile} / {checks}");
+        }
+    }
+}
+
+#[test]
+fn rejects_invalid_error_and_deferred_control_flow() {
+    let prefix = "fn fail() -> Result<i32, i32> { return Result.Err(7); } ";
+    for (body, expected) in [
+        (
+            "fn main() -> i32 { fail(); return 0; }",
+            "Result must be handled",
+        ),
+        (
+            "fn main() -> i32 { var r = fail(); r = fail(); _ = r; return 0; }",
+            "overwrite an unhandled Result",
+        ),
+        (
+            "fn main() -> i32 { const r = fail(); if true { _ = r; } return 0; }",
+            "unhandled Result",
+        ),
+        (
+            "fn main() -> i32 { const r = fail(); const borrowed = &r; return 0; }",
+            "unhandled Result",
+        ),
+        (
+            "fn ignore(r: Result<i32, i32>) -> void {} fn main() -> i32 { return 0; }",
+            "unhandled Result",
+        ),
+        (
+            "fn main() -> i32 { while true { const r = fail(); break; } return 0; }",
+            "unhandled Result",
+        ),
+        (
+            "fn main() -> i32 { return try fail(); }",
+            "function returning Result",
+        ),
+        (
+            "fn bad() -> Result<i32, bool> { return Result.Ok(try fail()); } fn main() -> i32 { return 0; }",
+            "expected bool, found i32",
+        ),
+        (
+            "fn main() -> i32 { defer { return 1; } return 0; }",
+            "deferred code cannot return",
+        ),
+        (
+            "fn bad() -> Result<i32, i32> { defer { const n = try fail(); } return Result.Ok(0); } fn main() -> i32 { return 0; }",
+            "try cannot propagate",
+        ),
+        (
+            "fn main() -> i32 { defer { await fail(); } return 0; }",
+            "cleanup cannot suspend",
+        ),
+        (
+            "fn main() -> i32 { while true { defer { break; } break; } return 0; }",
+            "loop control outside a loop",
+        ),
+        (
+            "fn main() -> i32 { errdefer {} return 0; }",
+            "errdefer requires",
+        ),
+        (
+            "fn main() -> i32 { var n: i32; defer { const read = n; } return 0; }",
+            "uninitialized",
+        ),
+        (
+            "fn main() -> i32 { var n: i32; defer { const read = n; } if true { return 0; } n = 1; return 0; }",
+            "uninitialized",
+        ),
+    ] {
+        let workspace = Workspace::new();
+        let source = workspace.source(&format!("{prefix}{body}"));
+        let emit = Command::new(env!("CARGO_BIN_EXE_chalk"))
+            .arg("emit-c")
+            .arg(source)
+            .arg("-o")
+            .arg(workspace.0.join("bad.c"))
+            .output()
+            .unwrap();
+        let diagnostic = String::from_utf8_lossy(&emit.stderr);
+        assert!(
+            !emit.status.success() && diagnostic.contains(expected),
+            "{body}\nExpected {expected}: {diagnostic}"
+        );
+    }
+}
+
+#[test]
+fn panic_terminates_without_running_deferred_cleanup() {
+    let workspace = Workspace::new();
+    let source = workspace.source(
+        r#"
+fn main() -> i32 {
+    defer { num.assert_exact(i8, 1000); }
+    var zero = 0;
+    return 1 / zero;
+}
+"#,
+    );
+    let build = workspace.build(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(workspace.executable()).output().unwrap();
+    assert_eq!(run.status.code(), Some(101));
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains("division by zero") && !stderr.contains("conversion"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn propagates_typed_results_and_runs_deferred_cleanup() {
+    let workspace = Workspace::new();
+    let source = workspace.source(
+        r#"
+enum Failure { Bad(i32) }
+fn operation(ok: bool) -> Result<i32, Failure> {
+    if ok { return Result.Ok(42); }
+    return Result.Err(Failure.Bad(7));
+}
+fn forwarded(ok: bool) -> Result<i32, Failure> {
+    const value = try operation(ok);
+    return Result.Ok(value);
+}
+fn saved() -> i32 {
+    var value = 42;
+    defer { value = 1; }
+    return value;
+}
+fn main() -> i32 {
+    var order = 0;
+    {
+        defer { order = order * 10 + 1; }
+        defer { order = order * 10 + 2; }
+        { defer { order = order * 10 + 3; } }
+    }
+    if order != 321 || saved() != 42 { return 1; }
+    match forwarded(false) {
+        Result.Err(error) => {
+            match error { Failure.Bad(code) => { if code != 7 { return 2; } } }
+        }
+        _ => { return 3; }
+    }
+    match forwarded(true) {
+        Result.Ok(value) => { return value; }
+        Result.Err(_) => { return 4; }
+    }
+}
+"#,
+    );
+    let build = workspace.build(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run().code(), Some(42));
+}
+
+#[test]
+fn rejects_unhandled_result_bindings() {
+    let workspace = Workspace::new();
+    let source = workspace.source("fn failure() -> Result<i32, i32> { return Result.Err(7); } fn main() -> i32 { const ignored = failure(); return 0; }");
+    let emit = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        .arg("emit-c")
+        .arg(source)
+        .arg("-o")
+        .arg(workspace.0.join("ignored.c"))
+        .output()
+        .unwrap();
+    assert!(
+        !emit.status.success()
+            && String::from_utf8_lossy(&emit.stderr).contains("unhandled Result")
+    );
+}
+
+#[test]
+fn keeps_results_pending_through_aggregates_and_evaluation() {
+    let prefix = "fn fail() -> Result<i32, i32> { return Result.Err(7); } fn consume(r: Result<i32,i32>, n: i32) -> Result<i32,i32> { _ = r; return Result.Ok(n); } ";
+    for body in [
+        "fn main() -> i32 { const wrapped = [fail()]; return 0; }",
+        "fn main() -> i32 { const wrapped = (fail(), 1); return 0; }",
+        "fn main() -> i32 { const wrapped = Option.Some(fail()); return 0; }",
+        "fn main() -> i32 { const wrapped = [fail(), fail()]; _ = wrapped[0]; return 0; }",
+        "fn main() -> i32 { const wrapped = [fail(), fail()]; const i = 0; _ = wrapped[i]; return 0; }",
+        "fn main() -> i32 { const wrapped = (fail(), fail()); const borrowed = &wrapped.0; _ = *borrowed; return 0; }",
+        "fn main() -> i32 { var a = [fail()]; _ = a; const i = 0; a[i] = fail(); return 0; }",
+        "fn main() -> i32 { var r = fail(); _ = r; var i = 0; while i < 2 { r = fail(); i = i + 1; } _ = r; return 0; }",
+        "fn main() -> i32 { var r = fail(); _ = r; var i = 0; while i < 2 { r = fail(); i = i + 1; continue; } _ = r; return 0; }",
+        "fn bad() -> Result<i32,i32> { const r = fail(); return consume(r, try fail()); } fn main() -> i32 { return 0; }",
+        "fn bad() -> Result<i32,i32> { return consume(fail(), try fail()); } fn main() -> i32 { return 0; }",
+        "fn bad() -> Result<i32,i32> { const pair = (fail(), try fail()); _ = pair; return Result.Ok(0); } fn main() -> i32 { return 0; }",
+        "fn main() -> i32 { const number = (fail(), 42).1; return number; }",
+        "fn main() -> i32 { const empty = [fail(); 0]; return 0; }",
+    ] {
+        let workspace = Workspace::new();
+        let source = workspace.source(&format!("{prefix}{body}"));
+        let emit = Command::new(env!("CARGO_BIN_EXE_chalk"))
+            .arg("emit-c")
+            .arg(source)
+            .arg("-o")
+            .arg(workspace.0.join("bad.c"))
+            .output()
+            .unwrap();
+        let diagnostic = String::from_utf8_lossy(&emit.stderr);
+        assert!(
+            !emit.status.success() && diagnostic.contains("unhandled Result"),
+            "{body}: {diagnostic}"
+        );
+    }
+    let workspace = Workspace::new();
+    let source = workspace.source(&format!(
+        r#"{prefix}
+fn main() -> i32 {{
+    var pair = (fail(), fail());
+    _ = pair.0;
+    pair.0 = fail();
+    _ = pair.0;
+    _ = pair.1;
+    const array = [fail(), fail()];
+    _ = array[0];
+    _ = array[1];
+    const wrapped = Option.Some(fail());
+    match wrapped {{ Option.Some(result) => {{ _ = result; }} Option.None => {{}} }}
+    var next = fail();
+    _ = next;
+    var i = 0;
+    while i < 2 {{ next = fail(); _ = next; i = i + 1; }}
+    while true {{ next = fail(); break; }}
+    _ = next;
+    const held = fail();
+    while i < 3 {{ i = i + 1; }}
+    _ = held;
+    var dynamic = [fail()];
+    _ = dynamic;
+    const index = 0;
+    dynamic[index] = fail();
+    _ = dynamic;
+    const result = fail();
+    defer {{ _ = result; }}
+    return 42;
+}}
+"#
+    ));
+    let build = workspace.build(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run().code(), Some(42));
+}
+
+#[test]
 fn matches_tagged_variants_and_nested_options() {
     let workspace = Workspace::new();
     let source = workspace.source(

@@ -6,7 +6,6 @@ mod check;
 mod config;
 mod diagnostics;
 mod fingerprint;
-mod initialization;
 mod packages;
 mod project;
 mod syntax;

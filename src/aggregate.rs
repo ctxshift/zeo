@@ -37,6 +37,7 @@ pub struct Variant {
 pub enum EnumerationKind {
     Declared,
     Option,
+    Result,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -123,6 +124,14 @@ impl Types {
                     "Option<{}>",
                     self.name(self.child(variants[1].payload.unwrap(), 0))
                 ),
+                Shape::Enumeration {
+                    kind: EnumerationKind::Result,
+                    variants,
+                } => format!(
+                    "Result<{}, {}>",
+                    self.name(self.variant_value(&variants[0])),
+                    self.name(self.variant_value(&variants[1]))
+                ),
                 Shape::Enumeration { .. } => "enum".into(),
                 Shape::Record { .. } => "record payload".into(),
             };
@@ -144,9 +153,9 @@ impl Types {
         }
     }
 
-    pub fn builtin_option(project: &Project, file: usize) -> bool {
+    pub fn builtin_generic(project: &Project, file: usize, name: &str) -> bool {
         let source = &project.sources[file];
-        !source.imports.contains_key("Option")
+        !source.imports.contains_key(name)
             && !project
                 .sources
                 .iter()
@@ -160,7 +169,7 @@ impl Types {
                             .map(Declaration::Record)
                             .chain(other.unit.enumerations.iter().map(Declaration::Enumeration))
                             .any(|d| {
-                                d.name().text == "Option"
+                                d.name().text == name
                                     && (d.visibility() != Visibility::Private || other_file == file)
                             })
                 })
@@ -204,6 +213,48 @@ impl Types {
         Ok(self.insert(&serde_json::to_vec(&shape).unwrap(), shape))
     }
 
+    fn variant_value(&self, variant: &Variant) -> Type {
+        variant
+            .payload
+            .map_or(Type::Void, |payload| self.child(payload, 0))
+    }
+
+    pub fn result(&mut self, success: Type, error: Type, token: &Token) -> Result<Type> {
+        let mut variants = Vec::new();
+        for (name, ty) in [("Ok", success), ("Err", error)] {
+            let payload = if ty == Type::Void {
+                None
+            } else {
+                Some(self.tuple(vec![ty], token)?)
+            };
+            variants.push(Variant {
+                name: name.into(),
+                payload,
+            });
+        }
+        let shape = Shape::Enumeration {
+            kind: EnumerationKind::Result,
+            variants,
+        };
+        Ok(self.insert(&serde_json::to_vec(&shape).unwrap(), shape))
+    }
+
+    pub fn result_parts(&self, ty: Type) -> Option<(Type, Type)> {
+        if let Type::Aggregate(key) = ty
+            && let Shape::Enumeration {
+                kind: EnumerationKind::Result,
+                variants,
+            } = self.get(key)
+        {
+            Some((
+                self.variant_value(&variants[0]),
+                self.variant_value(&variants[1]),
+            ))
+        } else {
+            None
+        }
+    }
+
     pub fn variants(&self, ty: Type, token: &Token) -> Result<&[Variant]> {
         if let Type::Aggregate(key) = ty
             && let Shape::Enumeration { variants, .. } = self.get(key)
@@ -212,7 +263,7 @@ impl Types {
         }
         Err(Diagnostic::new(
             token.offset,
-            "expected an enum or Option value",
+            "expected an enum, Option, or Result value",
         ))
     }
 
@@ -226,31 +277,35 @@ impl Types {
         let Some((name, variant)) = token.text.rsplit_once('.') else {
             return Ok(None);
         };
-        let ty = if name == "Option" && Self::builtin_option(project, file) {
-            let Some(ty) = expected else {
-                return Ok(None);
+        let ty =
+            if matches!(name, "Option" | "Result") && Self::builtin_generic(project, file, name) {
+                let Some(ty) = expected else {
+                    return Ok(None);
+                };
+                if !matches!(ty, Type::Aggregate(key) if match self.get(key) {
+                    Shape::Enumeration { kind: EnumerationKind::Option, .. } => name == "Option",
+                    Shape::Enumeration { kind: EnumerationKind::Result, .. } => name == "Result",
+                    _ => false,
+                }) {
+                    return Ok(None);
+                }
+                ty
+            } else {
+                let Ok(ty) = self.named(
+                    project,
+                    file,
+                    &Token {
+                        text: name.into(),
+                        ..token.clone()
+                    },
+                ) else {
+                    return Ok(None);
+                };
+                if self.variants(ty, token).is_err() {
+                    return Ok(None);
+                }
+                ty
             };
-            if !matches!(ty, Type::Aggregate(key) if matches!(self.get(key), Shape::Enumeration { kind: EnumerationKind::Option, .. }))
-            {
-                return Ok(None);
-            }
-            ty
-        } else {
-            let Ok(ty) = self.named(
-                project,
-                file,
-                &Token {
-                    text: name.into(),
-                    ..token.clone()
-                },
-            ) else {
-                return Ok(None);
-            };
-            if self.variants(ty, token).is_err() {
-                return Ok(None);
-            }
-            ty
-        };
         let (index, variant) = self
             .variants(ty, token)?
             .iter()
@@ -285,17 +340,23 @@ impl Types {
         match &expression.kind {
             TypeKind::Name => self.named(project, file, token),
             TypeKind::Applied(arguments) => {
-                if token.text != "Option"
-                    || arguments.len() != 1
-                    || !Self::builtin_option(project, file)
+                if !matches!(
+                    (token.text.as_str(), arguments.len()),
+                    ("Option", 1) | ("Result", 2)
+                ) || !Self::builtin_generic(project, file, &token.text)
                 {
                     return Err(Diagnostic::new(
                         token.offset,
-                        "only Option<T> type arguments are supported in this slice",
+                        "only Option<T> and Result<T, E> type arguments are supported in this slice",
                     ));
                 }
                 let element = self.resolve(project, file, &arguments[0])?;
-                self.optional(element, token)
+                if token.text == "Result" {
+                    let error = self.resolve(project, file, &arguments[1])?;
+                    self.result(element, error, token)
+                } else {
+                    self.optional(element, token)
+                }
             }
             TypeKind::Tuple(elements) => {
                 let types = elements
@@ -536,6 +597,24 @@ impl Types {
                 Shape::Reference(_) | Shape::Enumeration { .. } => (0, None),
             },
             _ => (0, None),
+        }
+    }
+
+    pub fn contains_result(&self, ty: Type) -> bool {
+        let Type::Aggregate(key) = ty else {
+            return false;
+        };
+        match self.get(key) {
+            Shape::Enumeration { kind, variants } => {
+                matches!(kind, EnumerationKind::Result)
+                    || variants
+                        .iter()
+                        .any(|v| v.payload.is_some_and(|ty| self.contains_result(ty)))
+            }
+            Shape::Record { fields, .. } => fields.iter().any(|f| self.contains_result(f.ty)),
+            Shape::Tuple(fields) => fields.iter().any(|ty| self.contains_result(*ty)),
+            Shape::Array { element, length } => *length > 0 && self.contains_result(*element),
+            Shape::Reference(_) => false,
         }
     }
 

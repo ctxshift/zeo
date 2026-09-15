@@ -57,8 +57,9 @@ remain unvalidated.
 - `src/arithmetic/`: integer and floating representations, exact literals, and
   explicit numeric conversions.
 - `src/runtime/`: C helper templates embedded into generated translation units.
-- `src/syntax.rs`, `src/check.rs`, `src/aggregate.rs`, and
-  `src/initialization.rs`: parsing, type checking, and value analysis.
+- `src/syntax.rs` and `src/aggregate.rs`: parsing and aggregate types.
+- `src/check.rs` and `src/check/`: type checking, statement flow, initialization,
+  and deferred cleanup.
 - `src/c.rs`: C lowering; `project.rs`, `packages.rs`, `config.rs`, `cache.rs`,
   and `toolchain.rs`: source discovery and native build orchestration.
 
@@ -572,6 +573,45 @@ resource payload obligations retain their respective later slices.
 Lowering uses a tag and a C union with naturally aligned payloads. No native tag
 encoding or C ABI is promised. Match selection remains ordinary program control
 flow in both checked and unchecked builds.
+
+## Typed errors and deferred cleanup
+
+`Result<T, E>` has `Result.Ok(value)` and `Result.Err(error)` variants. The
+surrounding binding, parameter, or return type supplies its two type arguments.
+Use `Result.Ok()` for a `void` success value. Match a result locally, return it,
+pass responsibility to another binding or function, or explicitly discard it
+with `_ = result`. A Result binding or aggregate containing results cannot leave
+scope unhandled or overwrite a pending result. Static field and index selections
+track individual results; dynamic selection requires handling or explicitly
+discarding the remaining aggregate. Borrowing alone does not handle a result.
+Propagation cannot abandon an earlier Result-valued operand of a call or
+constructor that has not yet completed; bind and handle that value explicitly.
+The bootstrap conservatively requires newly stored results to be handled before
+a loop repeats; an explicit `break` can carry a result to the code after the loop.
+
+```text
+fn read() -> Result<i32, i32> { return Result.Err(7); }
+fn process() -> Result<i32, i32> {
+    const value = try read();
+    return Result.Ok(value + 1);
+}
+```
+
+`try` extracts success or returns the error from the enclosing function, whose
+error type must match exactly. `defer { ... }` runs on ordinary scope exits;
+`errdefer { ... }` runs when an error leaves a Result-returning function. Both
+run synchronously in reverse registration order across the scopes being left.
+Expression forms such as `defer close();` are also accepted. Names resolve where
+cleanup is registered; reads must be initialized at every exit that runs it.
+Return values are evaluated and saved before cleanup executes.
+
+Cleanup may match fallible operations and store both operation and cleanup
+errors in an explicitly constructed result. It cannot use `try` to escape,
+return from the enclosing function, break an enclosing loop, or suspend.
+Loops inside cleanup may use their own break and continue. Panic invokes the
+non-returning hosted handler with no cleanup unwinding. Result selection,
+propagation, and explicit cleanup remain active with runtime safety checks off.
+Resource ownership and general borrowing are the next implementation slices.
 
 ## Future self-hosting
 

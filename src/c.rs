@@ -117,7 +117,13 @@ fn collect_statements(
         match statement {
             S::Local(_, value) | S::Expression(value) => collect_expression(value, calls, features),
             S::Uninitialized(_, ty) => features.observe(*ty),
-            S::Return(Some(value)) => collect_expression(value, calls, features),
+            S::Return { value, cleanup } => {
+                if let Some(value) = value {
+                    collect_expression(value, calls, features);
+                }
+                collect_statements(&cleanup.normal, calls, features);
+                collect_statements(&cleanup.error, calls, features);
+            }
             S::If(value, yes, no) => {
                 collect_expression(value, calls, features);
                 collect_statements(yes, calls, features);
@@ -167,6 +173,7 @@ fn collect_expression(
             collect_expression(value, calls, features);
         }
         E::Not(value)
+        | E::Discard(value)
         | E::Unary(_, value)
         | E::Repeat(value, _)
         | E::Field(value, _)
@@ -188,6 +195,11 @@ fn collect_expression(
             }
         }
         E::Variant(_, Some(payload)) => collect_expression(payload, calls, features),
+        E::Try(value, result, cleanup) => {
+            features.observe(*result);
+            collect_expression(value, calls, features);
+            collect_statements(cleanup, calls, features);
+        }
         _ => {}
     }
 }
@@ -305,11 +317,31 @@ impl Emitter<'_> {
                     self.line(&format!("{} chalk_v{id} = {expression};", c_type(value.ty)));
                 }
                 S::Uninitialized(id, ty) => self.line(&format!("{} chalk_v{id};", c_type(*ty))),
-                S::Return(value) => {
-                    let expression = value
+                S::Return { value, cleanup } => {
+                    let mut expression = value
                         .as_ref()
                         .map(|value| self.expression(value))
                         .unwrap_or_default();
+                    let has_cleanup = !cleanup.normal.is_empty() || !cleanup.error.is_empty();
+                    if has_cleanup
+                        && let Some(value) = value
+                        && value.ty != Type::Void
+                    {
+                        expression = self.temporary(value.ty, &expression);
+                    }
+                    if has_cleanup
+                        && value.as_ref().is_some_and(|value| {
+                            self.program.types.result_parts(value.ty).is_some()
+                        })
+                    {
+                        self.line(&format!("if ({expression}.tag == 1) {{"));
+                        self.statements(&cleanup.error);
+                        self.line("} else {");
+                        self.statements(&cleanup.normal);
+                        self.line("}");
+                    } else {
+                        self.statements(&cleanup.normal);
+                    }
                     self.line(&format!("return {expression};"));
                 }
                 S::If(condition, yes, no) => {
@@ -375,6 +407,33 @@ impl Emitter<'_> {
 
     fn expression(&mut self, expression: &Expression) -> String {
         match &expression.kind {
+            E::Try(value, result, cleanup) => {
+                let checked = self.expression(value);
+                let checked = self.temporary(value.ty, &checked);
+                self.line(&format!("if ({checked}.tag == 1) {{"));
+                let failure = self.storage(*result);
+                self.line(&format!("{failure}.tag = 1;"));
+                if self.program.types.result_parts(*result).unwrap().1 == Type::Void {
+                    self.line(&format!("{failure}.payload.chalk_empty = 0;"));
+                } else {
+                    self.line(&format!("{failure}.payload.v1 = {checked}.payload.v1;"));
+                }
+                self.statements(cleanup);
+                self.line(&format!("return {failure};"));
+                self.line("}");
+                if expression.ty == Type::Void {
+                    String::new()
+                } else {
+                    format!("{checked}.payload.v0.f0")
+                }
+            }
+            E::Discard(value) => {
+                let value = self.expression(value);
+                if !value.is_empty() {
+                    self.line(&format!("(void)({value});"));
+                }
+                String::new()
+            }
             E::Variant(tag, payload) => {
                 let result = self.storage(expression.ty);
                 self.line(&format!("{result}.tag = {tag};"));

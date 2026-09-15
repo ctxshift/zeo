@@ -5,6 +5,10 @@ use crate::syntax::Visibility;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+mod cleanup;
+mod flow;
+mod statements;
+
 use crate::syntax::{self, Diagnostic, ExpressionKind as E, Result, Statement as S, Token};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,7 +84,10 @@ pub struct Function {
 pub enum Statement {
     Local(usize, Expression),
     Uninitialized(usize, Type),
-    Return(Option<Expression>),
+    Return {
+        value: Option<Expression>,
+        cleanup: ExitCleanup,
+    },
     If(Expression, Vec<Statement>, Vec<Statement>),
     While(Expression, Vec<Statement>),
     Break,
@@ -88,6 +95,12 @@ pub enum Statement {
     Block(Vec<Statement>),
     Expression(Expression),
     Match(Expression, Vec<Arm>),
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub struct ExitCleanup {
+    pub normal: Vec<Statement>,
+    pub error: Vec<Statement>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -126,6 +139,8 @@ pub enum ExpressionKind {
     Borrow(Box<Expression>),
     Deref(Box<Expression>),
     Variant(usize, Option<Box<Expression>>),
+    Try(Box<Expression>, Type, Vec<Statement>),
+    Discard(Box<Expression>),
 }
 
 #[derive(Clone)]
@@ -156,6 +171,20 @@ struct Place {
     dynamic: bool,
 }
 
+struct Loop {
+    locals: usize,
+    cleanup_depth: usize,
+    scope_depth: usize,
+    entry: flow::State,
+}
+
+#[derive(Clone)]
+struct BorrowOrigin {
+    root: usize,
+    /// Dynamic selection retains the root borrow but cannot prove a handled field.
+    path: Option<Vec<usize>>,
+}
+
 struct Checker<'a> {
     project: &'a Project,
     signatures: &'a HashMap<String, Signature>,
@@ -164,13 +193,17 @@ struct Checker<'a> {
     next_local: usize,
     result: Type,
     result_offset: usize,
-    loops: usize,
+    loops: Vec<Loop>,
+    loop_boundary: usize,
     numeric_builtins: bool,
     types: &'a mut crate::aggregate::Types,
     file: usize,
-    initialized: crate::initialization::State,
-    borrowed: HashMap<usize, usize>,
-    loop_locals: Vec<usize>,
+    flow: flow::State,
+    borrowed: HashMap<usize, BorrowOrigin>,
+    cleanups: Vec<Vec<cleanup::Deferred<'a>>>,
+    in_deferred: bool,
+    validating_deferred: bool,
+    result_temporaries: Vec<usize>,
 }
 
 pub fn check(project: &Project) -> std::result::Result<Program, crate::diagnostics::Failure> {
@@ -326,9 +359,12 @@ pub fn check(project: &Project) -> std::result::Result<Program, crate::diagnosti
             let mut checker = Checker {
                 types: &mut types,
                 file,
-                initialized: Default::default(),
+                flow: Default::default(),
                 borrowed: HashMap::new(),
-                loop_locals: Vec::new(),
+                cleanups: Vec::new(),
+                in_deferred: false,
+                validating_deferred: false,
+                result_temporaries: Vec::new(),
                 project,
                 signatures: &visible,
                 forbidden: &forbidden,
@@ -336,7 +372,8 @@ pub fn check(project: &Project) -> std::result::Result<Program, crate::diagnosti
                 next_local: 0,
                 result: signature.result,
                 result_offset: function.result.token.offset,
-                loops: 0,
+                loops: Vec::new(),
+                loop_boundary: 0,
                 numeric_builtins: !source
                     .unit
                     .imports
@@ -346,7 +383,7 @@ pub fn check(project: &Project) -> std::result::Result<Program, crate::diagnosti
             let mut parameters = Vec::new();
             for ((name, token), &ty) in function.parameters.iter().zip(&signature.parameters) {
                 let id = checker.bind(name, ty, false, token.token.offset)?;
-                checker.initialized.initialize(id, &[], ty, checker.types);
+                checker.flow.initialize(id, &[], ty, checker.types);
                 parameters.push((id, ty));
             }
             let (body, returns) = checker.statements(&function.body)?;
@@ -451,6 +488,15 @@ impl Checker<'_> {
                     }
                     fields.push((name, index, ty));
                 }
+                if (0..self.types.children(ty).0).any(|i| {
+                    self.types.contains_result(self.types.child(ty, i))
+                        && !fields.iter().any(|(_, field, _)| *field == i)
+                }) {
+                    return Err(Diagnostic::new(
+                        arm.name.offset,
+                        "pattern must handle or explicitly discard every Result field",
+                    ));
+                }
                 fields
             }
             _ => return Err(invalid()),
@@ -461,7 +507,7 @@ impl Checker<'_> {
                 continue;
             }
             let id = self.bind(name, ty, false, name.offset)?;
-            self.initialized.initialize(id, &[], ty, self.types);
+            self.flow.initialize(id, &[], ty, self.types);
             bindings.push((id, field, ty));
         }
         Ok(bindings)
@@ -520,7 +566,7 @@ impl Checker<'_> {
         let inferred = if name.text == "Option.Some"
             && expected.is_none()
             && args.len() == 1
-            && crate::aggregate::Types::builtin_option(self.project, self.file)
+            && crate::aggregate::Types::builtin_generic(self.project, self.file, "Option")
         {
             let value = self.expression(&args[0])?;
             let ty = self.types.optional(value.ty, name)?;
@@ -583,18 +629,38 @@ impl Checker<'_> {
         }))
     }
 
-    fn reference_origin(&self, value: &Expression) -> Option<usize> {
+    fn reference_origin(&self, value: &Expression) -> Option<BorrowOrigin> {
         match &value.kind {
-            ExpressionKind::Local(id) => self.borrowed.get(id).copied(),
-            ExpressionKind::Borrow(place) => Self::root(place),
+            ExpressionKind::Local(id) => self.borrowed.get(id).cloned(),
+            ExpressionKind::Borrow(place) => Self::borrow_origin(place),
             _ => None,
         }
     }
 
-    fn root(value: &Expression) -> Option<usize> {
+    fn borrow_origin(value: &Expression) -> Option<BorrowOrigin> {
         match &value.kind {
-            ExpressionKind::Local(id) => Some(*id),
-            ExpressionKind::Field(base, _) | ExpressionKind::Index(base, _, _) => Self::root(base),
+            ExpressionKind::Local(id) => Some(BorrowOrigin {
+                root: *id,
+                path: Some(Vec::new()),
+            }),
+            ExpressionKind::Field(base, field) => {
+                let mut origin = Self::borrow_origin(base)?;
+                if let Some(path) = &mut origin.path {
+                    path.push(*field);
+                }
+                Some(origin)
+            }
+            ExpressionKind::Index(base, index, _) => {
+                let mut origin = Self::borrow_origin(base)?;
+                if let ExpressionKind::Integer(value) = &index.kind {
+                    if let Some(path) = &mut origin.path {
+                        path.push(value.parse().ok()?);
+                    }
+                } else {
+                    origin.path = None;
+                }
+                Some(origin)
+            }
             _ => None,
         }
     }
@@ -705,20 +771,23 @@ impl Checker<'_> {
         }
     }
 
-    fn read_place(&mut self, value: &syntax::Expression) -> Result<Expression> {
+    fn read_place(&mut self, value: &syntax::Expression, consume: bool) -> Result<Expression> {
         let Place {
             expression: place,
             binding,
             path,
-            ..
+            dynamic,
         } = self.place(value)?;
-        if !self.initialized.contains(binding.id, &path) {
+        if !self.validating_deferred && !self.flow.contains(binding.id, &path) {
             return Err(Diagnostic::new(
                 value.token.offset,
                 "read or borrow of an uninitialized value or field",
             )
             .end(value.token.end)
             .local(binding.offset, "storage declared here"));
+        }
+        if consume && !dynamic && self.types.contains_result(place.ty) {
+            self.flow.handle_result(binding.id, &path);
         }
         Ok(place)
     }
@@ -830,169 +899,6 @@ impl Checker<'_> {
             .find_map(|scope| scope.get(&name.text).copied())
     }
 
-    fn block(&mut self, statements: &[syntax::Statement]) -> Result<(Vec<Statement>, bool)> {
-        self.scopes.push(HashMap::new());
-        let result = self.statements(statements);
-        for binding in self.scopes.pop().unwrap().values() {
-            self.borrowed.remove(&binding.id);
-        }
-        result
-    }
-
-    fn statements(&mut self, statements: &[syntax::Statement]) -> Result<(Vec<Statement>, bool)> {
-        let mut checked = Vec::new();
-        let mut returns = false;
-        let mut exit_state = None;
-        for statement in statements {
-            let mut exits = false;
-            checked.push(match statement {
-                S::Local {
-                    name,
-                    mutable,
-                    ty,
-                    value,
-                } => {
-                    let expected = ty.as_ref().map(|t| self.types.resolve(self.project, self.file, t)).transpose()?;
-                    let Some(value) = value else {
-                        let expected = expected.ok_or_else(|| Diagnostic::new(name.offset, "uninitialized local requires an explicit type"))?;
-                        self.types.value_type(expected, name)?;
-                        let id = self.bind(name, expected, *mutable, ty.as_ref().unwrap().token.offset)?;
-                        checked.push(Statement::Uninitialized(id, expected));
-                        continue;
-                    };
-                    let value_span = value.span();
-                    let value = self.expression_with(value, expected)?;
-                    if value.ty == Type::Void {
-                        return Err(Diagnostic::new(
-                            name.offset,
-                            "void bindings are not supported",
-                        ));
-                    }
-                    if let Some(token) = ty {
-                        self.require(value.ty, expected.unwrap(), value_span)
-                            .map_err(|e| e.local(token.token.offset, "binding type declared here"))?;
-                    }
-                    let id = self.bind(
-                            name,
-                            value.ty,
-                            *mutable,
-                            ty.as_ref().map_or(name.offset, |token| token.token.offset),
-                        )?;
-                    if self.types.is_reference(value.ty) {
-                        if *mutable { return Err(Diagnostic::new(name.offset, "local shared references must use const until general lifetime checking is available")); }
-                        let root = self.reference_origin(&value).expect("local borrow origin");
-                        self.borrowed.insert(id, root);
-                    }
-                    self.initialized.initialize(id, &[], value.ty, self.types);
-                    Statement::Local(id, value)
-                }
-                S::Return(token, value) => {
-                    let value_span = value
-                        .as_ref()
-                        .map_or(token.offset..token.end, |value| value.span());
-                    let value = value
-                        .as_ref()
-                        .map(|value| self.expression_with(value, Some(self.result)))
-                        .transpose()?;
-                    self.require(
-                        value.as_ref().map_or(Type::Void, |value| value.ty),
-                        self.result,
-                        value_span,
-                    )
-                    .map_err(|e| e.local(self.result_offset, "return type declared here"))?;
-                    exits = true;
-                    Statement::Return(value)
-                }
-                S::If(condition, yes, no) => {
-                    let condition = self.condition(condition)?;
-                    let before = self.initialized.clone();
-                    let (yes, yes_returns) = self.block(yes)?;
-                    let after_yes = self.initialized.clone();
-                    self.initialized = before;
-                    let (no, no_returns) = self.block(no)?;
-                    self.initialized = match (yes_returns, no_returns) {
-                        (true, false) => self.initialized.clone(),
-                        (false, true) => after_yes,
-                        _ => after_yes.merge(&self.initialized),
-                    };
-                    exits = yes_returns && no_returns;
-                    Statement::If(condition, yes, no)
-                }
-                S::While(condition, body) => {
-                    let condition = self.condition(condition)?;
-                    let before = self.initialized.clone();
-                    self.loops += 1;
-                    self.loop_locals.push(self.next_local);
-                    let (body, _) = self.block(body)?;
-                    self.loop_locals.pop();
-                    self.initialized = before.merge(&self.initialized);
-                    self.loops -= 1;
-                    Statement::While(condition, body)
-                }
-                S::Break(token) | S::Continue(token) => {
-                    if self.loops == 0 {
-                        return Err(Diagnostic::new(token.offset, "loop control outside a loop"));
-                    }
-                    exits = true;
-                    if matches!(statement, S::Break(_)) {
-                        Statement::Break
-                    } else {
-                        Statement::Continue
-                    }
-                }
-                S::Block(body) => {
-                    let (body, body_returns) = self.block(body)?;
-                    exits = body_returns;
-                    Statement::Block(body)
-                }
-                S::Match(value, arms) => {
-                    let checked = self.expression(value)?;
-                    let variants = self.types.variants(checked.ty, &value.token)?.len();
-                    let before = self.initialized.clone();
-                    let mut after: Option<crate::initialization::State> = None;
-                    let mut covered = vec![false; variants];
-                    let mut result = Vec::new();
-                    for arm in arms {
-                        self.initialized = before.clone();
-                        self.scopes.push(HashMap::new());
-                        let (tag, payload) = if arm.name.text == "_" { (None, None) }
-                        else {
-                            let (ty, tag, variant) = self.types.variant(self.project, self.file, &arm.name, Some(checked.ty))?
-                                .ok_or_else(|| Diagnostic::new(arm.name.offset, "expected a variant of the matched type"))?;
-                            self.require(ty, checked.ty, arm.name.offset..arm.name.end)?;
-                            (Some(tag), variant.payload)
-                        };
-                        if tag.is_some_and(|tag| covered[tag]) || covered.iter().all(|c| *c) { return Err(Diagnostic::new(arm.name.offset, "unreachable match arm")); }
-                        let bindings = self.pattern_bindings(arm, payload)?;
-                        let guard = arm.guard.as_ref().map(|g| self.condition(g)).transpose()?;
-                        let (body, exits) = self.statements(&arm.body)?;
-                        for binding in self.scopes.pop().unwrap().values() { self.borrowed.remove(&binding.id); }
-                        if !exits { after = Some(after.map_or_else(|| self.initialized.clone(), |state| state.merge(&self.initialized))); }
-                        if guard.is_none() {
-                            if let Some(tag) = tag { covered[tag] = true; } else { covered.fill(true); }
-                        }
-                        result.push(Arm { tag, bindings, guard, body });
-                    }
-                    if covered.iter().any(|c| !c) { return Err(Diagnostic::new(value.token.offset, "non-exhaustive match: cover every variant or add an unguarded fallback").end(value.token.end)); }
-                    exits = after.is_none();
-                    self.initialized = after.unwrap_or(before);
-                    Statement::Match(checked, result)
-                }
-                S::Expression(value) => Statement::Expression(self.expression(value)?),
-            });
-            if exits && !returns {
-                exit_state = Some(self.initialized.clone());
-            }
-            returns |= exits;
-        }
-        // Unreachable syntax is still checked, but cannot establish facts on a
-        // reachable exit (in particular, after break or continue).
-        if let Some(state) = exit_state {
-            self.initialized = state;
-        }
-        Ok((checked, returns))
-    }
-
     fn condition(&mut self, value: &syntax::Expression) -> Result<Expression> {
         let checked = self.expression(value)?;
         self.require(checked.ty, Type::Bool, value.span())?;
@@ -1048,6 +954,9 @@ impl Checker<'_> {
                     None
                 }
             }
+            E::Try(inner) => self
+                .hint(inner)
+                .and_then(|ty| self.types.result_parts(ty).map(|(ty, _)| ty)),
             E::Call(callee, args) => self
                 .signatures
                 .get(&callee.token.text)
@@ -1100,6 +1009,20 @@ impl Checker<'_> {
         value: &syntax::Expression,
         expected: Option<Type>,
     ) -> Result<Expression> {
+        let depth = self.result_temporaries.len();
+        let checked = self.expression_inner(value, expected)?;
+        self.result_temporaries.truncate(depth);
+        if self.types.contains_result(checked.ty) {
+            self.result_temporaries.push(value.token.offset);
+        }
+        Ok(checked)
+    }
+
+    fn expression_inner(
+        &mut self,
+        value: &syntax::Expression,
+        expected: Option<Type>,
+    ) -> Result<Expression> {
         let offset = value.token.offset;
         if matches!(value.kind, E::Name)
             && self
@@ -1124,9 +1047,54 @@ impl Checker<'_> {
             });
         }
         if Self::is_place(value) {
-            return self.read_place(value);
+            return self.read_place(value, true);
         }
         let (ty, kind) = match &value.kind {
+            E::Try(inner) => {
+                if self.in_deferred {
+                    return Err(Diagnostic::new(
+                        offset,
+                        "deferred code must handle errors locally; try cannot propagate",
+                    ));
+                }
+                let inner = self.expression(inner)?;
+                let (ty, error) = self
+                    .types
+                    .result_parts(inner.ty)
+                    .ok_or_else(|| Diagnostic::new(offset, "try requires a Result value"))?;
+                let (_, expected_error) =
+                    self.types.result_parts(self.result).ok_or_else(|| {
+                        Diagnostic::new(offset, "try requires a function returning Result")
+                    })?;
+                self.require(error, expected_error, value.span())?;
+                // The tried Result is handled by this branch. Earlier operands
+                // remain live until their enclosing call/construction executes.
+                self.result_temporaries.pop();
+                if let Some(offset) = self.result_temporaries.first() {
+                    return Err(Diagnostic::new(
+                        *offset,
+                        "unhandled Result temporary on propagation; bind and handle it before evaluating a later try",
+                    ));
+                }
+                let state = self.flow.clone();
+                let cleanup = self.exit_cleanup(0, true)?;
+                self.check_pending_results(0)?;
+                self.flow = state;
+                (
+                    ty,
+                    ExpressionKind::Try(Box::new(inner), self.result, cleanup),
+                )
+            }
+            E::Await(_) => {
+                return Err(Diagnostic::new(
+                    offset,
+                    if self.in_deferred {
+                        "deferred cleanup cannot suspend"
+                    } else {
+                        "await requires the later async slice"
+                    },
+                ));
+            }
             E::Record(name, fields) => {
                 if let Some((ty, tag, variant)) =
                     self.types
@@ -1203,17 +1171,37 @@ impl Checker<'_> {
                 let context = expected
                     .and_then(|ty| self.array_element(ty, &value.token).ok().map(|(ty, _)| ty));
                 let inner = self.expression_with(inner, context)?;
+                if length == 0 && self.types.contains_result(inner.ty) {
+                    return Err(Diagnostic::new(
+                        offset,
+                        "zero-length repetition would discard an unhandled Result",
+                    ));
+                }
                 let ty = self.types.array(inner.ty, length, &value.token)?;
                 (ty, ExpressionKind::Repeat(Box::new(inner), length))
             }
             E::Field(base, token) => {
                 let base = self.expression(base)?;
                 let (index, ty) = self.types.field(self.project, self.file, base.ty, token)?;
+                if (0..self.types.children(base.ty).0)
+                    .any(|i| i != index && self.types.contains_result(self.types.child(base.ty, i)))
+                {
+                    return Err(Diagnostic::new(
+                        offset,
+                        "field selection would discard an unhandled Result; bind the aggregate first",
+                    ));
+                }
                 (ty, ExpressionKind::Field(Box::new(base), index))
             }
             E::Index(base, index) => {
                 let base = self.expression(base)?;
                 let (ty, length) = self.array_element(base.ty, &value.token)?;
+                if length > 1 && self.types.contains_result(ty) {
+                    return Err(Diagnostic::new(
+                        offset,
+                        "index selection would discard an unhandled Result; bind the array first",
+                    ));
+                }
                 let index = self.index(index, length)?;
                 (
                     ty,
@@ -1221,7 +1209,7 @@ impl Checker<'_> {
                 )
             }
             E::Borrow(inner) => {
-                let place = self.read_place(inner)?;
+                let place = self.read_place(inner, false)?;
                 let ty = self.types.reference(place.ty, &value.token)?;
                 (ty, ExpressionKind::Borrow(Box::new(place)))
             }
@@ -1239,7 +1227,14 @@ impl Checker<'_> {
                         "dereference requires a checked reference",
                     ));
                 };
-                (*ty, ExpressionKind::Deref(Box::new(inner)))
+                let ty = *ty;
+                if self.types.contains_result(ty)
+                    && let Some(origin) = self.reference_origin(&inner)
+                    && let Some(path) = origin.path
+                {
+                    self.flow.handle_result(origin.root, &path);
+                }
+                (ty, ExpressionKind::Deref(Box::new(inner)))
             }
             E::Literal => match value.token.text.as_str() {
                 "true" | "false" => (Type::Bool, ExpressionKind::Bool(value.token.text == "true")),
@@ -1304,11 +1299,11 @@ impl Checker<'_> {
                     .or_else(|| if shift { None } else { self.hint(right) })
                     .or(if comparison { None } else { expected });
                 let left = self.expression_with(left, context)?;
-                let before_right = self.initialized.clone();
+                let before_right = self.flow.clone();
                 let right =
                     self.expression_with(right, if shift { None } else { Some(left.ty) })?;
                 if matches!(op.as_str(), "&&" | "||") {
-                    self.initialized = before_right.merge(&self.initialized);
+                    self.flow = before_right.merge(&self.flow);
                 }
                 match op.as_str() {
                     "&&" | "||" => {
@@ -1438,13 +1433,27 @@ impl Checker<'_> {
                 )
             }
             E::Assign(target, value) => {
+                if matches!(target.kind, E::Name)
+                    && target.token.text == "_"
+                    && self.lookup(&target.token).is_none()
+                {
+                    let value = self.expression(value)?;
+                    return Ok(Expression {
+                        ty: Type::Void,
+                        kind: ExpressionKind::Discard(Box::new(value)),
+                    });
+                }
                 let Place {
                     expression: place,
                     binding,
                     path,
                     dynamic,
                 } = self.place(target)?;
-                if self.borrowed.values().any(|root| *root == binding.id) {
+                if self
+                    .borrowed
+                    .values()
+                    .any(|origin| origin.root == binding.id)
+                {
                     return Err(Diagnostic::new(
                         offset,
                         "cannot mutate a value while a shared reference is in scope",
@@ -1458,11 +1467,11 @@ impl Checker<'_> {
                 }
                 if !binding.mutable
                     && (dynamic
-                        || self.initialized.overlaps(binding.id, &path)
+                        || self.flow.overlaps(binding.id, &path)
                         || self
-                            .loop_locals
+                            .loops
                             .last()
-                            .is_some_and(|start| binding.id < *start))
+                            .is_some_and(|frame| binding.id < frame.locals))
                 {
                     return Err(Diagnostic::new(
                         target.token.offset,
@@ -1472,9 +1481,22 @@ impl Checker<'_> {
                 let checked = self.expression_with(value, Some(place.ty))?;
                 self.require(checked.ty, place.ty, value.span())
                     .map_err(|e| e.local(binding.type_offset, "binding type established here"))?;
+                if self
+                    .flow
+                    .has_result(binding.id, &path, binding.ty, self.types)
+                {
+                    return Err(Diagnostic::new(
+                        target.token.offset,
+                        "cannot overwrite an unhandled Result",
+                    )
+                    .local(binding.offset, "Result binding declared here"));
+                }
                 if !dynamic {
-                    self.initialized
+                    self.flow
                         .initialize(binding.id, &path, binding.ty, self.types);
+                } else if self.types.contains_result(place.ty) {
+                    self.flow
+                        .store_result(binding.id, &path, binding.ty, self.types);
                 }
                 (
                     Type::Void,

@@ -95,6 +95,11 @@ pub enum Statement {
     Block(Vec<Statement>),
     Expression(Expression),
     Match(Expression, Vec<Arm>),
+    Defer {
+        token: Token,
+        error_only: bool,
+        body: Vec<Statement>,
+    },
 }
 
 pub struct Expression {
@@ -115,6 +120,9 @@ impl Expression {
             | ExpressionKind::Unary(inner)
             | ExpressionKind::Borrow(inner)
             | ExpressionKind::Deref(inner) => self.token.offset..inner.span().end,
+            ExpressionKind::Try(inner) | ExpressionKind::Await(inner) => {
+                self.token.offset..inner.span().end
+            }
             _ => self.token.offset..self.token.end,
         }
     }
@@ -137,6 +145,8 @@ pub enum ExpressionKind {
     Index(Box<Expression>, Box<Expression>),
     Borrow(Box<Expression>),
     Deref(Box<Expression>),
+    Try(Box<Expression>),
+    Await(Box<Expression>),
 }
 
 pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
@@ -526,6 +536,22 @@ impl Parser {
 
     fn statement(&mut self) -> Result<Statement> {
         Ok(match self.tokens[self.index].text.as_str() {
+            "defer" | "errdefer" => {
+                let token = self.take();
+                let error_only = token.text == "errdefer";
+                let body = if self.at("{") {
+                    self.block()?
+                } else {
+                    let value = self.expression(0)?;
+                    self.expect(";")?;
+                    vec![Statement::Expression(value)]
+                };
+                Statement::Defer {
+                    token,
+                    error_only,
+                    body,
+                }
+            }
             "const" | "var" => {
                 let mutable = self.take().text == "var";
                 let name = self.name()?;
@@ -695,6 +721,14 @@ impl Parser {
     fn prefix(&mut self) -> Result<Expression> {
         let token = self.take();
         let mut expression = match token.text.as_str() {
+            "try" => Expression {
+                token,
+                kind: ExpressionKind::Try(Box::new(self.prefix()?)),
+            },
+            "await" => Expression {
+                token,
+                kind: ExpressionKind::Await(Box::new(self.prefix()?)),
+            },
             "&" => Expression {
                 token,
                 kind: ExpressionKind::Borrow(Box::new(self.prefix()?)),
