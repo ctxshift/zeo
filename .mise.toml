@@ -1,2 +1,18 @@
 [tools]
 "github:ctxshift/bees" = "0.4.0"
+
+[tasks.fmt]
+description = "Format all Rust code"
+run = "cargo fmt --all"
+
+[tasks."fmt:check"]
+description = "Check Rust formatting without changing files"
+run = "cargo fmt --all -- --check"
+
+[tasks.clippy]
+description = "Lint all Rust targets and features, denying warnings"
+run = "cargo clippy --locked --workspace --all-targets --all-features -- -D warnings"
+
+[tasks.precommit]
+description = "Check Rust formatting and Clippy before committing"
+depends = ["fmt:check", "clippy"]

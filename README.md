@@ -48,6 +48,25 @@ and libraries. Generated C checks for a host with a C `int` that can represent
 `i32`. MSVC and GCC have been exercised end to end; Clang and other targets
 remain unvalidated.
 
+## Rust development checks
+
+Run the checks before committing:
+
+```sh
+mise run precommit
+```
+
+This checks formatting with `cargo fmt --all -- --check` and runs
+`cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`.
+Both checks must pass. Clippy covers the compiler and test code; warnings fail
+the task. Rustfmt and Clippy are included in the pinned `rust-toolchain.toml`,
+so contributors use the same versions and the default Rust formatting and lint
+rules. The checks do not rewrite source files or update `Cargo.lock`.
+
+Use `mise run fmt` to apply formatting, or `mise run fmt:check` and
+`mise run clippy` to run either check individually. Run `cargo test --locked`
+separately in the configured C toolchain environment for the end-to-end tests.
+
 ## Build and run
 
 From the repository root, in the configured toolchain environment:
