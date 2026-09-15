@@ -539,6 +539,32 @@ Limits apply across evaluations in a compilation:
 A zero limit disables evaluation by making it fail immediately. Limit failures
 produce a source diagnostic and publish no successful checked result or executable.
 
+### Reflected schemas and record generation
+
+A schema is a compile-time list of named, typed record fields. It carries no
+runtime metadata. `reflect.fields(Type)` inspects a concrete record in the
+schema declaration's scope; every reflected field must be visible there.
+`reflect.select(schema, field)` selects a named field, and `reflect.record(schema)`
+constructs a new nominal record declaration:
+
+```text
+struct Source { x: i32, y: i32 }
+schema Shape = reflect.fields(Source);
+comptime struct Generated = reflect.record(Shape);
+```
+
+Generated fields are public, retain their concrete types, and use ordinary
+construction, layout, ownership, and field-access checks. Resource classification
+is preserved, including when selecting a subset of fields. Forward dependencies
+are resolved before checking; cyclic generators are errors.
+
+A defining module may intentionally export a `pub schema` for selected private
+fields. Consumers use that authorized schema through their import; direct
+reflection of the original private fields is still rejected. These generators
+operate on typed declarations, never source-text macros. Ordinary generic
+functions still cannot inspect unknown fields of unconstrained parameters.
+Reflection uses the configured execution budgets and a dependency-depth limit.
+
 ## Constrained generic functions
 
 Ordinary generic functions declare their required operations through interfaces.

@@ -1053,3 +1053,191 @@ fn main() -> i32 {
         String::from_utf8_lossy(&bad.stderr)
     );
 }
+
+#[test]
+fn generates_records_from_authorized_schemas() {
+    let workspace = Workspace::new();
+    let output = workspace.compile(
+        r#"
+struct Source { x: i32, y: i32 }
+schema Shape = reflect.fields(Source);
+comptime struct Generated = reflect.record(Shape);
+fn main() -> i32 {
+    const value = new Generated { x: 19, y: 23 };
+    return value.x + value.y;
+}
+"#,
+        "build",
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        Command::new(workspace.0.join("out.exe"))
+            .status()
+            .unwrap()
+            .code(),
+        Some(42)
+    );
+}
+
+#[test]
+fn keeps_reflection_at_the_defining_scope_and_checks_generated_fields() {
+    let workspace = Workspace::new();
+    std::fs::create_dir(workspace.0.join("model")).unwrap();
+    std::fs::write(workspace.0.join("model/lib.lang"), "pub struct Secret { private value: i32, private other: bool } pub schema Public = reflect.select(reflect.fields(Secret), value);").unwrap();
+    let source = workspace.0.join("main.lang");
+    let compile = |body: &str| {
+        std::fs::write(&source, body).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("build")
+            .arg(&workspace.0)
+            .arg("-o")
+            .arg(workspace.0.join("out.exe"))
+            .output()
+            .unwrap()
+    };
+    let output = compile(
+        "use model; comptime struct View = reflect.record(model.Public); fn main() -> i32 { const value = new View { value: 42 }; return value.value; }",
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        Command::new(workspace.0.join("out.exe"))
+            .status()
+            .unwrap()
+            .code(),
+        Some(42)
+    );
+    for (body, expected) in [
+        (
+            "use model; comptime struct View = reflect.record(reflect.fields(model.Secret)); fn main() -> i32 { return 0; }",
+            "not visible",
+        ),
+        (
+            "use model; comptime struct View = reflect.record(model.Public); fn main() -> i32 { const value = new View { value: true }; return 0; }",
+            "expected i32",
+        ),
+        (
+            "use model; schema Missing = reflect.select(model.Public, other); fn main() -> i32 { return 0; }",
+            "unknown schema field",
+        ),
+        (
+            "schema A = B; schema B = A; fn main() -> i32 { return 0; }",
+            "cyclic",
+        ),
+        (
+            "struct Source { x: i32 } schema A = reflect.fields(Source); schema A = reflect.fields(Source); fn main() -> i32 { return 0; }",
+            "duplicate schema",
+        ),
+        (
+            "struct Source { x: i32 } comptime struct View = reflect.record(reflect.fields(Source)); fn bad<T>(value: &T) -> i32 { return (*value).x; } fn main() -> i32 { return 0; }",
+            "field",
+        ),
+    ] {
+        let output = compile(body);
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && error.contains(expected),
+            "expected {expected}: {error}"
+        );
+    }
+}
+
+#[test]
+fn resolves_forward_generators_and_preserves_nested_types() {
+    let workspace = Workspace::new();
+    let output = workspace.compile(
+        r#"
+struct Inner { value: i32 }
+struct Source { inner: Inner }
+schema Shape = reflect.fields(Intermediate);
+comptime struct Final = reflect.record(Shape);
+comptime struct Intermediate = reflect.record(reflect.fields(Source));
+fn identity<T>(value: T) -> T { return move value; }
+fn main() -> i32 {
+    const value = identity::<Final>(new Final { inner: new Inner { value: 42 } });
+    return value.inner.value;
+}
+"#,
+        "build",
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        Command::new(workspace.0.join("out.exe"))
+            .status()
+            .unwrap()
+            .code(),
+        Some(42)
+    );
+}
+
+#[test]
+fn resolves_nested_generator_dependencies_and_bounds_schema_copies() {
+    let workspace = Workspace::new();
+    let nested = workspace.compile("struct Seed { x: i32 } struct Source { inner: Generated } schema S = reflect.fields(Source); comptime struct Generated = reflect.record(reflect.fields(Seed)); comptime struct View = reflect.record(S); fn main() -> i32 { const value = new View { inner: new Generated { x: 42 } }; return value.inner.x; }", "emit-c");
+    assert!(
+        nested.status.success(),
+        "{}",
+        String::from_utf8_lossy(&nested.stderr)
+    );
+    let fields = (0..20)
+        .map(|i| format!("field{i}: i32"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let source = workspace.0.join("large.lang");
+    std::fs::write(&source, format!("struct Source {{ {fields} }} schema S = reflect.fields(Source); comptime struct A = reflect.record(S); comptime struct B = reflect.record(S); fn main() -> i32 {{ return 0; }}")).unwrap();
+    let limited = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .arg("emit-c")
+        .arg(source)
+        .arg("-o")
+        .arg(workspace.0.join("large.c"))
+        .args(["--comptime-memory", "71680"])
+        .output()
+        .unwrap();
+    assert!(
+        !limited.status.success()
+            && String::from_utf8_lossy(&limited.stderr).contains("reflection execution limit"),
+        "{}",
+        String::from_utf8_lossy(&limited.stderr)
+    );
+}
+
+#[test]
+fn bounds_work_while_resolving_shared_type_dependencies() {
+    let workspace = Workspace::new();
+    let mut source = String::from("struct T0 { value: i32 }\n");
+    for i in 1..=10 {
+        source.push_str(&format!(
+            "struct T{i} {{ left: T{}, right: T{} }}\n",
+            i - 1,
+            i - 1
+        ));
+    }
+    source.push_str("schema Shape = reflect.fields(T10); fn main() -> i32 { return 0; }");
+    let input = workspace.0.join("main.lang");
+    std::fs::write(&input, source).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .arg("emit-c")
+        .arg(input)
+        .arg("-o")
+        .arg(workspace.0.join("out.c"))
+        .args(["--comptime-steps", "20"])
+        .output()
+        .unwrap();
+    assert!(
+        !output.status.success()
+            && String::from_utf8_lossy(&output.stderr).contains("reflection execution limit"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

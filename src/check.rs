@@ -237,12 +237,9 @@ struct Checker<'a> {
 }
 
 pub fn check(project: &Project) -> std::result::Result<Program, crate::diagnostics::Failure> {
-    let expanded = crate::generics::expand(project)?;
-    let mut program = if let Some(expanded) = expanded {
-        check_expanded(&expanded.project, expanded.types)?
-    } else {
-        check_expanded(project, crate::aggregate::Types::default())?
-    };
+    let (reflected, types) = crate::reflection::expand(project)?;
+    let expanded = crate::generics::expand(&reflected, types)?;
+    let mut program = check_expanded(&expanded.project, expanded.types)?;
     crate::comptime::evaluate(&mut program, project)?;
     Ok(program)
 }

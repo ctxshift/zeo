@@ -2,7 +2,7 @@
 use crate::aggregate::Types;
 use crate::check::Type;
 use crate::diagnostics::Failure;
-use crate::project::Project;
+use crate::project::{Project, visible};
 use crate::syntax::{
     self, Diagnostic, Expression, ExpressionKind as E, Function, GenericArgument as A,
     GenericParameter as P, Result, Statement as S, Token, TypeExpr, TypeKind, Visibility,
@@ -57,15 +57,18 @@ pub struct Expanded {
     pub types: Types,
 }
 
-pub fn expand(project: &Project) -> std::result::Result<Option<Expanded>, Failure> {
+pub fn expand(project: &Project, types: Types) -> std::result::Result<Expanded, Failure> {
     if project.sources.iter().all(|source| {
         source.unit.interfaces.is_empty()
             && source.unit.implementations.is_empty()
             && source.unit.functions.iter().all(|f| f.generics.is_empty())
     }) {
-        return Ok(None);
+        return Ok(Expanded {
+            project: project.clone(),
+            types,
+        });
     }
-    let mut expansion = Expansion::new(project)?;
+    let mut expansion = Expansion::new(project, types)?;
     expansion.validate_templates()?;
     let functions: Vec<_> = expansion
         .project
@@ -88,31 +91,10 @@ pub fn expand(project: &Project) -> std::result::Result<Option<Expanded>, Failur
             .functions
             .push(function);
     }
-    Ok(Some(Expanded {
+    Ok(Expanded {
         project: expansion.project,
         types: expansion.types,
-    }))
-}
-
-fn visible(
-    project: &Project,
-    caller: usize,
-    owner: usize,
-    name: &Token,
-    visibility: Visibility,
-    requested: &str,
-) -> bool {
-    let source = &project.sources[caller];
-    let target = &project.sources[owner];
-    if let Some((alias, item)) = requested.split_once('.') {
-        visibility == Visibility::Public
-            && item == name.text
-            && source.imports.get(alias) == Some(&target.module)
-    } else {
-        requested == name.text
-            && source.module == target.module
-            && (visibility != Visibility::Private || caller == owner)
-    }
+    })
 }
 
 fn renamed(token: &Token, text: String) -> Token {
@@ -123,10 +105,10 @@ fn renamed(token: &Token, text: String) -> Token {
 }
 
 impl Expansion {
-    fn new(project: &Project) -> std::result::Result<Self, Failure> {
+    fn new(project: &Project, types: Types) -> std::result::Result<Self, Failure> {
         let mut expansion = Self {
             project: project.clone(),
-            types: Types::default(),
+            types,
             templates: Vec::new(),
             interfaces: Vec::new(),
             implementations: Vec::new(),

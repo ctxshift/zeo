@@ -250,3 +250,24 @@ fn module_key(package: &str, module: &str) -> String {
         format!("{package}:{module}")
     }
 }
+
+pub fn visible(
+    project: &Project,
+    caller: usize,
+    owner: usize,
+    name: &syntax::Token,
+    visibility: syntax::Visibility,
+    requested: &str,
+) -> bool {
+    let source = &project.sources[caller];
+    let target = &project.sources[owner];
+    if let Some((alias, item)) = requested.split_once('.') {
+        visibility == syntax::Visibility::Public
+            && item == name.text
+            && source.imports.get(alias) == Some(&target.module)
+    } else {
+        requested == name.text
+            && source.module == target.module
+            && (visibility != syntax::Visibility::Private || caller == owner)
+    }
+}

@@ -156,6 +156,15 @@ pub struct Unit {
     pub interfaces: Vec<Interface>,
     pub implementations: Vec<Implementation>,
     pub methods: Vec<Method>,
+    pub schemas: Vec<Generator>,
+    pub generated_records: Vec<Generator>,
+}
+
+#[derive(Clone)]
+pub struct Generator {
+    pub name: Token,
+    pub visibility: Visibility,
+    pub expression: Expression,
 }
 
 #[derive(Clone)]
@@ -247,6 +256,8 @@ pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
     let mut enumerations = Vec::new();
     let mut interfaces = Vec::new();
     let mut implementations = Vec::new();
+    let mut schemas = Vec::new();
+    let mut generated_records = Vec::new();
     let mut errors = Vec::new();
     while !parser.at("") {
         let start = parser.index;
@@ -277,6 +288,27 @@ pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
             } else {
                 Visibility::Module
             };
+            if parser.at("schema") || parser.at("comptime") {
+                let schema = parser.take().text == "schema";
+                if !schema {
+                    parser.expect("struct")?;
+                }
+                let name = parser.name()?;
+                parser.expect("=")?;
+                let expression = parser.expression(0)?;
+                parser.expect(";")?;
+                let generator = Generator {
+                    name,
+                    visibility,
+                    expression,
+                };
+                if schema {
+                    schemas.push(generator);
+                } else {
+                    generated_records.push(generator);
+                }
+                return Ok(());
+            }
             if parser.at("struct") || parser.at("resource") {
                 let resource = parser.at("resource");
                 if resource {
@@ -414,6 +446,8 @@ pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
             interfaces,
             implementations,
             methods: Vec::new(),
+            schemas,
+            generated_records,
         })
     } else {
         Err(errors)

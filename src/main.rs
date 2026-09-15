@@ -11,6 +11,7 @@ mod generics;
 mod memory;
 mod packages;
 mod project;
+mod reflection;
 mod syntax;
 mod toolchain;
 
