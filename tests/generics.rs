@@ -597,3 +597,139 @@ fn main() -> i32 {
         Some(42)
     );
 }
+
+#[test]
+fn resolves_receiver_methods_and_qualified_ambiguity() {
+    let workspace = Workspace::new();
+    let result = workspace.compile(
+        r#"
+interface Left { fn read(value: &Self) -> i32; }
+interface Right { fn read(value: &Self) -> i32; }
+struct A { value: i32 }
+struct B { value: i32 }
+impl Left for A { fn read(value: &Self) -> i32 { return (*value).value; } }
+impl Right for A { fn read(value: &Self) -> i32 { return 100; } }
+impl Left for B { fn read(value: &Self) -> i32 { return (*value).value; } }
+fn choose<T: Left + Right>(value: &T) -> i32 { return T.Left.read(value); }
+fn read<T: Left>(value: &T) -> i32 { return value.read(); }
+fn main() -> i32 {
+    const a = new A { value: 19 };
+    const b = new B { value: 23 };
+    if Left.read::<A>(&a) != read::<A>(&a) { return 1; }
+    return choose::<A>(&a) + (&b).read();
+}
+"#,
+        "build",
+    );
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        Command::new(workspace.0.join("out.exe"))
+            .status()
+            .unwrap()
+            .code(),
+        Some(42)
+    );
+}
+
+#[test]
+fn binds_operators_to_interfaces_before_specialization() {
+    let workspace = Workspace::new();
+    let result = workspace.compile(r#"
+interface Add { fn add(left: Self, right: Self) -> Self; }
+impl Add for i32 { fn add(left: Self, right: Self) -> Self { return left + right + 1; } }
+struct Value { number: i32 }
+impl Add for Value {
+    fn add(left: Self, right: Self) -> Self { return new Value { number: left.number + right.number }; }
+}
+fn sum<T: Add>(left: T, right: T) -> T { return move left + move right; }
+fn both<T: Add>(left: T, right: T, ordinary: i32) -> (T, i32) {
+    return (move left + move right, ordinary + 1);
+}
+fn main() -> i32 {
+    const value = sum::<Value>(new Value { number: 20 }, new Value { number: 22 });
+    if value.number != 42 { return 1; }
+    const pair = both::<i32>(19, 21, 0);
+    return pair.0 + pair.1;
+}
+"#, "build");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        Command::new(workspace.0.join("out.exe"))
+            .status()
+            .unwrap()
+            .code(),
+        Some(42)
+    );
+}
+
+#[test]
+fn rejects_ambiguous_methods_and_overload_selection() {
+    for (source, expected) in [
+        (
+            "interface L { fn read(value: &Self) -> i32; } interface R { fn read(value: &Self) -> i32; } fn bad<T: L + R>(value: &T) -> i32 { return T.read(value); } fn main() -> i32 { return 0; }",
+            "ambiguous interface method",
+        ),
+        (
+            "interface L { fn read(value: &Self) -> i32; } interface R { fn read(value: &Self) -> i32; } impl L for i32 { fn read(value: &Self) -> i32 { return *value; } } impl R for i32 { fn read(value: &Self) -> i32 { return *value; } } fn main() -> i32 { const x = 0; return (&x).read(); }",
+            "ambiguous interface method",
+        ),
+        (
+            "interface I {} fn choose(value: i32) -> i32 { return value; } fn choose(value: bool) -> bool { return value; } fn main() -> i32 { return 0; }",
+            "one signature",
+        ),
+        (
+            "interface Add { fn add(left: &Self, right: &Self) -> i32; } fn main() -> i32 { return 0; }",
+            "Add requires",
+        ),
+        (
+            "interface Read { fn read(value: &Self) -> i32; } impl Read for i32 { fn read(value: &Self) -> i32 { return *value; } } fn main() -> i32 { const x = 1; return x.read(); }",
+            "expected",
+        ),
+    ] {
+        let workspace = Workspace::new();
+        let result = workspace.compile(source, "emit-c");
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && error.contains(expected),
+            "expected {expected}: {error}"
+        );
+    }
+}
+
+#[test]
+fn resolves_chained_method_results_without_repeating_calls() {
+    let workspace = Workspace::new();
+    let result = workspace.compile(
+        r#"
+interface Advance { fn advance(value: Self) -> Self; fn finish(value: Self) -> i32; }
+struct Value { number: i32 }
+impl Advance for Value {
+    fn advance(value: Self) -> Self { return new Value { number: value.number + 1 }; }
+    fn finish(value: Self) -> i32 { return value.number; }
+}
+fn chain<T: Advance>(value: T) -> i32 { return (move value).advance().advance().finish(); }
+fn main() -> i32 { return chain::<Value>(new Value { number: 40 }); }
+"#,
+        "build",
+    );
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        Command::new(workspace.0.join("out.exe"))
+            .status()
+            .unwrap()
+            .code(),
+        Some(42)
+    );
+}

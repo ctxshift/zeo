@@ -11,6 +11,7 @@ mod flow;
 mod lifetimes;
 mod liveness;
 mod memory;
+mod methods;
 mod ownership;
 mod region;
 mod region_owners;
@@ -74,6 +75,14 @@ pub struct Program {
     pub types: crate::aggregate::Types,
     pub functions: Vec<Function>,
     pub main: usize,
+    #[serde(skip)]
+    pub dispatch_bindings: HashMap<(usize, usize), DispatchBinding>,
+}
+
+#[derive(Clone)]
+pub struct DispatchBinding {
+    pub method: String,
+    pub receiver: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -193,6 +202,8 @@ struct Loop {
 }
 
 struct Checker<'a> {
+    methods: Vec<syntax::Method>,
+    dispatch_bindings: &'a mut HashMap<(usize, usize), DispatchBinding>,
     project: &'a Project,
     signatures: &'a HashMap<String, Signature>,
     forbidden: &'a HashMap<String, (String, usize, usize, String)>,
@@ -348,6 +359,7 @@ pub(crate) fn check_expanded(
         );
     }
     let mut checked = Vec::new();
+    let mut dispatch_bindings = HashMap::new();
     for &(file, function) in &declarations {
         let source = &project.sources[file];
         let mut visible = HashMap::new();
@@ -378,9 +390,28 @@ pub(crate) fn check_expanded(
                 }
             }
         }
+        let methods: Vec<_> = function
+            .methods
+            .iter()
+            .chain(&source.unit.methods)
+            .cloned()
+            .collect();
+        for method in &methods {
+            if let Some((id, _)) = declarations
+                .iter()
+                .enumerate()
+                .find(|(_, (file, function))| {
+                    *file == method.target.0 && function.name.text == method.target.1
+                })
+            {
+                visible.insert(method.target.1.clone(), signatures[id].clone());
+            }
+        }
         let signature = &visible[&function.name.text];
         let body = (|| -> Result<Function> {
             let mut checker = Checker {
+                methods: methods.clone(),
+                dispatch_bindings: &mut dispatch_bindings,
                 types: &mut types,
                 file,
                 flow: Default::default(),
@@ -481,6 +512,7 @@ pub(crate) fn check_expanded(
         types,
         functions: checked,
         main,
+        dispatch_bindings,
     })
 }
 
@@ -1115,6 +1147,23 @@ impl Checker<'_> {
         expected: Option<Type>,
     ) -> Result<Expression> {
         let offset = value.token.offset;
+        if let E::Call(callee, arguments) = &value.kind {
+            if let Some(name) = callee.token.text.strip_prefix("arena.") {
+                return self.region_operation(true, name, arguments, &value.token);
+            }
+            if let Some(name) = callee.token.text.strip_prefix("region.") {
+                return self.region_operation(false, name, arguments, &value.token);
+            }
+            if let Some(name) = callee.token.text.strip_prefix("mem.") {
+                return self.memory_operation(name, arguments, &value.token);
+            }
+        }
+        if let Some(call) = self.method_call(value)? {
+            return self.expression_inner(&call, expected);
+        }
+        if let Some(call) = self.operator_call(value)? {
+            return self.expression_inner(&call, expected);
+        }
         if matches!(value.kind, E::Name)
             && self
                 .lookup(&Token {
@@ -1463,15 +1512,6 @@ impl Checker<'_> {
                 )
             }
             E::Call(callee, arguments) => {
-                if let Some(name) = callee.token.text.strip_prefix("arena.") {
-                    return self.region_operation(true, name, arguments, &value.token);
-                }
-                if let Some(name) = callee.token.text.strip_prefix("region.") {
-                    return self.region_operation(false, name, arguments, &value.token);
-                }
-                if let Some(name) = callee.token.text.strip_prefix("mem.") {
-                    return self.memory_operation(name, arguments, &value.token);
-                }
                 if !matches!(callee.kind, E::Name)
                     || self
                         .lookup(&Token {

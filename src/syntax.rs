@@ -20,6 +20,18 @@ pub struct Function {
     pub outlives: Vec<(Token, Token)>,
     pub generics: Vec<GenericParameter>,
     pub signature_only: bool,
+    pub methods: Vec<Method>,
+}
+
+#[derive(Clone)]
+pub struct Method {
+    pub interface: usize,
+    pub receiver: crate::check::Type,
+    pub name: String,
+    pub target: (usize, String),
+    pub qualification: String,
+    pub binding: Option<String>,
+    pub operator: Option<String>,
 }
 
 #[derive(Clone)]
@@ -143,6 +155,7 @@ pub struct Unit {
     pub enumerations: Vec<Enumeration>,
     pub interfaces: Vec<Interface>,
     pub implementations: Vec<Implementation>,
+    pub methods: Vec<Method>,
 }
 
 #[derive(Clone)]
@@ -400,6 +413,7 @@ pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
             enumerations,
             interfaces,
             implementations,
+            methods: Vec::new(),
         })
     } else {
         Err(errors)
@@ -626,6 +640,7 @@ impl Parser {
             outlives,
             generics,
             signature_only,
+            methods: Vec::new(),
         })
     }
 

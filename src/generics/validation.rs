@@ -10,6 +10,7 @@ impl Expansion {
             implementations: self.implementations.clone(),
             specializations: HashMap::new(),
             abstract_mode: true,
+            bindings: HashMap::new(),
         };
         for source in &mut abstracted.project.sources {
             for function in &mut source.unit.functions {
@@ -87,7 +88,8 @@ impl Expansion {
             })();
             result.map_err(|e| self.project.sources[*file].diagnostic(e))?;
         }
-        crate::check::check_expanded(&abstracted.project, abstracted.types)?;
+        let program = crate::check::check_expanded(&abstracted.project, abstracted.types)?;
+        self.bindings = program.dispatch_bindings;
         Ok(())
     }
 }

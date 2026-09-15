@@ -1,6 +1,49 @@
 use super::*;
 
 impl Expansion {
+    pub(super) fn qualified_method(
+        &mut self,
+        file: usize,
+        target: &Token,
+        arguments: &[A],
+        env: &Environment,
+    ) -> Result<Option<String>> {
+        let Some((interface_name, method)) = target.text.rsplit_once('.') else {
+            return Ok(None);
+        };
+        let Ok(interface) = self.interface(file, &renamed(target, interface_name.into())) else {
+            return Ok(None);
+        };
+        let [A::Type(ty)] = arguments else {
+            return Err(Diagnostic::new(
+                target.offset,
+                "qualified interface method expects one explicit type argument",
+            ));
+        };
+        let mut ty = ty.clone();
+        rewrite::ty(&mut ty, env);
+        let ty = self.types.resolve(&self.project, file, &ty)?;
+        let selected = if self.abstract_mode && env.bounds.contains(&(ty, interface)) {
+            env.candidates
+                .iter()
+                .find(|m| m.receiver == ty && m.interface == interface && m.name == method)
+                .map(|m| m.target.clone())
+        } else {
+            self.implementations
+                .iter()
+                .find(|i| i.interface == interface && i.ty == ty)
+                .and_then(|i| i.methods.get(method))
+                .cloned()
+        }
+        .ok_or_else(|| {
+            Diagnostic::new(
+                target.offset,
+                "type does not provide the qualified interface method",
+            )
+        })?;
+        Ok(Some(self.qualify(file, selected.0, &selected.1, target)))
+    }
+
     pub(super) fn implementation(
         &mut self,
         file: usize,
@@ -26,6 +69,7 @@ impl Expansion {
             methods: BTreeMap::new(),
             types: BTreeMap::new(),
             constants: BTreeMap::new(),
+            candidates: Vec::new(),
         };
         let mut env = Environment::default();
         env.types.insert(
@@ -199,6 +243,16 @@ impl Expansion {
             let name = self.implementation_name(interface, ty, &method.name.text);
             actual.name.text.clone_from(&name);
             actual.visibility = Visibility::Public;
+            if let Some(candidate) = receiver_method(
+                method,
+                ty,
+                owner,
+                &name,
+                &contract.declaration.name.text,
+                interface,
+            ) {
+                implementation.candidates.push(candidate);
+            }
             self.project.sources[owner].unit.functions.push(actual);
             implementation
                 .methods
@@ -288,7 +342,14 @@ impl Expansion {
                     .any(|(owner, name)| *owner == file && *name == function.name.text)
             })
             .map_or_else(Environment::default, |implementation| {
-                implementation.environment("Self", &function.name)
+                let mut env = implementation.environment("Self", &function.name);
+                for candidate in &env.candidates {
+                    env.methods.insert(
+                        format!("Self.{}", candidate.qualification),
+                        candidate.target.clone(),
+                    );
+                }
+                env
             })
     }
 
@@ -370,6 +431,23 @@ impl Expansion {
                 format!("Self.{}", method.name.text),
                 (file, required.name.text.clone()),
             );
+            if let TypeKind::Resolved(ty) = self_type.kind
+                && let Some(mut candidate) = receiver_method(
+                    method,
+                    ty,
+                    file,
+                    &required.name.text,
+                    &contract.declaration.name.text,
+                    interface,
+                )
+            {
+                candidate.binding = Some(format!("Self.{}", candidate.qualification));
+                env.methods.insert(
+                    format!("Self.{}", candidate.qualification),
+                    candidate.target.clone(),
+                );
+                env.candidates.push(candidate);
+            }
             self.project.sources[file].unit.functions.push(required);
         }
         if defaults {
@@ -389,7 +467,10 @@ impl Expansion {
 
 impl Implementation {
     pub(super) fn environment(&self, prefix: &str, token: &Token) -> Environment {
-        let mut env = Environment::default();
+        let mut env = Environment {
+            candidates: self.candidates.clone(),
+            ..Environment::default()
+        };
         env.types.insert(
             prefix.into(),
             TypeExpr {
@@ -429,15 +510,15 @@ pub(super) fn merge_contract(
         }
     }
     for (name, method) in contract.methods {
-        if env
-            .methods
-            .insert(name.replacen("Self.", &format!("{prefix}."), 1), method)
-            .is_some()
-        {
-            return Err(Diagnostic::new(
-                token.offset,
-                "ambiguous interface method requires qualification",
-            ));
+        let suffix = name.strip_prefix("Self.").unwrap_or(&name);
+        if suffix.contains('.') {
+            continue;
+        }
+        let plain = format!("{prefix}.{suffix}");
+        env.methods
+            .insert(format!("{prefix}.{}.{suffix}", token.text), method.clone());
+        if env.methods.insert(plain.clone(), method).is_some() {
+            env.ambiguous.insert(plain);
         }
     }
     for (name, constant) in contract.constants {
@@ -452,7 +533,62 @@ pub(super) fn merge_contract(
             ));
         }
     }
+    for mut candidate in contract.candidates {
+        candidate.binding = Some(format!("{prefix}.{}.{}", token.text, candidate.name));
+        env.candidates.push(candidate);
+    }
     Ok(())
+}
+
+impl Expansion {
+    pub(super) fn install_methods(&mut self) -> std::result::Result<(), Failure> {
+        for file in 0..self.project.sources.len() {
+            let source = &self.project.sources[file];
+            let mut methods = Vec::new();
+            for implementation in &self.implementations {
+                let interface = &self.interfaces[implementation.interface];
+                let owner = &self.project.sources[interface.file];
+                let visible = if source.module == owner.module {
+                    interface.declaration.visibility != Visibility::Private
+                        || interface.file == file
+                } else {
+                    interface.declaration.visibility == Visibility::Public
+                        && source.imports.values().any(|m| *m == owner.module)
+                };
+                if visible {
+                    methods.extend(implementation.candidates.clone());
+                }
+            }
+            self.project.sources[file].unit.methods = methods;
+        }
+        Ok(())
+    }
+}
+
+fn receiver_method(
+    method: &Function,
+    receiver: Type,
+    file: usize,
+    target: &str,
+    interface: &str,
+    interface_id: usize,
+) -> Option<syntax::Method> {
+    let mut first = &method.parameters.first()?.1;
+    if let TypeKind::Reference { inner, .. } = &first.kind {
+        first = inner;
+    }
+    if !matches!(first.kind, TypeKind::Name) || first.token.text != "Self" {
+        return None;
+    }
+    Some(syntax::Method {
+        interface: interface_id,
+        receiver,
+        name: method.name.text.clone(),
+        target: (file, target.into()),
+        qualification: format!("{interface}.{}", method.name.text),
+        binding: None,
+        operator: (interface == "Add" && method.name.text == "add").then(|| "+".into()),
+    })
 }
 
 fn constant_function(
@@ -473,5 +609,6 @@ fn constant_function(
         lifetimes: Vec::new(),
         outlives: Vec::new(),
         generics: Vec::new(),
+        methods: Vec::new(),
     }
 }

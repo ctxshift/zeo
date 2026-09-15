@@ -533,10 +533,30 @@ supported and are inferred at calls.
 
 The initial subset supports function templates and concrete implementations.
 Generic record declarations, generic implementations, generic interface methods,
-operator interfaces, arbitrary comptime expressions, and value-dependent
+arbitrary comptime expressions and value-dependent
 types remain outside this subset. Comptime parameters keep their declared types
 inside specialized bodies. Generic-parameter shadowing is rejected, and each
 compilation is limited to 256 concrete specializations.
+
+### Methods and operators
+
+A method whose first parameter is `Self` or a reference to `Self` also supports
+receiver syntax: `value.method(arguments)`. The receiver must have the exact
+parameter type; use `(&value).method()` when borrowing is required. Calls keep
+ordinary move, borrow, lifetime, and argument evaluation rules.
+
+Different types can provide methods with the same name. If a type implements
+multiple visible interfaces with that name, qualify the call as
+`Interface.method::<Type>(receiver, arguments)`. Inside a constrained generic
+function, `T.Interface.method(receiver, arguments)` selects a declared bound.
+Free functions allow only one signature per name in each scope.
+
+The initial custom operator is `+`, using the explicit contract
+`interface Add { fn add(left: Self, right: Self) -> Self; }`. A generic body
+with `T: Add` binds `left + right` to that contract before specialization.
+Ordinary concrete integer and float arithmetic retains its primitive semantics.
+Operators do not search for conversions. Other custom operators and inherent
+method declarations are outside the current subset.
 
 ### Associated items and defaults
 

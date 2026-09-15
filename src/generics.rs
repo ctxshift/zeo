@@ -26,6 +26,7 @@ struct Implementation {
     methods: BTreeMap<String, (usize, String)>,
     types: BTreeMap<String, TypeExpr>,
     constants: BTreeMap<String, (usize, String)>,
+    candidates: Vec<syntax::Method>,
 }
 
 #[derive(Clone, Default)]
@@ -36,6 +37,8 @@ struct Environment {
     methods: BTreeMap<String, (usize, String)>,
     bounds: Vec<(Type, usize)>,
     constants: BTreeMap<String, (usize, String)>,
+    ambiguous: HashSet<String>,
+    candidates: Vec<syntax::Method>,
 }
 
 struct Expansion {
@@ -46,6 +49,7 @@ struct Expansion {
     implementations: Vec<Implementation>,
     specializations: HashMap<String, (usize, String)>,
     abstract_mode: bool,
+    bindings: HashMap<(usize, usize), crate::check::DispatchBinding>,
 }
 
 pub struct Expanded {
@@ -128,6 +132,7 @@ impl Expansion {
             implementations: Vec::new(),
             specializations: HashMap::new(),
             abstract_mode: false,
+            bindings: HashMap::new(),
         };
         let mut local = HashSet::new();
         let mut shared = HashSet::new();
@@ -151,13 +156,28 @@ impl Expansion {
                 {
                     return Err(source.diagnostic(Diagnostic::new(
                         name.offset,
-                        format!("duplicate {kind} '{}'", name.text),
+                        if kind == "function" {
+                            format!("duplicate function '{}'; one signature per name is allowed in each scope; use distinct names or interface methods", name.text)
+                        } else {
+                            format!("duplicate {kind} '{}'", name.text)
+                        },
                     )));
                 }
             }
             for interface in &source.unit.interfaces {
                 let mut names = HashSet::new();
                 for method in &interface.methods {
+                    if interface.name.text == "Add" && method.name.text == "add" {
+                        let is_self = |ty: &TypeExpr| {
+                            matches!(ty.kind, TypeKind::Name) && ty.token.text == "Self"
+                        };
+                        if method.parameters.len() != 2
+                            || !method.parameters.iter().all(|(_, ty)| is_self(ty))
+                            || !is_self(&method.result)
+                        {
+                            return Err(source.diagnostic(Diagnostic::new(method.name.offset, "Add requires add(left: Self, right: Self) -> Self without conversions")));
+                        }
+                    }
                     if !names.insert(&method.name.text) || !method.generics.is_empty() {
                         return Err(source.diagnostic(Diagnostic::new(
                             method.name.offset,
@@ -198,6 +218,7 @@ impl Expansion {
                     .map_err(|e| source.diagnostic(e))?;
             }
         }
+        expansion.install_methods()?;
         Ok(expansion)
     }
 
@@ -344,7 +365,7 @@ impl Expansion {
                             &mut env,
                             implementation.environment("Self", name),
                             &name.text,
-                            callee,
+                            bound,
                         )?;
                     }
                 }

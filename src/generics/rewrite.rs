@@ -35,6 +35,11 @@ impl Expansion {
         function: &mut Function,
         env: &Environment,
     ) -> Result<()> {
+        function.methods = if self.abstract_mode {
+            env.candidates.clone()
+        } else {
+            Vec::new()
+        };
         signature(function, env);
         self.statements(file, &mut function.body, env)
     }
@@ -114,8 +119,62 @@ impl Expansion {
     }
 
     fn expression(&mut self, file: usize, value: &mut Expression, env: &Environment) -> Result<()> {
+        if !self.abstract_mode
+            && matches!(value.kind, E::Call(..) | E::Binary(..))
+            && let Some(binding) = self.bindings.get(&(file, value.token.offset)).cloned()
+        {
+            let (owner, target) = env.methods.get(&binding.method).ok_or_else(|| {
+                Diagnostic::new(value.token.offset, "missing selected interface operation")
+            })?;
+            let mut arguments = match &value.kind {
+                E::Binary(left, right) if !binding.receiver => {
+                    vec![left.as_ref().clone(), right.as_ref().clone()]
+                }
+                E::Call(callee, arguments) if binding.receiver => {
+                    let receiver = match &callee.kind {
+                        E::Field(receiver, _) => receiver.as_ref().clone(),
+                        E::Name => Expression {
+                            token: renamed(
+                                &callee.token,
+                                callee.token.text.rsplit_once('.').unwrap().0.into(),
+                            ),
+                            kind: E::Name,
+                        },
+                        _ => {
+                            return Err(Diagnostic::new(
+                                value.token.offset,
+                                "invalid receiver binding",
+                            ));
+                        }
+                    };
+                    let mut arguments = arguments.clone();
+                    arguments.insert(0, receiver);
+                    arguments
+                }
+                _ => {
+                    return Err(Diagnostic::new(
+                        value.token.offset,
+                        "invalid interface operation binding",
+                    ));
+                }
+            };
+            let target = self.qualify(file, *owner, target, &value.token);
+            value.kind = E::Call(
+                Box::new(Expression {
+                    token: renamed(&value.token, target),
+                    kind: E::Name,
+                }),
+                std::mem::take(&mut arguments),
+            );
+        }
         match &mut value.kind {
             E::Call(callee, arguments) => {
+                if env.ambiguous.contains(&callee.token.text) {
+                    return Err(Diagnostic::new(
+                        callee.token.offset,
+                        "ambiguous interface method; qualify it as Type.Interface.method",
+                    ));
+                }
                 if let E::Specialize(target, parameters) = &callee.kind {
                     if !matches!(target.kind, E::Name) {
                         return Err(Diagnostic::new(
@@ -123,7 +182,13 @@ impl Expansion {
                             "generic call requires a function name",
                         ));
                     }
-                    let name = self.specialize(file, &target.token, parameters, env)?;
+                    let name = if let Some(name) =
+                        self.qualified_method(file, &target.token, parameters, env)?
+                    {
+                        name
+                    } else {
+                        self.specialize(file, &target.token, parameters, env)?
+                    };
                     callee.token = renamed(&target.token, name);
                     callee.kind = E::Name;
                 } else if let Some((owner, name)) = env.methods.get(&callee.token.text) {
