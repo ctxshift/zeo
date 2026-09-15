@@ -4,6 +4,7 @@ mod check;
 mod config;
 mod diagnostics;
 mod fingerprint;
+mod float;
 mod integer;
 mod packages;
 mod project;

@@ -159,7 +159,7 @@ impl Cache {
             if profile.runtime_checks { "on" } else { "off" }
         ));
         let profile_input = serde_json::to_string(profile).map_err(|e| e.to_string())?;
-        let toolchain = Toolchain::new(profile)?;
+        let toolchain = Toolchain::new(profile, units.iter().any(|unit| unit.floating))?;
         let debug_location = if profile.debug_info {
             self.root.to_string_lossy().into_owned()
         } else {

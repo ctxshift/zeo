@@ -185,7 +185,42 @@ fn lex(source: &str) -> Result<Vec<Token>> {
             })? + 2;
             continue;
         }
-        let length = if byte.is_ascii_alphanumeric() || byte == b'_' {
+        let length = if byte.is_ascii_digit()
+            && !["0x", "0o", "0b"]
+                .iter()
+                .any(|prefix| rest.starts_with(prefix))
+        {
+            let bytes = rest.as_bytes();
+            let mut end = 0;
+            while bytes
+                .get(end)
+                .is_some_and(|b| b.is_ascii_digit() || *b == b'_')
+            {
+                end += 1;
+            }
+            if bytes.get(end) == Some(&b'.') && bytes.get(end + 1).is_some_and(u8::is_ascii_digit) {
+                end += 1;
+                while bytes
+                    .get(end)
+                    .is_some_and(|b| b.is_ascii_digit() || *b == b'_')
+                {
+                    end += 1;
+                }
+            }
+            if bytes.get(end).is_some_and(|b| matches!(b, b'e' | b'E')) {
+                end += 1;
+                if bytes.get(end).is_some_and(|b| matches!(b, b'+' | b'-')) {
+                    end += 1;
+                }
+            }
+            while bytes
+                .get(end)
+                .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            {
+                end += 1;
+            }
+            end
+        } else if byte.is_ascii_alphanumeric() || byte == b'_' {
             rest.bytes()
                 .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
                 .count()

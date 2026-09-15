@@ -11,6 +11,7 @@ pub enum Type {
     Bool,
     Integer(Integer),
     Checked(Integer),
+    Float(crate::float::Format),
     Void,
 }
 
@@ -23,6 +24,8 @@ impl Type {
     fn parse(token: &Token) -> Result<Self> {
         match token.text.as_str() {
             "bool" => Ok(Self::Bool),
+            "f32" => Ok(Self::Float(crate::float::Format::F32)),
+            "f64" => Ok(Self::Float(crate::float::Format::F64)),
             text if Integer::parse(text).is_some() => {
                 Ok(Self::Integer(Integer::parse(text).unwrap()))
             }
@@ -39,6 +42,7 @@ impl Type {
             Self::Bool => "bool".into(),
             Self::Integer(integer) => integer.name(),
             Self::Checked(integer) => format!("checked {}", integer.name()),
+            Self::Float(format) => format.name().into(),
             Self::Void => "void".into(),
         }
     }
@@ -89,6 +93,7 @@ pub struct Expression {
 pub enum ExpressionKind {
     Bool(bool),
     Integer(String),
+    Float(u64),
     Void,
     Local(usize),
     Not(Box<Expression>),
@@ -499,7 +504,7 @@ impl Checker<'_> {
                 .or_else(|| {
                     if self.numeric_builtins && callee.token.text.starts_with("num.") {
                         let name = &callee.token.text[4..];
-                        if name == "is_ok" {
+                        if matches!(name, "is_ok" | "is_nan" | "is_inf" | "signbit") {
                             return Some(Type::Bool);
                         }
                         let ty = if name.ends_with("_shl") || name.ends_with("_shr") {
@@ -540,6 +545,19 @@ impl Checker<'_> {
             E::Literal => match value.token.text.as_str() {
                 "true" | "false" => (Type::Bool, ExpressionKind::Bool(value.token.text == "true")),
                 text => {
+                    if matches!(expected, Some(Type::Float(_))) || crate::float::is_literal(text) {
+                        let bits = match expected {
+                            Some(Type::Float(bits)) => bits,
+                            _ => crate::float::Format::F64,
+                        };
+                        let encoded = crate::float::literal(text, bits).map_err(|message| {
+                            Diagnostic::new(offset, message).end(value.token.end)
+                        })?;
+                        return Ok(Expression {
+                            ty: Type::Float(bits),
+                            kind: ExpressionKind::Float(encoded),
+                        });
+                    }
                     let ty = expected
                         .filter(|ty| matches!(ty, Type::Integer(_)))
                         .unwrap_or(Type::I32);
@@ -574,7 +592,9 @@ impl Checker<'_> {
             ),
             E::Unary(inner) => {
                 let inner = self.expression_with(inner, expected)?;
-                if !matches!(inner.ty, Type::Integer(_)) {
+                if !(matches!(inner.ty, Type::Integer(_))
+                    || matches!(inner.ty, Type::Float(_)) && value.token.text == "-")
+                {
                     return Err(Diagnostic::new(offset, "integer operand required"));
                 }
                 (
@@ -600,7 +620,9 @@ impl Checker<'_> {
                         require(left.ty, Type::Bool, left_span)?;
                         require(right.ty, Type::Bool, right_span)?;
                     }
-                    "==" | "!=" if matches!(left.ty, Type::Bool | Type::Integer(_)) => {
+                    "==" | "!="
+                        if matches!(left.ty, Type::Bool | Type::Integer(_) | Type::Float(_)) =>
+                    {
                         require(right.ty, left.ty, right_span).map_err(|e| {
                             e.local(
                                 left_span.start,
@@ -609,7 +631,7 @@ impl Checker<'_> {
                         })?
                     }
                     "<" | "<=" | ">" | ">=" => {
-                        if !matches!(left.ty, Type::Integer(_)) {
+                        if !matches!(left.ty, Type::Integer(_) | Type::Float(_)) {
                             return Err(Diagnostic::new(offset, "integer operands required"));
                         }
                         require(right.ty, left.ty, right_span)?;
@@ -621,13 +643,19 @@ impl Checker<'_> {
                         ));
                     }
                     _ => {
-                        if !matches!(left.ty, Type::Integer(_))
-                            || !matches!(right.ty, Type::Integer(_))
+                        if matches!(left.ty, Type::Float(_))
+                            && matches!(op.as_str(), "+" | "-" | "*" | "/")
                         {
-                            return Err(Diagnostic::new(offset, "integer operands required"));
-                        }
-                        if !shift {
                             require(right.ty, left.ty, right_span)?;
+                        } else {
+                            if !matches!(left.ty, Type::Integer(_))
+                                || !matches!(right.ty, Type::Integer(_))
+                            {
+                                return Err(Diagnostic::new(offset, "integer operands required"));
+                            }
+                            if !shift {
+                                require(right.ty, left.ty, right_span)?;
+                            }
                         }
                     }
                 }
@@ -755,6 +783,33 @@ impl Checker<'_> {
                 .end(token.end)
                 .code("E0302")
         };
+        if matches!(name, "fma" | "is_nan" | "is_inf" | "signbit") {
+            let arity = if name == "fma" { 3 } else { 1 };
+            if args.len() != arity {
+                return Err(invalid(&format!(
+                    "expected {arity} arguments, found {}",
+                    args.len()
+                )));
+            }
+            let context = args
+                .iter()
+                .find_map(|arg| self.hint(arg))
+                .or(expected.filter(|ty| matches!(ty, Type::Float(_))))
+                .unwrap_or(Type::Float(crate::float::Format::F64));
+            let Type::Float(_) = context else {
+                return Err(invalid("floating operands required"));
+            };
+            let mut checked = Vec::new();
+            for arg in args {
+                let value = self.expression_with(arg, Some(context))?;
+                require(value.ty, context, arg.span())?;
+                checked.push(value);
+            }
+            return Ok(Expression {
+                ty: if name == "fma" { context } else { Type::Bool },
+                kind: ExpressionKind::Numeric(name.into(), checked),
+            });
+        }
         let arity = if name == "is_ok" || name.ends_with("_neg") {
             1
         } else {

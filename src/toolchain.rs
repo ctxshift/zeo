@@ -6,10 +6,11 @@ pub struct Toolchain {
     compiler: OsString,
     msvc: bool,
     profile: crate::config::Profile,
+    floating: bool,
 }
 
 impl Toolchain {
-    pub fn new(profile: &crate::config::Profile) -> Result<Self, String> {
+    pub fn new(profile: &crate::config::Profile, floating: bool) -> Result<Self, String> {
         let compiler = std::env::var_os("CC")
             .unwrap_or_else(|| if cfg!(windows) { "cl" } else { "cc" }.into());
         if compiler.is_empty() {
@@ -30,6 +31,7 @@ impl Toolchain {
             compiler,
             msvc,
             profile: profile.clone(),
+            floating,
         })
     }
     pub fn separate_debug(&self) -> bool {
@@ -98,6 +100,7 @@ impl Toolchain {
             &self.compiler.to_string_lossy(),
             snapshot,
             environment,
+            self.floating,
         ))
         .map_err(|e| e.to_string())?;
         Ok(Some(crate::fingerprint::bytes(&bytes)))
@@ -109,6 +112,9 @@ impl Toolchain {
                 .args(["/nologo", "/std:c11", "/TC", "/c"])
                 .arg(if self.profile.optimized { "/O2" } else { "/Od" })
                 .arg(path_option("/Fo", object));
+            if self.floating {
+                command.arg("/fp:strict");
+            }
             if self.profile.debug_info {
                 command.arg("/Z7");
             }
@@ -127,6 +133,13 @@ impl Toolchain {
                 })
                 .arg("-o")
                 .arg(object);
+            if self.floating {
+                command.args([
+                    "-ffp-contract=off",
+                    "-frounding-math",
+                    "-fexcess-precision=standard",
+                ]);
+            }
             if self.profile.debug_info {
                 command.arg("-g");
             }
@@ -150,6 +163,9 @@ impl Toolchain {
             command.arg("-o").arg(executable);
         }
         command.args(objects);
+        if self.floating && !self.msvc {
+            command.arg("-lm");
+        }
         if self.msvc {
             command.args(["/link", "/INCREMENTAL:NO"]);
             if self.profile.lto {

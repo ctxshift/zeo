@@ -3,6 +3,19 @@ use crate::check::{Expression, ExpressionKind as E, Function, Program, Statement
 pub struct Unit {
     pub file: usize,
     pub code: String,
+    pub floating: bool,
+}
+
+#[derive(Default)]
+struct Features {
+    indices: bool,
+    floating: bool,
+}
+impl Features {
+    fn observe(&mut self, ty: Type) {
+        self.indices |= ty.is_index();
+        self.floating |= matches!(ty, Type::Float(_));
+    }
 }
 
 pub fn emit(
@@ -13,22 +26,24 @@ pub fn emit(
     (0..project.sources.len()).map(|file| {
         let mut emitter = Emitter { output: String::from("#include <stdbool.h>\n#include <stdint.h>\n#include <limits.h>\n_Static_assert(INT_MAX >= INT32_MAX, \"host requires at least 32-bit int\");\n"), next: 0, program, mapping: String::new(), runtime_checks };
         let mut needed = std::collections::BTreeSet::new();
-        let mut indices = false;
+        let mut features = Features::default();
         emitter.output.push_str(&crate::integer::helpers(runtime_checks));
         for (id, function) in program.functions.iter().enumerate().filter(|(_, f)| f.file == file) {
             needed.insert(id);
-            collect_statements(&function.body, &mut needed, &mut indices);
+            collect_statements(&function.body, &mut needed, &mut features);
         }
         let mut needed: Vec<_> = needed.into_iter().collect();
         needed.sort_by_key(|&id| &program.functions[id].symbol);
         for id in needed {
             let function = &program.functions[id];
-            indices |= function.result.is_index() || function.parameters.iter().any(|(_, ty)| ty.is_index());
+            features.observe(function.result);
+            for (_, ty) in &function.parameters { features.observe(*ty); }
             emitter.line(&format!("{};", signature(function)));
         }
-        if indices {
+        if features.indices {
             emitter.line(&format!("_Static_assert(sizeof(uintptr_t) * CHAR_BIT == {}, \"unsupported C target index width: host bootstrap and C target must agree\");", usize::BITS));
         }
+        if features.floating { emitter.output.push_str(crate::float::helpers()); }
         for function in program.functions.iter().filter(|f| f.file == file) {
             emitter.next = 0;
             let source = &project.sources[file];
@@ -37,6 +52,11 @@ pub fn emit(
             let path = path.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\r', "\\r");
             emitter.mapping = format!("#line {line} \"{path}\"\n");
             emitter.line(&format!("{} {{", signature(function)));
+            let mut function_features = Features::default();
+            collect_statements(&function.body, &mut std::collections::BTreeSet::new(), &mut function_features);
+            function_features.observe(function.result);
+            for (_, ty) in &function.parameters { function_features.observe(*ty); }
+            if function_features.floating { emitter.line("chalk_float_environment();"); }
             emitter.statements(&function.body);
             emitter.line("}");
         }
@@ -44,29 +64,29 @@ pub fn emit(
             emitter.mapping = "#line 1 \"<chalk-generated>\"\n".into();
             emitter.line(&format!("int main(void) {{ return (int){}(); }}", program.functions[program.main].symbol));
         }
-        Unit { file, code: emitter.output }
+        Unit { file, code: emitter.output, floating: features.floating }
     }).collect()
 }
 
 fn collect_statements(
     statements: &[S],
     calls: &mut std::collections::BTreeSet<usize>,
-    indices: &mut bool,
+    features: &mut Features,
 ) {
     for statement in statements {
         match statement {
-            S::Local(_, value) | S::Expression(value) => collect_expression(value, calls, indices),
-            S::Return(Some(value)) => collect_expression(value, calls, indices),
+            S::Local(_, value) | S::Expression(value) => collect_expression(value, calls, features),
+            S::Return(Some(value)) => collect_expression(value, calls, features),
             S::If(value, yes, no) => {
-                collect_expression(value, calls, indices);
-                collect_statements(yes, calls, indices);
-                collect_statements(no, calls, indices);
+                collect_expression(value, calls, features);
+                collect_statements(yes, calls, features);
+                collect_statements(no, calls, features);
             }
             S::While(value, body) => {
-                collect_expression(value, calls, indices);
-                collect_statements(body, calls, indices);
+                collect_expression(value, calls, features);
+                collect_statements(body, calls, features);
             }
-            S::Block(body) => collect_statements(body, calls, indices),
+            S::Block(body) => collect_statements(body, calls, features),
             _ => {}
         }
     }
@@ -74,27 +94,27 @@ fn collect_statements(
 fn collect_expression(
     expression: &Expression,
     calls: &mut std::collections::BTreeSet<usize>,
-    indices: &mut bool,
+    features: &mut Features,
 ) {
-    *indices |= expression.ty.is_index();
+    features.observe(expression.ty);
     match &expression.kind {
         E::Call(id, args) => {
             calls.insert(*id);
             for arg in args {
-                collect_expression(arg, calls, indices);
+                collect_expression(arg, calls, features);
             }
         }
         E::Numeric(_, args) => {
             for arg in args {
-                collect_expression(arg, calls, indices);
+                collect_expression(arg, calls, features);
             }
         }
         E::Not(value) | E::Unary(_, value) | E::Assign(_, value) => {
-            collect_expression(value, calls, indices)
+            collect_expression(value, calls, features)
         }
         E::Binary(_, left, right) => {
-            collect_expression(left, calls, indices);
-            collect_expression(right, calls, indices);
+            collect_expression(left, calls, features);
+            collect_expression(right, calls, features);
         }
         _ => {}
     }
@@ -105,6 +125,7 @@ fn c_type(ty: Type) -> String {
         Type::Bool => "bool".into(),
         Type::Integer(integer) => integer.c_type(),
         Type::Checked(integer) => format!("{}_number", integer.runtime()),
+        Type::Float(format) => format.c_type().into(),
         Type::Void => "void".into(),
     }
 }
@@ -205,6 +226,13 @@ impl Emitter<'_> {
                 };
                 integer.literal(value)
             }
+            E::Float(value) => {
+                let Type::Float(bits) = expression.ty else {
+                    unreachable!()
+                };
+                let bits = bits.bits();
+                format!("chalk_f{bits}_literal(UINT{bits}_C({value}))")
+            }
             E::Void => String::new(),
             E::Local(id) => format!("chalk_v{id}"),
             E::Not(inner) => {
@@ -213,6 +241,10 @@ impl Emitter<'_> {
             }
             E::Unary(op, inner) => {
                 let operand = self.expression(inner);
+                if let Type::Float(bits) = inner.ty {
+                    let bits = bits.bits();
+                    return self.temporary(inner.ty, &format!("chalk_f{bits}_neg({operand})"));
+                }
                 let op = if op == "-" { "neg" } else { op };
                 self.integer_operation(op, inner.ty, &operand, Type::I32, "0")
             }
@@ -234,6 +266,22 @@ impl Emitter<'_> {
                     let right_type = right.ty;
                     let right = self.expression(right);
                     let right = self.temporary(right_type, &right);
+                    if let Type::Float(bits) = left.ty {
+                        let bits = bits.bits();
+                        let (kind, operation) = match op.as_str() {
+                            "==" => ("compare", 0),
+                            "!=" => ("compare", 1),
+                            "<" => ("compare", 2),
+                            "<=" => ("compare", 3),
+                            ">" => ("compare", 4),
+                            ">=" => ("compare", 5),
+                            op => ("binary", crate::integer::operation(op)),
+                        };
+                        return self.temporary(
+                            expression.ty,
+                            &format!("chalk_f{bits}_{kind}({operation}, {left_value}, {right})"),
+                        );
+                    }
                     if expression.ty == Type::Bool {
                         let comparison = if let Type::Integer(integer) = left.ty
                             && integer.bits > 64
@@ -274,6 +322,21 @@ impl Emitter<'_> {
                 for argument in arguments {
                     let value = self.expression(argument);
                     values.push(self.temporary(argument.ty, &value));
+                }
+                if let Type::Float(bits) = arguments[0].ty {
+                    let bits = bits.bits();
+                    let call = if name == "fma" {
+                        format!("chalk_f{bits}_fma({})", values.join(", "))
+                    } else {
+                        let op = match name.as_str() {
+                            "is_nan" => 0,
+                            "is_inf" => 1,
+                            "signbit" => 2,
+                            _ => unreachable!(),
+                        };
+                        format!("chalk_f{bits}_classify({op}, {})", values[0])
+                    };
+                    return self.temporary(expression.ty, &call);
                 }
                 if name == "is_ok" {
                     self.temporary(Type::Bool, &format!("({}.error == 0)", values[0]))

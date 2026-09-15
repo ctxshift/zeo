@@ -1150,6 +1150,279 @@ fn validates_runtime_check_configuration_and_cli_precedence() {
     }
 }
 
+#[test]
+fn executes_strict_floating_arithmetic_across_profiles() {
+    let workspace = Workspace::new();
+    let source = workspace.source(
+        "fn single(a: f32, b: f32) -> bool {
+        const c: f32 = 0.1;
+        return a + b == 3.5 && a - b == 0.5 && a * b == 3.0 && a / b > 1.3333
+            && -a < 0.0 && c == 0.100000001490116119384765625;
+    }
+    fn double(a: f64, b: f64) -> bool {
+        return a + b == 3.5 && a - b == 0.5 && a * b == 3.0 && a / b > 1.3333333333333;
+    }
+    fn main() -> i32 { if single(2.0, 1.5) && double(2.0, 1.5) { return 42; } return 1; }",
+    );
+    for profile in ["debug", "iteration", "shipping"] {
+        let build = Command::new(env!("CARGO_BIN_EXE_chalk"))
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(workspace.executable())
+            .args(["--profile", profile])
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        assert_eq!(workspace.run().code(), Some(42), "{profile}");
+    }
+}
+
+#[test]
+fn preserves_float_rounding_special_values_and_explicit_fma() {
+    let workspace = Workspace::new();
+    let source = workspace.source("fn single(n: f32, tiny: f32, maximum: f32, a: f32, b: f32) -> bool {
+        const zero: f32 = 0.0;
+        const nan = zero / zero;
+        return n + 1.0 == n && (n + 1.0) - n == 0.0 && n + 3.0 == 16777220.0
+            && tiny > zero && tiny * 0.5 == zero && tiny * 1.5 == tiny + tiny
+            && num.signbit(-zero) && !num.signbit(zero) && num.signbit(-tiny * 0.5)
+            && num.is_nan(nan) && nan != nan && !(nan < zero) && !(nan >= zero)
+            && num.is_inf(maximum * 2.0) && num.is_inf(1.0 / zero) && num.signbit(-1.0 / zero)
+            && a * b - 1.0 == zero && num.fma(a, b, -1.0) == -1.4210854715202004e-14;
+    }
+    fn double(n: f64, tiny: f64, maximum: f64, a: f64, b: f64) -> bool {
+        const zero: f64 = 0.0;
+        return n + 1.0 == n && n + 3.0 == 9007199254740996.0
+            && tiny > zero && tiny * 0.5 == zero && num.signbit(-zero)
+            && num.is_inf(maximum * 2.0) && num.is_nan(zero / zero)
+            && a * b - 1.0 == zero && num.fma(a, b, -1.0) == -4.930380657631324e-32;
+    }
+    fn main() -> i32 {
+        if single(16777216.0, 1.401298464324817e-45, 340282346638528859811704183484516925440.0, 1.00000011920928955078125, 0.99999988079071044921875)
+            && double(9007199254740992.0, 4.9406564584124654e-324, 1.7976931348623157e308, 1.0000000000000002220446049250313080847263336181640625, 0.9999999999999997779553950749686919152736663818359375) { return 42; } return 1;
+    }");
+    for profile in ["debug", "iteration", "shipping"] {
+        let build = Command::new(env!("CARGO_BIN_EXE_chalk"))
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(workspace.executable())
+            .args(["--profile", profile])
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        assert_eq!(workspace.run().code(), Some(42), "{profile}");
+    }
+}
+
+#[test]
+fn rejects_invalid_floating_literals_and_implicit_conversions() {
+    let workspace = Workspace::new();
+    for (body, expected) in [
+        (
+            "const x: f32 = 340282346638528859811704183484516925441.0;",
+            "outside f32 finite range",
+        ),
+        ("const x: f32 = 1e100;", "outside f32 finite range"),
+        ("const x: f64 = 1e309;", "outside f64 finite range"),
+        ("const x: f32 = 1e_2;", "malformed floating literal"),
+        (
+            "const x: f64 = 1.0; const y: f32 = x;",
+            "expected f32, found f64",
+        ),
+        ("const x = 1; const y: f32 = x;", "expected f32, found i32"),
+        ("const x: u8 = 1.0;", "expected u8, found f64"),
+    ] {
+        let source = workspace.source(&format!("fn main() -> i32 {{ {body} return 0; }}"));
+        let output = Command::new(env!("CARGO_BIN_EXE_chalk"))
+            .arg("emit-c")
+            .arg(source)
+            .arg("-o")
+            .arg(workspace.0.join("invalid.c"))
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{body}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(expected),
+            "{output:?}"
+        );
+    }
+}
+
+#[test]
+fn establishes_float_state_at_function_entry_for_runtime_inputs() {
+    let workspace = Workspace::new();
+    let source = workspace.source("pub fn single(a: f32, b: f32) -> f32 { return a + b; } pub fn double(a: f64, b: f64) -> f64 { return a + b; } fn main() -> i32 { return 0; }");
+    let generated = workspace.0.join("generated.c");
+    let output = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        .arg("emit-c")
+        .arg(source)
+        .arg("-o")
+        .arg(&generated)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let code = std::fs::read_to_string(&generated).unwrap();
+    let function = |ty: &str| {
+        code.lines()
+            .find_map(|line| line.strip_prefix(ty))
+            .unwrap()
+            .split('(')
+            .next()
+            .unwrap()
+    };
+    let driver = workspace.write(
+        "driver.c",
+        &format!(
+            r#"
+        #define main chalk_test_entry
+        #include "generated.c"
+        #undef main
+        #include <inttypes.h>
+        int main(int argc, char **argv) {{
+            if (argc != 4) return 2;
+            uint64_t a = strtoull(argv[2], NULL, 10), b = strtoull(argv[3], NULL, 10), bits;
+            fesetround(FE_UPWARD);
+            _mm_setcsr(_mm_getcsr() | 0x8040);
+            if (argv[1][0] == 's') {{
+                uint32_t aa = (uint32_t)a, bb = (uint32_t)b, result;
+                float x, y, z; memcpy(&x, &aa, 4); memcpy(&y, &bb, 4);
+                z = {single}(x, y); memcpy(&result, &z, 4); bits = result;
+            }} else {{
+                double x, y, z; memcpy(&x, &a, 8); memcpy(&y, &b, 8);
+                z = {double}(x, y); memcpy(&bits, &z, 8);
+            }}
+            printf("%" PRIu64 "\n", bits); return 0;
+        }}
+    "#,
+            single = function("float "),
+            double = function("double ")
+        ),
+    );
+    for optimized in [false, true] {
+        let build = compile_float_driver(&workspace, &driver, optimized);
+        assert!(build.status.success(), "{build:?}");
+        for (ty, a, b, expected) in [
+            ("s", 0x4b800000_u64, 0x3f800000_u64, 0x4b800000_u64),
+            ("s", 1, 0, 1),
+            ("s", 0x80000000, 0x80000000, 0x80000000),
+            (
+                "d",
+                0x4340000000000000,
+                0x3ff0000000000000,
+                0x4340000000000000,
+            ),
+            ("d", 1, 0, 1),
+            (
+                "d",
+                0x8000000000000000,
+                0x8000000000000000,
+                0x8000000000000000,
+            ),
+        ] {
+            let result = Command::new(workspace.executable())
+                .args([ty, &a.to_string(), &b.to_string()])
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{result:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&result.stdout).trim(),
+                expected.to_string()
+            );
+        }
+    }
+    // State setup belongs at the emitted function entry, not each arithmetic helper.
+    assert!(
+        !code
+            .split_once("#line ")
+            .unwrap()
+            .0
+            .contains("chalk_float_environment();")
+    );
+}
+
+#[test]
+fn rejects_c_targets_and_modes_without_strict_float_support() {
+    let workspace = Workspace::new();
+    let source = workspace
+        .source("fn main() -> i32 { const x: f32 = 0.1; if x > 0.0 { return 42; } return 0; }");
+    let generated = workspace.0.join("generated.c");
+    let output = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        .arg("emit-c")
+        .arg(source)
+        .arg("-o")
+        .arg(&generated)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    for (prefix, expected) in [
+        (
+            "#include <stdio.h>\n#include <stdlib.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <limits.h>\n#include <float.h>\n#include <fenv.h>\n#include <string.h>\n#include <math.h>\n#include <xmmintrin.h>\n#undef __x86_64__\n#undef _M_X64\n",
+            "validated only for x86-64",
+        ),
+        ("#define __FAST_MATH__ 1\n", "requires fast-math"),
+        ("#define _M_FP_FAST 1\n", "requires fast-math"),
+        ("#define _M_FP_CONTRACT 1\n", "requires fast-math"),
+    ] {
+        let driver = workspace.write("driver.c", &format!("{prefix}\n#include \"generated.c\"\n"));
+        let build = compile_float_driver(&workspace, &driver, true);
+        let messages = format!(
+            "{}{}",
+            String::from_utf8_lossy(&build.stdout),
+            String::from_utf8_lossy(&build.stderr)
+        );
+        assert!(!build.status.success(), "{prefix}");
+        assert!(messages.contains(expected), "{messages}");
+    }
+}
+
+fn compile_float_driver(workspace: &Workspace, source: &Path, optimized: bool) -> Output {
+    let compiler = configured_compiler();
+    let stem = Path::new(&compiler)
+        .file_stem()
+        .unwrap()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    let mut command = Command::new(compiler);
+    if matches!(stem.as_str(), "cl" | "clang-cl") {
+        command
+            .args([
+                "/nologo",
+                "/std:c11",
+                "/TC",
+                "/fp:strict",
+                if optimized { "/O2" } else { "/Od" },
+            ])
+            .arg(format!("/Fo{}", workspace.0.join("driver.obj").display()))
+            .arg(format!("/Fe{}", workspace.executable().display()))
+            .arg(source);
+    } else {
+        command
+            .args([
+                "-std=c11",
+                "-pedantic-errors",
+                "-ffp-contract=off",
+                "-frounding-math",
+                "-fexcess-precision=standard",
+                if optimized { "-O3" } else { "-O0" },
+            ])
+            .arg("-o")
+            .arg(workspace.executable())
+            .arg(source)
+            .arg("-lm");
+    }
+    command.output().unwrap()
+}
+
 struct Workspace(PathBuf);
 
 impl Workspace {

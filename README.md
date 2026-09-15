@@ -356,6 +356,43 @@ Language execution here uses stack locals and direct calls with
 no language heap allocation or implicit cleanup. The hosted Rust compiler uses
 its own standard-library allocations.
 
+### Floating-point arithmetic
+
+`f32` and `f64` support decimal/exponent literals, arithmetic, negation, and
+comparisons. Context rounds a literal directly to its destination using
+nearest/ties-even; unannotated floating literals default to `f64`. Finite literals
+outside the destination range are rejected, even if rounding would produce the
+largest finite value. Typed numeric values do not convert implicitly.
+
+```text
+fn main() -> i32 {
+    const a: f32 = 1.00000011920928955078125;
+    const b: f32 = 0.99999988079071044921875;
+    if a * b - 1.0 == 0.0 && num.fma(a, b, -1.0) < 0.0 { return 42; }
+    return 1;
+}
+```
+
+Arithmetic preserves signed zeros, gradual underflow, infinities, and NaNs;
+NaN payload identity is not promised. `num.fma(a, b, c)` explicitly requests a
+single-rounding fused multiply-add. `num.is_nan`, `num.is_inf`, and `num.signbit`
+classify values. Ordinary multiplication/addition does not implicitly fuse.
+
+The current float backend validates hosted x86-64 with IEEE binary32/binary64,
+hardware subnormals, and no excess evaluation precision. Other targets fail
+explicitly; software floating point and embedded ports remain future work.
+Functions that use floats establish nearest/even and disable flush-to-zero at
+entry, rather than around each arithmetic operation. They replace the incoming
+floating environment; foreign-call preservation/entry wrappers remain future
+boundary work. There are no forced `volatile` arithmetic temporaries. Remaining
+function-entry/helper costs have not been benchmarked.
+
+`build` uses MSVC `/fp:strict`, or GCC-compatible
+`-ffp-contract=off -frounding-math -fexcess-precision=standard` and links `-lm`.
+Use these options when compiling float-containing `emit-c` output independently.
+Fast-math, finite-math-only, and detected MSVC contraction modes are rejected.
+Disabling integer runtime checks does not change these floating-point rules.
+
 ### Integer safety and explicit alternatives
 
 Logical integer width controls the value range, overflow and shift checks,
