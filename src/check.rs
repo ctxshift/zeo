@@ -42,6 +42,7 @@ pub struct Program {
 
 #[derive(Serialize, Deserialize)]
 pub struct Function {
+    pub offset: usize,
     pub symbol: String,
     pub file: usize,
     pub private: bool,
@@ -153,7 +154,7 @@ pub fn check(project: &Project) -> std::result::Result<Program, String> {
         .iter()
         .enumerate()
         .filter(|(_, (file, function))| {
-            project.sources[*file].module.is_empty() && function.name.text == "main"
+            project.sources[*file].module == project.entry && function.name.text == "main"
         })
         .map(|(id, _)| id)
         .collect();
@@ -237,6 +238,7 @@ pub fn check(project: &Project) -> std::result::Result<Program, String> {
                 &source.module
             };
             Ok(Function {
+                offset: function.name.offset,
                 symbol: symbol(&format!("{identity}\0{}", function.name.text)),
                 file,
                 private: function.visibility == Visibility::Private,

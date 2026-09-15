@@ -5,6 +5,89 @@ use std::time::{Duration, Instant};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
+#[test]
+fn builds_manifest_profiles_and_preserves_safety() {
+    let workspace = Workspace::new();
+    let manifest = workspace.write("package.toml", "manifest-version = 1\n[package]\nname = 'sample'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n");
+    workspace.write(
+        "src/app/main.lang",
+        "use math; fn main() -> i32 { return math.answer(); }",
+    );
+    workspace.write(
+        "src/math/math.lang",
+        "pub fn answer() -> i32 { return 42; }",
+    );
+    for profile in ["debug", "iteration", "shipping"] {
+        let result = Command::new(env!("CARGO_BIN_EXE_chalk"))
+            .arg("build")
+            .arg(&manifest)
+            .arg("-o")
+            .arg(workspace.executable())
+            .args(["--target", "app", "--profile", profile, "--explain"])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let reason = String::from_utf8_lossy(&result.stderr);
+        assert!(reason.contains(&format!("profile: {profile}")), "{reason}");
+        if profile != "debug" {
+            assert!(reason.contains("profile changed"), "{reason}");
+        }
+        assert_eq!(workspace.run().code(), Some(42));
+    }
+    workspace.write(
+        "src/math/math.lang",
+        "pub fn answer() -> i32 { return true; }",
+    );
+    for profile in ["debug", "iteration", "shipping"] {
+        let result = Command::new(env!("CARGO_BIN_EXE_chalk"))
+            .arg("build")
+            .arg(&manifest)
+            .arg("-o")
+            .arg(workspace.executable())
+            .args(["--target", "app", "--profile", profile])
+            .env("PATH", "")
+            .output()
+            .unwrap();
+        let diagnostic = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success());
+        assert!(
+            diagnostic.contains("math.lang:1:") && diagnostic.contains("expected i32, found bool"),
+            "{diagnostic}"
+        );
+    }
+    workspace.write("package.toml", "manifest-version = 99\n[package]\nname = 'sample'\nversion = '0.1.0'\nsource-root = 'src'\n");
+    let invalid = workspace.build(&manifest);
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("unsupported manifest-version"));
+}
+
+#[test]
+fn rejects_unsupported_or_conflicting_build_configuration() {
+    let workspace = Workspace::new();
+    let base = "manifest-version = 1\n[package]\nname = 'sample'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n";
+    for (extra, expected) in [
+        ("[profiles.iteration]\nlto = 'auto'\n", "lto must be 'off'"),
+        (
+            "[profiles.iteration]\ncross-unit-inlining = 'allowed'\n",
+            "requires cross-unit-inlining",
+        ),
+        ("[profiles.debug]\nsafety = false\n", "unknown field"),
+        ("[profiles.turbo]\n", "unknown profile"),
+        ("[targets.app]\nkind = 'executable'\n", "duplicate key"),
+    ] {
+        let manifest = workspace.write("package.toml", &format!("{base}{extra}"));
+        let output = workspace.build(&manifest);
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success());
+        assert!(error.contains(expected), "{error}");
+        assert!(error.contains("package.toml"), "{error}");
+    }
+}
+
 fn configured_compiler() -> std::ffi::OsString {
     std::env::var_os("CC").unwrap_or_else(|| if cfg!(windows) { "cl" } else { "cc" }.into())
 }
@@ -193,6 +276,28 @@ fn emits_stable_separate_c_units_for_directory_modules() {
         })
         .unwrap();
     let caller_code = std::fs::read_to_string(caller).unwrap();
+    // Every generated body line must refer to a real source line. These inputs
+    // each contain one line; the synthetic C entry wrapper has separate blame.
+    let mut mapped_line = 0;
+    let mut mapped_source = String::new();
+    for line in caller_code.lines() {
+        if let Some(directive) = line.strip_prefix("#line ") {
+            let (number, path) = directive.split_once(' ').unwrap();
+            mapped_line = number.parse::<usize>().unwrap();
+            mapped_source = path.into();
+        } else if mapped_line != 0 {
+            if line.starts_with("int main(void)") {
+                assert!(mapped_source.contains("<chalk-generated>"));
+            } else {
+                assert_eq!(
+                    mapped_line, 1,
+                    "generated code blames a nonexistent Chalk line: {line}"
+                );
+                assert!(mapped_source.contains("main.lang"));
+            }
+            mapped_line += 1;
+        }
+    }
     workspace.write(
         "app/helper.lang",
         "private fn unrelated() -> void {} fn answer() -> i32 { return 43; }",
@@ -261,15 +366,15 @@ fn reuses_objects_across_restart_and_rejects_stale_artifacts() {
     let workspace = Workspace::new();
     workspace.write("app/main.lang", "fn main() -> i32 { return answer(); }");
     workspace.write("app/helper.lang", "fn answer() -> i32 { return 42; }");
-    let cache = workspace.0.join("cache");
-    let build = || {
+    let mut cache = workspace.0.join("cache");
+    let build = |cache: &Path| {
         let output = Command::new(env!("CARGO_BIN_EXE_chalk"))
             .arg("build")
             .arg(workspace.0.join("app"))
             .arg("-o")
             .arg(workspace.executable())
             .arg("--cache-dir")
-            .arg(&cache)
+            .arg(cache)
             .arg("--explain")
             .output()
             .unwrap();
@@ -280,10 +385,10 @@ fn reuses_objects_across_restart_and_rejects_stale_artifacts() {
         );
         String::from_utf8(output.stderr).unwrap()
     };
-    let cold = build();
+    let cold = build(&cache);
     assert!(cold.contains("object /main.lang: compiled"), "{cold}");
     assert_eq!(workspace.run().code(), Some(42));
-    let warm = build();
+    let warm = build(&cache);
     // Every call launches a fresh compiler process; no in-memory cache survives.
     if warm.contains("reuse disabled") {
         return;
@@ -292,7 +397,7 @@ fn reuses_objects_across_restart_and_rejects_stale_artifacts() {
     assert!(warm.contains("object /main.lang: reused"), "{warm}");
     assert!(warm.contains("link: reused"), "{warm}");
     workspace.write("app/helper.lang", "fn answer() -> i32 { return 43; }");
-    let edited = build();
+    let edited = build(&cache);
     assert!(edited.contains("object /main.lang: reused"), "{edited}");
     assert!(edited.contains("object /helper.lang: compiled"), "{edited}");
     assert_eq!(workspace.run().code(), Some(43));
@@ -302,12 +407,37 @@ fn reuses_objects_across_restart_and_rejects_stale_artifacts() {
             std::fs::write(path, "corrupt").unwrap();
         }
     }
-    let repaired = build();
+    let repaired = build(&cache);
     assert!(
         repaired.contains("object /main.lang: compiled"),
         "{repaired}"
     );
     assert_eq!(workspace.run().code(), Some(43));
+    let moved = workspace.0.join("moved cache");
+    std::fs::rename(&cache, &moved).unwrap();
+    cache = moved;
+    let relocated = build(&cache);
+    assert!(
+        relocated.contains("link: debug directory changed"),
+        "{relocated}"
+    );
+    assert!(relocated.contains("link: linked"), "{relocated}");
+    assert_eq!(workspace.run().code(), Some(43));
+    if cfg!(windows) {
+        for entry in std::fs::read_dir(cache.join("links")).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "pdb") {
+                std::fs::remove_file(path).unwrap();
+            }
+        }
+        let repaired = build(&cache);
+        assert!(
+            repaired.contains("link: PDB missing or failed integrity"),
+            "{repaired}"
+        );
+        assert!(repaired.contains("object /main.lang: reused"), "{repaired}");
+        assert!(repaired.contains("link: linked"), "{repaired}");
+    }
     workspace.write("app/helper.lang", "fn answer() -> bool { return true; }");
     let invalid = Command::new(env!("CARGO_BIN_EXE_chalk"))
         .arg("build")

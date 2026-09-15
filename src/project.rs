@@ -11,6 +11,7 @@ pub struct Source {
 }
 
 pub struct Project {
+    pub entry: String,
     pub sources: Vec<Source>,
     pub modules: BTreeMap<String, Vec<usize>>,
 }
@@ -41,6 +42,7 @@ impl Project {
                 .unwrap_or(Path::new("."))
         };
         let mut project = Self {
+            entry: String::new(),
             sources: Vec::new(),
             modules: BTreeMap::new(),
         };
@@ -50,6 +52,16 @@ impl Project {
             if input.is_dir() { None } else { Some(input) },
             &mut BTreeSet::new(),
         )?;
+        Ok(project)
+    }
+
+    pub fn target(root: &Path, module: &str) -> Result<Self, String> {
+        let mut project = Self {
+            entry: module.into(),
+            sources: Vec::new(),
+            modules: BTreeMap::new(),
+        };
+        project.load_module(root, module, None, &mut BTreeSet::new())?;
         Ok(project)
     }
 

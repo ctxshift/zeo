@@ -5,10 +5,11 @@ use std::process::Command;
 pub struct Toolchain {
     compiler: OsString,
     msvc: bool,
+    profile: crate::config::Profile,
 }
 
 impl Toolchain {
-    pub fn new() -> Result<Self, String> {
+    pub fn new(profile: &crate::config::Profile) -> Result<Self, String> {
         let compiler = std::env::var_os("CC")
             .unwrap_or_else(|| if cfg!(windows) { "cl" } else { "cc" }.into());
         if compiler.is_empty() {
@@ -25,7 +26,14 @@ impl Toolchain {
             .to_string_lossy()
             .to_ascii_lowercase();
         let msvc = matches!(stem.as_str(), "cl" | "clang-cl");
-        Ok(Self { compiler, msvc })
+        Ok(Self {
+            compiler,
+            msvc,
+            profile: profile.clone(),
+        })
+    }
+    pub fn separate_debug(&self) -> bool {
+        self.msvc && self.profile.debug_info
     }
     pub fn fingerprint(&self) -> Result<Option<String>, String> {
         // Reuse is enabled only for the validated native MSVC layout. Unknown
@@ -98,13 +106,33 @@ impl Toolchain {
         let mut command = Command::new(&self.compiler);
         if self.msvc {
             command
-                .args(["/nologo", "/std:c11", "/TC", "/Od", "/c"])
+                .args(["/nologo", "/std:c11", "/TC", "/c"])
+                .arg(if self.profile.optimized { "/O2" } else { "/Od" })
                 .arg(path_option("/Fo", object));
+            if self.profile.debug_info {
+                command.arg("/Z7");
+            }
+            if self.profile.lto {
+                command.arg("/GL");
+            }
         } else {
             command
-                .args(["-std=c11", "-pedantic-errors", "-O0", "-c"])
+                .args(["-std=c11", "-pedantic-errors", "-c"])
+                .arg(if self.profile.name == "shipping" {
+                    "-O3"
+                } else if self.profile.optimized {
+                    "-O2"
+                } else {
+                    "-O0"
+                })
                 .arg("-o")
                 .arg(object);
+            if self.profile.debug_info {
+                command.arg("-g");
+            }
+            if self.profile.lto {
+                command.arg("-flto");
+            }
         }
         command.arg(source);
         command.current_dir(
@@ -114,7 +142,7 @@ impl Toolchain {
         );
         self.run(command)
     }
-    pub fn link(&self, objects: &[PathBuf], executable: &Path) -> Result<(), String> {
+    pub fn link(&self, objects: &[PathBuf], executable: &Path, debug: &Path) -> Result<(), String> {
         let mut command = Command::new(&self.compiler);
         if self.msvc {
             command.arg("/nologo").arg(path_option("/Fe", executable));
@@ -122,6 +150,20 @@ impl Toolchain {
             command.arg("-o").arg(executable);
         }
         command.args(objects);
+        if self.msvc {
+            command.args(["/link", "/INCREMENTAL:NO"]);
+            if self.profile.lto {
+                command.arg("/LTCG");
+            }
+            if self.profile.debug_info {
+                command
+                    .arg("/DEBUG:FULL")
+                    .arg(path_option("/PDB:", &executable.with_extension("pdb")))
+                    .arg(path_option("/PDBALTPATH:", debug));
+            }
+        } else if self.profile.lto {
+            command.arg("-flto");
+        }
         command.current_dir(
             executable
                 .parent()

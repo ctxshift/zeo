@@ -5,9 +5,9 @@ pub struct Unit {
     pub code: String,
 }
 
-pub fn emit(program: &Program, files: usize) -> Vec<Unit> {
-    (0..files).map(|file| {
-        let mut emitter = Emitter { output: String::from("#include <stdbool.h>\n#include <stdint.h>\n#include <limits.h>\n_Static_assert(INT_MAX >= INT32_MAX, \"host requires at least 32-bit int\");\n"), next: 0, program };
+pub fn emit(program: &Program, project: &crate::project::Project) -> Vec<Unit> {
+    (0..project.sources.len()).map(|file| {
+        let mut emitter = Emitter { output: String::from("#include <stdbool.h>\n#include <stdint.h>\n#include <limits.h>\n_Static_assert(INT_MAX >= INT32_MAX, \"host requires at least 32-bit int\");\n"), next: 0, program, mapping: String::new() };
         let mut needed = std::collections::BTreeSet::new();
         for (id, function) in program.functions.iter().enumerate().filter(|(_, f)| f.file == file) {
             needed.insert(id);
@@ -18,11 +18,17 @@ pub fn emit(program: &Program, files: usize) -> Vec<Unit> {
         for id in needed { emitter.line(&format!("{};", signature(&program.functions[id]))); }
         for function in program.functions.iter().filter(|f| f.file == file) {
             emitter.next = 0;
+            let source = &project.sources[file];
+            let line = source.text[..function.offset].bytes().filter(|&b| b == b'\n').count() + 1;
+            let path = std::path::absolute(&source.path).unwrap_or_else(|_| source.path.clone());
+            let path = path.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\r', "\\r");
+            emitter.mapping = format!("#line {line} \"{path}\"\n");
             emitter.line(&format!("{} {{", signature(function)));
             emitter.statements(&function.body);
             emitter.line("}");
         }
         if program.functions[program.main].file == file {
+            emitter.mapping = "#line 1 \"<chalk-generated>\"\n".into();
             emitter.line(&format!("int main(void) {{ return (int){}(); }}", program.functions[program.main].symbol));
         }
         Unit { file, code: emitter.output }
@@ -96,10 +102,12 @@ struct Emitter<'a> {
     program: &'a Program,
     output: String,
     next: usize,
+    mapping: String,
 }
 
 impl Emitter<'_> {
     fn line(&mut self, text: &str) {
+        self.output.push_str(&self.mapping);
         self.output.push_str(text);
         self.output.push('\n');
     }

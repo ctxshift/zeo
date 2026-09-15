@@ -1,6 +1,7 @@
 mod c;
 mod cache;
 mod check;
+mod config;
 mod fingerprint;
 mod project;
 mod syntax;
@@ -19,16 +20,25 @@ fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.len() < 4 || args[2] != "-o" || (args[0] != "build" && args[0] != "emit-c") {
         return Err(
-            "usage: chalk <build|emit-c> SOURCE -o OUTPUT [--cache-dir DIR] [--explain]".into(),
+            "usage: chalk <build|emit-c> SOURCE_OR_MANIFEST -o OUTPUT [--target NAME] [--profile NAME] [--cache-dir DIR] [--explain]".into(),
         );
     }
     let source_path = Path::new(&args[1]);
     let output = Path::new(&args[3]);
+    if source_path
+        .canonicalize()
+        .ok()
+        .is_some_and(|path| output.canonicalize().ok() == Some(path))
+    {
+        return Err("output must differ from the source file or manifest".into());
+    }
     let mut cache_directory = output
         .parent()
         .unwrap_or(Path::new("."))
         .join(".chalk-cache");
     let mut explain = false;
+    let mut target = None;
+    let mut profile_name = String::from("debug");
     let mut index = 4;
     while index < args.len() {
         if args[index] == "--explain" {
@@ -36,6 +46,20 @@ fn run() -> Result<(), String> {
         } else if args[index] == "--cache-dir" && index + 1 < args.len() {
             index += 1;
             cache_directory = PathBuf::from(&args[index]);
+        } else if (args[index] == "--target" || args[index] == "--profile")
+            && index + 1 < args.len()
+        {
+            let is_target = args[index] == "--target";
+            index += 1;
+            let value = args[index]
+                .to_str()
+                .ok_or("target/profile must be UTF-8")?
+                .to_owned();
+            if is_target {
+                target = Some(value);
+            } else {
+                profile_name = value;
+            }
         } else {
             return Err(format!(
                 "unknown or incomplete option: {}",
@@ -44,7 +68,28 @@ fn run() -> Result<(), String> {
         }
         index += 1;
     }
-    let project = project::Project::load(source_path)?;
+    let manifest = if source_path.extension().is_some_and(|e| e == "toml") {
+        Some(config::Manifest::load(source_path)?)
+    } else {
+        None
+    };
+    let profile = if let Some(manifest) = &manifest {
+        manifest.profile(&profile_name)?
+    } else {
+        config::Profile::named(&profile_name)?
+    };
+    let project = if let Some(manifest) = &manifest {
+        let root = source_path
+            .parent()
+            .unwrap_or(Path::new("."))
+            .join(&manifest.package.source_root);
+        project::Project::target(&root, &manifest.target(target.as_deref())?.root_module)?
+    } else {
+        if target.is_some() {
+            return Err("--target requires a TOML manifest".into());
+        }
+        project::Project::load(source_path)?
+    };
     for source in &project.sources {
         if output.canonicalize().ok() == source.path.canonicalize().ok() {
             return Err("output must differ from the source file".into());
@@ -60,9 +105,9 @@ fn run() -> Result<(), String> {
     } else {
         check::check(&project)?
     };
-    let generated = c::emit(&program, project.sources.len());
+    let generated = c::emit(&program, &project);
     if args[0] == "emit-c" {
-        if source_path.is_file() && generated.len() == 1 {
+        if manifest.is_none() && source_path.is_file() && generated.len() == 1 {
             return std::fs::write(output, &generated[0].code).map_err(|error| error.to_string());
         }
         std::fs::create_dir(output).map_err(|e| format!("create C output directory: {e}"))?;
@@ -78,7 +123,7 @@ fn run() -> Result<(), String> {
         }
         return Ok(());
     }
-    cache.unwrap().build(&project, &generated, output)
+    cache.unwrap().build(&project, &generated, output, &profile)
 }
 
 struct Scratch(PathBuf);

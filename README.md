@@ -2,7 +2,7 @@
 
 The bootstrap parses and checks Chalk sources, lowers each source file to C11,
 and compiles and links a host executable. This implements Bees `lang-7` and
-`lang-8` under [ADR 0012](docs/adr/0012-c-output-first.md) and
+`lang-8`, `lang-9`, and `lang-10` under [ADR 0012](docs/adr/0012-c-output-first.md) and
 [ADR 0013](docs/adr/0013-multi-file-modules-with-separate-compilation.md).
 
 ## Toolchain
@@ -13,7 +13,7 @@ and compiles and links a host executable. This implements Bees `lang-7` and
 | Rust compiler | `rustc 1.91.1 (ed61e7d7e 2025-11-07)` |
 | Cargo | `1.91.1 (ea2d97820 2025-10-10)` |
 | Validated C compilers | MSVC `19.44.35222` for x64; GCC `11.4.0` on Ubuntu x64 under WSL |
-| C dialect / options | C11; MSVC `/std:c11 /TC /Od`, GCC/Clang `-std=c11 -pedantic-errors -O0` |
+| C dialect / options | C11; MSVC `/std:c11 /TC`, GCC/Clang `-std=c11 -pedantic-errors`; optimization follows the selected profile |
 | Validated hosts | Windows x86-64 and Ubuntu x86-64 under WSL |
 
 `rust-toolchain.toml` pins Rust and `.mise.toml` pins Bees. Install Rust through
@@ -126,6 +126,55 @@ families build normally with native reuse disabled; they still benefit from
 cached successful checks. These conservative toolchain scans are intentionally
 broader than actual header/library reads and do not meet a measured iteration
 latency target. Persistent caches currently have no automatic eviction policy.
+
+### Targets and profiles
+
+Build a manifest with `chalk build package.toml -o build/app.exe --target app
+--profile iteration --explain`. Imports resolve from the package's source root;
+the selected target identifies the module containing `main`. A sole target is
+selected automatically. The supported manifest subset is:
+
+```toml
+manifest-version = 1
+[package]
+name = "sample"
+version = "0.1.0"
+source-root = "src"
+[targets.app]
+kind = "executable"
+root-module = "app"
+[profiles.iteration]
+optimization = "speed"
+debug-info = true
+cross-unit-inlining = "explicit"
+lto = "off"
+```
+
+| Profile | Optimization | Debug information | Cross-unit optimization |
+| --- | --- | --- | --- |
+| `debug` (default) | `/Od` or `-O0` | On | Separate units, LTO off |
+| `iteration` | `/O2` or `-O2` | On | Separate units, LTO off |
+| `shipping` | `/O2` or `-O3` | Off | `/GL` + `/LTCG`, or `-flto` |
+
+Profile sections are optional and default to this table. Each supports
+`debug-info`; shipping additionally supports `lto = "off"` instead of `"auto"`.
+The optimization spellings are `none`, `speed`, and `maximum`, respectively;
+cross-unit-inlining is `explicit` for debug/iteration and `allowed` for shipping.
+Unsupported keys, profile names, conflicting profile boundaries, non-executable
+targets, and unknown manifest versions fail explicitly. Build scripts and machine
+targets remain future work. `--profile` also works for direct source inputs.
+
+All profiles run the same semantic checks and C lowering. Optimizations do not
+disable safety checks. Current source diagnostics retain original locations;
+generated C has function-level `#line` mappings. Full statement-level debugger
+stepping is not yet implemented. MSVC debug builds keep integrity-checked PDBs
+in the cache, with their absolute paths embedded in the executable; retain the
+cache for debugging. GCC embeds debug information in the executable.
+
+`--explain` identifies source membership/content, compiler, generated C,
+toolchain, and profile changes separately. Changed inputs cause checking or
+native work; an unchanged downstream C artifact can still preserve object reuse.
+Profile changes affect object/link fingerprints without changing type checking.
 
 ## Implemented source subset
 

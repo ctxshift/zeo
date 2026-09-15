@@ -33,7 +33,7 @@ impl Cache {
             .map_err(|e| e.to_string())?;
         lock.try_lock()
             .map_err(|e| format!("build cache is busy: {e}"))?;
-        for directory in ["checked", "generated", "objects", "links"] {
+        for directory in ["checked", "generated", "objects", "links", "observed"] {
             std::fs::create_dir_all(root.join(directory)).map_err(|e| e.to_string())?;
         }
         Ok(Self {
@@ -49,13 +49,32 @@ impl Cache {
         }
     }
     pub fn checked(&self, project: &Project) -> Result<check::Program, String> {
+        self.observe(
+            "check",
+            &[
+                ("compiler", self.compiler.clone()),
+                (
+                    "source membership",
+                    serde_json::to_string(
+                        &project
+                            .sources
+                            .iter()
+                            .map(|s| &s.logical)
+                            .collect::<Vec<_>>(),
+                    )
+                    .map_err(|e| e.to_string())?,
+                ),
+                ("entry module", project.entry.clone()),
+            ],
+        )?;
         let inputs: Vec<_> = project
             .sources
             .iter()
             .map(|s| (&s.logical, &s.module, &s.text))
             .collect();
         let key = fingerprint::bytes(
-            &serde_json::to_vec(&(&self.compiler, inputs)).map_err(|e| e.to_string())?,
+            &serde_json::to_vec(&(&self.compiler, &project.entry, inputs))
+                .map_err(|e| e.to_string())?,
         );
         let path = self.root.join("checked").join(format!("{key}.json"));
         if let Ok(bytes) = std::fs::read(&path)
@@ -67,6 +86,12 @@ impl Cache {
             return Ok(program);
         }
         let program = check::check(project)?;
+        for source in &project.sources {
+            self.observe(
+                &format!("source {}", source.logical),
+                &[("contents", fingerprint::bytes(source.text.as_bytes()))],
+            )?;
+        }
         let payload = serde_json::to_string(&program).map_err(|e| e.to_string())?;
         let saved = Checked {
             digest: fingerprint::bytes(payload.as_bytes()),
@@ -80,8 +105,56 @@ impl Cache {
         Ok(program)
     }
 
-    pub fn build(&self, project: &Project, units: &[c::Unit], output: &Path) -> Result<(), String> {
-        let toolchain = Toolchain::new()?;
+    fn observe(&self, item: &str, inputs: &[(&str, String)]) -> Result<(), String> {
+        let path = self
+            .root
+            .join("observed")
+            .join(format!("{}.json", fingerprint::bytes(item.as_bytes())));
+        let previous: std::collections::BTreeMap<String, String> = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        let current: std::collections::BTreeMap<_, _> = inputs.iter().cloned().collect();
+        for (input, value) in &current {
+            if previous.get(*input) != Some(value) {
+                self.report(format!(
+                    "{item}: {input} changed{}",
+                    if previous.is_empty() {
+                        " (first observation or missing record)"
+                    } else {
+                        ""
+                    }
+                ));
+            }
+        }
+        publish(
+            &path,
+            &serde_json::to_vec(&current).map_err(|e| e.to_string())?,
+        )
+    }
+
+    pub fn build(
+        &self,
+        project: &Project,
+        units: &[c::Unit],
+        output: &Path,
+        profile: &crate::config::Profile,
+    ) -> Result<(), String> {
+        self.report(format!(
+            "profile: {}; optimization={}, debug-info={}, cross-unit={}, lto={}",
+            profile.name,
+            if profile.optimized { "enabled" } else { "none" },
+            profile.debug_info,
+            if profile.lto { "allowed" } else { "explicit" },
+            profile.lto
+        ));
+        let profile_input = serde_json::to_string(profile).map_err(|e| e.to_string())?;
+        let toolchain = Toolchain::new(profile)?;
+        let debug_location = if profile.debug_info {
+            self.root.to_string_lossy().into_owned()
+        } else {
+            String::new()
+        };
         let identity = toolchain.fingerprint()?;
         if identity.is_none() {
             self.report("toolchain: native reuse disabled; toolchain closure is not validated for this driver/environment");
@@ -111,9 +184,29 @@ impl Cache {
                 ));
             }
             let key = fingerprint::bytes(
-                &serde_json::to_vec(&(&identity, &unit.code, &self.compiler, "C11-O0-separate-v1"))
-                    .map_err(|e| e.to_string())?,
+                &serde_json::to_vec(&(
+                    &identity,
+                    &unit.code,
+                    &self.compiler,
+                    profile,
+                    &debug_location,
+                    "C11-profile-v1",
+                ))
+                .map_err(|e| e.to_string())?,
             );
+            self.observe(
+                &format!("object {}", source.logical),
+                &[
+                    ("generated C", fingerprint::bytes(unit.code.as_bytes())),
+                    (
+                        "toolchain",
+                        identity.clone().unwrap_or_else(|| "unvalidated".into()),
+                    ),
+                    ("profile", profile_input.clone()),
+                    ("debug directory", debug_location.clone()),
+                    ("compiler", self.compiler.clone()),
+                ],
+            )?;
             let cached = self.root.join("objects").join(format!("{key}.obj"));
             let object = if identity.is_some() && verified(&cached) {
                 self.report(format!(
@@ -134,27 +227,61 @@ impl Cache {
             object_inputs.push((key, fingerprint::file(&object)?));
             objects.push(object);
         }
-        let link_inputs =
-            serde_json::to_vec(&(&identity, object_inputs, &self.compiler, "link-v1"))
-                .map_err(|e| e.to_string())?;
+        self.observe(
+            "link",
+            &[
+                (
+                    "objects",
+                    serde_json::to_string(&object_inputs).map_err(|e| e.to_string())?,
+                ),
+                ("profile", profile_input),
+                (
+                    "toolchain",
+                    identity.clone().unwrap_or_else(|| "unvalidated".into()),
+                ),
+                ("debug directory", debug_location.clone()),
+            ],
+        )?;
+        let link_inputs = serde_json::to_vec(&(
+            &identity,
+            object_inputs,
+            &self.compiler,
+            profile,
+            &debug_location,
+            "link-v2",
+        ))
+        .map_err(|e| e.to_string())?;
         let link_key = fingerprint::bytes(&link_inputs);
         publish(
             &self.root.join("links").join(format!("{link_key}.json")),
             &link_inputs,
         )?;
         let linked = self.root.join("links").join(format!("{link_key}.exe"));
-        let executable = if identity.is_some() && verified(&linked) {
+        let debug = linked.with_extension("pdb");
+        let executable = if identity.is_some()
+            && verified(&linked)
+            && (!toolchain.separate_debug() || verified(&debug))
+        {
             self.report("link: reused; object/toolchain inputs and executable integrity match");
             linked.clone()
         } else {
+            if !verified(&linked) {
+                self.report("link: executable missing or failed integrity verification");
+            }
+            if toolchain.separate_debug() && !verified(&debug) {
+                self.report("link: PDB missing or failed integrity verification");
+            }
             let executable = scratch
                 .0
                 .join(format!("program{}", std::env::consts::EXE_SUFFIX));
-            toolchain.link(&objects, &executable)?;
+            toolchain.link(&objects, &executable, &debug)?;
             self.report(
                 "link: linked; object/toolchain inputs changed or executable missing/invalid",
             );
             pending.push((executable.clone(), linked));
+            if toolchain.separate_debug() {
+                pending.push((executable.with_extension("pdb"), debug));
+            }
             executable
         };
         // Tool files can change while a compiler runs. Do not publish candidates
@@ -174,7 +301,7 @@ impl Cache {
                 ),
             )?;
             publish(
-                &destination.with_extension("sha256"),
+                &integrity_path(&destination),
                 fingerprint::bytes(&bytes).as_bytes(),
             )?;
         }
@@ -196,11 +323,17 @@ impl Cache {
 fn verified(path: &Path) -> bool {
     match (
         fingerprint::file(path),
-        std::fs::read_to_string(path.with_extension("sha256")),
+        std::fs::read_to_string(integrity_path(path)),
     ) {
         (Ok(actual), Ok(expected)) => actual == expected,
         _ => false,
     }
+}
+
+fn integrity_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".sha256");
+    PathBuf::from(name)
 }
 
 fn publish(path: &Path, bytes: &[u8]) -> Result<(), String> {

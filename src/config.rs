@@ -1,0 +1,189 @@
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Manifest {
+    pub manifest_version: u32,
+    pub package: Package,
+    #[serde(default)]
+    pub targets: BTreeMap<String, Target>,
+    #[serde(default)]
+    profiles: BTreeMap<String, ProfileOverrides>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Package {
+    pub name: String,
+    pub version: String,
+    pub source_root: PathBuf,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Target {
+    kind: String,
+    pub root_module: String,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct ProfileOverrides {
+    optimization: Option<String>,
+    debug_info: Option<bool>,
+    cross_unit_inlining: Option<String>,
+    lto: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct Profile {
+    pub name: String,
+    pub optimized: bool,
+    pub debug_info: bool,
+    pub lto: bool,
+}
+
+impl Profile {
+    pub fn named(name: &str) -> Result<Self, String> {
+        if !matches!(name, "debug" | "iteration" | "shipping") {
+            return Err(format!(
+                "unknown profile '{name}'; expected debug, iteration or shipping"
+            ));
+        }
+        Ok(Self {
+            name: name.into(),
+            optimized: name != "debug",
+            debug_info: name != "shipping",
+            lto: name == "shipping",
+        })
+    }
+}
+
+impl Manifest {
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let manifest: Self = toml::from_str(&text).map_err(|e| {
+            crate::syntax::Diagnostic::new(e.span().map_or(0, |s| s.start), e.message())
+                .render(path, &text)
+        })?;
+        manifest
+            .validate()
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(manifest)
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if self.manifest_version != 1 {
+            return Err("unsupported manifest-version; expected 1".into());
+        }
+        if self.package.name.is_empty() || self.package.version.is_empty() {
+            return Err("package name and version must be nonempty".into());
+        }
+        relative_path(&self.package.source_root)?;
+        for target in self.targets.values() {
+            if target.kind != "executable" {
+                return Err(format!("unsupported target kind '{}'", target.kind));
+            }
+            module_path(&target.root_module)?;
+        }
+        for name in self.profiles.keys() {
+            self.profile(name)?;
+        }
+        Ok(())
+    }
+
+    pub fn profile(&self, name: &str) -> Result<Profile, String> {
+        let mut profile = Profile::named(name)?;
+        if let Some(options) = self.profiles.get(name) {
+            let expected = match name {
+                "debug" => "none",
+                "iteration" => "speed",
+                _ => "maximum",
+            };
+            if options
+                .optimization
+                .as_deref()
+                .is_some_and(|o| o != expected)
+            {
+                return Err(format!(
+                    "profile '{name}' requires optimization = '{expected}'"
+                ));
+            }
+            let boundary = if name == "shipping" {
+                "allowed"
+            } else {
+                "explicit"
+            };
+            if options
+                .cross_unit_inlining
+                .as_deref()
+                .is_some_and(|o| o != boundary)
+            {
+                return Err(format!(
+                    "profile '{name}' requires cross-unit-inlining = '{boundary}'"
+                ));
+            }
+            if let Some(lto) = &options.lto {
+                profile.lto = match lto.as_str() {
+                    "off" => false,
+                    "auto" if name == "shipping" => true,
+                    _ => {
+                        return Err(format!(
+                            "profile '{name}': lto must be 'off'; shipping also supports 'auto'"
+                        ));
+                    }
+                };
+            }
+            if let Some(debug) = options.debug_info {
+                profile.debug_info = debug;
+            }
+        }
+        Ok(profile)
+    }
+
+    pub fn target(&self, name: Option<&str>) -> Result<&Target, String> {
+        if let Some(name) = name {
+            self.targets
+                .get(name)
+                .ok_or_else(|| format!("unknown target '{name}'"))
+        } else if self.targets.len() == 1 {
+            Ok(self.targets.values().next().unwrap())
+        } else {
+            Err("select a manifest target with --target NAME".into())
+        }
+    }
+}
+
+pub fn module_path(module: &str) -> Result<PathBuf, String> {
+    if module.is_empty() {
+        return Ok(PathBuf::new());
+    }
+    if module.split('.').any(|part| {
+        part.is_empty()
+            || !part
+                .bytes()
+                .enumerate()
+                .all(|(i, b)| b == b'_' || b.is_ascii_alphabetic() || (i > 0 && b.is_ascii_digit()))
+    }) {
+        return Err(format!(
+            "invalid root-module '{module}'; expected dotted identifiers"
+        ));
+    }
+    Ok(PathBuf::from(module.replace('.', "/")))
+}
+
+fn relative_path(path: &Path) -> Result<(), String> {
+    if path.as_os_str().is_empty()
+        || path.components().any(|c| {
+            !matches!(
+                c,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        })
+    {
+        return Err("source-root must be a relative path within the package".into());
+    }
+    Ok(())
+}
