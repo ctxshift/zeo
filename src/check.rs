@@ -18,6 +18,7 @@ impl Type {
     pub const I32: Self = Self::Integer(Integer {
         signed: true,
         bits: 32,
+        index: false,
     });
     fn parse(token: &Token) -> Result<Self> {
         match token.text.as_str() {
@@ -40,6 +41,12 @@ impl Type {
             Self::Checked(integer) => format!("checked {}", integer.name()),
             Self::Void => "void".into(),
         }
+    }
+    pub fn is_index(self) -> bool {
+        matches!(
+            self,
+            Self::Integer(Integer { index: true, .. }) | Self::Checked(Integer { index: true, .. })
+        )
     }
 }
 
@@ -81,7 +88,7 @@ pub struct Expression {
 #[derive(Serialize, Deserialize)]
 pub enum ExpressionKind {
     Bool(bool),
-    Integer(i128),
+    Integer(String),
     Void,
     Local(usize),
     Not(Box<Expression>),
@@ -874,7 +881,7 @@ fn require(actual: Type, expected: Type, span: std::ops::Range<usize>) -> Result
     }
 }
 
-fn integer(text: &str, offset: usize, ty: Integer) -> Result<i128> {
+fn integer(text: &str, offset: usize, ty: Integer) -> Result<String> {
     let (negative, digits) = text
         .strip_prefix('-')
         .map_or((false, text), |digits| (true, digits));
@@ -901,10 +908,18 @@ fn integer(text: &str, offset: usize, ty: Integer) -> Result<i128> {
             format!("integer literal is outside {} range", ty.name()),
         )
     };
-    let magnitude = i128::from_str_radix(&digits.replace('_', ""), radix).map_err(|_| outside())?;
-    let value = if negative { -magnitude } else { magnitude };
-    if value < ty.min() || value > ty.max() {
+    let magnitude = u128::from_str_radix(&digits.replace('_', ""), radix).map_err(|_| outside())?;
+    let limit = if negative && ty.signed {
+        1_u128 << (ty.bits - 1)
+    } else {
+        ty.max()
+    };
+    if magnitude > limit || (negative && !ty.signed && magnitude != 0) {
         return Err(outside());
     }
-    Ok(value)
+    Ok(if negative && magnitude != 0 {
+        format!("-{magnitude}")
+    } else {
+        magnitude.to_string()
+    })
 }

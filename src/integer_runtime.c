@@ -7,6 +7,13 @@ static uint64_t chalk_mask(unsigned width) {
     return width == 64 ? UINT64_MAX : (UINT64_C(1) << width) - UINT64_C(1);
 }
 
+static int64_t chalk_decode_signed(uint64_t a, unsigned width) {
+    uint64_t mask = chalk_mask(width);
+    uint64_t maximum = (UINT64_C(1) << (width - 1)) - 1;
+    if (a <= maximum) return (int64_t)a;
+    return -INT64_C(1) - (int64_t)(mask - a);
+}
+
 /* Errors: 1 overflow, 2 division by zero, 3 invalid shift count. */
 static chalk_number chalk_calculate(unsigned op, uint64_t a, uint64_t b,
                                     unsigned width, bool is_signed) {

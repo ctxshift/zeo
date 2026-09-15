@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 pub struct Integer {
     pub signed: bool,
     pub bits: u8,
+    pub index: bool,
 }
 
 impl Integer {
@@ -13,29 +14,116 @@ impl Integer {
             b'u' => false,
             _ => return None,
         };
-        let bits = name[1..].parse().ok()?;
-        [8, 16, 32, 64]
-            .contains(&bits)
-            .then_some(Self { signed, bits })
+        if matches!(name, "isize" | "usize") {
+            return Some(Self {
+                signed,
+                bits: usize::BITS as u8,
+                index: true,
+            });
+        }
+        let bits: u8 = name[1..].parse().ok()?;
+        ((1..=128).contains(&bits) && name[1..] == bits.to_string()).then_some(Self {
+            signed,
+            bits,
+            index: false,
+        })
     }
     pub fn name(self) -> String {
+        if self.index {
+            return if self.signed { "isize" } else { "usize" }.into();
+        }
         format!("{}{}", if self.signed { "i" } else { "u" }, self.bits)
     }
     pub fn c_type(self) -> String {
-        format!("{}int{}_t", if self.signed { "" } else { "u" }, self.bits)
+        if self.index {
+            return if self.signed { "intptr_t" } else { "uintptr_t" }.into();
+        }
+        if self.bits > 64 {
+            return "chalk_wide".into();
+        }
+        let storage = self.bits.next_power_of_two().max(8);
+        format!("{}int{}_t", if self.signed { "" } else { "u" }, storage)
     }
-    pub fn min(self) -> i128 {
-        if self.signed {
-            -(1_i128 << (self.bits - 1))
+    pub fn max(self) -> u128 {
+        let bits = self.bits - u8::from(self.signed);
+        if bits == 128 {
+            u128::MAX
         } else {
-            0
+            (1_u128 << bits) - 1
         }
     }
-    pub fn max(self) -> i128 {
-        (1_i128 << (self.bits - u8::from(self.signed))) - 1
-    }
     pub fn decode(self, value: &str) -> String {
-        format!("chalk_decode_{}({value})", self.name())
+        if self.bits > 64 {
+            value.into()
+        } else if self.signed {
+            format!(
+                "(({})chalk_decode_signed({value}, {}))",
+                self.c_type(),
+                self.bits
+            )
+        } else {
+            format!("(({})({value}))", self.c_type())
+        }
+    }
+
+    pub fn literal(self, value: &str) -> String {
+        let (negative, magnitude) = value
+            .strip_prefix('-')
+            .map_or((false, value), |digits| (true, digits));
+        let magnitude = magnitude.parse::<u128>().expect("checked integer literal");
+        if self.bits > 64 {
+            let mask = if self.bits == 128 {
+                u128::MAX
+            } else {
+                (1_u128 << self.bits) - 1
+            };
+            let bits = (if negative {
+                0_u128.wrapping_sub(magnitude)
+            } else {
+                magnitude
+            }) & mask;
+            format!(
+                "chalk_wide_make(UINT64_C({}), UINT64_C({}))",
+                bits as u64,
+                bits >> 64
+            )
+        } else {
+            let literal = if negative {
+                format!("(-INT64_C({}) - INT64_C(1))", magnitude - 1)
+            } else {
+                format!("UINT64_C({magnitude})")
+            };
+            format!("(({})({literal}))", self.c_type())
+        }
+    }
+
+    pub fn runtime(self) -> &'static str {
+        if self.bits > 64 {
+            "chalk_wide"
+        } else {
+            "chalk"
+        }
+    }
+
+    pub fn operand(self, value: &str, wide: bool) -> String {
+        if self.bits > 64 {
+            if wide {
+                value.into()
+            } else {
+                format!("chalk_wide_count({value})")
+            }
+        } else if wide {
+            format!(
+                "chalk_wide_from_narrow((uint64_t)({value}), {})",
+                if self.signed {
+                    format!("({value}) < 0")
+                } else {
+                    "false".into()
+                }
+            )
+        } else {
+            format!("(uint64_t)({value})")
+        }
     }
 }
 
@@ -61,26 +149,6 @@ pub fn operation(op: &str) -> u8 {
 // overflow, negative shift, or out-of-range unsigned-to-signed cast is used.
 pub fn helpers() -> String {
     let mut code = include_str!("integer_runtime.c").to_owned();
-    for bits in [8, 16, 32, 64] {
-        for signed in [false, true] {
-            let ty = Integer { signed, bits };
-            let conversion = if signed {
-                format!(
-                    "if (a <= UINT64_C({})) return ({})a;\nreturn ({})((-INT64_C(1)) - (int64_t)(UINT64_C({}) - a));",
-                    ty.max(),
-                    ty.c_type(),
-                    ty.c_type(),
-                    (1_u128 << bits) - 1
-                )
-            } else {
-                format!("return ({})a;", ty.c_type())
-            };
-            code.push_str(&format!(
-                "\nstatic {} chalk_decode_{}(uint64_t a) {{ {conversion} }}\n",
-                ty.c_type(),
-                ty.name()
-            ));
-        }
-    }
+    code.push_str(include_str!("wide_integer_runtime.c"));
     code
 }

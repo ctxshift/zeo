@@ -9,14 +9,22 @@ pub fn emit(program: &Program, project: &crate::project::Project) -> Vec<Unit> {
     (0..project.sources.len()).map(|file| {
         let mut emitter = Emitter { output: String::from("#include <stdbool.h>\n#include <stdint.h>\n#include <limits.h>\n_Static_assert(INT_MAX >= INT32_MAX, \"host requires at least 32-bit int\");\n"), next: 0, program, mapping: String::new() };
         let mut needed = std::collections::BTreeSet::new();
+        let mut indices = false;
         emitter.output.push_str(&crate::integer::helpers());
         for (id, function) in program.functions.iter().enumerate().filter(|(_, f)| f.file == file) {
             needed.insert(id);
-            collect_statements(&function.body, &mut needed);
+            collect_statements(&function.body, &mut needed, &mut indices);
         }
         let mut needed: Vec<_> = needed.into_iter().collect();
         needed.sort_by_key(|&id| &program.functions[id].symbol);
-        for id in needed { emitter.line(&format!("{};", signature(&program.functions[id]))); }
+        for id in needed {
+            let function = &program.functions[id];
+            indices |= function.result.is_index() || function.parameters.iter().any(|(_, ty)| ty.is_index());
+            emitter.line(&format!("{};", signature(function)));
+        }
+        if indices {
+            emitter.line(&format!("_Static_assert(sizeof(uintptr_t) * CHAR_BIT == {}, \"unsupported C target index width: host bootstrap and C target must agree\");", usize::BITS));
+        }
         for function in program.functions.iter().filter(|f| f.file == file) {
             emitter.next = 0;
             let source = &project.sources[file];
@@ -36,44 +44,53 @@ pub fn emit(program: &Program, project: &crate::project::Project) -> Vec<Unit> {
     }).collect()
 }
 
-fn collect_statements(statements: &[S], calls: &mut std::collections::BTreeSet<usize>) {
+fn collect_statements(
+    statements: &[S],
+    calls: &mut std::collections::BTreeSet<usize>,
+    indices: &mut bool,
+) {
     for statement in statements {
         match statement {
-            S::Local(_, value) | S::Expression(value) => collect_expression(value, calls),
-            S::Return(Some(value)) => collect_expression(value, calls),
+            S::Local(_, value) | S::Expression(value) => collect_expression(value, calls, indices),
+            S::Return(Some(value)) => collect_expression(value, calls, indices),
             S::If(value, yes, no) => {
-                collect_expression(value, calls);
-                collect_statements(yes, calls);
-                collect_statements(no, calls);
+                collect_expression(value, calls, indices);
+                collect_statements(yes, calls, indices);
+                collect_statements(no, calls, indices);
             }
             S::While(value, body) => {
-                collect_expression(value, calls);
-                collect_statements(body, calls);
+                collect_expression(value, calls, indices);
+                collect_statements(body, calls, indices);
             }
-            S::Block(body) => collect_statements(body, calls),
+            S::Block(body) => collect_statements(body, calls, indices),
             _ => {}
         }
     }
 }
-fn collect_expression(expression: &Expression, calls: &mut std::collections::BTreeSet<usize>) {
+fn collect_expression(
+    expression: &Expression,
+    calls: &mut std::collections::BTreeSet<usize>,
+    indices: &mut bool,
+) {
+    *indices |= expression.ty.is_index();
     match &expression.kind {
         E::Call(id, args) => {
             calls.insert(*id);
             for arg in args {
-                collect_expression(arg, calls);
+                collect_expression(arg, calls, indices);
             }
         }
         E::Numeric(_, args) => {
             for arg in args {
-                collect_expression(arg, calls);
+                collect_expression(arg, calls, indices);
             }
         }
         E::Not(value) | E::Unary(_, value) | E::Assign(_, value) => {
-            collect_expression(value, calls)
+            collect_expression(value, calls, indices)
         }
         E::Binary(_, left, right) => {
-            collect_expression(left, calls);
-            collect_expression(right, calls);
+            collect_expression(left, calls, indices);
+            collect_expression(right, calls, indices);
         }
         _ => {}
     }
@@ -83,7 +100,7 @@ fn c_type(ty: Type) -> String {
     match ty {
         Type::Bool => "bool".into(),
         Type::Integer(integer) => integer.c_type(),
-        Type::Checked(_) => "chalk_number".into(),
+        Type::Checked(integer) => format!("{}_number", integer.runtime()),
         Type::Void => "void".into(),
     }
 }
@@ -178,12 +195,10 @@ impl Emitter<'_> {
         match &expression.kind {
             E::Bool(value) => value.to_string(),
             E::Integer(value) => {
-                let literal = if *value < 0 {
-                    format!("(-INT64_C({}) - INT64_C(1))", -(value + 1))
-                } else {
-                    format!("UINT64_C({value})")
+                let Type::Integer(integer) = expression.ty else {
+                    unreachable!()
                 };
-                format!("(({})({literal}))", c_type(expression.ty))
+                integer.literal(value)
             }
             E::Void => String::new(),
             E::Local(id) => format!("chalk_v{id}"),
@@ -194,7 +209,7 @@ impl Emitter<'_> {
             E::Unary(op, inner) => {
                 let operand = self.expression(inner);
                 let op = if op == "-" { "neg" } else { op };
-                self.integer_operation(op, inner.ty, &operand, "0")
+                self.integer_operation(op, inner.ty, &operand, Type::I32, "0")
             }
             E::Binary(op, left, right) => {
                 let left_value = self.expression(left);
@@ -211,11 +226,23 @@ impl Emitter<'_> {
                     self.line("}");
                     left_value
                 } else {
+                    let right_type = right.ty;
                     let right = self.expression(right);
+                    let right = self.temporary(right_type, &right);
                     if expression.ty == Type::Bool {
-                        self.temporary(Type::Bool, &format!("({left_value} {op} {right})"))
+                        let comparison = if let Type::Integer(integer) = left.ty
+                            && integer.bits > 64
+                        {
+                            format!(
+                                "(chalk_wide_compare({left_value}, {right}, {}, {}) {op} 0)",
+                                integer.bits, integer.signed
+                            )
+                        } else {
+                            format!("({left_value} {op} {right})")
+                        };
+                        self.temporary(Type::Bool, &comparison)
                     } else {
-                        self.integer_operation(op, left.ty, &left_value, &right)
+                        self.integer_operation(op, left.ty, &left_value, right_type, &right)
                     }
                 }
             }
@@ -280,11 +307,17 @@ impl Emitter<'_> {
                         "saturating" => 2,
                         _ => unreachable!(),
                     };
+                    let right_type = match arguments.get(1).map(|arg| arg.ty).unwrap_or(Type::I32) {
+                        Type::Integer(integer) => integer,
+                        _ => unreachable!(),
+                    };
+                    let runtime = integer.runtime();
                     let call = format!(
-                        "chalk_number_mode({}, (uint64_t)({}), (uint64_t)({}), {}, {}, {mode})",
+                        "{runtime}_number_mode({}, {}, {}, {}, {}, {mode})",
                         crate::integer::operation(symbol),
-                        values[0],
-                        values.get(1).map_or("0", String::as_str),
+                        integer.operand(&values[0], integer.bits > 64),
+                        right_type
+                            .operand(values.get(1).map_or("0", String::as_str), integer.bits > 64),
                         integer.bits,
                         integer.signed
                     );
@@ -293,7 +326,7 @@ impl Emitter<'_> {
                     } else {
                         self.temporary(
                             expression.ty,
-                            &integer.decode(&format!("chalk_require_number({call})")),
+                            &integer.decode(&format!("{runtime}_require_number({call})")),
                         )
                     }
                 }
@@ -306,13 +339,26 @@ impl Emitter<'_> {
         }
     }
 
-    fn integer_operation(&mut self, op: &str, ty: Type, left: &str, right: &str) -> String {
+    fn integer_operation(
+        &mut self,
+        op: &str,
+        ty: Type,
+        left: &str,
+        right_type: Type,
+        right: &str,
+    ) -> String {
         let Type::Integer(integer) = ty else {
             unreachable!()
         };
+        let Type::Integer(right_type) = right_type else {
+            unreachable!()
+        };
+        let runtime = integer.runtime();
         let call = format!(
-            "chalk_require_number(chalk_calculate({}, (uint64_t)({left}), (uint64_t)({right}), {}, {}))",
+            "{runtime}_require_number({runtime}_calculate({}, {}, {}, {}, {}))",
             crate::integer::operation(op),
+            integer.operand(left, integer.bits > 64),
+            right_type.operand(right, integer.bits > 64),
             integer.bits,
             integer.signed
         );

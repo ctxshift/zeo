@@ -293,7 +293,7 @@ bootstrap supports:
 
 - Ordinary named functions with explicit parameter and return types, direct
   calls, forward references, and recursion. Parameters are non-reassignable.
-- `bool`, `i8/u8`, `i16/u16`, `i32/u32`, `i64/u64`, and `void` results;
+- `bool`, `i1` through `i128`, `u1` through `u128`, `isize`, `usize`, and `void` results;
   boolean and integer parameters and bindings.
 - Initialized `const` and `var` locals, optional type annotations, assignment to
   mutable locals, and nested lexical scopes. Duplicate names in one scope fail;
@@ -321,13 +321,25 @@ This is a subset, not full 0.1 conformance. Uninitialized locals, void bindings
 and parameters, allocations, resources, generics, foreign
 calls, and the other design features are not implemented. Non-void functions
 need a structurally guaranteed return; the checker conservatively assumes a
-loop may terminate. Odd-width integers, 128-bit integers and target-sized indices
-remain in `lang-13`; floating-point and conversions follow in `lang-14/15`.
+loop may terminate. Floating-point and conversions follow in `lang-14/15`.
 Language execution here uses stack locals and direct calls with
 no language heap allocation or implicit cleanup. The hosted Rust compiler uses
 its own standard-library allocations.
 
 ### Integer safety and explicit alternatives
+
+Logical integer width controls the value range, overflow and shift checks,
+independently of storage size. Widths through 64 use a suitable native C carrier;
+65–128-bit values use two 64-bit limbs with portable helpers, including long
+division. No C `__int128` extension is required. An `i7` is not implicitly packed
+into seven storage bits; packed records and layout APIs remain later work.
+
+`isize` and `usize` are distinct from fixed-width types. The current host build
+supports the host's index width and validates it against C `uintptr_t` with a
+static assertion. A different C target pointer width fails explicitly; selecting
+and probing cross-compilation targets remains future work. Integer literals and
+cached checked programs preserve the full 128-bit range without floating-point
+serialization.
 
 Ordinary overflow, division by zero, signed-minimum division by minus one,
 and invalid shift counts panic in every profile. The hosted panic handler

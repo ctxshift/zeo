@@ -501,10 +501,11 @@ fn executes_native_integer_operations() {
         ));
         calls.push(format!("check_{ty}(7, 2)"));
     }
-    source.push_str(&format!(
-        "fn main() -> i32 {{ if {} {{ return 42; }} return 1; }}",
-        calls.join(" && ")
-    ));
+    source.push_str("fn main() -> i32 {\n");
+    for call in calls {
+        source.push_str(&format!("if !({call}) {{ return 1; }}\n"));
+    }
+    source.push_str("return 42; }");
     let source = workspace.source(&source);
     let build = workspace.build(&source);
     assert!(
@@ -780,6 +781,183 @@ fn executes_emitted_integer_code_with_runtime_inputs() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn executes_every_logical_integer_width() {
+    let workspace = Workspace::new();
+    let mut source = String::new();
+    let mut calls = Vec::new();
+    for bits in 1..=128 {
+        let unsigned_max = if bits == 128 {
+            u128::MAX
+        } else {
+            (1_u128 << bits) - 1
+        };
+        let sign = 1_u128 << (bits - 1);
+        source.push_str(&format!(
+            "fn unsigned_{bits}(a: u{bits}) -> bool {{
+            return num.wrapping_add(a, 1) == 0 && !num.is_ok(num.checked_add(a, 1))
+                && num.saturating_add(a, 1) == a && a >> {} == 1;
+        }}
+        fn signed_{bits}(a: i{bits}, b: i{bits}) -> bool {{
+            return a < 0 && a >> {} == -1 && num.wrapping_sub(b, -1) == a
+                && !num.is_ok(num.checked_sub(b, -1)) && num.saturating_sub(b, -1) == b
+                && num.wrapping_neg(a) == a;
+        }}\n",
+            bits - 1,
+            bits - 1
+        ));
+        calls.push(format!(
+            "unsigned_{bits}({unsigned_max}) && signed_{bits}(-{sign}, {})",
+            sign - 1
+        ));
+    }
+    source.push_str("fn main() -> i32 {\n");
+    for call in calls {
+        source.push_str(&format!("if !({call}) {{ return 1; }}\n"));
+    }
+    source.push_str("return 42; }");
+    let source = workspace.source(&source);
+    let build = workspace.build(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run().code(), Some(42));
+}
+
+#[test]
+fn executes_host_index_types_with_target_layout_validation() {
+    let workspace = Workspace::new();
+    let source = workspace.source(&format!(
+        "fn indices(a: usize, b: isize) -> bool {{
+        return num.wrapping_add(a, 1) == 0 && b < 0 && b >> {} == -1;
+    }} fn main() -> i32 {{ if indices({}, {}) {{ return 42; }} return 1; }}",
+        usize::BITS - 1,
+        usize::MAX,
+        isize::MIN
+    ));
+    let build = workspace.build(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run().code(), Some(42));
+    let generated = workspace.0.join("indices.c");
+    let emit = Command::new(env!("CARGO_BIN_EXE_chalk"))
+        .arg("emit-c")
+        .arg(&source)
+        .arg("-o")
+        .arg(&generated)
+        .output()
+        .unwrap();
+    assert!(emit.status.success());
+    // Emulate an incompatible target index representation at the C boundary.
+    let driver = workspace.write("wrong-target.c", "#include <stdint.h>\n#define uintptr_t uint8_t\n#define intptr_t int8_t\n#include \"indices.c\"\n");
+    let compiler = configured_compiler();
+    let stem = Path::new(&compiler)
+        .file_stem()
+        .unwrap()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    let mut command = Command::new(&compiler);
+    if matches!(stem.as_str(), "cl" | "clang-cl") {
+        command
+            .args(["/nologo", "/std:c11", "/TC", "/c"])
+            .arg(format!("/Fo{}", workspace.0.join("wrong.obj").display()));
+    } else {
+        command
+            .args(["-std=c11", "-c", "-o"])
+            .arg(workspace.0.join("wrong.o"));
+    }
+    let mismatch = command.arg(driver).output().unwrap();
+    assert!(!mismatch.status.success());
+    let messages = format!(
+        "{}{}",
+        String::from_utf8_lossy(&mismatch.stdout),
+        String::from_utf8_lossy(&mismatch.stderr)
+    );
+    assert!(
+        messages.contains("unsupported C target index width"),
+        "{messages}"
+    );
+}
+
+#[test]
+fn executes_wide_products_division_and_cross_limb_shifts() {
+    let workspace = Workspace::new();
+    let source = workspace.source("fn unsigned(a: u128, limb: u128, half: u128) -> bool {
+        return a / 3 == 113427455640312821154458202477256070485 && a % 3 == 0
+            && a / half == 1 && a % half == 170141183460469231731687303715884105726
+            && limb * limb == 340282366920938463426481119284349108225
+            && num.wrapping_mul(limb + 2, limb + 2) == 36893488147419103233
+            && num.saturating_mul(a, 2) == a && !num.is_ok(num.checked_mul(a, 2))
+            && (limb + 2) >> 64 == 1 && (limb + 2) >> 63 == 2
+            && num.wrapping_shl(limb + 2, 64) == 18446744073709551616
+            && (limb >> 63) << 64 == 18446744073709551616;
+    }
+    fn signed(a: i128, maximum: i128) -> bool {
+        return a % -1 == 0 && !num.is_ok(num.checked_div(a, -1))
+            && num.wrapping_div(a, -1) == a && num.saturating_div(a, -1) == maximum
+            && num.saturating_mul(a, 2) == a && a / 2 == -85070591730234615865843651857942052864
+            && -7 / 2 == -3 && -7 % 2 == -1 && a >> 127 == -1
+            && !num.is_ok(num.checked_shl(a, 128)) && !num.is_ok(num.checked_shr(a, -1));
+    }
+    fn narrow(a: u7, count: u128) -> bool { return !num.is_ok(num.checked_shl(a, count)); }
+    fn main() -> i32 {
+        if unsigned(340282366920938463463374607431768211455, 18446744073709551615, 170141183460469231731687303715884105729)
+            && signed(-170141183460469231731687303715884105728, 170141183460469231731687303715884105727)
+            && narrow(1, 18446744073709551616) { return 42; } return 1;
+    }");
+    for profile in ["debug", "iteration", "shipping"] {
+        let build = Command::new(env!("CARGO_BIN_EXE_chalk"))
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(workspace.executable())
+            .args(["--profile", profile])
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        assert_eq!(workspace.run().code(), Some(42), "{profile}");
+    }
+}
+
+#[test]
+fn rejects_out_of_range_logical_integer_literals() {
+    let workspace = Workspace::new();
+    for (ty, value) in [
+        ("i1", "1"),
+        ("u1", "2"),
+        ("i7", "-65"),
+        ("u24", "16777216"),
+        ("i128", "170141183460469231731687303715884105728"),
+        ("i128", "-170141183460469231731687303715884105729"),
+        ("u128", "340282366920938463463374607431768211456"),
+    ] {
+        let source = workspace.source(&format!(
+            "fn main() -> i32 {{ const x: {ty} = {value}; return 0; }}"
+        ));
+        let result = Command::new(env!("CARGO_BIN_EXE_chalk"))
+            .arg("emit-c")
+            .arg(source)
+            .arg("-o")
+            .arg(workspace.0.join("invalid.c"))
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains(&format!("outside {ty} range")),
+            "{result:?}"
+        );
     }
 }
 
@@ -1363,7 +1541,7 @@ fn rejects_invalid_programs_before_invoking_the_c_toolchain() {
         ),
         ("fn main() -> i32 { var x: i32; return x; }", "expected '='"),
         (
-            "fn main() -> i32 { const x: u7 = 1; return 0; }",
+            "fn main() -> i32 { const x: u129 = 1; return 0; }",
             "unsupported type",
         ),
         (
