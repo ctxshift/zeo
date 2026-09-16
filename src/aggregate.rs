@@ -152,6 +152,8 @@ impl Types {
                         crate::tasks::Kind::Value => "Task",
                         crate::tasks::Kind::Storage => "TaskStorage",
                         crate::tasks::Kind::Running => "RunningTask",
+                        crate::tasks::Kind::WorkerStorage => "CpuStorage",
+                        crate::tasks::Kind::Worker => "CpuTask",
                     },
                     task.function
                 ),
@@ -457,9 +459,11 @@ impl Types {
         match self.get(key) {
             Shape::Closure(c) => c.captures.iter().any(|ty| self.carries_borrow(*ty)),
             Shape::Task { kind, task } => {
-                *kind == crate::tasks::Kind::Running
-                    || (*kind == crate::tasks::Kind::Value
-                        && task.parameters.iter().any(|t| self.carries_borrow(*t)))
+                matches!(
+                    *kind,
+                    crate::tasks::Kind::Running | crate::tasks::Kind::Worker
+                ) || (*kind == crate::tasks::Kind::Value
+                    && task.parameters.iter().any(|t| self.carries_borrow(*t)))
             }
             Shape::Reference { .. } => true,
             Shape::View(_) | Shape::OwnedView(_) => true,
@@ -956,9 +960,12 @@ impl Types {
     pub fn is_resource(&self, ty: Type) -> bool {
         matches!(ty, Type::Aggregate(key) if matches!(self.get(key), Shape::Record { resource: true, .. }))
             || self.owned_view(ty).is_some()
-            || self
-                .task(ty)
-                .is_some_and(|(kind, _)| kind != crate::tasks::Kind::Storage)
+            || self.task(ty).is_some_and(|(kind, _)| {
+                !matches!(
+                    kind,
+                    crate::tasks::Kind::Storage | crate::tasks::Kind::WorkerStorage
+                )
+            })
             || self
                 .closure(ty)
                 .is_some_and(|c| c.captures.iter().any(|ty| self.owns_resources(*ty)))
@@ -984,7 +991,10 @@ impl Types {
             Shape::Callback { .. } => false,
             Shape::View(_) => false,
             Shape::OwnedView(_) => true,
-            Shape::Task { kind, .. } => *kind != crate::tasks::Kind::Storage,
+            Shape::Task { kind, .. } => !matches!(
+                *kind,
+                crate::tasks::Kind::Storage | crate::tasks::Kind::WorkerStorage
+            ),
             Shape::Closure(c) => c.captures.iter().any(|ty| self.owns_resources(*ty)),
             Shape::Memory(kind) => kind.owns(),
             Shape::Object { kind, .. } => kind.owns(),

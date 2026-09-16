@@ -8,12 +8,14 @@ pub struct Toolchain {
     msvc: bool,
     profile: crate::config::Profile,
     floating: bool,
+    threads: bool,
 }
 
 impl Toolchain {
     pub fn new(
         profile: &crate::config::Profile,
         floating: bool,
+        threads: bool,
         kind: crate::config::ArtifactKind,
     ) -> Result<Self, String> {
         let compiler = std::env::var_os("CC")
@@ -38,6 +40,7 @@ impl Toolchain {
             msvc,
             profile: profile.clone(),
             floating,
+            threads,
         })
     }
     pub fn separate_debug(&self) -> bool {
@@ -112,6 +115,7 @@ impl Toolchain {
             snapshot,
             environment,
             self.floating,
+            self.threads,
         ))
         .map_err(|e| e.to_string())?;
         Ok(Some(crate::fingerprint::bytes(&bytes)))
@@ -161,6 +165,9 @@ impl Toolchain {
                 command.arg("-flto");
             }
         }
+        if self.threads && !self.msvc {
+            command.arg("-pthread");
+        }
         command.arg(source);
         command.current_dir(
             object
@@ -191,6 +198,9 @@ impl Toolchain {
             command.arg("-o").arg(executable);
         }
         command.args(objects);
+        if self.threads && !self.msvc {
+            command.arg("-pthread");
+        }
         if self.kind == crate::config::ArtifactKind::SharedLibrary && !self.msvc {
             command.arg("-shared").arg("-Wl,-z,defs");
         }

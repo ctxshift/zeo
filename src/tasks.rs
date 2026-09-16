@@ -16,6 +16,8 @@ pub enum Kind {
     Value,
     Storage,
     Running,
+    WorkerStorage,
+    Worker,
 }
 impl Kind {
     pub fn parse(name: &str) -> Option<Self> {
@@ -23,6 +25,8 @@ impl Kind {
             "Task" => Some(Self::Value),
             "TaskStorage" => Some(Self::Storage),
             "RunningTask" => Some(Self::Running),
+            "CpuStorage" => Some(Self::WorkerStorage),
+            "CpuTask" => Some(Self::Worker),
             _ => None,
         }
     }
@@ -57,6 +61,14 @@ impl Types {
         name: &Token,
         kind: Kind,
     ) -> Result<Type> {
+        if matches!(kind, Kind::Worker | Kind::WorkerStorage)
+            && !crate::comptime::settings().atomic32
+        {
+            return Err(Diagnostic::new(
+                name.offset,
+                "worker executor requires lock-free 32-bit atomics",
+            ));
+        }
         let candidates: Vec<_> = project
             .sources
             .iter()
@@ -148,7 +160,7 @@ impl Types {
         };
         match self.get(key) {
             Shape::Task {
-                kind: Kind::Running,
+                kind: Kind::Running | Kind::Worker,
                 ..
             } => true,
             Shape::Task {

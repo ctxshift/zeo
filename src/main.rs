@@ -7,6 +7,7 @@ mod check;
 mod closures;
 mod comptime;
 mod config;
+mod cpu;
 mod diagnostics;
 mod dynamic;
 mod fingerprint;

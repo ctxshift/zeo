@@ -15,7 +15,7 @@ pub(super) struct Frame {
     features: Features,
     pub code: String,
 }
-fn task_id(program: &Program, task: &Task) -> usize {
+pub(super) fn task_id(program: &Program, task: &Task) -> usize {
     program
         .functions
         .iter()
@@ -120,6 +120,12 @@ pub(super) fn expand_frames(
     }
 }
 impl Emitter<'_> {
+    pub(super) fn worker_resume(&mut self, handle: &str) {
+        let state = self.task_state.as_mut().expect("awaited worker");
+        state.labels += 1;
+        let label = state.labels;
+        self.line(&format!("zeo_frame->pc={label}; zeo_resume_{label}: ; if (!zeo_atomic_load(&{handle}.worker->done)) return false;"));
+    }
     pub(super) fn task_definitions(
         &mut self,
         features: &Features,
@@ -230,6 +236,14 @@ impl Emitter<'_> {
                 "typedef struct {{ {}_frame *frame; }} {name};",
                 function.symbol
             )),
+            Kind::WorkerStorage => self.line(&format!(
+                "typedef struct {{ {}_frame live; zeo_worker worker; }} {name};",
+                function.symbol
+            )),
+            Kind::Worker => self.line(&format!(
+                "typedef struct {{ {}_frame *frame; zeo_worker *worker; }} {name};",
+                function.symbol
+            )),
         }
     }
     pub(super) fn task_constructor(&mut self, function: &Function) {
@@ -295,7 +309,7 @@ impl Emitter<'_> {
             ),
         )
     }
-    fn initialize_frame(&mut self, place: &str, value: &str, id: usize) {
+    pub(super) fn initialize_frame(&mut self, place: &str, value: &str, id: usize) {
         self.line(&format!("{place}.pc = 0;"));
         for (i, (parameter, _)) in self.program.functions[id].parameters.iter().enumerate() {
             self.line(&format!("{place}.zeo_v{parameter} = {value}.f{i};"));

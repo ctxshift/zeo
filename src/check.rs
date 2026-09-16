@@ -9,6 +9,7 @@ mod borrow;
 mod cancellation;
 mod cleanup;
 mod closures;
+mod cpu;
 mod dynamic;
 mod flow;
 mod interior;
@@ -147,6 +148,7 @@ pub struct Expression {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum ExpressionKind {
+    Cpu(crate::cpu::Operation, Vec<Expression>, usize),
     Interior(crate::interior::Operation, Vec<Expression>),
     Permission {
         shared: bool,
@@ -1256,6 +1258,17 @@ impl Checker<'_> {
                     arguments,
                     &callee.token,
                 );
+            }
+            if let Some(operation) = callee.token.text.strip_prefix("cpu.")
+                && crate::aggregate::Types::builtin_generic(self.project, self.file, "cpu")
+                && self
+                    .lookup(&Token {
+                        text: "cpu".into(),
+                        ..callee.token.clone()
+                    })
+                    .is_none()
+            {
+                return self.cpu_operation(operation, arguments, &callee.token, false);
             }
             if let Some(operation) = callee.token.text.strip_prefix("thread.")
                 && crate::aggregate::Types::builtin_generic(self.project, self.file, "thread")

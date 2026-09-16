@@ -115,6 +115,7 @@ success despite a body error and reuses the borrowed buffer after completion.
 
 [Thread-transfer permissions](thread-permissions.md) describes local-only values,
 inferred task portability, and explicit `portable async fn` promises.
+The [hosted CPU executor](cpu-executor.md) adds explicitly selected parallel workers.
 
 ## Frame dependencies and current scope
 

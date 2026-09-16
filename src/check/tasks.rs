@@ -1,6 +1,32 @@
 use super::*;
 use crate::tasks::{Kind, Operation as Op};
 impl Checker<'_> {
+    pub(super) fn task_storage_type(
+        &mut self,
+        argument: &syntax::Expression,
+        token: &Token,
+        kind: Kind,
+        operation: &str,
+    ) -> Result<Type> {
+        if !matches!(argument.kind, E::Name) {
+            return Err(Diagnostic::new(
+                token.offset,
+                format!("{operation} requires an async function name"),
+            ));
+        }
+        let root = Token {
+            text: argument.token.text.split('.').next().unwrap().into(),
+            ..argument.token.clone()
+        };
+        if self.lookup(&root).is_some() {
+            return Err(Diagnostic::new(
+                token.offset,
+                format!("{operation} requires an unshadowed async function"),
+            ));
+        }
+        self.types
+            .task_type(self.project, self.file, &argument.token, kind)
+    }
     pub(super) fn task_value(
         &mut self,
         ty: Type,
@@ -38,6 +64,18 @@ impl Checker<'_> {
                 token.offset,
                 "await requires an async function; use task.run with explicit storage at a synchronous boundary",
             ));
+        }
+        if let E::Call(callee, args) = &inner.kind
+            && callee.token.text == "cpu.join"
+            && crate::aggregate::Types::builtin_generic(self.project, self.file, "cpu")
+            && self
+                .lookup(&Token {
+                    text: "cpu".into(),
+                    ..callee.token.clone()
+                })
+                .is_none()
+        {
+            return self.cpu_operation("join", args, token, true);
         }
         if let E::Call(callee, args) = &inner.kind
             && callee.token.text == "task.scoped"
@@ -149,28 +187,7 @@ impl Checker<'_> {
             ));
         }
         if name == "storage" {
-            if !matches!(arguments[0].kind, E::Name) {
-                return Err(Diagnostic::new(
-                    token.offset,
-                    "task.storage requires an async function name",
-                ));
-            }
-            let root = Token {
-                text: arguments[0].token.text.split('.').next().unwrap().into(),
-                ..arguments[0].token.clone()
-            };
-            if self.lookup(&root).is_some() {
-                return Err(Diagnostic::new(
-                    token.offset,
-                    "task.storage requires an unshadowed async function",
-                ));
-            }
-            let ty = self.types.task_type(
-                self.project,
-                self.file,
-                &arguments[0].token,
-                Kind::Storage,
-            )?;
+            let ty = self.task_storage_type(&arguments[0], token, Kind::Storage, "task.storage")?;
             return Ok(Expression {
                 ty,
                 kind: ExpressionKind::Task(Op::Storage, vec![]),

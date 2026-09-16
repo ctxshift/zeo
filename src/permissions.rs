@@ -96,6 +96,18 @@ pub fn validate(program: &mut Program, project: &Project) -> Result<(), Failure>
         let mut error = None;
         walk(&function.body, &mut |event| {
             if let Event::Expression(Expression {
+                kind: E::Cpu(crate::cpu::Operation::Start, args, offset),
+                ..
+            }) = event
+                && !permitted(program, &permissions, args[1].ty, false)
+            {
+                error = Some(Diagnostic::new(
+                    *offset,
+                    "worker input is thread-affine and cannot transfer between threads",
+                ));
+            }
+
+            if let Event::Expression(Expression {
                 kind: E::Permission {
                     shared, ty, offset, ..
                 },
@@ -200,7 +212,8 @@ fn expression<'a>(value: &'a Expression, visit: &mut impl FnMut(Event<'a>)) {
                 expression(a, visit);
             }
         }
-        E::Interior(_, args)
+        E::Cpu(_, args, _)
+        | E::Interior(_, args)
         | E::ScopedTasks(args)
         | E::TaskCreate(_, args)
         | E::Cancellation(_, args)

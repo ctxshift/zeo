@@ -1,5 +1,6 @@
 use crate::check::{Expression, ExpressionKind as E, Function, Program, Statement as S, Type};
 mod cancellation;
+mod cpu;
 mod dynamic;
 mod interior;
 mod memory;
@@ -7,6 +8,7 @@ mod region_owners;
 mod tasks;
 
 pub struct Unit {
+    pub threads: bool,
     pub identity: String,
     pub specialization: bool,
     pub code: String,
@@ -15,6 +17,7 @@ pub struct Unit {
 
 #[derive(Default)]
 struct Features {
+    threads: bool,
     atomic: bool,
     frames: std::collections::BTreeSet<usize>,
     tables: Vec<dynamic::Table>,
@@ -46,12 +49,18 @@ impl Features {
                     vec![]
                 }
                 crate::aggregate::Shape::Cancellation(_) => vec![],
-                crate::aggregate::Shape::Task { task, .. } => task
-                    .parameters
-                    .iter()
-                    .copied()
-                    .chain([task.result])
-                    .collect(),
+                crate::aggregate::Shape::Task { kind, task } => {
+                    self.threads |= matches!(
+                        kind,
+                        crate::tasks::Kind::Worker | crate::tasks::Kind::WorkerStorage
+                    );
+                    self.atomic |= self.threads;
+                    task.parameters
+                        .iter()
+                        .copied()
+                        .chain([task.result])
+                        .collect()
+                }
                 crate::aggregate::Shape::Closure(c) => c.captures.clone(),
                 crate::aggregate::Shape::OwnedView(view) => vec![*view],
                 crate::aggregate::Shape::View(view) => view
@@ -173,12 +182,14 @@ pub fn emit(
         if features.conversions { emitter.output.push_str(crate::arithmetic::convert::helpers()); if features.floating { emitter.output.push_str(crate::arithmetic::convert::float_helpers()); } }
         if features.bounds && runtime_checks { emitter.line("static inline void zeo_bounds_failure(void) { fputs(\"Zeo panic: array index out of bounds\\n\", stderr); fflush(stderr); _Exit(101); }"); }
         if features.atomic { emitter.output.push_str(include_str!("runtime/atomic.c")); }
+        if features.threads { emitter.output.push_str(include_str!("runtime/cpu.c")); }
         if features.memory { emitter.output.push_str(include_str!("runtime/memory.c")); }
         emitter.task_definitions(&features, &frames).map_err(|id| project.sources[program.functions[id].file].diagnostic(crate::syntax::Diagnostic::new(program.functions[id].offset,"recursive caller-owned async frames require an explicit indirection and are not supported")))?;
         let shared = project.kind == crate::config::ArtifactKind::SharedLibrary;
         emitter.line(if shared { "#if defined(_WIN32)\n#define ZEO_EXPORT __declspec(dllexport)\n#else\n#define ZEO_EXPORT __attribute__((visibility(\"default\")))\n#endif" } else { "#define ZEO_EXPORT" });
         for id in needed { emitter.line(&format!("{};", signature(&program.functions[id], separate || cross_unit.contains(&id)))); }
         for &id in &features.frames { emitter.line(&format!("bool {}_poll({}_frame *zeo_frame);", program.functions[id].symbol, program.functions[id].symbol)); }
+        if features.threads { for &id in &features.frames { emitter.worker_adapter(id); } }
         for table in &features.tables { emitter.view_table(table); }
         for release in &features.releases { emitter.view_release_adapter(*release); }
         for &id in &members {
@@ -206,7 +217,7 @@ pub fn emit(
             emitter.line(&format!("int main(void) {{ return (int){}(); }}", program.functions[main].symbol));
         }
         let identity = if separate { format!("{}#{}", project.sources[file].logical, program.functions[members[0]].symbol) } else { project.sources[file].logical.clone() };
-        Ok(Unit { identity, specialization: separate && program.functions[members[0]].specialization, code: emitter.output, floating: features.floating })
+        Ok(Unit { threads: features.threads, identity, specialization: separate && program.functions[members[0]].specialization, code: emitter.output, floating: features.floating })
     }).collect()
 }
 
@@ -333,7 +344,8 @@ fn collect_expression(
                 collect_expression(arg, calls, features);
             }
         }
-        E::Interior(_, args)
+        E::Cpu(_, args, _)
+        | E::Interior(_, args)
         | E::ScopedTasks(args)
         | E::Cancellation(_, args)
         | E::Task(_, args)
@@ -732,6 +744,7 @@ impl Emitter<'_> {
                 String::new()
             }
             E::Interior(op, args) => self.interior_operation(*op, args, expression.ty),
+            E::Cpu(op, args, _) => self.cpu_operation(*op, args, expression.ty),
             E::TaskCreate(id, args) => self.create_task(*id, args, expression.ty),
             E::Cancellation(op, args) => self.cancellation_operation(*op, args, expression.ty),
             E::Task(op, args) => self.task_operation(*op, args, expression.ty),
