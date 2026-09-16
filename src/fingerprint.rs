@@ -2,6 +2,9 @@ use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+#[cfg(test)]
+mod tests;
+
 pub fn bytes(value: &[u8]) -> String {
     hex(&Sha256::digest(value))
 }
@@ -26,24 +29,29 @@ fn hash_file(path: &Path, digest: &mut Sha256) -> Result<(), String> {
 }
 
 pub fn trees(roots: &[PathBuf]) -> Result<String, String> {
-    let mut paths = std::collections::BTreeSet::new();
+    let collect_phase = crate::metrics::phase("fingerprint_collect");
+    let mut paths = std::collections::BTreeMap::new();
     let mut seen = std::collections::BTreeSet::new();
     for root in roots {
-        collect(root, &mut paths, &mut seen)?;
+        collect(root, None, &mut paths, &mut seen)?;
     }
+    drop(collect_phase);
+    crate::metrics::count("fingerprint_paths", paths.len() as u64);
     let mut digest = Sha256::new();
-    for path in paths {
+    let _hash_phase = crate::metrics::phase("fingerprint_hash");
+    let paths: Vec<_> = paths.into_iter().collect();
+    let contents = hash_files(&paths)?;
+    for ((path, entry), content) in paths.into_iter().zip(contents) {
         // Length-framed names and content digests include directory membership.
         let name = path.to_string_lossy();
         digest.update((name.len() as u64).to_le_bytes());
         digest.update(name.as_bytes());
-        let resolved = path.canonicalize().map_err(|e| e.to_string())?;
-        let resolved = resolved.to_string_lossy();
+        let resolved = entry.canonical.to_string_lossy();
         digest.update((resolved.len() as u64).to_le_bytes());
         digest.update(resolved.as_bytes());
-        if path.is_file() {
+        if let Some(content) = content {
             digest.update(b"file");
-            digest.update(file(&path)?.as_bytes());
+            digest.update(content.as_bytes());
         } else {
             digest.update(b"directory");
         }
@@ -51,31 +59,100 @@ pub fn trees(roots: &[PathBuf]) -> Result<String, String> {
     Ok(hex(&digest.finalize()))
 }
 
+struct Entry {
+    canonical: PathBuf,
+    is_file: bool,
+}
+
+fn hash_files(entries: &[(PathBuf, Entry)]) -> Result<Vec<Option<String>>, String> {
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |count| count.get())
+        .min(8)
+        .min(entries.len().div_ceil(64))
+        .max(1);
+    if workers == 1 {
+        return entries
+            .iter()
+            .map(|(path, entry)| entry.is_file.then(|| file(path)).transpose())
+            .collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let results = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut results = Vec::new();
+                    loop {
+                        let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some((path, entry)) = entries.get(index) else {
+                            break;
+                        };
+                        if entry.is_file {
+                            results.push((index, file(path)?));
+                        }
+                    }
+                    Ok::<_, String>(results)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join())
+            .collect::<Vec<_>>()
+    });
+    let mut contents = vec![None; entries.len()];
+    for result in results {
+        for (index, hash) in result.map_err(|_| "file hashing worker panicked")?? {
+            contents[index] = Some(hash);
+        }
+    }
+    Ok(contents)
+}
+
 fn collect(
     path: &Path,
-    files: &mut std::collections::BTreeSet<PathBuf>,
+    regular_file: Option<PathBuf>,
+    files: &mut std::collections::BTreeMap<PathBuf, Entry>,
     seen: &mut std::collections::BTreeSet<PathBuf>,
 ) -> Result<(), String> {
-    let canonical = path
-        .canonicalize()
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let (canonical, is_file) = if let Some(canonical) = regular_file {
+        (canonical, true)
+    } else {
+        (
+            path.canonicalize()
+                .map_err(|e| format!("{}: {e}", path.display()))?,
+            path.metadata().map_err(|e| e.to_string())?.is_file(),
+        )
+    };
     // Record lexical membership even for aliases to an already visited target.
     // Deduplication prevents directory cycles, not observable name changes.
-    files.insert(path.to_owned());
-    if !seen.insert(canonical) {
+    files.insert(
+        path.to_owned(),
+        Entry {
+            canonical: canonical.clone(),
+            is_file,
+        },
+    );
+    if !seen.insert(canonical.clone()) {
         return Ok(());
     }
-    if path.is_file() {
+    if is_file {
         return Ok(());
     }
     let mut entries = std::fs::read_dir(path)
         .map_err(|e| e.to_string())?
-        .map(|entry| entry.map(|entry| entry.path()))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
-    entries.sort();
+    entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
-        collect(&entry, files, seen)?;
+        // Directory enumeration supplies regular-file type and spelling without
+        // reopening each file. Resolve directories and links through the OS.
+        let regular_file = entry
+            .file_type()
+            .map_err(|e| e.to_string())?
+            .is_file()
+            .then(|| canonical.join(entry.file_name()));
+        collect(&entry.path(), regular_file, files, seen)?;
     }
     Ok(())
 }

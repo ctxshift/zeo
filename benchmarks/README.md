@@ -45,6 +45,9 @@ Other phases cover loading, C generation, toolchain identity, native compilation
 and linking. Unattributed setup, cache serialization, filesystem publication and
 process overhead remain part of total wall time. Absent counters mean no events
 were observed in that process; cache hits do not pretend to rerun comptime work.
+`fingerprint_collect` and `fingerprint_hash` are included in `toolchain_identity`;
+they separate tree enumeration from concurrent file hashing and ordered digest
+assembly. `fingerprint_paths` counts entries across both validation passes.
 
 Artifact changes describe content hashes, while compiler counters/explanations
 describe work performed. Identical output bytes do not prove that compilation

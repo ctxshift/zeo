@@ -43,20 +43,23 @@ and parameters; they are **not substitutes** for missing frozen-corpus data:
 | VM | 0.118683 s | 0.117376 s | [Report](results/vm-runtime-windows.json) |
 
 The small serializer exceeds the 5% goal by a substantial margin: iteration is
-about 56% slower. Small private edits also take over five seconds, with native
-toolchain identity validation consuming most of that time. No aggregate is formed
+about 56% slower. At that revision, small private edits also took over five seconds,
+with native toolchain identity validation consuming most of that time. The
+[toolchain validation follow-up](toolchain-validation.md) reduces that overhead
+while retaining full content checks. No aggregate is formed
 from these preliminary fixtures. Dispatch baselines and disassembly are documented
 in the [container comparison](containers.md).
 
 ### Required follow-up
 
-Tracked work covers four concrete problems:
+The original evaluation identified four concrete problems:
 
 1. Use native response files for large link argument lists, preserving ordering,
    quoting and cache correctness, then rerun the unchanged frozen corpus.
 2. Make reflection accounting scale across finite independent schemas while
    retaining bounded evaluation and exhaustion diagnostics.
-3. Reduce validated toolchain identity latency without weakening integrity checks.
+3. Reduce validated toolchain identity latency without weakening integrity checks
+   (completed for the scan implementation; see the follow-up measurements above).
 4. Diagnose and reduce iteration serialization overhead while preserving semantics,
    runtime checks, workload weights and the 5% goal.
 

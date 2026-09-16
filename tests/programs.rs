@@ -3566,7 +3566,11 @@ fn invalidates_objects_when_an_observed_c_header_changes() {
         "#include \"{}\"\n",
         stdint.to_string_lossy().replace('\\', "/")
     );
-    let header = workspace.write("include/stdint.h", &original);
+    let header_text = format!(
+        "{original}#undef UINT64_C\n#define UINT64_C(x) ((x##ULL) == 42 ? 42 : (x##ULL))\n"
+    );
+    let header = workspace.write("include/stdint.h", &header_text);
+    let modified = header.metadata().unwrap().modified().unwrap();
     let include = std::env::join_paths(std::iter::once(workspace.0.join("include")).chain(
         std::env::split_paths(&std::env::var_os("INCLUDE").unwrap_or_default()),
     ))
@@ -3590,14 +3594,14 @@ fn invalidates_objects_when_an_observed_c_header_changes() {
     };
     build();
     assert_eq!(workspace.run().code(), Some(42));
-    // Simulate a changed external toolchain input with unchanged Zeo source.
-    std::fs::write(
-        header,
-        format!(
-            "{original}#undef UINT64_C\n#define UINT64_C(x) ((x##ULL) == 42 ? 41 : (x##ULL))\n"
-        ),
-    )
-    .unwrap();
+    // A same-size header edit with its timestamp restored must invalidate objects.
+    std::fs::write(&header, header_text.replace("? 42 :", "? 41 :")).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&header)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(modified))
+        .unwrap();
     let changed = build();
     assert!(changed.contains("check: reused"), "{changed}");
     assert!(changed.contains("object /input.zeo: compiled"), "{changed}");
