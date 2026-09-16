@@ -1,6 +1,6 @@
 ---
 name: bees-commits
-description: Commit Bees work with issue-scoped messages and closure alongside implementation. Read when starting, pausing, handing off, or committing a Bees issue.
+description: Organize and commit Bees work with epic ancestry and issue-scoped closure. Read when creating, starting, pausing, handing off, or committing a Bees issue.
 ---
 
 # Committing Bees work
@@ -8,6 +8,23 @@ description: Commit Bees work with issue-scoped messages and closure alongside i
 Read [task-commits](../task-commits/SKILL.md) for the shared implementation,
 verification, and staging workflow. Run `bees prime` for the current CLI
 workflow. Apply these tracker-specific rules within that workflow.
+
+## Epic ancestry
+
+Every non-epic issue must reach an epic through `parent-child` links, including
+follow-ups and closed or deferred work. Select an appropriate existing epic or
+descendant before creating an issue; create a suitably scoped epic first when
+none fits. Immediately attach each new issue before starting other work:
+
+```text
+bees dep add <issue-id> <parent-id> -t parent-child
+```
+
+Include the parent link with the issue's tracked changes. Before committing or
+handing off, verify that every non-epic record reaches an epic without missing
+parents or cycles. Blocking and related links do not establish ancestry.
+
+## Commit scope
 
 Use the issue ID as the conventional-commit scope:
 
