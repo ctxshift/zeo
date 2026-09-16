@@ -143,6 +143,7 @@ impl Checker<'_> {
             if matches!(op, Op::RegionAllocate | Op::Object(ObjectOp::Reserve)) {
                 for origin in &mut source.origins {
                     origin.region_slot = Some(self.next_loan);
+                    origin.shared = false;
                     origin.path = Some(Vec::new());
                     origin.opaque = true;
                 }

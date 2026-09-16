@@ -1,0 +1,39 @@
+resource struct File { id:i32 }
+fn close(file:File)->void { unsafe { ownership.assume_released(move file); } }
+async fn shutdown(token:CancelToken, count:&mut i32)->void {
+    await task.suspend();
+    match cancel.check(token) {
+        Result.Ok => { *count=*count+1; }
+        Result.Err(error) => { *count=0; }
+    }
+}
+async fn work(token:CancelToken, count:&mut i32)->Result<File,Cancelled> {
+    const file=new File{id:42};
+    match cancel.check(token) {
+        Result.Err(error) => {
+            await shutdown(cancel.shield(token), &mut *count);
+            close(move file);
+            return Result.Err(error);
+        }
+        Result.Ok => { return Result.Ok(move file); }
+    }
+}
+fn main()->i32 {
+    const source=cancel.source();
+    const token=cancel.token(&source);
+    var count=41;
+    const future=work(token,&mut count);
+    var slot=task.storage(work);
+    const running=task.start(&mut slot,move future);
+    cancel.request(&source);
+    match task.run(move running) {
+        Result.Ok(file) => { close(move file); return 1; }
+        Result.Err(error) => {
+            if !cancel.requested(token) { return 2; }
+            match cancel.check(token) {
+                Result.Ok => { return 3; }
+                Result.Err(pending) => { return count; }
+            }
+        }
+    }
+}

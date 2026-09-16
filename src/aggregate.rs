@@ -39,10 +39,12 @@ pub enum EnumerationKind {
     Option,
     Result,
     Allocation,
+    Cancellation,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum Shape {
+    Cancellation(crate::cancellation::Kind),
     Task {
         kind: crate::tasks::Kind,
         task: crate::tasks::Task,
@@ -136,6 +138,11 @@ impl Types {
         let key = Key(Sha256::digest(identity).into());
         if !self.definitions.iter().any(|d| d.key == key) {
             let name = match &shape {
+                Shape::Cancellation(kind) => kind.name().into(),
+                Shape::Enumeration {
+                    kind: EnumerationKind::Cancellation,
+                    ..
+                } => "Cancelled".into(),
                 Shape::Task { kind, task } => format!(
                     "{}<{}>",
                     match kind {
@@ -453,6 +460,7 @@ impl Types {
             }
             Shape::Reference { .. } => true,
             Shape::View(_) | Shape::OwnedView(_) => true,
+            Shape::Cancellation(kind) => *kind == crate::cancellation::Kind::Token,
             Shape::Callback { .. } => false,
             Shape::Memory(kind) => kind.borrows(),
             Shape::Object { kind, .. } => kind.owns(),
@@ -530,6 +538,16 @@ impl Types {
             TypeKind::Resolved(ty) => Ok(*ty),
             TypeKind::Name => self.named(project, file, token),
             TypeKind::Applied(arguments) => {
+                if token.text == "CancelToken" && Self::builtin_generic(project, file, &token.text)
+                {
+                    if arguments.len() != 1 || !arguments[0].token.text.starts_with("'") {
+                        return Err(Diagnostic::new(
+                            token.offset,
+                            "CancelToken expects one lifetime",
+                        ));
+                    }
+                    return Ok(self.cancellation(crate::cancellation::Kind::Token));
+                }
                 if let Some(kind) = crate::tasks::Kind::parse(&token.text)
                     && Self::builtin_generic(project, file, &token.text)
                 {
@@ -639,6 +657,12 @@ impl Types {
         if Self::builtin_generic(project, file, &token.text) {
             if let Some(kind) = crate::memory::Kind::parse(&token.text) {
                 return Ok(self.memory(kind));
+            }
+            if let Some(kind) = crate::cancellation::Kind::parse(&token.text) {
+                return Ok(self.cancellation(kind));
+            }
+            if token.text == "Cancelled" {
+                return Ok(self.cancelled());
             }
             if token.text == "AllocError" {
                 return Ok(self.allocation_error());
@@ -875,6 +899,7 @@ impl Types {
                 | Shape::View(_)
                 | Shape::OwnedView(_)
                 | Shape::Closure(_)
+                | Shape::Cancellation(_)
                 | Shape::Task { .. }
                 | Shape::Object { .. } => (0, None),
             },
@@ -903,6 +928,7 @@ impl Types {
             | Shape::View(_)
             | Shape::OwnedView(_)
             | Shape::Closure(_)
+            | Shape::Cancellation(_)
             | Shape::Task { .. } => false,
         }
     }
@@ -934,6 +960,7 @@ impl Types {
                 .iter()
                 .any(|v| v.payload.is_some_and(|ty| self.owns_resources(ty))),
             Shape::Reference { .. } => false,
+            Shape::Cancellation(_) => false,
             Shape::Callback { .. } => false,
             Shape::View(_) => false,
             Shape::OwnedView(_) => true,
@@ -959,6 +986,7 @@ impl Types {
             | Shape::View(_)
             | Shape::OwnedView(_)
             | Shape::Closure(_)
+            | Shape::Cancellation(_)
             | Shape::Task { .. }
             | Shape::Object { .. } => {
                 unreachable!()

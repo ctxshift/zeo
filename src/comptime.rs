@@ -157,6 +157,7 @@ impl Evaluator<'_> {
                 self.rewrite(b)?;
             }
             E::TaskCreate(_, args)
+            | E::Cancellation(_, args)
             | E::Task(_, args)
             | E::Closure(args)
             | E::Call(_, args)

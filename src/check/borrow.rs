@@ -13,6 +13,8 @@ pub(super) struct Origin {
     pub root: Root,
     pub path: Option<Vec<usize>>,
     pub opaque: bool,
+    /// Preserve shared captures when a compound value also owns an exclusive loan.
+    pub shared: bool,
     /// A trusted disjoint allocation within a region session. Ordinary
     /// session borrows refer to its metadata; writes invalidate every slot.
     pub region_slot: Option<usize>,
@@ -80,10 +82,13 @@ impl Checker<'_> {
 
     pub(super) fn new_loan(
         &mut self,
-        origins: Vec<Origin>,
+        mut origins: Vec<Origin>,
         mutable: bool,
         ancestors: BTreeSet<usize>,
     ) -> Loan {
+        for origin in &mut origins {
+            origin.shared = !mutable;
+        }
         let id = self.next_loan;
         self.next_loan += 1;
         Loan {
@@ -190,7 +195,10 @@ impl Checker<'_> {
             ancestors.insert(loan.id);
             ancestors.extend(loan.ancestors);
         }
-        self.new_loan(origins.into_iter().collect(), mutable, ancestors)
+        let origins: Vec<_> = origins.into_iter().collect();
+        let mut combined = self.new_loan(Vec::new(), mutable, ancestors);
+        combined.origins = origins;
+        combined
     }
 
     pub(super) fn place_origins(&self, place: &Place) -> Vec<Origin> {
@@ -201,6 +209,7 @@ impl Checker<'_> {
                     path: (!place.dynamic).then(|| place.path.clone()),
                     opaque: false,
                     region_slot: None,
+                    shared: false,
                 }]
             },
             |loan| loan.origins.clone(),
@@ -237,14 +246,12 @@ impl Checker<'_> {
             {
                 continue;
             }
-            let conflicts = matches!(access, Access::Write) || loan.mutable;
-            if conflicts
-                && origins.iter().any(|origin| {
-                    loan.origins
-                        .iter()
-                        .any(|other| access_conflicts_with_origin(origin, other, access))
+            if origins.iter().any(|origin| {
+                loan.origins.iter().any(|other| {
+                    (matches!(access, Access::Write) || !other.shared)
+                        && access_conflicts_with_origin(origin, other, access)
                 })
-            {
+            }) {
                 return Err(Diagnostic::new(
                     offset,
                     "access conflicts with a live borrow",

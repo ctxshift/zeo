@@ -1,4 +1,5 @@
 use crate::check::{Expression, ExpressionKind as E, Function, Program, Statement as S, Type};
+mod cancellation;
 mod dynamic;
 mod memory;
 mod region_owners;
@@ -38,6 +39,7 @@ impl Features {
         let mut pending: Vec<_> = self.aggregates.iter().copied().collect();
         while let Some(key) = pending.pop() {
             let children: Vec<_> = match types.get(key) {
+                crate::aggregate::Shape::Cancellation(_) => vec![],
                 crate::aggregate::Shape::Task { task, .. } => task
                     .parameters
                     .iter()
@@ -324,7 +326,7 @@ fn collect_expression(
                 collect_expression(arg, calls, features);
             }
         }
-        E::Task(_, args) | E::Numeric(_, args) => {
+        E::Cancellation(_, args) | E::Task(_, args) | E::Numeric(_, args) => {
             for arg in args {
                 collect_expression(arg, calls, features);
             }
@@ -425,6 +427,14 @@ impl Emitter<'_> {
     fn definition(&mut self, definition: &crate::aggregate::Definition) {
         use crate::aggregate::Shape;
         let name = definition.key.c_name();
+        if let Shape::Cancellation(kind) = &definition.shape {
+            let fields = match kind {
+                crate::cancellation::Kind::Source => "bool requested;",
+                crate::cancellation::Kind::Token => "bool *requested; bool shielded;",
+            };
+            self.line(&format!("typedef struct {{ {fields} }} {name};"));
+            return;
+        }
         if let Shape::Task { kind, task } = &definition.shape {
             self.task_definition(&name, *kind, task);
             return;
@@ -540,6 +550,7 @@ impl Emitter<'_> {
             | Shape::View(_)
             | Shape::OwnedView(_)
             | Shape::Closure(_)
+            | Shape::Cancellation(_)
             | Shape::Task { .. } => unreachable!(),
             Shape::Enumeration { variants, .. } => {
                 self.line("uint32_t tag; union { unsigned char zeo_empty;");
@@ -696,6 +707,7 @@ impl Emitter<'_> {
     fn expression(&mut self, expression: &Expression) -> String {
         match &expression.kind {
             E::TaskCreate(id, args) => self.create_task(*id, args, expression.ty),
+            E::Cancellation(op, args) => self.cancellation_operation(*op, args, expression.ty),
             E::Task(op, args) => self.task_operation(*op, args, expression.ty),
             E::Await(value) => self.await_task(value, expression.ty),
             E::Yield => self.yield_task(),

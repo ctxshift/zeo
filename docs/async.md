@@ -52,8 +52,38 @@ task. `ownership.assume_released` cannot waive completion.
 
 Task results retain their ordinary cleanup or error-handling obligations. `defer`
 and `errdefer` remain synchronous; they cannot await or drive an executor. Explicit
-shutdown must finish before resource release. Cancellation and worker scheduling
-are separate APIs rather than implicit destruction behavior.
+shutdown must finish before resource release. Worker scheduling is explicit.
+
+## Cooperative cancellation
+
+`cancel.source()` creates local `CancelSource` storage. `cancel.token(&source)`
+returns a copyable borrowed `CancelToken` (or `CancelToken<'a>` in a signature).
+`cancel.request(&source)` sets a persistent request. These are local, single-thread
+capabilities; the signal is not an atomic and cannot be used across worker threads.
+The source must remain alive and cannot be replaced while a token is in use.
+Copying a source creates independent signal storage; copying a token shares its
+existing source. The built-in request operation is an audited interior mutation
+through a shared source reference. Other writes still require exclusive access.
+
+`cancel.check(token)` is the cancellation point. It returns `Result<void,
+Cancelled>`: `Result.Ok` or `Result.Err(Cancelled.Requested)`. A task can propagate
+it with `try` or handle it to perform explicit asynchronous shutdown. Checking does
+not itself suspend. `await task.suspend()` and ordinary awaits do not check a token
+implicitly. Long CPU loops must check explicitly. A request made before the first
+poll is observed at the task's first check; it never destroys the unpolled frame.
+
+`cancel.shield(token)` produces a borrowed token whose checks succeed even while a
+request is pending. Pass this view to the shutdown operation and await completion
+before synchronous final release. Shielding is explicit token flow, with no global
+or thread-local cancellation state. `cancel.requested(token)` observes the raw
+request even on a shielded token. The original token still reports cancellation;
+requests are never cleared. Shielding provides no deadline or completion bound.
+
+A noncooperating operation must finish before its task's borrowed memory can be
+reclaimed. Cancellation does not waive completion or the cleanup obligations of
+an owning success result. [The cancellation example](../examples/cancellation.zeo)
+requests cancellation before polling, awaits shielded shutdown, and then releases
+the resource. Multiple-failure aggregation and deadlines remain outside this API.
 
 ## Frame dependencies and current scope
 

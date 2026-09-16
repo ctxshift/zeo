@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 mod borrow;
+mod cancellation;
 mod cleanup;
 mod closures;
 mod dynamic;
@@ -144,6 +145,7 @@ pub struct Expression {
 pub enum ExpressionKind {
     TaskCreate(usize, Vec<Expression>),
     Task(crate::tasks::Operation, Vec<Expression>),
+    Cancellation(crate::cancellation::Operation, Vec<Expression>),
     Await(Box<Expression>),
     Yield,
     Closure(Vec<Expression>),
@@ -523,6 +525,7 @@ pub(crate) fn check_expanded(
                             path: Some(Vec::new()),
                             opaque: false,
                             region_slot: None,
+                            shared: false,
                         }],
                         mutable,
                         Default::default(),
@@ -1221,6 +1224,18 @@ impl Checker<'_> {
     ) -> Result<Expression> {
         let offset = value.token.offset;
         if let E::Call(callee, arguments) = &value.kind {
+            if let Some(operation) = callee.token.text.strip_prefix("cancel.")
+                && crate::aggregate::Types::builtin_generic(self.project, self.file, "cancel")
+                && self
+                    .lookup(&Token {
+                        text: "cancel".into(),
+                        ..callee.token.clone()
+                    })
+                    .is_none()
+            {
+                return self.cancellation_operation(operation, arguments, &callee.token);
+            }
+
             if let Some(operation) = callee.token.text.strip_prefix("task.")
                 && crate::aggregate::Types::builtin_generic(self.project, self.file, "task")
                 && self

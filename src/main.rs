@@ -2,6 +2,7 @@ mod aggregate;
 mod arithmetic;
 mod c;
 mod cache;
+mod cancellation;
 mod check;
 mod closures;
 mod comptime;
