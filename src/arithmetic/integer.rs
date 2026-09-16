@@ -8,7 +8,7 @@ pub struct Integer {
 }
 
 impl Integer {
-    pub fn parse(name: &str) -> Option<Self> {
+    pub fn parse(name: &str, pointer_bits: u8) -> Option<Self> {
         let signed = match name.as_bytes().first()? {
             b'i' => true,
             b'u' => false,
@@ -17,7 +17,7 @@ impl Integer {
         if matches!(name, "isize" | "usize") {
             return Some(Self {
                 signed,
-                bits: crate::comptime::settings().pointer_bits,
+                bits: pointer_bits,
                 index: true,
             });
         }

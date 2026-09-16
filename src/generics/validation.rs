@@ -65,8 +65,10 @@ impl Expansion {
                             }
                         }
                         P::Value(name, ty) => {
-                            if !matches!(Type::parse(&ty.token), Ok(Type::Bool | Type::Integer(_)))
-                            {
+                            if !matches!(
+                                Type::parse(&ty.token, self.project.settings.pointer_bits),
+                                Ok(Type::Bool | Type::Integer(_))
+                            ) {
                                 return Err(Diagnostic::new(
                                     ty.token.offset,
                                     "comptime value parameters currently require bool or integer types",

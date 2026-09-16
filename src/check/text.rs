@@ -36,10 +36,13 @@ impl Checker<'_> {
                     };
                     let (element, length) = self.array_element(array, token)?;
                     if element
-                        != Type::parse(&Token {
-                            text: "u8".into(),
-                            ..token.clone()
-                        })?
+                        != Type::parse(
+                            &Token {
+                                text: "u8".into(),
+                                ..token.clone()
+                            },
+                            self.project.settings.pointer_bits,
+                        )?
                     {
                         return Err(Diagnostic::new(
                             token.offset,
@@ -61,10 +64,13 @@ impl Checker<'_> {
                 } else {
                     (
                         Op::Length,
-                        Type::parse(&Token {
-                            text: "usize".into(),
-                            ..token.clone()
-                        })?,
+                        Type::parse(
+                            &Token {
+                                text: "usize".into(),
+                                ..token.clone()
+                            },
+                            self.project.settings.pointer_bits,
+                        )?,
                     )
                 }
             }

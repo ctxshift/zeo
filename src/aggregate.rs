@@ -668,7 +668,11 @@ impl Types {
             }
             TypeKind::Array(element, count) => {
                 let element = self.resolve(project, file, element)?;
-                self.array(element, length(count)?, token)
+                self.array(
+                    element,
+                    length(count, project.settings.pointer_bits)?,
+                    token,
+                )
             }
             TypeKind::Reference { inner, mutable, .. } => {
                 let inner = self.resolve(project, file, inner)?;
@@ -678,7 +682,7 @@ impl Types {
     }
 
     pub fn named(&mut self, project: &Project, file: usize, token: &Token) -> Result<Type> {
-        if let Ok(ty) = Type::parse(token) {
+        if let Ok(ty) = Type::parse(token, project.settings.pointer_bits) {
             return Ok(ty);
         }
         if Self::builtin_generic(project, file, &token.text) {
@@ -686,7 +690,7 @@ impl Types {
                 return Ok(self.memory(kind));
             }
             if let Some(kind) = crate::interior::Kind::parse(&token.text) {
-                if kind == crate::interior::Kind::Atomic && !crate::comptime::settings().atomic32 {
+                if kind == crate::interior::Kind::Atomic && !project.settings.atomic32 {
                     return Err(Diagnostic::new(
                         token.offset,
                         "target does not provide declared lock-free 32-bit atomics",
@@ -1058,10 +1062,10 @@ impl Types {
     }
 }
 
-pub fn length(token: &Token) -> Result<usize> {
+pub fn length(token: &Token, pointer_bits: u8) -> Result<usize> {
     let integer = crate::arithmetic::integer::Integer {
         signed: false,
-        bits: crate::comptime::settings().pointer_bits,
+        bits: pointer_bits,
         index: true,
     };
     crate::check::integer(&token.text, token.offset, integer)?

@@ -163,14 +163,15 @@ impl Expansion {
                     Diagnostic::new(declaration.interface.offset, "missing associated constant")
                 })?;
             if let Some(actual) = actual
-                && Type::parse(&actual.ty.token)? != Type::parse(&constant.ty.token)?
+                && Type::parse(&actual.ty.token, self.project.settings.pointer_bits)?
+                    != Type::parse(&constant.ty.token, self.project.settings.pointer_bits)?
             {
                 return Err(Diagnostic::new(
                     actual.name.offset,
                     "associated constant type does not match interface",
                 ));
             }
-            let value = literal(value, &constant.ty)?;
+            let value = literal(value, &constant.ty, self.project.settings.pointer_bits)?;
             let name = self.implementation_name(interface, ty, &constant.name.text);
             self.project.sources[owner]
                 .unit
@@ -404,7 +405,7 @@ impl Expansion {
         }
         for constant in &contract.declaration.constants {
             if !matches!(
-                Type::parse(&constant.ty.token),
+                Type::parse(&constant.ty.token, self.project.settings.pointer_bits),
                 Ok(Type::Bool | Type::Integer(_))
             ) {
                 return Err(Diagnostic::new(
@@ -413,7 +414,7 @@ impl Expansion {
                 ));
             }
             if let Some(value) = &constant.value {
-                literal(value, &constant.ty)?;
+                literal(value, &constant.ty, self.project.settings.pointer_bits)?;
             }
             let name = format!("$constant_{identity}_{}", constant.name.text);
             self.project.sources[file]

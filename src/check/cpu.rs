@@ -15,7 +15,7 @@ impl Checker<'_> {
                 "worker completion must be explicit outside deferred cleanup",
             ));
         }
-        if !crate::comptime::settings().atomic32 {
+        if !self.project.settings.atomic32 {
             return Err(Diagnostic::new(
                 token.offset,
                 "worker executor requires lock-free 32-bit atomics",

@@ -45,13 +45,13 @@ impl Type {
         bits: 32,
         index: false,
     });
-    pub(crate) fn parse(token: &Token) -> Result<Self> {
+    pub(crate) fn parse(token: &Token, pointer_bits: u8) -> Result<Self> {
         match token.text.as_str() {
             "bool" => Ok(Self::Bool),
             "f32" => Ok(Self::Float(crate::arithmetic::float::Format::F32)),
             "f64" => Ok(Self::Float(crate::arithmetic::float::Format::F64)),
-            text if Integer::parse(text).is_some() => {
-                Ok(Self::Integer(Integer::parse(text).unwrap()))
+            text if Integer::parse(text, pointer_bits).is_some() => {
+                Ok(Self::Integer(Integer::parse(text, pointer_bits).unwrap()))
             }
             "void" => Ok(Self::Void),
             _ => Err(
@@ -295,9 +295,23 @@ struct Checker<'a> {
 }
 
 pub fn check(project: &Project) -> std::result::Result<Program, crate::diagnostics::Failure> {
+    analyze(project, None)
+}
+
+pub(crate) struct ResolvedSignature {
+    pub file: usize,
+    pub offset: usize,
+    pub parameters: Vec<String>,
+    pub result: String,
+}
+
+pub(crate) fn analyze(
+    project: &Project,
+    signatures: Option<&mut Vec<ResolvedSignature>>,
+) -> std::result::Result<Program, crate::diagnostics::Failure> {
     let (reflected, types) = crate::reflection::expand(project)?;
     let expanded = crate::generics::expand(&reflected, types)?;
-    let mut program = check_expanded(&expanded.project, expanded.types)?;
+    let mut program = check_expanded_collect(&expanded.project, expanded.types, signatures)?;
     crate::statics::validate(&program, project)?;
     crate::permissions::validate(&mut program, project)?;
     crate::comptime::evaluate(&mut program, project)?;
@@ -306,7 +320,15 @@ pub fn check(project: &Project) -> std::result::Result<Program, crate::diagnosti
 
 pub(crate) fn check_expanded(
     project: &Project,
+    types: crate::aggregate::Types,
+) -> std::result::Result<Program, crate::diagnostics::Failure> {
+    check_expanded_collect(project, types, None)
+}
+
+fn check_expanded_collect(
+    project: &Project,
     mut types: crate::aggregate::Types,
+    mut resolved: Option<&mut Vec<ResolvedSignature>>,
 ) -> std::result::Result<Program, crate::diagnostics::Failure> {
     for (file, source) in project.sources.iter().enumerate() {
         for name in source
@@ -316,7 +338,7 @@ pub(crate) fn check_expanded(
             .map(|r| &r.name)
             .chain(source.unit.enumerations.iter().map(|e| &e.name))
         {
-            if Type::parse(name).is_ok() {
+            if Type::parse(name, project.settings.pointer_bits).is_ok() {
                 return Err(source.diagnostic(
                     Diagnostic::new(name.offset, "cannot redeclare a built-in type").end(name.end),
                 ));
@@ -384,7 +406,23 @@ pub(crate) fn check_expanded(
         })()
         .map_err(|e| source.diagnostic(e.default_code("E0302")));
         match result {
-            Ok(signature) => signatures.push(signature),
+            Ok(signature) => {
+                if let Some(resolved) = &mut resolved
+                    && !function.name.text.starts_with('$')
+                {
+                    resolved.push(ResolvedSignature {
+                        file,
+                        offset: function.name.offset,
+                        parameters: signature
+                            .parameters
+                            .iter()
+                            .map(|ty| types.name(*ty))
+                            .collect(),
+                        result: types.name(signature.result),
+                    });
+                }
+                signatures.push(signature);
+            }
             Err(error) => failures.append(error),
         }
         if failures.diagnostics.len() == crate::diagnostics::LIMIT {
@@ -1029,7 +1067,7 @@ impl Checker<'_> {
             value,
             Some(Type::Integer(Integer {
                 signed: false,
-                bits: crate::comptime::settings().pointer_bits,
+                bits: self.project.settings.pointer_bits,
                 index: true,
             })),
         )?;
@@ -1212,8 +1250,13 @@ impl Checker<'_> {
                     if self.numeric_builtins && callee.token.text.starts_with("num.") {
                         let name = &callee.token.text[4..];
                         if let Some(mode) = Mode::parse(name) {
-                            let target =
-                                Number::from_type(Type::parse(&args.first()?.token).ok()?)?;
+                            let target = Number::from_type(
+                                Type::parse(
+                                    &args.first()?.token,
+                                    self.project.settings.pointer_bits,
+                                )
+                                .ok()?,
+                            )?;
                             return Some(if mode.checked() {
                                 Type::Checked(target)
                             } else {
@@ -1409,10 +1452,10 @@ impl Checker<'_> {
                     ));
                 }
                 let text = if callee.token.text == "comptime.pointer_bits" {
-                    crate::comptime::settings().pointer_bits.to_string()
+                    self.project.settings.pointer_bits.to_string()
                 } else {
                     let name = &callee.token.text[15..];
-                    crate::comptime::settings().inputs.get(name).ok_or_else(|| Diagnostic::new(offset, format!("undeclared comptime input '{name}'; declare it with --comptime-input NAME=FILE")))?.trim().to_owned()
+                    self.project.settings.inputs.get(name).ok_or_else(|| Diagnostic::new(offset, format!("undeclared comptime input '{name}'; declare it with --comptime-input NAME=FILE")))?.trim().to_owned()
                 };
                 return self.expression_with(
                     &syntax::Expression {
@@ -1617,7 +1660,7 @@ impl Checker<'_> {
                 (ty, ExpressionKind::Aggregate(checked))
             }
             E::Repeat(inner, count) => {
-                let length = crate::aggregate::length(count)?;
+                let length = crate::aggregate::length(count, self.project.settings.pointer_bits)?;
                 let context = expected
                     .and_then(|ty| self.array_element(ty, &value.token).ok().map(|(ty, _)| ty));
                 let inner = self.expression_with(inner, context)?;
@@ -2020,8 +2063,11 @@ impl Checker<'_> {
             if !matches!(args[0].kind, E::Name) {
                 return Err(invalid("conversion destination must be a numeric type"));
             }
-            let target = Number::from_type(Type::parse(&args[0].token)?)
-                .ok_or_else(|| invalid("numeric conversion destination required"))?;
+            let target = Number::from_type(Type::parse(
+                &args[0].token,
+                self.project.settings.pointer_bits,
+            )?)
+            .ok_or_else(|| invalid("numeric conversion destination required"))?;
             if name == "round" {
                 if !matches!(args[2].kind, E::Name) {
                     return Err(invalid("explicit rounding mode required"));

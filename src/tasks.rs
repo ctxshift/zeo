@@ -61,9 +61,7 @@ impl Types {
         name: &Token,
         kind: Kind,
     ) -> Result<Type> {
-        if matches!(kind, Kind::Worker | Kind::WorkerStorage)
-            && !crate::comptime::settings().atomic32
-        {
+        if matches!(kind, Kind::Worker | Kind::WorkerStorage) && !project.settings.atomic32 {
             return Err(Diagnostic::new(
                 name.offset,
                 "worker executor requires lock-free 32-bit atomics",

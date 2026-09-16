@@ -173,7 +173,7 @@ pub struct Static {
     pub initializer: String,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Unit {
     pub statics: Vec<Static>,
     pub runtime_implementations: Vec<RuntimeImplementation>,
@@ -282,11 +282,15 @@ pub enum ExpressionKind {
     Move(Box<Expression>),
 }
 
-pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
-    let mut parser = Parser {
-        tokens: lex(source).map_err(|error| vec![error])?,
-        index: 0,
+pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
+    let tokens = match lex(source) {
+        Ok(tokens) => tokens,
+        Err(error) => {
+            let (unit, _) = parse_recover(&source[..error.offset]);
+            return (unit, vec![error]);
+        }
     };
+    let mut parser = Parser { tokens, index: 0 };
     let mut functions = Vec::new();
     let mut statics = Vec::new();
     let mut imports = Vec::new();
@@ -621,8 +625,8 @@ pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
             }
         }
     }
-    if errors.is_empty() {
-        Ok(Unit {
+    (
+        Unit {
             statics,
             runtime_implementations: Vec::new(),
             imports,
@@ -634,10 +638,9 @@ pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
             methods: Vec::new(),
             schemas,
             generated_records,
-        })
-    } else {
-        Err(errors)
-    }
+        },
+        errors,
+    )
 }
 
 fn lex(source: &str) -> Result<Vec<Token>> {

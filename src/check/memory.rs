@@ -8,10 +8,13 @@ impl Checker<'_> {
         value: &syntax::Expression,
         name: &str,
     ) -> Result<Expression> {
-        let ty = Type::parse(&Token {
-            text: name.into(),
-            ..value.token.clone()
-        })?;
+        let ty = Type::parse(
+            &Token {
+                text: name.into(),
+                ..value.token.clone()
+            },
+            self.project.settings.pointer_bits,
+        )?;
         let checked = self.expression_with(value, Some(ty))?;
         self.require(checked.ty, ty, value.span())?;
         Ok(checked)
@@ -142,7 +145,7 @@ impl Checker<'_> {
                     ));
                 }
                 values.push(place);
-                (Op::Length, index_type())
+                (Op::Length, index_type(self.project.settings.pointer_bits))
             }
             "raw" => {
                 let value = self.expression(&arguments[0])?;
@@ -247,10 +250,10 @@ fn byte() -> Type {
         index: false,
     })
 }
-fn index_type() -> Type {
+fn index_type(pointer_bits: u8) -> Type {
     Type::Integer(crate::arithmetic::integer::Integer {
         signed: false,
-        bits: crate::comptime::settings().pointer_bits,
+        bits: pointer_bits,
         index: true,
     })
 }

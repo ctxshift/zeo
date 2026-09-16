@@ -365,7 +365,9 @@ impl Expansion {
                     if self.abstract_mode && matches!(value.kind, E::Name) {
                         let actual = parent.value_types.get(&value.token.text)
                             .ok_or_else(|| Diagnostic::new(value.token.offset, "comptime argument must be a declared comptime parameter or literal"))?;
-                        if Type::parse(&actual.token)? != Type::parse(&ty.token)? {
+                        if Type::parse(&actual.token, self.project.settings.pointer_bits)?
+                            != Type::parse(&ty.token, self.project.settings.pointer_bits)?
+                        {
                             return Err(Diagnostic::new(
                                 value.token.offset,
                                 "comptime argument type does not match parameter",
@@ -373,7 +375,7 @@ impl Expansion {
                         }
                         continue;
                     }
-                    let value = literal(value, ty)?;
+                    let value = literal(value, ty, self.project.settings.pointer_bits)?;
                     identity.push_str(&format!("\0{}:{}", ty.token.text, value.token.text));
                     env.values.insert(name.text.clone(), value);
                     env.value_types.insert(name.text.clone(), ty.clone());
@@ -426,7 +428,7 @@ impl Expansion {
     }
 }
 
-fn literal(value: &Expression, ty: &TypeExpr) -> Result<Expression> {
+fn literal(value: &Expression, ty: &TypeExpr, pointer_bits: u8) -> Result<Expression> {
     let invalid = || {
         Diagnostic::new(
             value.token.offset,
@@ -437,7 +439,7 @@ fn literal(value: &Expression, ty: &TypeExpr) -> Result<Expression> {
         return Err(invalid());
     }
     let mut value = value.clone();
-    match Type::parse(&ty.token)? {
+    match Type::parse(&ty.token, pointer_bits)? {
         Type::Bool if matches!(value.token.text.as_str(), "true" | "false") => {}
         Type::Integer(integer) => {
             use crate::arithmetic::{

@@ -1,0 +1,45 @@
+//! Shared Zeo compiler implementation.
+mod aggregate;
+pub mod analysis;
+mod arithmetic;
+mod build_steps;
+mod c;
+mod cache;
+mod cancellation;
+mod check;
+mod cli;
+mod closures;
+mod comptime;
+mod config;
+mod cpu;
+mod diagnostics;
+mod dynamic;
+mod fingerprint;
+mod generics;
+mod interior;
+mod interop;
+mod memory;
+mod metrics;
+mod packages;
+mod permissions;
+mod project;
+mod reflection;
+mod statics;
+mod syntax;
+mod tasks;
+mod text;
+mod toolchain;
+
+use std::path::PathBuf;
+
+pub fn cli_main() {
+    cli::main();
+}
+
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}

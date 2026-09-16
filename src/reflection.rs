@@ -139,11 +139,10 @@ impl Reflection {
         self.steps = self.steps.saturating_add(count);
         self.root_steps = self.root_steps.saturating_add(count);
         // Conservative cumulative allocation charge per generator, not total RSS.
-        if self.root_steps > crate::comptime::settings().steps
-            || self.root_steps.saturating_mul(1024) > crate::comptime::settings().memory
+        if self.root_steps > self.project.settings.steps
+            || self.root_steps.saturating_mul(1024) > self.project.settings.memory
             || self.active.len() >= 128
-            || self.start.elapsed().as_millis()
-                >= u128::from(crate::comptime::settings().milliseconds)
+            || self.start.elapsed().as_millis() >= u128::from(self.project.settings.milliseconds)
         {
             return Err(Diagnostic::new(
                 token.offset,
@@ -317,7 +316,7 @@ impl Reflection {
                 if self.resolved.contains(&(file, ty.token.text.clone())) {
                     return Ok(());
                 }
-                if Type::parse(&ty.token).is_ok() {
+                if Type::parse(&ty.token, self.project.settings.pointer_bits).is_ok() {
                     return Ok(());
                 }
                 let ids: Vec<_> = self

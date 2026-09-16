@@ -2,10 +2,10 @@
 
 ## Status and scope
 
-Planned work requested for the Zeo VS Code extension. The current extension
-provides TextMate highlighting and bracket/comment support only. No language
-server is implemented yet. This document describes the implementation direction;
-Bees holds the work breakdown and dependencies.
+The shared Rust compiler analysis library is implemented. The current extension
+still provides TextMate highlighting and bracket/comment support only; the LSP
+server and client integration are not implemented yet. This document describes
+the implementation direction; Bees holds the work breakdown and dependencies.
 
 The first usable release adds diagnostics for unsaved `.zeo` files. Later slices
 add navigation, completion, safe edits, and semantic highlighting. Keep the
@@ -33,22 +33,64 @@ file uses its directory for import resolution, matching current CLI behavior.
 Choose and pin a maintained Rust LSP transport library during implementation,
 checking compatibility with the repository's Rust toolchain then.
 
-## Compiler preparation
+## Shared analysis API
+
+The CLI now uses the same Rust library that exposes `zeo::analysis`. The public
+entry point is `Session::capture(input, overlays)`, followed by
+`Snapshot::analyze()`. Capturing freezes loaded source text, editor versions,
+selected target, declared comptime inputs and evaluation settings; analysis
+consumes those captured inputs without rereading source files. Settings belong
+to the project/session and are passed explicitly through the compiler. There is
+no process-global comptime configuration.
+
+`Overlays::set(path, version, text)` replaces disk text or adds an unsaved source
+file. `remove(path)` restores disk behavior on the next capture. Directory
+membership combines disk files and unsaved buffers, including imported sibling
+modules and editable path dependencies. Existing path ancestors are canonicalized
+so manifest paths and editor paths identify the same buffers on Windows.
+
+Analysis returns the compiler's structured diagnostics, captured documents, and
+available declarations. Successfully resolved function signatures remain available
+after body errors. A declaration's `checked` flag is true only after the complete
+project passes checking. Syntax recovery retains successfully parsed declarations;
+unavailable signatures remain `None`. This is preparation for navigation, not a
+claim that expression references or safe rename are implemented.
+
+Manifest targets use the existing explicit selection rules. Locked dependencies
+must already be available locally. Analysis never fetches packages, updates a
+lockfile, opens a persistent build cache, emits C, invokes native tools or executes
+build steps. Projects declaring build steps currently receive an unavailable
+generated-dependency diagnostic. Manifest/lockfile contents are read from disk;
+editor overlays currently apply to Zeo source files only.
+
+The snapshot is immutable once captured; capture itself is not an atomic
+filesystem transaction. The protocol layer must track input revisions and discard
+superseded results. Comptime/reflection budgets apply per analysis; cancellation
+and document-lifecycle handling belong to the live-diagnostics slice.
+
+Integration tests compare CLI and library diagnostics (including Unicode/CRLF,
+syntax and ownership failures), freeze unsaved versions across later changes,
+retain partial declarations/signatures, isolate concurrent target/input settings,
+and verify read-only dependency handling. Run them with:
+
+```sh
+mise run test -- --test analysis
+```
+
+## Compiler preparation and remaining work
 
 Current interfaces provide a useful starting point:
 
-- `src/project.rs` loads modules and sources from disk. Introduce a source provider
-  that combines disk content with versioned editor buffers, including unsaved
-  sibling modules. Never save a buffer merely to analyze it.
-- `src/check.rs` exposes checking but returns either a program or a failure.
-  Preserve useful declarations and resolutions from incomplete or invalid files
-  for navigation and completion; mark unavailable information explicitly.
+- `src/project.rs` loads modules through a shared source provider. The analysis
+  layer combines disk content with versioned editor buffers without saving them.
+- `src/check.rs` shares checking between the CLI and analysis. Optional signature
+  collection retains partial semantic information; expression resolutions and
+  reference indexes remain work for navigation/completion.
 - `src/diagnostics.rs` already records byte ranges, related locations, codes,
   notes, and suggested edits. Map those byte ranges from the exact analyzed
   snapshot to LSP positions; terminal display columns are not protocol positions.
-- `src/comptime/config.rs` uses process-global `OnceLock` settings. Move settings
-  and evaluation state into analysis sessions so projects with different targets
-  and declared inputs cannot contaminate one another.
+- `src/comptime/config.rs` defines owned settings. Project snapshots carry their
+  own settings and each evaluation creates its own bounded state.
 
 Start with debounced project analysis and immutable snapshots. Add dependency
 tracking and incremental reuse where measurements justify them. Unsaved results

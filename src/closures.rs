@@ -119,7 +119,7 @@ impl Types {
                 "Closure requires a function and capture count",
             ));
         };
-        let count = crate::aggregate::length(&count.token)?;
+        let count = crate::aggregate::length(&count.token, project.settings.pointer_bits)?;
         self.closure_type(project, file, &function.token, count)
     }
 }

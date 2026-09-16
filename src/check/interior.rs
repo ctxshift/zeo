@@ -8,7 +8,7 @@ impl Checker<'_> {
         args: &[syntax::Expression],
         token: &Token,
     ) -> Result<Expression> {
-        if kind == Kind::Atomic && !crate::comptime::settings().atomic32 {
+        if kind == Kind::Atomic && !self.project.settings.atomic32 {
             return Err(Diagnostic::new(
                 token.offset,
                 "target does not provide declared lock-free 32-bit atomics",

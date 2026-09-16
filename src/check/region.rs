@@ -38,10 +38,13 @@ impl Checker<'_> {
                     ));
                 };
                 let (byte, length) = self.array_element(array, token)?;
-                let expected = Type::parse(&Token {
-                    text: "u8".into(),
-                    ..token.clone()
-                })?;
+                let expected = Type::parse(
+                    &Token {
+                        text: "u8".into(),
+                        ..token.clone()
+                    },
+                    self.project.settings.pointer_bits,
+                )?;
                 self.require(byte, expected, arguments[0].span())?;
                 values.push(value);
                 (Op::Arena(length), self.types.memory(Kind::Arena))

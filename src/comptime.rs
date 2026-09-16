@@ -3,7 +3,6 @@ pub mod config;
 use crate::check::{Expression, ExpressionKind as E, Program, Statement as S, Type};
 use crate::project::Project;
 use crate::syntax::Diagnostic;
-pub use config::settings;
 use num_bigint::BigInt;
 
 use std::collections::BTreeMap;
@@ -24,6 +23,7 @@ enum Flow {
 }
 
 struct Evaluator<'a> {
+    settings: &'a config::Settings,
     program: &'a Program,
     start: Instant,
     steps: u64,
@@ -37,6 +37,7 @@ pub fn evaluate(
 ) -> Result<(), crate::diagnostics::Failure> {
     let _phase = crate::metrics::phase("comptime");
     let mut evaluator = Evaluator {
+        settings: &project.settings,
         program,
         start: Instant::now(),
         steps: 0,
@@ -60,7 +61,7 @@ pub fn evaluate(
                 ))
             })?;
             evaluator.memory_charge = evaluator.memory_charge.saturating_add(static_size(value));
-            if evaluator.memory_charge > settings().memory {
+            if evaluator.memory_charge > project.settings.memory {
                 return Err(project.sources[function.file].diagnostic(Diagnostic::new(
                     function.offset,
                     "static initializer exceeds comptime memory limit",
@@ -123,13 +124,13 @@ impl Evaluator<'_> {
         // Charge conservatively for scalar temporaries, frames and map entries;
         // this cumulative budget is deliberately not a resident-memory meter.
         self.memory_charge += 1024;
-        if self.steps > settings().steps {
+        if self.steps > self.settings.steps {
             return Err("comptime step limit exceeded".into());
         }
-        if self.memory_charge > settings().memory {
+        if self.memory_charge > self.settings.memory {
             return Err("comptime memory limit exceeded".into());
         }
-        if self.start.elapsed().as_millis() >= u128::from(settings().milliseconds) {
+        if self.start.elapsed().as_millis() >= u128::from(self.settings.milliseconds) {
             return Err("comptime time limit exceeded".into());
         }
         Ok(())

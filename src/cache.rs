@@ -88,7 +88,7 @@ impl Cache {
                 &project.entry,
                 project.kind,
                 inputs,
-                crate::comptime::settings(),
+                &project.settings,
             ))
             .map_err(|e| e.to_string())?,
         );

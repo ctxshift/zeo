@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
 
-#[derive(serde::Serialize)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct Settings {
     pub pointer_bits: u8,
     pub atomic32: bool,
@@ -28,19 +27,16 @@ impl Default for Settings {
     }
 }
 
-static SETTINGS: OnceLock<Settings> = OnceLock::new();
-
-pub fn settings() -> &'static Settings {
-    SETTINGS.get_or_init(Settings::default)
-}
-
-pub fn configure(settings: Settings) -> Result<(), String> {
-    SETTINGS
-        .set(settings)
-        .map_err(|_| "comptime settings already configured".into())
-}
-
 impl Settings {
+    pub fn validate(&self) -> Result<(), String> {
+        if !matches!(self.pointer_bits, 16 | 32 | 64) {
+            return Err("target pointer bits must be 16, 32 or 64".into());
+        }
+        if self.inputs.values().any(|text| text.len() > 4096) {
+            return Err("comptime input exceeds 4096 bytes".into());
+        }
+        Ok(())
+    }
     pub fn option(&mut self, name: &str, value: &std::ffi::OsStr) -> Result<(), String> {
         let value = value.to_str().ok_or("comptime options must be UTF-8")?;
         if name == "--target-atomics" {

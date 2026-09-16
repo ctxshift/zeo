@@ -3,6 +3,40 @@ use crate::syntax::{self, Diagnostic};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+pub(crate) trait SourceProvider {
+    fn read(&self, path: &Path) -> std::io::Result<String>;
+    fn files(&self, directory: &Path) -> std::io::Result<Vec<PathBuf>>;
+    fn is_dir(&self, path: &Path) -> bool;
+}
+
+pub(crate) struct Disk;
+
+impl SourceProvider for Disk {
+    fn read(&self, path: &Path) -> std::io::Result<String> {
+        std::fs::read_to_string(path)
+    }
+    fn files(&self, directory: &Path) -> std::io::Result<Vec<PathBuf>> {
+        std::fs::read_dir(directory)?
+            .map(|entry| entry.map(|entry| entry.path()))
+            .collect::<std::io::Result<Vec<_>>>()
+            .map(|paths| {
+                paths
+                    .into_iter()
+                    .filter(|path| path.is_file() && path.extension().is_some_and(|e| e == "zeo"))
+                    .collect()
+            })
+    }
+    fn is_dir(&self, path: &Path) -> bool {
+        path.is_dir()
+    }
+}
+
+struct Loader<'a> {
+    root: &'a Path,
+    graph: Option<&'a crate::packages::Graph>,
+    provider: &'a dyn SourceProvider,
+}
+
 #[derive(Clone)]
 pub struct Source {
     pub path: PathBuf,
@@ -15,6 +49,7 @@ pub struct Source {
 
 #[derive(Clone)]
 pub struct Project {
+    pub settings: crate::comptime::config::Settings,
     pub kind: crate::config::ArtifactKind,
     pub entry: String,
     pub sources: Vec<Source>,
@@ -32,7 +67,20 @@ impl Source {
 
 impl Project {
     pub fn load(input: &Path) -> Result<Self, Failure> {
-        let root = if input.is_dir() {
+        Self::load_with(input, &Disk)
+    }
+
+    pub(crate) fn load_with(input: &Path, provider: &dyn SourceProvider) -> Result<Self, Failure> {
+        let (project, failure) = Self::capture_with(input, provider);
+        if failure.diagnostics.is_empty() {
+            Ok(project)
+        } else {
+            Err(failure)
+        }
+    }
+
+    pub(crate) fn capture_with(input: &Path, provider: &dyn SourceProvider) -> (Self, Failure) {
+        let root = if provider.is_dir(input) {
             input
         } else {
             input
@@ -41,50 +89,79 @@ impl Project {
                 .unwrap_or(Path::new("."))
         };
         let mut project = Self {
+            settings: Default::default(),
             kind: Default::default(),
             entry: String::new(),
             sources: Vec::new(),
             modules: BTreeMap::new(),
         };
-        project.load_module(
-            root,
-            None,
+        let result = project.load_module(
+            &Loader {
+                root,
+                graph: None,
+                provider,
+            },
             "",
             "",
-            if input.is_dir() { None } else { Some(input) },
+            if provider.is_dir(input) {
+                None
+            } else {
+                Some(input)
+            },
             &mut BTreeSet::new(),
-        )?;
-        Ok(project)
+        );
+        (project, result.err().unwrap_or_default())
     }
 
     pub fn target(graph: &crate::packages::Graph, module: &str) -> Result<Self, Failure> {
+        let (project, failure) = Self::capture_target(graph, module, &Disk);
+        if failure.diagnostics.is_empty() {
+            Ok(project)
+        } else {
+            Err(failure)
+        }
+    }
+
+    pub(crate) fn capture_target(
+        graph: &crate::packages::Graph,
+        module: &str,
+        provider: &dyn SourceProvider,
+    ) -> (Self, Failure) {
         let mut project = Self {
+            settings: Default::default(),
             kind: Default::default(),
             entry: module_key(&graph.root, module),
             sources: Vec::new(),
             modules: BTreeMap::new(),
         };
         let root = &graph.packages[&graph.root].directory;
-        project.load_module(
-            root,
-            Some(graph),
+        let result = project.load_module(
+            &Loader {
+                root,
+                graph: Some(graph),
+                provider,
+            },
             &graph.root,
             module,
             None,
             &mut BTreeSet::new(),
-        )?;
-        Ok(project)
+        );
+        (project, result.err().unwrap_or_default())
     }
 
     fn load_module(
         &mut self,
-        root: &Path,
-        graph: Option<&crate::packages::Graph>,
+        loader: &Loader<'_>,
         package: &str,
         module: &str,
         single: Option<&Path>,
         visiting: &mut BTreeSet<String>,
     ) -> Result<(), Failure> {
+        let Loader {
+            root,
+            graph,
+            provider,
+        } = *loader;
         let key = module_key(package, module);
         if visiting.contains(&key) {
             return Err(format!("module import cycle involving '{module}'").into());
@@ -108,14 +185,9 @@ impl Project {
         } else if generated.is_some() {
             vec![directory.join("generated.zeo")]
         } else {
-            std::fs::read_dir(&directory)
+            provider
+                .files(&directory)
                 .map_err(|e| format!("{}: {e}", directory.display()))?
-                .map(|entry| entry.map(|entry| entry.path()))
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| e.to_string())?
-                .into_iter()
-                .filter(|path| path.is_file() && path.extension().is_some_and(|e| e == "zeo"))
-                .collect()
         };
         paths.sort();
         let published = graph.filter(|_| generated.is_none()).and_then(|graph| {
@@ -150,8 +222,9 @@ impl Project {
             if failures.diagnostics.len() == crate::diagnostics::LIMIT {
                 break;
             }
-            let text =
-                std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let text = provider
+                .read(&path)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
             if let Some((node, payload)) = published {
                 let relative = path
                     .strip_prefix(&node.directory)
@@ -167,20 +240,16 @@ impl Project {
                     .into());
                 }
             }
-            let unit = match syntax::parse(&text) {
-                Ok(unit) => unit,
-                Err(errors) => {
-                    for error in errors {
-                        failures.append(Failure::source(error, &path, &text));
-                    }
-                    if failures.diagnostics.len() == crate::diagnostics::LIMIT {
-                        break;
-                    }
-                    continue;
-                }
-            };
+            let (unit, errors) = syntax::parse_recover(&text);
+            let invalid_syntax = !errors.is_empty();
+            for error in errors {
+                failures.append(Failure::source(error, &path, &text));
+            }
             let mut aliases = BTreeMap::new();
             for import in &unit.imports {
+                if invalid_syntax {
+                    break;
+                }
                 if let Some(previous) = aliases.insert(&import.alias.text, import.alias.offset) {
                     failures.append(Failure::source(
                         Diagnostic::new(import.alias.offset, "duplicate import alias")
@@ -230,7 +299,7 @@ impl Project {
                 self.sources[file]
                     .imports
                     .insert(alias, module_key(import_package, import_module));
-                self.load_module(root, graph, import_package, import_module, None, visiting)
+                self.load_module(loader, import_package, import_module, None, visiting)
                     .map_err(|mut failure| {
                         for diagnostic in &mut failure.diagnostics {
                             diagnostic
