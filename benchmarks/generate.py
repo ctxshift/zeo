@@ -6,35 +6,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 
 
-def write(root, name, source):
-    path = root / name
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(source, encoding="utf-8")
-
-
-def prelude():
-    return """extern C fn bench_seed() -> i32;
-extern C fn bench_rounds() -> i32;
-extern C fn bench_begin() -> void;
-extern C fn bench_end(value: i32) -> i32;
-"""
-
-
-def main_source(modules):
-    imports = "".join(f"use part{index};\n" for index in range(modules))
-    calls = "".join(f"        sum = num.wrapping_add(sum, part{index}.run(seed + round));\n" for index in range(modules))
-    return imports + prelude() + """fn main() -> i32 {
-    var seed: i32;
-    var rounds: i32;
-    unsafe { seed = bench_seed(); rounds = bench_rounds(); bench_begin(); }
-    var sum: i32 = 0;
-    var round: i32 = 0;
-    while round < rounds {
-""" + calls + """        round = round + 1;
-    }
-    unsafe { return bench_end(sum); }
-}
-"""
+from source import write, main_source
+from containers import generate as containers
 
 
 def parser(root, modules, size):
@@ -85,12 +58,12 @@ pub fn run(seed: i32) -> i32 {{
             "edits": {"private": [{"file": "parser/parse.zeo", "before": "number * 10", "after": "number * (5 + 5)"}]}}
 
 
-GENERATORS = {"parser": parser}
+GENERATORS = {"parser": parser, "containers": containers}
 
 
 def generate(workload, root, modules, size):
-    if modules < 1 or size < 1:
-        raise ValueError("module count and size must be positive")
+    if not 1 <= modules <= 1000 or not 1 <= size <= 4096:
+        raise ValueError("module count must be 1..1000 and size 1..4096")
     root.mkdir(parents=True, exist_ok=False)
     details = GENERATORS[workload](root, modules, size)
     spec = {"name": workload, "native": True, "modules": modules, "size": size, "expected_exit": 42,

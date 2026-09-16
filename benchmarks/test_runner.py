@@ -30,6 +30,13 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(runtime.oracle(spec, 7, 1), 143)
             self.assertEqual(runtime.oracle(spec, 7, 2), 288)
 
+    def test_container_oracles_distinguish_byte_order_and_dispatch(self):
+        spec = {"name": "containers", "modules": 1, "size": 1}
+        for variant in range(4):
+            self.assertEqual(runtime.oracle(spec, 7, 1, variant), 8)
+        # Encoded 7 and 8 each have three trailing zero bytes; the slot returns both.
+        self.assertEqual(runtime.oracle(spec, 7, 1, 4), (7 + 8) * 31**3)
+
     def test_launch_failure_is_a_record(self):
         result = run.command(["zeo-benchmark-nonexistent-command"])
         self.assertIsNone(result["exit"])

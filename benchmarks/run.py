@@ -104,12 +104,12 @@ def measure(compiler, fixture, work, profiles, samples, timeout, cases=None):
                 link_inputs, runtime_environment = [], None
                 if spec.get("native"):
                     from runtime import native_object, oracle
-                    native, record["native_build"] = native_object(directory, profile, timeout)
+                    native, record["native_build"] = native_object(directory, profile, timeout, source)
                     if record["native_build"]["exit"] != 0:
                         record["failure"] = "native helper build failed or timed out"
                         continue
-                    link_inputs = [native]
-                    runtime_environment = dict(os.environ, ZEO_BENCH_SEED="7", ZEO_BENCH_ROUNDS="1",
+                    link_inputs = native
+                    runtime_environment = dict(os.environ, ZEO_BENCH_SEED="7", ZEO_BENCH_ROUNDS="1", ZEO_BENCH_VARIANT="0",
                                                ZEO_BENCH_EXPECTED=str(oracle(spec, 7, 1)))
                 if scenario != "cold":
                     record["prime"] = build(compiler, source, output, cache, profile, timeout, link_inputs)
@@ -120,8 +120,8 @@ def measure(compiler, fixture, work, profiles, samples, timeout, cases=None):
                 for patch in spec["edits"].get(scenario, []):
                     path = source / patch["file"]
                     content = path.read_text(encoding="utf-8")
-                    if content.count(patch["before"]) != 1:
-                        raise ValueError(f"edit must match once: {patch}")
+                    if content.count(patch["before"]) != patch.get("count", 1):
+                        raise ValueError(f"edit match count differs: {patch}")
                     path.write_text(content.replace(patch["before"], patch["after"]), encoding="utf-8")
                 started = time.perf_counter()
                 record["build"] = build(compiler, source, output, cache, profile, timeout, link_inputs)

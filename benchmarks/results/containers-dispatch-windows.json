@@ -1,0 +1,947 @@
+{
+  "environment": {
+    "platform": "Windows-11-10.0.26200-SP0",
+    "machine": "AMD64",
+    "logical_cpus": 16,
+    "compiler": "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+    "compiler_sha256": "88865fdad6f41d305929c05b2024967df7e558b476d0e3ba1cbca77e5bbd8c70",
+    "notes": "Matched consumer and adapter/implementation translation-unit boundaries. Position checks outside timing. Reference Windows workstation, no isolation.",
+    "cc": "cl",
+    "environment": {
+      "CL": null,
+      "_CL_": null,
+      "CFLAGS": null,
+      "INCLUDE": "C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\include;C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Auxiliary\\VS\\include;C:\\Program Files (x86)\\Windows Kits\\10\\include\\10.0.26100.0\\ucrt;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\um;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\shared;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\winrt;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\cppwinrt;C:\\Program Files (x86)\\Windows Kits\\NETFXSDK\\4.8\\include\\um",
+      "LIB": "C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\lib\\x64;C:\\Program Files (x86)\\Windows Kits\\NETFXSDK\\4.8\\lib\\um\\x64;C:\\Program Files (x86)\\Windows Kits\\10\\lib\\10.0.26100.0\\ucrt\\x64;C:\\Program Files (x86)\\Windows Kits\\10\\\\lib\\10.0.26100.0\\\\um\\x64"
+    },
+    "host": {
+      "exit": 0,
+      "seconds": 3.675702900000033,
+      "launch_seconds": 0.01199579999956768,
+      "origin_to_launch_seconds": null,
+      "stdout": "{\r\n    \"power\":  \"Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced)\",\r\n    \"cpu\":  {\r\n                \"Name\":  \"11th Gen Intel(R) Core(TM) i7-11700K @ 3.60GHz\",\r\n                \"NumberOfCores\":  8,\r\n                \"NumberOfLogicalProcessors\":  16\r\n            },\r\n    \"ram\":  34145550336,\r\n    \"disks\":  [\r\n                  {\r\n                      \"FriendlyName\":  \"Samsung SSD 990 PRO 2TB\",\r\n                      \"MediaType\":  \"SSD\",\r\n                      \"BusType\":  \"NVMe\",\r\n                      \"Size\":  2000398934016\r\n                  },\r\n                  {\r\n                      \"FriendlyName\":  \"Samsung SSD 980 PRO 2TB\",\r\n                      \"MediaType\":  \"SSD\",\r\n                      \"BusType\":  \"NVMe\",\r\n                      \"Size\":  2000398934016\r\n                  }\r\n              ],\r\n    \"volume\":  {\r\n                   \"FileSystemType\":  \"NTFS\",\r\n                   \"Size\":  1999242260480,\r\n                   \"SizeRemaining\":  214102736896\r\n               }\r\n}\r\n",
+      "stderr": ""
+    },
+    "native_version": {
+      "exit": 2,
+      "seconds": 0.035431200012681074,
+      "launch_seconds": 0.008201800010283478,
+      "origin_to_launch_seconds": null,
+      "stdout": "",
+      "stderr": "Microsoft (R) C/C++ Optimizing Compiler Version 19.44.35222 for x64\r\nCopyright (C) Microsoft Corporation.  All rights reserved.\r\n\r\nCompiler Passes:\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\cl.exe:        Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c1.dll:        Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c1xx.dll:      Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c2.dll:        Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c1xx.dll:      Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\link.exe:      Version 14.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\mspdb140.dll:  Version 14.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\1033\\clui.dll: Version 19.44.35222.0\r\n\r\ncl : Command line error D8003 : missing source filename\r\n"
+    }
+  },
+  "fixture": {
+    "name": "containers",
+    "native": true,
+    "modules": 2,
+    "size": 4,
+    "expected_exit": 42,
+    "generated": true,
+    "variants": {
+      "0": "generic",
+      "1": "concrete",
+      "2": "dynamic",
+      "3": "manual",
+      "4": "container_serializer"
+    },
+    "wire_format": "little-endian u32 fields in schema order; rolling byte hash base 31",
+    "handwritten_templates": [],
+    "edits": {
+      "private": [
+        {
+          "file": "part0/types.zeo",
+          "before": "return (*value).value;",
+          "after": "return num.wrapping_add((*value).value, 0);"
+        }
+      ],
+      "generic": [
+        {
+          "file": "part0/dispatch.zeo",
+          "before": "fn generic<T: Read>(value: &T) -> i32 { return value.read(); }",
+          "after": "fn generic<T: Read>(value: &T) -> i32 { return num.wrapping_add(value.read(), 0); }"
+        }
+      ],
+      "comptime": [
+        {
+          "file": "part0/types.zeo",
+          "before": "f0: u32",
+          "after": "f0: u31"
+        },
+        {
+          "file": "part0/run.zeo",
+          "before": "fn get0(value: &Packet) -> u32",
+          "after": "fn get0(value: &Packet) -> u31"
+        },
+        {
+          "file": "part0/run.zeo",
+          "before": "f0: num.assert_exact(u32, seed",
+          "after": "f0: num.assert_exact(u31, seed"
+        },
+        {
+          "file": "part0/run.zeo",
+          "before": "f0: num.assert_exact(u32, (seed",
+          "after": "f0: num.assert_exact(u31, (seed"
+        }
+      ]
+    }
+  },
+  "scale": {
+    "files": 7,
+    "lines": 257,
+    "modules": 3,
+    "sha256": {
+      "main.zeo": "cbd29f6b1cae1ed2aed9b7c9865881d239a588a45bf2d16e54638eba09f46430",
+      "part0/dispatch.zeo": "c2f946d168160e4c8100eef80b91eef0d1b2b6e57ece544c56e6b8a88963405a",
+      "part0/run.zeo": "85dda55e59ad4bd8b7842b1121918a2333d6cc688f9df0c8571eafad5278dfbd",
+      "part0/types.zeo": "53c51a68f670acbb0c16ac7a015606c4a00383287c69f79bc4754475c5f4199e",
+      "part1/dispatch.zeo": "c2f946d168160e4c8100eef80b91eef0d1b2b6e57ece544c56e6b8a88963405a",
+      "part1/run.zeo": "da53b93fc2fa616985270cd690620654e3c1905a9e2aca90cdb7d74eb1042f89",
+      "part1/types.zeo": "53c51a68f670acbb0c16ac7a015606c4a00383287c69f79bc4754475c5f4199e"
+    }
+  },
+  "seed": 7,
+  "rounds": 30000000,
+  "expected": {
+    "0": -34771072,
+    "1": -34771072,
+    "2": -34771072,
+    "3": -34771072
+  },
+  "native_sha256": {
+    "native.c": "b5bab13a0814b5dcc4141f948b1df59870f38ebf35bc52b7b785149332a07e01",
+    "manual.c": "4c2e2c83b128824a06c86de8522e64719fa7a217161b86df12aaab7d0312890f",
+    "manual.h": "e532d19b5925669649c36b67347f4e0f11f36991f6b699d8be7b0d9771a2b546"
+  },
+  "profiles": {
+    "iteration": {
+      "native_build": {
+        "exit": 0,
+        "commands": [
+          {
+            "exit": 0,
+            "seconds": 0.27964589999464806,
+            "launch_seconds": 0.00745910000114236,
+            "origin_to_launch_seconds": null,
+            "stdout": "native.c\r\n",
+            "stderr": "",
+            "command": [
+              "cl",
+              "/nologo",
+              "/std:c11",
+              "/O2",
+              "/fp:strict",
+              "/c",
+              "/IC:\\Users\\ozone\\source\\chalk\\benchmarks",
+              "C:\\Users\\ozone\\source\\chalk\\benchmarks\\native.c",
+              "/FoC:\\Users\\ozone\\source\\chalk\\build\\containers-dispatch-reviewed\\iteration\\native0.obj"
+            ],
+            "source_sha256": "b5bab13a0814b5dcc4141f948b1df59870f38ebf35bc52b7b785149332a07e01"
+          },
+          {
+            "exit": 0,
+            "seconds": 0.05889759999990929,
+            "launch_seconds": 0.006954399999813177,
+            "origin_to_launch_seconds": null,
+            "stdout": "manual.c\r\n",
+            "stderr": "",
+            "command": [
+              "cl",
+              "/nologo",
+              "/std:c11",
+              "/O2",
+              "/fp:strict",
+              "/c",
+              "/IC:\\Users\\ozone\\source\\chalk\\benchmarks",
+              "C:\\Users\\ozone\\source\\chalk\\benchmarks\\manual.c",
+              "/FoC:\\Users\\ozone\\source\\chalk\\build\\containers-dispatch-reviewed\\iteration\\native1.obj"
+            ],
+            "source_sha256": "4c2e2c83b128824a06c86de8522e64719fa7a217161b86df12aaab7d0312890f"
+          },
+          {
+            "exit": 0,
+            "seconds": 0.0620686000038404,
+            "launch_seconds": 0.007794200006173924,
+            "origin_to_launch_seconds": null,
+            "stdout": "baseline.c\r\n",
+            "stderr": "",
+            "command": [
+              "cl",
+              "/nologo",
+              "/std:c11",
+              "/O2",
+              "/fp:strict",
+              "/c",
+              "/IC:\\Users\\ozone\\source\\chalk\\benchmarks",
+              "C:\\Users\\ozone\\source\\chalk\\build\\containers-reviewed-fixture\\baseline.c",
+              "/FoC:\\Users\\ozone\\source\\chalk\\build\\containers-dispatch-reviewed\\iteration\\native2.obj"
+            ],
+            "source_sha256": "7096820fcb57b34832d089707d2b060efbc48a3e1335bc5a3b4c51de28f43c21"
+          }
+        ]
+      },
+      "build": {
+        "exit": 0,
+        "seconds": 14.41526189999422,
+        "launch_seconds": 0.008335899998201057,
+        "origin_to_launch_seconds": null,
+        "stdout": "",
+        "stderr": "check: artifact kind changed (first observation or missing record)\ncheck: compiler changed (first observation or missing record)\ncheck: entry module changed (first observation or missing record)\ncheck: source membership changed (first observation or missing record)\nsource /main.zeo: contents changed (first observation or missing record)\nsource part0/dispatch.zeo: contents changed (first observation or missing record)\nsource part0/run.zeo: contents changed (first observation or missing record)\nsource part0/types.zeo: contents changed (first observation or missing record)\nsource part1/dispatch.zeo: contents changed (first observation or missing record)\nsource part1/run.zeo: contents changed (first observation or missing record)\nsource part1/types.zeo: contents changed (first observation or missing record)\ncheck: checked; source/compiler fingerprint changed or checked artifact missing/invalid\nprofile: iteration; optimization=enabled, debug-info=true, cross-unit=explicit, lto=false, runtime-checks=on\nC /main.zeo#manual_part0: generated; checked output changed or artifact missing/invalid\nobject /main.zeo#manual_part0: compiler changed (first observation or missing record)\nobject /main.zeo#manual_part0: debug directory changed (first observation or missing record)\nobject /main.zeo#manual_part0: generated C changed (first observation or missing record)\nobject /main.zeo#manual_part0: profile changed (first observation or missing record)\nobject /main.zeo#manual_part0: toolchain changed (first observation or missing record)\nobject /main.zeo#manual_part0: compiled; C/toolchain inputs changed or object missing/invalid\nC /main.zeo#manual_part1: generated; checked output changed or artifact missing/invalid\nobject /main.zeo#manual_part1: compiler changed (first observation or missing record)\nobject /main.zeo#manual_part1: debug directory changed (first observation or missing record)\nobject /main.zeo#manual_part1: generated C changed (first observation or missing record)\nobject /main.zeo#manual_part1: profile changed (first observation or missing record)\nobject /main.zeo#manual_part1: toolchain changed (first observation or missing record)\nobject /main.zeo#manual_part1: compiled; C/toolchain inputs changed or object missing/invalid\nC /main.zeo#bench_seed: generated; checked output changed or artifact missing/invalid\nobject /main.zeo#bench_seed: compiler changed (first observation or missing record)\nobject /main.zeo#bench_seed: debug directory changed (first observation or missing record)\nobject /main.zeo#bench_seed: generated C changed (first observation or missing record)\nobject /main.zeo#bench_seed: profile changed (first observation or missing record)\nobject /main.zeo#bench_seed: toolchain changed (first observation or missing record)\nobject /main.zeo#bench_seed: compiled; C/toolchain inputs changed or object missing/invalid\nC /main.zeo#bench_rounds: generated; checked output changed or artifact missing/invalid\nobject /main.zeo#bench_rounds: compiler changed (first observation or missing record)\nobject /main.zeo#bench_rounds: debug directory changed (first observation or missing record)\nobject /main.zeo#bench_rounds: generated C changed (first observation or missing record)\nobject /main.zeo#bench_rounds: profile changed (first observation or missing record)\nobject /main.zeo#bench_rounds: toolchain changed (first observation or missing record)\nobject /main.zeo#bench_rounds: compiled; C/toolchain inputs changed or object missing/invalid\nC /main.zeo#bench_begin: generated; checked output changed or artifact missing/invalid\nobject /main.zeo#bench_begin: compiler changed (first observation or missing record)\nobject /main.zeo#bench_begin: debug directory changed (first observation or missing record)\nobject /main.zeo#bench_begin: generated C changed (first observation or missing record)\nobject /main.zeo#bench_begin: profile changed (first observation or missing record)\nobject /main.zeo#bench_begin: toolchain changed (first observation or missing record)\nobject /main.zeo#bench_begin: compiled; C/toolchain inputs changed or object missing/invalid\nC /main.zeo#bench_end: generated; checked output changed or artifact missing/invalid\nobject /main.zeo#bench_end: compiler changed (first observation or missing record)\nobject /main.zeo#bench_end: debug directory changed (first observation or missing record)\nobject /main.zeo#bench_end: generated C changed (first observation or missing record)\nobject /main.zeo#bench_end: profile changed (first observation or missing record)\nobject /main.zeo#bench_end: toolchain changed (first observation or missing record)\nobject /main.zeo#bench_end: compiled; C/toolchain inputs changed or object missing/invalid\nC /main.zeo#zeo_a7f672e199abb5acb26983d3abdbfcd327b85422d2436b5f63cc18653651bba2: generated; checked output changed or artifact missing/invalid\nobject /main.zeo#zeo_a7f672e199abb5acb26983d3abdbfcd327b85422d2436b5f63cc18653651bba2: compiler changed (first observation or missing record)\nobject /main.zeo#zeo_a7f672e199abb5acb26983d3abdbfcd327b85422d2436b5f63cc18653651bba2: debug directory changed (first observation or missing record)\nobject /main.zeo#zeo_a7f672e199abb5acb26983d3abdbfcd327b85422d2436b5f63cc18653651bba2: generated C changed (first observation or missing record)\nobject /main.zeo#zeo_a7f672e199abb5acb26983d3abdbfcd327b85422d2436b5f63cc18653651bba2: profile changed (first observation or missing record)\nobject /main.zeo#zeo_a7f672e199abb5acb26983d3abdbfcd327b85422d2436b5f63cc18653651bba2: toolchain changed (first observation or missing record)\nobject /main.zeo#zeo_a7f672e199abb5acb26983d3abdbfcd327b85422d2436b5f63cc18653651bba2: compiled; C/toolchain inputs changed or object missing/invalid\nC /main.zeo#zeo_110f2850e4c85e22f641f887d7da583f60e6330aca0d20314f32040503d18517: generated; checked output changed or artifact missing/invalid\nobject /main.zeo#zeo_110f2850e4c85e22f641f887d7da583f60e6330aca0d20314f32040503d18517: compiler changed (first observation or missing record)\nobject /main.zeo#zeo_110f2850e4c85e22f641f887d7da583f60e6330aca0d20314f32040503d18517: debug directory changed (first observation or missing record)\nobject /main.zeo#zeo_110f2850e4c85e22f641f887d7da583f60e6330aca0d20314f32040503d18517: generated C changed (first observation or missing record)\nobject /main.zeo#zeo_110f2850e4c85e22f641f887d7da583f60e6330aca0d20314f32040503d18517: profile changed (first observation or missing record)\nobject /main.zeo#zeo_110f2850e4c85e22f641f887d7da583f60e6330aca0d20314f32040503d18517: toolchain changed (first observation or missing record)\nobject /main.zeo#zeo_110f2850e4c85e22f641f887d7da583f60e6330aca0d20314f32040503d18517: compiled; C/toolchain inputs changed or object missing/invalid\nC /main.zeo#zeo_53130c1efb47a072e9197cb9391a15fa71499cf632be7d2e402f1ce88d10b6b8: generated; checked output changed or artifact missing/invalid\nobject /main.zeo#zeo_53130c1efb47a072e9197cb9391a15fa71499cf632be7d2e402f1ce88d10b6b8: compiler changed (first observation or missing record)\nobject /main.zeo#zeo_53130c1efb47a072e9197cb9391a15fa71499cf632be7d2e402f1ce88d10b6b8: debug directory changed (first observation or missing record)\nobject /main.zeo#zeo_53130c1efb47a072e9197cb9391a15fa71499cf632be7d2e402f1ce88d10b6b8: generated C changed (first observation or missing record)\nobject /main.zeo#zeo_53130c1efb47a072e9197cb9391a15fa71499cf632be7d2e402f1ce88d10b6b8: profile changed (first observation or missing record)\nobject /main.zeo#zeo_53130c1efb47a072e9197cb9391a15fa71499cf632be7d2e402f1ce88d10b6b8: toolchain changed (first observation or missing record)\nobject /main.zeo#zeo_53130c1efb47a072e9197cb9391a15fa71499cf632be7d2e402f1ce88d10b6b8: compiled; C/toolchain inputs changed or object missing/invalid\nC /main.zeo#zeo_632e515933201f74466b17e0d666cd70b5319ececd54381d40da18aee84869d7: generated; checked output changed or artifact missing/invalid\nobject /main.zeo#zeo_632e515933201f74466b17e0d666cd70b5319ececd54381d40da18aee84869d7: compiler changed (first observation or missing record)\nobject /main.zeo#zeo_632e515933201f74466b17e0d666cd70b5319ececd54381d40da18aee84869d7: debug directory changed (first observation or missing record)\nobject /main.zeo#zeo_632e515933201f74466b17e0d666cd70b5319ececd54381d40da18aee84869d7: generated C changed (first observation or missing record)\nobject /main.zeo#zeo_632e515933201f74466b17e0d666cd70b5319ececd54381d40da18aee84869d7: profile changed (first observation or missing record)\nobject /main.zeo#zeo_632e515933201f74466b17e0d666cd70b5319ececd54381d40da18aee84869d7: toolchain changed (first observation or missing record)\nobject /main.zeo#zeo_632e515933201f74466b17e0d666cd70b5319ececd54381d40da18aee84869d7: compiled; C/toolchain inputs changed or object missing/invalid\nC /main.zeo#zeo_ca84f025f2d659ec17726e27361824d3c6a0623587ce8f66deba3eeb122e91a2: generated; checked output changed or artifact missing/invalid\nobject /main.zeo#zeo_ca84f025f2d659ec17726e27361824d3c6a0623587ce8f66deba3eeb122e91a2: compiler changed (first observation or missing record)\nobject /main.zeo#zeo_ca84f025f2d659ec17726e27361824d3c6a0623587ce8f66deba3eeb122e91a2: debug directory changed (first observation or missing record)\nobject /main.zeo#zeo_ca84f025f2d659ec17726e27361824d3c6a0623587ce8f66deba3eeb122e91a2: generated C changed (first observation or missing record)\nobject /main.zeo#zeo_ca84f025f2d659ec17726e27361824d3c6a0623587ce8f66deba3eeb122e91a2: profile changed (first observation or missing record)\nobject /main.zeo#zeo_ca84f025f2d659ec17726e27361824d3c6a0623587ce8f66deba3eeb122e91a2: toolchain changed (first observation or missing record)\nobject /main.zeo#zeo_ca84f025f2d659ec17726e27361824d3c6a0623587ce8f66deba3eeb122e91a2: compiled; C/toolchain inputs changed or object missing/invalid\nC /main.zeo#bench_variant: generated; checked output changed or artifact missing/invalid\nobject /main.zeo#bench_variant: compiler changed (first observation or missing record)\nobject /main.zeo#bench_variant: debug directory changed (first observation or missing record)\nobject /main.zeo#bench_variant: generated C changed (first observation or missing record)\nobject /main.zeo#bench_variant: profile changed (first observation or missing record)\nobject /main.zeo#bench_variant: toolchain changed (first observation or missing record)\nobject /main.zeo#bench_variant: compiled; C/toolchain inputs changed or object missing/invalid\nC /main.zeo#zeo_d8be942f823267b25965e3b33cf6fdf0b0d8b859af683d953cb6577ff2956acc: generated; checked output changed or artifact missing/invalid\nobject /main.zeo#zeo_d8be942f823267b25965e3b33cf6fdf0b0d8b859af683d953cb6577ff2956acc: compiler changed (first observation or missing record)\nobject /main.zeo#zeo_d8be942f823267b25965e3b33cf6fdf0b0d8b859af683d953cb6577ff2956acc: debug directory changed (first observation or missing record)\nobject /main.zeo#zeo_d8be942f823267b25965e3b33cf6fdf0b0d8b859af683d953cb6577ff2956acc: generated C changed (first observation or missing record)\nobject /main.zeo#zeo_d8be942f823267b25965e3b33cf6fdf0b0d8b859af683d953cb6577ff2956acc: profile changed (first observation or missing record)\nobject /main.zeo#zeo_d8be942f823267b25965e3b33cf6fdf0b0d8b859af683d953cb6577ff2956acc: toolchain changed (first observation or missing record)\nobject /main.zeo#zeo_d8be942f823267b25965e3b33cf6fdf0b0d8b859af683d953cb6577ff2956acc: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/dispatch.zeo#zeo_92abe06e0034fb21e72c345136c6383a58c83c2855191d7e3ebbd88330d3d599: generated; checked output changed or artifact missing/invalid\nobject part0/dispatch.zeo#zeo_92abe06e0034fb21e72c345136c6383a58c83c2855191d7e3ebbd88330d3d599: compiler changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_92abe06e0034fb21e72c345136c6383a58c83c2855191d7e3ebbd88330d3d599: debug directory changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_92abe06e0034fb21e72c345136c6383a58c83c2855191d7e3ebbd88330d3d599: generated C changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_92abe06e0034fb21e72c345136c6383a58c83c2855191d7e3ebbd88330d3d599: profile changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_92abe06e0034fb21e72c345136c6383a58c83c2855191d7e3ebbd88330d3d599: toolchain changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_92abe06e0034fb21e72c345136c6383a58c83c2855191d7e3ebbd88330d3d599: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/dispatch.zeo#zeo_8b1adaf2a504f3c753b367ee0fa1c4612edf9bec523ffe293d583b85499019cc: generated; checked output changed or artifact missing/invalid\nobject part0/dispatch.zeo#zeo_8b1adaf2a504f3c753b367ee0fa1c4612edf9bec523ffe293d583b85499019cc: compiler changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_8b1adaf2a504f3c753b367ee0fa1c4612edf9bec523ffe293d583b85499019cc: debug directory changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_8b1adaf2a504f3c753b367ee0fa1c4612edf9bec523ffe293d583b85499019cc: generated C changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_8b1adaf2a504f3c753b367ee0fa1c4612edf9bec523ffe293d583b85499019cc: profile changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_8b1adaf2a504f3c753b367ee0fa1c4612edf9bec523ffe293d583b85499019cc: toolchain changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_8b1adaf2a504f3c753b367ee0fa1c4612edf9bec523ffe293d583b85499019cc: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/dispatch.zeo#zeo_55698de150b22c9d3cd23779415c8b914ddbf7f59af5b68c0e6890fc5ac6b63c: generated; checked output changed or artifact missing/invalid\nobject part0/dispatch.zeo#zeo_55698de150b22c9d3cd23779415c8b914ddbf7f59af5b68c0e6890fc5ac6b63c: compiler changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_55698de150b22c9d3cd23779415c8b914ddbf7f59af5b68c0e6890fc5ac6b63c: debug directory changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_55698de150b22c9d3cd23779415c8b914ddbf7f59af5b68c0e6890fc5ac6b63c: generated C changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_55698de150b22c9d3cd23779415c8b914ddbf7f59af5b68c0e6890fc5ac6b63c: profile changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_55698de150b22c9d3cd23779415c8b914ddbf7f59af5b68c0e6890fc5ac6b63c: toolchain changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_55698de150b22c9d3cd23779415c8b914ddbf7f59af5b68c0e6890fc5ac6b63c: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/dispatch.zeo#zeo_0e9348ec9586329f44ee538ba639157df9e0768b93c574d6561ad3350fe57e67: generated; checked output changed or artifact missing/invalid\nobject part0/dispatch.zeo#zeo_0e9348ec9586329f44ee538ba639157df9e0768b93c574d6561ad3350fe57e67: compiler changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_0e9348ec9586329f44ee538ba639157df9e0768b93c574d6561ad3350fe57e67: debug directory changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_0e9348ec9586329f44ee538ba639157df9e0768b93c574d6561ad3350fe57e67: generated C changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_0e9348ec9586329f44ee538ba639157df9e0768b93c574d6561ad3350fe57e67: profile changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_0e9348ec9586329f44ee538ba639157df9e0768b93c574d6561ad3350fe57e67: toolchain changed (first observation or missing record)\nspecialization part0/dispatch.zeo#zeo_0e9348ec9586329f44ee538ba639157df9e0768b93c574d6561ad3350fe57e67: compiled\nobject part0/dispatch.zeo#zeo_0e9348ec9586329f44ee538ba639157df9e0768b93c574d6561ad3350fe57e67: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/dispatch.zeo#zeo_38cf7c7e9fc5e58d26567fea9716334c60a33ba91de7c7784c2b35fe34b16c39: generated; checked output changed or artifact missing/invalid\nobject part0/dispatch.zeo#zeo_38cf7c7e9fc5e58d26567fea9716334c60a33ba91de7c7784c2b35fe34b16c39: compiler changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_38cf7c7e9fc5e58d26567fea9716334c60a33ba91de7c7784c2b35fe34b16c39: debug directory changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_38cf7c7e9fc5e58d26567fea9716334c60a33ba91de7c7784c2b35fe34b16c39: generated C changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_38cf7c7e9fc5e58d26567fea9716334c60a33ba91de7c7784c2b35fe34b16c39: profile changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_38cf7c7e9fc5e58d26567fea9716334c60a33ba91de7c7784c2b35fe34b16c39: toolchain changed (first observation or missing record)\nspecialization part0/dispatch.zeo#zeo_38cf7c7e9fc5e58d26567fea9716334c60a33ba91de7c7784c2b35fe34b16c39: compiled\nobject part0/dispatch.zeo#zeo_38cf7c7e9fc5e58d26567fea9716334c60a33ba91de7c7784c2b35fe34b16c39: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/dispatch.zeo#zeo_1373945422a1ba5e8ab2dda3a908b5b843b6e3aaa211fa2feda9643996d8b16e: generated; checked output changed or artifact missing/invalid\nobject part0/dispatch.zeo#zeo_1373945422a1ba5e8ab2dda3a908b5b843b6e3aaa211fa2feda9643996d8b16e: compiler changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_1373945422a1ba5e8ab2dda3a908b5b843b6e3aaa211fa2feda9643996d8b16e: debug directory changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_1373945422a1ba5e8ab2dda3a908b5b843b6e3aaa211fa2feda9643996d8b16e: generated C changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_1373945422a1ba5e8ab2dda3a908b5b843b6e3aaa211fa2feda9643996d8b16e: profile changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_1373945422a1ba5e8ab2dda3a908b5b843b6e3aaa211fa2feda9643996d8b16e: toolchain changed (first observation or missing record)\nspecialization part0/dispatch.zeo#zeo_1373945422a1ba5e8ab2dda3a908b5b843b6e3aaa211fa2feda9643996d8b16e: compiled\nobject part0/dispatch.zeo#zeo_1373945422a1ba5e8ab2dda3a908b5b843b6e3aaa211fa2feda9643996d8b16e: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/run.zeo#zeo_597ca3065b87d83e4c34a415bd1aa6c18d4f1b1eb61a84d3238c0741e815baf1: generated; checked output changed or artifact missing/invalid\nobject part0/run.zeo#zeo_597ca3065b87d83e4c34a415bd1aa6c18d4f1b1eb61a84d3238c0741e815baf1: compiler changed (first observation or missing record)\nobject part0/run.zeo#zeo_597ca3065b87d83e4c34a415bd1aa6c18d4f1b1eb61a84d3238c0741e815baf1: debug directory changed (first observation or missing record)\nobject part0/run.zeo#zeo_597ca3065b87d83e4c34a415bd1aa6c18d4f1b1eb61a84d3238c0741e815baf1: generated C changed (first observation or missing record)\nobject part0/run.zeo#zeo_597ca3065b87d83e4c34a415bd1aa6c18d4f1b1eb61a84d3238c0741e815baf1: profile changed (first observation or missing record)\nobject part0/run.zeo#zeo_597ca3065b87d83e4c34a415bd1aa6c18d4f1b1eb61a84d3238c0741e815baf1: toolchain changed (first observation or missing record)\nspecialization part0/run.zeo#zeo_597ca3065b87d83e4c34a415bd1aa6c18d4f1b1eb61a84d3238c0741e815baf1: compiled\nobject part0/run.zeo#zeo_597ca3065b87d83e4c34a415bd1aa6c18d4f1b1eb61a84d3238c0741e815baf1: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/run.zeo#zeo_8b2ff85d6b8b9cadf8da49a4ee66cea95312900a005e534e05094c464372a458: generated; checked output changed or artifact missing/invalid\nobject part0/run.zeo#zeo_8b2ff85d6b8b9cadf8da49a4ee66cea95312900a005e534e05094c464372a458: compiler changed (first observation or missing record)\nobject part0/run.zeo#zeo_8b2ff85d6b8b9cadf8da49a4ee66cea95312900a005e534e05094c464372a458: debug directory changed (first observation or missing record)\nobject part0/run.zeo#zeo_8b2ff85d6b8b9cadf8da49a4ee66cea95312900a005e534e05094c464372a458: generated C changed (first observation or missing record)\nobject part0/run.zeo#zeo_8b2ff85d6b8b9cadf8da49a4ee66cea95312900a005e534e05094c464372a458: profile changed (first observation or missing record)\nobject part0/run.zeo#zeo_8b2ff85d6b8b9cadf8da49a4ee66cea95312900a005e534e05094c464372a458: toolchain changed (first observation or missing record)\nspecialization part0/run.zeo#zeo_8b2ff85d6b8b9cadf8da49a4ee66cea95312900a005e534e05094c464372a458: compiled\nobject part0/run.zeo#zeo_8b2ff85d6b8b9cadf8da49a4ee66cea95312900a005e534e05094c464372a458: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/run.zeo#zeo_2f0eb82992b3d422e4662ee24454d2c20b966061a5e6fec9ac74d8f0f041898a: generated; checked output changed or artifact missing/invalid\nobject part0/run.zeo#zeo_2f0eb82992b3d422e4662ee24454d2c20b966061a5e6fec9ac74d8f0f041898a: compiler changed (first observation or missing record)\nobject part0/run.zeo#zeo_2f0eb82992b3d422e4662ee24454d2c20b966061a5e6fec9ac74d8f0f041898a: debug directory changed (first observation or missing record)\nobject part0/run.zeo#zeo_2f0eb82992b3d422e4662ee24454d2c20b966061a5e6fec9ac74d8f0f041898a: generated C changed (first observation or missing record)\nobject part0/run.zeo#zeo_2f0eb82992b3d422e4662ee24454d2c20b966061a5e6fec9ac74d8f0f041898a: profile changed (first observation or missing record)\nobject part0/run.zeo#zeo_2f0eb82992b3d422e4662ee24454d2c20b966061a5e6fec9ac74d8f0f041898a: toolchain changed (first observation or missing record)\nspecialization part0/run.zeo#zeo_2f0eb82992b3d422e4662ee24454d2c20b966061a5e6fec9ac74d8f0f041898a: compiled\nobject part0/run.zeo#zeo_2f0eb82992b3d422e4662ee24454d2c20b966061a5e6fec9ac74d8f0f041898a: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/run.zeo#zeo_fd35a5fcd5a521b12d108e8d805b9154395ee9da0cfe2e89b5841f516d74d5f3: generated; checked output changed or artifact missing/invalid\nobject part0/run.zeo#zeo_fd35a5fcd5a521b12d108e8d805b9154395ee9da0cfe2e89b5841f516d74d5f3: compiler changed (first observation or missing record)\nobject part0/run.zeo#zeo_fd35a5fcd5a521b12d108e8d805b9154395ee9da0cfe2e89b5841f516d74d5f3: debug directory changed (first observation or missing record)\nobject part0/run.zeo#zeo_fd35a5fcd5a521b12d108e8d805b9154395ee9da0cfe2e89b5841f516d74d5f3: generated C changed (first observation or missing record)\nobject part0/run.zeo#zeo_fd35a5fcd5a521b12d108e8d805b9154395ee9da0cfe2e89b5841f516d74d5f3: profile changed (first observation or missing record)\nobject part0/run.zeo#zeo_fd35a5fcd5a521b12d108e8d805b9154395ee9da0cfe2e89b5841f516d74d5f3: toolchain changed (first observation or missing record)\nspecialization part0/run.zeo#zeo_fd35a5fcd5a521b12d108e8d805b9154395ee9da0cfe2e89b5841f516d74d5f3: compiled\nobject part0/run.zeo#zeo_fd35a5fcd5a521b12d108e8d805b9154395ee9da0cfe2e89b5841f516d74d5f3: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/run.zeo#zeo_094d082ca9f137550a297cfbe6fdc353348968e8445ef2325f11f49b78859d19: generated; checked output changed or artifact missing/invalid\nobject part0/run.zeo#zeo_094d082ca9f137550a297cfbe6fdc353348968e8445ef2325f11f49b78859d19: compiler changed (first observation or missing record)\nobject part0/run.zeo#zeo_094d082ca9f137550a297cfbe6fdc353348968e8445ef2325f11f49b78859d19: debug directory changed (first observation or missing record)\nobject part0/run.zeo#zeo_094d082ca9f137550a297cfbe6fdc353348968e8445ef2325f11f49b78859d19: generated C changed (first observation or missing record)\nobject part0/run.zeo#zeo_094d082ca9f137550a297cfbe6fdc353348968e8445ef2325f11f49b78859d19: profile changed (first observation or missing record)\nobject part0/run.zeo#zeo_094d082ca9f137550a297cfbe6fdc353348968e8445ef2325f11f49b78859d19: toolchain changed (first observation or missing record)\nobject part0/run.zeo#zeo_094d082ca9f137550a297cfbe6fdc353348968e8445ef2325f11f49b78859d19: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/run.zeo#zeo_f5943e0746fa17120376887930860895c29e9e216b5200d54ee02eed33c291dc: generated; checked output changed or artifact missing/invalid\nobject part0/run.zeo#zeo_f5943e0746fa17120376887930860895c29e9e216b5200d54ee02eed33c291dc: compiler changed (first observation or missing record)\nobject part0/run.zeo#zeo_f5943e0746fa17120376887930860895c29e9e216b5200d54ee02eed33c291dc: debug directory changed (first observation or missing record)\nobject part0/run.zeo#zeo_f5943e0746fa17120376887930860895c29e9e216b5200d54ee02eed33c291dc: generated C changed (first observation or missing record)\nobject part0/run.zeo#zeo_f5943e0746fa17120376887930860895c29e9e216b5200d54ee02eed33c291dc: profile changed (first observation or missing record)\nobject part0/run.zeo#zeo_f5943e0746fa17120376887930860895c29e9e216b5200d54ee02eed33c291dc: toolchain changed (first observation or missing record)\nobject part0/run.zeo#zeo_f5943e0746fa17120376887930860895c29e9e216b5200d54ee02eed33c291dc: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/run.zeo#zeo_40e2e0913c786717684d16b9cbc089a686e8744c549ebb2efe774b672aa327e7: generated; checked output changed or artifact missing/invalid\nobject part0/run.zeo#zeo_40e2e0913c786717684d16b9cbc089a686e8744c549ebb2efe774b672aa327e7: compiler changed (first observation or missing record)\nobject part0/run.zeo#zeo_40e2e0913c786717684d16b9cbc089a686e8744c549ebb2efe774b672aa327e7: debug directory changed (first observation or missing record)\nobject part0/run.zeo#zeo_40e2e0913c786717684d16b9cbc089a686e8744c549ebb2efe774b672aa327e7: generated C changed (first observation or missing record)\nobject part0/run.zeo#zeo_40e2e0913c786717684d16b9cbc089a686e8744c549ebb2efe774b672aa327e7: profile changed (first observation or missing record)\nobject part0/run.zeo#zeo_40e2e0913c786717684d16b9cbc089a686e8744c549ebb2efe774b672aa327e7: toolchain changed (first observation or missing record)\nobject part0/run.zeo#zeo_40e2e0913c786717684d16b9cbc089a686e8744c549ebb2efe774b672aa327e7: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/run.zeo#zeo_5fa8079580373fae54be46ddc81811baef230716e3fc22803276cdd624e249f8: generated; checked output changed or artifact missing/invalid\nobject part0/run.zeo#zeo_5fa8079580373fae54be46ddc81811baef230716e3fc22803276cdd624e249f8: compiler changed (first observation or missing record)\nobject part0/run.zeo#zeo_5fa8079580373fae54be46ddc81811baef230716e3fc22803276cdd624e249f8: debug directory changed (first observation or missing record)\nobject part0/run.zeo#zeo_5fa8079580373fae54be46ddc81811baef230716e3fc22803276cdd624e249f8: generated C changed (first observation or missing record)\nobject part0/run.zeo#zeo_5fa8079580373fae54be46ddc81811baef230716e3fc22803276cdd624e249f8: profile changed (first observation or missing record)\nobject part0/run.zeo#zeo_5fa8079580373fae54be46ddc81811baef230716e3fc22803276cdd624e249f8: toolchain changed (first observation or missing record)\nobject part0/run.zeo#zeo_5fa8079580373fae54be46ddc81811baef230716e3fc22803276cdd624e249f8: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/run.zeo#zeo_5a655ad38449926e97e5e8b8fef7cc6341c216477b7f5917ed47d70369e35051: generated; checked output changed or artifact missing/invalid\nobject part0/run.zeo#zeo_5a655ad38449926e97e5e8b8fef7cc6341c216477b7f5917ed47d70369e35051: compiler changed (first observation or missing record)\nobject part0/run.zeo#zeo_5a655ad38449926e97e5e8b8fef7cc6341c216477b7f5917ed47d70369e35051: debug directory changed (first observation or missing record)\nobject part0/run.zeo#zeo_5a655ad38449926e97e5e8b8fef7cc6341c216477b7f5917ed47d70369e35051: generated C changed (first observation or missing record)\nobject part0/run.zeo#zeo_5a655ad38449926e97e5e8b8fef7cc6341c216477b7f5917ed47d70369e35051: profile changed (first observation or missing record)\nobject part0/run.zeo#zeo_5a655ad38449926e97e5e8b8fef7cc6341c216477b7f5917ed47d70369e35051: toolchain changed (first observation or missing record)\nobject part0/run.zeo#zeo_5a655ad38449926e97e5e8b8fef7cc6341c216477b7f5917ed47d70369e35051: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/run.zeo#zeo_93b61d4d2fc5fd634454679d120f4f4d83f259f0789f63acec160407deb59640: generated; checked output changed or artifact missing/invalid\nobject part0/run.zeo#zeo_93b61d4d2fc5fd634454679d120f4f4d83f259f0789f63acec160407deb59640: compiler changed (first observation or missing record)\nobject part0/run.zeo#zeo_93b61d4d2fc5fd634454679d120f4f4d83f259f0789f63acec160407deb59640: debug directory changed (first observation or missing record)\nobject part0/run.zeo#zeo_93b61d4d2fc5fd634454679d120f4f4d83f259f0789f63acec160407deb59640: generated C changed (first observation or missing record)\nobject part0/run.zeo#zeo_93b61d4d2fc5fd634454679d120f4f4d83f259f0789f63acec160407deb59640: profile changed (first observation or missing record)\nobject part0/run.zeo#zeo_93b61d4d2fc5fd634454679d120f4f4d83f259f0789f63acec160407deb59640: toolchain changed (first observation or missing record)\nobject part0/run.zeo#zeo_93b61d4d2fc5fd634454679d120f4f4d83f259f0789f63acec160407deb59640: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/types.zeo#zeo_01d5dd49e60df5d4382c5bcdb99643f15242712824f98bf15e89c61fb2216074: generated; checked output changed or artifact missing/invalid\nobject part0/types.zeo#zeo_01d5dd49e60df5d4382c5bcdb99643f15242712824f98bf15e89c61fb2216074: compiler changed (first observation or missing record)\nobject part0/types.zeo#zeo_01d5dd49e60df5d4382c5bcdb99643f15242712824f98bf15e89c61fb2216074: debug directory changed (first observation or missing record)\nobject part0/types.zeo#zeo_01d5dd49e60df5d4382c5bcdb99643f15242712824f98bf15e89c61fb2216074: generated C changed (first observation or missing record)\nobject part0/types.zeo#zeo_01d5dd49e60df5d4382c5bcdb99643f15242712824f98bf15e89c61fb2216074: profile changed (first observation or missing record)\nobject part0/types.zeo#zeo_01d5dd49e60df5d4382c5bcdb99643f15242712824f98bf15e89c61fb2216074: toolchain changed (first observation or missing record)\nobject part0/types.zeo#zeo_01d5dd49e60df5d4382c5bcdb99643f15242712824f98bf15e89c61fb2216074: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/types.zeo#zeo_252dc5c0ab2f66150bc7c7ee2c7fcd475dad8c22ec28c8f2bc9f5a9d61f2838f: generated; checked output changed or artifact missing/invalid\nobject part0/types.zeo#zeo_252dc5c0ab2f66150bc7c7ee2c7fcd475dad8c22ec28c8f2bc9f5a9d61f2838f: compiler changed (first observation or missing record)\nobject part0/types.zeo#zeo_252dc5c0ab2f66150bc7c7ee2c7fcd475dad8c22ec28c8f2bc9f5a9d61f2838f: debug directory changed (first observation or missing record)\nobject part0/types.zeo#zeo_252dc5c0ab2f66150bc7c7ee2c7fcd475dad8c22ec28c8f2bc9f5a9d61f2838f: generated C changed (first observation or missing record)\nobject part0/types.zeo#zeo_252dc5c0ab2f66150bc7c7ee2c7fcd475dad8c22ec28c8f2bc9f5a9d61f2838f: profile changed (first observation or missing record)\nobject part0/types.zeo#zeo_252dc5c0ab2f66150bc7c7ee2c7fcd475dad8c22ec28c8f2bc9f5a9d61f2838f: toolchain changed (first observation or missing record)\nobject part0/types.zeo#zeo_252dc5c0ab2f66150bc7c7ee2c7fcd475dad8c22ec28c8f2bc9f5a9d61f2838f: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/dispatch.zeo#zeo_ed3b596753d153051a2a17ac3e7d865927775441a05c2cfeb058a1aaea7661a2: generated; checked output changed or artifact missing/invalid\nobject part1/dispatch.zeo#zeo_ed3b596753d153051a2a17ac3e7d865927775441a05c2cfeb058a1aaea7661a2: compiler changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_ed3b596753d153051a2a17ac3e7d865927775441a05c2cfeb058a1aaea7661a2: debug directory changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_ed3b596753d153051a2a17ac3e7d865927775441a05c2cfeb058a1aaea7661a2: generated C changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_ed3b596753d153051a2a17ac3e7d865927775441a05c2cfeb058a1aaea7661a2: profile changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_ed3b596753d153051a2a17ac3e7d865927775441a05c2cfeb058a1aaea7661a2: toolchain changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_ed3b596753d153051a2a17ac3e7d865927775441a05c2cfeb058a1aaea7661a2: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/dispatch.zeo#zeo_3ea033d71e94c3311fa1da2a6c5bf64658e981c467ddfad10b15a3975a136643: generated; checked output changed or artifact missing/invalid\nobject part1/dispatch.zeo#zeo_3ea033d71e94c3311fa1da2a6c5bf64658e981c467ddfad10b15a3975a136643: compiler changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_3ea033d71e94c3311fa1da2a6c5bf64658e981c467ddfad10b15a3975a136643: debug directory changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_3ea033d71e94c3311fa1da2a6c5bf64658e981c467ddfad10b15a3975a136643: generated C changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_3ea033d71e94c3311fa1da2a6c5bf64658e981c467ddfad10b15a3975a136643: profile changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_3ea033d71e94c3311fa1da2a6c5bf64658e981c467ddfad10b15a3975a136643: toolchain changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_3ea033d71e94c3311fa1da2a6c5bf64658e981c467ddfad10b15a3975a136643: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/dispatch.zeo#zeo_50b567306abed17a60c7a773d8b7711ca14a51d371f91538d841a98aaee17bba: generated; checked output changed or artifact missing/invalid\nobject part1/dispatch.zeo#zeo_50b567306abed17a60c7a773d8b7711ca14a51d371f91538d841a98aaee17bba: compiler changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_50b567306abed17a60c7a773d8b7711ca14a51d371f91538d841a98aaee17bba: debug directory changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_50b567306abed17a60c7a773d8b7711ca14a51d371f91538d841a98aaee17bba: generated C changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_50b567306abed17a60c7a773d8b7711ca14a51d371f91538d841a98aaee17bba: profile changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_50b567306abed17a60c7a773d8b7711ca14a51d371f91538d841a98aaee17bba: toolchain changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_50b567306abed17a60c7a773d8b7711ca14a51d371f91538d841a98aaee17bba: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/dispatch.zeo#zeo_6cb25a42d6ba6315bca4475b11c38b9cc786ea541aab3ba5799758d94288edb0: generated; checked output changed or artifact missing/invalid\nobject part1/dispatch.zeo#zeo_6cb25a42d6ba6315bca4475b11c38b9cc786ea541aab3ba5799758d94288edb0: compiler changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_6cb25a42d6ba6315bca4475b11c38b9cc786ea541aab3ba5799758d94288edb0: debug directory changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_6cb25a42d6ba6315bca4475b11c38b9cc786ea541aab3ba5799758d94288edb0: generated C changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_6cb25a42d6ba6315bca4475b11c38b9cc786ea541aab3ba5799758d94288edb0: profile changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_6cb25a42d6ba6315bca4475b11c38b9cc786ea541aab3ba5799758d94288edb0: toolchain changed (first observation or missing record)\nspecialization part1/dispatch.zeo#zeo_6cb25a42d6ba6315bca4475b11c38b9cc786ea541aab3ba5799758d94288edb0: compiled\nobject part1/dispatch.zeo#zeo_6cb25a42d6ba6315bca4475b11c38b9cc786ea541aab3ba5799758d94288edb0: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/dispatch.zeo#zeo_e964eb5bc9e4774b417d0181d51a87c17209bf01d0942baeda42f253862b5191: generated; checked output changed or artifact missing/invalid\nobject part1/dispatch.zeo#zeo_e964eb5bc9e4774b417d0181d51a87c17209bf01d0942baeda42f253862b5191: compiler changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_e964eb5bc9e4774b417d0181d51a87c17209bf01d0942baeda42f253862b5191: debug directory changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_e964eb5bc9e4774b417d0181d51a87c17209bf01d0942baeda42f253862b5191: generated C changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_e964eb5bc9e4774b417d0181d51a87c17209bf01d0942baeda42f253862b5191: profile changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_e964eb5bc9e4774b417d0181d51a87c17209bf01d0942baeda42f253862b5191: toolchain changed (first observation or missing record)\nspecialization part1/dispatch.zeo#zeo_e964eb5bc9e4774b417d0181d51a87c17209bf01d0942baeda42f253862b5191: compiled\nobject part1/dispatch.zeo#zeo_e964eb5bc9e4774b417d0181d51a87c17209bf01d0942baeda42f253862b5191: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/dispatch.zeo#zeo_7cc64959d24657b822502ac2c775f96cf9db708937b1e7948be4d96aacf11bfe: generated; checked output changed or artifact missing/invalid\nobject part1/dispatch.zeo#zeo_7cc64959d24657b822502ac2c775f96cf9db708937b1e7948be4d96aacf11bfe: compiler changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_7cc64959d24657b822502ac2c775f96cf9db708937b1e7948be4d96aacf11bfe: debug directory changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_7cc64959d24657b822502ac2c775f96cf9db708937b1e7948be4d96aacf11bfe: generated C changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_7cc64959d24657b822502ac2c775f96cf9db708937b1e7948be4d96aacf11bfe: profile changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_7cc64959d24657b822502ac2c775f96cf9db708937b1e7948be4d96aacf11bfe: toolchain changed (first observation or missing record)\nspecialization part1/dispatch.zeo#zeo_7cc64959d24657b822502ac2c775f96cf9db708937b1e7948be4d96aacf11bfe: compiled\nobject part1/dispatch.zeo#zeo_7cc64959d24657b822502ac2c775f96cf9db708937b1e7948be4d96aacf11bfe: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/run.zeo#zeo_135579a59bc45e0f4c5ed92a1e85962afa739658035f8db6f897f503ef140dc0: generated; checked output changed or artifact missing/invalid\nobject part1/run.zeo#zeo_135579a59bc45e0f4c5ed92a1e85962afa739658035f8db6f897f503ef140dc0: compiler changed (first observation or missing record)\nobject part1/run.zeo#zeo_135579a59bc45e0f4c5ed92a1e85962afa739658035f8db6f897f503ef140dc0: debug directory changed (first observation or missing record)\nobject part1/run.zeo#zeo_135579a59bc45e0f4c5ed92a1e85962afa739658035f8db6f897f503ef140dc0: generated C changed (first observation or missing record)\nobject part1/run.zeo#zeo_135579a59bc45e0f4c5ed92a1e85962afa739658035f8db6f897f503ef140dc0: profile changed (first observation or missing record)\nobject part1/run.zeo#zeo_135579a59bc45e0f4c5ed92a1e85962afa739658035f8db6f897f503ef140dc0: toolchain changed (first observation or missing record)\nspecialization part1/run.zeo#zeo_135579a59bc45e0f4c5ed92a1e85962afa739658035f8db6f897f503ef140dc0: compiled\nobject part1/run.zeo#zeo_135579a59bc45e0f4c5ed92a1e85962afa739658035f8db6f897f503ef140dc0: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/run.zeo#zeo_29684a920b7286e990ef3fa3d879e4cb389a5b1834d71330f1f8aba2a631536f: generated; checked output changed or artifact missing/invalid\nobject part1/run.zeo#zeo_29684a920b7286e990ef3fa3d879e4cb389a5b1834d71330f1f8aba2a631536f: compiler changed (first observation or missing record)\nobject part1/run.zeo#zeo_29684a920b7286e990ef3fa3d879e4cb389a5b1834d71330f1f8aba2a631536f: debug directory changed (first observation or missing record)\nobject part1/run.zeo#zeo_29684a920b7286e990ef3fa3d879e4cb389a5b1834d71330f1f8aba2a631536f: generated C changed (first observation or missing record)\nobject part1/run.zeo#zeo_29684a920b7286e990ef3fa3d879e4cb389a5b1834d71330f1f8aba2a631536f: profile changed (first observation or missing record)\nobject part1/run.zeo#zeo_29684a920b7286e990ef3fa3d879e4cb389a5b1834d71330f1f8aba2a631536f: toolchain changed (first observation or missing record)\nspecialization part1/run.zeo#zeo_29684a920b7286e990ef3fa3d879e4cb389a5b1834d71330f1f8aba2a631536f: compiled\nobject part1/run.zeo#zeo_29684a920b7286e990ef3fa3d879e4cb389a5b1834d71330f1f8aba2a631536f: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/run.zeo#zeo_eec6932d5738ffa96361336915972cc180ab62daa28b4ec7e95ea8167d028b26: generated; checked output changed or artifact missing/invalid\nobject part1/run.zeo#zeo_eec6932d5738ffa96361336915972cc180ab62daa28b4ec7e95ea8167d028b26: compiler changed (first observation or missing record)\nobject part1/run.zeo#zeo_eec6932d5738ffa96361336915972cc180ab62daa28b4ec7e95ea8167d028b26: debug directory changed (first observation or missing record)\nobject part1/run.zeo#zeo_eec6932d5738ffa96361336915972cc180ab62daa28b4ec7e95ea8167d028b26: generated C changed (first observation or missing record)\nobject part1/run.zeo#zeo_eec6932d5738ffa96361336915972cc180ab62daa28b4ec7e95ea8167d028b26: profile changed (first observation or missing record)\nobject part1/run.zeo#zeo_eec6932d5738ffa96361336915972cc180ab62daa28b4ec7e95ea8167d028b26: toolchain changed (first observation or missing record)\nspecialization part1/run.zeo#zeo_eec6932d5738ffa96361336915972cc180ab62daa28b4ec7e95ea8167d028b26: compiled\nobject part1/run.zeo#zeo_eec6932d5738ffa96361336915972cc180ab62daa28b4ec7e95ea8167d028b26: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/run.zeo#zeo_95c7289c7470ab629f7a8c386ac7b12d77bf4bcb0f703464042e941ed5215b6b: generated; checked output changed or artifact missing/invalid\nobject part1/run.zeo#zeo_95c7289c7470ab629f7a8c386ac7b12d77bf4bcb0f703464042e941ed5215b6b: compiler changed (first observation or missing record)\nobject part1/run.zeo#zeo_95c7289c7470ab629f7a8c386ac7b12d77bf4bcb0f703464042e941ed5215b6b: debug directory changed (first observation or missing record)\nobject part1/run.zeo#zeo_95c7289c7470ab629f7a8c386ac7b12d77bf4bcb0f703464042e941ed5215b6b: generated C changed (first observation or missing record)\nobject part1/run.zeo#zeo_95c7289c7470ab629f7a8c386ac7b12d77bf4bcb0f703464042e941ed5215b6b: profile changed (first observation or missing record)\nobject part1/run.zeo#zeo_95c7289c7470ab629f7a8c386ac7b12d77bf4bcb0f703464042e941ed5215b6b: toolchain changed (first observation or missing record)\nspecialization part1/run.zeo#zeo_95c7289c7470ab629f7a8c386ac7b12d77bf4bcb0f703464042e941ed5215b6b: compiled\nobject part1/run.zeo#zeo_95c7289c7470ab629f7a8c386ac7b12d77bf4bcb0f703464042e941ed5215b6b: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/run.zeo#zeo_5bb39e4db29cebb4dd1bd242e22fb0c597a601739cd03f8649d151911604c7fd: generated; checked output changed or artifact missing/invalid\nobject part1/run.zeo#zeo_5bb39e4db29cebb4dd1bd242e22fb0c597a601739cd03f8649d151911604c7fd: compiler changed (first observation or missing record)\nobject part1/run.zeo#zeo_5bb39e4db29cebb4dd1bd242e22fb0c597a601739cd03f8649d151911604c7fd: debug directory changed (first observation or missing record)\nobject part1/run.zeo#zeo_5bb39e4db29cebb4dd1bd242e22fb0c597a601739cd03f8649d151911604c7fd: generated C changed (first observation or missing record)\nobject part1/run.zeo#zeo_5bb39e4db29cebb4dd1bd242e22fb0c597a601739cd03f8649d151911604c7fd: profile changed (first observation or missing record)\nobject part1/run.zeo#zeo_5bb39e4db29cebb4dd1bd242e22fb0c597a601739cd03f8649d151911604c7fd: toolchain changed (first observation or missing record)\nobject part1/run.zeo#zeo_5bb39e4db29cebb4dd1bd242e22fb0c597a601739cd03f8649d151911604c7fd: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/run.zeo#zeo_5d1372caafd1489f3dffe8a598fbebb229f8a3cba42b70f2cc7254c850b694c1: generated; checked output changed or artifact missing/invalid\nobject part1/run.zeo#zeo_5d1372caafd1489f3dffe8a598fbebb229f8a3cba42b70f2cc7254c850b694c1: compiler changed (first observation or missing record)\nobject part1/run.zeo#zeo_5d1372caafd1489f3dffe8a598fbebb229f8a3cba42b70f2cc7254c850b694c1: debug directory changed (first observation or missing record)\nobject part1/run.zeo#zeo_5d1372caafd1489f3dffe8a598fbebb229f8a3cba42b70f2cc7254c850b694c1: generated C changed (first observation or missing record)\nobject part1/run.zeo#zeo_5d1372caafd1489f3dffe8a598fbebb229f8a3cba42b70f2cc7254c850b694c1: profile changed (first observation or missing record)\nobject part1/run.zeo#zeo_5d1372caafd1489f3dffe8a598fbebb229f8a3cba42b70f2cc7254c850b694c1: toolchain changed (first observation or missing record)\nobject part1/run.zeo#zeo_5d1372caafd1489f3dffe8a598fbebb229f8a3cba42b70f2cc7254c850b694c1: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/run.zeo#zeo_e19be9d557fb3b5598dc18d1f18d9ba2b465af3d4d7865a48ed02a781db9fa47: generated; checked output changed or artifact missing/invalid\nobject part1/run.zeo#zeo_e19be9d557fb3b5598dc18d1f18d9ba2b465af3d4d7865a48ed02a781db9fa47: compiler changed (first observation or missing record)\nobject part1/run.zeo#zeo_e19be9d557fb3b5598dc18d1f18d9ba2b465af3d4d7865a48ed02a781db9fa47: debug directory changed (first observation or missing record)\nobject part1/run.zeo#zeo_e19be9d557fb3b5598dc18d1f18d9ba2b465af3d4d7865a48ed02a781db9fa47: generated C changed (first observation or missing record)\nobject part1/run.zeo#zeo_e19be9d557fb3b5598dc18d1f18d9ba2b465af3d4d7865a48ed02a781db9fa47: profile changed (first observation or missing record)\nobject part1/run.zeo#zeo_e19be9d557fb3b5598dc18d1f18d9ba2b465af3d4d7865a48ed02a781db9fa47: toolchain changed (first observation or missing record)\nobject part1/run.zeo#zeo_e19be9d557fb3b5598dc18d1f18d9ba2b465af3d4d7865a48ed02a781db9fa47: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/run.zeo#zeo_f7dfd090402994191c717628b543c28ea51c706ab8b1f2a18978fbfbcff62433: generated; checked output changed or artifact missing/invalid\nobject part1/run.zeo#zeo_f7dfd090402994191c717628b543c28ea51c706ab8b1f2a18978fbfbcff62433: compiler changed (first observation or missing record)\nobject part1/run.zeo#zeo_f7dfd090402994191c717628b543c28ea51c706ab8b1f2a18978fbfbcff62433: debug directory changed (first observation or missing record)\nobject part1/run.zeo#zeo_f7dfd090402994191c717628b543c28ea51c706ab8b1f2a18978fbfbcff62433: generated C changed (first observation or missing record)\nobject part1/run.zeo#zeo_f7dfd090402994191c717628b543c28ea51c706ab8b1f2a18978fbfbcff62433: profile changed (first observation or missing record)\nobject part1/run.zeo#zeo_f7dfd090402994191c717628b543c28ea51c706ab8b1f2a18978fbfbcff62433: toolchain changed (first observation or missing record)\nobject part1/run.zeo#zeo_f7dfd090402994191c717628b543c28ea51c706ab8b1f2a18978fbfbcff62433: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/run.zeo#zeo_915f48f49f412e8b109009b24a0c50d59238ae5cb146f53b11e9eb3345615444: generated; checked output changed or artifact missing/invalid\nobject part1/run.zeo#zeo_915f48f49f412e8b109009b24a0c50d59238ae5cb146f53b11e9eb3345615444: compiler changed (first observation or missing record)\nobject part1/run.zeo#zeo_915f48f49f412e8b109009b24a0c50d59238ae5cb146f53b11e9eb3345615444: debug directory changed (first observation or missing record)\nobject part1/run.zeo#zeo_915f48f49f412e8b109009b24a0c50d59238ae5cb146f53b11e9eb3345615444: generated C changed (first observation or missing record)\nobject part1/run.zeo#zeo_915f48f49f412e8b109009b24a0c50d59238ae5cb146f53b11e9eb3345615444: profile changed (first observation or missing record)\nobject part1/run.zeo#zeo_915f48f49f412e8b109009b24a0c50d59238ae5cb146f53b11e9eb3345615444: toolchain changed (first observation or missing record)\nobject part1/run.zeo#zeo_915f48f49f412e8b109009b24a0c50d59238ae5cb146f53b11e9eb3345615444: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/run.zeo#zeo_862ddfb750703c8a9e816014a36432d10110bb475b89a02bd1caf0557531f299: generated; checked output changed or artifact missing/invalid\nobject part1/run.zeo#zeo_862ddfb750703c8a9e816014a36432d10110bb475b89a02bd1caf0557531f299: compiler changed (first observation or missing record)\nobject part1/run.zeo#zeo_862ddfb750703c8a9e816014a36432d10110bb475b89a02bd1caf0557531f299: debug directory changed (first observation or missing record)\nobject part1/run.zeo#zeo_862ddfb750703c8a9e816014a36432d10110bb475b89a02bd1caf0557531f299: generated C changed (first observation or missing record)\nobject part1/run.zeo#zeo_862ddfb750703c8a9e816014a36432d10110bb475b89a02bd1caf0557531f299: profile changed (first observation or missing record)\nobject part1/run.zeo#zeo_862ddfb750703c8a9e816014a36432d10110bb475b89a02bd1caf0557531f299: toolchain changed (first observation or missing record)\nobject part1/run.zeo#zeo_862ddfb750703c8a9e816014a36432d10110bb475b89a02bd1caf0557531f299: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/types.zeo#zeo_4babdbf9f24bc43f3405c9c417d76b48001fb4c64ed6a7b7f45a428be55c8bb5: generated; checked output changed or artifact missing/invalid\nobject part1/types.zeo#zeo_4babdbf9f24bc43f3405c9c417d76b48001fb4c64ed6a7b7f45a428be55c8bb5: compiler changed (first observation or missing record)\nobject part1/types.zeo#zeo_4babdbf9f24bc43f3405c9c417d76b48001fb4c64ed6a7b7f45a428be55c8bb5: debug directory changed (first observation or missing record)\nobject part1/types.zeo#zeo_4babdbf9f24bc43f3405c9c417d76b48001fb4c64ed6a7b7f45a428be55c8bb5: generated C changed (first observation or missing record)\nobject part1/types.zeo#zeo_4babdbf9f24bc43f3405c9c417d76b48001fb4c64ed6a7b7f45a428be55c8bb5: profile changed (first observation or missing record)\nobject part1/types.zeo#zeo_4babdbf9f24bc43f3405c9c417d76b48001fb4c64ed6a7b7f45a428be55c8bb5: toolchain changed (first observation or missing record)\nobject part1/types.zeo#zeo_4babdbf9f24bc43f3405c9c417d76b48001fb4c64ed6a7b7f45a428be55c8bb5: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/types.zeo#zeo_47583c917fdf5cac52a5aa827941e4f6ab238cc52628ca42cf9c06db2439c914: generated; checked output changed or artifact missing/invalid\nobject part1/types.zeo#zeo_47583c917fdf5cac52a5aa827941e4f6ab238cc52628ca42cf9c06db2439c914: compiler changed (first observation or missing record)\nobject part1/types.zeo#zeo_47583c917fdf5cac52a5aa827941e4f6ab238cc52628ca42cf9c06db2439c914: debug directory changed (first observation or missing record)\nobject part1/types.zeo#zeo_47583c917fdf5cac52a5aa827941e4f6ab238cc52628ca42cf9c06db2439c914: generated C changed (first observation or missing record)\nobject part1/types.zeo#zeo_47583c917fdf5cac52a5aa827941e4f6ab238cc52628ca42cf9c06db2439c914: profile changed (first observation or missing record)\nobject part1/types.zeo#zeo_47583c917fdf5cac52a5aa827941e4f6ab238cc52628ca42cf9c06db2439c914: toolchain changed (first observation or missing record)\nobject part1/types.zeo#zeo_47583c917fdf5cac52a5aa827941e4f6ab238cc52628ca42cf9c06db2439c914: compiled; C/toolchain inputs changed or object missing/invalid\nlink: artifact kind changed (first observation or missing record)\nlink: debug directory changed (first observation or missing record)\nlink: image name changed (first observation or missing record)\nlink: objects changed (first observation or missing record)\nlink: profile changed (first observation or missing record)\nlink: toolchain changed (first observation or missing record)\nlink: native inputs supplied; final-image reuse disabled until their transitive linker dependencies are validated\nlink: executable missing or failed integrity verification\nlink: PDB missing or failed integrity verification\nlink: linked; object/toolchain inputs changed or executable missing/invalid\n{\"counts\":{\"c_units\":49,\"compiled_objects\":49,\"comptime_steps\":0,\"links\":1,\"reflection_steps\":146,\"schemas_evaluated\":2,\"source_files\":7,\"specialization_units\":14,\"specializations_created\":6},\"kind\":\"zeo.timings.v1\",\"phases_seconds\":{\"check\":0.0721431,\"comptime\":0.000264,\"emit_c\":0.0031278,\"generics\":0.0026693,\"load\":0.0024882,\"native_compile\":6.7498537999999995,\"native_link\":0.1871685,\"reflection\":0.0005184,\"toolchain_identity\":5.579428200000001},\"success\":true,\"total_seconds\":14.3875311}\n",
+        "command": [
+          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "build",
+          "C:\\Users\\ozone\\source\\chalk\\build\\containers-reviewed-fixture",
+          "-o",
+          "C:\\Users\\ozone\\source\\chalk\\build\\containers-dispatch-reviewed\\iteration\\app.exe",
+          "--cache-dir",
+          "C:\\Users\\ozone\\source\\chalk\\build\\containers-dispatch-reviewed\\iteration\\cache",
+          "--profile",
+          "iteration",
+          "--runtime-checks",
+          "on",
+          "--explain",
+          "--timings",
+          "--link-input",
+          "C:\\Users\\ozone\\source\\chalk\\build\\containers-dispatch-reviewed\\iteration\\native0.obj",
+          "--link-input",
+          "C:\\Users\\ozone\\source\\chalk\\build\\containers-dispatch-reviewed\\iteration\\native1.obj",
+          "--link-input",
+          "C:\\Users\\ozone\\source\\chalk\\build\\containers-dispatch-reviewed\\iteration\\native2.obj"
+        ],
+        "timings": {
+          "counts": {
+            "c_units": 49,
+            "compiled_objects": 49,
+            "comptime_steps": 0,
+            "links": 1,
+            "reflection_steps": 146,
+            "schemas_evaluated": 2,
+            "source_files": 7,
+            "specialization_units": 14,
+            "specializations_created": 6
+          },
+          "kind": "zeo.timings.v1",
+          "phases_seconds": {
+            "check": 0.0721431,
+            "comptime": 0.000264,
+            "emit_c": 0.0031278,
+            "generics": 0.0026693,
+            "load": 0.0024882,
+            "native_compile": 6.7498537999999995,
+            "native_link": 0.1871685,
+            "reflection": 0.0005184,
+            "toolchain_identity": 5.579428200000001
+          },
+          "success": true,
+          "total_seconds": 14.3875311
+        }
+      },
+      "runs": [
+        {
+          "exit": 42,
+          "seconds": 0.26682990000699647,
+          "launch_seconds": 0.04344990001118276,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.213722400,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 0,
+          "observation": {
+            "runtime_seconds": 0.2137224,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.217342899995856,
+          "launch_seconds": 0.0054718000028515235,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.204075800,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 1,
+          "observation": {
+            "runtime_seconds": 0.2040758,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.2400400000042282,
+          "launch_seconds": 0.005088000005343929,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.226795700,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 2,
+          "observation": {
+            "runtime_seconds": 0.2267957,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.1694720000086818,
+          "launch_seconds": 0.0053023000073153526,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.155913500,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 3,
+          "observation": {
+            "runtime_seconds": 0.1559135,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.22806119998858776,
+          "launch_seconds": 0.00666869999258779,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.212235100,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 0,
+          "observation": {
+            "runtime_seconds": 0.2122351,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.22681229999579955,
+          "launch_seconds": 0.005605400001513772,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.212698700,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 1,
+          "observation": {
+            "runtime_seconds": 0.2126987,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.24570220000168774,
+          "launch_seconds": 0.005394699997850694,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.232501400,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 2,
+          "observation": {
+            "runtime_seconds": 0.2325014,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.17088949999015313,
+          "launch_seconds": 0.0056825999927241355,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.157236700,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 3,
+          "observation": {
+            "runtime_seconds": 0.1572367,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.21817980000923853,
+          "launch_seconds": 0.006187300008605234,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.203795500,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 0,
+          "observation": {
+            "runtime_seconds": 0.2037955,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.21868390000599902,
+          "launch_seconds": 0.005256600008578971,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.205653200,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 1,
+          "observation": {
+            "runtime_seconds": 0.2056532,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.23339490000216756,
+          "launch_seconds": 0.004703700004029088,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.220883900,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 2,
+          "observation": {
+            "runtime_seconds": 0.2208839,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.1682440000004135,
+          "launch_seconds": 0.0048753000010037795,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.155719800,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 3,
+          "observation": {
+            "runtime_seconds": 0.1557198,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.22162880000541918,
+          "launch_seconds": 0.005416500003775582,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.207959100,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 0,
+          "observation": {
+            "runtime_seconds": 0.2079591,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.2135930000076769,
+          "launch_seconds": 0.005400699999881908,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.200130600,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 1,
+          "observation": {
+            "runtime_seconds": 0.2001306,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.24296780000440776,
+          "launch_seconds": 0.004956600008881651,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.229685400,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 2,
+          "observation": {
+            "runtime_seconds": 0.2296854,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.1660078999993857,
+          "launch_seconds": 0.005702599999494851,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.151978100,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 3,
+          "observation": {
+            "runtime_seconds": 0.1519781,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.21512439999787603,
+          "launch_seconds": 0.005518700010725297,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.202226400,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 0,
+          "observation": {
+            "runtime_seconds": 0.2022264,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.21905810000316706,
+          "launch_seconds": 0.005387299999711104,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.206393500,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 1,
+          "observation": {
+            "runtime_seconds": 0.2063935,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.24526630000036675,
+          "launch_seconds": 0.005444999987957999,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.231964700,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 2,
+          "observation": {
+            "runtime_seconds": 0.2319647,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.17187220000778325,
+          "launch_seconds": 0.006785600009607151,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.157124200,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 3,
+          "observation": {
+            "runtime_seconds": 0.1571242,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        }
+      ],
+      "executable_bytes": 567808,
+      "variant_medians": {
+        "0": 0.2079591,
+        "1": 0.2056532,
+        "2": 0.2296854,
+        "3": 0.1559135
+      },
+      "median_seconds": 0.2079591
+    },
+    "shipping": {
+      "native_build": {
+        "exit": 0,
+        "commands": [
+          {
+            "exit": 0,
+            "seconds": 0.31112759999814443,
+            "launch_seconds": 0.008063400004175492,
+            "origin_to_launch_seconds": null,
+            "stdout": "native.c\r\n",
+            "stderr": "",
+            "command": [
+              "cl",
+              "/nologo",
+              "/std:c11",
+              "/O2",
+              "/fp:strict",
+              "/c",
+              "/GL",
+              "/IC:\\Users\\ozone\\source\\chalk\\benchmarks",
+              "C:\\Users\\ozone\\source\\chalk\\benchmarks\\native.c",
+              "/FoC:\\Users\\ozone\\source\\chalk\\build\\containers-dispatch-reviewed\\shipping\\native0.obj"
+            ],
+            "source_sha256": "b5bab13a0814b5dcc4141f948b1df59870f38ebf35bc52b7b785149332a07e01"
+          },
+          {
+            "exit": 0,
+            "seconds": 0.05775599999469705,
+            "launch_seconds": 0.0069669999938923866,
+            "origin_to_launch_seconds": null,
+            "stdout": "manual.c\r\n",
+            "stderr": "",
+            "command": [
+              "cl",
+              "/nologo",
+              "/std:c11",
+              "/O2",
+              "/fp:strict",
+              "/c",
+              "/GL",
+              "/IC:\\Users\\ozone\\source\\chalk\\benchmarks",
+              "C:\\Users\\ozone\\source\\chalk\\benchmarks\\manual.c",
+              "/FoC:\\Users\\ozone\\source\\chalk\\build\\containers-dispatch-reviewed\\shipping\\native1.obj"
+            ],
+            "source_sha256": "4c2e2c83b128824a06c86de8522e64719fa7a217161b86df12aaab7d0312890f"
+          },
+          {
+            "exit": 0,
+            "seconds": 0.059166600010939874,
+            "launch_seconds": 0.006623300010687672,
+            "origin_to_launch_seconds": null,
+            "stdout": "baseline.c\r\n",
+            "stderr": "",
+            "command": [
+              "cl",
+              "/nologo",
+              "/std:c11",
+              "/O2",
+              "/fp:strict",
+              "/c",
+              "/GL",
+              "/IC:\\Users\\ozone\\source\\chalk\\benchmarks",
+              "C:\\Users\\ozone\\source\\chalk\\build\\containers-reviewed-fixture\\baseline.c",
+              "/FoC:\\Users\\ozone\\source\\chalk\\build\\containers-dispatch-reviewed\\shipping\\native2.obj"
+            ],
+            "source_sha256": "7096820fcb57b34832d089707d2b060efbc48a3e1335bc5a3b4c51de28f43c21"
+          }
+        ]
+      },
+      "build": {
+        "exit": 0,
+        "seconds": 12.464594300006866,
+        "launch_seconds": 0.007613399997353554,
+        "origin_to_launch_seconds": null,
+        "stdout": "",
+        "stderr": "check: artifact kind changed (first observation or missing record)\ncheck: compiler changed (first observation or missing record)\ncheck: entry module changed (first observation or missing record)\ncheck: source membership changed (first observation or missing record)\nsource /main.zeo: contents changed (first observation or missing record)\nsource part0/dispatch.zeo: contents changed (first observation or missing record)\nsource part0/run.zeo: contents changed (first observation or missing record)\nsource part0/types.zeo: contents changed (first observation or missing record)\nsource part1/dispatch.zeo: contents changed (first observation or missing record)\nsource part1/run.zeo: contents changed (first observation or missing record)\nsource part1/types.zeo: contents changed (first observation or missing record)\ncheck: checked; source/compiler fingerprint changed or checked artifact missing/invalid\nprofile: shipping; optimization=enabled, debug-info=false, cross-unit=allowed, lto=true, runtime-checks=on\nC /main.zeo#manual_part0: generated; checked output changed or artifact missing/invalid\nobject /main.zeo#manual_part0: compiler changed (first observation or missing record)\nobject /main.zeo#manual_part0: debug directory changed (first observation or missing record)\nobject /main.zeo#manual_part0: generated C changed (first observation or missing record)\nobject /main.zeo#manual_part0: profile changed (first observation or missing record)\nobject /main.zeo#manual_part0: toolchain changed (first observation or missing record)\nobject /main.zeo#manual_part0: compiled; C/toolchain inputs changed or object missing/invalid\nC /main.zeo#manual_part1: generated; checked output changed or artifact missing/invalid\nobject /main.zeo#manual_part1: compiler changed (first observation or missing record)\nobject /main.zeo#manual_part1: debug directory changed (first observation or missing record)\nobject /main.zeo#manual_part1: generated C changed (first observation or missing record)\nobject /main.zeo#manual_part1: profile changed (first observation or missing record)\nobject /main.zeo#manual_part1: toolchain changed (first observation or missing record)\nobject /main.zeo#manual_part1: compiled; C/toolchain inputs changed or object missing/invalid\nC /main.zeo#bench_seed: generated; checked output changed or artifact missing/invalid\nobject /main.zeo#bench_seed: compiler changed (first observation or missing record)\nobject /main.zeo#bench_seed: debug directory changed (first observation or missing record)\nobject /main.zeo#bench_seed: generated C changed (first observation or missing record)\nobject /main.zeo#bench_seed: profile changed (first observation or missing record)\nobject /main.zeo#bench_seed: toolchain changed (first observation or missing record)\nobject /main.zeo#bench_seed: compiled; C/toolchain inputs changed or object missing/invalid\nC /main.zeo#bench_rounds: generated; checked output changed or artifact missing/invalid\nobject /main.zeo#bench_rounds: compiler changed (first observation or missing record)\nobject /main.zeo#bench_rounds: debug directory changed (first observation or missing record)\nobject /main.zeo#bench_rounds: generated C changed (first observation or missing record)\nobject /main.zeo#bench_rounds: profile changed (first observation or missing record)\nobject /main.zeo#bench_rounds: toolchain changed (first observation or missing record)\nobject /main.zeo#bench_rounds: compiled; C/toolchain inputs changed or object missing/invalid\nC /main.zeo#bench_begin: generated; checked output changed or artifact missing/invalid\nobject /main.zeo#bench_begin: compiler changed (first observation or missing record)\nobject /main.zeo#bench_begin: debug directory changed (first observation or missing record)\nobject /main.zeo#bench_begin: generated C changed (first observation or missing record)\nobject /main.zeo#bench_begin: profile changed (first observation or missing record)\nobject /main.zeo#bench_begin: toolchain changed (first observation or missing record)\nobject /main.zeo#bench_begin: compiled; C/toolchain inputs changed or object missing/invalid\nC /main.zeo#bench_end: generated; checked output changed or artifact missing/invalid\nobject /main.zeo#bench_end: compiler changed (first observation or missing record)\nobject /main.zeo#bench_end: debug directory changed (first observation or missing record)\nobject /main.zeo#bench_end: generated C changed (first observation or missing record)\nobject /main.zeo#bench_end: profile changed (first observation or missing record)\nobject /main.zeo#bench_end: toolchain changed (first observation or missing record)\nobject /main.zeo#bench_end: compiled; C/toolchain inputs changed or object missing/invalid\nC /main.zeo#zeo_a7f672e199abb5acb26983d3abdbfcd327b85422d2436b5f63cc18653651bba2: generated; checked output changed or artifact missing/invalid\nobject /main.zeo#zeo_a7f672e199abb5acb26983d3abdbfcd327b85422d2436b5f63cc18653651bba2: compiler changed (first observation or missing record)\nobject /main.zeo#zeo_a7f672e199abb5acb26983d3abdbfcd327b85422d2436b5f63cc18653651bba2: debug directory changed (first observation or missing record)\nobject /main.zeo#zeo_a7f672e199abb5acb26983d3abdbfcd327b85422d2436b5f63cc18653651bba2: generated C changed (first observation or missing record)\nobject /main.zeo#zeo_a7f672e199abb5acb26983d3abdbfcd327b85422d2436b5f63cc18653651bba2: profile changed (first observation or missing record)\nobject /main.zeo#zeo_a7f672e199abb5acb26983d3abdbfcd327b85422d2436b5f63cc18653651bba2: toolchain changed (first observation or missing record)\nobject /main.zeo#zeo_a7f672e199abb5acb26983d3abdbfcd327b85422d2436b5f63cc18653651bba2: compiled; C/toolchain inputs changed or object missing/invalid\nC /main.zeo#zeo_110f2850e4c85e22f641f887d7da583f60e6330aca0d20314f32040503d18517: generated; checked output changed or artifact missing/invalid\nobject /main.zeo#zeo_110f2850e4c85e22f641f887d7da583f60e6330aca0d20314f32040503d18517: compiler changed (first observation or missing record)\nobject /main.zeo#zeo_110f2850e4c85e22f641f887d7da583f60e6330aca0d20314f32040503d18517: debug directory changed (first observation or missing record)\nobject /main.zeo#zeo_110f2850e4c85e22f641f887d7da583f60e6330aca0d20314f32040503d18517: generated C changed (first observation or missing record)\nobject /main.zeo#zeo_110f2850e4c85e22f641f887d7da583f60e6330aca0d20314f32040503d18517: profile changed (first observation or missing record)\nobject /main.zeo#zeo_110f2850e4c85e22f641f887d7da583f60e6330aca0d20314f32040503d18517: toolchain changed (first observation or missing record)\nobject /main.zeo#zeo_110f2850e4c85e22f641f887d7da583f60e6330aca0d20314f32040503d18517: compiled; C/toolchain inputs changed or object missing/invalid\nC /main.zeo#zeo_53130c1efb47a072e9197cb9391a15fa71499cf632be7d2e402f1ce88d10b6b8: generated; checked output changed or artifact missing/invalid\nobject /main.zeo#zeo_53130c1efb47a072e9197cb9391a15fa71499cf632be7d2e402f1ce88d10b6b8: compiler changed (first observation or missing record)\nobject /main.zeo#zeo_53130c1efb47a072e9197cb9391a15fa71499cf632be7d2e402f1ce88d10b6b8: debug directory changed (first observation or missing record)\nobject /main.zeo#zeo_53130c1efb47a072e9197cb9391a15fa71499cf632be7d2e402f1ce88d10b6b8: generated C changed (first observation or missing record)\nobject /main.zeo#zeo_53130c1efb47a072e9197cb9391a15fa71499cf632be7d2e402f1ce88d10b6b8: profile changed (first observation or missing record)\nobject /main.zeo#zeo_53130c1efb47a072e9197cb9391a15fa71499cf632be7d2e402f1ce88d10b6b8: toolchain changed (first observation or missing record)\nobject /main.zeo#zeo_53130c1efb47a072e9197cb9391a15fa71499cf632be7d2e402f1ce88d10b6b8: compiled; C/toolchain inputs changed or object missing/invalid\nC /main.zeo#zeo_632e515933201f74466b17e0d666cd70b5319ececd54381d40da18aee84869d7: generated; checked output changed or artifact missing/invalid\nobject /main.zeo#zeo_632e515933201f74466b17e0d666cd70b5319ececd54381d40da18aee84869d7: compiler changed (first observation or missing record)\nobject /main.zeo#zeo_632e515933201f74466b17e0d666cd70b5319ececd54381d40da18aee84869d7: debug directory changed (first observation or missing record)\nobject /main.zeo#zeo_632e515933201f74466b17e0d666cd70b5319ececd54381d40da18aee84869d7: generated C changed (first observation or missing record)\nobject /main.zeo#zeo_632e515933201f74466b17e0d666cd70b5319ececd54381d40da18aee84869d7: profile changed (first observation or missing record)\nobject /main.zeo#zeo_632e515933201f74466b17e0d666cd70b5319ececd54381d40da18aee84869d7: toolchain changed (first observation or missing record)\nobject /main.zeo#zeo_632e515933201f74466b17e0d666cd70b5319ececd54381d40da18aee84869d7: compiled; C/toolchain inputs changed or object missing/invalid\nC /main.zeo#zeo_ca84f025f2d659ec17726e27361824d3c6a0623587ce8f66deba3eeb122e91a2: generated; checked output changed or artifact missing/invalid\nobject /main.zeo#zeo_ca84f025f2d659ec17726e27361824d3c6a0623587ce8f66deba3eeb122e91a2: compiler changed (first observation or missing record)\nobject /main.zeo#zeo_ca84f025f2d659ec17726e27361824d3c6a0623587ce8f66deba3eeb122e91a2: debug directory changed (first observation or missing record)\nobject /main.zeo#zeo_ca84f025f2d659ec17726e27361824d3c6a0623587ce8f66deba3eeb122e91a2: generated C changed (first observation or missing record)\nobject /main.zeo#zeo_ca84f025f2d659ec17726e27361824d3c6a0623587ce8f66deba3eeb122e91a2: profile changed (first observation or missing record)\nobject /main.zeo#zeo_ca84f025f2d659ec17726e27361824d3c6a0623587ce8f66deba3eeb122e91a2: toolchain changed (first observation or missing record)\nobject /main.zeo#zeo_ca84f025f2d659ec17726e27361824d3c6a0623587ce8f66deba3eeb122e91a2: compiled; C/toolchain inputs changed or object missing/invalid\nC /main.zeo#bench_variant: generated; checked output changed or artifact missing/invalid\nobject /main.zeo#bench_variant: compiler changed (first observation or missing record)\nobject /main.zeo#bench_variant: debug directory changed (first observation or missing record)\nobject /main.zeo#bench_variant: generated C changed (first observation or missing record)\nobject /main.zeo#bench_variant: profile changed (first observation or missing record)\nobject /main.zeo#bench_variant: toolchain changed (first observation or missing record)\nobject /main.zeo#bench_variant: compiled; C/toolchain inputs changed or object missing/invalid\nC /main.zeo#zeo_d8be942f823267b25965e3b33cf6fdf0b0d8b859af683d953cb6577ff2956acc: generated; checked output changed or artifact missing/invalid\nobject /main.zeo#zeo_d8be942f823267b25965e3b33cf6fdf0b0d8b859af683d953cb6577ff2956acc: compiler changed (first observation or missing record)\nobject /main.zeo#zeo_d8be942f823267b25965e3b33cf6fdf0b0d8b859af683d953cb6577ff2956acc: debug directory changed (first observation or missing record)\nobject /main.zeo#zeo_d8be942f823267b25965e3b33cf6fdf0b0d8b859af683d953cb6577ff2956acc: generated C changed (first observation or missing record)\nobject /main.zeo#zeo_d8be942f823267b25965e3b33cf6fdf0b0d8b859af683d953cb6577ff2956acc: profile changed (first observation or missing record)\nobject /main.zeo#zeo_d8be942f823267b25965e3b33cf6fdf0b0d8b859af683d953cb6577ff2956acc: toolchain changed (first observation or missing record)\nobject /main.zeo#zeo_d8be942f823267b25965e3b33cf6fdf0b0d8b859af683d953cb6577ff2956acc: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/dispatch.zeo#zeo_92abe06e0034fb21e72c345136c6383a58c83c2855191d7e3ebbd88330d3d599: generated; checked output changed or artifact missing/invalid\nobject part0/dispatch.zeo#zeo_92abe06e0034fb21e72c345136c6383a58c83c2855191d7e3ebbd88330d3d599: compiler changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_92abe06e0034fb21e72c345136c6383a58c83c2855191d7e3ebbd88330d3d599: debug directory changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_92abe06e0034fb21e72c345136c6383a58c83c2855191d7e3ebbd88330d3d599: generated C changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_92abe06e0034fb21e72c345136c6383a58c83c2855191d7e3ebbd88330d3d599: profile changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_92abe06e0034fb21e72c345136c6383a58c83c2855191d7e3ebbd88330d3d599: toolchain changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_92abe06e0034fb21e72c345136c6383a58c83c2855191d7e3ebbd88330d3d599: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/dispatch.zeo#zeo_8b1adaf2a504f3c753b367ee0fa1c4612edf9bec523ffe293d583b85499019cc: generated; checked output changed or artifact missing/invalid\nobject part0/dispatch.zeo#zeo_8b1adaf2a504f3c753b367ee0fa1c4612edf9bec523ffe293d583b85499019cc: compiler changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_8b1adaf2a504f3c753b367ee0fa1c4612edf9bec523ffe293d583b85499019cc: debug directory changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_8b1adaf2a504f3c753b367ee0fa1c4612edf9bec523ffe293d583b85499019cc: generated C changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_8b1adaf2a504f3c753b367ee0fa1c4612edf9bec523ffe293d583b85499019cc: profile changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_8b1adaf2a504f3c753b367ee0fa1c4612edf9bec523ffe293d583b85499019cc: toolchain changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_8b1adaf2a504f3c753b367ee0fa1c4612edf9bec523ffe293d583b85499019cc: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/dispatch.zeo#zeo_55698de150b22c9d3cd23779415c8b914ddbf7f59af5b68c0e6890fc5ac6b63c: generated; checked output changed or artifact missing/invalid\nobject part0/dispatch.zeo#zeo_55698de150b22c9d3cd23779415c8b914ddbf7f59af5b68c0e6890fc5ac6b63c: compiler changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_55698de150b22c9d3cd23779415c8b914ddbf7f59af5b68c0e6890fc5ac6b63c: debug directory changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_55698de150b22c9d3cd23779415c8b914ddbf7f59af5b68c0e6890fc5ac6b63c: generated C changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_55698de150b22c9d3cd23779415c8b914ddbf7f59af5b68c0e6890fc5ac6b63c: profile changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_55698de150b22c9d3cd23779415c8b914ddbf7f59af5b68c0e6890fc5ac6b63c: toolchain changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_55698de150b22c9d3cd23779415c8b914ddbf7f59af5b68c0e6890fc5ac6b63c: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/dispatch.zeo#zeo_0e9348ec9586329f44ee538ba639157df9e0768b93c574d6561ad3350fe57e67: generated; checked output changed or artifact missing/invalid\nobject part0/dispatch.zeo#zeo_0e9348ec9586329f44ee538ba639157df9e0768b93c574d6561ad3350fe57e67: compiler changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_0e9348ec9586329f44ee538ba639157df9e0768b93c574d6561ad3350fe57e67: debug directory changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_0e9348ec9586329f44ee538ba639157df9e0768b93c574d6561ad3350fe57e67: generated C changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_0e9348ec9586329f44ee538ba639157df9e0768b93c574d6561ad3350fe57e67: profile changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_0e9348ec9586329f44ee538ba639157df9e0768b93c574d6561ad3350fe57e67: toolchain changed (first observation or missing record)\nspecialization part0/dispatch.zeo#zeo_0e9348ec9586329f44ee538ba639157df9e0768b93c574d6561ad3350fe57e67: compiled\nobject part0/dispatch.zeo#zeo_0e9348ec9586329f44ee538ba639157df9e0768b93c574d6561ad3350fe57e67: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/dispatch.zeo#zeo_38cf7c7e9fc5e58d26567fea9716334c60a33ba91de7c7784c2b35fe34b16c39: generated; checked output changed or artifact missing/invalid\nobject part0/dispatch.zeo#zeo_38cf7c7e9fc5e58d26567fea9716334c60a33ba91de7c7784c2b35fe34b16c39: compiler changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_38cf7c7e9fc5e58d26567fea9716334c60a33ba91de7c7784c2b35fe34b16c39: debug directory changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_38cf7c7e9fc5e58d26567fea9716334c60a33ba91de7c7784c2b35fe34b16c39: generated C changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_38cf7c7e9fc5e58d26567fea9716334c60a33ba91de7c7784c2b35fe34b16c39: profile changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_38cf7c7e9fc5e58d26567fea9716334c60a33ba91de7c7784c2b35fe34b16c39: toolchain changed (first observation or missing record)\nspecialization part0/dispatch.zeo#zeo_38cf7c7e9fc5e58d26567fea9716334c60a33ba91de7c7784c2b35fe34b16c39: compiled\nobject part0/dispatch.zeo#zeo_38cf7c7e9fc5e58d26567fea9716334c60a33ba91de7c7784c2b35fe34b16c39: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/dispatch.zeo#zeo_1373945422a1ba5e8ab2dda3a908b5b843b6e3aaa211fa2feda9643996d8b16e: generated; checked output changed or artifact missing/invalid\nobject part0/dispatch.zeo#zeo_1373945422a1ba5e8ab2dda3a908b5b843b6e3aaa211fa2feda9643996d8b16e: compiler changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_1373945422a1ba5e8ab2dda3a908b5b843b6e3aaa211fa2feda9643996d8b16e: debug directory changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_1373945422a1ba5e8ab2dda3a908b5b843b6e3aaa211fa2feda9643996d8b16e: generated C changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_1373945422a1ba5e8ab2dda3a908b5b843b6e3aaa211fa2feda9643996d8b16e: profile changed (first observation or missing record)\nobject part0/dispatch.zeo#zeo_1373945422a1ba5e8ab2dda3a908b5b843b6e3aaa211fa2feda9643996d8b16e: toolchain changed (first observation or missing record)\nspecialization part0/dispatch.zeo#zeo_1373945422a1ba5e8ab2dda3a908b5b843b6e3aaa211fa2feda9643996d8b16e: compiled\nobject part0/dispatch.zeo#zeo_1373945422a1ba5e8ab2dda3a908b5b843b6e3aaa211fa2feda9643996d8b16e: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/run.zeo#zeo_597ca3065b87d83e4c34a415bd1aa6c18d4f1b1eb61a84d3238c0741e815baf1: generated; checked output changed or artifact missing/invalid\nobject part0/run.zeo#zeo_597ca3065b87d83e4c34a415bd1aa6c18d4f1b1eb61a84d3238c0741e815baf1: compiler changed (first observation or missing record)\nobject part0/run.zeo#zeo_597ca3065b87d83e4c34a415bd1aa6c18d4f1b1eb61a84d3238c0741e815baf1: debug directory changed (first observation or missing record)\nobject part0/run.zeo#zeo_597ca3065b87d83e4c34a415bd1aa6c18d4f1b1eb61a84d3238c0741e815baf1: generated C changed (first observation or missing record)\nobject part0/run.zeo#zeo_597ca3065b87d83e4c34a415bd1aa6c18d4f1b1eb61a84d3238c0741e815baf1: profile changed (first observation or missing record)\nobject part0/run.zeo#zeo_597ca3065b87d83e4c34a415bd1aa6c18d4f1b1eb61a84d3238c0741e815baf1: toolchain changed (first observation or missing record)\nspecialization part0/run.zeo#zeo_597ca3065b87d83e4c34a415bd1aa6c18d4f1b1eb61a84d3238c0741e815baf1: compiled\nobject part0/run.zeo#zeo_597ca3065b87d83e4c34a415bd1aa6c18d4f1b1eb61a84d3238c0741e815baf1: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/run.zeo#zeo_8b2ff85d6b8b9cadf8da49a4ee66cea95312900a005e534e05094c464372a458: generated; checked output changed or artifact missing/invalid\nobject part0/run.zeo#zeo_8b2ff85d6b8b9cadf8da49a4ee66cea95312900a005e534e05094c464372a458: compiler changed (first observation or missing record)\nobject part0/run.zeo#zeo_8b2ff85d6b8b9cadf8da49a4ee66cea95312900a005e534e05094c464372a458: debug directory changed (first observation or missing record)\nobject part0/run.zeo#zeo_8b2ff85d6b8b9cadf8da49a4ee66cea95312900a005e534e05094c464372a458: generated C changed (first observation or missing record)\nobject part0/run.zeo#zeo_8b2ff85d6b8b9cadf8da49a4ee66cea95312900a005e534e05094c464372a458: profile changed (first observation or missing record)\nobject part0/run.zeo#zeo_8b2ff85d6b8b9cadf8da49a4ee66cea95312900a005e534e05094c464372a458: toolchain changed (first observation or missing record)\nspecialization part0/run.zeo#zeo_8b2ff85d6b8b9cadf8da49a4ee66cea95312900a005e534e05094c464372a458: compiled\nobject part0/run.zeo#zeo_8b2ff85d6b8b9cadf8da49a4ee66cea95312900a005e534e05094c464372a458: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/run.zeo#zeo_2f0eb82992b3d422e4662ee24454d2c20b966061a5e6fec9ac74d8f0f041898a: generated; checked output changed or artifact missing/invalid\nobject part0/run.zeo#zeo_2f0eb82992b3d422e4662ee24454d2c20b966061a5e6fec9ac74d8f0f041898a: compiler changed (first observation or missing record)\nobject part0/run.zeo#zeo_2f0eb82992b3d422e4662ee24454d2c20b966061a5e6fec9ac74d8f0f041898a: debug directory changed (first observation or missing record)\nobject part0/run.zeo#zeo_2f0eb82992b3d422e4662ee24454d2c20b966061a5e6fec9ac74d8f0f041898a: generated C changed (first observation or missing record)\nobject part0/run.zeo#zeo_2f0eb82992b3d422e4662ee24454d2c20b966061a5e6fec9ac74d8f0f041898a: profile changed (first observation or missing record)\nobject part0/run.zeo#zeo_2f0eb82992b3d422e4662ee24454d2c20b966061a5e6fec9ac74d8f0f041898a: toolchain changed (first observation or missing record)\nspecialization part0/run.zeo#zeo_2f0eb82992b3d422e4662ee24454d2c20b966061a5e6fec9ac74d8f0f041898a: compiled\nobject part0/run.zeo#zeo_2f0eb82992b3d422e4662ee24454d2c20b966061a5e6fec9ac74d8f0f041898a: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/run.zeo#zeo_fd35a5fcd5a521b12d108e8d805b9154395ee9da0cfe2e89b5841f516d74d5f3: generated; checked output changed or artifact missing/invalid\nobject part0/run.zeo#zeo_fd35a5fcd5a521b12d108e8d805b9154395ee9da0cfe2e89b5841f516d74d5f3: compiler changed (first observation or missing record)\nobject part0/run.zeo#zeo_fd35a5fcd5a521b12d108e8d805b9154395ee9da0cfe2e89b5841f516d74d5f3: debug directory changed (first observation or missing record)\nobject part0/run.zeo#zeo_fd35a5fcd5a521b12d108e8d805b9154395ee9da0cfe2e89b5841f516d74d5f3: generated C changed (first observation or missing record)\nobject part0/run.zeo#zeo_fd35a5fcd5a521b12d108e8d805b9154395ee9da0cfe2e89b5841f516d74d5f3: profile changed (first observation or missing record)\nobject part0/run.zeo#zeo_fd35a5fcd5a521b12d108e8d805b9154395ee9da0cfe2e89b5841f516d74d5f3: toolchain changed (first observation or missing record)\nspecialization part0/run.zeo#zeo_fd35a5fcd5a521b12d108e8d805b9154395ee9da0cfe2e89b5841f516d74d5f3: compiled\nobject part0/run.zeo#zeo_fd35a5fcd5a521b12d108e8d805b9154395ee9da0cfe2e89b5841f516d74d5f3: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/run.zeo#zeo_094d082ca9f137550a297cfbe6fdc353348968e8445ef2325f11f49b78859d19: generated; checked output changed or artifact missing/invalid\nobject part0/run.zeo#zeo_094d082ca9f137550a297cfbe6fdc353348968e8445ef2325f11f49b78859d19: compiler changed (first observation or missing record)\nobject part0/run.zeo#zeo_094d082ca9f137550a297cfbe6fdc353348968e8445ef2325f11f49b78859d19: debug directory changed (first observation or missing record)\nobject part0/run.zeo#zeo_094d082ca9f137550a297cfbe6fdc353348968e8445ef2325f11f49b78859d19: generated C changed (first observation or missing record)\nobject part0/run.zeo#zeo_094d082ca9f137550a297cfbe6fdc353348968e8445ef2325f11f49b78859d19: profile changed (first observation or missing record)\nobject part0/run.zeo#zeo_094d082ca9f137550a297cfbe6fdc353348968e8445ef2325f11f49b78859d19: toolchain changed (first observation or missing record)\nobject part0/run.zeo#zeo_094d082ca9f137550a297cfbe6fdc353348968e8445ef2325f11f49b78859d19: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/run.zeo#zeo_f5943e0746fa17120376887930860895c29e9e216b5200d54ee02eed33c291dc: generated; checked output changed or artifact missing/invalid\nobject part0/run.zeo#zeo_f5943e0746fa17120376887930860895c29e9e216b5200d54ee02eed33c291dc: compiler changed (first observation or missing record)\nobject part0/run.zeo#zeo_f5943e0746fa17120376887930860895c29e9e216b5200d54ee02eed33c291dc: debug directory changed (first observation or missing record)\nobject part0/run.zeo#zeo_f5943e0746fa17120376887930860895c29e9e216b5200d54ee02eed33c291dc: generated C changed (first observation or missing record)\nobject part0/run.zeo#zeo_f5943e0746fa17120376887930860895c29e9e216b5200d54ee02eed33c291dc: profile changed (first observation or missing record)\nobject part0/run.zeo#zeo_f5943e0746fa17120376887930860895c29e9e216b5200d54ee02eed33c291dc: toolchain changed (first observation or missing record)\nobject part0/run.zeo#zeo_f5943e0746fa17120376887930860895c29e9e216b5200d54ee02eed33c291dc: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/run.zeo#zeo_40e2e0913c786717684d16b9cbc089a686e8744c549ebb2efe774b672aa327e7: generated; checked output changed or artifact missing/invalid\nobject part0/run.zeo#zeo_40e2e0913c786717684d16b9cbc089a686e8744c549ebb2efe774b672aa327e7: compiler changed (first observation or missing record)\nobject part0/run.zeo#zeo_40e2e0913c786717684d16b9cbc089a686e8744c549ebb2efe774b672aa327e7: debug directory changed (first observation or missing record)\nobject part0/run.zeo#zeo_40e2e0913c786717684d16b9cbc089a686e8744c549ebb2efe774b672aa327e7: generated C changed (first observation or missing record)\nobject part0/run.zeo#zeo_40e2e0913c786717684d16b9cbc089a686e8744c549ebb2efe774b672aa327e7: profile changed (first observation or missing record)\nobject part0/run.zeo#zeo_40e2e0913c786717684d16b9cbc089a686e8744c549ebb2efe774b672aa327e7: toolchain changed (first observation or missing record)\nobject part0/run.zeo#zeo_40e2e0913c786717684d16b9cbc089a686e8744c549ebb2efe774b672aa327e7: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/run.zeo#zeo_5fa8079580373fae54be46ddc81811baef230716e3fc22803276cdd624e249f8: generated; checked output changed or artifact missing/invalid\nobject part0/run.zeo#zeo_5fa8079580373fae54be46ddc81811baef230716e3fc22803276cdd624e249f8: compiler changed (first observation or missing record)\nobject part0/run.zeo#zeo_5fa8079580373fae54be46ddc81811baef230716e3fc22803276cdd624e249f8: debug directory changed (first observation or missing record)\nobject part0/run.zeo#zeo_5fa8079580373fae54be46ddc81811baef230716e3fc22803276cdd624e249f8: generated C changed (first observation or missing record)\nobject part0/run.zeo#zeo_5fa8079580373fae54be46ddc81811baef230716e3fc22803276cdd624e249f8: profile changed (first observation or missing record)\nobject part0/run.zeo#zeo_5fa8079580373fae54be46ddc81811baef230716e3fc22803276cdd624e249f8: toolchain changed (first observation or missing record)\nobject part0/run.zeo#zeo_5fa8079580373fae54be46ddc81811baef230716e3fc22803276cdd624e249f8: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/run.zeo#zeo_5a655ad38449926e97e5e8b8fef7cc6341c216477b7f5917ed47d70369e35051: generated; checked output changed or artifact missing/invalid\nobject part0/run.zeo#zeo_5a655ad38449926e97e5e8b8fef7cc6341c216477b7f5917ed47d70369e35051: compiler changed (first observation or missing record)\nobject part0/run.zeo#zeo_5a655ad38449926e97e5e8b8fef7cc6341c216477b7f5917ed47d70369e35051: debug directory changed (first observation or missing record)\nobject part0/run.zeo#zeo_5a655ad38449926e97e5e8b8fef7cc6341c216477b7f5917ed47d70369e35051: generated C changed (first observation or missing record)\nobject part0/run.zeo#zeo_5a655ad38449926e97e5e8b8fef7cc6341c216477b7f5917ed47d70369e35051: profile changed (first observation or missing record)\nobject part0/run.zeo#zeo_5a655ad38449926e97e5e8b8fef7cc6341c216477b7f5917ed47d70369e35051: toolchain changed (first observation or missing record)\nobject part0/run.zeo#zeo_5a655ad38449926e97e5e8b8fef7cc6341c216477b7f5917ed47d70369e35051: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/run.zeo#zeo_93b61d4d2fc5fd634454679d120f4f4d83f259f0789f63acec160407deb59640: generated; checked output changed or artifact missing/invalid\nobject part0/run.zeo#zeo_93b61d4d2fc5fd634454679d120f4f4d83f259f0789f63acec160407deb59640: compiler changed (first observation or missing record)\nobject part0/run.zeo#zeo_93b61d4d2fc5fd634454679d120f4f4d83f259f0789f63acec160407deb59640: debug directory changed (first observation or missing record)\nobject part0/run.zeo#zeo_93b61d4d2fc5fd634454679d120f4f4d83f259f0789f63acec160407deb59640: generated C changed (first observation or missing record)\nobject part0/run.zeo#zeo_93b61d4d2fc5fd634454679d120f4f4d83f259f0789f63acec160407deb59640: profile changed (first observation or missing record)\nobject part0/run.zeo#zeo_93b61d4d2fc5fd634454679d120f4f4d83f259f0789f63acec160407deb59640: toolchain changed (first observation or missing record)\nobject part0/run.zeo#zeo_93b61d4d2fc5fd634454679d120f4f4d83f259f0789f63acec160407deb59640: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/types.zeo#zeo_01d5dd49e60df5d4382c5bcdb99643f15242712824f98bf15e89c61fb2216074: generated; checked output changed or artifact missing/invalid\nobject part0/types.zeo#zeo_01d5dd49e60df5d4382c5bcdb99643f15242712824f98bf15e89c61fb2216074: compiler changed (first observation or missing record)\nobject part0/types.zeo#zeo_01d5dd49e60df5d4382c5bcdb99643f15242712824f98bf15e89c61fb2216074: debug directory changed (first observation or missing record)\nobject part0/types.zeo#zeo_01d5dd49e60df5d4382c5bcdb99643f15242712824f98bf15e89c61fb2216074: generated C changed (first observation or missing record)\nobject part0/types.zeo#zeo_01d5dd49e60df5d4382c5bcdb99643f15242712824f98bf15e89c61fb2216074: profile changed (first observation or missing record)\nobject part0/types.zeo#zeo_01d5dd49e60df5d4382c5bcdb99643f15242712824f98bf15e89c61fb2216074: toolchain changed (first observation or missing record)\nobject part0/types.zeo#zeo_01d5dd49e60df5d4382c5bcdb99643f15242712824f98bf15e89c61fb2216074: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/types.zeo#zeo_252dc5c0ab2f66150bc7c7ee2c7fcd475dad8c22ec28c8f2bc9f5a9d61f2838f: generated; checked output changed or artifact missing/invalid\nobject part0/types.zeo#zeo_252dc5c0ab2f66150bc7c7ee2c7fcd475dad8c22ec28c8f2bc9f5a9d61f2838f: compiler changed (first observation or missing record)\nobject part0/types.zeo#zeo_252dc5c0ab2f66150bc7c7ee2c7fcd475dad8c22ec28c8f2bc9f5a9d61f2838f: debug directory changed (first observation or missing record)\nobject part0/types.zeo#zeo_252dc5c0ab2f66150bc7c7ee2c7fcd475dad8c22ec28c8f2bc9f5a9d61f2838f: generated C changed (first observation or missing record)\nobject part0/types.zeo#zeo_252dc5c0ab2f66150bc7c7ee2c7fcd475dad8c22ec28c8f2bc9f5a9d61f2838f: profile changed (first observation or missing record)\nobject part0/types.zeo#zeo_252dc5c0ab2f66150bc7c7ee2c7fcd475dad8c22ec28c8f2bc9f5a9d61f2838f: toolchain changed (first observation or missing record)\nobject part0/types.zeo#zeo_252dc5c0ab2f66150bc7c7ee2c7fcd475dad8c22ec28c8f2bc9f5a9d61f2838f: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/dispatch.zeo#zeo_ed3b596753d153051a2a17ac3e7d865927775441a05c2cfeb058a1aaea7661a2: generated; checked output changed or artifact missing/invalid\nobject part1/dispatch.zeo#zeo_ed3b596753d153051a2a17ac3e7d865927775441a05c2cfeb058a1aaea7661a2: compiler changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_ed3b596753d153051a2a17ac3e7d865927775441a05c2cfeb058a1aaea7661a2: debug directory changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_ed3b596753d153051a2a17ac3e7d865927775441a05c2cfeb058a1aaea7661a2: generated C changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_ed3b596753d153051a2a17ac3e7d865927775441a05c2cfeb058a1aaea7661a2: profile changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_ed3b596753d153051a2a17ac3e7d865927775441a05c2cfeb058a1aaea7661a2: toolchain changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_ed3b596753d153051a2a17ac3e7d865927775441a05c2cfeb058a1aaea7661a2: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/dispatch.zeo#zeo_3ea033d71e94c3311fa1da2a6c5bf64658e981c467ddfad10b15a3975a136643: generated; checked output changed or artifact missing/invalid\nobject part1/dispatch.zeo#zeo_3ea033d71e94c3311fa1da2a6c5bf64658e981c467ddfad10b15a3975a136643: compiler changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_3ea033d71e94c3311fa1da2a6c5bf64658e981c467ddfad10b15a3975a136643: debug directory changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_3ea033d71e94c3311fa1da2a6c5bf64658e981c467ddfad10b15a3975a136643: generated C changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_3ea033d71e94c3311fa1da2a6c5bf64658e981c467ddfad10b15a3975a136643: profile changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_3ea033d71e94c3311fa1da2a6c5bf64658e981c467ddfad10b15a3975a136643: toolchain changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_3ea033d71e94c3311fa1da2a6c5bf64658e981c467ddfad10b15a3975a136643: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/dispatch.zeo#zeo_50b567306abed17a60c7a773d8b7711ca14a51d371f91538d841a98aaee17bba: generated; checked output changed or artifact missing/invalid\nobject part1/dispatch.zeo#zeo_50b567306abed17a60c7a773d8b7711ca14a51d371f91538d841a98aaee17bba: compiler changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_50b567306abed17a60c7a773d8b7711ca14a51d371f91538d841a98aaee17bba: debug directory changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_50b567306abed17a60c7a773d8b7711ca14a51d371f91538d841a98aaee17bba: generated C changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_50b567306abed17a60c7a773d8b7711ca14a51d371f91538d841a98aaee17bba: profile changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_50b567306abed17a60c7a773d8b7711ca14a51d371f91538d841a98aaee17bba: toolchain changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_50b567306abed17a60c7a773d8b7711ca14a51d371f91538d841a98aaee17bba: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/dispatch.zeo#zeo_6cb25a42d6ba6315bca4475b11c38b9cc786ea541aab3ba5799758d94288edb0: generated; checked output changed or artifact missing/invalid\nobject part1/dispatch.zeo#zeo_6cb25a42d6ba6315bca4475b11c38b9cc786ea541aab3ba5799758d94288edb0: compiler changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_6cb25a42d6ba6315bca4475b11c38b9cc786ea541aab3ba5799758d94288edb0: debug directory changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_6cb25a42d6ba6315bca4475b11c38b9cc786ea541aab3ba5799758d94288edb0: generated C changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_6cb25a42d6ba6315bca4475b11c38b9cc786ea541aab3ba5799758d94288edb0: profile changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_6cb25a42d6ba6315bca4475b11c38b9cc786ea541aab3ba5799758d94288edb0: toolchain changed (first observation or missing record)\nspecialization part1/dispatch.zeo#zeo_6cb25a42d6ba6315bca4475b11c38b9cc786ea541aab3ba5799758d94288edb0: compiled\nobject part1/dispatch.zeo#zeo_6cb25a42d6ba6315bca4475b11c38b9cc786ea541aab3ba5799758d94288edb0: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/dispatch.zeo#zeo_e964eb5bc9e4774b417d0181d51a87c17209bf01d0942baeda42f253862b5191: generated; checked output changed or artifact missing/invalid\nobject part1/dispatch.zeo#zeo_e964eb5bc9e4774b417d0181d51a87c17209bf01d0942baeda42f253862b5191: compiler changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_e964eb5bc9e4774b417d0181d51a87c17209bf01d0942baeda42f253862b5191: debug directory changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_e964eb5bc9e4774b417d0181d51a87c17209bf01d0942baeda42f253862b5191: generated C changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_e964eb5bc9e4774b417d0181d51a87c17209bf01d0942baeda42f253862b5191: profile changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_e964eb5bc9e4774b417d0181d51a87c17209bf01d0942baeda42f253862b5191: toolchain changed (first observation or missing record)\nspecialization part1/dispatch.zeo#zeo_e964eb5bc9e4774b417d0181d51a87c17209bf01d0942baeda42f253862b5191: compiled\nobject part1/dispatch.zeo#zeo_e964eb5bc9e4774b417d0181d51a87c17209bf01d0942baeda42f253862b5191: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/dispatch.zeo#zeo_7cc64959d24657b822502ac2c775f96cf9db708937b1e7948be4d96aacf11bfe: generated; checked output changed or artifact missing/invalid\nobject part1/dispatch.zeo#zeo_7cc64959d24657b822502ac2c775f96cf9db708937b1e7948be4d96aacf11bfe: compiler changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_7cc64959d24657b822502ac2c775f96cf9db708937b1e7948be4d96aacf11bfe: debug directory changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_7cc64959d24657b822502ac2c775f96cf9db708937b1e7948be4d96aacf11bfe: generated C changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_7cc64959d24657b822502ac2c775f96cf9db708937b1e7948be4d96aacf11bfe: profile changed (first observation or missing record)\nobject part1/dispatch.zeo#zeo_7cc64959d24657b822502ac2c775f96cf9db708937b1e7948be4d96aacf11bfe: toolchain changed (first observation or missing record)\nspecialization part1/dispatch.zeo#zeo_7cc64959d24657b822502ac2c775f96cf9db708937b1e7948be4d96aacf11bfe: compiled\nobject part1/dispatch.zeo#zeo_7cc64959d24657b822502ac2c775f96cf9db708937b1e7948be4d96aacf11bfe: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/run.zeo#zeo_135579a59bc45e0f4c5ed92a1e85962afa739658035f8db6f897f503ef140dc0: generated; checked output changed or artifact missing/invalid\nobject part1/run.zeo#zeo_135579a59bc45e0f4c5ed92a1e85962afa739658035f8db6f897f503ef140dc0: compiler changed (first observation or missing record)\nobject part1/run.zeo#zeo_135579a59bc45e0f4c5ed92a1e85962afa739658035f8db6f897f503ef140dc0: debug directory changed (first observation or missing record)\nobject part1/run.zeo#zeo_135579a59bc45e0f4c5ed92a1e85962afa739658035f8db6f897f503ef140dc0: generated C changed (first observation or missing record)\nobject part1/run.zeo#zeo_135579a59bc45e0f4c5ed92a1e85962afa739658035f8db6f897f503ef140dc0: profile changed (first observation or missing record)\nobject part1/run.zeo#zeo_135579a59bc45e0f4c5ed92a1e85962afa739658035f8db6f897f503ef140dc0: toolchain changed (first observation or missing record)\nspecialization part1/run.zeo#zeo_135579a59bc45e0f4c5ed92a1e85962afa739658035f8db6f897f503ef140dc0: compiled\nobject part1/run.zeo#zeo_135579a59bc45e0f4c5ed92a1e85962afa739658035f8db6f897f503ef140dc0: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/run.zeo#zeo_29684a920b7286e990ef3fa3d879e4cb389a5b1834d71330f1f8aba2a631536f: generated; checked output changed or artifact missing/invalid\nobject part1/run.zeo#zeo_29684a920b7286e990ef3fa3d879e4cb389a5b1834d71330f1f8aba2a631536f: compiler changed (first observation or missing record)\nobject part1/run.zeo#zeo_29684a920b7286e990ef3fa3d879e4cb389a5b1834d71330f1f8aba2a631536f: debug directory changed (first observation or missing record)\nobject part1/run.zeo#zeo_29684a920b7286e990ef3fa3d879e4cb389a5b1834d71330f1f8aba2a631536f: generated C changed (first observation or missing record)\nobject part1/run.zeo#zeo_29684a920b7286e990ef3fa3d879e4cb389a5b1834d71330f1f8aba2a631536f: profile changed (first observation or missing record)\nobject part1/run.zeo#zeo_29684a920b7286e990ef3fa3d879e4cb389a5b1834d71330f1f8aba2a631536f: toolchain changed (first observation or missing record)\nspecialization part1/run.zeo#zeo_29684a920b7286e990ef3fa3d879e4cb389a5b1834d71330f1f8aba2a631536f: compiled\nobject part1/run.zeo#zeo_29684a920b7286e990ef3fa3d879e4cb389a5b1834d71330f1f8aba2a631536f: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/run.zeo#zeo_eec6932d5738ffa96361336915972cc180ab62daa28b4ec7e95ea8167d028b26: generated; checked output changed or artifact missing/invalid\nobject part1/run.zeo#zeo_eec6932d5738ffa96361336915972cc180ab62daa28b4ec7e95ea8167d028b26: compiler changed (first observation or missing record)\nobject part1/run.zeo#zeo_eec6932d5738ffa96361336915972cc180ab62daa28b4ec7e95ea8167d028b26: debug directory changed (first observation or missing record)\nobject part1/run.zeo#zeo_eec6932d5738ffa96361336915972cc180ab62daa28b4ec7e95ea8167d028b26: generated C changed (first observation or missing record)\nobject part1/run.zeo#zeo_eec6932d5738ffa96361336915972cc180ab62daa28b4ec7e95ea8167d028b26: profile changed (first observation or missing record)\nobject part1/run.zeo#zeo_eec6932d5738ffa96361336915972cc180ab62daa28b4ec7e95ea8167d028b26: toolchain changed (first observation or missing record)\nspecialization part1/run.zeo#zeo_eec6932d5738ffa96361336915972cc180ab62daa28b4ec7e95ea8167d028b26: compiled\nobject part1/run.zeo#zeo_eec6932d5738ffa96361336915972cc180ab62daa28b4ec7e95ea8167d028b26: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/run.zeo#zeo_95c7289c7470ab629f7a8c386ac7b12d77bf4bcb0f703464042e941ed5215b6b: generated; checked output changed or artifact missing/invalid\nobject part1/run.zeo#zeo_95c7289c7470ab629f7a8c386ac7b12d77bf4bcb0f703464042e941ed5215b6b: compiler changed (first observation or missing record)\nobject part1/run.zeo#zeo_95c7289c7470ab629f7a8c386ac7b12d77bf4bcb0f703464042e941ed5215b6b: debug directory changed (first observation or missing record)\nobject part1/run.zeo#zeo_95c7289c7470ab629f7a8c386ac7b12d77bf4bcb0f703464042e941ed5215b6b: generated C changed (first observation or missing record)\nobject part1/run.zeo#zeo_95c7289c7470ab629f7a8c386ac7b12d77bf4bcb0f703464042e941ed5215b6b: profile changed (first observation or missing record)\nobject part1/run.zeo#zeo_95c7289c7470ab629f7a8c386ac7b12d77bf4bcb0f703464042e941ed5215b6b: toolchain changed (first observation or missing record)\nspecialization part1/run.zeo#zeo_95c7289c7470ab629f7a8c386ac7b12d77bf4bcb0f703464042e941ed5215b6b: compiled\nobject part1/run.zeo#zeo_95c7289c7470ab629f7a8c386ac7b12d77bf4bcb0f703464042e941ed5215b6b: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/run.zeo#zeo_5bb39e4db29cebb4dd1bd242e22fb0c597a601739cd03f8649d151911604c7fd: generated; checked output changed or artifact missing/invalid\nobject part1/run.zeo#zeo_5bb39e4db29cebb4dd1bd242e22fb0c597a601739cd03f8649d151911604c7fd: compiler changed (first observation or missing record)\nobject part1/run.zeo#zeo_5bb39e4db29cebb4dd1bd242e22fb0c597a601739cd03f8649d151911604c7fd: debug directory changed (first observation or missing record)\nobject part1/run.zeo#zeo_5bb39e4db29cebb4dd1bd242e22fb0c597a601739cd03f8649d151911604c7fd: generated C changed (first observation or missing record)\nobject part1/run.zeo#zeo_5bb39e4db29cebb4dd1bd242e22fb0c597a601739cd03f8649d151911604c7fd: profile changed (first observation or missing record)\nobject part1/run.zeo#zeo_5bb39e4db29cebb4dd1bd242e22fb0c597a601739cd03f8649d151911604c7fd: toolchain changed (first observation or missing record)\nobject part1/run.zeo#zeo_5bb39e4db29cebb4dd1bd242e22fb0c597a601739cd03f8649d151911604c7fd: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/run.zeo#zeo_5d1372caafd1489f3dffe8a598fbebb229f8a3cba42b70f2cc7254c850b694c1: generated; checked output changed or artifact missing/invalid\nobject part1/run.zeo#zeo_5d1372caafd1489f3dffe8a598fbebb229f8a3cba42b70f2cc7254c850b694c1: compiler changed (first observation or missing record)\nobject part1/run.zeo#zeo_5d1372caafd1489f3dffe8a598fbebb229f8a3cba42b70f2cc7254c850b694c1: debug directory changed (first observation or missing record)\nobject part1/run.zeo#zeo_5d1372caafd1489f3dffe8a598fbebb229f8a3cba42b70f2cc7254c850b694c1: generated C changed (first observation or missing record)\nobject part1/run.zeo#zeo_5d1372caafd1489f3dffe8a598fbebb229f8a3cba42b70f2cc7254c850b694c1: profile changed (first observation or missing record)\nobject part1/run.zeo#zeo_5d1372caafd1489f3dffe8a598fbebb229f8a3cba42b70f2cc7254c850b694c1: toolchain changed (first observation or missing record)\nobject part1/run.zeo#zeo_5d1372caafd1489f3dffe8a598fbebb229f8a3cba42b70f2cc7254c850b694c1: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/run.zeo#zeo_e19be9d557fb3b5598dc18d1f18d9ba2b465af3d4d7865a48ed02a781db9fa47: generated; checked output changed or artifact missing/invalid\nobject part1/run.zeo#zeo_e19be9d557fb3b5598dc18d1f18d9ba2b465af3d4d7865a48ed02a781db9fa47: compiler changed (first observation or missing record)\nobject part1/run.zeo#zeo_e19be9d557fb3b5598dc18d1f18d9ba2b465af3d4d7865a48ed02a781db9fa47: debug directory changed (first observation or missing record)\nobject part1/run.zeo#zeo_e19be9d557fb3b5598dc18d1f18d9ba2b465af3d4d7865a48ed02a781db9fa47: generated C changed (first observation or missing record)\nobject part1/run.zeo#zeo_e19be9d557fb3b5598dc18d1f18d9ba2b465af3d4d7865a48ed02a781db9fa47: profile changed (first observation or missing record)\nobject part1/run.zeo#zeo_e19be9d557fb3b5598dc18d1f18d9ba2b465af3d4d7865a48ed02a781db9fa47: toolchain changed (first observation or missing record)\nobject part1/run.zeo#zeo_e19be9d557fb3b5598dc18d1f18d9ba2b465af3d4d7865a48ed02a781db9fa47: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/run.zeo#zeo_f7dfd090402994191c717628b543c28ea51c706ab8b1f2a18978fbfbcff62433: generated; checked output changed or artifact missing/invalid\nobject part1/run.zeo#zeo_f7dfd090402994191c717628b543c28ea51c706ab8b1f2a18978fbfbcff62433: compiler changed (first observation or missing record)\nobject part1/run.zeo#zeo_f7dfd090402994191c717628b543c28ea51c706ab8b1f2a18978fbfbcff62433: debug directory changed (first observation or missing record)\nobject part1/run.zeo#zeo_f7dfd090402994191c717628b543c28ea51c706ab8b1f2a18978fbfbcff62433: generated C changed (first observation or missing record)\nobject part1/run.zeo#zeo_f7dfd090402994191c717628b543c28ea51c706ab8b1f2a18978fbfbcff62433: profile changed (first observation or missing record)\nobject part1/run.zeo#zeo_f7dfd090402994191c717628b543c28ea51c706ab8b1f2a18978fbfbcff62433: toolchain changed (first observation or missing record)\nobject part1/run.zeo#zeo_f7dfd090402994191c717628b543c28ea51c706ab8b1f2a18978fbfbcff62433: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/run.zeo#zeo_915f48f49f412e8b109009b24a0c50d59238ae5cb146f53b11e9eb3345615444: generated; checked output changed or artifact missing/invalid\nobject part1/run.zeo#zeo_915f48f49f412e8b109009b24a0c50d59238ae5cb146f53b11e9eb3345615444: compiler changed (first observation or missing record)\nobject part1/run.zeo#zeo_915f48f49f412e8b109009b24a0c50d59238ae5cb146f53b11e9eb3345615444: debug directory changed (first observation or missing record)\nobject part1/run.zeo#zeo_915f48f49f412e8b109009b24a0c50d59238ae5cb146f53b11e9eb3345615444: generated C changed (first observation or missing record)\nobject part1/run.zeo#zeo_915f48f49f412e8b109009b24a0c50d59238ae5cb146f53b11e9eb3345615444: profile changed (first observation or missing record)\nobject part1/run.zeo#zeo_915f48f49f412e8b109009b24a0c50d59238ae5cb146f53b11e9eb3345615444: toolchain changed (first observation or missing record)\nobject part1/run.zeo#zeo_915f48f49f412e8b109009b24a0c50d59238ae5cb146f53b11e9eb3345615444: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/run.zeo#zeo_862ddfb750703c8a9e816014a36432d10110bb475b89a02bd1caf0557531f299: generated; checked output changed or artifact missing/invalid\nobject part1/run.zeo#zeo_862ddfb750703c8a9e816014a36432d10110bb475b89a02bd1caf0557531f299: compiler changed (first observation or missing record)\nobject part1/run.zeo#zeo_862ddfb750703c8a9e816014a36432d10110bb475b89a02bd1caf0557531f299: debug directory changed (first observation or missing record)\nobject part1/run.zeo#zeo_862ddfb750703c8a9e816014a36432d10110bb475b89a02bd1caf0557531f299: generated C changed (first observation or missing record)\nobject part1/run.zeo#zeo_862ddfb750703c8a9e816014a36432d10110bb475b89a02bd1caf0557531f299: profile changed (first observation or missing record)\nobject part1/run.zeo#zeo_862ddfb750703c8a9e816014a36432d10110bb475b89a02bd1caf0557531f299: toolchain changed (first observation or missing record)\nobject part1/run.zeo#zeo_862ddfb750703c8a9e816014a36432d10110bb475b89a02bd1caf0557531f299: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/types.zeo#zeo_4babdbf9f24bc43f3405c9c417d76b48001fb4c64ed6a7b7f45a428be55c8bb5: generated; checked output changed or artifact missing/invalid\nobject part1/types.zeo#zeo_4babdbf9f24bc43f3405c9c417d76b48001fb4c64ed6a7b7f45a428be55c8bb5: compiler changed (first observation or missing record)\nobject part1/types.zeo#zeo_4babdbf9f24bc43f3405c9c417d76b48001fb4c64ed6a7b7f45a428be55c8bb5: debug directory changed (first observation or missing record)\nobject part1/types.zeo#zeo_4babdbf9f24bc43f3405c9c417d76b48001fb4c64ed6a7b7f45a428be55c8bb5: generated C changed (first observation or missing record)\nobject part1/types.zeo#zeo_4babdbf9f24bc43f3405c9c417d76b48001fb4c64ed6a7b7f45a428be55c8bb5: profile changed (first observation or missing record)\nobject part1/types.zeo#zeo_4babdbf9f24bc43f3405c9c417d76b48001fb4c64ed6a7b7f45a428be55c8bb5: toolchain changed (first observation or missing record)\nobject part1/types.zeo#zeo_4babdbf9f24bc43f3405c9c417d76b48001fb4c64ed6a7b7f45a428be55c8bb5: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/types.zeo#zeo_47583c917fdf5cac52a5aa827941e4f6ab238cc52628ca42cf9c06db2439c914: generated; checked output changed or artifact missing/invalid\nobject part1/types.zeo#zeo_47583c917fdf5cac52a5aa827941e4f6ab238cc52628ca42cf9c06db2439c914: compiler changed (first observation or missing record)\nobject part1/types.zeo#zeo_47583c917fdf5cac52a5aa827941e4f6ab238cc52628ca42cf9c06db2439c914: debug directory changed (first observation or missing record)\nobject part1/types.zeo#zeo_47583c917fdf5cac52a5aa827941e4f6ab238cc52628ca42cf9c06db2439c914: generated C changed (first observation or missing record)\nobject part1/types.zeo#zeo_47583c917fdf5cac52a5aa827941e4f6ab238cc52628ca42cf9c06db2439c914: profile changed (first observation or missing record)\nobject part1/types.zeo#zeo_47583c917fdf5cac52a5aa827941e4f6ab238cc52628ca42cf9c06db2439c914: toolchain changed (first observation or missing record)\nobject part1/types.zeo#zeo_47583c917fdf5cac52a5aa827941e4f6ab238cc52628ca42cf9c06db2439c914: compiled; C/toolchain inputs changed or object missing/invalid\nlink: artifact kind changed (first observation or missing record)\nlink: debug directory changed (first observation or missing record)\nlink: image name changed (first observation or missing record)\nlink: objects changed (first observation or missing record)\nlink: profile changed (first observation or missing record)\nlink: toolchain changed (first observation or missing record)\nlink: native inputs supplied; final-image reuse disabled until their transitive linker dependencies are validated\nlink: executable missing or failed integrity verification\nlink: linked; object/toolchain inputs changed or executable missing/invalid\n{\"counts\":{\"c_units\":49,\"compiled_objects\":49,\"comptime_steps\":0,\"links\":1,\"reflection_steps\":146,\"schemas_evaluated\":2,\"source_files\":7,\"specialization_units\":14,\"specializations_created\":6},\"kind\":\"zeo.timings.v1\",\"phases_seconds\":{\"check\":0.073184,\"comptime\":0.000223,\"emit_c\":0.0041985,\"generics\":0.0027812,\"load\":0.002192,\"native_compile\":3.7447625999999987,\"native_link\":1.8232827,\"reflection\":0.000655,\"toolchain_identity\":5.1695921},\"success\":true,\"total_seconds\":12.4451115}\n",
+        "command": [
+          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "build",
+          "C:\\Users\\ozone\\source\\chalk\\build\\containers-reviewed-fixture",
+          "-o",
+          "C:\\Users\\ozone\\source\\chalk\\build\\containers-dispatch-reviewed\\shipping\\app.exe",
+          "--cache-dir",
+          "C:\\Users\\ozone\\source\\chalk\\build\\containers-dispatch-reviewed\\shipping\\cache",
+          "--profile",
+          "shipping",
+          "--runtime-checks",
+          "on",
+          "--explain",
+          "--timings",
+          "--link-input",
+          "C:\\Users\\ozone\\source\\chalk\\build\\containers-dispatch-reviewed\\shipping\\native0.obj",
+          "--link-input",
+          "C:\\Users\\ozone\\source\\chalk\\build\\containers-dispatch-reviewed\\shipping\\native1.obj",
+          "--link-input",
+          "C:\\Users\\ozone\\source\\chalk\\build\\containers-dispatch-reviewed\\shipping\\native2.obj"
+        ],
+        "timings": {
+          "counts": {
+            "c_units": 49,
+            "compiled_objects": 49,
+            "comptime_steps": 0,
+            "links": 1,
+            "reflection_steps": 146,
+            "schemas_evaluated": 2,
+            "source_files": 7,
+            "specialization_units": 14,
+            "specializations_created": 6
+          },
+          "kind": "zeo.timings.v1",
+          "phases_seconds": {
+            "check": 0.073184,
+            "comptime": 0.000223,
+            "emit_c": 0.0041985,
+            "generics": 0.0027812,
+            "load": 0.002192,
+            "native_compile": 3.7447625999999987,
+            "native_link": 1.8232827,
+            "reflection": 0.000655,
+            "toolchain_identity": 5.1695921
+          },
+          "success": true,
+          "total_seconds": 12.4451115
+        }
+      },
+      "runs": [
+        {
+          "exit": 42,
+          "seconds": 0.21999480000522453,
+          "launch_seconds": 0.05073800000536721,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.160573000,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 0,
+          "observation": {
+            "runtime_seconds": 0.160573,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.17486289999214932,
+          "launch_seconds": 0.006397799996193498,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.160611900,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 1,
+          "observation": {
+            "runtime_seconds": 0.1606119,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.17698960000416264,
+          "launch_seconds": 0.00548190000699833,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.162358700,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 2,
+          "observation": {
+            "runtime_seconds": 0.1623587,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.11448920000111684,
+          "launch_seconds": 0.0053324999898904935,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.100835300,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 3,
+          "observation": {
+            "runtime_seconds": 0.1008353,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.17715840000892058,
+          "launch_seconds": 0.005907400001888163,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.163895900,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 0,
+          "observation": {
+            "runtime_seconds": 0.1638959,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.18137320000096224,
+          "launch_seconds": 0.006342399996356107,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.166809700,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 1,
+          "observation": {
+            "runtime_seconds": 0.1668097,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.16788399999495596,
+          "launch_seconds": 0.005983700000797398,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.153853100,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 2,
+          "observation": {
+            "runtime_seconds": 0.1538531,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.11078699999779928,
+          "launch_seconds": 0.005512699994142167,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.098130200,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 3,
+          "observation": {
+            "runtime_seconds": 0.0981302,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.1723576999938814,
+          "launch_seconds": 0.004929999995511025,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.159056800,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 0,
+          "observation": {
+            "runtime_seconds": 0.1590568,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.1737870000069961,
+          "launch_seconds": 0.005714700004318729,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.160504700,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 1,
+          "observation": {
+            "runtime_seconds": 0.1605047,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.17405059999146033,
+          "launch_seconds": 0.004931599993142299,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.161431300,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 2,
+          "observation": {
+            "runtime_seconds": 0.1614313,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.11058190000767354,
+          "launch_seconds": 0.005739500003983267,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.096912900,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 3,
+          "observation": {
+            "runtime_seconds": 0.0969129,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.171896600004402,
+          "launch_seconds": 0.004938300000503659,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.158468400,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 0,
+          "observation": {
+            "runtime_seconds": 0.1584684,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.17379159999836702,
+          "launch_seconds": 0.0060766000096919015,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.159687900,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 1,
+          "observation": {
+            "runtime_seconds": 0.1596879,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.17653080000309274,
+          "launch_seconds": 0.005005800005164929,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.163815300,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 2,
+          "observation": {
+            "runtime_seconds": 0.1638153,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.11286649999965448,
+          "launch_seconds": 0.006253300001844764,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.098221100,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 3,
+          "observation": {
+            "runtime_seconds": 0.0982211,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.17523410001012962,
+          "launch_seconds": 0.005326099999365397,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.161122500,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 0,
+          "observation": {
+            "runtime_seconds": 0.1611225,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.17220760000054725,
+          "launch_seconds": 0.006030600008671172,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.158242600,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 1,
+          "observation": {
+            "runtime_seconds": 0.1582426,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.1701597000064794,
+          "launch_seconds": 0.005492100011906587,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.156531700,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 2,
+          "observation": {
+            "runtime_seconds": 0.1565317,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.1137797999981558,
+          "launch_seconds": 0.005229599992162548,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.100494400,\"checksum\":-34771072,\"expected\":-34771072}\r\n",
+          "stderr": "",
+          "variant": 3,
+          "observation": {
+            "runtime_seconds": 0.1004944,
+            "checksum": -34771072,
+            "expected": -34771072
+          }
+        }
+      ],
+      "executable_bytes": 164864,
+      "variant_medians": {
+        "0": 0.160573,
+        "1": 0.1605047,
+        "2": 0.1614313,
+        "3": 0.0982211
+      },
+      "median_seconds": 0.160573
+    }
+  }
+}

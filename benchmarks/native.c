@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <errno.h>
+#include "manual.h"
 #ifdef _WIN32
 #include <windows.h>
 static double now(void) { LARGE_INTEGER tick, frequency; QueryPerformanceCounter(&tick); QueryPerformanceFrequency(&frequency); return (double)tick.QuadPart / (double)frequency.QuadPart; }
@@ -22,6 +23,7 @@ static int32_t input(const char *name, int32_t minimum, int32_t maximum) {
 }
 int32_t bench_seed(void) { return input("ZEO_BENCH_SEED", 0, 1000); }
 int32_t bench_rounds(void) { return input("ZEO_BENCH_ROUNDS", 1, 100000000); }
+int32_t bench_variant(void) { return input("ZEO_BENCH_VARIANT", 0, 4); }
 void bench_begin(void) { started = now(); }
 int32_t bench_end(int32_t checksum) {
     double seconds = now() - started;
