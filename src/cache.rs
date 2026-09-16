@@ -203,6 +203,8 @@ impl Cache {
         let mut objects = Vec::new();
         let mut pending = Vec::new();
         let mut object_inputs = Vec::new();
+        let mut compile_inputs = Vec::new();
+        let mut compiled_artifacts = Vec::new();
         for unit in units {
             let artifact = &unit.identity;
             let c_path = self
@@ -263,17 +265,25 @@ impl Cache {
                 cached.clone()
             } else {
                 let object = scratch.0.join(format!("{}.obj", project::symbol(artifact)));
-                toolchain.compile(&c_path, &object)?;
-                self.report(format!(
-                    "object {}: compiled; C/toolchain inputs changed or object missing/invalid",
-                    artifact
-                ));
+                compile_inputs.push((c_path, object.clone()));
+                compiled_artifacts.push(artifact);
                 pending.push((object.clone(), cached));
                 object
             };
-            object_inputs.push((key, fingerprint::file(&object)?));
+            object_inputs.push((key, object.clone()));
             objects.push(object);
         }
+        toolchain.compile_many(&compile_inputs)?;
+        for artifact in compiled_artifacts {
+            self.report(format!(
+                "object {}: compiled; C/toolchain inputs changed or object missing/invalid",
+                artifact
+            ));
+        }
+        let mut object_inputs = object_inputs
+            .into_iter()
+            .map(|(key, path)| fingerprint::file(&path).map(|digest| (key, digest)))
+            .collect::<Result<Vec<_>, _>>()?;
         // Snapshot explicit native inputs before linking and hash their exact
         // bytes. Source paths alone never authorize reuse of an old link.
         let mut foreign_inputs = Vec::new();

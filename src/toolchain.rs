@@ -128,6 +128,65 @@ impl Toolchain {
     pub fn compile(&self, source: &Path, object: &Path) -> Result<(), String> {
         let _phase = crate::metrics::phase("native_compile");
         crate::metrics::count("compiled_objects", 1);
+        let mut command = self.compile_command(object);
+        command.arg(source);
+        command.current_dir(
+            object
+                .parent()
+                .ok_or("object requires an output directory")?,
+        );
+        self.run(response::prepare(
+            command,
+            &object.with_extension("rsp"),
+            self.msvc,
+        )?)
+    }
+
+    pub fn compile_many(&self, inputs: &[(PathBuf, PathBuf)]) -> Result<(), String> {
+        let Some((_, first)) = inputs.first() else {
+            return Ok(());
+        };
+        let directory = first
+            .parent()
+            .ok_or("object requires an output directory")?;
+        let cl = Path::new(&self.compiler)
+            .file_stem()
+            .is_some_and(|name| name.eq_ignore_ascii_case("cl"));
+        let mut outputs = std::collections::HashSet::new();
+        let batch = cl
+            && inputs.len() > 1
+            && inputs.iter().all(|(source, object)| {
+                object.parent() == Some(directory)
+                    && source.file_stem() == object.file_stem()
+                    && object.extension().is_some_and(|ext| ext == "obj")
+                    && outputs.insert(object)
+            });
+        if !batch {
+            for (source, object) in inputs {
+                self.compile(source, object)?;
+            }
+            return Ok(());
+        }
+        let _phase = crate::metrics::phase("native_compile");
+        crate::metrics::count("compiled_objects", inputs.len() as u64);
+        let mut output = directory.as_os_str().to_owned();
+        output.push(std::path::MAIN_SEPARATOR_STR);
+        let mut command = self.compile_command(Path::new(&output));
+        let jobs = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(8);
+        command
+            .arg(format!("/MP{jobs}"))
+            .args(inputs.iter().map(|(source, _)| source));
+        command.current_dir(directory);
+        self.run(response::prepare(
+            command,
+            &directory.join("compile.rsp"),
+            true,
+        )?)
+    }
+
+    fn compile_command(&self, object: &Path) -> Command {
         let mut command = Command::new(&self.compiler);
         if self.msvc {
             command
@@ -175,17 +234,7 @@ impl Toolchain {
         if self.threads && !self.msvc {
             command.arg("-pthread");
         }
-        command.arg(source);
-        command.current_dir(
-            object
-                .parent()
-                .ok_or("object requires an output directory")?,
-        );
-        self.run(response::prepare(
-            command,
-            &object.with_extension("rsp"),
-            self.msvc,
-        )?)
+        command
     }
     pub fn link(&self, objects: &[PathBuf], executable: &Path, debug: &Path) -> Result<(), String> {
         let _phase = crate::metrics::phase("native_link");

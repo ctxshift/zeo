@@ -88,6 +88,10 @@ remain unvalidated.
 Large native compiler, linker, and archiver invocations use temporary response
 files to stay within host command-line limits. Argument order and profile flags
 remain the same; response files support paths containing spaces and Unicode.
+MSVC builds batch dirty C units through its built-in `/MP` scheduler, using up
+to eight available logical processors. Single-unit edits and other C drivers
+keep individual invocations. Linking waits for successful compilation, and
+candidate objects are published only after toolchain validation.
 
 ## Rust development checks
 
