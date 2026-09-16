@@ -1,0 +1,194 @@
+{
+  "schema": 1,
+  "started_utc": "2026-09-16T14:46:29Z",
+  "environment": {
+    "platform": "Windows-11-10.0.26200-SP0",
+    "machine": "AMD64",
+    "logical_cpus": 16,
+    "compiler": "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+    "compiler_sha256": "81ab04068a97597ba239e0c799989cf470dc33a04f82cbdf4a03d4bc8dc9d796",
+    "notes": "History task smoke check; editor open, no competing builds/tests; Balanced power plan. Small fixture, separate from frozen corpus.",
+    "cc": "cl",
+    "environment": {
+      "CL": null,
+      "_CL_": null,
+      "CFLAGS": null,
+      "INCLUDE": "C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\include;C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Auxiliary\\VS\\include;C:\\Program Files (x86)\\Windows Kits\\10\\include\\10.0.26100.0\\ucrt;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\um;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\shared;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\winrt;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\cppwinrt;C:\\Program Files (x86)\\Windows Kits\\NETFXSDK\\4.8\\include\\um",
+      "LIB": "C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\lib\\x64;C:\\Program Files (x86)\\Windows Kits\\NETFXSDK\\4.8\\lib\\um\\x64;C:\\Program Files (x86)\\Windows Kits\\10\\lib\\10.0.26100.0\\ucrt\\x64;C:\\Program Files (x86)\\Windows Kits\\10\\\\lib\\10.0.26100.0\\\\um\\x64"
+    },
+    "host": {
+      "exit": 0,
+      "seconds": 3.0330322999980126,
+      "launch_seconds": 0.009159099998214515,
+      "origin_to_launch_seconds": null,
+      "stdout": "{\r\n    \"power\":  \"Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced)\",\r\n    \"cpu\":  {\r\n                \"Name\":  \"11th Gen Intel(R) Core(TM) i7-11700K @ 3.60GHz\",\r\n                \"NumberOfCores\":  8,\r\n                \"NumberOfLogicalProcessors\":  16\r\n            },\r\n    \"ram\":  34145550336,\r\n    \"disks\":  [\r\n                  {\r\n                      \"FriendlyName\":  \"Samsung SSD 990 PRO 2TB\",\r\n                      \"MediaType\":  \"SSD\",\r\n                      \"BusType\":  \"NVMe\",\r\n                      \"Size\":  2000398934016\r\n                  },\r\n                  {\r\n                      \"FriendlyName\":  \"Samsung SSD 980 PRO 2TB\",\r\n                      \"MediaType\":  \"SSD\",\r\n                      \"BusType\":  \"NVMe\",\r\n                      \"Size\":  2000398934016\r\n                  }\r\n              ],\r\n    \"volume\":  {\r\n                   \"FileSystemType\":  \"NTFS\",\r\n                   \"Size\":  1999242260480,\r\n                   \"SizeRemaining\":  212324069376\r\n               }\r\n}\r\n",
+      "stderr": ""
+    },
+    "native_version": {
+      "exit": 2,
+      "seconds": 0.02817979999963427,
+      "launch_seconds": 0.004455999998754123,
+      "origin_to_launch_seconds": null,
+      "stdout": "",
+      "stderr": "Microsoft (R) C/C++ Optimizing Compiler Version 19.44.35222 for x64\r\nCopyright (C) Microsoft Corporation.  All rights reserved.\r\n\r\nCompiler Passes:\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\cl.exe:        Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c1.dll:        Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c1xx.dll:      Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c2.dll:        Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c1xx.dll:      Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\link.exe:      Version 14.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\mspdb140.dll:  Version 14.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\1033\\clui.dll: Version 19.44.35222.0\r\n\r\ncl : Command line error D8003 : missing source filename\r\n"
+    }
+  },
+  "scale": {
+    "files": 2,
+    "lines": 3,
+    "modules": 2,
+    "sha256": {
+      "main.zeo": "bf14187d04c13a0e9c269b69eb9360a89ce9d7db7bb48cb42a302e9609012c37",
+      "math/answer.zeo": "94a6392b22559bfb5e05ef087797e56078b63877d68aa3fe88e4f63b58b312b8"
+    }
+  },
+  "method": "new compiler process per build; cold means empty Zeo cache, not cold OS cache; implicit checks on",
+  "records": [
+    {
+      "profile": "iteration",
+      "scenario": "private",
+      "sample": 0,
+      "prime": {
+        "exit": 0,
+        "seconds": 0.9911233999991964,
+        "launch_seconds": 0.004729899999802001,
+        "origin_to_launch_seconds": null,
+        "stdout": "",
+        "stderr": "check: artifact kind changed (first observation or missing record)\ncheck: compiler changed (first observation or missing record)\ncheck: entry module changed (first observation or missing record)\ncheck: source membership changed (first observation or missing record)\nsource /main.zeo: contents changed (first observation or missing record)\nsource math/answer.zeo: contents changed (first observation or missing record)\ncheck: checked; source/compiler fingerprint changed or checked artifact missing/invalid\nprofile: iteration; optimization=enabled, debug-info=true, cross-unit=explicit, lto=false, runtime-checks=on\nC /main.zeo: generated; checked output changed or artifact missing/invalid\nobject /main.zeo: compiler changed (first observation or missing record)\nobject /main.zeo: debug directory changed (first observation or missing record)\nobject /main.zeo: generated C changed (first observation or missing record)\nobject /main.zeo: profile changed (first observation or missing record)\nobject /main.zeo: toolchain changed (first observation or missing record)\nC math/answer.zeo: generated; checked output changed or artifact missing/invalid\nobject math/answer.zeo: compiler changed (first observation or missing record)\nobject math/answer.zeo: debug directory changed (first observation or missing record)\nobject math/answer.zeo: generated C changed (first observation or missing record)\nobject math/answer.zeo: profile changed (first observation or missing record)\nobject math/answer.zeo: toolchain changed (first observation or missing record)\nobject /main.zeo: compiled; C/toolchain inputs changed or object missing/invalid\nobject math/answer.zeo: compiled; C/toolchain inputs changed or object missing/invalid\nlink: artifact kind changed (first observation or missing record)\nlink: debug directory changed (first observation or missing record)\nlink: image name changed (first observation or missing record)\nlink: objects changed (first observation or missing record)\nlink: profile changed (first observation or missing record)\nlink: toolchain changed (first observation or missing record)\nlink: executable missing or failed integrity verification\nlink: PDB missing or failed integrity verification\nlink: linked; object/toolchain inputs changed or executable missing/invalid\n{\"counts\":{\"c_units\":2,\"compiled_objects\":2,\"comptime_steps\":0,\"fingerprint_paths\":11876,\"links\":1,\"reflection_steps\":0,\"schemas_evaluated\":0,\"source_files\":2,\"specialization_units\":0},\"kind\":\"zeo.timings.v1\",\"phases_seconds\":{\"cache_publish\":0.028919299999999995,\"check\":0.004868,\"comptime\":0.0000206,\"emit_c\":0.0001627,\"fingerprint_collect\":0.195107,\"fingerprint_hash\":0.4455268,\"generics\":7.1e-6,\"load\":0.0019304,\"native_compile\":0.0978168,\"native_link\":0.1343115,\"reflection\":0.0000623,\"toolchain_identity\":0.6445068},\"success\":true,\"total_seconds\":0.9736526}\n",
+        "command": [
+          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "build",
+          "C:\\Users\\ozone\\source\\chalk\\build\\history-task-smoke\\work\\iteration\\private\\0\\source",
+          "-o",
+          "C:\\Users\\ozone\\source\\chalk\\build\\history-task-smoke\\work\\iteration\\private\\0\\app.exe",
+          "--cache-dir",
+          "C:\\Users\\ozone\\source\\chalk\\build\\history-task-smoke\\work\\iteration\\private\\0\\cache",
+          "--profile",
+          "iteration",
+          "--runtime-checks",
+          "on",
+          "--explain",
+          "--timings"
+        ],
+        "timings": {
+          "counts": {
+            "c_units": 2,
+            "compiled_objects": 2,
+            "comptime_steps": 0,
+            "fingerprint_paths": 11876,
+            "links": 1,
+            "reflection_steps": 0,
+            "schemas_evaluated": 0,
+            "source_files": 2,
+            "specialization_units": 0
+          },
+          "kind": "zeo.timings.v1",
+          "phases_seconds": {
+            "cache_publish": 0.028919299999999995,
+            "check": 0.004868,
+            "comptime": 2.06e-05,
+            "emit_c": 0.0001627,
+            "fingerprint_collect": 0.195107,
+            "fingerprint_hash": 0.4455268,
+            "generics": 7.1e-06,
+            "load": 0.0019304,
+            "native_compile": 0.0978168,
+            "native_link": 0.1343115,
+            "reflection": 6.23e-05,
+            "toolchain_identity": 0.6445068
+          },
+          "success": true,
+          "total_seconds": 0.9736526
+        }
+      },
+      "build": {
+        "exit": 0,
+        "seconds": 0.9509011000009195,
+        "launch_seconds": 0.0029949999989185017,
+        "origin_to_launch_seconds": null,
+        "stdout": "",
+        "stderr": "source math/answer.zeo: contents changed\ncheck: checked; source/compiler fingerprint changed or checked artifact missing/invalid\nprofile: iteration; optimization=enabled, debug-info=true, cross-unit=explicit, lto=false, runtime-checks=on\nC /main.zeo: reused; regenerated contents match\nobject /main.zeo: reused; C, toolchain inputs and integrity match\nC math/answer.zeo: generated; checked output changed or artifact missing/invalid\nobject math/answer.zeo: generated C changed\nobject math/answer.zeo: compiled; C/toolchain inputs changed or object missing/invalid\nlink: objects changed\nlink: executable missing or failed integrity verification\nlink: PDB missing or failed integrity verification\nlink: linked; object/toolchain inputs changed or executable missing/invalid\n{\"counts\":{\"c_units\":2,\"compiled_objects\":1,\"comptime_steps\":0,\"fingerprint_paths\":11876,\"links\":1,\"reflection_steps\":0,\"reused_objects\":1,\"schemas_evaluated\":0,\"source_files\":2,\"specialization_units\":0},\"kind\":\"zeo.timings.v1\",\"phases_seconds\":{\"cache_publish\":0.0170237,\"check\":0.0038187,\"comptime\":0.0000266,\"emit_c\":0.0001609,\"fingerprint_collect\":0.18500450000000002,\"fingerprint_hash\":0.44140789999999996,\"generics\":3.9e-6,\"load\":0.0049598,\"native_compile\":0.0859425,\"native_link\":0.1459228,\"reflection\":0.00005,\"toolchain_identity\":0.6308764},\"success\":true,\"total_seconds\":0.9402012}\n",
+        "command": [
+          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "build",
+          "C:\\Users\\ozone\\source\\chalk\\build\\history-task-smoke\\work\\iteration\\private\\0\\source",
+          "-o",
+          "C:\\Users\\ozone\\source\\chalk\\build\\history-task-smoke\\work\\iteration\\private\\0\\app.exe",
+          "--cache-dir",
+          "C:\\Users\\ozone\\source\\chalk\\build\\history-task-smoke\\work\\iteration\\private\\0\\cache",
+          "--profile",
+          "iteration",
+          "--runtime-checks",
+          "on",
+          "--explain",
+          "--timings"
+        ],
+        "timings": {
+          "counts": {
+            "c_units": 2,
+            "compiled_objects": 1,
+            "comptime_steps": 0,
+            "fingerprint_paths": 11876,
+            "links": 1,
+            "reflection_steps": 0,
+            "reused_objects": 1,
+            "schemas_evaluated": 0,
+            "source_files": 2,
+            "specialization_units": 0
+          },
+          "kind": "zeo.timings.v1",
+          "phases_seconds": {
+            "cache_publish": 0.0170237,
+            "check": 0.0038187,
+            "comptime": 2.66e-05,
+            "emit_c": 0.0001609,
+            "fingerprint_collect": 0.18500450000000002,
+            "fingerprint_hash": 0.44140789999999996,
+            "generics": 3.9e-06,
+            "load": 0.0049598,
+            "native_compile": 0.0859425,
+            "native_link": 0.1459228,
+            "reflection": 5e-05,
+            "toolchain_identity": 0.6308764
+          },
+          "success": true,
+          "total_seconds": 0.9402012
+        }
+      },
+      "run": {
+        "exit": 42,
+        "seconds": 0.05997580000257585,
+        "launch_seconds": 0.05314520000320044,
+        "origin_to_launch_seconds": 1.0041498000027786,
+        "stdout": "",
+        "stderr": ""
+      },
+      "edit_to_launch_seconds": 1.0041498000027786,
+      "artifacts": {
+        "added": [
+          "checked/b845559171f0eb700a4ad99dc53088eb16cd8ceaedb7b929f6e9ef1427f2e234.json",
+          "links/3195fdaf83a01f24568a972f25e0c1c6aa08019dc569e6f012483f293063f70d.exe",
+          "links/3195fdaf83a01f24568a972f25e0c1c6aa08019dc569e6f012483f293063f70d.json",
+          "objects/8aa6aceb61f4b6a7e6f59c0c4c939ba53b9ba230d73376fad81fefcb6b4f4651.obj"
+        ],
+        "changed": [
+          "generated/zeo_374990f47e3bac9fe3d84b027af3b06870fc47c04937ed9976a9c322093b6838.c",
+          "observed/0d32a8b681324208d353083effbaa6c324055ca7f99330f8de3f5a2018fc55b7.json",
+          "observed/3e118e538f0c19cb665dbe5c6e6eacba97a8927fe96145a7b41ae7bdd95dbdde.json",
+          "observed/b1b1bdb480c61d075300d9bff7d9cb69cf31695ea048e478facadf426e8d0fb0.json"
+        ],
+        "removed": [],
+        "unchanged_count": 9
+      }
+    }
+  ],
+  "summary": {
+    "iteration/private": {
+      "successes": 1,
+      "diagnostics": 0,
+      "failures": 0,
+      "median_seconds": 1.0041498000027786,
+      "max_seconds": 1.0041498000027786
+    }
+  }
+}

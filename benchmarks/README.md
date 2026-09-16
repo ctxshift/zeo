@@ -38,6 +38,43 @@ phase times, artifact changes, and raw reuse explanations. Background load is a
 required operator note. Runtime executable output is retained for verification.
 The aggregate shows medians and maxima, not a statistical confidence claim.
 
+## Performance history
+
+`mise run bench` and `mise run bench:acceptance` preserve each produced report,
+including failed acceptance runs, in the append-only
+[history](history.jsonl) and refresh the [trend tables](history.md). Raw reports
+are archived by SHA-256 under `benchmarks/reports/`; newer results never replace
+older measurements. Commit the history and reports with the change measured.
+
+Record an existing report or refresh the tables with:
+
+```sh
+mise run bench:history -- record build/benchmark/report.json --label "Describe the change" --compiler-revision COMMIT
+mise run bench:history -- render
+```
+
+Use `--partial` when preserving an intentionally interrupted corpus run. Unknown
+historical compiler revisions stay unknown. Automatic recording captures the
+checkout revision separately from the measured executable's hash; it does not
+claim that an arbitrary prebuilt executable came from that checkout.
+
+Comparable series require matching source, fixture/harness inputs where recorded,
+native environment, profile, scenario and timing definition. Raw samples and
+failures remain available, including regressions. Cold compiler duration and
+edit-to-launch duration are distinct metrics. Check environment notes and sample
+counts before interpreting a downward trend; these short runs do not establish
+statistical confidence.
+
+New small-fixture runs capture fixture edits, native helpers, harness hashes and
+timeout settings before measurement. Older small-fixture reports without that
+metadata stay in separate series. History entries are logically append-only;
+atomic file replacement preserves earlier entries if a write is interrupted.
+An operating-system lock prevents simultaneous writers and releases on process
+exit. Ctrl+C preserves available checkpoint reports as partial runs; a forced
+kill may require the explicit `record --partial` command above.
+
+## Phase measurements
+
 `--timings` emits one `zeo.timings.v1` JSON record on stderr, including failures.
 It does not change generated artifacts. Phase seconds are inclusive: generic,
 reflection, and comptime work occur inside `check`; do not add them to `check`.

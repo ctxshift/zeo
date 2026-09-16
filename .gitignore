@@ -5,3 +5,6 @@
 /editors/vscode/node_modules/
 /editors/vscode/dist/
 __pycache__/
+/benchmarks/history.jsonl.lock
+/benchmarks/.history-*.tmp
+/benchmarks/reports/.history-*.tmp

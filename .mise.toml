@@ -31,8 +31,18 @@ run = "cargo build --release --locked"
 [tasks.bench]
 description = "Run compilation benchmarks with the native toolchain configured"
 depends = ["build:release"]
-run = "python benchmarks/run.py --compiler target/release/zeo"
-run_windows = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/with-msvc.ps1 python benchmarks/run.py --compiler target/release/zeo.exe"
+run = "python scripts/run_benchmark.py --compiler target/release/zeo"
+run_windows = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/with-msvc.ps1 python scripts/run_benchmark.py --compiler target/release/zeo.exe"
+
+[tasks."bench:acceptance"]
+description = "Run the frozen corpus and preserve performance history"
+depends = ["build:release"]
+run = "python scripts/run_benchmark.py --acceptance --compiler target/release/zeo"
+run_windows = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/with-msvc.ps1 python scripts/run_benchmark.py --acceptance --compiler target/release/zeo.exe"
+
+[tasks."bench:history"]
+description = "Record an existing benchmark report or render timing history"
+run = "python scripts/benchmark_history.py"
 
 [tasks.toolchain]
 description = "Run a command with the native C toolchain configured"
