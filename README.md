@@ -639,7 +639,12 @@ fields. Consumers use that authorized schema through their import; direct
 reflection of the original private fields is still rejected. These generators
 operate on typed declarations, never source-text macros. Ordinary generic
 functions still cannot inspect unknown fields of unconstrained parameters.
-Reflection uses the configured execution budgets and a dependency-depth limit.
+Reflection applies the configured step, allocation, and time budgets separately
+to each top-level schema, record generator, or function builder. Nested schema
+and type dependencies share that root's budget and dependency-depth limit;
+adding independent generators does not consume another generator's allowance.
+The allocation budget conservatively charges work within each root, rather than
+measuring total compiler memory. Timing counters still report project-wide work.
 
 ### Typed function builders
 

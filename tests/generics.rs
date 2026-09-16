@@ -1182,6 +1182,29 @@ fn main() -> i32 {
 }
 
 #[test]
+fn scales_independent_reflection_roots_without_raising_limits() {
+    let workspace = Workspace::new();
+    let fields = (0..16)
+        .map(|i| format!("field{i}: i32"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut source = String::new();
+    for module in 0..80 {
+        source.push_str(&format!("struct Source{module} {{ {fields} }} schema S{module} = reflect.fields(Source{module}); comptime struct R{module} = reflect.record(S{module});\n"));
+        for field in 0..16 {
+            source.push_str(&format!("comptime fn project{module}_{field}(value: &R{module}) -> i32 = reflect.project(S{module}, field{field});\n"));
+        }
+    }
+    source.push_str("fn main() -> i32 { return 42; }");
+    let output = workspace.compile(&source, "emit-c");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn resolves_nested_generator_dependencies_and_bounds_schema_copies() {
     let workspace = Workspace::new();
     let nested = workspace.compile("struct Seed { x: i32 } struct Source { inner: Generated } schema S = reflect.fields(Source); comptime struct Generated = reflect.record(reflect.fields(Seed)); comptime struct View = reflect.record(S); fn main() -> i32 { const value = new View { inner: new Generated { x: 42 } }; return value.inner.x; }", "emit-c");
@@ -1195,15 +1218,29 @@ fn resolves_nested_generator_dependencies_and_bounds_schema_copies() {
         .collect::<Vec<_>>()
         .join(", ");
     let source = workspace.0.join("large.zeo");
-    std::fs::write(&source, format!("struct Source {{ {fields} }} schema S = reflect.fields(Source); comptime struct A = reflect.record(S); comptime struct B = reflect.record(S); fn main() -> i32 {{ return 0; }}")).unwrap();
-    let limited = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let baseline = format!(
+        "struct Source {{ {fields} }} schema S = reflect.fields(Source); comptime struct A = reflect.record(S); comptime struct B = reflect.record(S); fn main() -> i32 {{ return 0; }}"
+    );
+    std::fs::write(&source, &baseline).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_zeo"));
+    command
         .arg("emit-c")
-        .arg(source)
+        .arg(&source)
         .arg("-o")
         .arg(workspace.0.join("large.c"))
-        .args(["--comptime-memory", "71680"])
-        .output()
-        .unwrap();
+        .args(["--comptime-memory", "64512"]);
+    let allowed = command.output().unwrap();
+    assert!(
+        allowed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&allowed.stderr)
+    );
+    std::fs::write(
+        &source,
+        format!("{baseline}\ncomptime fn total(value: &A) -> i32 = reflect.sum(S);\n"),
+    )
+    .unwrap();
+    let limited = command.output().unwrap();
     assert!(
         !limited.status.success()
             && String::from_utf8_lossy(&limited.stderr).contains("reflection execution limit"),

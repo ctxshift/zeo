@@ -27,6 +27,7 @@ struct Reflection {
     resolving: HashSet<(usize, String)>,
     resolved: HashSet<(usize, String)>,
     steps: u64,
+    root_steps: u64,
     start: std::time::Instant,
 }
 
@@ -43,6 +44,7 @@ pub fn expand(project: &Project) -> std::result::Result<(Project, Types), Failur
         resolving: HashSet::new(),
         resolved: HashSet::new(),
         steps: 0,
+        root_steps: 0,
         start: std::time::Instant::now(),
     };
     let mut local = HashSet::new();
@@ -72,12 +74,14 @@ pub fn expand(project: &Project) -> std::result::Result<(Project, Types), Failur
         );
     }
     for id in 0..reflection.schemas.len() {
+        reflection.begin_root();
         let file = reflection.schemas[id].0;
         reflection
             .schema(id)
             .map_err(|e| project.sources[file].diagnostic(e))?;
     }
     for id in 0..reflection.records.len() {
+        reflection.begin_root();
         let file = reflection.records[id].0;
         reflection
             .record(id)
@@ -86,6 +90,7 @@ pub fn expand(project: &Project) -> std::result::Result<(Project, Types), Failur
     for (file, source) in project.sources.iter().enumerate() {
         for (id, function) in source.unit.functions.iter().enumerate() {
             if function.generator.is_some() {
+                reflection.begin_root();
                 let mut function = function.clone();
                 reflection
                     .function(file, &mut function)
@@ -100,6 +105,12 @@ pub fn expand(project: &Project) -> std::result::Result<(Project, Types), Failur
 }
 
 impl Reflection {
+    fn begin_root(&mut self) {
+        // Nested schema and type dependencies share this root's budget.
+        self.root_steps = 0;
+        self.start = std::time::Instant::now();
+    }
+
     fn visible(
         &self,
         file: usize,
@@ -126,8 +137,10 @@ impl Reflection {
 
     fn charge(&mut self, count: u64, token: &Token) -> Result<()> {
         self.steps = self.steps.saturating_add(count);
-        if self.steps > crate::comptime::settings().steps
-            || self.steps.saturating_mul(1024) > crate::comptime::settings().memory
+        self.root_steps = self.root_steps.saturating_add(count);
+        // Conservative cumulative allocation charge per generator, not total RSS.
+        if self.root_steps > crate::comptime::settings().steps
+            || self.root_steps.saturating_mul(1024) > crate::comptime::settings().memory
             || self.active.len() >= 128
             || self.start.elapsed().as_millis()
                 >= u128::from(crate::comptime::settings().milliseconds)
