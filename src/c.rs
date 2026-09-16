@@ -13,6 +13,7 @@ pub struct Unit {
 #[derive(Default)]
 struct Features {
     tables: Vec<dynamic::Table>,
+    releases: std::collections::BTreeSet<usize>,
     memory: bool,
     indices: bool,
     floating: bool,
@@ -35,6 +36,7 @@ impl Features {
         let mut pending: Vec<_> = self.aggregates.iter().copied().collect();
         while let Some(key) = pending.pop() {
             let children: Vec<_> = match types.get(key) {
+                crate::aggregate::Shape::OwnedView(view) => vec![*view],
                 crate::aggregate::Shape::View(view) => view
                     .methods
                     .iter()
@@ -145,6 +147,7 @@ pub fn emit(
         emitter.line(if shared { "#if defined(_WIN32)\n#define ZEO_EXPORT __declspec(dllexport)\n#else\n#define ZEO_EXPORT __attribute__((visibility(\"default\")))\n#endif" } else { "#define ZEO_EXPORT" });
         for id in needed { emitter.line(&format!("{};", signature(&program.functions[id], separate))); }
         for table in &features.tables { emitter.view_table(table); }
+        for release in &features.releases { emitter.view_release_adapter(*release); }
         for &id in &members {
             let function = &program.functions[id];
             emitter.next = 0;
@@ -222,6 +225,25 @@ fn collect_expression(
 ) {
     features.observe(expression.ty);
     match &expression.kind {
+        E::OwnView {
+            data,
+            view,
+            methods,
+            release,
+        } => {
+            let table = dynamic::Table {
+                view: *view,
+                methods: methods.clone(),
+            };
+            if !features.tables.contains(&table) {
+                features.tables.push(table);
+            }
+            features.releases.insert(*release);
+            calls.insert(*release);
+            calls.extend(methods);
+            collect_expression(data, calls, features);
+        }
+        E::BorrowView(data) | E::ReleaseView(data) => collect_expression(data, calls, features),
         E::View { data, methods } => {
             let table = dynamic::Table {
                 view: expression.ty,
@@ -360,6 +382,10 @@ impl Emitter<'_> {
     fn definition(&mut self, definition: &crate::aggregate::Definition) {
         use crate::aggregate::Shape;
         let name = definition.key.c_name();
+        if let Shape::OwnedView(view) = &definition.shape {
+            self.line(&format!("typedef struct {{ void *data; void *slot; const {}_table *table; void (*release)(void *); }} {name};", c_type(*view)));
+            return;
+        }
         if let Shape::View(view) = &definition.shape {
             self.view_definition(&name, view);
             return;
@@ -449,7 +475,8 @@ impl Emitter<'_> {
             | Shape::Memory(_)
             | Shape::Object { .. }
             | Shape::Callback { .. }
-            | Shape::View(_) => unreachable!(),
+            | Shape::View(_)
+            | Shape::OwnedView(_) => unreachable!(),
             Shape::Enumeration { variants, .. } => {
                 self.line("uint32_t tag; union { unsigned char zeo_empty;");
                 for (tag, variant) in variants.iter().enumerate() {
@@ -587,6 +614,37 @@ impl Emitter<'_> {
 
     fn expression(&mut self, expression: &Expression) -> String {
         match &expression.kind {
+            E::OwnView {
+                data,
+                view,
+                methods,
+                release,
+            } => {
+                let value = self.expression(data);
+                let value = self.temporary(data.ty, &value);
+                let table = self.table_name(*view, methods);
+                let release = self.release_name(*release);
+                self.temporary(
+                    expression.ty,
+                    &format!(
+                        "{{ &{value}.slot->payload.value, {value}.slot, &{table}, {release} }}"
+                    ),
+                )
+            }
+            E::BorrowView(data) => {
+                let value = self.expression(data);
+                let value = self.temporary(data.ty, &value);
+                self.temporary(
+                    expression.ty,
+                    &format!("{{ {value}->data, {value}->table }}"),
+                )
+            }
+            E::ReleaseView(data) => {
+                let value = self.expression(data);
+                let value = self.temporary(data.ty, &value);
+                self.line(&format!("{value}.release({value}.slot);"));
+                String::new()
+            }
             E::View { data, methods } => {
                 let name = self.table_name(expression.ty, methods);
                 let data = self.expression(data);

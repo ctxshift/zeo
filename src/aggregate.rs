@@ -44,6 +44,7 @@ pub enum EnumerationKind {
 #[derive(Clone, Serialize, Deserialize)]
 pub enum Shape {
     View(crate::dynamic::View),
+    OwnedView(Type),
     Callback {
         parameters: Vec<Type>,
         result: Type,
@@ -166,6 +167,7 @@ impl Types {
                 Shape::Enumeration { .. } => "enum".into(),
                 Shape::Record { .. } => "record payload".into(),
                 Shape::Callback { .. } => "C callback".into(),
+                Shape::OwnedView(view) => format!("Owned{}", self.name(*view)),
                 Shape::View(view) => format!(
                     "{}<{}{}>",
                     if view.mutable { "ViewMut" } else { "View" },
@@ -425,7 +427,7 @@ impl Types {
         };
         match self.get(key) {
             Shape::Reference { .. } => true,
-            Shape::View(_) => true,
+            Shape::View(_) | Shape::OwnedView(_) => true,
             Shape::Callback { .. } => false,
             Shape::Memory(kind) => kind.borrows(),
             Shape::Object { kind, .. } => kind.owns(),
@@ -502,7 +504,7 @@ impl Types {
             TypeKind::Resolved(ty) => Ok(*ty),
             TypeKind::Name => self.named(project, file, token),
             TypeKind::Applied(arguments) => {
-                if matches!(token.text.as_str(), "View" | "ViewMut")
+                if matches!(token.text.as_str(), "View" | "ViewMut" | "OwnedView")
                     && Self::builtin_generic(project, file, &token.text)
                 {
                     return self.resolve_view(project, file, token, arguments);
@@ -837,6 +839,7 @@ impl Types {
                 | Shape::Memory(_)
                 | Shape::Callback { .. }
                 | Shape::View(_)
+                | Shape::OwnedView(_)
                 | Shape::Object { .. } => (0, None),
             },
             _ => (0, None),
@@ -861,12 +864,14 @@ impl Types {
             | Shape::Memory(_)
             | Shape::Object { .. }
             | Shape::Callback { .. }
-            | Shape::View(_) => false,
+            | Shape::View(_)
+            | Shape::OwnedView(_) => false,
         }
     }
 
     pub fn is_resource(&self, ty: Type) -> bool {
         matches!(ty, Type::Aggregate(key) if matches!(self.get(key), Shape::Record { resource: true, .. }))
+            || self.owned_view(ty).is_some()
             || self.memory_kind(ty).is_some_and(|kind| kind.owns())
             || self.object_parts(ty).is_some_and(|(kind, _)| kind.owns())
     }
@@ -887,6 +892,7 @@ impl Types {
             Shape::Reference { .. } => false,
             Shape::Callback { .. } => false,
             Shape::View(_) => false,
+            Shape::OwnedView(_) => true,
             Shape::Memory(kind) => kind.owns(),
             Shape::Object { kind, .. } => kind.owns(),
         }
@@ -905,6 +911,7 @@ impl Types {
             | Shape::Memory(_)
             | Shape::Callback { .. }
             | Shape::View(_)
+            | Shape::OwnedView(_)
             | Shape::Object { .. } => {
                 unreachable!()
             }

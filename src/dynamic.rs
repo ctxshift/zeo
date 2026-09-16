@@ -58,6 +58,20 @@ pub fn interface<'a>(
 }
 
 impl Types {
+    pub fn owned_view(&self, ty: Type) -> Option<Type> {
+        if let Type::Aggregate(key) = ty
+            && let Shape::OwnedView(view) = self.get(key)
+        {
+            Some(*view)
+        } else {
+            None
+        }
+    }
+    pub fn own_view(&mut self, view: Type) -> Type {
+        let shape = Shape::OwnedView(view);
+        self.insert(&serde_json::to_vec(&shape).unwrap(), shape)
+    }
+
     pub fn view(&self, ty: Type) -> Option<&View> {
         if let Type::Aggregate(key) = ty
             && let Shape::View(view) = self.get(key)
@@ -94,14 +108,19 @@ impl Types {
             .iter()
             .map(|a| self.resolve(project, file, a))
             .collect::<Result<Vec<_>>>()?;
-        self.runtime_view(
+        let view = self.runtime_view(
             project,
             owner,
             interface,
             associated,
             token.text == "ViewMut",
             token,
-        )
+        )?;
+        Ok(if token.text == "OwnedView" {
+            self.own_view(view)
+        } else {
+            view
+        })
     }
 
     pub fn runtime_view(
@@ -197,7 +216,7 @@ fn bind(
     associated: &[Type],
 ) -> bool {
     if matches!(ty.kind, TypeKind::Reference { .. })
-        || (matches!(ty.token.text.as_str(), "View" | "ViewMut")
+        || (matches!(ty.token.text.as_str(), "View" | "ViewMut" | "OwnedView")
             && Types::builtin_generic(project, file, &ty.token.text))
     {
         return false;

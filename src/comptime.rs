@@ -114,7 +114,10 @@ impl Evaluator<'_> {
 
     fn rewrite(&mut self, value: &mut Expression) -> Result<(), (usize, String)> {
         match &mut value.kind {
-            E::View { data, .. } => self.rewrite(data)?,
+            E::View { data, .. }
+            | E::OwnView { data, .. }
+            | E::BorrowView(data)
+            | E::ReleaseView(data) => self.rewrite(data)?,
             E::DynamicCall {
                 view, arguments, ..
             } => {

@@ -1181,8 +1181,16 @@ impl Parser {
         let token = self.take();
         let mut expression = match token.text.as_str() {
             "dyn" => {
+                let owned = self.at("own");
+                if owned {
+                    self.take();
+                }
                 let mut interface = self.path()?;
-                interface.text = format!("$view.{}", interface.text);
+                interface.text = format!(
+                    "${}.{}",
+                    if owned { "owner_view" } else { "view" },
+                    interface.text
+                );
                 self.expect("(")?;
                 let value = self.expression(0)?;
                 self.expect(")")?;

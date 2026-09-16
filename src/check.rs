@@ -143,6 +143,14 @@ pub enum ExpressionKind {
         data: Box<Expression>,
         methods: Vec<usize>,
     },
+    OwnView {
+        data: Box<Expression>,
+        view: Type,
+        methods: Vec<usize>,
+        release: usize,
+    },
+    BorrowView(Box<Expression>),
+    ReleaseView(Box<Expression>),
     DynamicCall {
         view: Box<Expression>,
         slot: usize,
@@ -1193,6 +1201,26 @@ impl Checker<'_> {
     ) -> Result<Expression> {
         let offset = value.token.offset;
         if let E::Call(callee, arguments) = &value.kind {
+            if let Some(interface) = callee.token.text.strip_prefix("$owner_view.") {
+                return self.owned_dynamic_view(
+                    &Token {
+                        text: interface.into(),
+                        ..callee.token.clone()
+                    },
+                    arguments,
+                );
+            }
+            if let Some(operation) = callee.token.text.strip_prefix("view.")
+                && crate::aggregate::Types::builtin_generic(self.project, self.file, "view")
+                && self
+                    .lookup(&Token {
+                        text: "view".into(),
+                        ..callee.token.clone()
+                    })
+                    .is_none()
+            {
+                return self.owned_view_operation(operation, arguments, &callee.token);
+            }
             if let Some(interface) = callee.token.text.strip_prefix("$view.") {
                 return self.dynamic_view(
                     &Token {

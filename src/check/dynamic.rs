@@ -19,43 +19,7 @@ impl Checker<'_> {
                 "dyn requires a shared or exclusive checked reference",
             )
         })?;
-        let (owner, interface) = crate::dynamic::interface(self.project, self.file, name)?;
-        let implementation = self.project.sources[self.file]
-            .unit
-            .runtime_implementations
-            .iter()
-            .find(|implementation| {
-                implementation.interface_file == owner
-                    && implementation.interface_name == interface.name.text
-                    && implementation.concrete == concrete
-            })
-            .ok_or_else(|| {
-                Diagnostic::new(name.offset, "type does not implement the runtime interface")
-            })?;
-        let ty = self.types.runtime_view(
-            self.project,
-            owner,
-            interface,
-            implementation.associated.clone(),
-            mutable,
-            name,
-        )?;
-        let methods = self
-            .types
-            .view(ty)
-            .unwrap()
-            .methods
-            .iter()
-            .map(|method| {
-                let target = &implementation.methods[&method.name];
-                self.signatures
-                    .get(&target.1)
-                    .map(|signature| signature.id)
-                    .ok_or_else(|| {
-                        Diagnostic::new(name.offset, "runtime implementation method is unavailable")
-                    })
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let (ty, methods, _) = self.resolve_runtime_view(name, concrete, mutable)?;
         let loan = self
             .reference_origin(&data)
             .ok_or_else(|| Diagnostic::new(name.offset, "runtime view needs a live borrow"))?;
@@ -127,5 +91,157 @@ impl Checker<'_> {
                 arguments: checked,
             },
         }))
+    }
+}
+
+impl Checker<'_> {
+    pub(super) fn owned_dynamic_view(
+        &mut self,
+        name: &Token,
+        arguments: &[syntax::Expression],
+    ) -> Result<Expression> {
+        let [argument] = arguments else {
+            return Err(Diagnostic::new(
+                name.offset,
+                "dyn own requires one moved RegionOwner",
+            ));
+        };
+        let data = self.expression(argument)?;
+        let Some((crate::memory::objects::Kind::Owner, concrete)) =
+            self.types.object_parts(data.ty)
+        else {
+            return Err(Diagnostic::new(
+                name.offset,
+                "dyn own requires explicit RegionOwner storage",
+            ));
+        };
+        let (view, methods, release) = self.resolve_runtime_view(name, concrete, false)?;
+        let release = release.ok_or_else(|| {
+            Diagnostic::new(
+                name.offset,
+                "owned interface requires release(value: Self) -> void",
+            )
+        })?;
+        let ty = self.types.own_view(view);
+        let loan = self
+            .reference_origin(&data)
+            .ok_or_else(|| Diagnostic::new(name.offset, "owned view requires live storage"))?;
+        Ok(self.attach_loan(
+            Expression {
+                ty,
+                kind: ExpressionKind::OwnView {
+                    data: Box::new(data),
+                    view,
+                    methods,
+                    release,
+                },
+            },
+            loan,
+        ))
+    }
+
+    pub(super) fn owned_view_operation(
+        &mut self,
+        operation: &str,
+        arguments: &[syntax::Expression],
+        token: &Token,
+    ) -> Result<Expression> {
+        let [argument] = arguments else {
+            return Err(Diagnostic::new(
+                token.offset,
+                "view operation requires one argument",
+            ));
+        };
+        let value = self.expression(argument)?;
+        match operation {
+            "release" if self.types.owned_view(value.ty).is_some() => Ok(Expression {
+                ty: Type::Void,
+                kind: ExpressionKind::ReleaseView(Box::new(value)),
+            }),
+            "borrow" => {
+                let Some((owner, false)) = self.types.reference_parts(value.ty) else {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        "view.borrow requires a shared OwnedView reference",
+                    ));
+                };
+                let ty = self.types.owned_view(owner).ok_or_else(|| {
+                    Diagnostic::new(token.offset, "view.borrow requires an OwnedView")
+                })?;
+                let mut loan = self.reference_origin(&value).ok_or_else(|| {
+                    Diagnostic::new(token.offset, "view.borrow requires a live owner")
+                })?;
+                for origin in &mut loan.origins {
+                    origin.opaque = true;
+                }
+                Ok(self.attach_loan(
+                    Expression {
+                        ty,
+                        kind: ExpressionKind::BorrowView(Box::new(value)),
+                    },
+                    loan,
+                ))
+            }
+            _ => Err(Diagnostic::new(
+                token.offset,
+                "unsupported owned view operation or operand",
+            )),
+        }
+    }
+}
+
+impl Checker<'_> {
+    fn resolve_runtime_view(
+        &mut self,
+        name: &Token,
+        concrete: Type,
+        mutable: bool,
+    ) -> Result<(Type, Vec<usize>, Option<usize>)> {
+        let (owner, interface) = crate::dynamic::interface(self.project, self.file, name)?;
+        let implementation = self.project.sources[self.file]
+            .unit
+            .runtime_implementations
+            .iter()
+            .find(|implementation| {
+                implementation.interface_file == owner
+                    && implementation.interface_name == interface.name.text
+                    && implementation.concrete == concrete
+            })
+            .ok_or_else(|| {
+                Diagnostic::new(name.offset, "type does not implement the runtime interface")
+            })?;
+        let ty = self.types.runtime_view(
+            self.project,
+            owner,
+            interface,
+            implementation.associated.clone(),
+            mutable,
+            name,
+        )?;
+        let methods = self
+            .types
+            .view(ty)
+            .unwrap()
+            .methods
+            .iter()
+            .map(|method| {
+                let target = &implementation.methods[&method.name];
+                self.signatures
+                    .get(&target.1)
+                    .map(|signature| signature.id)
+                    .ok_or_else(|| {
+                        Diagnostic::new(name.offset, "runtime implementation method is unavailable")
+                    })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let release = implementation
+            .methods
+            .get("release")
+            .and_then(|target| self.signatures.get(&target.1))
+            .filter(|signature| {
+                signature.parameters == [concrete] && signature.result == Type::Void
+            })
+            .map(|signature| signature.id);
+        Ok((ty, methods, release))
     }
 }

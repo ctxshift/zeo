@@ -96,3 +96,26 @@ impl Emitter<'_> {
         ));
     }
 }
+
+impl Emitter<'_> {
+    pub(super) fn release_name(&self, release: usize) -> String {
+        format!(
+            "zeo_release_{}",
+            crate::fingerprint::bytes(self.program.functions[release].symbol.as_bytes())
+        )
+    }
+    pub(super) fn view_release_adapter(&mut self, release: usize) {
+        let function = &self.program.functions[release];
+        let element = function.parameters[0].1;
+        let storage = c_type(self.program.types.object_storage(element));
+        self.line(&format!(
+            "static void {}(void *zeo_slot) {{",
+            self.release_name(release)
+        ));
+        self.line(&format!("{storage} *slot = ({storage} *)zeo_slot;"));
+        self.line(&format!("{} value = slot->payload.value;", c_type(element)));
+        self.line("slot->used = false; slot->payload.vacant = 0;");
+        self.line(&format!("{}(value);", function.symbol));
+        self.line("}");
+    }
+}

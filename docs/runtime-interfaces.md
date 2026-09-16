@@ -80,3 +80,41 @@ and cannot cross the explicit C ABI boundary.
 
 Borrowing an existing value does not create an owner. Owned erased storage and
 its allocator/release contract are a separate operation.
+
+## Owned interfaces in caller storage
+
+`dyn own Interface(move owner)` consumes a `RegionOwner<T>` and produces an
+`OwnedView<Interface, AssociatedTypes...>`. Allocate a typed slot explicitly with
+`region.reserve_owner` and initialize it with `region.place` first. Erasure itself
+allocates nothing. The interface must declare `fn release(value: Self) -> void`;
+its checked implementation must discharge the concrete resource obligations.
+
+Use `view.borrow(&owner)` to create a shared `View`, then
+`view.release(move owner)` to consume the owner, return its slot, and run that
+concrete release implementation. The release operation is explicit: there is no
+implicit destructor. `defer` and `errdefer` can schedule it, with ordinary scope
+and ownership checks. A deferred release must not remain active across a later
+error exit after the owner has already moved; scope it around the operation it
+protects.
+
+`OwnedView<'storage, Interface, AssociatedTypes...>` retains the storage lifetime
+through moves and `Result` values. It cannot be copied, dropped unreleased, or
+released while a borrowed view remains live. The region cannot be reset or ended
+while its owners remain live. Returning an owner requires the same declared
+input lifetime relationship as other owning region handles. Keep a shared region
+capability when making several allocating calls; returned lifetimes conservatively
+cover the inputs, without promising disjoint storage across arbitrary functions.
+
+The current representation contains four pointers: data, concrete slot, immutable
+method table, and release adapter. The adapter knows the concrete slot layout and
+release implementation; the owner keeps the region storage alive. This is a native
+compiler-controlled representation. Borrowing copies only the two-pointer view.
+The initial API supports typed caller-supplied region storage and shared owner
+borrows; general allocator-backed erasure and exclusive owner views are not yet
+implemented.
+
+[The owned-interface example](../examples/owned_interfaces.zeo) selects between
+two concrete resources, passes owners through `Result`, recovers capacity after
+failure, borrows both without allocation, and explicitly releases them. The native
+fixture also rejects copies, missing cleanup, and releases/reset during live
+borrows. No runtime throughput claim is made.

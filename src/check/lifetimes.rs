@@ -24,7 +24,7 @@ pub(super) fn lifetime<'a>(
     file: usize,
     ty: &'a crate::syntax::TypeExpr,
 ) -> Result<Option<LifetimeUse<'a>>> {
-    if matches!(ty.token.text.as_str(), "View" | "ViewMut")
+    if matches!(ty.token.text.as_str(), "View" | "ViewMut" | "OwnedView")
         && Types::builtin_generic(project, file, &ty.token.text)
     {
         return Ok(Some(if let TypeKind::Applied(arguments) = &ty.kind {

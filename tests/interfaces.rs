@@ -323,3 +323,79 @@ fn respects_user_types_shadowing_view_names() {
     "#,
     );
 }
+
+#[test]
+fn owns_runtime_interfaces_in_explicit_storage_and_cleans_result_paths() {
+    let work = Workspace::new();
+    let source = include_str!("../examples/owned_interfaces.zeo");
+    work.run(source);
+    let output = work.command(source, false);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let c = std::fs::read_to_string(work.0.join("output.c")).unwrap();
+    assert!(c.contains(".release("));
+    assert!(c.contains("(*release)(void *)"));
+    assert!(!c.contains("malloc("));
+    assert!(!c.contains("zeo_fixed_allocate("));
+}
+
+#[test]
+fn rejects_erased_owner_copies_drops_and_live_borrow_release() {
+    let original = include_str!("../examples/owned_interfaces.zeo");
+    let cases = [
+        (
+            original.replace(
+                "const one = view.borrow(&first);",
+                "const copied = first; const one = view.borrow(&first);",
+            ),
+            "move",
+        ),
+        (
+            original.replace("\n        view.release(move first);", ""),
+            "resource",
+        ),
+        (
+            original.replace(
+                "answer = one.read() + two.read();",
+                "view.release(move first); answer = one.read() + two.read();",
+            ),
+            "borrow",
+        ),
+        (
+            original.replace(
+                "const one = view.borrow(&first);",
+                "region.reset(&mut a); const one = view.borrow(&first);",
+            ),
+            "borrow",
+        ),
+        (
+            original.replace("errdefer view.release(move owner);", ""),
+            "resource",
+        ),
+        (
+            original.replace(
+                "fn release(value: Self) -> void",
+                "fn finish(value: Self) -> void",
+            ),
+            "requires release",
+        ),
+        (
+            original.replace(
+                "const one = view.borrow(&first);",
+                "const invalid = dyn own Reader(&first); const one = view.borrow(&first);",
+            ),
+            "RegionOwner",
+        ),
+    ];
+    for (source, message) in cases {
+        let output = Workspace::new().command(&source, false);
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && diagnostic.contains(message),
+            "expected {message}: {diagnostic}"
+        );
+    }
+}

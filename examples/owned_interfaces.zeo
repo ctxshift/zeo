@@ -1,0 +1,73 @@
+interface Reader {
+    type Output;
+    fn read(value: &Self) -> Self.Output;
+    fn release(value: Self) -> void;
+}
+resource struct First { value: i32 }
+resource struct Second { value: i32 }
+impl Reader for First {
+    type Output = i32;
+    fn read(value: &Self) -> i32 { return (*value).value; }
+    fn release(value: Self) -> void { unsafe { ownership.assume_released(move value); } }
+}
+impl Reader for Second {
+    type Output = i32;
+    fn read(value: &Self) -> i32 { return (*value).value + 1; }
+    fn release(value: Self) -> void { unsafe { ownership.assume_released(move value); } }
+}
+fn prepare<'a>(first: bool, a: &'a OwnerRegion<First>, b: &'a OwnerRegion<Second>)
+    -> Result<OwnedView<'a, Reader, i32>, AllocError> {
+    if first {
+        const slot = try region.reserve_owner(a);
+        return Result.Ok(dyn own Reader(region.place(move slot, new First { value: 20 })));
+    }
+    const slot = try region.reserve_owner(b);
+    return Result.Ok(dyn own Reader(region.place(move slot, new Second { value: 21 })));
+}
+fn fail_after_owner<'a>(a: &'a OwnerRegion<First>, b: &'a OwnerRegion<Second>) -> Result<i32, AllocError> {
+    const owner = try prepare(true, a, b);
+    errdefer view.release(move owner);
+    // A one-slot region is full. The failure must release the erased owner.
+    const extra = try prepare(true, a, b);
+    view.release(move extra);
+    view.release(move owner);
+    return Result.Ok(1);
+}
+fn scenario() -> Result<i32, AllocError> {
+    var first_storage = [region.storage(First); 1];
+    var second_storage = [region.storage(Second); 1];
+    var first_arena = arena.owners(&mut first_storage);
+    defer arena.end(move first_arena);
+    var second_arena = arena.owners(&mut second_storage);
+    defer arena.end(move second_arena);
+    var a = arena.begin(&mut first_arena);
+    defer region.end(move a);
+    var b = arena.begin(&mut second_arena);
+    defer region.end(move b);
+    const a_ref = &a;
+    const b_ref = &b;
+    match fail_after_owner(a_ref, b_ref) {
+        Result.Ok(unexpected) => { return Result.Ok(1); }
+        Result.Err(error) => {}
+    }
+    var answer: i32;
+    {
+        const first = try prepare(true, a_ref, b_ref);
+        errdefer view.release(move first);
+        const second = try prepare(false, a_ref, b_ref);
+        const one = view.borrow(&first);
+        const two = view.borrow(&second);
+        answer = one.read() + two.read();
+        view.release(move first);
+        view.release(move second);
+    }
+    // Both release capabilities return their concrete slots to their regions.
+    const again = try prepare(true, a_ref, b_ref);
+    view.release(move again);
+    const other = try prepare(false, a_ref, b_ref);
+    view.release(move other);
+    return Result.Ok(answer);
+}
+fn main() -> i32 {
+    match scenario() { Result.Ok(value) => { return value; } Result.Err(error) => { return 2; } }
+}
