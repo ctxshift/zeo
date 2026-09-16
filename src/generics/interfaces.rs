@@ -620,6 +620,7 @@ fn constant_function(
     value: Option<Expression>,
 ) -> Function {
     Function {
+        asynchronous: false,
         boundary: None,
         name: renamed(token, name.into()),
         visibility: Visibility::Public,

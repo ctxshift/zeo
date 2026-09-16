@@ -1,0 +1,204 @@
+use super::*;
+use crate::tasks::{Kind, Operation as Op};
+impl Checker<'_> {
+    pub(super) fn task_value(
+        &mut self,
+        ty: Type,
+        function: usize,
+        arguments: Vec<Expression>,
+    ) -> Result<Expression> {
+        let loans = arguments
+            .iter()
+            .filter_map(|a| self.reference_origin(a))
+            .collect();
+        let value = Expression {
+            ty,
+            kind: ExpressionKind::TaskCreate(function, arguments),
+        };
+        if self.types.carries_borrow(ty) {
+            let loan = self.combine_loans(loans, false);
+            Ok(self.attach_loan(value, loan))
+        } else {
+            Ok(value)
+        }
+    }
+    pub(super) fn await_task(
+        &mut self,
+        inner: &syntax::Expression,
+        token: &Token,
+    ) -> Result<Expression> {
+        if self.in_deferred {
+            return Err(Diagnostic::new(
+                token.offset,
+                "deferred cleanup cannot suspend; await shutdown explicitly",
+            ));
+        }
+        if !self.asynchronous {
+            return Err(Diagnostic::new(
+                token.offset,
+                "await requires an async function; use task.run with explicit storage at a synchronous boundary",
+            ));
+        }
+        if let E::Call(callee, args) = &inner.kind
+            && callee.token.text == "task.suspend"
+            && args.is_empty()
+            && crate::aggregate::Types::builtin_generic(self.project, self.file, "task")
+            && self
+                .lookup(&Token {
+                    text: "task".into(),
+                    ..callee.token.clone()
+                })
+                .is_none()
+        {
+            return Ok(Expression {
+                ty: Type::Void,
+                kind: ExpressionKind::Yield,
+            });
+        }
+        let value = self.expression(inner)?;
+        let (kind, task) = self
+            .types
+            .task(value.ty)
+            .ok_or_else(|| Diagnostic::new(token.offset, "await requires a task value"))?;
+        if kind != Kind::Value {
+            return Err(Diagnostic::new(
+                token.offset,
+                "await requires an unstarted child task",
+            ));
+        }
+        Ok(Expression {
+            ty: task.result,
+            kind: ExpressionKind::Await(Box::new(value)),
+        })
+    }
+    pub(super) fn task_operation(
+        &mut self,
+        name: &str,
+        arguments: &[syntax::Expression],
+        token: &Token,
+    ) -> Result<Expression> {
+        if self.in_deferred && matches!(name, "run" | "poll" | "start") {
+            return Err(Diagnostic::new(
+                token.offset,
+                "deferred cleanup cannot drive task completion",
+            ));
+        }
+        let arity = if name == "start" { 2 } else { 1 };
+        if arguments.len() != arity {
+            return Err(Diagnostic::new(
+                token.offset,
+                "wrong task operation argument count",
+            ));
+        }
+        if name == "storage" {
+            if !matches!(arguments[0].kind, E::Name) {
+                return Err(Diagnostic::new(
+                    token.offset,
+                    "task.storage requires an async function name",
+                ));
+            }
+            let root = Token {
+                text: arguments[0].token.text.split('.').next().unwrap().into(),
+                ..arguments[0].token.clone()
+            };
+            if self.lookup(&root).is_some() {
+                return Err(Diagnostic::new(
+                    token.offset,
+                    "task.storage requires an unshadowed async function",
+                ));
+            }
+            let ty = self.types.task_type(
+                self.project,
+                self.file,
+                &arguments[0].token,
+                Kind::Storage,
+            )?;
+            return Ok(Expression {
+                ty,
+                kind: ExpressionKind::Task(Op::Storage, vec![]),
+            });
+        }
+        let first = self.expression(&arguments[0])?;
+        let mut values = vec![first];
+        let (op, ty) = match name {
+            "start" => {
+                let Some((storage, true)) = self.types.reference_parts(values[0].ty) else {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        "task.start requires exclusive caller-owned storage",
+                    ));
+                };
+                let Some((Kind::Storage, task)) = self.types.task(storage) else {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        "task.start requires task storage",
+                    ));
+                };
+                let task = task.clone();
+                let expected = self.types.task_kind(Kind::Value, task.clone());
+                let value = self.expression_with(&arguments[1], Some(expected))?;
+                self.require(value.ty, expected, arguments[1].span())?;
+                values.push(value);
+                (Op::Start, self.types.task_kind(Kind::Running, task))
+            }
+            "poll" => {
+                let Some((handle, false)) = self.types.reference_parts(values[0].ty) else {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        "task.poll requires a shared running handle reference",
+                    ));
+                };
+                if !matches!(self.types.task(handle), Some((Kind::Running, _))) {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        "task.poll requires a running task",
+                    ));
+                }
+                (Op::Poll, Type::Bool)
+            }
+            "run" => {
+                let Some((Kind::Running, task)) = self.types.task(values[0].ty) else {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        "task.run requires a moved running task",
+                    ));
+                };
+                (Op::Run, task.result)
+            }
+            "discard" => {
+                let Some((Kind::Value, task)) = self.types.task(values[0].ty) else {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        "only unstarted tasks may be discarded",
+                    ));
+                };
+                if task
+                    .parameters
+                    .iter()
+                    .any(|t| self.types.owns_resources(*t))
+                {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        "cannot discard owning task captures; execute their explicit cleanup",
+                    ));
+                }
+                (Op::Discard, Type::Void)
+            }
+            _ => return Err(Diagnostic::new(token.offset, "unknown task operation")),
+        };
+        let loans = values
+            .iter()
+            .filter_map(|v| self.reference_origin(v))
+            .collect();
+        let value = Expression {
+            ty,
+            kind: ExpressionKind::Task(op, values),
+        };
+        if self.types.carries_borrow(ty) {
+            let loan = self.combine_loans(loans, true);
+            Ok(self.attach_loan(value, loan))
+        } else {
+            Ok(value)
+        }
+    }
+}

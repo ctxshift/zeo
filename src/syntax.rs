@@ -11,6 +11,7 @@ pub struct Token {
 
 #[derive(Clone)]
 pub struct Function {
+    pub asynchronous: bool,
     pub boundary: Option<Boundary>,
     pub name: Token,
     pub visibility: Visibility,
@@ -513,6 +514,12 @@ pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
                     } else if parser.at("const") {
                         constants.push(parser.associated_constant(false)?);
                     } else {
+                        if parser.at("async") {
+                            return Err(Diagnostic::new(
+                                parser.tokens[parser.index].offset,
+                                "async interface implementations require an explicit task-storage contract and are not supported yet",
+                            ));
+                        }
                         methods.push(parser.function(Visibility::Module, false, false)?);
                     }
                 }
@@ -712,6 +719,10 @@ impl Parser {
         requirement: bool,
         generated: bool,
     ) -> Result<Function> {
+        let asynchronous = self.at("async");
+        if asynchronous {
+            self.take();
+        }
         self.expect("fn")?;
         let name = self.name()?;
         let mut lifetimes = Vec::new();
@@ -747,6 +758,12 @@ impl Parser {
                 }
                 self.expect(",")?;
             }
+        }
+        if asynchronous && (requirement || !generics.is_empty()) {
+            return Err(Diagnostic::new(
+                name.offset,
+                "async functions currently require concrete standalone signatures",
+            ));
         }
         self.expect("(")?;
         let mut parameters = Vec::new();
@@ -792,6 +809,7 @@ impl Parser {
             self.block()?
         };
         Ok(Function {
+            asynchronous,
             boundary: None,
             name,
             visibility,

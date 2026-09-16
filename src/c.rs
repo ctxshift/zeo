@@ -2,6 +2,7 @@ use crate::check::{Expression, ExpressionKind as E, Function, Program, Statement
 mod dynamic;
 mod memory;
 mod region_owners;
+mod tasks;
 
 pub struct Unit {
     pub identity: String,
@@ -12,6 +13,7 @@ pub struct Unit {
 
 #[derive(Default)]
 struct Features {
+    frames: std::collections::BTreeSet<usize>,
     tables: Vec<dynamic::Table>,
     releases: std::collections::BTreeSet<usize>,
     memory: bool,
@@ -36,6 +38,12 @@ impl Features {
         let mut pending: Vec<_> = self.aggregates.iter().copied().collect();
         while let Some(key) = pending.pop() {
             let children: Vec<_> = match types.get(key) {
+                crate::aggregate::Shape::Task { task, .. } => task
+                    .parameters
+                    .iter()
+                    .copied()
+                    .chain([task.result])
+                    .collect(),
                 crate::aggregate::Shape::Closure(c) => c.captures.clone(),
                 crate::aggregate::Shape::OwnedView(view) => vec![*view],
                 crate::aggregate::Shape::View(view) => view
@@ -87,7 +95,8 @@ pub fn emit(
     project: &crate::project::Project,
     runtime_checks: bool,
     artifacts: bool,
-) -> Vec<Unit> {
+) -> Result<Vec<Unit>, crate::diagnostics::Failure> {
+    let frames = tasks::frames(program, runtime_checks);
     let separate = artifacts
         && program
             .functions
@@ -129,13 +138,14 @@ pub fn emit(
             .collect()
     };
     groups.into_iter().map(|(file, members)| {
-        let mut emitter = Emitter { output: String::from("#include <stdbool.h>\n#include <stdint.h>\n#include <limits.h>\n_Static_assert(INT_MAX >= INT32_MAX, \"host requires at least 32-bit int\");\n"), next: 0, program, mapping: String::new(), runtime_checks };
+        let mut emitter = Emitter { output: String::from("#include <stdbool.h>\n#include <stdint.h>\n#include <limits.h>\n_Static_assert(INT_MAX >= INT32_MAX, \"host requires at least 32-bit int\");\n"), next: 0, program, mapping: String::new(), runtime_checks, task_state: None };
         let mut needed = std::collections::BTreeSet::new();
         let mut features = Features::default();
         emitter.output.push_str(&crate::arithmetic::integer::helpers(runtime_checks));
         for &id in &members {
             let function = &program.functions[id];
             needed.insert(id);
+            if function.task.is_some() { features.frames.insert(id); }
             collect_statements(&function.body, &mut needed, &mut features);
         }
         let mut needed: Vec<_> = needed.into_iter().collect();
@@ -143,9 +153,11 @@ pub fn emit(
         for &id in &needed {
             let function = &program.functions[id];
             features.observe(function.result);
+            if let Some(task) = function.task {features.observe(task);}
             for (_, ty) in &function.parameters { features.observe(*ty); }
         }
         features.expand(&program.types);
+        tasks::expand_frames(&mut features, program, &frames);
         if features.indices {
             emitter.line(&format!("_Static_assert(sizeof(uintptr_t) * CHAR_BIT == {}, \"unsupported C target index width: selected Zeo and C target must agree\");", crate::comptime::settings().pointer_bits));
         }
@@ -153,12 +165,11 @@ pub fn emit(
         if features.conversions { emitter.output.push_str(crate::arithmetic::convert::helpers()); if features.floating { emitter.output.push_str(crate::arithmetic::convert::float_helpers()); } }
         if features.bounds && runtime_checks { emitter.line("static inline void zeo_bounds_failure(void) { fputs(\"Zeo panic: array index out of bounds\\n\", stderr); fflush(stderr); _Exit(101); }"); }
         if features.memory { emitter.output.push_str(include_str!("runtime/memory.c")); }
-        for definition in &program.types.definitions {
-            if features.aggregates.contains(&definition.key) { emitter.definition(definition); }
-        }
+        emitter.task_definitions(&features, &frames).map_err(|id| project.sources[program.functions[id].file].diagnostic(crate::syntax::Diagnostic::new(program.functions[id].offset,"recursive caller-owned async frames require an explicit indirection and are not supported")))?;
         let shared = project.kind == crate::config::ArtifactKind::SharedLibrary;
         emitter.line(if shared { "#if defined(_WIN32)\n#define ZEO_EXPORT __declspec(dllexport)\n#else\n#define ZEO_EXPORT __attribute__((visibility(\"default\")))\n#endif" } else { "#define ZEO_EXPORT" });
         for id in needed { emitter.line(&format!("{};", signature(&program.functions[id], separate || cross_unit.contains(&id)))); }
+        for &id in &features.frames { emitter.line(&format!("bool {}_poll({}_frame *zeo_frame);", program.functions[id].symbol, program.functions[id].symbol)); }
         for table in &features.tables { emitter.view_table(table); }
         for release in &features.releases { emitter.view_release_adapter(*release); }
         for &id in &members {
@@ -177,15 +188,16 @@ pub fn emit(
             for (_, ty) in &function.parameters { function_features.observe(*ty); }
             function_features.expand(&program.types);
             if function_features.floating { emitter.line("zeo_float_environment();"); }
-            emitter.statements(&function.body);
+            if function.task.is_some() { emitter.task_constructor(function); } else { emitter.statements(&function.body); }
             emitter.line("}");
+            if let Some(frame) = frames.get(&id) { emitter.output.push_str(&frame.code); }
         }
         if let Some(main) = program.main && members.contains(&main) {
             emitter.mapping = "#line 1 \"<zeo-generated>\"\n".into();
             emitter.line(&format!("int main(void) {{ return (int){}(); }}", program.functions[main].symbol));
         }
         let identity = if separate { format!("{}#{}", project.sources[file].logical, program.functions[members[0]].symbol) } else { project.sources[file].logical.clone() };
-        Unit { identity, specialization: separate && program.functions[members[0]].specialization, code: emitter.output, floating: features.floating }
+        Ok(Unit { identity, specialization: separate && program.functions[members[0]].specialization, code: emitter.output, floating: features.floating })
     }).collect()
 }
 
@@ -306,13 +318,13 @@ fn collect_expression(
             collect_expression(base, calls, features);
             collect_expression(index, calls, features);
         }
-        E::Call(id, args) => {
+        E::TaskCreate(id, args) | E::Call(id, args) => {
             calls.insert(*id);
             for arg in args {
                 collect_expression(arg, calls, features);
             }
         }
-        E::Numeric(_, args) => {
+        E::Task(_, args) | E::Numeric(_, args) => {
             for arg in args {
                 collect_expression(arg, calls, features);
             }
@@ -321,7 +333,8 @@ fn collect_expression(
             features.conversions = true;
             collect_expression(value, calls, features);
         }
-        E::Not(value)
+        E::Await(value)
+        | E::Not(value)
         | E::Reference(value, _)
         | E::Discard(value)
         | E::Unary(_, value)
@@ -385,7 +398,7 @@ fn signature(function: &Function, separate: bool) -> String {
         } else {
             ""
         },
-        c_type(function.result),
+        c_type(function.task.unwrap_or(function.result)),
         function.symbol
     )
 }
@@ -396,6 +409,7 @@ struct Emitter<'a> {
     next: usize,
     mapping: String,
     runtime_checks: bool,
+    task_state: Option<tasks::State>,
 }
 
 impl Emitter<'_> {
@@ -411,6 +425,10 @@ impl Emitter<'_> {
     fn definition(&mut self, definition: &crate::aggregate::Definition) {
         use crate::aggregate::Shape;
         let name = definition.key.c_name();
+        if let Shape::Task { kind, task } = &definition.shape {
+            self.task_definition(&name, *kind, task);
+            return;
+        }
         if let Shape::Closure(closure) = &definition.shape {
             let fields = if closure.captures.is_empty() {
                 "unsigned char empty;".into()
@@ -521,7 +539,8 @@ impl Emitter<'_> {
             | Shape::Callback { .. }
             | Shape::View(_)
             | Shape::OwnedView(_)
-            | Shape::Closure(_) => unreachable!(),
+            | Shape::Closure(_)
+            | Shape::Task { .. } => unreachable!(),
             Shape::Enumeration { variants, .. } => {
                 self.line("uint32_t tag; union { unsigned char zeo_empty;");
                 for (tag, variant) in variants.iter().enumerate() {
@@ -541,8 +560,13 @@ impl Emitter<'_> {
     fn storage(&mut self, ty: Type) -> String {
         let name = format!("zeo_t{}", self.next);
         self.next += 1;
-        self.line(&format!("{} {name};", c_type(ty)));
-        name
+        if let Some(state) = &mut self.task_state {
+            state.fields.push((c_type(ty), name.clone()));
+            format!("zeo_frame->{name}")
+        } else {
+            self.line(&format!("{} {name};", c_type(ty)));
+            name
+        }
     }
     fn line(&mut self, text: &str) {
         self.output.push_str(&self.mapping);
@@ -557,8 +581,20 @@ impl Emitter<'_> {
     fn temporary_c(&mut self, ty: &str, value: &str) -> String {
         let name = format!("zeo_t{}", self.next);
         self.next += 1;
-        self.line(&format!("{ty} {name} = {value};"));
-        name
+        if let Some(state) = &mut self.task_state {
+            state.fields.push((ty.into(), name.clone()));
+            let name = format!("zeo_frame->{name}");
+            let value = if value.starts_with('{') {
+                format!("({ty}){value}")
+            } else {
+                value.into()
+            };
+            self.line(&format!("{name} = {value};"));
+            name
+        } else {
+            self.line(&format!("{ty} {name} = {value};"));
+            name
+        }
     }
 
     fn statements(&mut self, statements: &[S]) {
@@ -566,9 +602,9 @@ impl Emitter<'_> {
             match statement {
                 S::Local(id, value) => {
                     let expression = self.expression(value);
-                    self.line(&format!("{} zeo_v{id} = {expression};", c_type(value.ty)));
+                    self.local(*id, value.ty, Some(&expression));
                 }
-                S::Uninitialized(id, ty) => self.line(&format!("{} zeo_v{id};", c_type(*ty))),
+                S::Uninitialized(id, ty) => self.local(*id, *ty, None),
                 S::Return { value, cleanup } => {
                     let mut expression = value
                         .as_ref()
@@ -594,7 +630,7 @@ impl Emitter<'_> {
                     } else {
                         self.statements(&cleanup.normal);
                     }
-                    self.line(&format!("return {expression};"));
+                    self.finish_task_or_return(&expression);
                 }
                 S::If(condition, yes, no) => {
                     let condition = self.expression(condition);
@@ -635,11 +671,11 @@ impl Emitter<'_> {
                         );
                         self.line(&format!("if ({condition}) {{"));
                         for (id, field, ty) in &arm.bindings {
-                            self.line(&format!(
-                                "{} zeo_v{id} = {subject}.payload.v{}.f{field};",
-                                c_type(*ty),
-                                arm.tag.unwrap()
-                            ));
+                            self.local(
+                                *id,
+                                *ty,
+                                Some(&format!("{subject}.payload.v{}.f{field}", arm.tag.unwrap())),
+                            );
                         }
                         if let Some(guard) = &arm.guard {
                             let guard = self.expression(guard);
@@ -659,6 +695,10 @@ impl Emitter<'_> {
 
     fn expression(&mut self, expression: &Expression) -> String {
         match &expression.kind {
+            E::TaskCreate(id, args) => self.create_task(*id, args, expression.ty),
+            E::Task(op, args) => self.task_operation(*op, args, expression.ty),
+            E::Await(value) => self.await_task(value, expression.ty),
+            E::Yield => self.yield_task(),
             E::Closure(captures) => {
                 let mut fields = Vec::new();
                 for capture in captures {
@@ -774,7 +814,7 @@ impl Emitter<'_> {
                     self.line(&format!("{failure}.payload.v1 = {checked}.payload.v1;"));
                 }
                 self.statements(cleanup);
-                self.line(&format!("return {failure};"));
+                self.finish_task_or_return(&failure);
                 self.line("}");
                 if expression.ty == Type::Void {
                     String::new()
@@ -865,7 +905,7 @@ impl Emitter<'_> {
                 format!("zeo_f{bits}_literal(UINT{bits}_C({value}))")
             }
             E::Void => String::new(),
-            E::Local(id) => format!("zeo_v{id}"),
+            E::Local(id) => self.local_name(*id),
             E::Not(inner) => {
                 let inner = self.expression(inner);
                 format!("(!({inner}))")

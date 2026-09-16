@@ -122,6 +122,12 @@ impl Checker<'_> {
             ));
         }
         let value = self.expression(&arguments[0])?;
+        if self.types.completion_obligation(value.ty) {
+            return Err(Diagnostic::new(
+                token.offset,
+                "started tasks must complete; leaking or asserting release cannot discharge completion",
+            ));
+        }
         if !self.types.owns_resources(value.ty) {
             return Err(Diagnostic::new(
                 token.offset,

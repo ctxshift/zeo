@@ -16,6 +16,7 @@ mod packages;
 mod project;
 mod reflection;
 mod syntax;
+mod tasks;
 mod toolchain;
 
 use std::path::{Path, PathBuf};
@@ -260,7 +261,7 @@ fn run() -> Result<(), diagnostics::Failure> {
         &project,
         profile.runtime_checks,
         args[0] == "build",
-    );
+    )?;
     if args[0] == "emit-c" {
         if manifest.is_none() && source_path.is_file() && generated.len() == 1 {
             return std::fs::write(output, &generated[0].code)

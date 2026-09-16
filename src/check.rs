@@ -19,6 +19,7 @@ mod ownership;
 mod region;
 mod region_owners;
 mod statements;
+mod tasks;
 
 use crate::syntax::{self, Diagnostic, ExpressionKind as E, Result, Statement as S, Token};
 
@@ -90,6 +91,7 @@ pub struct DispatchBinding {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Function {
+    pub task: Option<Type>,
     pub boundary: Option<syntax::Boundary>,
     pub offset: usize,
     pub symbol: String,
@@ -140,6 +142,10 @@ pub struct Expression {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum ExpressionKind {
+    TaskCreate(usize, Vec<Expression>),
+    Task(crate::tasks::Operation, Vec<Expression>),
+    Await(Box<Expression>),
+    Yield,
     Closure(Vec<Expression>),
     ClosureCall {
         function: usize,
@@ -194,6 +200,7 @@ pub enum ExpressionKind {
 
 #[derive(Clone)]
 struct Signature {
+    task: Option<Type>,
     boundary: Option<syntax::Boundary>,
     id: usize,
     parameters: Vec<Type>,
@@ -233,6 +240,7 @@ struct Loop {
 }
 
 struct Checker<'a> {
+    asynchronous: bool,
     methods: Vec<syntax::Method>,
     dispatch_bindings: &'a mut HashMap<(usize, usize), DispatchBinding>,
     project: &'a Project,
@@ -340,6 +348,7 @@ pub(crate) fn check_expanded(
                 parameters.push(ty);
             }
             Ok(Signature {
+                task: if function.asynchronous {Some(types.task_type(project,file,&function.name,crate::tasks::Kind::Value)?)} else {None},
                 boundary: function.boundary,
                 lifetimes: lifetimes::Contract::check(project, file, &mut types, function)?,
                 id,
@@ -392,7 +401,9 @@ pub(crate) fn check_expanded(
     }
     let main = if executable { Some(entries[0]) } else { None };
     if let Some(main) = main
-        && (!signatures[main].parameters.is_empty() || signatures[main].result != Type::I32)
+        && (!signatures[main].parameters.is_empty()
+            || signatures[main].result != Type::I32
+            || signatures[main].task.is_some())
     {
         return Err(
             project.sources[declarations[main].0].diagnostic(Diagnostic::new(
@@ -463,6 +474,7 @@ pub(crate) fn check_expanded(
         let signature = &visible[&function.name.text];
         let body = (|| -> Result<Function> {
             let mut checker = Checker {
+                asynchronous: function.asynchronous,
                 methods: methods.clone(),
                 dispatch_bindings: &mut dispatch_bindings,
                 types: &mut types,
@@ -540,6 +552,7 @@ pub(crate) fn check_expanded(
                 &source.module
             };
             Ok(Function {
+                task: signature.task,
                 boundary: function.boundary,
                 offset: function.name.offset,
                 symbol: if function.boundary.is_some() {
@@ -1137,7 +1150,7 @@ impl Checker<'_> {
             E::Call(callee, args) => self
                 .signatures
                 .get(&callee.token.text)
-                .map(|signature| signature.result)
+                .map(|signature| signature.task.unwrap_or(signature.result))
                 .or_else(|| {
                     if self.numeric_builtins && callee.token.text.starts_with("num.") {
                         let name = &callee.token.text[4..];
@@ -1208,6 +1221,18 @@ impl Checker<'_> {
     ) -> Result<Expression> {
         let offset = value.token.offset;
         if let E::Call(callee, arguments) = &value.kind {
+            if let Some(operation) = callee.token.text.strip_prefix("task.")
+                && crate::aggregate::Types::builtin_generic(self.project, self.file, "task")
+                && self
+                    .lookup(&Token {
+                        text: "task".into(),
+                        ..callee.token.clone()
+                    })
+                    .is_none()
+            {
+                return self.task_operation(operation, arguments, &callee.token);
+            }
+
             if let Some(function) = callee.token.text.strip_prefix("$closure.") {
                 return self.make_closure(
                     &Token {
@@ -1392,16 +1417,10 @@ impl Checker<'_> {
                     ExpressionKind::Try(Box::new(inner), self.result, cleanup),
                 )
             }
-            E::Await(_) => {
-                return Err(Diagnostic::new(
-                    offset,
-                    if self.in_deferred {
-                        "deferred cleanup cannot suspend"
-                    } else {
-                        "await requires the later async slice"
-                    },
-                ));
+            E::Await(inner) => {
+                return self.await_task(inner, &value.token);
             }
+
             E::Record(name, fields) => {
                 if let Some((ty, tag, variant)) =
                     self.types
@@ -1747,6 +1766,9 @@ impl Checker<'_> {
                         ))
                     })?;
                     checked.push(value);
+                }
+                if let Some(task) = signature.task {
+                    return self.task_value(task, signature.id, checked);
                 }
                 (
                     signature.result,

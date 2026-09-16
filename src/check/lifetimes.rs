@@ -25,7 +25,9 @@ pub(super) fn lifetime<'a>(
     types: &mut Types,
     ty: &'a crate::syntax::TypeExpr,
 ) -> Result<Option<LifetimeUse<'a>>> {
-    if ty.token.text == "Closure" && Types::builtin_generic(project, file, &ty.token.text) {
+    if (ty.token.text == "Closure" || crate::tasks::Kind::parse(&ty.token.text).is_some())
+        && Types::builtin_generic(project, file, &ty.token.text)
+    {
         let resolved = types.resolve(project, file, ty)?;
         if !types.carries_borrow(resolved) {
             return Ok(None);

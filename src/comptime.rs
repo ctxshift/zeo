@@ -141,7 +141,8 @@ impl Evaluator<'_> {
                     Value::Void => return Err((*offset, "comptime needs a value".into())),
                 };
             }
-            E::Not(inner)
+            E::Await(inner)
+            | E::Not(inner)
             | E::Unary(_, inner)
             | E::Convert(_, _, inner)
             | E::ConvertedLiteral(_, inner, _)
@@ -155,7 +156,12 @@ impl Evaluator<'_> {
                 self.rewrite(a)?;
                 self.rewrite(b)?;
             }
-            E::Closure(args) | E::Call(_, args) | E::Numeric(_, args) | E::Memory(_, args) => {
+            E::TaskCreate(_, args)
+            | E::Task(_, args)
+            | E::Closure(args)
+            | E::Call(_, args)
+            | E::Numeric(_, args)
+            | E::Memory(_, args) => {
                 for arg in args {
                     self.rewrite(arg)?;
                 }

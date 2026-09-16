@@ -1,0 +1,20 @@
+async fn child(value: &i32) -> i32 {
+    await task.suspend();
+    return *value + 1;
+}
+async fn work(value: i32) -> i32 {
+    const base = value;
+    const borrowed = &base;
+    const result = await child(borrowed);
+    await task.suspend();
+    return result + 1;
+}
+fn main() -> i32 {
+    const future = work(40);
+    const moved = move future;
+    var storage = task.storage(work);
+    const running = task.start(&mut storage, move moved);
+    if task.poll(&running) { return task.run(move running) - 1; }
+    if task.poll(&running) { return task.run(move running) - 2; }
+    return task.run(move running);
+}

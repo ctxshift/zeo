@@ -43,7 +43,8 @@ impl Types {
                 "closure requires one visible concrete function",
             ));
         };
-        if function.boundary.is_some()
+        if function.asynchronous
+            || function.boundary.is_some()
             || !function.generics.is_empty()
             || count > function.parameters.len()
         {

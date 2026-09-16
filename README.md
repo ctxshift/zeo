@@ -17,6 +17,7 @@ The [runtime interface guide](docs/runtime-interfaces.md) describes explicit
 borrowed data/table views and explicit region-stored owners with bound associated
 types and checked lifetimes. See [explicit closures](docs/closures.md) for capture,
 invocation, and storage rules.
+The [async guide](docs/async.md) covers caller-owned frames and explicit polling.
 The executable [resource-region example](examples/region_owners.zeo) combines
 the ownership, lifetime, error, collection, and allocation rules; the integration
 suite covers the remaining numeric and value cases and their rejected counterparts.

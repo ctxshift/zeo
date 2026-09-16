@@ -43,6 +43,10 @@ pub enum EnumerationKind {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum Shape {
+    Task {
+        kind: crate::tasks::Kind,
+        task: crate::tasks::Task,
+    },
     Closure(crate::closures::Closure),
     View(crate::dynamic::View),
     OwnedView(Type),
@@ -90,6 +94,8 @@ pub struct Types {
     resolving: Vec<Key>,
     #[serde(skip)]
     pub(crate) resolving_closures: Vec<String>,
+    #[serde(skip)]
+    pub(crate) resolving_tasks: Vec<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -130,6 +136,15 @@ impl Types {
         let key = Key(Sha256::digest(identity).into());
         if !self.definitions.iter().any(|d| d.key == key) {
             let name = match &shape {
+                Shape::Task { kind, task } => format!(
+                    "{}<{}>",
+                    match kind {
+                        crate::tasks::Kind::Value => "Task",
+                        crate::tasks::Kind::Storage => "TaskStorage",
+                        crate::tasks::Kind::Running => "RunningTask",
+                    },
+                    task.function
+                ),
                 Shape::Closure(c) => format!("Closure<{}, {}>", c.function, c.captures.len()),
                 Shape::Object { kind, element } => {
                     format!("{}<{}>", kind.name(), self.name(*element))
@@ -431,6 +446,11 @@ impl Types {
         };
         match self.get(key) {
             Shape::Closure(c) => c.captures.iter().any(|ty| self.carries_borrow(*ty)),
+            Shape::Task { kind, task } => {
+                *kind == crate::tasks::Kind::Running
+                    || (*kind == crate::tasks::Kind::Value
+                        && task.parameters.iter().any(|t| self.carries_borrow(*t)))
+            }
             Shape::Reference { .. } => true,
             Shape::View(_) | Shape::OwnedView(_) => true,
             Shape::Callback { .. } => false,
@@ -510,6 +530,11 @@ impl Types {
             TypeKind::Resolved(ty) => Ok(*ty),
             TypeKind::Name => self.named(project, file, token),
             TypeKind::Applied(arguments) => {
+                if let Some(kind) = crate::tasks::Kind::parse(&token.text)
+                    && Self::builtin_generic(project, file, &token.text)
+                {
+                    return self.resolve_task(project, file, token, arguments, kind);
+                }
                 if token.text == "Closure" && Self::builtin_generic(project, file, &token.text) {
                     return self.resolve_closure(project, file, token, arguments);
                 }
@@ -850,6 +875,7 @@ impl Types {
                 | Shape::View(_)
                 | Shape::OwnedView(_)
                 | Shape::Closure(_)
+                | Shape::Task { .. }
                 | Shape::Object { .. } => (0, None),
             },
             _ => (0, None),
@@ -876,13 +902,17 @@ impl Types {
             | Shape::Callback { .. }
             | Shape::View(_)
             | Shape::OwnedView(_)
-            | Shape::Closure(_) => false,
+            | Shape::Closure(_)
+            | Shape::Task { .. } => false,
         }
     }
 
     pub fn is_resource(&self, ty: Type) -> bool {
         matches!(ty, Type::Aggregate(key) if matches!(self.get(key), Shape::Record { resource: true, .. }))
             || self.owned_view(ty).is_some()
+            || self
+                .task(ty)
+                .is_some_and(|(kind, _)| kind != crate::tasks::Kind::Storage)
             || self
                 .closure(ty)
                 .is_some_and(|c| c.captures.iter().any(|ty| self.owns_resources(*ty)))
@@ -907,6 +937,7 @@ impl Types {
             Shape::Callback { .. } => false,
             Shape::View(_) => false,
             Shape::OwnedView(_) => true,
+            Shape::Task { kind, .. } => *kind != crate::tasks::Kind::Storage,
             Shape::Closure(c) => c.captures.iter().any(|ty| self.owns_resources(*ty)),
             Shape::Memory(kind) => kind.owns(),
             Shape::Object { kind, .. } => kind.owns(),
@@ -928,6 +959,7 @@ impl Types {
             | Shape::View(_)
             | Shape::OwnedView(_)
             | Shape::Closure(_)
+            | Shape::Task { .. }
             | Shape::Object { .. } => {
                 unreachable!()
             }
