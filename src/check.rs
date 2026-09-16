@@ -147,6 +147,7 @@ pub enum ExpressionKind {
     Task(crate::tasks::Operation, Vec<Expression>),
     Cancellation(crate::cancellation::Operation, Vec<Expression>),
     Await(Box<Expression>),
+    ScopedTasks(Vec<Expression>),
     Yield,
     Closure(Vec<Expression>),
     ClosureCall {

@@ -156,7 +156,8 @@ impl Evaluator<'_> {
                 self.rewrite(a)?;
                 self.rewrite(b)?;
             }
-            E::TaskCreate(_, args)
+            E::ScopedTasks(args)
+            | E::TaskCreate(_, args)
             | E::Cancellation(_, args)
             | E::Task(_, args)
             | E::Closure(args)

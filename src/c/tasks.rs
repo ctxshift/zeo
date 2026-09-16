@@ -379,4 +379,57 @@ impl Emitter<'_> {
             self.temporary(ty, &format!("{child}.result"))
         }
     }
+    pub(super) fn scoped_tasks(&mut self, args: &[Expression], ty: Type) -> String {
+        let mut values = Vec::new();
+        for arg in args {
+            let value = self.expression(arg);
+            values.push(self.temporary(arg.ty, &value));
+        }
+        let ids: Vec<_> = args[..2]
+            .iter()
+            .map(|a| task_id(self.program, self.program.types.task(a.ty).unwrap().1))
+            .collect();
+        let state = self.task_state.as_mut().expect("awaited scoped helper");
+        state.labels += 1;
+        let label = state.labels;
+        let mut children = Vec::new();
+        for (index, id) in ids.iter().enumerate() {
+            let field = format!("scope{label}_{index}");
+            state.fields.push((
+                format!("{}_frame", self.program.functions[*id].symbol),
+                field.clone(),
+            ));
+            state.children.insert(*id);
+            children.push(format!("zeo_frame->{field}"));
+        }
+        for index in 0..2 {
+            self.initialize_frame(&children[index], &values[index], ids[index]);
+        }
+        self.line(&format!("zeo_frame->pc = {label}; zeo_resume_{label}: ;"));
+        let body_ready = self.temporary(
+            Type::Bool,
+            &format!(
+                "{}_poll(&{})",
+                self.program.functions[ids[0]].symbol, children[0]
+            ),
+        );
+        self.line(&format!(
+            "if ({body_ready} && {}.result.tag == 1) *((bool *)&{}->requested) = true;",
+            children[0], values[2]
+        ));
+        let child_ready = self.temporary(
+            Type::Bool,
+            &format!(
+                "{}_poll(&{})",
+                self.program.functions[ids[1]].symbol, children[1]
+            ),
+        );
+        self.line(&format!(
+            "if (!{body_ready} || !{child_ready}) return false;"
+        ));
+        self.temporary(
+            ty,
+            &format!("{{{}.result, {}.result}}", children[0], children[1]),
+        )
+    }
 }

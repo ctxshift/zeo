@@ -85,6 +85,33 @@ an owning success result. [The cancellation example](../examples/cancellation.ze
 requests cancellation before polling, awaits shielded shutdown, and then releases
 the resource. Multiple-failure aggregation and deadlines remain outside this API.
 
+## Scoped children
+
+`await task.scoped(body_task, child_task, &cancel_source)` is the bootstrap
+standard-library helper for one body and one child. Both unstarted tasks must
+return `Result` values. The helper returns `(body_result, child_result)` after
+both complete. The caller must handle both outcomes, including owning successes
+or errors. A body error requests cancellation through the supplied source; the
+child should capture a token from that source. A child that ignores the request
+still has to finish. A child error does not cancel the body.
+
+The helper polls the body and child once each per turn and suspends while either
+is pending. This is cooperative concurrency on one thread. If the body fails,
+the request is set before that turn's child poll. No outcome is discarded or
+replaced with the other outcome. There is no hidden completion on scope exit:
+the helper requires an explicit `await` and cannot run in deferred cleanup.
+
+Both frames are embedded in the awaiting caller's compiler-sized frame. Capacity
+is reserved when the caller's storage is provided, before tasks are transferred
+to the helper. Starting this bounded helper is infallible and performs no heap
+allocation. Borrowed captures stay valid through completion; caller storage
+cannot be reclaimed while the enclosing task runs. Dynamic child counts and
+fallible executor admission are separate capabilities. The bootstrap compiler
+lowers this helper directly; no generic async-library ABI is implied.
+
+[The scoped-task example](../examples/scoped_tasks.zeo) preserves an owning child
+success despite a body error and reuses the borrowed buffer after completion.
+
 ## Frame dependencies and current scope
 
 The compiler emits a concrete C frame layout for each allocating caller. Its size,

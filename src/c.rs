@@ -326,7 +326,10 @@ fn collect_expression(
                 collect_expression(arg, calls, features);
             }
         }
-        E::Cancellation(_, args) | E::Task(_, args) | E::Numeric(_, args) => {
+        E::ScopedTasks(args)
+        | E::Cancellation(_, args)
+        | E::Task(_, args)
+        | E::Numeric(_, args) => {
             for arg in args {
                 collect_expression(arg, calls, features);
             }
@@ -709,6 +712,7 @@ impl Emitter<'_> {
             E::TaskCreate(id, args) => self.create_task(*id, args, expression.ty),
             E::Cancellation(op, args) => self.cancellation_operation(*op, args, expression.ty),
             E::Task(op, args) => self.task_operation(*op, args, expression.ty),
+            E::ScopedTasks(args) => self.scoped_tasks(args, expression.ty),
             E::Await(value) => self.await_task(value, expression.ty),
             E::Yield => self.yield_task(),
             E::Closure(captures) => {

@@ -40,6 +40,18 @@ impl Checker<'_> {
             ));
         }
         if let E::Call(callee, args) = &inner.kind
+            && callee.token.text == "task.scoped"
+            && crate::aggregate::Types::builtin_generic(self.project, self.file, "task")
+            && self
+                .lookup(&Token {
+                    text: "task".into(),
+                    ..callee.token.clone()
+                })
+                .is_none()
+        {
+            return self.scoped_tasks(args, token);
+        }
+        if let E::Call(callee, args) = &inner.kind
             && callee.token.text == "task.suspend"
             && args.is_empty()
             && crate::aggregate::Types::builtin_generic(self.project, self.file, "task")
@@ -69,6 +81,52 @@ impl Checker<'_> {
         Ok(Expression {
             ty: task.result,
             kind: ExpressionKind::Await(Box::new(value)),
+        })
+    }
+    fn scoped_tasks(&mut self, args: &[syntax::Expression], token: &Token) -> Result<Expression> {
+        if args.len() != 3 {
+            return Err(Diagnostic::new(
+                token.offset,
+                "task.scoped expects body task, child task, and shared cancellation source",
+            ));
+        }
+        let values = args
+            .iter()
+            .map(|a| self.expression(a))
+            .collect::<Result<Vec<_>>>()?;
+        let mut results = Vec::new();
+        for value in &values[..2] {
+            let Some((Kind::Value, task)) = self.types.task(value.ty) else {
+                return Err(Diagnostic::new(
+                    token.offset,
+                    "task.scoped requires unstarted tasks",
+                ));
+            };
+            if self.types.result_parts(task.result).is_none() {
+                return Err(Diagnostic::new(
+                    token.offset,
+                    "scoped tasks must return Result values",
+                ));
+            }
+            results.push(task.result);
+        }
+        if !self
+            .types
+            .reference_parts(values[2].ty)
+            .is_some_and(|(ty, mutable)| {
+                !mutable
+                    && self.types.cancellation_kind(ty) == Some(crate::cancellation::Kind::Source)
+            })
+        {
+            return Err(Diagnostic::new(
+                token.offset,
+                "task.scoped requires a shared cancellation source",
+            ));
+        }
+        let ty = self.types.tuple(results, token)?;
+        Ok(Expression {
+            ty,
+            kind: ExpressionKind::ScopedTasks(values),
         })
     }
     pub(super) fn task_operation(

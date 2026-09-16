@@ -1,0 +1,28 @@
+resource struct File { id:i32 }
+fn close(file:File)->void { unsafe { ownership.assume_released(move file); } }
+async fn body()->Result<i32,i32> { return Result.Err(2); }
+async fn child(token:CancelToken, buffer:&mut i32)->Result<File,Cancelled> {
+    await task.suspend();
+    // This simulated foreign operation finishes even after a cancellation request.
+    *buffer=40;
+    return Result.Ok(new File{id:40});
+}
+async fn scoped(buffer:&mut i32)->i32 {
+    const source=cancel.source();
+    const outcomes=await task.scoped(body(),child(cancel.token(&source),&mut *buffer),&source);
+    var result=0;
+    match outcomes.0 { Result.Ok(value)=>{result=value;} Result.Err(error)=>{result=error;} }
+    match move outcomes.1 {
+        Result.Ok(file)=>{result=result+file.id;close(move file);}
+        Result.Err(error)=>{result=1;}
+    }
+    if !cancel.requested(cancel.token(&source)){return 3;}
+    return result;
+}
+fn main()->i32 {
+    var buffer=0;var slot=task.storage(scoped);
+    const running=task.start(&mut slot,scoped(&mut buffer));
+    const value=task.run(move running);
+    if buffer!=40{return 4;}
+    return value;
+}
