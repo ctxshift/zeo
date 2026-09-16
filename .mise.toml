@@ -29,3 +29,10 @@ flag "--profile <profile>" help="Zeo build profile" default="debug" {
 '''
 run = "sh scripts/run-zeo.sh"
 run_windows = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-zeo.ps1"
+
+[tasks.env]
+description = "Export the compiler environment as JSON for Nushell"
+quiet = true
+raw = true
+run = "printf '{}\\n'"
+run_windows = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/compiler-env.ps1"

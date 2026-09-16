@@ -138,6 +138,21 @@ checks stay enabled. On Windows the task loads an installed x64 Visual Studio C+
 toolchain automatically when needed; on Unix it uses `CC` or the default `cc`.
 Run one invocation at a time because the task shares its output executable.
 
+To configure the current **Nushell** session once and then invoke Zeo directly:
+
+```nu
+mise run env | from json | load-env
+./target/release/zeo.exe build ./tmp/hello.zeo -o ./tmp/hello.exe --profile iteration --timings
+```
+
+The environment task exports the Windows C toolchain settings as JSON; `load-env`
+applies them to the calling shell. Running `mise run env` alone only prints the
+settings because a child process cannot modify its parent's environment. On Unix,
+the task returns an empty record and keeps the existing compiler environment.
+This setup does not build Zeo; build the release compiler first if needed. Direct
+invocations avoid mise, PowerShell startup, and Cargo overhead on each compile.
+`--timings` measures compilation phases, excluding the one-time shell setup.
+
 From the repository root, in the configured toolchain environment:
 
 ```powershell
