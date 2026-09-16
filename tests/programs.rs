@@ -3480,6 +3480,22 @@ fn reuses_objects_across_restart_and_rejects_stale_artifacts() {
     let cold = build(&cache);
     assert!(cold.contains("object /main.zeo: compiled"), "{cold}");
     assert_eq!(workspace.run().code(), Some(42));
+    let observations: Vec<_> = std::fs::read_dir(cache.join("observed"))
+        .unwrap()
+        .map(|entry| {
+            let path = entry.unwrap().path();
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_times(std::fs::FileTimes::new().set_modified(
+                    std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(86400),
+                ))
+                .unwrap();
+            let modified = path.metadata().unwrap().modified().unwrap();
+            (path, modified)
+        })
+        .collect();
     let warm = build(&cache);
     // Every call launches a fresh compiler process; no in-memory cache survives.
     if warm.contains("reuse disabled") {
@@ -3488,6 +3504,14 @@ fn reuses_objects_across_restart_and_rejects_stale_artifacts() {
     assert!(warm.contains("check: reused"), "{warm}");
     assert!(warm.contains("object /main.zeo: reused"), "{warm}");
     assert!(warm.contains("link: reused"), "{warm}");
+    for (path, modified) in observations {
+        assert_eq!(
+            path.metadata().unwrap().modified().unwrap(),
+            modified,
+            "unchanged observation was republished: {}",
+            path.display()
+        );
+    }
     workspace.write("app/helper.zeo", "fn answer() -> i32 { return 43; }");
     let edited = build(&cache);
     assert!(edited.contains("object /main.zeo: reused"), "{edited}");

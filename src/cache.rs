@@ -139,6 +139,13 @@ impl Cache {
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
         let current: std::collections::BTreeMap<_, _> = inputs.iter().cloned().collect();
+        if previous.len() == current.len()
+            && current
+                .iter()
+                .all(|(key, value)| previous.get(*key) == Some(value))
+        {
+            return Ok(());
+        }
         for (input, value) in &current {
             if previous.get(*input) != Some(value) {
                 self.report(format!(
