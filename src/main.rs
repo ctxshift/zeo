@@ -1,5 +1,6 @@
 mod aggregate;
 mod arithmetic;
+mod build_steps;
 mod c;
 mod cache;
 mod cancellation;
@@ -176,8 +177,17 @@ fn run() -> Result<(), diagnostics::Failure> {
     if let Some(checks) = runtime_checks {
         profile.runtime_checks = checks;
     }
+    let cache = if args[0] == "build" || manifest.is_some() {
+        Some(cache::Cache::open(
+            &cache_directory,
+            explain,
+            json_diagnostics(),
+        )?)
+    } else {
+        None
+    };
     let mut project = if let Some(manifest) = &manifest {
-        let graph = packages::Graph::load(source_path, &package_cache, false, locked)?;
+        let mut graph = packages::Graph::load(source_path, &package_cache, false, locked)?;
         for package in graph.packages.values() {
             if output.canonicalize().ok().is_some_and(|path| {
                 Some(path) == package.directory.join("package.toml").canonicalize().ok()
@@ -199,6 +209,7 @@ fn run() -> Result<(), diagnostics::Failure> {
             return Err("--kind conflicts with the selected manifest target".into());
         }
         kind = Some(selected.kind);
+        build_steps::prepare(&mut graph, cache.as_ref().unwrap())?;
         project::Project::target(&graph, &selected.root_module)?
     } else {
         if locked {
@@ -247,15 +258,6 @@ fn run() -> Result<(), diagnostics::Failure> {
             return Err("output must differ from the source file".into());
         }
     }
-    let cache = if args[0] == "build" {
-        Some(cache::Cache::open(
-            &cache_directory,
-            explain,
-            json_diagnostics(),
-        )?)
-    } else {
-        None
-    };
     let program = if let Some(cache) = &cache {
         cache.checked(&project)?
     } else {

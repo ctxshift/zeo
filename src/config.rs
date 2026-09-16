@@ -15,6 +15,8 @@ pub struct Manifest {
     pub targets: BTreeMap<String, Target>,
     #[serde(default)]
     profiles: BTreeMap<String, ProfileOverrides>,
+    #[serde(default)]
+    pub build_steps: BTreeMap<String, crate::build_steps::Step>,
 }
 
 #[derive(Deserialize)]
@@ -191,6 +193,7 @@ impl Manifest {
         for target in self.targets.values() {
             module_path(&target.root_module)?;
         }
+        crate::build_steps::validate(self)?;
         for name in self.profiles.keys() {
             self.profile(name)?;
         }

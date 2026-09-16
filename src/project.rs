@@ -99,9 +99,14 @@ impl Project {
                 node.directory.join(&node.manifest.package.source_root)
             })
             .unwrap_or_else(|| root.to_owned());
-        let directory = source_root.join(module.replace('.', "/"));
+        let generated = graph.and_then(|graph| graph.packages[package].generated.get(module));
+        let directory = generated
+            .cloned()
+            .unwrap_or_else(|| source_root.join(module.replace('.', "/")));
         let mut paths = if let Some(path) = single {
             vec![path.to_owned()]
+        } else if generated.is_some() {
+            vec![directory.join("generated.zeo")]
         } else {
             std::fs::read_dir(&directory)
                 .map_err(|e| format!("{}: {e}", directory.display()))?
@@ -113,7 +118,7 @@ impl Project {
                 .collect()
         };
         paths.sort();
-        let published = graph.and_then(|graph| {
+        let published = graph.filter(|_| generated.is_none()).and_then(|graph| {
             let node = &graph.packages[package];
             node.payload.as_ref().map(|payload| (node, payload))
         });

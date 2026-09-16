@@ -177,3 +177,5 @@ TLS, OS threads, interrupt entry conventions, volatile/MMIO access, linker scrip
 ## Validation gate
 
 Validate manifest parsing, lock resolution, controlled steps, stable C output, stale-cache rejection, separate object reuse, and target ABI behavior before performance claims. [The benchmark plan](benchmark-plan.md) retains its provisional two-second/5% goals; this document adds no measured result or clean-build budget.
+
+The implemented host generator subset is described in [Host build steps](host-build-steps.md).

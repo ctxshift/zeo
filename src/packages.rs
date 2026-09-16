@@ -8,6 +8,7 @@ pub struct Package {
     pub directory: PathBuf,
     pub dependencies: BTreeMap<String, String>,
     pub payload: Option<BTreeMap<String, String>>,
+    pub generated: BTreeMap<String, PathBuf>,
 }
 
 pub struct Graph {
@@ -247,6 +248,7 @@ impl Resolver<'_> {
                 directory: directory.clone(),
                 dependencies,
                 payload,
+                generated: BTreeMap::new(),
             },
         );
         self.visiting.remove(&directory);
