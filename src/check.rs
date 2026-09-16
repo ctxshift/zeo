@@ -23,6 +23,7 @@ mod permissions;
 mod region;
 mod region_owners;
 mod statements;
+mod statics;
 mod tasks;
 
 use crate::syntax::{self, Diagnostic, ExpressionKind as E, Result, Statement as S, Token};
@@ -80,6 +81,7 @@ impl Type {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Program {
+    pub statics: Vec<crate::statics::Static>,
     pub types: crate::aggregate::Types,
     pub functions: Vec<Function>,
     pub main: Option<usize>,
@@ -148,6 +150,7 @@ pub struct Expression {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum ExpressionKind {
+    Static(usize),
     Cpu(crate::cpu::Operation, Vec<Expression>, usize),
     Interior(crate::interior::Operation, Vec<Expression>),
     Permission {
@@ -256,6 +259,7 @@ struct Loop {
 }
 
 struct Checker<'a> {
+    statics: &'a [crate::statics::Static],
     asynchronous: bool,
     methods: Vec<syntax::Method>,
     dispatch_bindings: &'a mut HashMap<(usize, usize), DispatchBinding>,
@@ -293,6 +297,7 @@ pub fn check(project: &Project) -> std::result::Result<Program, crate::diagnosti
     let (reflected, types) = crate::reflection::expand(project)?;
     let expanded = crate::generics::expand(&reflected, types)?;
     let mut program = check_expanded(&expanded.project, expanded.types)?;
+    crate::statics::validate(&program, project)?;
     crate::permissions::validate(&mut program, project)?;
     crate::comptime::evaluate(&mut program, project)?;
     Ok(program)
@@ -439,6 +444,10 @@ pub(crate) fn check_expanded(
             "a library requires at least one export C function",
         )));
     }
+    let statics = crate::statics::declarations(
+        project,
+        &signatures.iter().map(|s| s.result).collect::<Vec<_>>(),
+    )?;
     let mut checked = Vec::new();
     let mut dispatch_bindings = HashMap::new();
     for &(file, function) in &declarations {
@@ -491,6 +500,7 @@ pub(crate) fn check_expanded(
         let signature = &visible[&function.name.text];
         let body = (|| -> Result<Function> {
             let mut checker = Checker {
+                statics: &statics,
                 asynchronous: function.asynchronous,
                 methods: methods.clone(),
                 dispatch_bindings: &mut dispatch_bindings,
@@ -602,6 +612,7 @@ pub(crate) fn check_expanded(
         return Err(failures);
     }
     Ok(Program {
+        statics,
         types,
         functions: checked,
         main,
@@ -834,6 +845,9 @@ impl Checker<'_> {
     fn place(&mut self, value: &syntax::Expression) -> Result<Place> {
         match &value.kind {
             E::Name => {
+                if let Some(place) = self.static_place(value)? {
+                    return Ok(place);
+                }
                 let mut names = value.token.text.split('.');
                 let name = Token {
                     text: names.next().unwrap().into(),
@@ -961,6 +975,7 @@ impl Checker<'_> {
                 let (id, parameter) = match first.root {
                     borrow::Root::Local(id) => (id, false),
                     borrow::Root::Parameter(id) => (id, true),
+                    borrow::Root::Static(id) => (statics::binding_id(id), false),
                 };
                 let mut binding = self.binding_by_id(id).ok_or_else(|| {
                     Diagnostic::new(value.token.offset, "borrow outlives its local storage")
@@ -1104,6 +1119,11 @@ impl Checker<'_> {
             .iter()
             .rev()
             .find_map(|scope| scope.get(&name.text).copied())
+            .or_else(|| {
+                self.static_name(&name.text)
+                    .filter(|(_, fields)| fields.is_empty())
+                    .and_then(|(id, _)| self.static_binding(id))
+            })
     }
 
     fn condition(&mut self, value: &syntax::Expression) -> Result<Expression> {
@@ -1119,6 +1139,25 @@ impl Checker<'_> {
     fn hint(&self, value: &syntax::Expression) -> Option<Type> {
         match &value.kind {
             E::Name => {
+                if let Some((id, fields)) = self.static_name(&value.token.text) {
+                    let mut ty = self.statics[id].ty;
+                    for name in fields {
+                        ty = self
+                            .types
+                            .field(
+                                self.project,
+                                self.file,
+                                ty,
+                                &Token {
+                                    text: name.into(),
+                                    ..value.token.clone()
+                                },
+                            )
+                            .ok()?
+                            .1;
+                    }
+                    return Some(ty);
+                }
                 let mut names = value.token.text.split('.');
                 let root = Token {
                     text: names.next()?.into(),
@@ -1888,7 +1927,8 @@ impl Checker<'_> {
                     ));
                 }
                 if !binding.mutable
-                    && (dynamic
+                    && (self.static_index(binding.id).is_some()
+                        || dynamic
                         || self.flow.overlaps(binding.id, &path)
                         || self
                             .loops

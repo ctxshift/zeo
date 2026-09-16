@@ -166,7 +166,16 @@ pub struct Import {
 }
 
 #[derive(Clone)]
+pub struct Static {
+    pub name: Token,
+    pub mutable: bool,
+    pub visibility: Visibility,
+    pub initializer: String,
+}
+
+#[derive(Clone)]
 pub struct Unit {
+    pub statics: Vec<Static>,
     pub runtime_implementations: Vec<RuntimeImplementation>,
     pub imports: Vec<Import>,
     pub functions: Vec<Function>,
@@ -279,6 +288,7 @@ pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
         index: 0,
     };
     let mut functions = Vec::new();
+    let mut statics = Vec::new();
     let mut imports = Vec::new();
     let mut records = Vec::new();
     let mut enumerations = Vec::new();
@@ -316,6 +326,48 @@ pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
             } else {
                 Visibility::Module
             };
+            if parser.at("static") {
+                parser.take();
+                let mutable = if parser.at("mut") {
+                    parser.take();
+                    true
+                } else {
+                    false
+                };
+                let name = parser.name()?;
+                parser.expect(":")?;
+                let result = parser.type_expr()?;
+                parser.expect("=")?;
+                let value = parser.expression(0)?;
+                parser.expect(";")?;
+                let initializer = format!("$static_{}", name.text);
+                functions.push(Function {
+                    asynchronous: false,
+                    portable: false,
+                    boundary: None,
+                    name: Token {
+                        text: initializer.clone(),
+                        ..name.clone()
+                    },
+                    visibility: Visibility::Private,
+                    parameters: Vec::new(),
+                    result,
+                    body: vec![Statement::Return(name.clone(), Some(value))],
+                    lifetimes: Vec::new(),
+                    outlives: Vec::new(),
+                    generics: Vec::new(),
+                    signature_only: false,
+                    methods: Vec::new(),
+                    generator: None,
+                });
+                statics.push(Static {
+                    name,
+                    mutable,
+                    visibility,
+                    initializer,
+                });
+                return Ok(());
+            }
             if parser.at("schema") || parser.at("comptime") {
                 let schema = parser.take().text == "schema";
                 if !schema && parser.at("fn") {
@@ -563,6 +615,7 @@ pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
                 && !parser.at("private")
                 && !parser.at("struct")
                 && !parser.at("enum")
+                && !parser.at("static")
             {
                 parser.take();
             }
@@ -570,6 +623,7 @@ pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
     }
     if errors.is_empty() {
         Ok(Unit {
+            statics,
             runtime_implementations: Vec::new(),
             imports,
             functions,

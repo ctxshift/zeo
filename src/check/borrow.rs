@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 pub(super) enum Root {
     Local(usize),
     Parameter(usize),
+    Static(usize),
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -78,6 +79,10 @@ impl Checker<'_> {
             .flat_map(|scope| scope.values())
             .find(|binding| binding.id == id)
             .copied()
+            .or_else(|| {
+                self.static_index(id)
+                    .and_then(|index| self.static_binding(index))
+            })
     }
 
     pub(super) fn new_loan(
@@ -205,7 +210,9 @@ impl Checker<'_> {
         place.borrowed.as_ref().map_or_else(
             || {
                 vec![Origin {
-                    root: Root::Local(place.binding.id),
+                    root: self
+                        .static_index(place.binding.id)
+                        .map_or(Root::Local(place.binding.id), Root::Static),
                     path: (!place.dynamic).then(|| place.path.clone()),
                     opaque: false,
                     region_slot: None,
@@ -360,7 +367,8 @@ impl Checker<'_> {
             .reference_origin(value)
             .expect("checked returned reference");
         for origin in loan.origins {
-            if !matches!(origin.root, Root::Parameter(index) if self.lifetimes.return_sources.contains(&index))
+            if !matches!(origin.root, Root::Static(_))
+                && !matches!(origin.root, Root::Parameter(index) if self.lifetimes.return_sources.contains(&index))
             {
                 return Err(Diagnostic::new(
                     offset,
@@ -383,9 +391,10 @@ impl Checker<'_> {
             let loan = self
                 .reference_origin(value)
                 .expect("checked reference initializer");
-            if loan.origins.iter().any(
-                |origin| !matches!(origin.root, Root::Parameter(index) if sources.contains(&index)),
-            ) {
+            if loan.origins.iter().any(|origin| {
+                !matches!(origin.root, Root::Static(_))
+                    && !matches!(origin.root, Root::Parameter(index) if sources.contains(&index))
+            }) {
                 return Err(Diagnostic::new(
                     name.offset,
                     "local initializer does not satisfy the declared lifetime relationship",

@@ -219,7 +219,10 @@ impl Checker<'_> {
             .origins
             .first()
             .ok_or_else(|| Diagnostic::new(token.offset, "slice has no storage origin"))?;
-        let (borrow::Root::Local(id) | borrow::Root::Parameter(id)) = origin.root;
+        let id = match origin.root {
+            borrow::Root::Local(id) | borrow::Root::Parameter(id) => id,
+            borrow::Root::Static(id) => statics::binding_id(id),
+        };
         let binding = self
             .binding_by_id(id)
             .ok_or_else(|| Diagnostic::new(token.offset, "slice outlives its storage"))?;

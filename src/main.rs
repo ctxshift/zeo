@@ -20,6 +20,7 @@ mod packages;
 mod permissions;
 mod project;
 mod reflection;
+mod statics;
 mod syntax;
 mod tasks;
 mod toolchain;

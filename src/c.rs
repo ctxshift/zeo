@@ -5,6 +5,7 @@ mod dynamic;
 mod interior;
 mod memory;
 mod region_owners;
+mod statics;
 mod tasks;
 
 pub struct Unit {
@@ -17,6 +18,7 @@ pub struct Unit {
 
 #[derive(Default)]
 struct Features {
+    statics: std::collections::BTreeSet<usize>,
     threads: bool,
     atomic: bool,
     frames: std::collections::BTreeSet<usize>,
@@ -173,6 +175,7 @@ pub fn emit(
             if let Some(task) = function.task {features.observe(task);}
             for (_, ty) in &function.parameters { features.observe(*ty); }
         }
+        for (id, value) in program.statics.iter().enumerate() { if members.contains(&value.initializer) { features.statics.insert(id); features.observe(value.ty); } }
         features.expand(&program.types);
         tasks::expand_frames(&mut features, program, &frames);
         if features.indices {
@@ -185,9 +188,10 @@ pub fn emit(
         if features.threads { emitter.output.push_str(include_str!("runtime/cpu.c")); }
         if features.memory { emitter.output.push_str(include_str!("runtime/memory.c")); }
         emitter.task_definitions(&features, &frames).map_err(|id| project.sources[program.functions[id].file].diagnostic(crate::syntax::Diagnostic::new(program.functions[id].offset,"recursive caller-owned async frames require an explicit indirection and are not supported")))?;
+        emitter.statics(&features, &members);
         let shared = project.kind == crate::config::ArtifactKind::SharedLibrary;
         emitter.line(if shared { "#if defined(_WIN32)\n#define ZEO_EXPORT __declspec(dllexport)\n#else\n#define ZEO_EXPORT __attribute__((visibility(\"default\")))\n#endif" } else { "#define ZEO_EXPORT" });
-        for id in needed { emitter.line(&format!("{};", signature(&program.functions[id], separate || cross_unit.contains(&id)))); }
+        for id in needed { if program.statics.iter().any(|value| value.initializer == id) { continue; } emitter.line(&format!("{};", signature(&program.functions[id], separate || cross_unit.contains(&id)))); }
         for &id in &features.frames { emitter.line(&format!("bool {}_poll({}_frame *zeo_frame);", program.functions[id].symbol, program.functions[id].symbol)); }
         if features.threads { for &id in &features.frames { emitter.worker_adapter(id); } }
         for table in &features.tables { emitter.view_table(table); }
@@ -195,7 +199,7 @@ pub fn emit(
         for &id in &members {
             let function = &program.functions[id];
             emitter.next = 0;
-            if function.boundary == Some(crate::syntax::Boundary::Import) { continue; }
+            if function.boundary == Some(crate::syntax::Boundary::Import) || program.statics.iter().any(|value| value.initializer == id) { continue; }
             let source = &project.sources[file];
             let line = source.text[..function.offset].bytes().filter(|&b| b == b'\n').count() + 1;
             let path = std::path::absolute(&source.path).unwrap_or_else(|_| source.path.clone());
@@ -270,6 +274,9 @@ fn collect_expression(
 ) {
     features.observe(expression.ty);
     match &expression.kind {
+        E::Static(id) => {
+            features.statics.insert(*id);
+        }
         E::Closure(captures) => {
             for capture in captures {
                 collect_expression(capture, calls, features);
@@ -739,6 +746,7 @@ impl Emitter<'_> {
 
     fn expression(&mut self, expression: &Expression) -> String {
         match &expression.kind {
+            E::Static(id) => self.program.statics[*id].symbol.clone(),
             E::Permission { value, .. } => {
                 self.expression(value);
                 String::new()

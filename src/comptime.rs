@@ -43,8 +43,29 @@ pub fn evaluate(
         depth: 0,
     };
     let mut bodies = Vec::new();
-    for function in &program.functions {
+    for (id, function) in program.functions.iter().enumerate() {
         let mut body = function.body.clone();
+        if program.statics.iter().any(|value| value.initializer == id) {
+            let S::Return {
+                value: Some(value), ..
+            } = &mut body[0]
+            else {
+                unreachable!()
+            };
+            *value = evaluator.static_value(value).map_err(|message| {
+                project.sources[function.file].diagnostic(Diagnostic::new(
+                    function.offset,
+                    format!("static initializer: {message}"),
+                ))
+            })?;
+            evaluator.memory_charge = evaluator.memory_charge.saturating_add(static_size(value));
+            if evaluator.memory_charge > settings().memory {
+                return Err(project.sources[function.file].diagnostic(Diagnostic::new(
+                    function.offset,
+                    "static initializer exceeds comptime memory limit",
+                )));
+            }
+        }
         evaluator
             .rewrite_statements(&mut body)
             .map_err(|(offset, message)| {
@@ -59,6 +80,42 @@ pub fn evaluate(
 }
 
 impl Evaluator<'_> {
+    fn static_value(&mut self, value: &Expression) -> Result<Expression, String> {
+        self.tick()?;
+        let kind = match &value.kind {
+            E::Aggregate(fields) => E::Aggregate(
+                fields
+                    .iter()
+                    .map(|(id, value)| self.static_value(value).map(|value| (*id, value)))
+                    .collect::<Result<_, _>>()?,
+            ),
+            E::Repeat(inner, count) => {
+                if *count > 1_000_000 {
+                    return Err("static repeat exceeds one million elements".into());
+                }
+                E::Repeat(Box::new(self.static_value(inner)?), *count)
+            }
+            E::Variant(tag, inner) => E::Variant(
+                *tag,
+                inner
+                    .as_ref()
+                    .map(|inner| self.static_value(inner).map(Box::new))
+                    .transpose()?,
+            ),
+            E::Interior(crate::interior::Operation::Create(kind), args) => E::Interior(
+                crate::interior::Operation::Create(*kind),
+                vec![self.static_value(&args[0])?],
+            ),
+            E::Float(bits) => E::Float(*bits),
+            _ => match self.expression(value, &mut BTreeMap::new())? {
+                Value::Integer(value) => E::Integer(value.to_string()),
+                Value::Bool(value) => E::Bool(value),
+                Value::Void => return Err("static storage requires a value".into()),
+            },
+        };
+        Ok(Expression { ty: value.ty, kind })
+    }
+
     fn tick(&mut self) -> Result<(), String> {
         self.steps += 1;
         // Charge conservatively for scalar temporaries, frames and map entries;
@@ -382,4 +439,19 @@ impl Evaluator<'_> {
         }
         Ok(Flow::Next)
     }
+}
+
+// Charge for expanded C data, not just the compact repeat expression. This
+// bounds nested repeats before the emitter materializes their initializer text.
+fn static_size(value: &Expression) -> u64 {
+    let children = match &value.kind {
+        E::Aggregate(fields) => fields.iter().fold(0_u64, |sum, (_, value)| {
+            sum.saturating_add(static_size(value))
+        }),
+        E::Repeat(value, count) => static_size(value).saturating_mul(*count as u64),
+        E::Variant(_, Some(value)) => static_size(value),
+        E::Interior(_, args) => static_size(&args[0]),
+        _ => 0,
+    };
+    128_u64.saturating_add(children)
 }

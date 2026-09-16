@@ -1,0 +1,19 @@
+static TABLE: [i32; 3] = [20, 21, answer()];
+static TOTAL: AtomicI32 = atomic.i32(0);
+fn answer() -> i32 { return 6 * 7; }
+
+resource struct Application { seed: i32 }
+fn initialize() -> Application { return new Application { seed: TABLE[0] }; }
+fn use_application(app: &Application) -> i32 {
+    atomic.store(&TOTAL, (*app).seed);
+    _ = atomic.wrapping_fetch_add(&TOTAL, 22);
+    return atomic.load(&TOTAL);
+}
+fn release(app: Application) -> void { unsafe { ownership.assume_released(move app); } }
+fn main() -> i32 {
+    const app = initialize();
+    const result = use_application(&app);
+    release(move app);
+    if TABLE[2] != 42 { return 1; }
+    return result;
+}

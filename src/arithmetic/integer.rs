@@ -67,6 +67,14 @@ impl Integer {
     }
 
     pub fn literal(self, value: &str) -> String {
+        self.literal_form(value, false)
+    }
+
+    pub fn static_literal(self, value: &str) -> String {
+        self.literal_form(value, true)
+    }
+
+    fn literal_form(self, value: &str, initializer: bool) -> String {
         let (negative, magnitude) = value
             .strip_prefix('-')
             .map_or((false, value), |digits| (true, digits));
@@ -82,11 +90,12 @@ impl Integer {
             } else {
                 magnitude
             }) & mask;
-            format!(
-                "zeo_wide_make(UINT64_C({}), UINT64_C({}))",
-                bits as u64,
-                bits >> 64
-            )
+            let fields = format!("UINT64_C({}), UINT64_C({})", bits as u64, bits >> 64);
+            if initializer {
+                format!("{{ {fields} }}")
+            } else {
+                format!("zeo_wide_make({fields})")
+            }
         } else {
             let literal = if negative {
                 format!("(-INT64_C({}) - INT64_C(1))", magnitude - 1)
