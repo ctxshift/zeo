@@ -87,6 +87,15 @@ def build(compiler, source, output, cache, profile, timeout, link_inputs=()):
     return result
 
 
+def apply_edits(source, patches):
+    for patch in patches:
+        path = source / patch["file"]
+        content = path.read_text(encoding="utf-8")
+        if content.count(patch["before"]) != patch.get("count", 1):
+            raise ValueError(f"edit match count differs: {patch}")
+        path.write_text(content.replace(patch["before"], patch["after"]), encoding="utf-8")
+
+
 def measure(compiler, fixture, work, profiles, samples, timeout, cases=None):
     spec = json.loads((fixture / "fixture.json").read_text(encoding="utf-8"))
     if any(case not in {"cold", "unchanged", *spec["edits"]} for case in cases or []):
@@ -98,6 +107,7 @@ def measure(compiler, fixture, work, profiles, samples, timeout, cases=None):
                 directory = work / profile / scenario / str(sample)
                 source = directory / "source"
                 shutil.copytree(fixture, source)
+                apply_edits(source, spec.get("baseline_edits", {}).get(scenario, []))
                 cache, output = directory / "cache", directory / "app.exe"
                 record = {"profile": profile, "scenario": scenario, "sample": sample}
                 records.append(record)
@@ -117,15 +127,16 @@ def measure(compiler, fixture, work, profiles, samples, timeout, cases=None):
                         record["failure"] = "baseline build failed"
                         continue
                 before = inventory(cache) if cache.exists() else {}
-                for patch in spec["edits"].get(scenario, []):
-                    path = source / patch["file"]
-                    content = path.read_text(encoding="utf-8")
-                    if content.count(patch["before"]) != patch.get("count", 1):
-                        raise ValueError(f"edit match count differs: {patch}")
-                    path.write_text(content.replace(patch["before"], patch["after"]), encoding="utf-8")
+                apply_edits(source, spec["edits"].get(scenario, []))
                 started = time.perf_counter()
                 record["build"] = build(compiler, source, output, cache, profile, timeout, link_inputs)
-                if record["build"]["exit"] == 0:
+                expected_error = spec.get("expected_errors", {}).get(scenario)
+                if expected_error:
+                    record["expected_error"] = expected_error
+                    record["diagnostic_seconds"] = record["build"]["seconds"]
+                    if record["build"]["exit"] in (None, 0) or expected_error not in record["build"]["stderr"]:
+                        record["failure"] = "expected diagnostic missing"
+                elif record["build"]["exit"] == 0:
                     record["run"] = command([str(output)], timeout, env=runtime_environment, origin=started)
                     record["edit_to_launch_seconds"] = record["run"].get("origin_to_launch_seconds")
                     if record["run"]["exit"] != spec["expected_exit"]:
@@ -154,8 +165,9 @@ def summarize(records):
     result = {}
     for profile, scenario in sorted({(r["profile"], r["scenario"]) for r in records}):
         selected = [r for r in records if (r["profile"], r["scenario"]) == (profile, scenario)]
-        times = [r["edit_to_launch_seconds"] for r in selected if "failure" not in r]
-        result[f"{profile}/{scenario}"] = {"successes": len(times), "failures": len(selected) - len(times),
+        times = [r["edit_to_launch_seconds"] for r in selected if "failure" not in r and "edit_to_launch_seconds" in r]
+        diagnostics = sum("expected_error" in r and "failure" not in r for r in selected)
+        result[f"{profile}/{scenario}"] = {"successes": len(times), "diagnostics": diagnostics, "failures": len(selected) - len(times) - diagnostics,
                                            "median_seconds": statistics.median(times) if times else None,
                                            "max_seconds": max(times) if times else None}
     return result

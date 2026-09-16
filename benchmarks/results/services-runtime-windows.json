@@ -1,0 +1,480 @@
+{
+  "environment": {
+    "platform": "Windows-11-10.0.26200-SP0",
+    "machine": "AMD64",
+    "logical_cpus": 16,
+    "compiler": "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+    "compiler_sha256": "88865fdad6f41d305929c05b2024967df7e558b476d0e3ba1cbca77e5bbd8c70",
+    "notes": "Windows reference workstation, mains power, desktop editor and runner; no other benchmark/test processes.",
+    "cc": "cl",
+    "environment": {
+      "CL": null,
+      "_CL_": null,
+      "CFLAGS": null,
+      "INCLUDE": "C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\include;C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Auxiliary\\VS\\include;C:\\Program Files (x86)\\Windows Kits\\10\\include\\10.0.26100.0\\ucrt;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\um;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\shared;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\winrt;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\cppwinrt;C:\\Program Files (x86)\\Windows Kits\\NETFXSDK\\4.8\\include\\um",
+      "LIB": "C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\lib\\x64;C:\\Program Files (x86)\\Windows Kits\\NETFXSDK\\4.8\\lib\\um\\x64;C:\\Program Files (x86)\\Windows Kits\\10\\lib\\10.0.26100.0\\ucrt\\x64;C:\\Program Files (x86)\\Windows Kits\\10\\\\lib\\10.0.26100.0\\\\um\\x64"
+    },
+    "host": {
+      "exit": 0,
+      "seconds": 3.7408082999900216,
+      "launch_seconds": 0.012665399990510195,
+      "origin_to_launch_seconds": null,
+      "stdout": "{\r\n    \"power\":  \"Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced)\",\r\n    \"cpu\":  {\r\n                \"Name\":  \"11th Gen Intel(R) Core(TM) i7-11700K @ 3.60GHz\",\r\n                \"NumberOfCores\":  8,\r\n                \"NumberOfLogicalProcessors\":  16\r\n            },\r\n    \"ram\":  34145550336,\r\n    \"disks\":  [\r\n                  {\r\n                      \"FriendlyName\":  \"Samsung SSD 990 PRO 2TB\",\r\n                      \"MediaType\":  \"SSD\",\r\n                      \"BusType\":  \"NVMe\",\r\n                      \"Size\":  2000398934016\r\n                  },\r\n                  {\r\n                      \"FriendlyName\":  \"Samsung SSD 980 PRO 2TB\",\r\n                      \"MediaType\":  \"SSD\",\r\n                      \"BusType\":  \"NVMe\",\r\n                      \"Size\":  2000398934016\r\n                  }\r\n              ],\r\n    \"volume\":  {\r\n                   \"FileSystemType\":  \"NTFS\",\r\n                   \"Size\":  1999242260480,\r\n                   \"SizeRemaining\":  213442387968\r\n               }\r\n}\r\n",
+      "stderr": ""
+    },
+    "native_version": {
+      "exit": 2,
+      "seconds": 0.035799799996311776,
+      "launch_seconds": 0.010430099995573983,
+      "origin_to_launch_seconds": null,
+      "stdout": "",
+      "stderr": "Microsoft (R) C/C++ Optimizing Compiler Version 19.44.35222 for x64\r\nCopyright (C) Microsoft Corporation.  All rights reserved.\r\n\r\nCompiler Passes:\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\cl.exe:        Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c1.dll:        Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c1xx.dll:      Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c2.dll:        Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c1xx.dll:      Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\link.exe:      Version 14.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\mspdb140.dll:  Version 14.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\1033\\clui.dll: Version 19.44.35222.0\r\n\r\ncl : Command line error D8003 : missing source filename\r\n"
+    }
+  },
+  "fixture": {
+    "name": "services",
+    "native": true,
+    "modules": 2,
+    "size": 1024,
+    "expected_exit": 42,
+    "generated": true,
+    "tasks_per_round": 14,
+    "workers_started_per_round": 4,
+    "storage_per_request": {
+      "task_slots": 2,
+      "cpu_slots": 2,
+      "input_bytes": 3,
+      "output_bytes": 3
+    },
+    "cpu_steps_per_round": 4096,
+    "handwritten_templates": [],
+    "edits": {
+      "private": [
+        {
+          "file": "part0/service.zeo",
+          "before": "1013904223);",
+          "after": "(1013904222 + 1));"
+        }
+      ],
+      "frame": [
+        {
+          "file": "part0/service.zeo",
+          "before": "struct Request { value: i32 }",
+          "after": "struct Request { value: i32, extra: [i32; 8] }"
+        },
+        {
+          "file": "part0/service.zeo",
+          "before": "new Request { value: seed % 1000 + 0 }",
+          "after": "new Request { value: seed % 1000 + 0, extra: [0; 8] }",
+          "count": 2
+        }
+      ],
+      "permission": [
+        {
+          "file": "part0/service.zeo",
+          "before": "struct Request",
+          "after": "local struct Request"
+        }
+      ],
+      "permission_rejected": [
+        {
+          "file": "part0/service.zeo",
+          "before": "struct Request",
+          "after": "local struct Request"
+        }
+      ]
+    },
+    "baseline_edits": {
+      "permission_rejected": [
+        {
+          "file": "part0/run.zeo",
+          "before": "const permission_running =",
+          "after": "thread.require_send(&permission_future);\n    const permission_running ="
+        }
+      ]
+    },
+    "expected_errors": {
+      "permission_rejected": "thread-affine"
+    }
+  },
+  "scale": {
+    "files": 5,
+    "lines": 195,
+    "modules": 3,
+    "sha256": {
+      "main.zeo": "10648eb857032fd0eb0f9e965e51c4ec1a613be3e1479d8c77bae36d196014fb",
+      "part0/run.zeo": "d30de59d02fe2da46f6c2952f2d2d688992395e6ccc95d14f815c7ce4ecf0001",
+      "part0/service.zeo": "d02b4827e61044190840b55cdab6c8a48390ca40a1bd16896a474520e128652a",
+      "part1/run.zeo": "febbd0eb0eab117d1085e7e1abce9122ba49d8a0c292338b150da4429c27d6cb",
+      "part1/service.zeo": "cb6d181952ab8fec92fd2be49309be98823c6b2541e6b7e968eba93f7e464d27"
+    }
+  },
+  "seed": 7,
+  "rounds": 1000,
+  "expected": {
+    "0": -118424656
+  },
+  "native_sha256": {
+    "native.c": "b5bab13a0814b5dcc4141f948b1df59870f38ebf35bc52b7b785149332a07e01",
+    "manual.c": "4c2e2c83b128824a06c86de8522e64719fa7a217161b86df12aaab7d0312890f",
+    "manual.h": "e532d19b5925669649c36b67347f4e0f11f36991f6b699d8be7b0d9771a2b546"
+  },
+  "profiles": {
+    "iteration": {
+      "native_build": {
+        "exit": 0,
+        "commands": [
+          {
+            "exit": 0,
+            "seconds": 0.28712520000408404,
+            "launch_seconds": 0.00838800000201445,
+            "origin_to_launch_seconds": null,
+            "stdout": "native.c\r\n",
+            "stderr": "",
+            "command": [
+              "cl",
+              "/nologo",
+              "/std:c11",
+              "/O2",
+              "/fp:strict",
+              "/c",
+              "/IC:\\Users\\ozone\\source\\chalk\\benchmarks",
+              "C:\\Users\\ozone\\source\\chalk\\benchmarks\\native.c",
+              "/FoC:\\Users\\ozone\\source\\chalk\\build\\services-runtime-final\\iteration\\native0.obj"
+            ],
+            "source_sha256": "b5bab13a0814b5dcc4141f948b1df59870f38ebf35bc52b7b785149332a07e01"
+          },
+          {
+            "exit": 0,
+            "seconds": 0.06292660000326578,
+            "launch_seconds": 0.008423200008110143,
+            "origin_to_launch_seconds": null,
+            "stdout": "manual.c\r\n",
+            "stderr": "",
+            "command": [
+              "cl",
+              "/nologo",
+              "/std:c11",
+              "/O2",
+              "/fp:strict",
+              "/c",
+              "/IC:\\Users\\ozone\\source\\chalk\\benchmarks",
+              "C:\\Users\\ozone\\source\\chalk\\benchmarks\\manual.c",
+              "/FoC:\\Users\\ozone\\source\\chalk\\build\\services-runtime-final\\iteration\\native1.obj"
+            ],
+            "source_sha256": "4c2e2c83b128824a06c86de8522e64719fa7a217161b86df12aaab7d0312890f"
+          }
+        ]
+      },
+      "build": {
+        "exit": 0,
+        "seconds": 7.7279988000082085,
+        "launch_seconds": 0.009421700000530109,
+        "origin_to_launch_seconds": null,
+        "stdout": "",
+        "stderr": "check: artifact kind changed (first observation or missing record)\ncheck: compiler changed (first observation or missing record)\ncheck: entry module changed (first observation or missing record)\ncheck: source membership changed (first observation or missing record)\nsource /main.zeo: contents changed (first observation or missing record)\nsource part0/run.zeo: contents changed (first observation or missing record)\nsource part0/service.zeo: contents changed (first observation or missing record)\nsource part1/run.zeo: contents changed (first observation or missing record)\nsource part1/service.zeo: contents changed (first observation or missing record)\nasync permission zeo_f2d09ca8bd188e77d9c040b65dc09c9ebe5fa6006e7b884ed3fcdc4e311dcd6f: transfer changed (first observation or missing record)\nasync permission zeo_76f8f9b813ee903a118bd25fb5269c51458044842a42b9b8b1ff2132122adcd8: transfer changed (first observation or missing record)\nasync permission zeo_3bcdc7db3ad2a932abb4ebcc910805f1a98f7ea8248c88fa3741795d2c04e70e: transfer changed (first observation or missing record)\nasync permission zeo_35d58bc31833b50cfbc29b2f47bd7a118cbc78d6754aa483432a1d36a494ac29: transfer changed (first observation or missing record)\nasync permission zeo_f1387c6264b4dbe71dfa1c7dbda8c8b28c2f6b3b57220c6c7a4b647a9abdaa01: transfer changed (first observation or missing record)\nasync permission zeo_eae3b0aa1dbbc154141b6e13cb438edef0d5fda0e5bada3f8c7ed8e07350868b: transfer changed (first observation or missing record)\nasync permission zeo_249327a0b690b649c23a715796fa47a045adf614b0ac2416a89354745205faca: transfer changed (first observation or missing record)\nasync permission zeo_d9f228a8ec1fb79fb03e130be7be3a38774fe473cb8573e1eba669778e31a8e8: transfer changed (first observation or missing record)\nasync permission zeo_12e7af62ddac32d00abd5c6f069052bd8621c99dbae59c4f767c121081f7bed1: transfer changed (first observation or missing record)\nasync permission zeo_9dd7d22047dcefc18c812e052d38ecfe790ec8892036aeab3d5df5913fd09fb4: transfer changed (first observation or missing record)\nasync permission zeo_60a87851081b3c7b8817baafa2805119cca67df5fd84c0b7e3d0be95f92f72cc: transfer changed (first observation or missing record)\nasync permission zeo_f6ed2557a4d16dcf59e00b155f206b3e96d48859a05ba9d20253db1e51beac39: transfer changed (first observation or missing record)\ncheck: checked; source/compiler fingerprint changed or checked artifact missing/invalid\nprofile: iteration; optimization=enabled, debug-info=true, cross-unit=explicit, lto=false, runtime-checks=on\nC /main.zeo: generated; checked output changed or artifact missing/invalid\nobject /main.zeo: compiler changed (first observation or missing record)\nobject /main.zeo: debug directory changed (first observation or missing record)\nobject /main.zeo: generated C changed (first observation or missing record)\nobject /main.zeo: profile changed (first observation or missing record)\nobject /main.zeo: toolchain changed (first observation or missing record)\nobject /main.zeo: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/run.zeo: generated; checked output changed or artifact missing/invalid\nobject part0/run.zeo: compiler changed (first observation or missing record)\nobject part0/run.zeo: debug directory changed (first observation or missing record)\nobject part0/run.zeo: generated C changed (first observation or missing record)\nobject part0/run.zeo: profile changed (first observation or missing record)\nobject part0/run.zeo: toolchain changed (first observation or missing record)\nobject part0/run.zeo: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/service.zeo: generated; checked output changed or artifact missing/invalid\nobject part0/service.zeo: compiler changed (first observation or missing record)\nobject part0/service.zeo: debug directory changed (first observation or missing record)\nobject part0/service.zeo: generated C changed (first observation or missing record)\nobject part0/service.zeo: profile changed (first observation or missing record)\nobject part0/service.zeo: toolchain changed (first observation or missing record)\nobject part0/service.zeo: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/run.zeo: generated; checked output changed or artifact missing/invalid\nobject part1/run.zeo: compiler changed (first observation or missing record)\nobject part1/run.zeo: debug directory changed (first observation or missing record)\nobject part1/run.zeo: generated C changed (first observation or missing record)\nobject part1/run.zeo: profile changed (first observation or missing record)\nobject part1/run.zeo: toolchain changed (first observation or missing record)\nobject part1/run.zeo: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/service.zeo: generated; checked output changed or artifact missing/invalid\nobject part1/service.zeo: compiler changed (first observation or missing record)\nobject part1/service.zeo: debug directory changed (first observation or missing record)\nobject part1/service.zeo: generated C changed (first observation or missing record)\nobject part1/service.zeo: profile changed (first observation or missing record)\nobject part1/service.zeo: toolchain changed (first observation or missing record)\nobject part1/service.zeo: compiled; C/toolchain inputs changed or object missing/invalid\nlink: artifact kind changed (first observation or missing record)\nlink: debug directory changed (first observation or missing record)\nlink: image name changed (first observation or missing record)\nlink: objects changed (first observation or missing record)\nlink: profile changed (first observation or missing record)\nlink: toolchain changed (first observation or missing record)\nlink: native inputs supplied; final-image reuse disabled until their transitive linker dependencies are validated\nlink: executable missing or failed integrity verification\nlink: PDB missing or failed integrity verification\nlink: linked; object/toolchain inputs changed or executable missing/invalid\n{\"counts\":{\"c_units\":5,\"compiled_objects\":5,\"comptime_steps\":0,\"links\":1,\"reflection_steps\":0,\"schemas_evaluated\":0,\"source_files\":5,\"specialization_units\":0},\"kind\":\"zeo.timings.v1\",\"phases_seconds\":{\"check\":0.1570714,\"comptime\":0.0001625,\"emit_c\":0.003587,\"generics\":0.0001821,\"load\":0.0019909,\"native_compile\":1.8048075,\"native_link\":0.1615688,\"reflection\":0.0003185,\"toolchain_identity\":5.2703175},\"success\":true,\"total_seconds\":7.7079955}\n",
+        "command": [
+          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "build",
+          "C:\\Users\\ozone\\source\\chalk\\build\\services-permission-fixture",
+          "-o",
+          "C:\\Users\\ozone\\source\\chalk\\build\\services-runtime-final\\iteration\\app.exe",
+          "--cache-dir",
+          "C:\\Users\\ozone\\source\\chalk\\build\\services-runtime-final\\iteration\\cache",
+          "--profile",
+          "iteration",
+          "--runtime-checks",
+          "on",
+          "--explain",
+          "--timings",
+          "--link-input",
+          "C:\\Users\\ozone\\source\\chalk\\build\\services-runtime-final\\iteration\\native0.obj",
+          "--link-input",
+          "C:\\Users\\ozone\\source\\chalk\\build\\services-runtime-final\\iteration\\native1.obj"
+        ],
+        "timings": {
+          "counts": {
+            "c_units": 5,
+            "compiled_objects": 5,
+            "comptime_steps": 0,
+            "links": 1,
+            "reflection_steps": 0,
+            "schemas_evaluated": 0,
+            "source_files": 5,
+            "specialization_units": 0
+          },
+          "kind": "zeo.timings.v1",
+          "phases_seconds": {
+            "check": 0.1570714,
+            "comptime": 0.0001625,
+            "emit_c": 0.003587,
+            "generics": 0.0001821,
+            "load": 0.0019909,
+            "native_compile": 1.8048075,
+            "native_link": 0.1615688,
+            "reflection": 0.0003185,
+            "toolchain_identity": 5.2703175
+          },
+          "success": true,
+          "total_seconds": 7.7079955
+        }
+      },
+      "runs": [
+        {
+          "exit": 42,
+          "seconds": 0.32986510000773706,
+          "launch_seconds": 0.05536480000591837,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.267268600,\"checksum\":-118424656,\"expected\":-118424656}\r\n",
+          "stderr": "",
+          "variant": 0,
+          "observation": {
+            "runtime_seconds": 0.2672686,
+            "checksum": -118424656,
+            "expected": -118424656
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.27591229999961797,
+          "launch_seconds": 0.005762400003732182,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.263310800,\"checksum\":-118424656,\"expected\":-118424656}\r\n",
+          "stderr": "",
+          "variant": 0,
+          "observation": {
+            "runtime_seconds": 0.2633108,
+            "checksum": -118424656,
+            "expected": -118424656
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.27529340000182856,
+          "launch_seconds": 0.00514340000518132,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.263502800,\"checksum\":-118424656,\"expected\":-118424656}\r\n",
+          "stderr": "",
+          "variant": 0,
+          "observation": {
+            "runtime_seconds": 0.2635028,
+            "checksum": -118424656,
+            "expected": -118424656
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.2769460999988951,
+          "launch_seconds": 0.0054382999951485544,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.264264600,\"checksum\":-118424656,\"expected\":-118424656}\r\n",
+          "stderr": "",
+          "variant": 0,
+          "observation": {
+            "runtime_seconds": 0.2642646,
+            "checksum": -118424656,
+            "expected": -118424656
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.31912059999012854,
+          "launch_seconds": 0.005371699997340329,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.306616500,\"checksum\":-118424656,\"expected\":-118424656}\r\n",
+          "stderr": "",
+          "variant": 0,
+          "observation": {
+            "runtime_seconds": 0.3066165,
+            "checksum": -118424656,
+            "expected": -118424656
+          }
+        }
+      ],
+      "executable_bytes": 543744,
+      "variant_medians": {
+        "0": 0.2642646
+      },
+      "median_seconds": 0.2642646
+    },
+    "shipping": {
+      "native_build": {
+        "exit": 0,
+        "commands": [
+          {
+            "exit": 0,
+            "seconds": 0.27889840000716504,
+            "launch_seconds": 0.00717620000068564,
+            "origin_to_launch_seconds": null,
+            "stdout": "native.c\r\n",
+            "stderr": "",
+            "command": [
+              "cl",
+              "/nologo",
+              "/std:c11",
+              "/O2",
+              "/fp:strict",
+              "/c",
+              "/GL",
+              "/IC:\\Users\\ozone\\source\\chalk\\benchmarks",
+              "C:\\Users\\ozone\\source\\chalk\\benchmarks\\native.c",
+              "/FoC:\\Users\\ozone\\source\\chalk\\build\\services-runtime-final\\shipping\\native0.obj"
+            ],
+            "source_sha256": "b5bab13a0814b5dcc4141f948b1df59870f38ebf35bc52b7b785149332a07e01"
+          },
+          {
+            "exit": 0,
+            "seconds": 0.06680279999272898,
+            "launch_seconds": 0.008118900004774332,
+            "origin_to_launch_seconds": null,
+            "stdout": "manual.c\r\n",
+            "stderr": "",
+            "command": [
+              "cl",
+              "/nologo",
+              "/std:c11",
+              "/O2",
+              "/fp:strict",
+              "/c",
+              "/GL",
+              "/IC:\\Users\\ozone\\source\\chalk\\benchmarks",
+              "C:\\Users\\ozone\\source\\chalk\\benchmarks\\manual.c",
+              "/FoC:\\Users\\ozone\\source\\chalk\\build\\services-runtime-final\\shipping\\native1.obj"
+            ],
+            "source_sha256": "4c2e2c83b128824a06c86de8522e64719fa7a217161b86df12aaab7d0312890f"
+          }
+        ]
+      },
+      "build": {
+        "exit": 0,
+        "seconds": 8.442675099999178,
+        "launch_seconds": 0.012546500001917593,
+        "origin_to_launch_seconds": null,
+        "stdout": "",
+        "stderr": "check: artifact kind changed (first observation or missing record)\ncheck: compiler changed (first observation or missing record)\ncheck: entry module changed (first observation or missing record)\ncheck: source membership changed (first observation or missing record)\nsource /main.zeo: contents changed (first observation or missing record)\nsource part0/run.zeo: contents changed (first observation or missing record)\nsource part0/service.zeo: contents changed (first observation or missing record)\nsource part1/run.zeo: contents changed (first observation or missing record)\nsource part1/service.zeo: contents changed (first observation or missing record)\nasync permission zeo_f2d09ca8bd188e77d9c040b65dc09c9ebe5fa6006e7b884ed3fcdc4e311dcd6f: transfer changed (first observation or missing record)\nasync permission zeo_76f8f9b813ee903a118bd25fb5269c51458044842a42b9b8b1ff2132122adcd8: transfer changed (first observation or missing record)\nasync permission zeo_3bcdc7db3ad2a932abb4ebcc910805f1a98f7ea8248c88fa3741795d2c04e70e: transfer changed (first observation or missing record)\nasync permission zeo_35d58bc31833b50cfbc29b2f47bd7a118cbc78d6754aa483432a1d36a494ac29: transfer changed (first observation or missing record)\nasync permission zeo_f1387c6264b4dbe71dfa1c7dbda8c8b28c2f6b3b57220c6c7a4b647a9abdaa01: transfer changed (first observation or missing record)\nasync permission zeo_eae3b0aa1dbbc154141b6e13cb438edef0d5fda0e5bada3f8c7ed8e07350868b: transfer changed (first observation or missing record)\nasync permission zeo_249327a0b690b649c23a715796fa47a045adf614b0ac2416a89354745205faca: transfer changed (first observation or missing record)\nasync permission zeo_d9f228a8ec1fb79fb03e130be7be3a38774fe473cb8573e1eba669778e31a8e8: transfer changed (first observation or missing record)\nasync permission zeo_12e7af62ddac32d00abd5c6f069052bd8621c99dbae59c4f767c121081f7bed1: transfer changed (first observation or missing record)\nasync permission zeo_9dd7d22047dcefc18c812e052d38ecfe790ec8892036aeab3d5df5913fd09fb4: transfer changed (first observation or missing record)\nasync permission zeo_60a87851081b3c7b8817baafa2805119cca67df5fd84c0b7e3d0be95f92f72cc: transfer changed (first observation or missing record)\nasync permission zeo_f6ed2557a4d16dcf59e00b155f206b3e96d48859a05ba9d20253db1e51beac39: transfer changed (first observation or missing record)\ncheck: checked; source/compiler fingerprint changed or checked artifact missing/invalid\nprofile: shipping; optimization=enabled, debug-info=false, cross-unit=allowed, lto=true, runtime-checks=on\nC /main.zeo: generated; checked output changed or artifact missing/invalid\nobject /main.zeo: compiler changed (first observation or missing record)\nobject /main.zeo: debug directory changed (first observation or missing record)\nobject /main.zeo: generated C changed (first observation or missing record)\nobject /main.zeo: profile changed (first observation or missing record)\nobject /main.zeo: toolchain changed (first observation or missing record)\nobject /main.zeo: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/run.zeo: generated; checked output changed or artifact missing/invalid\nobject part0/run.zeo: compiler changed (first observation or missing record)\nobject part0/run.zeo: debug directory changed (first observation or missing record)\nobject part0/run.zeo: generated C changed (first observation or missing record)\nobject part0/run.zeo: profile changed (first observation or missing record)\nobject part0/run.zeo: toolchain changed (first observation or missing record)\nobject part0/run.zeo: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/service.zeo: generated; checked output changed or artifact missing/invalid\nobject part0/service.zeo: compiler changed (first observation or missing record)\nobject part0/service.zeo: debug directory changed (first observation or missing record)\nobject part0/service.zeo: generated C changed (first observation or missing record)\nobject part0/service.zeo: profile changed (first observation or missing record)\nobject part0/service.zeo: toolchain changed (first observation or missing record)\nobject part0/service.zeo: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/run.zeo: generated; checked output changed or artifact missing/invalid\nobject part1/run.zeo: compiler changed (first observation or missing record)\nobject part1/run.zeo: debug directory changed (first observation or missing record)\nobject part1/run.zeo: generated C changed (first observation or missing record)\nobject part1/run.zeo: profile changed (first observation or missing record)\nobject part1/run.zeo: toolchain changed (first observation or missing record)\nobject part1/run.zeo: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/service.zeo: generated; checked output changed or artifact missing/invalid\nobject part1/service.zeo: compiler changed (first observation or missing record)\nobject part1/service.zeo: debug directory changed (first observation or missing record)\nobject part1/service.zeo: generated C changed (first observation or missing record)\nobject part1/service.zeo: profile changed (first observation or missing record)\nobject part1/service.zeo: toolchain changed (first observation or missing record)\nobject part1/service.zeo: compiled; C/toolchain inputs changed or object missing/invalid\nlink: artifact kind changed (first observation or missing record)\nlink: debug directory changed (first observation or missing record)\nlink: image name changed (first observation or missing record)\nlink: objects changed (first observation or missing record)\nlink: profile changed (first observation or missing record)\nlink: toolchain changed (first observation or missing record)\nlink: native inputs supplied; final-image reuse disabled until their transitive linker dependencies are validated\nlink: executable missing or failed integrity verification\nlink: linked; object/toolchain inputs changed or executable missing/invalid\n{\"counts\":{\"c_units\":5,\"compiled_objects\":5,\"comptime_steps\":0,\"links\":1,\"reflection_steps\":0,\"schemas_evaluated\":0,\"source_files\":5,\"specialization_units\":0},\"kind\":\"zeo.timings.v1\",\"phases_seconds\":{\"check\":0.1565495,\"comptime\":0.0002756,\"emit_c\":0.0060512,\"generics\":0.0003018,\"load\":0.0025831,\"native_compile\":1.163244,\"native_link\":0.5814187,\"reflection\":0.0003802,\"toolchain_identity\":6.2499194},\"success\":true,\"total_seconds\":8.414119}\n",
+        "command": [
+          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "build",
+          "C:\\Users\\ozone\\source\\chalk\\build\\services-permission-fixture",
+          "-o",
+          "C:\\Users\\ozone\\source\\chalk\\build\\services-runtime-final\\shipping\\app.exe",
+          "--cache-dir",
+          "C:\\Users\\ozone\\source\\chalk\\build\\services-runtime-final\\shipping\\cache",
+          "--profile",
+          "shipping",
+          "--runtime-checks",
+          "on",
+          "--explain",
+          "--timings",
+          "--link-input",
+          "C:\\Users\\ozone\\source\\chalk\\build\\services-runtime-final\\shipping\\native0.obj",
+          "--link-input",
+          "C:\\Users\\ozone\\source\\chalk\\build\\services-runtime-final\\shipping\\native1.obj"
+        ],
+        "timings": {
+          "counts": {
+            "c_units": 5,
+            "compiled_objects": 5,
+            "comptime_steps": 0,
+            "links": 1,
+            "reflection_steps": 0,
+            "schemas_evaluated": 0,
+            "source_files": 5,
+            "specialization_units": 0
+          },
+          "kind": "zeo.timings.v1",
+          "phases_seconds": {
+            "check": 0.1565495,
+            "comptime": 0.0002756,
+            "emit_c": 0.0060512,
+            "generics": 0.0003018,
+            "load": 0.0025831,
+            "native_compile": 1.163244,
+            "native_link": 0.5814187,
+            "reflection": 0.0003802,
+            "toolchain_identity": 6.2499194
+          },
+          "success": true,
+          "total_seconds": 8.414119
+        }
+      },
+      "runs": [
+        {
+          "exit": 42,
+          "seconds": 0.3504722000070615,
+          "launch_seconds": 0.047306699998443946,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.296007300,\"checksum\":-118424656,\"expected\":-118424656}\r\n",
+          "stderr": "",
+          "variant": 0,
+          "observation": {
+            "runtime_seconds": 0.2960073,
+            "checksum": -118424656,
+            "expected": -118424656
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.33701259999361355,
+          "launch_seconds": 0.004932299998472445,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.325230100,\"checksum\":-118424656,\"expected\":-118424656}\r\n",
+          "stderr": "",
+          "variant": 0,
+          "observation": {
+            "runtime_seconds": 0.3252301,
+            "checksum": -118424656,
+            "expected": -118424656
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.31570569999166764,
+          "launch_seconds": 0.007324199992581271,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.298999800,\"checksum\":-118424656,\"expected\":-118424656}\r\n",
+          "stderr": "",
+          "variant": 0,
+          "observation": {
+            "runtime_seconds": 0.2989998,
+            "checksum": -118424656,
+            "expected": -118424656
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.3335015999909956,
+          "launch_seconds": 0.004951099996105768,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.321669400,\"checksum\":-118424656,\"expected\":-118424656}\r\n",
+          "stderr": "",
+          "variant": 0,
+          "observation": {
+            "runtime_seconds": 0.3216694,
+            "checksum": -118424656,
+            "expected": -118424656
+          }
+        },
+        {
+          "exit": 42,
+          "seconds": 0.31534410000313073,
+          "launch_seconds": 0.012615900006494485,
+          "origin_to_launch_seconds": null,
+          "stdout": "{\"runtime_seconds\":0.296056700,\"checksum\":-118424656,\"expected\":-118424656}\r\n",
+          "stderr": "",
+          "variant": 0,
+          "observation": {
+            "runtime_seconds": 0.2960567,
+            "checksum": -118424656,
+            "expected": -118424656
+          }
+        }
+      ],
+      "executable_bytes": 159744,
+      "variant_medians": {
+        "0": 0.2989998
+      },
+      "median_seconds": 0.2989998
+    }
+  }
+}

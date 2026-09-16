@@ -13,6 +13,17 @@ def signed(value):
 
 
 def oracle(spec, seed, rounds, variant=0):
+    if spec["name"] == "services":
+        # Compose the affine generator independently instead of executing Zeo's loop.
+        multiplier, offset = 1, 0
+        for _ in range(spec["size"]):
+            multiplier = multiplier * 1664525 % 2**32
+            offset = (offset * 1664525 + 1013904223) % 2**32
+        def request(value, module):
+            cpu = sum((multiplier * (value + module + worker) + offset) % 2**32 for worker in range(2))
+            return value + module + value % 2 + 181 + value % 10 + cpu
+        cycle = [sum(request(value, module) for module in range(spec["modules"])) for value in range(1000)]
+        return signed(sum(cycle) * (rounds // 1000) + sum(cycle[(seed + i) % 1000] for i in range(rounds % 1000)))
     if spec["name"] == "parser":
         base = sum((module * 17 + index * 13) % 65536
                    for module in range(spec["modules"]) for index in range(spec["size"]))

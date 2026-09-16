@@ -10,6 +10,16 @@ import runtime
 
 
 class RunnerTests(unittest.TestCase):
+    def test_services_oracle_and_rejected_edit_summary(self):
+        spec = {"name": "services", "modules": 1, "size": 1}
+        # One request: body error 8, ASCII response 186, release + shutdown 2,
+        # and independent one-step jobs starting from 7 and 8.
+        expected = runtime.signed(8 + 186 + 2 + (7 * 1664525 + 1013904223) + (8 * 1664525 + 1013904223))
+        self.assertEqual(runtime.oracle(spec, 7, 1), expected)
+        summary = run.summarize([{"profile": "iteration", "scenario": "permission", "expected_error": "thread-affine"}])
+        self.assertEqual(summary["iteration/permission"]["diagnostics"], 1)
+        self.assertIsNone(summary["iteration/permission"]["median_seconds"])
+
     def test_native_helper_failure_is_reported(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

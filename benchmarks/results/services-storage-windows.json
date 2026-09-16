@@ -1,0 +1,125 @@
+{
+  "emit": {
+    "exit": 0,
+    "seconds": 0.04457310000725556,
+    "launch_seconds": 0.012467499997001141,
+    "origin_to_launch_seconds": null,
+    "stdout": "",
+    "stderr": "",
+    "command": [
+      "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+      "emit-c",
+      "C:\\Users\\ozone\\source\\chalk\\build\\services-permission-fixture",
+      "-o",
+      "C:\\Users\\ozone\\source\\chalk\\build\\services-storage-final\\c"
+    ]
+  },
+  "probes": [
+    {
+      "source_unit": "zeo_98d8306a60f73facced4375b210cff12707fa223ed3080c332cbda375a4c56dc.c",
+      "source_sha256": "e7470198fcd2c14b49ad82c3a4ac4b0df5a0b716d0b9317318b4c83a816249f8",
+      "probe_sha256": "80343315a13fa8b57530e319714e74c58b496ecd7a955940ffc98b0fc5d152bf",
+      "command": [
+        "cl",
+        "/nologo",
+        "/std:c11",
+        "/O2",
+        "/Gy",
+        "/Gw",
+        "C:\\Users\\ozone\\source\\chalk\\build\\services-storage-final\\probe1.c",
+        "/FoC:\\Users\\ozone\\source\\chalk\\build\\services-storage-final\\probe1.obj",
+        "/FeC:\\Users\\ozone\\source\\chalk\\build\\services-storage-final\\probe1.exe",
+        "/link",
+        "/OPT:REF"
+      ],
+      "build": {
+        "exit": 0,
+        "seconds": 0.4242158999986714,
+        "launch_seconds": 0.008730999994440936,
+        "origin_to_launch_seconds": null,
+        "stdout": "probe1.c\r\n",
+        "stderr": ""
+      },
+      "cpu_slots": [
+        "zeo_type_82ac5ede1d809293fe945356a8e7fbb330f83324d5d08d3087e08e0009d32c07"
+      ],
+      "local_slots": [
+        "zeo_type_792f8103055076e04c17f9faba920cd66e103f7be7119a3065bc4a2190e90628",
+        "zeo_type_f17c051b4d5848b46bd1cbd8315670587db18436b72c2c6c1eda38b9a7388755"
+      ],
+      "run": {
+        "exit": 0,
+        "seconds": 0.06396179999865126,
+        "launch_seconds": 0.05016610000166111,
+        "origin_to_launch_seconds": null,
+        "stdout": "zeo_35d58bc31833b50cfbc29b2f47bd7a118cbc78d6754aa483432a1d36a494ac29_frame 120\r\nzeo_3bcdc7db3ad2a932abb4ebcc910805f1a98f7ea8248c88fa3741795d2c04e70e_frame 480\r\nzeo_76f8f9b813ee903a118bd25fb5269c51458044842a42b9b8b1ff2132122adcd8_frame 56\r\nzeo_eae3b0aa1dbbc154141b6e13cb438edef0d5fda0e5bada3f8c7ed8e07350868b_frame 120\r\nzeo_f1387c6264b4dbe71dfa1c7dbda8c8b28c2f6b3b57220c6c7a4b647a9abdaa01_frame 1312\r\nzeo_f2d09ca8bd188e77d9c040b65dc09c9ebe5fa6006e7b884ed3fcdc4e311dcd6f_frame 44\r\nzeo_type_792f8103055076e04c17f9faba920cd66e103f7be7119a3065bc4a2190e90628 44\r\nzeo_type_82ac5ede1d809293fe945356a8e7fbb330f83324d5d08d3087e08e0009d32c07 160\r\nzeo_type_f17c051b4d5848b46bd1cbd8315670587db18436b72c2c6c1eda38b9a7388755 1312\r\nzeo_worker 40\r\n",
+        "stderr": ""
+      },
+      "bytes": {
+        "zeo_35d58bc31833b50cfbc29b2f47bd7a118cbc78d6754aa483432a1d36a494ac29_frame": 120,
+        "zeo_3bcdc7db3ad2a932abb4ebcc910805f1a98f7ea8248c88fa3741795d2c04e70e_frame": 480,
+        "zeo_76f8f9b813ee903a118bd25fb5269c51458044842a42b9b8b1ff2132122adcd8_frame": 56,
+        "zeo_eae3b0aa1dbbc154141b6e13cb438edef0d5fda0e5bada3f8c7ed8e07350868b_frame": 120,
+        "zeo_f1387c6264b4dbe71dfa1c7dbda8c8b28c2f6b3b57220c6c7a4b647a9abdaa01_frame": 1312,
+        "zeo_f2d09ca8bd188e77d9c040b65dc09c9ebe5fa6006e7b884ed3fcdc4e311dcd6f_frame": 44,
+        "zeo_type_792f8103055076e04c17f9faba920cd66e103f7be7119a3065bc4a2190e90628": 44,
+        "zeo_type_82ac5ede1d809293fe945356a8e7fbb330f83324d5d08d3087e08e0009d32c07": 160,
+        "zeo_type_f17c051b4d5848b46bd1cbd8315670587db18436b72c2c6c1eda38b9a7388755": 1312,
+        "zeo_worker": 40
+      }
+    },
+    {
+      "source_unit": "zeo_a4f213620848b99ad1e7ae1f3636feb8b9ff65016df8cfecd4209d65a9926b02.c",
+      "source_sha256": "0543f87067eb6e882d789a84b515bc0a2e9474826d433263afbc5625792c407f",
+      "probe_sha256": "9101d9e1ba0fd3d426a8eaab436cfb7325994f2f191ca2ebb0725e10fbf3e983",
+      "command": [
+        "cl",
+        "/nologo",
+        "/std:c11",
+        "/O2",
+        "/Gy",
+        "/Gw",
+        "C:\\Users\\ozone\\source\\chalk\\build\\services-storage-final\\probe2.c",
+        "/FoC:\\Users\\ozone\\source\\chalk\\build\\services-storage-final\\probe2.obj",
+        "/FeC:\\Users\\ozone\\source\\chalk\\build\\services-storage-final\\probe2.exe",
+        "/link",
+        "/OPT:REF"
+      ],
+      "build": {
+        "exit": 0,
+        "seconds": 0.4636476999876322,
+        "launch_seconds": 0.010276699991663918,
+        "origin_to_launch_seconds": null,
+        "stdout": "probe2.c\r\n",
+        "stderr": ""
+      },
+      "cpu_slots": [
+        "zeo_type_b9e751ce13cc8b2629f9c735c59d6fe1d9a5eea1e18676c79c400b75f4d9914b"
+      ],
+      "local_slots": [
+        "zeo_type_557b22d98fa3c7d3c94507553a4c6d545d14dd1b70b6b040f74328b6a5aa1cba",
+        "zeo_type_59b457670478ea26f6552ca37e1154d83b4e6cc936418b2c2ed8dd0d3c3e048e"
+      ],
+      "run": {
+        "exit": 0,
+        "seconds": 0.04577609999978449,
+        "launch_seconds": 0.037873399996897206,
+        "origin_to_launch_seconds": null,
+        "stdout": "zeo_12e7af62ddac32d00abd5c6f069052bd8621c99dbae59c4f767c121081f7bed1_frame 480\r\nzeo_249327a0b690b649c23a715796fa47a045adf614b0ac2416a89354745205faca_frame 44\r\nzeo_60a87851081b3c7b8817baafa2805119cca67df5fd84c0b7e3d0be95f92f72cc_frame 1312\r\nzeo_9dd7d22047dcefc18c812e052d38ecfe790ec8892036aeab3d5df5913fd09fb4_frame 120\r\nzeo_d9f228a8ec1fb79fb03e130be7be3a38774fe473cb8573e1eba669778e31a8e8_frame 56\r\nzeo_f6ed2557a4d16dcf59e00b155f206b3e96d48859a05ba9d20253db1e51beac39_frame 120\r\nzeo_type_557b22d98fa3c7d3c94507553a4c6d545d14dd1b70b6b040f74328b6a5aa1cba 44\r\nzeo_type_59b457670478ea26f6552ca37e1154d83b4e6cc936418b2c2ed8dd0d3c3e048e 1312\r\nzeo_type_b9e751ce13cc8b2629f9c735c59d6fe1d9a5eea1e18676c79c400b75f4d9914b 160\r\nzeo_worker 40\r\n",
+        "stderr": ""
+      },
+      "bytes": {
+        "zeo_12e7af62ddac32d00abd5c6f069052bd8621c99dbae59c4f767c121081f7bed1_frame": 480,
+        "zeo_249327a0b690b649c23a715796fa47a045adf614b0ac2416a89354745205faca_frame": 44,
+        "zeo_60a87851081b3c7b8817baafa2805119cca67df5fd84c0b7e3d0be95f92f72cc_frame": 1312,
+        "zeo_9dd7d22047dcefc18c812e052d38ecfe790ec8892036aeab3d5df5913fd09fb4_frame": 120,
+        "zeo_d9f228a8ec1fb79fb03e130be7be3a38774fe473cb8573e1eba669778e31a8e8_frame": 56,
+        "zeo_f6ed2557a4d16dcf59e00b155f206b3e96d48859a05ba9d20253db1e51beac39_frame": 120,
+        "zeo_type_557b22d98fa3c7d3c94507553a4c6d545d14dd1b70b6b040f74328b6a5aa1cba": 44,
+        "zeo_type_59b457670478ea26f6552ca37e1154d83b4e6cc936418b2c2ed8dd0d3c3e048e": 1312,
+        "zeo_type_b9e751ce13cc8b2629f9c735c59d6fe1d9a5eea1e18676c79c400b75f4d9914b": 160,
+        "zeo_worker": 40
+      }
+    }
+  ]
+}
