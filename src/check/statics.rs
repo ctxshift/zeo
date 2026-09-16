@@ -65,6 +65,33 @@ impl Checker<'_> {
             return Ok(None);
         };
         let binding = self.static_binding(id).unwrap();
+        let prefix_length =
+            value.token.text.len() - fields.iter().map(|field| field.len() + 1).sum::<usize>();
+        if self.project.symbols.is_some() {
+            let item = &self.statics[id];
+            let prefix_end = self
+                .project
+                .source_component(
+                    self.file,
+                    &value.token,
+                    value.token.text[..prefix_length].split('.').count() - 1,
+                )
+                .map_or(value.token.offset + prefix_length, |token| token.end);
+            self.project.record_symbol(
+                self.file,
+                &Token {
+                    text: value.token.text[..prefix_length].into(),
+                    offset: value.token.offset,
+                    end: prefix_end,
+                },
+                (
+                    item.file,
+                    &self.project.source_token(item.file, item.offset),
+                ),
+                crate::analysis::SymbolKind::Static,
+                self.types.name(item.ty),
+            );
+        }
         if binding.mutable && self.unsafe_depth == 0 {
             return Err(Diagnostic::new(
                 value.token.offset,
@@ -76,16 +103,26 @@ impl Checker<'_> {
             kind: ExpressionKind::Static(id),
         };
         let mut path = Vec::new();
-        for name in fields {
-            let (index, ty) = self.types.field(
-                self.project,
-                self.file,
-                expression.ty,
-                &Token {
-                    text: name.into(),
-                    ..value.token.clone()
-                },
-            )?;
+        let components = value.token.text[..prefix_length].split('.').count();
+        for (component, name) in fields.into_iter().enumerate() {
+            let (index, ty) = self
+                .types
+                .field(
+                    self.project,
+                    self.file,
+                    expression.ty,
+                    &self
+                        .project
+                        .source_component(self.file, &value.token, components + component)
+                        .unwrap_or_else(|| Token {
+                            text: name.into(),
+                            ..value.token.clone()
+                        }),
+                )
+                .map_err(|mut error| {
+                    error.offset = value.token.offset;
+                    error
+                })?;
             path.push(index);
             expression = Expression {
                 ty,

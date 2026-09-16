@@ -21,7 +21,7 @@ impl Expansion {
             ));
         };
         let mut ty = ty.clone();
-        rewrite::ty(&mut ty, env);
+        rewrite::ty(&mut ty, env, &self.project, file);
         let ty = self.types.resolve(&self.project, file, &ty)?;
         let selected = if self.abstract_mode && env.bounds.contains(&(ty, interface)) {
             env.candidates
@@ -68,6 +68,7 @@ impl Expansion {
             ty,
             methods: BTreeMap::new(),
             types: BTreeMap::new(),
+            type_origins: BTreeMap::new(),
             constants: BTreeMap::new(),
             candidates: Vec::new(),
         };
@@ -136,6 +137,14 @@ impl Expansion {
             env.types
                 .insert(format!("Self.{}", item.name.text), value.clone());
             implementation.types.insert(item.name.text.clone(), value);
+            if self.project.symbols.is_some() {
+                let origin = (owner, actual.map_or(&item.name, |item| &item.name).clone());
+                env.type_origins
+                    .insert(format!("Self.{}", item.name.text), origin.clone());
+                implementation
+                    .type_origins
+                    .insert(item.name.text.clone(), origin);
+            }
         }
         for constant in &declaration.constants {
             if !contract
@@ -177,7 +186,7 @@ impl Expansion {
                 .unit
                 .functions
                 .push(constant_function(
-                    &constant.name,
+                    actual.map_or(&constant.name, |item| &item.name),
                     &name,
                     &constant.ty,
                     Some(value),
@@ -221,8 +230,8 @@ impl Expansion {
                 ));
             }
             let mut required = method.clone();
-            rewrite::signature(&mut required, &env);
-            rewrite::signature(&mut actual, &env);
+            rewrite::signature(&mut required, &env, &self.project, contract.file);
+            rewrite::signature(&mut actual, &env, &self.project, owner);
             let signature = |types: &mut Types, owner, function: &Function| -> Result<Vec<Type>> {
                 function
                     .parameters
@@ -399,6 +408,12 @@ impl Expansion {
         for item in &contract.declaration.types {
             let ty = self.opaque(file, &item.name, &format!("{identity}.{}", item.name.text))?;
             env.types.insert(format!("Self.{}", item.name.text), ty);
+            if self.project.symbols.is_some() {
+                env.type_origins.insert(
+                    format!("Self.{}", item.name.text),
+                    (file, item.name.clone()),
+                );
+            }
             if let Some(default) = &item.value {
                 self.types.resolve(&self.project, file, default)?;
             }
@@ -426,7 +441,7 @@ impl Expansion {
         }
         for method in &contract.declaration.methods {
             let mut required = method.clone();
-            rewrite::signature(&mut required, &env);
+            rewrite::signature(&mut required, &env, &self.project, file);
             required.name.text = format!("$require_{identity}_{}", method.name.text);
             required.signature_only = true;
             required.visibility = Visibility::Public;
@@ -484,6 +499,10 @@ impl Implementation {
         for (name, ty) in &self.types {
             env.types.insert(format!("{prefix}.{name}"), ty.clone());
         }
+        for (name, origin) in &self.type_origins {
+            env.type_origins
+                .insert(format!("{prefix}.{name}"), origin.clone());
+        }
         for (name, method) in &self.methods {
             env.methods
                 .insert(format!("{prefix}.{name}"), method.clone());
@@ -502,6 +521,12 @@ pub(super) fn merge_contract(
     prefix: &str,
     token: &Token,
 ) -> Result<()> {
+    for (name, origin) in contract.type_origins {
+        if let Some(suffix) = name.strip_prefix("Self.") {
+            env.type_origins
+                .insert(format!("{prefix}.{suffix}"), origin);
+        }
+    }
     for (name, ty) in contract.types {
         if let Some(suffix) = name.strip_prefix("Self.")
             && env.types.insert(format!("{prefix}.{suffix}"), ty).is_some()

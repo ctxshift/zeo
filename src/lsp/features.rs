@@ -1,0 +1,111 @@
+use super::{positions, workspace::Workspace};
+use crate::analysis::{Analysis, Location, SymbolKind};
+use serde_json::{Value, json};
+
+fn kind(kind: SymbolKind) -> u32 {
+    match kind {
+        SymbolKind::Function => 12,
+        SymbolKind::Record => 23,
+        SymbolKind::Enumeration => 10,
+        SymbolKind::Interface => 11,
+        SymbolKind::Static | SymbolKind::Variable => 13,
+        SymbolKind::Field => 8,
+        SymbolKind::Module => 2,
+        SymbolKind::Schema | SymbolKind::Type => 26,
+    }
+}
+
+impl Workspace {
+    pub(super) fn location(&self, analysis: &Analysis, location: &Location) -> Option<Value> {
+        let document = analysis.document(&location.path)?;
+        Some(
+            json!({"uri":self.document_uri(&location.path,analysis)?,"range":positions::range(&document.text,location.byte_start,location.byte_end)}),
+        )
+    }
+
+    pub(super) fn feature(
+        &self,
+        analyses: &[(String, Analysis)],
+        method: &str,
+        params: &Value,
+    ) -> Result<Value, (i32, &'static str)> {
+        if matches!(method, "workspace/symbol" | "textDocument/documentSymbol") {
+            let uri = params["textDocument"]["uri"].as_str();
+            let query = params["query"].as_str().unwrap_or("").to_lowercase();
+            let mut result = Vec::new();
+            for (_, analysis) in analyses {
+                for symbol in analysis.symbols() {
+                    if !symbol.editable || !symbol.name.to_lowercase().contains(&query) {
+                        continue;
+                    }
+                    let Some(location) = self.location(analysis, &symbol.location) else {
+                        continue;
+                    };
+                    if uri.is_some_and(|uri| location["uri"] != uri) {
+                        continue;
+                    }
+                    let item =
+                        json!({"name":symbol.name,"kind":kind(symbol.kind),"location":location});
+                    if !result.contains(&item) {
+                        result.push(item);
+                    }
+                }
+            }
+            return Ok(json!(result));
+        }
+        if !matches!(method, "textDocument/hover" | "textDocument/definition") {
+            return Err((-32601, "method not supported"));
+        }
+        let uri = params["textDocument"]["uri"]
+            .as_str()
+            .ok_or((-32602, "document URI is required"))?;
+        let path = self
+            .buffers
+            .get(uri)
+            .map(|b| b.path.clone())
+            .or_else(|| positions::path(uri))
+            .ok_or((-32602, "unsupported document URI"))?;
+        // Prefer the document's own project when multiple target contexts include it.
+        let analysis = analyses
+            .iter()
+            .find(|(owner, _)| owner == uri)
+            .or_else(|| analyses.iter().find(|(_, a)| a.document(&path).is_some()));
+        let Some((_, analysis)) = analysis else {
+            return Ok(Value::Null);
+        };
+        let Some(document) = analysis.document(&path) else {
+            return Ok(Value::Null);
+        };
+        let offset = positions::offset(&document.text, &params["position"])
+            .ok_or((-32602, "invalid UTF-16 position"))?;
+        let symbols = analysis.symbols_at(&path, offset);
+        if symbols.is_empty() {
+            return Ok(Value::Null);
+        }
+        Ok(if method == "textDocument/definition" {
+            let mut locations: Vec<_> = symbols
+                .iter()
+                .filter_map(|symbol| self.location(analysis, &symbol.location))
+                .collect();
+            if locations.len() == 1 {
+                locations.remove(0)
+            } else {
+                json!(locations)
+            }
+        } else {
+            let mut details: Vec<_> = symbols
+                .iter()
+                .map(|symbol| {
+                    if symbol.detail.is_empty() {
+                        symbol.name.as_str()
+                    } else {
+                        symbol.detail.as_str()
+                    }
+                })
+                .collect();
+            details.sort();
+            details.dedup();
+            json!({"contents":{"kind":"plaintext","value":details.join("\n")}})
+        })
+    }
+}

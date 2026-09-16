@@ -1,9 +1,18 @@
 use super::*;
 
-pub(super) fn ty(value: &mut TypeExpr, env: &Environment) {
+pub(super) fn ty(value: &mut TypeExpr, env: &Environment, project: &Project, file: usize) {
     if matches!(value.kind, TypeKind::Name)
         && let Some(replacement) = env.types.get(&value.token.text)
     {
+        if let Some((owner, token)) = env.type_origins.get(&value.token.text) {
+            project.record_symbol(
+                file,
+                &value.token,
+                (*owner, token),
+                crate::analysis::SymbolKind::Type,
+                format!("type {}", token.text),
+            );
+        }
         *value = TypeExpr {
             token: value.token.clone(),
             kind: replacement.kind.clone(),
@@ -13,19 +22,26 @@ pub(super) fn ty(value: &mut TypeExpr, env: &Environment) {
     match &mut value.kind {
         TypeKind::Applied(values) | TypeKind::Tuple(values) => {
             for value in values {
-                ty(value, env);
+                ty(value, env, project, file);
             }
         }
-        TypeKind::Reference { inner, .. } | TypeKind::Array(inner, _) => ty(inner, env),
+        TypeKind::Reference { inner, .. } | TypeKind::Array(inner, _) => {
+            ty(inner, env, project, file)
+        }
         _ => {}
     }
 }
 
-pub(super) fn signature(function: &mut Function, env: &Environment) {
+pub(super) fn signature(
+    function: &mut Function,
+    env: &Environment,
+    project: &Project,
+    file: usize,
+) {
     for (_, value) in &mut function.parameters {
-        ty(value, env);
+        ty(value, env, project, file);
     }
-    ty(&mut function.result, env);
+    ty(&mut function.result, env, project, file);
 }
 
 impl Expansion {
@@ -40,7 +56,7 @@ impl Expansion {
         } else {
             Vec::new()
         };
-        signature(function, env);
+        signature(function, env, &self.project, file);
         self.statements(file, &mut function.body, env)
     }
 
@@ -62,7 +78,7 @@ impl Expansion {
                         ));
                     }
                     if let Some(annotation) = annotation {
-                        ty(annotation, env);
+                        ty(annotation, env, &self.project, file);
                     }
                     if let Some(value) = value {
                         self.expression(file, value, env)?;

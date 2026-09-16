@@ -25,6 +25,7 @@ struct Implementation {
     ty: Type,
     methods: BTreeMap<String, (usize, String)>,
     types: BTreeMap<String, TypeExpr>,
+    type_origins: BTreeMap<String, (usize, Token)>,
     constants: BTreeMap<String, (usize, String)>,
     candidates: Vec<syntax::Method>,
 }
@@ -32,6 +33,7 @@ struct Implementation {
 #[derive(Clone, Default)]
 struct Environment {
     types: BTreeMap<String, TypeExpr>,
+    type_origins: BTreeMap<String, (usize, Token)>,
     values: BTreeMap<String, Expression>,
     value_types: BTreeMap<String, TypeExpr>,
     methods: BTreeMap<String, (usize, String)>,
@@ -300,7 +302,7 @@ impl Expansion {
             match (parameter, argument) {
                 (P::Type(name, bounds), A::Type(expression)) => {
                     let mut expression = expression.clone();
-                    rewrite::ty(&mut expression, parent);
+                    rewrite::ty(&mut expression, parent, &self.project, file);
                     let ty = self.types.resolve(&self.project, file, &expression)?;
                     if ty == Type::Void
                         || self.types.carries_borrow(ty)
@@ -314,6 +316,10 @@ impl Expansion {
                     identity.push_str(&format!("\0{ty:?}"));
                     expression.kind = TypeKind::Resolved(ty);
                     env.types.insert(name.text.clone(), expression);
+                    if self.project.symbols.is_some() {
+                        env.type_origins
+                            .insert(name.text.clone(), (owner, name.clone()));
+                    }
                     for bound in bounds {
                         let interface = self.interface(owner, bound)?;
                         if self.abstract_mode && parent.bounds.contains(&(ty, interface)) {

@@ -1,4 +1,5 @@
 //! Editor protocol adapter. Compiler rules remain in the shared analysis library.
+mod features;
 mod positions;
 mod workspace;
 
@@ -24,16 +25,26 @@ pub fn run() -> Result<(), Error> {
             "serverInfo":{"name":"zeo-lsp","version":env!("CARGO_PKG_VERSION")},
             "capabilities":{
                 "positionEncoding":"utf-16",
+                "hoverProvider":true,"definitionProvider":true,
+                "documentSymbolProvider":true,"workspaceSymbolProvider":true,
                 "textDocumentSync":{"openClose":true,"change":1,"save":{"includeText":false}},
                 "workspace":{"workspaceFolders":{"supported":true,"changeNotifications":true}}
             }
         }),
     )?;
     let mut workspace = Workspace::new(&params);
-    let (send, receive) = unbounded();
+    let (send, receive) = unbounded::<(
+        u64,
+        (
+            Vec<(String, crate::analysis::Analysis)>,
+            std::collections::BTreeSet<std::path::PathBuf>,
+        ),
+    )>();
     let mut worker: Option<std::thread::JoinHandle<()>> = None;
     let mut cancellation = Arc::new(AtomicBool::new(false));
     let mut revision = 0_u64;
+    let mut analyzed_revision = 0_u64;
+    let mut analyses = Vec::new();
     let mut pending = None;
     let mut published = BTreeMap::<String, Value>::new();
     let mut shutdown = false;
@@ -54,6 +65,15 @@ pub fn run() -> Result<(), Error> {
                             shutdown = true;
                             cancellation.store(true, Ordering::Relaxed);
                             Response::new_ok(request.id, Value::Null)
+                        } else if !shutdown {
+                            if analyzed_revision != revision {
+                                Response::new_err(request.id,-32801,"analysis is pending for the current document version".into())
+                            } else {
+                                match workspace.feature(&analyses,&request.method,&request.params) {
+                                    Ok(value) => Response::new_ok(request.id,value),
+                                    Err((code,message)) => Response::new_err(request.id,code,message.into()),
+                                }
+                            }
                         } else {
                             Response::new_err(request.id, if shutdown { -32600 } else { -32601 },
                                 if shutdown { "server has shut down" } else { "method not supported" }.into())
@@ -93,7 +113,9 @@ pub fn run() -> Result<(), Error> {
                             watch_id = Some(id);
                         }
                     }
-                    let diagnostics = workspace.diagnostics(results);
+                    let diagnostics = workspace.diagnostics(&results);
+                    analyses = results;
+                    analyzed_revision = completed;
                     for (uri, value) in &diagnostics {
                         connection.sender.send(Notification::new("textDocument/publishDiagnostics".into(), value.clone()).into())?;
                         published.remove(uri);

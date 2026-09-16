@@ -910,19 +910,40 @@ impl Checker<'_> {
                             .flat_map(|scope| scope.keys().map(String::as_str)),
                     )
                 })?;
+                if self.project.symbols.is_some() && !name.text.starts_with('$') {
+                    let reference = Token {
+                        end: name.offset + name.text.len(),
+                        ..name.clone()
+                    };
+                    let target = self.project.source_token(self.file, binding.offset);
+                    self.project.record_symbol(
+                        self.file,
+                        &reference,
+                        (self.file, &target),
+                        crate::analysis::SymbolKind::Variable,
+                        self.types.name(binding.ty),
+                    );
+                }
                 let mut place = Expression {
                     ty: binding.ty,
                     kind: ExpressionKind::Local(binding.id),
                 };
                 let mut path = Vec::new();
-                for name in names {
-                    let token = Token {
-                        text: name.into(),
-                        ..value.token.clone()
-                    };
-                    let (index, ty) =
-                        self.types
-                            .field(self.project, self.file, place.ty, &token)?;
+                for (component, name) in names.enumerate() {
+                    let token = self
+                        .project
+                        .source_component(self.file, &value.token, component + 1)
+                        .unwrap_or_else(|| Token {
+                            text: name.into(),
+                            ..value.token.clone()
+                        });
+                    let (index, ty) = self
+                        .types
+                        .field(self.project, self.file, place.ty, &token)
+                        .map_err(|mut error| {
+                            error.offset = value.token.offset;
+                            error
+                        })?;
                     path.push(index);
                     place = Expression {
                         ty,
@@ -1159,6 +1180,15 @@ impl Checker<'_> {
                 type_offset,
             },
         );
+        if self.project.symbols.is_some() && !name.text.starts_with('$') {
+            self.project.record_symbol(
+                self.file,
+                name,
+                (self.file, name),
+                crate::analysis::SymbolKind::Variable,
+                self.types.name(ty),
+            );
+        }
         Ok(id)
     }
 
@@ -1909,6 +1939,26 @@ impl Checker<'_> {
                         )
                     }
                 })?;
+                if self.project.symbols.is_some() {
+                    let target = self.project.source_token(signature.file, signature.offset);
+                    self.project.record_symbol(
+                        self.file,
+                        &callee.token,
+                        (signature.file, &target),
+                        crate::analysis::SymbolKind::Function,
+                        format!(
+                            "fn {}({}) -> {}",
+                            target.text,
+                            signature
+                                .parameters
+                                .iter()
+                                .map(|ty| self.types.name(*ty))
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                            self.types.name(signature.result)
+                        ),
+                    );
+                }
                 if signature.boundary == Some(syntax::Boundary::Import) && self.unsafe_depth == 0 {
                     return Err(Diagnostic::new(
                         callee.token.offset,

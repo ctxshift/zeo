@@ -49,6 +49,7 @@ pub struct Source {
 
 #[derive(Clone)]
 pub struct Project {
+    pub(crate) symbols: Option<std::sync::Arc<std::sync::Mutex<crate::analysis::symbols::Index>>>,
     pub settings: crate::comptime::config::Settings,
     pub kind: crate::config::ArtifactKind,
     pub entry: String,
@@ -89,6 +90,7 @@ impl Project {
                 .unwrap_or(Path::new("."))
         };
         let mut project = Self {
+            symbols: None,
             settings: Default::default(),
             kind: Default::default(),
             entry: String::new(),
@@ -128,6 +130,7 @@ impl Project {
         provider: &dyn SourceProvider,
     ) -> (Self, Failure) {
         let mut project = Self {
+            symbols: None,
             settings: Default::default(),
             kind: Default::default(),
             entry: module_key(&graph.root, module),

@@ -10,15 +10,15 @@ use std::sync::{
 };
 
 #[derive(Clone)]
-struct Buffer {
-    path: PathBuf,
-    version: i32,
-    text: String,
+pub(super) struct Buffer {
+    pub path: PathBuf,
+    pub version: i32,
+    pub text: String,
 }
 
 #[derive(Clone, Default)]
 pub(super) struct Workspace {
-    buffers: BTreeMap<String, Buffer>,
+    pub(super) buffers: BTreeMap<String, Buffer>,
     roots: BTreeSet<PathBuf>,
     options: Value,
 }
@@ -261,7 +261,7 @@ impl Workspace {
         (results, input_directories)
     }
 
-    fn document_uri(&self, path: &Path, analysis: &Analysis) -> Option<String> {
+    pub(super) fn document_uri(&self, path: &Path, analysis: &Analysis) -> Option<String> {
         self.buffers
             .iter()
             .find(|(_, buffer)| {
@@ -274,7 +274,7 @@ impl Workspace {
             .or_else(|| positions::uri(path))
     }
 
-    pub fn diagnostics(&self, results: Vec<(String, Analysis)>) -> BTreeMap<String, Value> {
+    pub fn diagnostics(&self, results: &[(String, Analysis)]) -> BTreeMap<String, Value> {
         let mut grouped = BTreeMap::<String, Vec<Value>>::new();
         for uri in self.buffers.keys() {
             grouped.insert(uri.clone(), Vec::new());
@@ -285,7 +285,7 @@ impl Workspace {
                     let path = Path::new(&label.path);
                     let document = analysis.document(path)?;
                     Some((
-                        self.document_uri(path, &analysis)?,
+                        self.document_uri(path, analysis)?,
                         positions::range(&document.text, label.byte_start, label.byte_end),
                     ))
                 });
@@ -294,7 +294,7 @@ impl Workspace {
                 let related: Vec<_> = report.related.iter().filter_map(|label| {
                     let path = Path::new(&label.path);
                     let document = analysis.document(path)?;
-                    Some(json!({"location":{"uri":self.document_uri(path,&analysis)?,"range":positions::range(&document.text,label.byte_start,label.byte_end)},"message":label.label}))
+                    Some(json!({"location":{"uri":self.document_uri(path,analysis)?,"range":positions::range(&document.text,label.byte_start,label.byte_end)},"message":label.label}))
                 }).collect();
                 let message = if report.notes.is_empty() {
                     report.message.clone()

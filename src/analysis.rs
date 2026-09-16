@@ -1,4 +1,5 @@
 //! Compiler analysis without native compilation or persistent build-cache writes.
+pub(crate) mod symbols;
 use crate::{
     check,
     project::{Disk, Project, SourceProvider},
@@ -6,6 +7,7 @@ use crate::{
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+pub use symbols::{Location, Reference, Symbol, SymbolKind};
 
 pub use crate::comptime::config::Settings;
 pub use crate::diagnostics::Failure;
@@ -215,6 +217,7 @@ pub enum DeclarationKind {
 }
 
 pub struct Analysis {
+    index: symbols::Index,
     pub diagnostics: Failure,
     pub declarations: Vec<Declaration>,
     program: Option<check::Program>,
@@ -285,7 +288,141 @@ impl Snapshot {
         let mut declarations = Vec::new();
         let mut diagnostics = self.diagnostics;
         let mut program = None;
-        if let Some(project) = self.project {
+        let index = std::sync::Arc::new(std::sync::Mutex::new(symbols::Index::default()));
+        if let Some(mut project) = self.project {
+            project.symbols = Some(index.clone());
+            for (file, source) in project.sources.iter().enumerate() {
+                let mut index = index.lock().unwrap();
+                for function in &source.unit.functions {
+                    index.define(
+                        &project,
+                        file,
+                        &function.name,
+                        SymbolKind::Function,
+                        String::new(),
+                    );
+                }
+                for import in &source.unit.imports {
+                    index.define(
+                        &project,
+                        file,
+                        &import.alias,
+                        SymbolKind::Module,
+                        "module".into(),
+                    );
+                }
+                for record in &source.unit.records {
+                    index.define(
+                        &project,
+                        file,
+                        &record.name,
+                        SymbolKind::Record,
+                        format!("struct {}", record.name.text),
+                    );
+                    for (name, _, _) in &record.fields {
+                        index.define(&project, file, name, SymbolKind::Field, String::new());
+                    }
+                }
+                for item in &source.unit.enumerations {
+                    index.define(
+                        &project,
+                        file,
+                        &item.name,
+                        SymbolKind::Enumeration,
+                        format!("enum {}", item.name.text),
+                    );
+                }
+                for item in &source.unit.interfaces {
+                    index.define(
+                        &project,
+                        file,
+                        &item.name,
+                        SymbolKind::Interface,
+                        format!("interface {}", item.name.text),
+                    );
+                }
+                for (methods, types, constants) in source
+                    .unit
+                    .interfaces
+                    .iter()
+                    .map(|item| (&item.methods, &item.types, &item.constants))
+                    .chain(
+                        source
+                            .unit
+                            .implementations
+                            .iter()
+                            .map(|item| (&item.methods, &item.types, &item.constants)),
+                    )
+                {
+                    for method in methods {
+                        index.define(
+                            &project,
+                            file,
+                            &method.name,
+                            SymbolKind::Function,
+                            String::new(),
+                        );
+                    }
+                    for item in types {
+                        index.define(
+                            &project,
+                            file,
+                            &item.name,
+                            SymbolKind::Type,
+                            format!("type {}", item.name.text),
+                        );
+                    }
+                    for item in constants {
+                        index.define(
+                            &project,
+                            file,
+                            &item.name,
+                            SymbolKind::Static,
+                            item.ty.token.text.clone(),
+                        );
+                    }
+                }
+                for function in &source.unit.functions {
+                    for parameter in &function.generics {
+                        let (name, kind) = match parameter {
+                            crate::syntax::GenericParameter::Type(name, _) => {
+                                (name, SymbolKind::Type)
+                            }
+                            crate::syntax::GenericParameter::Value(name, _) => {
+                                (name, SymbolKind::Variable)
+                            }
+                        };
+                        index.define(&project, file, name, kind, name.text.clone());
+                    }
+                }
+                for item in &source.unit.statics {
+                    index.define(
+                        &project,
+                        file,
+                        &item.name,
+                        SymbolKind::Static,
+                        String::new(),
+                    );
+                }
+                for item in &source.unit.schemas {
+                    index.define(
+                        &project,
+                        file,
+                        &item.name,
+                        SymbolKind::Schema,
+                        format!("schema {}", item.name.text),
+                    );
+                }
+                for item in &source.unit.generated_records {
+                    index.define(
+                        &project,
+                        file,
+                        &item.name,
+                        SymbolKind::Record,
+                        format!("generated struct {}", item.name.text),
+                    );
+                }
+            }
             for source in &project.sources {
                 let mut add = |name: &crate::syntax::Token, kind| {
                     if name.text.starts_with('$') {
@@ -335,6 +472,19 @@ impl Snapshot {
                     Err(failure) => diagnostics = failure,
                 }
                 for signature in signatures {
+                    let token = project.source_token(signature.file, signature.offset);
+                    index.lock().unwrap().define(
+                        &project,
+                        signature.file,
+                        &token,
+                        SymbolKind::Function,
+                        format!(
+                            "fn {}({}) -> {}",
+                            token.text,
+                            signature.parameters.join(", "),
+                            signature.result
+                        ),
+                    );
                     if let Some(declaration) = declarations.iter_mut().find(|declaration| {
                         declaration.kind == DeclarationKind::Function
                             && declaration.path == project.sources[signature.file].path
@@ -349,6 +499,7 @@ impl Snapshot {
             }
         }
         Analysis {
+            index: std::mem::take(&mut *index.lock().unwrap()),
             diagnostics,
             declarations,
             program,
@@ -359,6 +510,48 @@ impl Snapshot {
 }
 
 impl Analysis {
+    pub fn symbols(&self) -> &[Symbol] {
+        &self.index.symbols
+    }
+    pub fn references(&self) -> &[Reference] {
+        &self.index.references
+    }
+    pub fn symbol_at(&self, path: &Path, offset: usize) -> Option<&Symbol> {
+        let symbols = self.symbols_at(path, offset);
+        (symbols.len() == 1).then(|| symbols[0])
+    }
+    pub fn symbols_at(&self, path: &Path, offset: usize) -> Vec<&Symbol> {
+        let Some(document) = self.document(path) else {
+            return Vec::new();
+        };
+        let matches = |location: &Location| {
+            location.byte_start <= offset
+                && offset < location.byte_end
+                && self
+                    .document(&location.path)
+                    .is_some_and(|other| std::ptr::eq(document, other))
+        };
+        let targets: std::collections::BTreeSet<_> = self
+            .index
+            .references
+            .iter()
+            .filter(|reference| matches(&reference.location))
+            .map(|reference| &reference.definition)
+            .collect();
+        if !targets.is_empty() {
+            return self
+                .index
+                .symbols
+                .iter()
+                .filter(|symbol| targets.contains(&symbol.location))
+                .collect();
+        }
+        self.index
+            .symbols
+            .iter()
+            .filter(|symbol| matches(&symbol.location))
+            .collect()
+    }
     pub fn is_complete(&self) -> bool {
         self.program.is_some()
     }

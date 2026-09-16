@@ -1,0 +1,241 @@
+use crate::{project::Project, syntax::Token};
+use std::path::PathBuf;
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Location {
+    pub path: PathBuf,
+    pub byte_start: usize,
+    pub byte_end: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SymbolKind {
+    Function,
+    Record,
+    Enumeration,
+    Interface,
+    Static,
+    Schema,
+    Module,
+    Variable,
+    Field,
+    Type,
+}
+
+#[derive(Clone, Debug)]
+pub struct Symbol {
+    pub name: String,
+    pub location: Location,
+    pub kind: SymbolKind,
+    pub detail: String,
+    pub editable: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Reference {
+    pub location: Location,
+    pub definition: Location,
+    pub generated: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct Index {
+    pub symbols: Vec<Symbol>,
+    pub references: Vec<Reference>,
+    locations: std::collections::BTreeMap<Location, usize>,
+    seen: std::collections::BTreeSet<Reference>,
+}
+
+impl Index {
+    pub fn define(
+        &mut self,
+        project: &Project,
+        file: usize,
+        token: &Token,
+        kind: SymbolKind,
+        detail: String,
+    ) -> Location {
+        let source = &project.sources[file];
+        let location = Location {
+            path: source.path.clone(),
+            byte_start: token.offset,
+            byte_end: token.end.min(source.text.len()),
+        };
+        if let Some(&id) = self.locations.get(&location) {
+            let symbol = &mut self.symbols[id];
+            if symbol.detail.is_empty() {
+                symbol.detail = detail;
+            }
+            return location;
+        }
+        self.locations.insert(location.clone(), self.symbols.len());
+        self.symbols.push(Symbol {
+            name: token.text.clone(),
+            location: location.clone(),
+            kind,
+            detail,
+            editable: source.text.get(token.offset..token.end) == Some(&token.text)
+                && !token.text.starts_with('$'),
+        });
+        location
+    }
+
+    pub fn reference(
+        &mut self,
+        project: &Project,
+        file: usize,
+        token: &Token,
+        target: (usize, &Token),
+        kind: SymbolKind,
+        detail: String,
+    ) {
+        let definition = self.define(project, target.0, target.1, kind, detail);
+        let source = &project.sources[file];
+        let Some(text) = source.text.get(token.offset..token.end) else {
+            return;
+        };
+        let Ok(tokens) = crate::syntax::lex(text) else {
+            return;
+        };
+        let Some(last) = tokens.iter().rev().find(|token| {
+            token
+                .text
+                .as_bytes()
+                .first()
+                .is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_')
+        }) else {
+            return;
+        };
+        let start = token.offset + last.offset;
+        let end = token.offset + last.end;
+        if start == end || source.text.get(start..end) != Some(target.1.text.as_str()) {
+            return;
+        }
+        let reference = Reference {
+            location: Location {
+                path: source.path.clone(),
+                byte_start: start,
+                byte_end: end,
+            },
+            definition,
+            generated: false,
+        };
+        if self.seen.insert(reference.clone()) {
+            self.references.push(reference);
+        }
+        if tokens.iter().any(|token| token.text == ".")
+            && let Some(first) = tokens.first()
+            && let alias = first.text.as_str()
+            && let Some(import) = source
+                .unit
+                .imports
+                .iter()
+                .find(|import| import.alias.text == alias)
+        {
+            let definition = self.define(
+                project,
+                file,
+                &import.alias,
+                SymbolKind::Module,
+                "module".into(),
+            );
+            let reference = Reference {
+                location: Location {
+                    path: source.path.clone(),
+                    byte_start: token.offset + first.offset,
+                    byte_end: token.offset + first.end,
+                },
+                definition,
+                generated: false,
+            };
+            if self.seen.insert(reference.clone()) {
+                self.references.push(reference);
+            }
+        }
+    }
+
+    pub fn generated_reference(
+        &mut self,
+        project: &Project,
+        file: usize,
+        token: &Token,
+        owner: usize,
+        builder: &Token,
+    ) {
+        let source = &project.sources[file];
+        if source.text.get(token.offset..token.end) != Some(token.text.as_str()) {
+            return;
+        }
+        let definition = self.define(
+            project,
+            owner,
+            builder,
+            SymbolKind::Record,
+            format!("generated struct {}", builder.text),
+        );
+        let reference = Reference {
+            location: Location {
+                path: source.path.clone(),
+                byte_start: token.offset,
+                byte_end: token.end,
+            },
+            definition,
+            generated: true,
+        };
+        if self.seen.insert(reference.clone()) {
+            self.references.push(reference);
+        }
+    }
+}
+
+impl Project {
+    pub(crate) fn source_component(
+        &self,
+        file: usize,
+        token: &Token,
+        component: usize,
+    ) -> Option<Token> {
+        self.symbols.as_ref()?;
+        let text = self.sources[file].text.get(token.offset..token.end)?;
+        let tokens = crate::syntax::lex(text).ok()?;
+        let found = tokens
+            .into_iter()
+            .filter(|token| token.text != "." && !token.text.is_empty())
+            .nth(component)?;
+        Some(Token {
+            text: found.text,
+            offset: token.offset + found.offset,
+            end: token.offset + found.end,
+        })
+    }
+    pub(crate) fn record_symbol(
+        &self,
+        file: usize,
+        token: &Token,
+        target: (usize, &Token),
+        kind: SymbolKind,
+        detail: String,
+    ) {
+        if let Some(index) = &self.symbols {
+            index
+                .lock()
+                .unwrap()
+                .reference(self, file, token, target, kind, detail);
+        }
+    }
+    pub(crate) fn source_token(&self, file: usize, offset: usize) -> Token {
+        let source = &self.sources[file].text;
+        let end = source
+            .get(offset..)
+            .unwrap_or("")
+            .bytes()
+            .take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+            .count()
+            + offset;
+        Token {
+            text: source.get(offset..end).unwrap_or("").into(),
+            offset,
+            end,
+        }
+    }
+}

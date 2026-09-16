@@ -24,3 +24,25 @@ pub(super) fn position(text: &str, offset: usize) -> Value {
 pub(super) fn range(text: &str, start: usize, end: usize) -> Value {
     json!({"start":position(text,start),"end":position(text,end)})
 }
+
+pub(super) fn offset(text: &str, position: &Value) -> Option<usize> {
+    let line = usize::try_from(position["line"].as_u64()?).ok()?;
+    let character = usize::try_from(position["character"].as_u64()?).ok()?;
+    let start = if line == 0 {
+        0
+    } else {
+        text.match_indices('\n').nth(line - 1)?.0 + 1
+    };
+    let content = text[start..].split('\n').next()?.trim_end_matches('\r');
+    let mut units = 0;
+    for (byte, ch) in content.char_indices() {
+        if units == character {
+            return Some(start + byte);
+        }
+        units += ch.len_utf16();
+        if units > character {
+            return None;
+        }
+    }
+    (units == character).then_some(start + content.len())
+}

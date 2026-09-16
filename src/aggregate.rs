@@ -760,6 +760,19 @@ impl Types {
             .end(token.end));
         };
         let owner = &project.sources[*record_file];
+        if project.symbols.is_some() {
+            let kind = match record {
+                Declaration::Record(_) => crate::analysis::SymbolKind::Record,
+                Declaration::Enumeration(_) => crate::analysis::SymbolKind::Enumeration,
+            };
+            project.record_symbol(
+                file,
+                token,
+                (*record_file, record.name()),
+                kind,
+                record.name().text.clone(),
+            );
+        }
         let identity = if record.visibility() == Visibility::Private {
             &owner.logical
         } else {
@@ -865,6 +878,17 @@ impl Types {
             }
             let ty = self.resolve(project, file, expression)?;
             self.value_type(ty, &expression.token)?;
+            if let Some(index) = &project.symbols
+                && project.sources[file].text.get(name.offset..name.end) == Some(name.text.as_str())
+            {
+                index.lock().unwrap().define(
+                    project,
+                    file,
+                    name,
+                    crate::analysis::SymbolKind::Field,
+                    self.name(ty),
+                );
+            }
             checked.push(Field {
                 name: name.text.clone(),
                 ty,
@@ -913,6 +937,45 @@ impl Types {
                         token.offset,
                         "field is not visible in this scope",
                     ));
+                }
+                if project.symbols.is_some()
+                    && let Some(definition) = self
+                        .definitions
+                        .iter()
+                        .find(|definition| definition.key == key)
+                    && let Some(name) = definition.name.rsplit("::").next()
+                    && let Some(record) = project.sources[*owner]
+                        .unit
+                        .records
+                        .iter()
+                        .find(|record| record.name.text == name)
+                    && let Some((target, _, _)) = record
+                        .fields
+                        .iter()
+                        .find(|(target, _, _)| target.text == field.name)
+                {
+                    if let Some(builder) = project.sources[*owner]
+                        .unit
+                        .generated_records
+                        .iter()
+                        .find(|item| item.name.text == record.name.text)
+                    {
+                        project
+                            .symbols
+                            .as_ref()
+                            .unwrap()
+                            .lock()
+                            .unwrap()
+                            .generated_reference(project, file, token, *owner, &builder.name);
+                    } else {
+                        project.record_symbol(
+                            file,
+                            token,
+                            (*owner, target),
+                            crate::analysis::SymbolKind::Field,
+                            self.name(field.ty),
+                        );
+                    }
                 }
                 Ok((index, field.ty))
             }

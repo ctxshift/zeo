@@ -98,6 +98,151 @@ fn cancelled_snapshot_stops_analysis_without_affecting_another_session() {
 }
 
 #[test]
+fn semantic_symbols_follow_imports_and_shadowed_local_bindings() {
+    let workspace = Workspace::new();
+    let path = workspace.0.join("main.zeo");
+    let helper = workspace.0.join("helper/lib.zeo");
+    std::fs::create_dir(helper.parent().unwrap()).unwrap();
+    let library = "pub fn answer() -> i32 { return 42; }";
+    std::fs::write(&helper, library).unwrap();
+    let source = "use helper as h; fn main() -> i32 { const value = h.answer(); { const value = 1; const inner = value; } return value; }";
+    std::fs::write(&path, source).unwrap();
+    let result = Session::default()
+        .capture(&path, &Overlays::default())
+        .analyze();
+    assert!(result.is_complete(), "{}", result.diagnostics.render());
+    let answer = result
+        .symbol_at(&path, source.find("answer()").unwrap())
+        .unwrap();
+    assert_eq!(answer.name, "answer");
+    assert_eq!(answer.location.path, helper);
+    assert_eq!(answer.location.byte_start, library.find("answer").unwrap());
+    let inner = result
+        .symbol_at(&path, source.find("= value;").unwrap() + 2)
+        .unwrap();
+    let outer = result
+        .symbol_at(&path, source.rfind("value;").unwrap())
+        .unwrap();
+    assert_eq!(inner.location.byte_start, source.find("value = 1").unwrap());
+    assert_eq!(outer.location.byte_start, source.find("value = h").unwrap());
+    assert_eq!(inner.detail, "i32");
+}
+
+#[test]
+fn semantic_record_and_field_references_use_the_resolved_owner() {
+    let workspace = Workspace::new();
+    let path = workspace.0.join("main.zeo");
+    let source = "struct First { value: i32 } struct Second { value: i32 } fn main() -> i32 { const item = new Second { value: 42 }; return item.value; }";
+    std::fs::write(&path, source).unwrap();
+    let result = Session::default()
+        .capture(&path, &Overlays::default())
+        .analyze();
+    assert!(result.is_complete(), "{}", result.diagnostics.render());
+    let ty = result
+        .symbol_at(&path, source.find("new Second").unwrap() + 4)
+        .unwrap();
+    assert_eq!(ty.location.byte_start, source.find("Second").unwrap());
+    let field = result
+        .symbol_at(&path, source.rfind("value;").unwrap())
+        .unwrap();
+    assert_eq!(
+        field.location.byte_start,
+        source.find("Second { value").unwrap() + 9
+    );
+    assert_eq!(field.detail, "i32");
+}
+
+#[test]
+fn semantic_generics_associated_items_and_generated_records_keep_source_origins() {
+    let workspace = Workspace::new();
+    let path = workspace.0.join("main.zeo");
+    let source = include_str!("../examples/generics_comptime.zeo");
+    std::fs::write(&path, source).unwrap();
+    let result = Session::default()
+        .capture(&path, &Overlays::default())
+        .analyze();
+    assert!(result.is_complete(), "{}", result.diagnostics.render());
+    for (usage, skip, definition) in [
+        ("add::<i32>", 0, "fn add<"),
+        ("total(value)", 0, "comptime fn total("),
+        ("new Packet", 4, "comptime struct Packet"),
+        ("Self.BONUS", 5, "const BONUS"),
+        ("-> Self.Output", 8, "type Output"),
+        (
+            "Self.normalize(Self.read",
+            5,
+            "fn normalize(value: Self.Output)",
+        ),
+    ] {
+        let symbols = result.symbols_at(&path, source.find(usage).unwrap() + skip);
+        let symbol = symbols
+            .iter()
+            .find(|symbol| {
+                source.find(definition).is_some_and(|start| {
+                    symbol.location.byte_start >= start
+                        && symbol.location.byte_start < start + definition.len()
+                })
+            })
+            .unwrap_or_else(|| panic!("no symbol at {usage}: {symbols:?}"));
+        let expected = source.find(definition).unwrap() + definition.rfind(&symbol.name).unwrap();
+        assert_eq!(symbol.location.byte_start, expected, "{usage}: {symbol:?}");
+        assert_eq!(symbol.location.path, path);
+    }
+    for symbol in result.symbols() {
+        assert!(result.document(&symbol.location.path).is_some());
+    }
+}
+
+#[test]
+fn generated_fields_navigate_to_the_builder_in_the_correct_file() {
+    let workspace = Workspace::new();
+    let path = workspace.0.join("main.zeo");
+    let source = "struct Original { x: i32 } schema Fields = reflect.fields(Original); comptime struct Made = reflect.record(Fields); fn main() -> i32 { const value = new Made { x: 42 }; return value.x; }";
+    std::fs::write(&path, source).unwrap();
+    let result = Session::default()
+        .capture(&path, &Overlays::default())
+        .analyze();
+    assert!(result.is_complete(), "{}", result.diagnostics.render());
+    let symbol = result
+        .symbol_at(&path, source.rfind("x;").unwrap())
+        .unwrap();
+    assert_eq!(symbol.location.byte_start, source.find("Made =").unwrap());
+}
+
+#[test]
+fn semantic_trivia_compound_fields_and_cross_file_generation() {
+    let workspace = Workspace::new();
+    let path = workspace.0.join("main.zeo");
+    let helper = workspace.0.join("helper/lib.zeo");
+    std::fs::create_dir(helper.parent().unwrap()).unwrap();
+    let library = "pub fn value() -> i32 { return 42; } struct Original { x: i32 } pub schema Fields = reflect.fields(Original);";
+    std::fs::write(&helper, library).unwrap();
+    let source = "use helper as h; struct Array { values: [i32; 2] } comptime struct Made = reflect.record(h.Fields); fn main() -> i32 { const a = new Array { values: [1, 2] }; const item = new Made { x: h /* π */ . value() }; return item /* π */ . x + a . values[0]; }";
+    std::fs::write(&path, source).unwrap();
+    let result = Session::default()
+        .capture(&path, &Overlays::default())
+        .analyze();
+    assert!(result.is_complete(), "{}", result.diagnostics.render());
+    let value = result
+        .symbol_at(&path, source.find("value()").unwrap())
+        .unwrap();
+    assert_eq!(value.location.path, helper);
+    let alias = result
+        .symbol_at(&path, source.find("h /*").unwrap())
+        .unwrap();
+    assert_eq!(alias.location.byte_start, source.find("h;").unwrap());
+    let field = result
+        .symbol_at(&path, source.rfind("x +").unwrap())
+        .unwrap();
+    assert_eq!(field.location.path, path);
+    assert_eq!(field.location.byte_start, source.find("Made =").unwrap());
+    let array = result
+        .symbol_at(&path, source.rfind("values[").unwrap())
+        .unwrap();
+    assert_eq!(array.detail, "[i32; 2]");
+}
+
+#[test]
 fn saved_diagnostics_match_cli_and_unsaved_sibling_modules_use_frozen_text() {
     let workspace = Workspace::new();
     let main = workspace.0.join("main.zeo");

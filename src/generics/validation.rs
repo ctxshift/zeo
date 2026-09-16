@@ -52,6 +52,10 @@ impl Expansion {
                                 unreachable!()
                             };
                             env.types.insert(name.text.clone(), expression.clone());
+                            if self.project.symbols.is_some() {
+                                env.type_origins
+                                    .insert(name.text.clone(), (*file, name.clone()));
+                            }
                             for bound in bounds {
                                 let interface = abstracted.interface(*file, bound)?;
                                 env.bounds.push((ty, interface));

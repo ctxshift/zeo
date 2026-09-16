@@ -643,7 +643,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
     )
 }
 
-fn lex(source: &str) -> Result<Vec<Token>> {
+pub(crate) fn lex(source: &str) -> Result<Vec<Token>> {
     let mut tokens = Vec::new();
     let mut offset = if source.starts_with('\u{feff}') { 3 } else { 0 };
     while offset < source.len() {

@@ -72,6 +72,15 @@ impl Client {
             .recv_timeout(Duration::from_secs(15))
             .expect("server response")
     }
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        self.send(json!({"jsonrpc":"2.0","id":42,"method":method,"params":params}));
+        loop {
+            let message = self.receive();
+            if message["id"] == 42 {
+                return message;
+            }
+        }
+    }
     fn diagnostics(&self, uri: &str, version: i32) -> Value {
         loop {
             let message = self.receive();
@@ -93,6 +102,50 @@ impl Client {
         self.notify("exit", json!(null));
         assert!(self.child.wait().unwrap().success());
     }
+}
+
+#[test]
+fn semantic_navigation_uses_current_buffers_and_real_definitions() {
+    let project = Project::new();
+    project.write("helper/value.zeo", "pub fn value() -> i32 { return 42; }");
+    let uri = project.uri("main.zeo");
+    let text = "use helper as h;\nfn main() -> i32 { return h.value(); }";
+    let mut client = Client::new();
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":text}}),
+    );
+    assert_eq!(client.diagnostics(&uri, 1), json!([]));
+    let params = json!({"textDocument":{"uri":uri},"position":{"line":1,"character":29}});
+    let hover = client.request("textDocument/hover", params.clone());
+    assert!(
+        hover["result"]["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("i32"),
+        "{hover}"
+    );
+    let definition = client.request("textDocument/definition", params.clone());
+    assert_eq!(definition["result"]["uri"], project.uri("helper/value.zeo"));
+    assert_eq!(definition["result"]["range"]["start"]["character"], 7);
+    let symbols = client.request("workspace/symbol", json!({"query":"value"}));
+    assert_eq!(symbols["result"].as_array().unwrap().len(), 1);
+    client.notify("textDocument/didChange",json!({"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":"fn retained() -> i32 { return 0; } fn main("}]}));
+    let stale = client.request("textDocument/hover", params);
+    assert_eq!(stale["error"]["code"], -32801);
+    client.diagnostics(&uri, 2);
+    let symbols = client.request(
+        "textDocument/documentSymbol",
+        json!({"textDocument":{"uri":uri}}),
+    );
+    assert!(
+        symbols["result"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["name"] == "retained")
+    );
+    client.shutdown();
 }
 impl Drop for Client {
     fn drop(&mut self) {
