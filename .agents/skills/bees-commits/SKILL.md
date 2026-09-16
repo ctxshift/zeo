@@ -9,6 +9,25 @@ Read [task-commits](../task-commits/SKILL.md) for the shared implementation,
 verification, and staging workflow. Run `bees prime` for the current CLI
 workflow. Apply these tracker-specific rules within that workflow.
 
+## Never manually edit the issue JSONL
+
+**Never manually edit or rewrite `.bees/issues.jsonl`.** Use Bees CLI commands
+for every tracker change and let Bees generate its export. Read-only inspection
+is allowed.
+
+This prohibition includes scripts, patches, reserialization, encoding or ordering
+normalization, and copying Git versions over the working file. Do not modify the
+Bees database directly as a workaround. If corruption is suspected, preserve the
+evidence and diagnose it; use supported Bees commands for any repair.
+
+**Selective staging and committing are allowed** when splitting accumulated
+changes into issue-scoped commits. Use Git patch/hunk staging to select existing
+Bees-generated changes, preserving complete JSONL records and their exact text.
+Leave unrelated changes unstaged and the working file untouched. Selecting
+existing changes does not permit inventing or modifying record contents,
+reserializing records, or reordering the file or staged records. Inspect the
+staged diff before committing.
+
 ## Epic ancestry
 
 Every non-epic issue must reach an epic through `parent-child` links, including
@@ -45,9 +64,9 @@ For each issue:
 2. Close the issue before staging the final implementation commit. Include
    its tracked Bees changes, including the closure, alongside the code,
    tests, and documentation that complete it.
-3. Inspect the staged tracker diff as well as the source diff. Include only
-   issue records relevant to this commit; leave other issues' changes for
-   their own commits. Keep generated databases and indexes untracked.
+3. Inspect the staged tracker diff as well as the source diff. Follow the
+   JSONL rule above when organizing issue-scoped commits. Keep generated
+   databases and indexes untracked.
 4. Commit with `type(issue-id): subject`, then begin the next issue.
 
 ## Active work and commit boundaries
