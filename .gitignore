@@ -4,3 +4,4 @@
 .zeo-packages/
 /editors/vscode/node_modules/
 /editors/vscode/dist/
+__pycache__/

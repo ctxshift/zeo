@@ -31,6 +31,7 @@ struct Reflection {
 }
 
 pub fn expand(project: &Project) -> std::result::Result<(Project, Types), Failure> {
+    let _phase = crate::metrics::phase("reflection");
     let mut reflection = Reflection {
         project: project.clone(),
         types: Types::default(),
@@ -93,6 +94,8 @@ pub fn expand(project: &Project) -> std::result::Result<(Project, Types), Failur
             }
         }
     }
+    crate::metrics::count("reflection_steps", reflection.steps);
+    crate::metrics::count("schemas_evaluated", reflection.evaluated.len() as u64);
     Ok((reflection.project, reflection.types))
 }
 

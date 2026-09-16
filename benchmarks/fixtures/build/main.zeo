@@ -1,0 +1,2 @@
+use math;
+fn main() -> i32 { return math.answer(40); }

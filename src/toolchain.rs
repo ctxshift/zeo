@@ -52,6 +52,7 @@ impl Toolchain {
         self.msvc && self.kind == crate::config::ArtifactKind::SharedLibrary
     }
     pub fn fingerprint(&self) -> Result<Option<String>, String> {
+        let _phase = crate::metrics::phase("toolchain_identity");
         // Reuse is enabled only for the validated native MSVC layout. Unknown
         // drivers/wrappers remain usable but never share native cached artifacts.
         if !cfg!(windows) || !self.msvc || !Path::new(&self.compiler).is_file() {
@@ -121,6 +122,8 @@ impl Toolchain {
         Ok(Some(crate::fingerprint::bytes(&bytes)))
     }
     pub fn compile(&self, source: &Path, object: &Path) -> Result<(), String> {
+        let _phase = crate::metrics::phase("native_compile");
+        crate::metrics::count("compiled_objects", 1);
         let mut command = Command::new(&self.compiler);
         if self.msvc {
             command
@@ -177,6 +180,8 @@ impl Toolchain {
         self.run(command)
     }
     pub fn link(&self, objects: &[PathBuf], executable: &Path, debug: &Path) -> Result<(), String> {
+        let _phase = crate::metrics::phase("native_link");
+        crate::metrics::count("links", 1);
         if self.kind == crate::config::ArtifactKind::StaticLibrary {
             let mut command = if self.msvc {
                 Command::new(Path::new(&self.compiler).with_file_name("lib.exe"))

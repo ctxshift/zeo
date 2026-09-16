@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted initial reference and evaluation scope from Q61. No compiler exists in this workspace and no performance result has been measured. Fixture details and clean-build budgets remain open.
+Accepted initial reference and evaluation scope from Q61. The Rust bootstrap compiler and a [restart-based measurement runner](../benchmarks/README.md) now exist. Small-fixture measurements validate the runner; aggregate performance targets remain unproven until the corpus acceptance run. Clean-build budgets remain open.
 
 ## Reference environment
 

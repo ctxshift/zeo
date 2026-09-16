@@ -248,6 +248,7 @@ impl Cache {
                 ));
             }
             let object = if reused {
+                crate::metrics::count("reused_objects", 1);
                 self.report(format!(
                     "object {}: reused; C, toolchain inputs and integrity match",
                     artifact
@@ -372,6 +373,7 @@ impl Cache {
             && (!toolchain.import_library() || verified(&import_library))
         {
             self.report("link: reused; object/toolchain inputs and executable integrity match");
+            crate::metrics::count("reused_links", 1);
             linked.clone()
         } else {
             if !verified(&linked) {

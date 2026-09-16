@@ -35,6 +35,7 @@ pub fn evaluate(
     program: &mut Program,
     project: &Project,
 ) -> Result<(), crate::diagnostics::Failure> {
+    let _phase = crate::metrics::phase("comptime");
     let mut evaluator = Evaluator {
         program,
         start: Instant::now(),
@@ -73,6 +74,7 @@ pub fn evaluate(
             })?;
         bodies.push(body);
     }
+    crate::metrics::count("comptime_steps", evaluator.steps);
     for (function, body) in program.functions.iter_mut().zip(bodies) {
         function.body = body;
     }

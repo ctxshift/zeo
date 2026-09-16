@@ -58,6 +58,7 @@ pub struct Expanded {
 }
 
 pub fn expand(project: &Project, types: Types) -> std::result::Result<Expanded, Failure> {
+    let _phase = crate::metrics::phase("generics");
     if project.sources.iter().all(|source| {
         source.unit.interfaces.is_empty()
             && source.unit.implementations.is_empty()
@@ -91,6 +92,10 @@ pub fn expand(project: &Project, types: Types) -> std::result::Result<Expanded, 
             .functions
             .push(function);
     }
+    crate::metrics::count(
+        "specializations_created",
+        expansion.specializations.len() as u64,
+    );
     Ok(Expanded {
         project: expansion.project,
         types: expansion.types,

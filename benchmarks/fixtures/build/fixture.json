@@ -1,0 +1,12 @@
+{
+  "name": "build",
+  "expected_exit": 42,
+  "edits": {
+    "private": [{"file": "math/answer.zeo", "before": "value + 2", "after": "value + 1 + 1"}],
+    "signature": [
+      {"file": "math/answer.zeo", "before": "answer(value: i32)", "after": "answer(value: i32, extra: i32)"},
+      {"file": "math/answer.zeo", "before": "value + 2", "after": "value + extra"},
+      {"file": "main.zeo", "before": "math.answer(40)", "after": "math.answer(40, 2)"}
+    ]
+  }
+}

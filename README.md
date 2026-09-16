@@ -1112,6 +1112,11 @@ This is a planned direction; no self-hosted compiler or C snapshot exists yet.
 
 ## Validation
 
+For reproducible compiler performance measurements, see the
+[benchmark runner](benchmarks/README.md). `zeo build --timings` reports optional
+JSON phase measurements; the ordinary CLI source and output arguments are still
+required.
+
 ```text
 cargo check --locked
 cargo fmt --check

@@ -16,6 +16,7 @@ mod generics;
 mod interior;
 mod interop;
 mod memory;
+mod metrics;
 mod packages;
 mod permissions;
 mod project;
@@ -29,7 +30,10 @@ mod toolchain;
 use std::path::{Path, PathBuf};
 
 fn main() {
-    if let Err(failure) = run() {
+    metrics::start(std::env::args_os().any(|arg| arg == "--timings"));
+    let result = run();
+    metrics::finish(result.is_ok());
+    if let Err(failure) = result {
         if json_diagnostics() {
             eprintln!(
                 "{}",
@@ -124,7 +128,8 @@ fn run() -> Result<(), diagnostics::Failure> {
             );
         } else if args[index] == "--explain" {
             explain = true;
-        } else if args[index] == "--diagnostic-format=json"
+        } else if args[index] == "--timings"
+            || args[index] == "--diagnostic-format=json"
             || args[index] == "--diagnostic-format=human"
         {
         } else if args[index] == "--locked" {
@@ -188,6 +193,7 @@ fn run() -> Result<(), diagnostics::Failure> {
     } else {
         None
     };
+    let load_phase = metrics::phase("load");
     let mut project = if let Some(manifest) = &manifest {
         let mut graph = packages::Graph::load(source_path, &package_cache, false, locked)?;
         for package in graph.packages.values() {
@@ -223,6 +229,8 @@ fn run() -> Result<(), diagnostics::Failure> {
         project::Project::load(source_path)?
     };
     project.kind = kind.unwrap_or_default();
+    drop(load_phase);
+    metrics::count("source_files", project.sources.len() as u64);
     if args[0] == "emit-c" && !link_inputs.is_empty() {
         return Err("--link-input is only supported by build".into());
     }
@@ -260,17 +268,26 @@ fn run() -> Result<(), diagnostics::Failure> {
             return Err("output must differ from the source file".into());
         }
     }
+    let check_phase = metrics::phase("check");
     let program = if let Some(cache) = &cache {
         cache.checked(&project)?
     } else {
         check::check(&project)?
     };
+    drop(check_phase);
+    let emit_phase = metrics::phase("emit_c");
     let generated = c::emit(
         &program,
         &project,
         profile.runtime_checks,
         args[0] == "build",
     )?;
+    metrics::count("c_units", generated.len() as u64);
+    metrics::count(
+        "specialization_units",
+        generated.iter().filter(|unit| unit.specialization).count() as u64,
+    );
+    drop(emit_phase);
     if args[0] == "emit-c" {
         if manifest.is_none() && source_path.is_file() && generated.len() == 1 {
             return std::fs::write(output, &generated[0].code)
