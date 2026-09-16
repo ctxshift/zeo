@@ -1,6 +1,65 @@
 # Frozen corpus evaluation
 
-## Result: acceptance not established
+## Latest result: working benchmarks, performance targets not met
+
+The [complete follow-up report](reports/9186c0747f3caf34a5a708c9258a2c3ac9830af429f88809be6ba5da60ad4008.json)
+records the first successful functional run of the entire frozen corpus:
+**12 cold builds, 42 edit/diagnostic samples, and 80 runtime samples** all produce
+the expected results. Measurement started at 14:18:05 UTC on September 16, 2026,
+using compiler revision `7ee802c` (SHA-256
+`81ab04068a97597ba239e0c799989cf470dc33a04f82cbdf4a03d4bc8dc9d796`).
+The original workload, harness, parameters, checks, weights and targets are
+unchanged; the copied manifest changes only the compiler hash.
+
+Cold compiler wall time excludes native helper setup. Private-edit time includes
+compilation, linking, publication and executable launch; each median and maximum
+comes from three independently restored baseline-cache samples.
+
+| Workload | Cold debug | Cold iteration | Cold shipping | Private edit median / maximum |
+| --- | ---: | ---: | ---: | ---: |
+| Parser | 6.539 s | 9.201 s | 12.391 s | 2.407 / 2.438 s |
+| Containers/serializer | 45.867 s | 75.513 s | 93.943 s | 20.338 / 21.384 s |
+| Scoped services | 11.427 s | 19.820 s | 21.413 s | 3.181 / 3.339 s |
+| VM | 11.193 s | 23.303 s | 25.456 s | 5.747 / 6.329 s |
+
+Every private-edit workload still misses the two-second goal. Runtime medians
+use five samples per profile, with the same independent checksum oracles:
+
+| Workload | Iteration median | Shipping median | Ratio | At most 1.05? |
+| --- | ---: | ---: | ---: | --- |
+| Parser | 0.745328 s | 0.746232 s | 0.9988 | Yes |
+| Containers/serializer | 0.945534 s | 0.798103 s | 1.1847 | No |
+| Scoped services | 0.284016 s | 0.330768 s | 0.8587 | Yes |
+| VM | 0.198248 s | 0.182994 s | 1.0834 | No |
+
+The equally weighted geometric mean is **1.0243**, but the per-workload failures
+still make acceptance fail. Container generic, concrete, dynamic and manual dispatch
+ratios are respectively 1.4748, 1.4107, 0.9086 and 1.4264; these remain separate
+comparisons and do not change the serializer's weight. The command exits with
+status one because performance targets fail, rather than because a benchmark
+cannot build or execute. Short samples do not establish statistical confidence.
+
+Response files fix native invocation limits, independent reflection roots receive
+separate bounded budgets, and MSVC's existing `/MP` scheduler compiles independent
+units concurrently. Unchanged observation records avoid writes, and rebuildable
+cache files use buffered atomic publication. The
+[backend research](../docs/research/c-backends-and-clang-interop.md) records the
+existing compiler mechanisms behind these choices. Tests finished before this
+measurement; the editor was open, with no competing compilation, test or benchmark
+process, on the same Windows/MSVC workstation and Balanced power plan.
+
+The next bottleneck is large warm-cache traversal: the container's unchanged build
+reuses all 2,491 native objects yet takes roughly 20 seconds. Much of that time is
+outside the currently named phases; filesystem/metadata work needs a focused
+measurement before selecting a change. Serialization and VM runtime gaps also
+remain unresolved. None of these results justifies relaxing the targets.
+
+The append-only [history and trend tables](history.md) retain the original failed
+run, completed observations from interrupted diagnostic runs, and this full run.
+Earlier partial timings are labeled explicitly; failures are never counted as
+successful-build improvements.
+
+## Initial result: acceptance not established
 
 The [Windows report](results/acceptance-windows.json) records the complete attempted
 run. The manifest was frozen at 04:07:57 UTC on September 16, 2026; measurement
@@ -50,14 +109,14 @@ while retaining full content checks. No aggregate is formed
 from these preliminary fixtures. Dispatch baselines and disassembly are documented
 in the [container comparison](containers.md).
 
-### Required follow-up
+### Follow-up identified by the initial run
 
 The original evaluation identified four concrete problems:
 
 1. Use native response files for large link argument lists, preserving ordering,
-   quoting and cache correctness, then rerun the unchanged frozen corpus.
+   quoting and cache correctness (implemented and verified in the full follow-up).
 2. Make reflection accounting scale across finite independent schemas while
-   retaining bounded evaluation and exhaustion diagnostics.
+   retaining bounded evaluation and exhaustion diagnostics (implemented and verified).
 3. Reduce validated toolchain identity latency without weakening integrity checks
    (completed for the scan implementation; see the follow-up measurements above).
 4. Diagnose and reduce iteration serialization overhead while preserving semantics,
@@ -138,13 +197,16 @@ aggregate unavailable. Partial results checkpoint to disk after each case.
 
 ## Reproduce
 
-Build the compiler with `cargo build --release --locked` and use an x64 Visual
-Studio developer shell. For the recorded compiler and benchmark sources:
+Start in an ordinary shell. The mise tasks build Zeo outside the measurement and
+configure the installed native toolchain. For a new compiler revision with the
+same frozen benchmark inputs, preserve the original manifest and change only the
+compiler hash in a new copy (the paths below are for Windows):
 
 ```sh
-python -c "import sys; from pathlib import Path; sys.path.insert(0, 'benchmarks'); import corpus; corpus.materialize(Path('build/acceptance-corpus'))"
-python benchmarks/corpus.py --verify --root build/acceptance-corpus --compiler target/release/zeo.exe --manifest benchmarks/corpus.json
-python benchmarks/acceptance.py --root build/acceptance-corpus --compiler target/release/zeo.exe --manifest benchmarks/corpus.json --output build/acceptance-run --notes "Describe load/power"
+mise run build:release
+python -c "import sys; from pathlib import Path; sys.path.insert(0, 'benchmarks'); import corpus; corpus.materialize(Path('build/acceptance-repeat-corpus'))"
+python -c "import json, hashlib; from pathlib import Path; m=json.loads(Path('benchmarks/corpus.json').read_text()); m['compiler_sha256']=hashlib.sha256(Path('target/release/zeo.exe').read_bytes()).hexdigest(); Path('build/acceptance-repeat-manifest.json').write_text(json.dumps(m, indent=2))"
+mise run bench:acceptance -- --root build/acceptance-repeat-corpus --manifest build/acceptance-repeat-manifest.json --output build/acceptance-repeat --notes "Describe load/power"
 ```
 
 Verification rejects changed compiler, scripts, native helpers, templates, source
@@ -155,7 +217,8 @@ acceptance, not a successful performance claim.
 
 ## Available invalidation evidence
 
-The frozen run reports unavailable dependent measurements when a baseline fails.
+The initial frozen run reports unavailable measurements when a baseline fails;
+the full follow-up above supplies the dependent edit and runtime samples.
 The earlier small fixtures remain separate infrastructure evidence:
 
 | Category | Recorded evidence |
@@ -169,7 +232,6 @@ The earlier small fixtures remain separate infrastructure evidence:
 
 These reports retain rechecks, specialization/schema counts, native compilation,
 reuse explanations, artifact changes and launch timings. Compiler regression tests
-cover stale artifacts and toolchain/options separation; this acceptance run does
-not add full-scale timings for those cases. Diagnostic records measure total time
+cover stale artifacts and toolchain/options separation. Diagnostic records measure total time
 to rejection, not first-diagnostic latency. Nested generic/comptime diagnostic
 latency and multiple-error latency remain additional measurement work.
