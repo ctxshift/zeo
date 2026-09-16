@@ -18,3 +18,14 @@ run = "cargo clippy --locked --workspace --all-targets --all-features -- -D warn
 [tasks.precommit]
 description = "Check Rust formatting and Clippy before committing"
 depends = ["fmt:check", "clippy"]
+
+[tasks.run]
+description = "Compile and run a Zeo file"
+usage = '''
+arg "<file>" help="Zeo source file"
+flag "--profile <profile>" help="Zeo build profile" default="debug" {
+  choices "debug" "iteration" "shipping"
+}
+'''
+run = "sh scripts/run-zeo.sh"
+run_windows = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-zeo.ps1"

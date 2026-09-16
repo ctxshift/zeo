@@ -122,6 +122,22 @@ separately in the configured C toolchain environment for the end-to-end tests.
 
 ## Build and run
 
+For a quick compile-and-run from the repository root:
+
+```powershell
+mise run run tests/fixtures/minimal.zeo
+mise run run "path with spaces/main.zeo" --profile iteration
+```
+
+The task refreshes the release build of the Zeo compiler, compiles the file to
+`build/run/program.exe` (or `build/run/program` on Unix), and runs it only if both
+builds succeed. It returns the program's exit code, so the minimal example returns
+42 and mise reports that nonzero status. Zeo defaults to the debug profile here;
+`--profile iteration` or `--profile shipping` selects optimized builds. Runtime
+checks stay enabled. On Windows the task loads an installed x64 Visual Studio C++
+toolchain automatically when needed; on Unix it uses `CC` or the default `cc`.
+Run one invocation at a time because the task shares its output executable.
+
 From the repository root, in the configured toolchain environment:
 
 ```powershell
