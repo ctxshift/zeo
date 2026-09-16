@@ -3517,6 +3517,33 @@ fn reuses_objects_across_restart_and_rejects_stale_artifacts() {
     assert!(edited.contains("object /main.zeo: reused"), "{edited}");
     assert!(edited.contains("object /helper.zeo: compiled"), "{edited}");
     assert_eq!(workspace.run().code(), Some(43));
+    for invalid in ["{", "{\"digest\":\"incorrect\",\"program\":\"{}\"}"] {
+        for entry in std::fs::read_dir(cache.join("checked")).unwrap() {
+            std::fs::write(entry.unwrap().path(), invalid).unwrap();
+        }
+        let repaired = build(&cache);
+        assert!(repaired.contains("check: checked"), "{repaired}");
+        assert!(repaired.contains("object /main.zeo: reused"), "{repaired}");
+        assert_eq!(workspace.run().code(), Some(43));
+    }
+    for missing in [true, false] {
+        for entry in std::fs::read_dir(cache.join("objects")).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "sha256") {
+                if missing {
+                    std::fs::remove_file(path).unwrap();
+                } else {
+                    std::fs::write(path, "incorrect").unwrap();
+                }
+            }
+        }
+        let repaired = build(&cache);
+        assert!(
+            repaired.contains("object /main.zeo: compiled"),
+            "{repaired}"
+        );
+        assert_eq!(workspace.run().code(), Some(43));
+    }
     for entry in std::fs::read_dir(cache.join("objects")).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().is_some_and(|e| e == "obj") {

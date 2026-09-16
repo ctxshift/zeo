@@ -121,7 +121,7 @@ impl Cache {
             digest: fingerprint::bytes(payload.as_bytes()),
             program: payload,
         };
-        publish(
+        publish_cached(
             &path,
             &serde_json::to_vec(&saved).map_err(|e| e.to_string())?,
         )?;
@@ -158,7 +158,7 @@ impl Cache {
                 ));
             }
         }
-        publish(
+        publish_cached(
             &path,
             &serde_json::to_vec(&current).map_err(|e| e.to_string())?,
         )
@@ -217,7 +217,7 @@ impl Cache {
                     artifact
                 ));
             } else {
-                publish(&c_path, unit.code.as_bytes())?;
+                publish_cached(&c_path, unit.code.as_bytes())?;
                 self.report(format!(
                     "C {}: generated; checked output changed or artifact missing/invalid",
                     artifact
@@ -374,7 +374,7 @@ impl Cache {
         ))
         .map_err(|e| e.to_string())?;
         let link_key = fingerprint::bytes(&link_inputs);
-        publish(
+        publish_cached(
             &self.root.join("links").join(format!("{link_key}.json")),
             &link_inputs,
         )?;
@@ -441,8 +441,9 @@ impl Cache {
                         .map_err(|e| e.to_string())?
                         .permissions(),
                 ),
+                Publication::Cache,
             )?;
-            publish(
+            publish_cached(
                 &integrity_path(&destination),
                 fingerprint::bytes(&bytes).as_bytes(),
             )?;
@@ -480,7 +481,7 @@ fn publish_image(output: &Path, image: &Path, import: Option<&Path>) -> Result<(
     } else {
         None
     };
-    let result = publish_with_permissions(output, &bytes, Some(permissions));
+    let result = publish_with_permissions(output, &bytes, Some(permissions), Publication::Output);
     if let Err(error) = &result
         && import.is_some()
     {
@@ -515,14 +516,26 @@ fn integrity_path(path: &Path) -> PathBuf {
 }
 
 pub(crate) fn publish(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    publish_with_permissions(path, bytes, None)
+    publish_with_permissions(path, bytes, None, Publication::Output)
+}
+
+enum Publication {
+    Cache,
+    Output,
+}
+
+fn publish_cached(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    publish_with_permissions(path, bytes, None, Publication::Cache)
 }
 
 fn publish_with_permissions(
     path: &Path,
     bytes: &[u8],
     permissions: Option<std::fs::Permissions>,
+    publication: Publication,
 ) -> Result<(), String> {
+    let _phase =
+        matches!(publication, Publication::Cache).then(|| crate::metrics::phase("cache_publish"));
     let parent = path.parent().ok_or("artifact needs a parent directory")?;
     let temporary = parent.join(format!(".zeo-publish-{}", std::process::id()));
     let mut file = OpenOptions::new()
@@ -537,7 +550,11 @@ fn publish_with_permissions(
             file.set_permissions(permissions)
                 .map_err(|e| e.to_string())?;
         }
-        file.sync_all().map_err(|e| e.to_string())?;
+        // Cache entries can be rebuilt after loss or failed integrity checks.
+        // Keep atomic replacement, without a disk flush for every cache file.
+        if matches!(publication, Publication::Output) {
+            file.sync_all().map_err(|e| e.to_string())?;
+        }
         drop(file);
         std::fs::rename(&temporary, path).map_err(|e| e.to_string())
     })();

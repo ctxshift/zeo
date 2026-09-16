@@ -1,0 +1,610 @@
+{
+  "purpose": "Focused cache publication comparison; not full-corpus acceptance. Cold records retain timings and verification but omit verbose per-artifact explanations.",
+  "corpus_manifest_sha256": "4661c4b5c1a39538030e41ece1b2d8a96e855955573f54b378dbfedeed5f8273",
+  "before": {
+    "compiler_sha256": "3a68a1bb14a3302973dffd8c76c983b3a39af5b5c2c3b8d3035d3c5657f13df7",
+    "environment": {
+      "platform": "Windows-11-10.0.26200-SP0",
+      "machine": "AMD64",
+      "logical_cpus": 16,
+      "compiler": "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+      "compiler_sha256": "3a68a1bb14a3302973dffd8c76c983b3a39af5b5c2c3b8d3035d3c5657f13df7",
+      "notes": "Follow-up compiler uses response files, per-root reflection budgets, unchanged observation reuse and built-in MSVC /MP (max8). Original frozen inputs/settings/targets unchanged; only compiler hash refreshed in manifest copy. Editor open, tests finished, no concurrent compiler or benchmark run; Balanced power plan.",
+      "cc": "cl",
+      "environment": {
+        "CL": null,
+        "_CL_": null,
+        "CFLAGS": null,
+        "INCLUDE": "C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\include;C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Auxiliary\\VS\\include;C:\\Program Files (x86)\\Windows Kits\\10\\include\\10.0.26100.0\\ucrt;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\um;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\shared;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\winrt;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\cppwinrt;C:\\Program Files (x86)\\Windows Kits\\NETFXSDK\\4.8\\include\\um",
+        "LIB": "C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\lib\\x64;C:\\Program Files (x86)\\Windows Kits\\NETFXSDK\\4.8\\lib\\um\\x64;C:\\Program Files (x86)\\Windows Kits\\10\\lib\\10.0.26100.0\\ucrt\\x64;C:\\Program Files (x86)\\Windows Kits\\10\\\\lib\\10.0.26100.0\\\\um\\x64"
+      },
+      "host": {
+        "exit": 0,
+        "seconds": 2.4076940000013565,
+        "launch_seconds": 0.008820800001558382,
+        "origin_to_launch_seconds": null,
+        "stdout": "{\r\n    \"power\":  \"Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced)\",\r\n    \"cpu\":  {\r\n                \"Name\":  \"11th Gen Intel(R) Core(TM) i7-11700K @ 3.60GHz\",\r\n                \"NumberOfCores\":  8,\r\n                \"NumberOfLogicalProcessors\":  16\r\n            },\r\n    \"ram\":  34145550336,\r\n    \"disks\":  [\r\n                  {\r\n                      \"FriendlyName\":  \"Samsung SSD 990 PRO 2TB\",\r\n                      \"MediaType\":  \"SSD\",\r\n                      \"BusType\":  \"NVMe\",\r\n                      \"Size\":  2000398934016\r\n                  },\r\n                  {\r\n                      \"FriendlyName\":  \"Samsung SSD 980 PRO 2TB\",\r\n                      \"MediaType\":  \"SSD\",\r\n                      \"BusType\":  \"NVMe\",\r\n                      \"Size\":  2000398934016\r\n                  }\r\n              ],\r\n    \"volume\":  {\r\n                   \"FileSystemType\":  \"NTFS\",\r\n                   \"Size\":  1999242260480,\r\n                   \"SizeRemaining\":  217347739648\r\n               }\r\n}\r\n",
+        "stderr": ""
+      },
+      "native_version": {
+        "exit": 2,
+        "seconds": 0.025722999998833984,
+        "launch_seconds": 0.004194199998892145,
+        "origin_to_launch_seconds": null,
+        "stdout": "",
+        "stderr": "Microsoft (R) C/C++ Optimizing Compiler Version 19.44.35222 for x64\r\nCopyright (C) Microsoft Corporation.  All rights reserved.\r\n\r\nCompiler Passes:\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\cl.exe:        Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c1.dll:        Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c1xx.dll:      Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c2.dll:        Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c1xx.dll:      Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\link.exe:      Version 14.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\mspdb140.dll:  Version 14.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\1033\\clui.dll: Version 19.44.35222.0\r\n\r\ncl : Command line error D8003 : missing source filename\r\n"
+      }
+    },
+    "debug_cold": {
+      "parser": {
+        "native": {
+          "exit": 0,
+          "commands": [
+            {
+              "exit": 0,
+              "seconds": 0.2799257000006037,
+              "launch_seconds": 0.00425090000135242,
+              "origin_to_launch_seconds": null,
+              "stdout": "native.c\r\n",
+              "stderr": "",
+              "command": [
+                "cl",
+                "/nologo",
+                "/std:c11",
+                "/O2",
+                "/fp:strict",
+                "/c",
+                "/IC:\\Users\\ozone\\source\\chalk\\benchmarks",
+                "C:\\Users\\ozone\\source\\chalk\\benchmarks\\native.c",
+                "/FoC:\\Users\\ozone\\source\\chalk\\build\\acceptance-native-batch\\parser\\debug\\native0.obj"
+              ],
+              "source_sha256": "b5bab13a0814b5dcc4141f948b1df59870f38ebf35bc52b7b785149332a07e01"
+            },
+            {
+              "exit": 0,
+              "seconds": 0.05062589999943157,
+              "launch_seconds": 0.004888200001005316,
+              "origin_to_launch_seconds": null,
+              "stdout": "manual.c\r\n",
+              "stderr": "",
+              "command": [
+                "cl",
+                "/nologo",
+                "/std:c11",
+                "/O2",
+                "/fp:strict",
+                "/c",
+                "/IC:\\Users\\ozone\\source\\chalk\\benchmarks",
+                "C:\\Users\\ozone\\source\\chalk\\benchmarks\\manual.c",
+                "/FoC:\\Users\\ozone\\source\\chalk\\build\\acceptance-native-batch\\parser\\debug\\native1.obj"
+              ],
+              "source_sha256": "4c2e2c83b128824a06c86de8522e64719fa7a217161b86df12aaab7d0312890f"
+            }
+          ]
+        },
+        "build": {
+          "exit": 0,
+          "seconds": 14.12206729999889,
+          "launch_seconds": 0.10421459999997751,
+          "origin_to_launch_seconds": null,
+          "stdout": "",
+          "stderr": "{\"counts\":{\"c_units\":257,\"compiled_objects\":257,\"comptime_steps\":0,\"fingerprint_paths\":11876,\"links\":1,\"reflection_steps\":0,\"schemas_evaluated\":0,\"source_files\":257,\"specialization_units\":0},\"kind\":\"zeo.timings.v1\",\"phases_seconds\":{\"check\":2.2639892,\"comptime\":0.0039517,\"emit_c\":0.0504585,\"fingerprint_collect\":0.17869970000000002,\"fingerprint_hash\":0.4284742,\"generics\":0.003509,\"load\":0.6037854,\"native_compile\":1.4334551,\"native_link\":0.2247741,\"reflection\":0.0042459,\"toolchain_identity\":0.6109332},\"success\":true,\"total_seconds\":13.991664}",
+          "command": [
+            "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+            "build",
+            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-native-batch\\parser\\debug\\source",
+            "-o",
+            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-native-batch\\parser\\debug\\app.exe",
+            "--cache-dir",
+            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-native-batch\\parser\\debug\\cache",
+            "--profile",
+            "debug",
+            "--runtime-checks",
+            "on",
+            "--explain",
+            "--timings",
+            "--link-input",
+            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-native-batch\\parser\\debug\\native0.obj",
+            "--link-input",
+            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-native-batch\\parser\\debug\\native1.obj"
+          ],
+          "timings": {
+            "counts": {
+              "c_units": 257,
+              "compiled_objects": 257,
+              "comptime_steps": 0,
+              "fingerprint_paths": 11876,
+              "links": 1,
+              "reflection_steps": 0,
+              "schemas_evaluated": 0,
+              "source_files": 257,
+              "specialization_units": 0
+            },
+            "kind": "zeo.timings.v1",
+            "phases_seconds": {
+              "check": 2.2639892,
+              "comptime": 0.0039517,
+              "emit_c": 0.0504585,
+              "fingerprint_collect": 0.17869970000000002,
+              "fingerprint_hash": 0.4284742,
+              "generics": 0.003509,
+              "load": 0.6037854,
+              "native_compile": 1.4334551,
+              "native_link": 0.2247741,
+              "reflection": 0.0042459,
+              "toolchain_identity": 0.6109332
+            },
+            "success": true,
+            "total_seconds": 13.991664
+          }
+        },
+        "run": {
+          "exit": 42,
+          "seconds": 0.8922987999976613,
+          "launch_seconds": 0.8556423999980325,
+          "origin_to_launch_seconds": 14.97827640000105,
+          "stdout": "{\"runtime_seconds\":0.012295500,\"checksum\":9137650,\"expected\":9137650}\r\n",
+          "stderr": "",
+          "expected": 9137650,
+          "observation": {
+            "runtime_seconds": 0.0122955,
+            "checksum": 9137650,
+            "expected": 9137650
+          }
+        },
+        "executable_bytes": 2953728
+      },
+      "containers": {
+        "native": {
+          "exit": 0,
+          "commands": [
+            {
+              "exit": 0,
+              "seconds": 0.2778875000003609,
+              "launch_seconds": 0.004661400002078153,
+              "origin_to_launch_seconds": null,
+              "stdout": "native.c\r\n",
+              "stderr": "",
+              "command": [
+                "cl",
+                "/nologo",
+                "/std:c11",
+                "/O2",
+                "/fp:strict",
+                "/c",
+                "/IC:\\Users\\ozone\\source\\chalk\\benchmarks",
+                "C:\\Users\\ozone\\source\\chalk\\benchmarks\\native.c",
+                "/FoC:\\Users\\ozone\\source\\chalk\\build\\acceptance-native-batch\\containers\\debug\\native0.obj"
+              ],
+              "source_sha256": "b5bab13a0814b5dcc4141f948b1df59870f38ebf35bc52b7b785149332a07e01"
+            },
+            {
+              "exit": 0,
+              "seconds": 0.04702969999925699,
+              "launch_seconds": 0.004732099998363992,
+              "origin_to_launch_seconds": null,
+              "stdout": "manual.c\r\n",
+              "stderr": "",
+              "command": [
+                "cl",
+                "/nologo",
+                "/std:c11",
+                "/O2",
+                "/fp:strict",
+                "/c",
+                "/IC:\\Users\\ozone\\source\\chalk\\benchmarks",
+                "C:\\Users\\ozone\\source\\chalk\\benchmarks\\manual.c",
+                "/FoC:\\Users\\ozone\\source\\chalk\\build\\acceptance-native-batch\\containers\\debug\\native1.obj"
+              ],
+              "source_sha256": "4c2e2c83b128824a06c86de8522e64719fa7a217161b86df12aaab7d0312890f"
+            },
+            {
+              "exit": 0,
+              "seconds": 0.05879339999955846,
+              "launch_seconds": 0.004105100000742823,
+              "origin_to_launch_seconds": null,
+              "stdout": "baseline.c\r\n",
+              "stderr": "",
+              "command": [
+                "cl",
+                "/nologo",
+                "/std:c11",
+                "/O2",
+                "/fp:strict",
+                "/c",
+                "/IC:\\Users\\ozone\\source\\chalk\\benchmarks",
+                "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-native-batch\\containers\\debug\\source\\baseline.c",
+                "/FoC:\\Users\\ozone\\source\\chalk\\build\\acceptance-native-batch\\containers\\debug\\native2.obj"
+              ],
+              "source_sha256": "5d6ce48decc853a6d05de194860127fa5e2e53a3e8771d80458703d80ba726a0"
+            }
+          ]
+        },
+        "build": {
+          "exit": 0,
+          "seconds": 97.99752829999852,
+          "launch_seconds": 0.0055793999999878,
+          "origin_to_launch_seconds": null,
+          "stdout": "",
+          "stderr": "{\"counts\":{\"c_units\":2491,\"compiled_objects\":2491,\"comptime_steps\":0,\"fingerprint_paths\":11876,\"links\":1,\"reflection_steps\":52880,\"schemas_evaluated\":80,\"source_files\":241,\"specialization_units\":1520,\"specializations_created\":240},\"kind\":\"zeo.timings.v1\",\"phases_seconds\":{\"check\":4.5518934,\"comptime\":0.0177887,\"emit_c\":0.2527553,\"fingerprint_collect\":0.1806838,\"fingerprint_hash\":0.43299,\"generics\":1.1431396,\"load\":0.7952932,\"native_compile\":14.5824565,\"native_link\":0.7820924,\"reflection\":0.0450691,\"toolchain_identity\":0.6167506},\"success\":true,\"total_seconds\":97.9842555}",
+          "command": [
+            "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+            "build",
+            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-native-batch\\containers\\debug\\source",
+            "-o",
+            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-native-batch\\containers\\debug\\app.exe",
+            "--cache-dir",
+            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-native-batch\\containers\\debug\\cache",
+            "--profile",
+            "debug",
+            "--runtime-checks",
+            "on",
+            "--explain",
+            "--timings",
+            "--link-input",
+            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-native-batch\\containers\\debug\\native0.obj",
+            "--link-input",
+            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-native-batch\\containers\\debug\\native1.obj",
+            "--link-input",
+            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-native-batch\\containers\\debug\\native2.obj"
+          ],
+          "timings": {
+            "counts": {
+              "c_units": 2491,
+              "compiled_objects": 2491,
+              "comptime_steps": 0,
+              "fingerprint_paths": 11876,
+              "links": 1,
+              "reflection_steps": 52880,
+              "schemas_evaluated": 80,
+              "source_files": 241,
+              "specialization_units": 1520,
+              "specializations_created": 240
+            },
+            "kind": "zeo.timings.v1",
+            "phases_seconds": {
+              "check": 4.5518934,
+              "comptime": 0.0177887,
+              "emit_c": 0.2527553,
+              "fingerprint_collect": 0.1806838,
+              "fingerprint_hash": 0.43299,
+              "generics": 1.1431396,
+              "load": 0.7952932,
+              "native_compile": 14.5824565,
+              "native_link": 0.7820924,
+              "reflection": 0.0450691,
+              "toolchain_identity": 0.6167506
+            },
+            "success": true,
+            "total_seconds": 97.9842555
+          }
+        },
+        "run": {
+          "exit": 42,
+          "seconds": 1.805844899998192,
+          "launch_seconds": 1.780572799998481,
+          "origin_to_launch_seconds": 99.78192069999932,
+          "stdout": "{\"runtime_seconds\":0.011073200,\"checksum\":731365120,\"expected\":731365120}\r\n",
+          "stderr": "",
+          "expected": 731365120,
+          "observation": {
+            "runtime_seconds": 0.0110732,
+            "checksum": 731365120,
+            "expected": 731365120
+          }
+        },
+        "executable_bytes": 9087488
+      }
+    },
+    "parser_private_samples": [
+      2.481874000000971,
+      2.702759600000718,
+      2.498715400000947
+    ],
+    "parser_private_median": 2.498715400000947
+  },
+  "after": {
+    "compiler_sha256": "81ab04068a97597ba239e0c799989cf470dc33a04f82cbdf4a03d4bc8dc9d796",
+    "environment": {
+      "platform": "Windows-11-10.0.26200-SP0",
+      "machine": "AMD64",
+      "logical_cpus": 16,
+      "compiler": "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+      "compiler_sha256": "81ab04068a97597ba239e0c799989cf470dc33a04f82cbdf4a03d4bc8dc9d796",
+      "notes": "Compiler after response files, per-root reflection, unchanged metadata reuse, MSVC /MP8 and atomic buffered cache publication. Original frozen corpus/harness/settings/targets unchanged; copied manifest changes compiler hash only. Tests finished; editor open; no competing compilation/test/benchmark process; Balanced power plan.",
+      "cc": "cl",
+      "environment": {
+        "CL": null,
+        "_CL_": null,
+        "CFLAGS": null,
+        "INCLUDE": "C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\include;C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Auxiliary\\VS\\include;C:\\Program Files (x86)\\Windows Kits\\10\\include\\10.0.26100.0\\ucrt;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\um;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\shared;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\winrt;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\cppwinrt;C:\\Program Files (x86)\\Windows Kits\\NETFXSDK\\4.8\\include\\um",
+        "LIB": "C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\lib\\x64;C:\\Program Files (x86)\\Windows Kits\\NETFXSDK\\4.8\\lib\\um\\x64;C:\\Program Files (x86)\\Windows Kits\\10\\lib\\10.0.26100.0\\ucrt\\x64;C:\\Program Files (x86)\\Windows Kits\\10\\\\lib\\10.0.26100.0\\\\um\\x64"
+      },
+      "host": {
+        "exit": 0,
+        "seconds": 2.4010799000025145,
+        "launch_seconds": 0.009377599999425001,
+        "origin_to_launch_seconds": null,
+        "stdout": "{\r\n    \"power\":  \"Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced)\",\r\n    \"cpu\":  {\r\n                \"Name\":  \"11th Gen Intel(R) Core(TM) i7-11700K @ 3.60GHz\",\r\n                \"NumberOfCores\":  8,\r\n                \"NumberOfLogicalProcessors\":  16\r\n            },\r\n    \"ram\":  34145550336,\r\n    \"disks\":  [\r\n                  {\r\n                      \"FriendlyName\":  \"Samsung SSD 990 PRO 2TB\",\r\n                      \"MediaType\":  \"SSD\",\r\n                      \"BusType\":  \"NVMe\",\r\n                      \"Size\":  2000398934016\r\n                  },\r\n                  {\r\n                      \"FriendlyName\":  \"Samsung SSD 980 PRO 2TB\",\r\n                      \"MediaType\":  \"SSD\",\r\n                      \"BusType\":  \"NVMe\",\r\n                      \"Size\":  2000398934016\r\n                  }\r\n              ],\r\n    \"volume\":  {\r\n                   \"FileSystemType\":  \"NTFS\",\r\n                   \"Size\":  1999242260480,\r\n                   \"SizeRemaining\":  216789712896\r\n               }\r\n}\r\n",
+        "stderr": ""
+      },
+      "native_version": {
+        "exit": 2,
+        "seconds": 0.024704300001758384,
+        "launch_seconds": 0.004435400001966627,
+        "origin_to_launch_seconds": null,
+        "stdout": "",
+        "stderr": "Microsoft (R) C/C++ Optimizing Compiler Version 19.44.35222 for x64\r\nCopyright (C) Microsoft Corporation.  All rights reserved.\r\n\r\nCompiler Passes:\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\cl.exe:        Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c1.dll:        Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c1xx.dll:      Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c2.dll:        Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c1xx.dll:      Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\link.exe:      Version 14.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\mspdb140.dll:  Version 14.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\1033\\clui.dll: Version 19.44.35222.0\r\n\r\ncl : Command line error D8003 : missing source filename\r\n"
+      }
+    },
+    "debug_cold": {
+      "parser": {
+        "native": {
+          "exit": 0,
+          "commands": [
+            {
+              "exit": 0,
+              "seconds": 0.26962080000157584,
+              "launch_seconds": 0.003965600000810809,
+              "origin_to_launch_seconds": null,
+              "stdout": "native.c\r\n",
+              "stderr": "",
+              "command": [
+                "cl",
+                "/nologo",
+                "/std:c11",
+                "/O2",
+                "/fp:strict",
+                "/c",
+                "/IC:\\Users\\ozone\\source\\chalk\\benchmarks",
+                "C:\\Users\\ozone\\source\\chalk\\benchmarks\\native.c",
+                "/FoC:\\Users\\ozone\\source\\chalk\\build\\acceptance-cache-publication\\parser\\debug\\native0.obj"
+              ],
+              "source_sha256": "b5bab13a0814b5dcc4141f948b1df59870f38ebf35bc52b7b785149332a07e01"
+            },
+            {
+              "exit": 0,
+              "seconds": 0.047812999997404404,
+              "launch_seconds": 0.004435899998497916,
+              "origin_to_launch_seconds": null,
+              "stdout": "manual.c\r\n",
+              "stderr": "",
+              "command": [
+                "cl",
+                "/nologo",
+                "/std:c11",
+                "/O2",
+                "/fp:strict",
+                "/c",
+                "/IC:\\Users\\ozone\\source\\chalk\\benchmarks",
+                "C:\\Users\\ozone\\source\\chalk\\benchmarks\\manual.c",
+                "/FoC:\\Users\\ozone\\source\\chalk\\build\\acceptance-cache-publication\\parser\\debug\\native1.obj"
+              ],
+              "source_sha256": "4c2e2c83b128824a06c86de8522e64719fa7a217161b86df12aaab7d0312890f"
+            }
+          ]
+        },
+        "build": {
+          "exit": 0,
+          "seconds": 6.5392593999968085,
+          "launch_seconds": 0.103564599998208,
+          "origin_to_launch_seconds": null,
+          "stdout": "",
+          "stderr": "{\"counts\":{\"c_units\":257,\"compiled_objects\":257,\"comptime_steps\":0,\"fingerprint_paths\":11876,\"links\":1,\"reflection_steps\":0,\"schemas_evaluated\":0,\"source_files\":257,\"specialization_units\":0},\"kind\":\"zeo.timings.v1\",\"phases_seconds\":{\"cache_publish\":1.2512713999999998,\"check\":0.3726027,\"comptime\":0.0035533,\"emit_c\":0.0480902,\"fingerprint_collect\":0.17844929999999998,\"fingerprint_hash\":0.44499449999999996,\"generics\":0.0041383,\"load\":1.1380521,\"native_compile\":1.5704327,\"native_link\":0.208113,\"reflection\":0.003715,\"toolchain_identity\":0.6273749},\"success\":true,\"total_seconds\":6.4123918}",
+          "command": [
+            "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+            "build",
+            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-cache-publication\\parser\\debug\\source",
+            "-o",
+            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-cache-publication\\parser\\debug\\app.exe",
+            "--cache-dir",
+            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-cache-publication\\parser\\debug\\cache",
+            "--profile",
+            "debug",
+            "--runtime-checks",
+            "on",
+            "--explain",
+            "--timings",
+            "--link-input",
+            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-cache-publication\\parser\\debug\\native0.obj",
+            "--link-input",
+            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-cache-publication\\parser\\debug\\native1.obj"
+          ],
+          "timings": {
+            "counts": {
+              "c_units": 257,
+              "compiled_objects": 257,
+              "comptime_steps": 0,
+              "fingerprint_paths": 11876,
+              "links": 1,
+              "reflection_steps": 0,
+              "schemas_evaluated": 0,
+              "source_files": 257,
+              "specialization_units": 0
+            },
+            "kind": "zeo.timings.v1",
+            "phases_seconds": {
+              "cache_publish": 1.2512713999999998,
+              "check": 0.3726027,
+              "comptime": 0.0035533,
+              "emit_c": 0.0480902,
+              "fingerprint_collect": 0.17844929999999998,
+              "fingerprint_hash": 0.44499449999999996,
+              "generics": 0.0041383,
+              "load": 1.1380521,
+              "native_compile": 1.5704327,
+              "native_link": 0.208113,
+              "reflection": 0.003715,
+              "toolchain_identity": 0.6273749
+            },
+            "success": true,
+            "total_seconds": 6.4123918
+          }
+        },
+        "run": {
+          "exit": 42,
+          "seconds": 1.0218543999981193,
+          "launch_seconds": 1.0049177000000782,
+          "origin_to_launch_seconds": 7.544569500001671,
+          "stdout": "{\"runtime_seconds\":0.009926200,\"checksum\":9137650,\"expected\":9137650}\r\n",
+          "stderr": "",
+          "expected": 9137650,
+          "observation": {
+            "runtime_seconds": 0.0099262,
+            "checksum": 9137650,
+            "expected": 9137650
+          }
+        },
+        "executable_bytes": 2953728
+      },
+      "containers": {
+        "native": {
+          "exit": 0,
+          "commands": [
+            {
+              "exit": 0,
+              "seconds": 0.2675742999999784,
+              "launch_seconds": 0.0043068999984825496,
+              "origin_to_launch_seconds": null,
+              "stdout": "native.c\r\n",
+              "stderr": "",
+              "command": [
+                "cl",
+                "/nologo",
+                "/std:c11",
+                "/O2",
+                "/fp:strict",
+                "/c",
+                "/IC:\\Users\\ozone\\source\\chalk\\benchmarks",
+                "C:\\Users\\ozone\\source\\chalk\\benchmarks\\native.c",
+                "/FoC:\\Users\\ozone\\source\\chalk\\build\\acceptance-cache-publication\\containers\\debug\\native0.obj"
+              ],
+              "source_sha256": "b5bab13a0814b5dcc4141f948b1df59870f38ebf35bc52b7b785149332a07e01"
+            },
+            {
+              "exit": 0,
+              "seconds": 0.04818709999744897,
+              "launch_seconds": 0.004583599999023136,
+              "origin_to_launch_seconds": null,
+              "stdout": "manual.c\r\n",
+              "stderr": "",
+              "command": [
+                "cl",
+                "/nologo",
+                "/std:c11",
+                "/O2",
+                "/fp:strict",
+                "/c",
+                "/IC:\\Users\\ozone\\source\\chalk\\benchmarks",
+                "C:\\Users\\ozone\\source\\chalk\\benchmarks\\manual.c",
+                "/FoC:\\Users\\ozone\\source\\chalk\\build\\acceptance-cache-publication\\containers\\debug\\native1.obj"
+              ],
+              "source_sha256": "4c2e2c83b128824a06c86de8522e64719fa7a217161b86df12aaab7d0312890f"
+            },
+            {
+              "exit": 0,
+              "seconds": 0.05893129999822122,
+              "launch_seconds": 0.0047358999981952365,
+              "origin_to_launch_seconds": null,
+              "stdout": "baseline.c\r\n",
+              "stderr": "",
+              "command": [
+                "cl",
+                "/nologo",
+                "/std:c11",
+                "/O2",
+                "/fp:strict",
+                "/c",
+                "/IC:\\Users\\ozone\\source\\chalk\\benchmarks",
+                "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-cache-publication\\containers\\debug\\source\\baseline.c",
+                "/FoC:\\Users\\ozone\\source\\chalk\\build\\acceptance-cache-publication\\containers\\debug\\native2.obj"
+              ],
+              "source_sha256": "5d6ce48decc853a6d05de194860127fa5e2e53a3e8771d80458703d80ba726a0"
+            }
+          ]
+        },
+        "build": {
+          "exit": 0,
+          "seconds": 45.86732309999934,
+          "launch_seconds": 0.0052170999988447875,
+          "origin_to_launch_seconds": null,
+          "stdout": "",
+          "stderr": "{\"counts\":{\"c_units\":2491,\"compiled_objects\":2491,\"comptime_steps\":0,\"fingerprint_paths\":11876,\"links\":1,\"reflection_steps\":52880,\"schemas_evaluated\":80,\"source_files\":241,\"specialization_units\":1520,\"specializations_created\":240},\"kind\":\"zeo.timings.v1\",\"phases_seconds\":{\"cache_publish\":14.214346599999974,\"check\":2.8121103,\"comptime\":0.0175548,\"emit_c\":0.2465002,\"fingerprint_collect\":0.19053710000000001,\"fingerprint_hash\":0.4454203,\"generics\":1.1766574,\"load\":0.7931518,\"native_compile\":12.911221,\"native_link\":0.8188984,\"reflection\":0.0460864,\"toolchain_identity\":0.6392932},\"success\":true,\"total_seconds\":45.854449}",
+          "command": [
+            "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+            "build",
+            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-cache-publication\\containers\\debug\\source",
+            "-o",
+            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-cache-publication\\containers\\debug\\app.exe",
+            "--cache-dir",
+            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-cache-publication\\containers\\debug\\cache",
+            "--profile",
+            "debug",
+            "--runtime-checks",
+            "on",
+            "--explain",
+            "--timings",
+            "--link-input",
+            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-cache-publication\\containers\\debug\\native0.obj",
+            "--link-input",
+            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-cache-publication\\containers\\debug\\native1.obj",
+            "--link-input",
+            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-cache-publication\\containers\\debug\\native2.obj"
+          ],
+          "timings": {
+            "counts": {
+              "c_units": 2491,
+              "compiled_objects": 2491,
+              "comptime_steps": 0,
+              "fingerprint_paths": 11876,
+              "links": 1,
+              "reflection_steps": 52880,
+              "schemas_evaluated": 80,
+              "source_files": 241,
+              "specialization_units": 1520,
+              "specializations_created": 240
+            },
+            "kind": "zeo.timings.v1",
+            "phases_seconds": {
+              "cache_publish": 14.214346599999974,
+              "check": 2.8121103,
+              "comptime": 0.0175548,
+              "emit_c": 0.2465002,
+              "fingerprint_collect": 0.19053710000000001,
+              "fingerprint_hash": 0.4454203,
+              "generics": 1.1766574,
+              "load": 0.7931518,
+              "native_compile": 12.911221,
+              "native_link": 0.8188984,
+              "reflection": 0.0460864,
+              "toolchain_identity": 0.6392932
+            },
+            "success": true,
+            "total_seconds": 45.854449
+          }
+        },
+        "run": {
+          "exit": 42,
+          "seconds": 1.0927694999991218,
+          "launch_seconds": 1.071526299998368,
+          "origin_to_launch_seconds": 46.94244930000059,
+          "stdout": "{\"runtime_seconds\":0.009575700,\"checksum\":731365120,\"expected\":731365120}\r\n",
+          "stderr": "",
+          "expected": 731365120,
+          "observation": {
+            "runtime_seconds": 0.0095757,
+            "checksum": 731365120,
+            "expected": 731365120
+          }
+        },
+        "executable_bytes": 9087488
+      }
+    },
+    "parser_private_samples": [
+      2.407148700000107,
+      2.438317800002551,
+      2.394170600000507
+    ],
+    "parser_private_median": 2.407148700000107
+  }
+}

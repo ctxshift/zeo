@@ -48,6 +48,9 @@ were observed in that process; cache hits do not pretend to rerun comptime work.
 `fingerprint_collect` and `fingerprint_hash` are included in `toolchain_identity`;
 they separate tree enumeration from concurrent file hashing and ordered digest
 assembly. `fingerprint_paths` counts entries across both validation passes.
+`cache_publish` measures temporary-file writes and atomic replacement of
+rebuildable cache entries; the checking portion is included in `check`.
+Native compilation time is wall time for the MSVC batch, not summed worker time.
 
 Artifact changes describe content hashes, while compiler counters/explanations
 describe work performed. Identical output bytes do not prove that compilation
