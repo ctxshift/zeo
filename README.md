@@ -85,6 +85,10 @@ and libraries. Generated C checks for a host with a C `int` that can represent
 `i32`. MSVC and GCC have been exercised end to end; Clang and other targets
 remain unvalidated.
 
+Large native compiler, linker, and archiver invocations use temporary response
+files to stay within host command-line limits. Argument order and profile flags
+remain the same; response files support paths containing spaces and Unicode.
+
 ## Rust development checks
 
 ### Source layout

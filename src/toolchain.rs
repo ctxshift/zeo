@@ -2,6 +2,10 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod response;
+#[cfg(test)]
+mod tests;
+
 pub struct Toolchain {
     kind: crate::config::ArtifactKind,
     compiler: OsString,
@@ -177,7 +181,11 @@ impl Toolchain {
                 .parent()
                 .ok_or("object requires an output directory")?,
         );
-        self.run(command)
+        self.run(response::prepare(
+            command,
+            &object.with_extension("rsp"),
+            self.msvc,
+        )?)
     }
     pub fn link(&self, objects: &[PathBuf], executable: &Path, debug: &Path) -> Result<(), String> {
         let _phase = crate::metrics::phase("native_link");
@@ -194,7 +202,11 @@ impl Toolchain {
                 command.arg("rcs").arg(executable);
             }
             command.args(objects);
-            return self.run(command);
+            return self.run(response::prepare(
+                command,
+                &executable.with_extension("rsp"),
+                self.msvc,
+            )?);
         }
         let mut command = Command::new(&self.compiler);
         if self.msvc {
@@ -236,7 +248,11 @@ impl Toolchain {
                 .parent()
                 .ok_or("executable requires an output directory")?,
         );
-        self.run(command)
+        self.run(response::prepare(
+            command,
+            &executable.with_extension("rsp"),
+            self.msvc,
+        )?)
     }
     fn run(&self, mut command: Command) -> Result<(), String> {
         let program = command.get_program().to_string_lossy().into_owned();
