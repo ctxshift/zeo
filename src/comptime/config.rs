@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct Settings {
+    #[serde(skip)]
+    pub cancellation: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub pointer_bits: u8,
     pub atomic32: bool,
     pub steps: u64,
@@ -13,6 +15,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            cancellation: Default::default(),
             pointer_bits: usize::BITS as u8,
             atomic32: cfg!(any(
                 target_arch = "x86",
@@ -28,6 +31,9 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn cancelled(&self) -> bool {
+        self.cancellation.load(std::sync::atomic::Ordering::Relaxed)
+    }
     pub fn validate(&self) -> Result<(), String> {
         if !matches!(self.pointer_bits, 16 | 32 | 64) {
             return Err("target pointer bits must be 16, 32 or 64".into());

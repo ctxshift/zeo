@@ -18,6 +18,7 @@ mod fingerprint;
 mod generics;
 mod interior;
 mod interop;
+pub mod lsp;
 mod memory;
 mod metrics;
 mod packages;

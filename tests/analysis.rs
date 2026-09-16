@@ -79,6 +79,25 @@ fn analyzes_a_saved_file_without_native_tools_or_build_artifacts() {
 }
 
 #[test]
+fn cancelled_snapshot_stops_analysis_without_affecting_another_session() {
+    let workspace = Workspace::new();
+    let path = workspace.0.join("main.zeo");
+    std::fs::write(&path, "fn main() -> i32 { return 42; }").unwrap();
+    let session = Session::default();
+    let snapshot = session.capture(&path, &Overlays::default());
+    session.settings.cancellation.store(true, Ordering::Relaxed);
+    let result = snapshot.analyze();
+    assert!(!result.is_complete());
+    assert!(result.diagnostics.render().contains("cancelled"));
+    assert!(
+        Session::default()
+            .capture(&path, &Overlays::default())
+            .analyze()
+            .is_complete()
+    );
+}
+
+#[test]
 fn saved_diagnostics_match_cli_and_unsaved_sibling_modules_use_frozen_text() {
     let workspace = Workspace::new();
     let main = workspace.0.join("main.zeo");

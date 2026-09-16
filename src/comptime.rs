@@ -120,6 +120,9 @@ impl Evaluator<'_> {
     }
 
     fn tick(&mut self) -> Result<(), String> {
+        if self.settings.cancelled() {
+            return Err("analysis cancelled".into());
+        }
         self.steps += 1;
         // Charge conservatively for scalar temporaries, frames and map entries;
         // this cumulative budget is deliberately not a resident-memory meter.

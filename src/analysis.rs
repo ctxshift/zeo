@@ -69,7 +69,7 @@ pub struct Document {
     pub version: Option<i32>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Overlays {
     documents: BTreeMap<PathBuf, Document>,
     aliases: BTreeMap<PathBuf, PathBuf>,

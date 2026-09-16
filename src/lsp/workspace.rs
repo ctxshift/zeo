@@ -1,0 +1,318 @@
+use super::positions;
+use crate::analysis::{Analysis, Overlays, Session, Settings};
+use lsp_server::Notification;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+#[derive(Clone)]
+struct Buffer {
+    path: PathBuf,
+    version: i32,
+    text: String,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Workspace {
+    buffers: BTreeMap<String, Buffer>,
+    roots: BTreeSet<PathBuf>,
+    options: Value,
+}
+
+impl Workspace {
+    pub fn new(params: &Value) -> Self {
+        let mut roots = BTreeSet::new();
+        if let Some(folders) = params["workspaceFolders"].as_array() {
+            for folder in folders {
+                if let Some(path) = folder["uri"].as_str().and_then(positions::path) {
+                    roots.insert(path);
+                }
+            }
+        } else if let Some(root) = params["rootUri"].as_str().and_then(positions::path) {
+            roots.insert(root);
+        }
+        Self {
+            roots,
+            options: params["initializationOptions"].clone(),
+            ..Self::default()
+        }
+    }
+
+    pub fn update(&mut self, notification: &Notification) -> bool {
+        let params = &notification.params;
+        let document = &params["textDocument"];
+        match notification.method.as_str() {
+            "textDocument/didOpen" => {
+                let (Some(uri), Some(version), Some(text)) = (
+                    document["uri"].as_str(),
+                    document["version"].as_i64(),
+                    document["text"].as_str(),
+                ) else {
+                    return false;
+                };
+                let path = positions::path(uri).or_else(|| {
+                    if !uri.starts_with("untitled:") {
+                        return None;
+                    }
+                    Some(
+                        std::env::temp_dir()
+                            .join("zeo-unsaved")
+                            .join(crate::fingerprint::bytes(uri.as_bytes()))
+                            .join("main.zeo"),
+                    )
+                });
+                let Some(path) = path else {
+                    return false;
+                };
+                let Ok(version) = i32::try_from(version) else {
+                    return false;
+                };
+                self.buffers.insert(
+                    uri.into(),
+                    Buffer {
+                        path,
+                        version,
+                        text: text.into(),
+                    },
+                );
+                true
+            }
+            "textDocument/didChange" => {
+                let Some(buffer) = document["uri"]
+                    .as_str()
+                    .and_then(|uri| self.buffers.get_mut(uri))
+                else {
+                    return false;
+                };
+                let Some(version) = document["version"]
+                    .as_i64()
+                    .and_then(|n| i32::try_from(n).ok())
+                else {
+                    return false;
+                };
+                if version <= buffer.version {
+                    return false;
+                }
+                let Some(changes) = params["contentChanges"].as_array() else {
+                    return false;
+                };
+                if changes.is_empty()
+                    || changes
+                        .iter()
+                        .any(|change| change.get("range").is_some() || !change["text"].is_string())
+                {
+                    return false;
+                }
+                buffer.text = changes.last().unwrap()["text"].as_str().unwrap().into();
+                buffer.version = version;
+                true
+            }
+            "textDocument/didClose" => document["uri"]
+                .as_str()
+                .is_some_and(|uri| self.buffers.remove(uri).is_some()),
+            "textDocument/didSave" | "workspace/didChangeWatchedFiles" => true,
+            "workspace/didChangeConfiguration" => {
+                self.options = params["settings"]["zeo"].clone();
+                true
+            }
+            "workspace/didChangeWorkspaceFolders" => {
+                for folder in params["event"]["removed"].as_array().into_iter().flatten() {
+                    if let Some(root) = folder["uri"].as_str().and_then(positions::path) {
+                        self.roots.remove(&root);
+                        self.buffers
+                            .retain(|_, buffer| !buffer.path.starts_with(&root));
+                    }
+                }
+                for folder in params["event"]["added"].as_array().into_iter().flatten() {
+                    if let Some(root) = folder["uri"].as_str().and_then(positions::path) {
+                        self.roots.insert(root);
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn project(&self, path: &Path) -> (PathBuf, Value) {
+        let root = self
+            .roots
+            .iter()
+            .filter(|root| path.starts_with(root))
+            .max_by_key(|root| root.components().count());
+        let options = root
+            .and_then(|root| positions::uri(root))
+            .and_then(|uri| self.options["projects"].get(&uri))
+            .unwrap_or(&self.options)
+            .clone();
+        if let Some(manifest) = options["manifest"].as_str() {
+            let base = root
+                .map(PathBuf::as_path)
+                .unwrap_or_else(|| path.parent().unwrap());
+            return (base.join(manifest), options);
+        }
+        for ancestor in path.ancestors().skip(1) {
+            let manifest = ancestor.join("package.toml");
+            if manifest.is_file() {
+                return (manifest, options);
+            }
+            if root.is_some_and(|root| root == ancestor) {
+                break;
+            }
+        }
+        (path.to_owned(), options)
+    }
+
+    pub fn analyze(&self, cancel: Arc<AtomicBool>) -> Vec<(String, Analysis)> {
+        let mut overlays = Overlays::default();
+        for buffer in self.buffers.values() {
+            let _ = overlays.set(&buffer.path, buffer.version, &buffer.text);
+        }
+        let mut projects = BTreeSet::new();
+        let mut results: Vec<(String, Analysis)> = Vec::new();
+        let mut contexts = Vec::new();
+        let mut buffers: Vec<_> = self.buffers.iter().collect();
+        buffers.sort_by_key(|(_, buffer)| buffer.path.components().count());
+        for (uri, buffer) in buffers {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            let (input, options) = self.project(&buffer.path);
+            let root = self
+                .roots
+                .iter()
+                .filter(|root| buffer.path.starts_with(root))
+                .max_by_key(|root| root.components().count())
+                .cloned();
+            let loose = input
+                .extension()
+                .is_none_or(|extension| extension != "toml");
+            if loose
+                && contexts.iter().zip(&results).any(
+                    |((previous_loose, previous_root, previous_options), (_, analysis))| {
+                        *previous_loose
+                            && previous_root == &root
+                            && previous_options == &options
+                            && analysis.document(&buffer.path).is_some()
+                    },
+                )
+            {
+                continue;
+            }
+            if !projects.insert((input.clone(), options.to_string())) {
+                continue;
+            }
+            contexts.push((loose, root, options.clone()));
+            let mut settings = Settings {
+                cancellation: cancel.clone(),
+                ..Settings::default()
+            };
+            if let Some(bits) = options["pointerBits"].as_u64() {
+                settings.pointer_bits = u8::try_from(bits).unwrap_or(0);
+            }
+            for (name, limit, ceiling) in [
+                ("comptimeSteps", &mut settings.steps, 100_000),
+                ("comptimeMemory", &mut settings.memory, 16 * 1024 * 1024),
+                ("comptimeMilliseconds", &mut settings.milliseconds, 1000),
+            ] {
+                if let Some(value) = options[name].as_u64() {
+                    *limit = value.min(ceiling);
+                }
+            }
+            let mut input_error = None;
+            if let Some(inputs) = options["comptimeInputs"].as_object() {
+                for (name, file) in inputs {
+                    if let Some(file) = file.as_str() {
+                        let path = input.parent().unwrap().join(file);
+                        if let Err(error) = settings.option(
+                            "--comptime-input",
+                            &std::ffi::OsString::from(format!("{name}={}", path.display())),
+                        ) {
+                            input_error = Some(error);
+                            break;
+                        }
+                    }
+                }
+            }
+            let session = Session {
+                settings,
+                target: options["target"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(Into::into),
+                package_cache: options["packageCache"]
+                    .as_str()
+                    .map(|p| input.parent().unwrap().join(p)),
+            };
+            let mut analysis = session.capture(&input, &overlays).analyze();
+            if let Some(error) = input_error {
+                analysis.diagnostics = error.into();
+            }
+            results.push((uri.clone(), analysis));
+        }
+        results
+    }
+
+    fn document_uri(&self, path: &Path, analysis: &Analysis) -> Option<String> {
+        self.buffers
+            .iter()
+            .find(|(_, buffer)| {
+                analysis
+                    .document(&buffer.path)
+                    .zip(analysis.document(path))
+                    .is_some_and(|(left, right)| std::ptr::eq(left, right))
+            })
+            .map(|(uri, _)| uri.clone())
+            .or_else(|| positions::uri(path))
+    }
+
+    pub fn diagnostics(&self, results: Vec<(String, Analysis)>) -> BTreeMap<String, Value> {
+        let mut grouped = BTreeMap::<String, Vec<Value>>::new();
+        for uri in self.buffers.keys() {
+            grouped.insert(uri.clone(), Vec::new());
+        }
+        for (owner, analysis) in results {
+            for report in &analysis.diagnostics.diagnostics {
+                let location = report.primary.as_ref().and_then(|label| {
+                    let path = Path::new(&label.path);
+                    let document = analysis.document(path)?;
+                    Some((
+                        self.document_uri(path, &analysis)?,
+                        positions::range(&document.text, label.byte_start, label.byte_end),
+                    ))
+                });
+                let (uri, range) =
+                    location.unwrap_or_else(|| (owner.clone(), positions::range("", 0, 0)));
+                let related: Vec<_> = report.related.iter().filter_map(|label| {
+                    let path = Path::new(&label.path);
+                    let document = analysis.document(path)?;
+                    Some(json!({"location":{"uri":self.document_uri(path,&analysis)?,"range":positions::range(&document.text,label.byte_start,label.byte_end)},"message":label.label}))
+                }).collect();
+                let message = if report.notes.is_empty() {
+                    report.message.clone()
+                } else {
+                    format!("{}\n{}", report.message, report.notes.join("\n"))
+                };
+                let diagnostic = json!({"range":range,"severity":1,"code":report.code,"source":"zeo","message":message,"relatedInformation":related});
+                let diagnostics = grouped.entry(uri).or_default();
+                if !diagnostics.contains(&diagnostic) {
+                    diagnostics.push(diagnostic);
+                }
+            }
+        }
+        grouped
+            .into_iter()
+            .map(|(uri, diagnostics)| {
+                let mut params = json!({"uri":uri,"diagnostics":diagnostics});
+                if let Some(buffer) = self.buffers.get(&uri) {
+                    params["version"] = json!(buffer.version);
+                }
+                (uri, params)
+            })
+            .collect()
+    }
+}

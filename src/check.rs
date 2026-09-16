@@ -309,8 +309,17 @@ pub(crate) fn analyze(
     project: &Project,
     signatures: Option<&mut Vec<ResolvedSignature>>,
 ) -> std::result::Result<Program, crate::diagnostics::Failure> {
+    if project.settings.cancelled() {
+        return Err("analysis cancelled".into());
+    }
     let (reflected, types) = crate::reflection::expand(project)?;
+    if project.settings.cancelled() {
+        return Err("analysis cancelled".into());
+    }
     let expanded = crate::generics::expand(&reflected, types)?;
+    if project.settings.cancelled() {
+        return Err("analysis cancelled".into());
+    }
     let mut program = check_expanded_collect(&expanded.project, expanded.types, signatures)?;
     crate::statics::validate(&program, project)?;
     crate::permissions::validate(&mut program, project)?;

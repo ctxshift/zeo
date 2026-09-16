@@ -136,6 +136,9 @@ impl Reflection {
     }
 
     fn charge(&mut self, count: u64, token: &Token) -> Result<()> {
+        if self.project.settings.cancelled() {
+            return Err(Diagnostic::new(token.offset, "analysis cancelled"));
+        }
         self.steps = self.steps.saturating_add(count);
         self.root_steps = self.root_steps.saturating_add(count);
         // Conservative cumulative allocation charge per generator, not total RSS.

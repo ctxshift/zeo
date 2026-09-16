@@ -2,9 +2,9 @@
 
 ## Status and scope
 
-The shared Rust compiler analysis library is implemented. The current extension
-still provides TextMate highlighting and bracket/comment support only; the LSP
-server and client integration are not implemented yet. This document describes
+The shared Rust compiler analysis library and the `zeo-lsp` stdio diagnostics
+server are implemented. The current extension still provides TextMate highlighting
+and bracket/comment support only; client integration is not implemented yet. This document describes
 the implementation direction; Bees holds the work breakdown and dependencies.
 
 The first usable release adds diagnostics for unsaved `.zeo` files. Later slices
@@ -30,8 +30,40 @@ The server is a separate binary so its lifecycle and protocol can evolve without
 changing the compiler CLI. Initially use one server per workspace folder, with
 analysis sessions keyed by package, selected target, and configuration. A loose
 file uses its directory for import resolution, matching current CLI behavior.
-Choose and pin a maintained Rust LSP transport library during implementation,
-checking compatibility with the repository's Rust toolchain then.
+The server uses pinned `lsp-server` for message framing and initialization, with
+the repository's Rust toolchain. Protocol conversion stays outside the compiler.
+
+## Running the diagnostics server
+
+Build with `cargo build --locked --bin zeo-lsp`. Run `zeo-lsp` with an LSP client
+over stdin/stdout; only protocol traffic goes to stdout. `zeo-lsp --version`
+prints the matching compiler version without starting a protocol connection.
+
+The server advertises full document synchronization and UTF-16 positions. It
+debounces edits for 30 ms and runs at most one analysis worker. Edits, watched
+file changes, configuration and workspace changes invalidate the whole pending
+revision; superseded results cannot replace current diagnostics. Comptime and
+reflection check cancellation during evaluation, with compiler-stage checks
+between reflection, specialization and checking. Parsing and ordinary checking
+currently finish their active stage before cancellation takes effect.
+
+Initialization options (or `workspace/didChangeConfiguration.settings.zeo`)
+accept `manifest`, `target`, `packageCache`, `pointerBits`, `comptimeInputs`
+(name-to-file-path map), `comptimeSteps`, `comptimeMemory` and
+`comptimeMilliseconds`. Relative manifests resolve from the workspace root;
+other paths resolve beside the selected manifest or loose file. A `projects`
+map keyed by workspace-folder URI supplies separate options per root. Without
+an explicit manifest the nearest `package.toml` inside the workspace is used;
+ambiguous targets produce a diagnostic rather than selecting one silently.
+Editor evaluation limits are capped at 100,000 steps, 16 MiB of cumulative
+allocation charges, and 1,000 ms per evaluation. They can be lowered.
+
+Clients must forward watched changes for `.zeo` files, manifests, lockfiles and
+declared comptime inputs. Closing a document restores disk contents; workspace
+removal clears its diagnostics. Untitled documents have isolated virtual paths
+and receive local analysis without writing temporary source files. Unsupported
+URI schemes are ignored. Run protocol tests with
+`mise run test -- --test lsp` and library tests with `--test analysis`.
 
 ## Shared analysis API
 
@@ -65,8 +97,8 @@ editor overlays currently apply to Zeo source files only.
 
 The snapshot is immutable once captured; capture itself is not an atomic
 filesystem transaction. The protocol layer must track input revisions and discard
-superseded results. Comptime/reflection budgets apply per analysis; cancellation
-and document-lifecycle handling belong to the live-diagnostics slice.
+superseded results. Comptime/reflection budgets apply per analysis; the protocol
+layer owns cancellation and document lifecycle handling.
 
 Integration tests compare CLI and library diagnostics (including Unicode/CRLF,
 syntax and ownership failures), freeze unsaved versions across later changes,
