@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parent
 from source import write, main_source
 from containers import generate as containers
 from services import generate as services
+from vm import generate as vm
 
 
 def parser(root, modules, size):
@@ -59,7 +60,7 @@ pub fn run(seed: i32) -> i32 {{
             "edits": {"private": [{"file": "parser/parse.zeo", "before": "number * 10", "after": "number * (5 + 5)"}]}}
 
 
-GENERATORS = {"parser": parser, "containers": containers, "services": services}
+GENERATORS = {"parser": parser, "containers": containers, "services": services, "vm": vm}
 
 
 def generate(workload, root, modules, size):

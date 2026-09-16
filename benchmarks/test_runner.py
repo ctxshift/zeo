@@ -10,6 +10,14 @@ import runtime
 
 
 class RunnerTests(unittest.TestCase):
+    def test_vm_oracle_and_program_length(self):
+        import vm
+        program = vm.instructions(1, 2)
+        self.assertEqual(sum(map(len, program)), 33)
+        self.assertEqual(len(program), 20)
+        spec = {"name": "vm", "modules": 2, "size": 1}
+        self.assertEqual(runtime.oracle(spec, 7, 1), (7 * 3 + 1) + ((7 + 1) * 5 + 8))
+
     def test_services_oracle_and_rejected_edit_summary(self):
         spec = {"name": "services", "modules": 1, "size": 1}
         # One request: body error 8, ASCII response 186, release + shutdown 2,

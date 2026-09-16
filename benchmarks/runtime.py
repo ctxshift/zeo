@@ -13,6 +13,18 @@ def signed(value):
 
 
 def oracle(spec, seed, rounds, variant=0):
+    if spec["name"] == "vm":
+        # Evaluate the specified programs algebraically, independently of bytecode dispatch.
+        coefficients = []
+        for module in range(spec["modules"]):
+            multiplier, offset = 1, module % 127
+            for step in range(spec["size"]):
+                factor, constant = 3 + 2 * ((module + step) % 7), 1 + (module * 7 + step * 3) % 97
+                multiplier = multiplier * factor % 2**32
+                offset = (offset * factor + constant) % 2**32
+            coefficients.append((multiplier, offset))
+        cycle = [sum(a * value + b for a, b in coefficients) for value in range(1000)]
+        return signed(sum(cycle) * (rounds // 1000) + sum(cycle[(seed + i) % 1000] for i in range(rounds % 1000)))
     if spec["name"] == "services":
         # Compose the affine generator independently instead of executing Zeo's loop.
         multiplier, offset = 1, 0
