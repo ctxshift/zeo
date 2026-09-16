@@ -8,4 +8,6 @@ test('package enables the bundled client and keeps executable overrides user-onl
   assert.equal(manifest.extensionKind[0],'workspace');
   assert.equal(manifest.capabilities.untrustedWorkspaces.supported,'limited');
   assert.equal(manifest.contributes.configuration.properties['zeo.server.path'].scope,'machine');
+  assert.equal(manifest.contributes.semanticTokenScopes[0].language,'zeo');
+  assert.ok(manifest.contributes.grammars.some(grammar => grammar.language === 'zeo'));
 });

@@ -2,6 +2,7 @@
 mod edits;
 mod features;
 mod positions;
+mod presentation;
 mod workspace;
 
 use crossbeam_channel::unbounded;
@@ -30,6 +31,8 @@ pub fn run() -> Result<(), Error> {
                 "documentSymbolProvider":true,"workspaceSymbolProvider":true,
                 "referencesProvider":true,"renameProvider":{"prepareProvider":true},
                 "completionProvider":{"triggerCharacters":["."]},
+                "codeActionProvider":{"codeActionKinds":["quickfix"]},
+                "semanticTokensProvider":{"legend":{"tokenTypes":presentation::TOKEN_TYPES,"tokenModifiers":["declaration","generated"]},"full":true},
                 "textDocumentSync":{"openClose":true,"change":1,"save":{"includeText":false}},
                 "workspace":{"workspaceFolders":{"supported":true,"changeNotifications":true}}
             }

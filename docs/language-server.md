@@ -8,8 +8,8 @@ server with trust gating, version checks and bounded recovery. This document des
 the implementation direction; Bees holds the work breakdown and dependencies.
 
 The server provides diagnostics, hover, definitions and document/workspace symbol
-search, completion, references and guarded rename for analyzed `.zeo` files.
-Semantic highlighting and quick fixes are the next layer. Keep the
+search, completion, references, guarded rename, compiler quick fixes and semantic
+highlighting for analyzed `.zeo` files. Keep the
 existing grammar available while analysis starts, fails, or is disabled.
 
 ## Architecture
@@ -106,6 +106,18 @@ the checker supplies visible locals, imports, functions, types and receiver memb
 The probe never changes editor buffers, publishes diagnostics or writes files. One
 completion worker may run alongside the diagnostics worker. New requests replace
 queued completion work, and edits or cancellation discard superseded responses.
+
+Quick fixes use compiler suggestions with captured byte ranges converted to UTF-16.
+They return versioned edits only; the server never applies them. Machine-applicable
+fixes are preferred, and tentative suggestions carry a `Review` label. Requests
+for unrelated action kinds return no actions. Read-only or changed disk sources
+and invalid ranges cannot produce edits.
+
+Semantic tokens classify resolved declarations and references. Generated members
+retain their real builder origin and carry a `generated` modifier. Unresolved or
+conflicting classifications are omitted so the grammar can continue highlighting.
+The extension maps standard token types to Zeo TextMate scopes following VS Code's
+[semantic token mapping](https://code.visualstudio.com/api/language-extensions/semantic-highlight-guide).
 
 Manifest targets use the existing explicit selection rules. Locked dependencies
 must already be available locally. Analysis never fetches packages, updates a

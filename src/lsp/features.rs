@@ -60,6 +60,8 @@ impl Workspace {
                 | "textDocument/references"
                 | "textDocument/rename"
                 | "textDocument/prepareRename"
+                | "textDocument/codeAction"
+                | "textDocument/semanticTokens/full"
         ) {
             return Err((-32601, "method not supported"));
         }
@@ -83,6 +85,12 @@ impl Workspace {
         let Some(document) = analysis.document(&path) else {
             return Ok(Value::Null);
         };
+        if method == "textDocument/codeAction" {
+            return self.code_actions(analysis, uri, params);
+        }
+        if method == "textDocument/semanticTokens/full" {
+            return Ok(self.semantic_tokens(analysis, &path));
+        }
         let offset = positions::offset(&document.text, &params["position"])
             .ok_or((-32602, "invalid UTF-16 position"))?;
         let symbols = analysis.symbols_at(&path, offset);

@@ -149,6 +149,130 @@ fn semantic_navigation_uses_current_buffers_and_real_definitions() {
 }
 
 #[test]
+fn code_actions_preserve_compiler_applicability_and_snapshot_versions() {
+    let mut client = Client::new();
+    let uri = "untitled:fixes.zeo";
+    for (version, text, preferred, replacement) in [
+        (1, "fn main()->i32 { return 42 }", true, ";"),
+        (
+            2,
+            "fn main()->i32 { const value=42; return vlaue; }",
+            false,
+            "value",
+        ),
+    ] {
+        if version == 1 {
+            client.notify(
+                "textDocument/didOpen",
+                json!({"textDocument":{"uri":uri,"version":version,"text":text}}),
+            );
+        } else {
+            client.notify("textDocument/didChange",json!({"textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":text}]}));
+        }
+        let diagnostics = client.diagnostics(uri, version);
+        let response=client.request("textDocument/codeAction",json!({"textDocument":{"uri":uri},"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":text.len()}},"context":{"diagnostics":diagnostics}}));
+        let actions = response["result"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{response}"));
+        let action = actions.first().unwrap_or_else(|| panic!("{response}"));
+        assert_eq!(action["isPreferred"], preferred);
+        assert_eq!(
+            action["edit"]["documentChanges"][0]["textDocument"]["version"],
+            version
+        );
+        assert_eq!(
+            action["edit"]["documentChanges"][0]["edits"][0]["newText"],
+            replacement
+        );
+        assert_eq!(
+            action["data"]["applicability"],
+            if preferred {
+                "machine-applicable"
+            } else {
+                "maybe-incorrect"
+            }
+        );
+        assert!(action.get("command").is_none());
+        let unrelated=client.request("textDocument/codeAction",json!({"textDocument":{"uri":uri},"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":text.len()}},"context":{"diagnostics":[],"only":["source.fixAll"]}}));
+        assert_eq!(unrelated["result"], json!([]));
+    }
+    client.shutdown();
+}
+
+#[test]
+fn semantic_tokens_preserve_scopes_generated_origins_and_invalidation() {
+    let mut client = Client::new();
+    let uri = "untitled:tokens.zeo";
+    let source = "// 💡\r\nstruct Seed { x:i32 } schema Fields=reflect.fields(Seed); comptime struct Made=reflect.record(Fields); fn main()->i32 { const value=new Made { x:42 }; {const value=0; const ignore=value;} return value.x; }";
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":source}}),
+    );
+    assert_eq!(client.diagnostics(uri, 1), json!([]));
+    let response = client.request(
+        "textDocument/semanticTokens/full",
+        json!({"textDocument":{"uri":uri}}),
+    );
+    let data = response["result"]["data"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{response}"));
+    let mut line = 0;
+    let mut character = 0;
+    let mut tokens = Vec::new();
+    for token in data.chunks_exact(5) {
+        let delta = token[0].as_u64().unwrap();
+        line += delta;
+        character = if delta == 0 {
+            character + token[1].as_u64().unwrap()
+        } else {
+            token[1].as_u64().unwrap()
+        };
+        tokens.push((
+            line,
+            character,
+            token[2].as_u64().unwrap(),
+            token[3].as_u64().unwrap(),
+            token[4].as_u64().unwrap(),
+        ));
+    }
+    let body = source.split('\n').nth(1).unwrap();
+    assert!(
+        tokens.contains(&(1, body.find("value=0").unwrap() as u64, 5, 6, 1)),
+        "{tokens:?}"
+    );
+    assert!(
+        tokens.contains(&(1, body.find("Made=").unwrap() as u64, 4, 2, 3)),
+        "{tokens:?}"
+    );
+    assert!(
+        tokens.contains(&(1, body.rfind("x;").unwrap() as u64, 1, 7, 2)),
+        "{tokens:?}"
+    );
+    assert!(
+        tokens.contains(&(1, body.rfind("value.x").unwrap() as u64, 5, 6, 0)),
+        "{tokens:?}"
+    );
+    client.notify(
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":"fn main("}]}),
+    );
+    let stale = client.request(
+        "textDocument/semanticTokens/full",
+        json!({"textDocument":{"uri":uri}}),
+    );
+    assert_eq!(stale["error"]["code"], -32801);
+    client.diagnostics(uri, 2);
+    assert_eq!(
+        client.request(
+            "textDocument/semanticTokens/full",
+            json!({"textDocument":{"uri":uri}})
+        )["result"]["data"],
+        json!([])
+    );
+    client.shutdown();
+}
+
+#[test]
 fn references_and_rename_preserve_identity_versions_and_reject_unsafe_edits() {
     let project = Project::new();
     let uri = project.uri("main.zeo");

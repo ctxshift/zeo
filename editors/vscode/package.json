@@ -138,6 +138,43 @@
         "command": "zeo.selectTarget",
         "title": "Zeo: Select Target"
       }
+    ],
+    "semanticTokenModifiers": [
+      {
+        "id": "generated",
+        "description": "Declaration or member produced by compile-time generation."
+      }
+    ],
+    "semanticTokenScopes": [
+      {
+        "language": "zeo",
+        "scopes": {
+          "namespace": [
+            "entity.name.namespace.zeo"
+          ],
+          "type": [
+            "entity.name.type.zeo"
+          ],
+          "struct": [
+            "entity.name.type.zeo"
+          ],
+          "enum": [
+            "entity.name.type.zeo"
+          ],
+          "interface": [
+            "entity.name.type.zeo"
+          ],
+          "function": [
+            "entity.name.function.zeo"
+          ],
+          "variable": [
+            "variable.other.zeo"
+          ],
+          "property": [
+            "variable.other.member.zeo"
+          ]
+        }
+      }
     ]
   },
   "scripts": {

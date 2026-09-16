@@ -24,6 +24,7 @@ pub enum SymbolKind {
 
 #[derive(Clone, Debug)]
 pub struct Symbol {
+    pub generated: bool,
     pub name: String,
     pub location: Location,
     pub kind: SymbolKind,
@@ -80,6 +81,7 @@ impl Index {
         }
         self.locations.insert(location.clone(), self.symbols.len());
         self.symbols.push(Symbol {
+            generated: false,
             name: token.text.clone(),
             location: location.clone(),
             kind,
@@ -88,6 +90,11 @@ impl Index {
                 && !token.text.starts_with('$'),
         });
         location
+    }
+    pub fn mark_generated(&mut self, location: &Location) {
+        if let Some(&id) = self.locations.get(location) {
+            self.symbols[id].generated = true;
+        }
     }
 
     pub fn reference(

@@ -1,6 +1,7 @@
 # Zeo for VS Code
 
-Live compiler diagnostics, syntax highlighting, comment toggling, bracket
+Live compiler diagnostics, completion, hover, navigation, guarded rename, quick
+fixes, semantic and syntax highlighting, comment toggling, bracket
 matching, automatic bracket closing, and brace folding for `.zeo` source files.
 
 The grammar covers declarations, constrained generics, lifetimes, schemas,
@@ -10,7 +11,13 @@ server; no Rust, Node, C compiler or activation-time download is required.
 
 The [language server plan](../../docs/language-server.md) describes a bundled Rust
 server sharing the compiler's analysis. Unsaved buffers receive syntax, type and
-ownership diagnostics. Completion and navigation are separate upcoming features.
+ownership diagnostics. Semantic colors follow your theme and supplement the
+TextMate grammar, which remains available when analysis is disabled or unavailable.
+Compiler quick fixes require selection: tentative spelling suggestions are labeled
+**Review**, while machine-applicable syntax fixes are preferred. Edits carry the
+analyzed document version; stale results are rejected. Rename declines incomplete,
+ambiguous, generated or read-only changes and unindexed consumers. Associated
+contracts and implicit import aliases currently require a manual change.
 
 ## Install
 

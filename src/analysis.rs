@@ -327,13 +327,16 @@ impl Snapshot {
                             .templates
                             .push((file, function.name.clone(), function.visibility));
                     }
-                    index.define(
+                    let location = index.define(
                         &project,
                         file,
                         &function.name,
                         SymbolKind::Function,
                         String::new(),
                     );
+                    if function.generator.is_some() {
+                        index.mark_generated(&location);
+                    }
                 }
                 for import in &source.unit.imports {
                     index.define(
@@ -447,13 +450,14 @@ impl Snapshot {
                     );
                 }
                 for item in &source.unit.generated_records {
-                    index.define(
+                    let location = index.define(
                         &project,
                         file,
                         &item.name,
                         SymbolKind::Record,
                         format!("generated struct {}", item.name.text),
                     );
+                    index.mark_generated(&location);
                 }
             }
             for source in &project.sources {

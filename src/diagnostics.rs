@@ -44,12 +44,12 @@ pub struct Snippet {
 
 #[derive(Debug, Serialize)]
 pub struct Edit {
-    path: String,
-    byte_start: usize,
-    byte_end: usize,
-    replacement: String,
-    applicability: &'static str,
-    message: String,
+    pub path: String,
+    pub byte_start: usize,
+    pub byte_end: usize,
+    pub replacement: String,
+    pub applicability: &'static str,
+    pub message: String,
 }
 
 #[derive(Debug, Serialize)]
