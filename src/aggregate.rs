@@ -44,6 +44,7 @@ pub enum EnumerationKind {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum Shape {
+    Interior(crate::interior::Kind),
     Cancellation(crate::cancellation::Kind),
     Task {
         kind: crate::tasks::Kind,
@@ -139,6 +140,7 @@ impl Types {
         let key = Key(Sha256::digest(identity).into());
         if !self.definitions.iter().any(|d| d.key == key) {
             let name = match &shape {
+                Shape::Interior(kind) => kind.name().into(),
                 Shape::Cancellation(kind) => kind.name().into(),
                 Shape::Enumeration {
                     kind: EnumerationKind::Cancellation,
@@ -461,6 +463,7 @@ impl Types {
             }
             Shape::Reference { .. } => true,
             Shape::View(_) | Shape::OwnedView(_) => true,
+            Shape::Interior(_) => false,
             Shape::Cancellation(kind) => *kind == crate::cancellation::Kind::Token,
             Shape::Callback { .. } => false,
             Shape::Memory(kind) => kind.borrows(),
@@ -658,6 +661,15 @@ impl Types {
         if Self::builtin_generic(project, file, &token.text) {
             if let Some(kind) = crate::memory::Kind::parse(&token.text) {
                 return Ok(self.memory(kind));
+            }
+            if let Some(kind) = crate::interior::Kind::parse(&token.text) {
+                if kind == crate::interior::Kind::Atomic && !crate::comptime::settings().atomic32 {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        "target does not provide declared lock-free 32-bit atomics",
+                    ));
+                }
+                return Ok(self.interior(kind));
             }
             if let Some(kind) = crate::cancellation::Kind::parse(&token.text) {
                 return Ok(self.cancellation(kind));
@@ -905,6 +917,7 @@ impl Types {
                 | Shape::View(_)
                 | Shape::OwnedView(_)
                 | Shape::Closure(_)
+                | Shape::Interior(_)
                 | Shape::Cancellation(_)
                 | Shape::Task { .. }
                 | Shape::Object { .. } => (0, None),
@@ -934,6 +947,7 @@ impl Types {
             | Shape::View(_)
             | Shape::OwnedView(_)
             | Shape::Closure(_)
+            | Shape::Interior(_)
             | Shape::Cancellation(_)
             | Shape::Task { .. } => false,
         }
@@ -966,7 +980,7 @@ impl Types {
                 .iter()
                 .any(|v| v.payload.is_some_and(|ty| self.owns_resources(ty))),
             Shape::Reference { .. } => false,
-            Shape::Cancellation(_) => false,
+            Shape::Interior(_) | Shape::Cancellation(_) => false,
             Shape::Callback { .. } => false,
             Shape::View(_) => false,
             Shape::OwnedView(_) => true,
@@ -992,6 +1006,7 @@ impl Types {
             | Shape::View(_)
             | Shape::OwnedView(_)
             | Shape::Closure(_)
+            | Shape::Interior(_)
             | Shape::Cancellation(_)
             | Shape::Task { .. }
             | Shape::Object { .. } => {

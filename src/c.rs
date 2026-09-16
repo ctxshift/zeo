@@ -1,6 +1,7 @@
 use crate::check::{Expression, ExpressionKind as E, Function, Program, Statement as S, Type};
 mod cancellation;
 mod dynamic;
+mod interior;
 mod memory;
 mod region_owners;
 mod tasks;
@@ -14,6 +15,7 @@ pub struct Unit {
 
 #[derive(Default)]
 struct Features {
+    atomic: bool,
     frames: std::collections::BTreeSet<usize>,
     tables: Vec<dynamic::Table>,
     releases: std::collections::BTreeSet<usize>,
@@ -39,6 +41,10 @@ impl Features {
         let mut pending: Vec<_> = self.aggregates.iter().copied().collect();
         while let Some(key) = pending.pop() {
             let children: Vec<_> = match types.get(key) {
+                crate::aggregate::Shape::Interior(kind) => {
+                    self.atomic |= *kind == crate::interior::Kind::Atomic;
+                    vec![]
+                }
                 crate::aggregate::Shape::Cancellation(_) => vec![],
                 crate::aggregate::Shape::Task { task, .. } => task
                     .parameters
@@ -166,6 +172,7 @@ pub fn emit(
         if features.floating { emitter.output.push_str(crate::arithmetic::float::helpers()); }
         if features.conversions { emitter.output.push_str(crate::arithmetic::convert::helpers()); if features.floating { emitter.output.push_str(crate::arithmetic::convert::float_helpers()); } }
         if features.bounds && runtime_checks { emitter.line("static inline void zeo_bounds_failure(void) { fputs(\"Zeo panic: array index out of bounds\\n\", stderr); fflush(stderr); _Exit(101); }"); }
+        if features.atomic { emitter.output.push_str(include_str!("runtime/atomic.c")); }
         if features.memory { emitter.output.push_str(include_str!("runtime/memory.c")); }
         emitter.task_definitions(&features, &frames).map_err(|id| project.sources[program.functions[id].file].diagnostic(crate::syntax::Diagnostic::new(program.functions[id].offset,"recursive caller-owned async frames require an explicit indirection and are not supported")))?;
         let shared = project.kind == crate::config::ArtifactKind::SharedLibrary;
@@ -326,7 +333,8 @@ fn collect_expression(
                 collect_expression(arg, calls, features);
             }
         }
-        E::ScopedTasks(args)
+        E::Interior(_, args)
+        | E::ScopedTasks(args)
         | E::Cancellation(_, args)
         | E::Task(_, args)
         | E::Numeric(_, args) => {
@@ -431,6 +439,14 @@ impl Emitter<'_> {
     fn definition(&mut self, definition: &crate::aggregate::Definition) {
         use crate::aggregate::Shape;
         let name = definition.key.c_name();
+        if let Shape::Interior(kind) = &definition.shape {
+            if *kind == crate::interior::Kind::Atomic {
+                self.line(&format!("typedef zeo_atomic_i32 {name};"));
+            } else {
+                self.line(&format!("typedef struct {{ int32_t value; }} {name};"));
+            }
+            return;
+        }
         if let Shape::Cancellation(kind) = &definition.shape {
             let fields = match kind {
                 crate::cancellation::Kind::Source => "bool requested;",
@@ -554,6 +570,7 @@ impl Emitter<'_> {
             | Shape::View(_)
             | Shape::OwnedView(_)
             | Shape::Closure(_)
+            | Shape::Interior(_)
             | Shape::Cancellation(_)
             | Shape::Task { .. } => unreachable!(),
             Shape::Enumeration { variants, .. } => {
@@ -714,6 +731,7 @@ impl Emitter<'_> {
                 self.expression(value);
                 String::new()
             }
+            E::Interior(op, args) => self.interior_operation(*op, args, expression.ty),
             E::TaskCreate(id, args) => self.create_task(*id, args, expression.ty),
             E::Cancellation(op, args) => self.cancellation_operation(*op, args, expression.ty),
             E::Task(op, args) => self.task_operation(*op, args, expression.ty),

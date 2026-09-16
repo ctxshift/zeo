@@ -11,6 +11,7 @@ mod diagnostics;
 mod dynamic;
 mod fingerprint;
 mod generics;
+mod interior;
 mod interop;
 mod memory;
 mod packages;
@@ -95,6 +96,7 @@ fn run() -> Result<(), diagnostics::Failure> {
             args[index].to_str(),
             Some(
                 "--target-pointer-bits"
+                    | "--target-atomics"
                     | "--comptime-steps"
                     | "--comptime-memory"
                     | "--comptime-ms"

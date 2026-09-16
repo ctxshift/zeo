@@ -4,6 +4,7 @@ use std::sync::OnceLock;
 #[derive(serde::Serialize)]
 pub struct Settings {
     pub pointer_bits: u8,
+    pub atomic32: bool,
     pub steps: u64,
     pub memory: u64,
     pub milliseconds: u64,
@@ -14,6 +15,11 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             pointer_bits: usize::BITS as u8,
+            atomic32: cfg!(any(
+                target_arch = "x86",
+                target_arch = "x86_64",
+                target_arch = "aarch64"
+            )),
             steps: 100_000,
             memory: 16 * 1024 * 1024,
             milliseconds: 1000,
@@ -37,6 +43,14 @@ pub fn configure(settings: Settings) -> Result<(), String> {
 impl Settings {
     pub fn option(&mut self, name: &str, value: &std::ffi::OsStr) -> Result<(), String> {
         let value = value.to_str().ok_or("comptime options must be UTF-8")?;
+        if name == "--target-atomics" {
+            self.atomic32 = match value {
+                "none" => false,
+                "32" => true,
+                _ => return Err("target atomics must be none or 32".into()),
+            };
+            return Ok(());
+        }
         if name == "--comptime-input" {
             let (name, path) = value
                 .split_once('=')

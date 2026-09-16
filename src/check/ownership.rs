@@ -27,7 +27,7 @@ impl Checker<'_> {
         let place = self.place(value)?;
         self.check_place_read(&place, value.token.offset)?;
         let exclusive = self.types.exclusive_reference(place.expression.ty);
-        if !self.types.owns_resources(place.expression.ty) && !exclusive {
+        if !self.types.noncopy(place.expression.ty) {
             self.handle_result_read(&place);
             return Ok(place.expression);
         }

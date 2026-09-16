@@ -11,6 +11,7 @@ mod cleanup;
 mod closures;
 mod dynamic;
 mod flow;
+mod interior;
 mod interop;
 mod lifetimes;
 mod liveness;
@@ -146,6 +147,7 @@ pub struct Expression {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum ExpressionKind {
+    Interior(crate::interior::Operation, Vec<Expression>),
     Permission {
         shared: bool,
         ty: Type,
@@ -987,10 +989,7 @@ impl Checker<'_> {
     fn read_place(&mut self, value: &syntax::Expression, consume: bool) -> Result<Expression> {
         let place = self.place(value)?;
         self.check_place_read(&place, value.token.offset)?;
-        if consume
-            && (self.types.owns_resources(place.expression.ty)
-                || self.types.exclusive_reference(place.expression.ty))
-        {
+        if consume && self.types.noncopy(place.expression.ty) {
             return Err(Diagnostic::new(value.token.offset, "non-copy resource or exclusive reference transfer requires explicit move or reborrow").local(place.binding.offset, "binding declared here"));
         }
         if consume && self.types.contains_result(place.expression.ty) {
@@ -1237,6 +1236,27 @@ impl Checker<'_> {
     ) -> Result<Expression> {
         let offset = value.token.offset;
         if let E::Call(callee, arguments) = &value.kind {
+            if let Some((namespace, operation)) = callee.token.text.split_once('.')
+                && matches!(namespace, "atomic" | "cell")
+                && crate::aggregate::Types::builtin_generic(self.project, self.file, namespace)
+                && self
+                    .lookup(&Token {
+                        text: namespace.into(),
+                        ..callee.token.clone()
+                    })
+                    .is_none()
+            {
+                return self.interior_operation(
+                    if namespace == "atomic" {
+                        crate::interior::Kind::Atomic
+                    } else {
+                        crate::interior::Kind::Cell
+                    },
+                    operation,
+                    arguments,
+                    &callee.token,
+                );
+            }
             if let Some(operation) = callee.token.text.strip_prefix("thread.")
                 && crate::aggregate::Types::builtin_generic(self.project, self.file, "thread")
                 && self
@@ -1543,7 +1563,7 @@ impl Checker<'_> {
                     ));
                 }
                 let ty = self.types.array(inner.ty, length, &value.token)?;
-                if self.types.owns_resources(inner.ty) && length != 1 {
+                if self.types.noncopy(inner.ty) && length != 1 {
                     return Err(Diagnostic::new(
                         offset,
                         "resource repetition requires exactly one element; owners cannot be copied or discarded",

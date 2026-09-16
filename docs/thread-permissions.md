@@ -27,6 +27,8 @@ remain available. Resource cleanup obligations are independent of these traits.
 
 Cancellation sources permit ownership transfer, but cannot be shared concurrently.
 Their borrowed tokens are local because signaling is non-atomic.
+`AtomicI32` permits transfer and concurrent sharing; `CellI32` permits transfer
+but not sharing. See [the primitive contracts](interior-mutability.md).
 The other initial primitive contracts conservatively keep cancellation tokens,
 raw pointers, C callbacks, byte allocators/regions/slices, region owners, erased
 views, and started task handles local. A raw pointer alone proves neither the

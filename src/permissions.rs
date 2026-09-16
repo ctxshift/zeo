@@ -11,6 +11,7 @@ pub fn permitted(program: &Program, tasks: &[bool], ty: Type, shared: bool) -> b
     };
     let check = |ty| permitted(program, tasks, ty, shared);
     match program.types.get(key) {
+        Shape::Interior(kind) => !shared || *kind == crate::interior::Kind::Atomic,
         Shape::Record { local, fields, .. } => !local && fields.iter().all(|f| check(f.ty)),
         Shape::Tuple(fields) => fields.iter().all(|t| check(*t)),
         Shape::Array { element, length } => *length == 0 || check(*element),
@@ -199,7 +200,8 @@ fn expression<'a>(value: &'a Expression, visit: &mut impl FnMut(Event<'a>)) {
                 expression(a, visit);
             }
         }
-        E::ScopedTasks(args)
+        E::Interior(_, args)
+        | E::ScopedTasks(args)
         | E::TaskCreate(_, args)
         | E::Cancellation(_, args)
         | E::Task(_, args)
