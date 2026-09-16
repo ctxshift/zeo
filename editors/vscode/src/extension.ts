@@ -60,6 +60,10 @@ export async function activate(context: vscode.ExtensionContext) {
           const watchers = [vscode.workspace.createFileSystemWatcher(folder ? new vscode.RelativePattern(folder,'**/{*.zeo,package.toml,package.lock}') : '**/{*.zeo,package.toml,package.lock}')];
           resources.push(...watchers);
           let crashes = 0;
+          const owns = (document:vscode.TextDocument) => {
+            const owner = vscode.workspace.getWorkspaceFolder(document.uri);
+            return folder ? owner?.uri.toString() === folder.uri.toString() : document.isUntitled || !owner;
+          };
           const client = new LanguageClient(`zeo-${statuses.length}`,`Zeo (${status.name})`,async () => {
             const child = spawn(executable,[],{windowsHide:true,stdio:'pipe'});
             status.pid = child.pid;
@@ -70,9 +74,17 @@ export async function activate(context: vscode.ExtensionContext) {
             documentSelector:folder ? [{scheme:'file',language:'zeo',pattern:`${folder.uri.fsPath.replace(/\\/g,'/').replace(/[?*\[\]{}]/g,character => `[${character}]`)}/**/*`}] : [{scheme:'untitled',language:'zeo'},{scheme:'file',language:'zeo'}],
             middleware: {
               didOpen: async (document,next) => {
-                const owner = vscode.workspace.getWorkspaceFolder(document.uri);
-                if (folder ? owner?.uri.toString() === folder.uri.toString() : document.isUntitled || !owner) return next(document);
+                if (owns(document)) return next(document);
               },
+              provideHover:(document,position,token,next) => owns(document) ? next(document,position,token) : null,
+              provideDefinition:(document,position,token,next) => owns(document) ? next(document,position,token) : null,
+              provideCompletionItem:(document,position,context,token,next) => owns(document) ? next(document,position,context,token) : null,
+              provideReferences:(document,position,options,token,next) => owns(document) ? next(document,position,options,token) : null,
+              provideRenameEdits:(document,position,name,token,next) => owns(document) ? next(document,position,name,token) : null,
+              prepareRename:(document,position,token,next) => owns(document) ? next(document,position,token) : null,
+              provideDocumentSymbols:(document,token,next) => owns(document) ? next(document,token) : null,
+              provideDocumentSemanticTokens:(document,token,next) => owns(document) ? next(document,token) : null,
+              provideCodeActions:(document,range,context,token,next) => owns(document) ? next(document,range,context,token) : null,
             },
             initializationOptions:options,
             outputChannel:output,

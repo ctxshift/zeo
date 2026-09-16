@@ -11,8 +11,20 @@ const user = path.join(directory,'user');
 const driver = path.join(directory,'driver');
 const untrusted = process.argv.includes('--untrusted');
 const nested = process.argv.includes('--nested');
+const multi = process.argv.includes('--multi-root');
 const workspace = path.join(directory,'workspace[1]{test}');
 await mkdir(workspace,{recursive:true});
+let workspaceArgument=workspace;
+if (multi) {
+  for (const [name,bits] of [['small',16],['large',64]]) {
+    const folder=path.join(workspace,name);
+    await mkdir(path.join(folder,'.vscode'),{recursive:true});
+    await writeFile(path.join(folder,'.vscode','settings.json'),JSON.stringify({'zeo.pointerBits':bits}));
+    await writeFile(path.join(folder,'main.zeo'),'fn main()->i32 { const value:usize=65536; return 0; }');
+  }
+  workspaceArgument=path.join(workspace,'test.code-workspace');
+  await writeFile(workspaceArgument,JSON.stringify({folders:[{path:'small'},{path:'large'}]}));
+}
 if (nested) {
   await mkdir(path.join(workspace,'nested'),{recursive:true});
   await mkdir(path.join(workspace,'.vscode'),{recursive:true});
@@ -34,9 +46,11 @@ const cliArg = process.argv.indexOf('--cli');
 const cli = cliArg >= 0 ? path.resolve(process.argv[cliArg+1]) : path.join(path.dirname(executable),'resources','app','out','cli.js');
 const install = spawnSync(executable,[cli,'--user-data-dir',user,'--extensions-dir',extensions,'--install-extension',path.resolve(`dist/zeo-${process.platform}-${process.arch}.vsix`),'--force'],{stdio:'inherit',windowsHide:true,env:{...process.env,ELECTRON_RUN_AS_NODE:'1'}});
 if (install.status !== 0) throw new Error('Could not install packaged extension into isolated profile.');
-const systemPath = process.platform === 'win32' ? path.join(process.env.SystemRoot,'System32') : '/usr/bin:/bin';
-const args = [...(untrusted || nested ? [workspace] : []),'--user-data-dir',user,'--extensions-dir',extensions,'--skip-welcome','--skip-release-notes','--disable-updates','--disable-gpu','--no-sandbox',`--extensionDevelopmentPath=${driver}`,`--extensionTestsPath=${path.resolve('test/smoke.cjs')}`];
-const env = {...process.env,PATH:systemPath,Path:systemPath,CC:'',CARGO_HOME:'',RUSTUP_HOME:'',ZEO_SMOKE_UNTRUSTED:untrusted ? '1' : '0',ZEO_SMOKE_WRONG_SERVER:wrongServer,ZEO_SMOKE_NESTED:nested ? workspace : ''};
+const emptyPath=path.join(directory,'empty-path');
+await mkdir(emptyPath);
+const systemPath = process.platform === 'win32' ? path.join(process.env.SystemRoot,'System32') : emptyPath;
+const args = [...(untrusted || nested || multi ? [workspaceArgument] : []),'--user-data-dir',user,'--extensions-dir',extensions,'--skip-welcome','--skip-release-notes','--disable-updates','--disable-gpu','--no-sandbox',`--extensionDevelopmentPath=${driver}`,`--extensionTestsPath=${path.resolve('test/smoke.cjs')}`];
+const env = {...process.env,PATH:systemPath,Path:systemPath,CC:'',CARGO_HOME:'',RUSTUP_HOME:'',ZEO_SMOKE_MULTI:multi ? workspace : '',ZEO_SMOKE_UNTRUSTED:untrusted ? '1' : '0',ZEO_SMOKE_WRONG_SERVER:wrongServer,ZEO_SMOKE_NESTED:nested ? workspace : ''};
 delete env.ELECTRON_RUN_AS_NODE;
 const child = spawn(executable,args,{stdio:'inherit',windowsHide:true,env});
 await new Promise((resolve,reject) => {

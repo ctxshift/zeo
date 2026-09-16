@@ -1,5 +1,8 @@
 # Reproducible measurements
 
+For language-server startup, diagnostics, cancellation and memory, use the
+separate [editor benchmark](lsp.md); it requires no native C toolchain.
+
 Run from an ordinary terminal with the C toolchain installed:
 
 ```sh

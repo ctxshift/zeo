@@ -32,13 +32,15 @@ and optimized builds, including with runtime checks disabled.
 ## VS Code
 
 The [Zeo extension](editors/vscode/README.md) adds live compiler diagnostics,
-syntax highlighting, comment toggling, and bracket support for `.zeo` files.
-Windows x64 packages bundle the language server and run without a separate
+completion, hover, navigation, references, guarded rename, compiler quick fixes,
+semantic and syntax highlighting for `.zeo` files.
+Windows x64 and Linux x64 packages bundle the language server and run without a separate
 Rust, Node, C toolchain or Zeo installation. Its README covers local packaging,
 trust settings, target selection and isolated editor tests.
 
-The [language server plan](docs/language-server.md) describes shared analysis and
-the remaining navigation, completion, rename, and quick-fix work.
+The [language server design](docs/language-server.md) describes shared analysis.
+See the extension's [support matrix](editors/vscode/README.md#supported-hosts-and-versions)
+and the recorded [editor performance baseline](benchmarks/lsp.md).
 
 ## Toolchain
 

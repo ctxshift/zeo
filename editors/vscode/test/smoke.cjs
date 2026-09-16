@@ -4,7 +4,8 @@ const vscode = require('vscode');
 async function eventually(predicate, message) {
   const deadline = Date.now() + 15000;
   while (Date.now() < deadline) {
-    if (await predicate()) return;
+    try { if (await predicate()) return; }
+    catch (error) { if (error.name !== 'Canceled' && error.message !== 'Canceled') throw error; }
     await new Promise(resolve => setTimeout(resolve, 50));
   }
   throw new Error(message);
@@ -32,6 +33,22 @@ exports.run = async function () {
     console.log('Nested project input watches, glob characters in paths and ignored workspace executable override passed.');
     return;
   }
+  if (process.env.ZEO_SMOKE_MULTI) {
+    const path=require('node:path');
+    const small=await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(process.env.ZEO_SMOKE_MULTI,'small','main.zeo')));
+    const large=await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(process.env.ZEO_SMOKE_MULTI,'large','main.zeo')));
+    await vscode.window.showTextDocument(small);
+    await eventually(()=>vscode.languages.getDiagnostics(small.uri).length>0,'small target reports overflow');
+    await vscode.window.showTextDocument(large);
+    await eventually(async () => (await vscode.commands.executeCommand('vscode.executeHoverProvider',large.uri,new vscode.Position(0,24)))?.some(hover=>hover.contents.some(content=>String(content.value??content).includes('usize'))),'large target semantic analysis ready');
+    assert.equal(vscode.languages.getDiagnostics(large.uri).length,0);
+    assert.equal(extension.exports.status().filter(status=>status.state==='running').length,3);
+    const hover=await vscode.commands.executeCommand('vscode.executeHoverProvider',large.uri,new vscode.Position(0,24));
+    assert.equal(hover.length,1,'only the owning workspace supplies editor features');
+    await eventually(async () => (await vscode.commands.executeCommand('vscode.provideDocumentSemanticTokens',large.uri))?.data.length>0,'owning workspace supplies semantic tokens');
+    console.log('Multi-root target settings and feature ownership passed.');
+    return;
+  }
   const document = await vscode.workspace.openTextDocument({language:'zeo', content:'// 🦀\r\nfn main() -> i32 { return true; }'});
   await vscode.window.showTextDocument(document);
   await eventually(() => vscode.languages.getDiagnostics(document.uri).some(d => d.source === 'zeo'), 'live unsaved diagnostic');
@@ -41,6 +58,33 @@ exports.run = async function () {
   edit.replace(document.uri, new vscode.Range(0,0,document.lineCount,0), 'fn main() -> i32 { return 42; }');
   assert.ok(await vscode.workspace.applyEdit(edit));
   await eventually(() => vscode.languages.getDiagnostics(document.uri).length === 0, 'diagnostic clears after correction');
+  const replace = async text => {
+    const change=new vscode.WorkspaceEdit();
+    change.replace(document.uri,new vscode.Range(0,0,document.lineCount,0),text);
+    assert.ok(await vscode.workspace.applyEdit(change));
+  };
+  await replace('fn answer()->i32 {return 42;} fn main()->i32 { const value=answer(); return value; }');
+  const usage=document.getText().lastIndexOf('value;');
+  await eventually(async () => (await vscode.commands.executeCommand('vscode.executeHoverProvider',document.uri,new vscode.Position(0,usage)))?.some(hover => hover.contents.some(content => String(content.value ?? content).includes('i32'))),'semantic hover');
+  const definitions=await vscode.commands.executeCommand('vscode.executeDefinitionProvider',document.uri,new vscode.Position(0,document.getText().lastIndexOf('answer()')));
+  assert.equal(definitions.length,1,'resolved definition');
+  const references=await vscode.commands.executeCommand('vscode.executeReferenceProvider',document.uri,new vscode.Position(0,usage));
+  assert.ok(references.length>=1,'resolved references');
+  const rename=await vscode.commands.executeCommand('vscode.executeDocumentRenameProvider',document.uri,new vscode.Position(0,usage),'result');
+  assert.equal(rename.get(document.uri).length,2,'rename only declaration and resolved use');
+  assert.ok(await vscode.workspace.applyEdit(rename));
+  await eventually(async () => (await vscode.commands.executeCommand('vscode.provideDocumentSemanticTokens',document.uri))?.data.length>0,'semantic tokens');
+  await replace('fn main()->i32 { const value=42; return va; }');
+  await eventually(() => vscode.languages.getDiagnostics(document.uri).length>0,'completion fixture analyzed');
+  const completions=await vscode.commands.executeCommand('vscode.executeCompletionItemProvider',document.uri,new vscode.Position(0,document.getText().indexOf('va;')+2));
+  assert.ok(completions.items.some(item => item.label==='value'),'checker completion');
+  await replace('fn main()->i32 { return 42 }');
+  await eventually(() => vscode.languages.getDiagnostics(document.uri).some(d => d.message.includes(";")),'quick fix fixture analyzed');
+  const fixes=await vscode.commands.executeCommand('vscode.executeCodeActionProvider',document.uri,new vscode.Range(0,0,0,document.getText().length),vscode.CodeActionKind.QuickFix.value);
+  const fix=fixes.find(action => action.isPreferred && action.edit);
+  assert.ok(fix,'machine-applicable compiler fix');
+  assert.ok(await vscode.workspace.applyEdit(fix.edit));
+  await eventually(() => vscode.languages.getDiagnostics(document.uri).length===0,'selected quick fix repairs source');
   for (let crash = 0; crash < 3; crash++) {
     const status = extension.exports.status().find(s => s.state === 'running');
     assert.ok(status?.pid,'server process available');
@@ -58,5 +102,5 @@ exports.run = async function () {
   await eventually(() => extension.exports.status().some(s => s.state === 'running'),'bundled server recovers');
   await vscode.workspace.getConfiguration('zeo').update('server.enabled',false,vscode.ConfigurationTarget.Global);
   await eventually(() => extension.exports.status().every(s => s.state !== 'running'), 'disabled server stops');
-  console.log('Packaged Zeo unsaved diagnostics, Unicode, fixes, bounded crash recovery, missing-binary recovery and shutdown passed.');
+  console.log('Packaged Zeo diagnostics, Unicode, hover, navigation, references, rename, completion, quick fixes, semantic tokens, bounded crash recovery and shutdown passed.');
 };

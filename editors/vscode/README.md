@@ -6,7 +6,7 @@ matching, automatic bracket closing, and brace folding for `.zeo` source files.
 
 The grammar covers declarations, constrained generics, lifetimes, schemas,
 compile-time generation, C boundaries, runtime views, explicit closures, builtin types, numeric literals, and comments. Colors
-come from your VS Code theme. Windows x64 packages include the native language
+come from your VS Code theme. Windows x64 and Linux x64 packages include the native language
 server; no Rust, Node, C compiler or activation-time download is required.
 
 The [language server plan](../../docs/language-server.md) describes a bundled Rust
@@ -44,9 +44,13 @@ npm run package
 npm run test:smoke
 npm run test:smoke -- --untrusted
 npm run test:smoke -- --nested
+npm run test:smoke -- --multi-root
 ```
 
-The native Windows package is written to `dist/zeo-win32-x64.vsix`. Packaging
+Native packages are written to `dist/zeo-win32-x64.vsix` on Windows and
+`dist/zeo-linux-x64.vsix` on Linux. Build on the destination OS and architecture.
+On headless Linux, prefix each smoke command with `xvfb-run -a` (install Xvfb and
+the usual VS Code desktop libraries on the test machine first). Packaging
 builds `zeo-lsp` with Rust, statically links the Windows C runtime, checks its
 version and includes the bundled client. Development dependencies are excluded.
 Smoke tests download VS Code 1.90.0 (the minimum supported version), install the
@@ -54,6 +58,48 @@ VSIX into isolated profiles and remove development tools from the test host's
 PATH. The harness compiles an incompatible-server fixture before isolating that
 environment. Logs remain under `dist/smoke-*`. Grammar tests use VS Code's
 TextMate and Oniguruma engines against the repository examples.
+
+## Supported hosts and versions
+
+The 0.2.0 release was validated with VS Code 1.90.0, the minimum supported
+version, using installed VSIX packages in isolated profiles:
+
+| Extension host | Package | Native validation |
+| --- | --- | --- |
+| Windows x64 | `zeo-win32-x64.vsix` | Windows 11, static C runtime |
+| Linux x64, glibc | `zeo-linux-x64.vsix` | Ubuntu 22.04.5, glibc 2.35, WSL2; real Linux VS Code under Xvfb |
+| macOS, ARM64, musl Linux, web | None | Not validated; native analysis not advertised |
+
+The Linux binary uses system `libc`, `libm` and `libgcc_s`; its highest required
+glibc symbol version is 2.34. Older glibc and Alpine/musl are unsupported. Other
+glibc distributions have not received native smoke validation.
+
+The extension declares `extensionKind: workspace`: in WSL, SSH and container
+sessions the server belongs on the remote extension host. Install the package
+for that host through **Install from VSIX…** in the remote Extensions view, not
+the package for the desktop UI's OS. The Linux payload and editor host were
+tested natively inside WSL; SSH/container transports and a Windows-to-WSL remote
+UI connection were not part of this validation. They do not change binary
+selection, but are not claimed as independently tested configurations.
+
+All four smoke scenarios pass on both validated hosts: Unicode/CRLF unsaved
+diagnostics and editor features; crash limits, manual restart, missing/mismatched
+binaries and shutdown; restricted workspaces; nested input watches; and multi-root
+target settings with one owning feature provider. The native analysis and stdio
+protocol suites additionally cover cancellation, stale results, read-only sources
+and compiler parity. Test hosts have Rust, Node and C tools removed from PATH
+before editor activation; the extension makes no activation-time downloads.
+
+Version the Cargo package, VSIX package and `zeoServerVersion` together, including
+patch releases, and refresh both lockfiles. A custom server must report exactly
+the same version; there is no cross-version protocol compatibility promise yet.
+Build each platform natively with pinned Rust/Node and `npm ci`, run every smoke
+scenario, and ship only the tested platform artifacts. Adding a platform to the
+manifest requires its native validation before release; cross-compiling alone
+is insufficient. Unsupported hosts keep the grammar and a clear analysis status
+when using the development extension; platform VSIX installation itself is
+restricted by VS Code. See [performance measurements](../../benchmarks/lsp.md)
+for the release baseline and repeatable measurement command.
 
 ## Language analysis
 

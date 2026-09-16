@@ -1,0 +1,69 @@
+{
+  "schema": "zeo.lsp-benchmark.v1",
+  "timestamp": "2026-09-16T17:21:54.284308+00:00",
+  "host": {
+    "system": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.35",
+    "machine": "x86_64",
+    "processor": "x86_64",
+    "cpu_count": 4,
+    "python": "3.10.12"
+  },
+  "notes": "Ubuntu 22.04 under WSL2 on the same Windows desktop, AC power, editor open; no concurrent builds or smoke tests. Five fresh processes; OS caches not flushed.",
+  "server_sha256": "820e80e2c88fa2449247dd8fa988d0ad4c0bd4071733a2474881af77fc3b91a2",
+  "server_version": "zeo-lsp 0.2.0",
+  "harness_sha256": "15ce6a167a1bb9e3e461246720d858a7c8536183298ca74e3e71b7cbeaabd2e0",
+  "checkout_revision": "eae4b8b9188e104b65683a569943f7cb8bc87216",
+  "checkout_dirty": true,
+  "corpus": {
+    "functions": 1000,
+    "files": 1,
+    "bytes": 56851,
+    "sha256": "099ea3e17e96b2d3d658bd4e6bafbc3d80d91a9a5981124eea69ac1ee0b7a6f6",
+    "line_endings": "CRLF"
+  },
+  "definitions": {
+    "startup_ms": "process creation through initialize response; fresh process, warm OS caches allowed",
+    "edit_diagnostic_ms": "full invalid edit send through versioned diagnostic; includes debounce",
+    "cancel_ack_ms": "immediate cancellation send through -32800 response; queued/active timing not distinguished",
+    "resident_bytes": "current working set (Windows) or VmRSS (Linux) after initial valid diagnostics"
+  },
+  "samples": [
+    {
+      "startup_ms": 1.2358930000004875,
+      "resident_bytes": 16715776,
+      "edit_diagnostic_ms": 454.0451019999807,
+      "cancel_ack_ms": 0.344753999996783
+    },
+    {
+      "startup_ms": 1.3936819999855743,
+      "resident_bytes": 16502784,
+      "edit_diagnostic_ms": 417.64822500002197,
+      "cancel_ack_ms": 0.31043800001384625
+    },
+    {
+      "startup_ms": 1.3667839999982334,
+      "resident_bytes": 16756736,
+      "edit_diagnostic_ms": 399.9676379999926,
+      "cancel_ack_ms": 0.2945949999855202
+    },
+    {
+      "startup_ms": 1.7623740000090038,
+      "resident_bytes": 16781312,
+      "edit_diagnostic_ms": 404.83827299999575,
+      "cancel_ack_ms": 0.3594149999912588
+    },
+    {
+      "startup_ms": 1.5344150000089485,
+      "resident_bytes": 16846848,
+      "edit_diagnostic_ms": 405.1824619999991,
+      "cancel_ack_ms": 0.48690299999520903
+    }
+  ],
+  "success": true,
+  "medians": {
+    "startup_ms": 1.3936819999855743,
+    "edit_diagnostic_ms": 405.1824619999991,
+    "cancel_ack_ms": 0.344753999996783,
+    "resident_bytes": 16756736
+  }
+}
