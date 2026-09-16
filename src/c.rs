@@ -7,6 +7,7 @@ mod memory;
 mod region_owners;
 mod statics;
 mod tasks;
+mod text;
 
 pub struct Unit {
     pub threads: bool,
@@ -25,6 +26,7 @@ struct Features {
     tables: Vec<dynamic::Table>,
     releases: std::collections::BTreeSet<usize>,
     memory: bool,
+    text: bool,
     indices: bool,
     floating: bool,
     conversions: bool,
@@ -187,6 +189,7 @@ pub fn emit(
         if features.atomic { emitter.output.push_str(include_str!("runtime/atomic.c")); }
         if features.threads { emitter.output.push_str(include_str!("runtime/cpu.c")); }
         if features.memory { emitter.output.push_str(include_str!("runtime/memory.c")); }
+        if features.text { emitter.output.push_str(include_str!("runtime/text.c")); }
         emitter.task_definitions(&features, &frames).map_err(|id| project.sources[program.functions[id].file].diagnostic(crate::syntax::Diagnostic::new(program.functions[id].offset,"recursive caller-owned async frames require an explicit indirection and are not supported")))?;
         emitter.statics(&features, &members);
         let shared = project.kind == crate::config::ArtifactKind::SharedLibrary;
@@ -334,7 +337,8 @@ fn collect_expression(
         E::FunctionPointer(id) => {
             calls.insert(*id);
         }
-        E::Memory(_, args) => {
+        E::Memory(op, args) => {
+            features.text |= matches!(op, crate::memory::Operation::Text(_));
             features.memory = true;
             for argument in args {
                 collect_expression(argument, calls, features);
@@ -528,6 +532,8 @@ impl Emitter<'_> {
                 Kind::Arena => "zeo_arena",
                 Kind::Region => "zeo_region",
                 Kind::Buffer | Kind::UninitBuffer => "zeo_buffer",
+                Kind::Text => "zeo_slice",
+                Kind::String | Kind::CString => "zeo_buffer",
                 Kind::Slice => "zeo_slice",
                 Kind::SliceMut => "zeo_slice_mut",
                 Kind::RawPointer => "uint8_t *",

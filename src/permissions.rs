@@ -19,6 +19,7 @@ pub fn permitted(program: &Program, tasks: &[bool], ty: Type, shared: bool) -> b
         Shape::Reference { inner, mutable } => {
             permitted(program, tasks, *inner, shared || !mutable)
         }
+        Shape::Memory(kind) => *kind == crate::memory::Kind::Text,
         Shape::Closure(c) => {
             c.captures.iter().all(|t| check(*t)) && permitted(program, tasks, c.result, false)
         }
@@ -40,7 +41,6 @@ pub fn permitted(program: &Program, tasks: &[bool], ty: Type, shared: bool) -> b
         Shape::Cancellation(crate::cancellation::Kind::Source) => !shared,
         // These primitives have local or unknown foreign synchronization contracts.
         Shape::Cancellation(crate::cancellation::Kind::Token)
-        | Shape::Memory(_)
         | Shape::Object { .. }
         | Shape::View(_)
         | Shape::OwnedView(_)

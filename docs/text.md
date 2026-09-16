@@ -1,0 +1,66 @@
+# Text and owned strings
+
+`Text` is an immutable borrowed view of validated UTF-8 bytes. It stores a pointer
+and byte length, without allocation or a terminator. Validation follows the
+[Unicode well-formed UTF-8 byte ranges](https://www.unicode.org/versions/Unicode16.0.0/core-spec/chapter-3/):
+overlong encodings, surrogates, truncated sequences, and values above U+10FFFF
+are rejected. Empty input and embedded zero bytes are valid text.
+
+## Operations
+
+| Operation | Result and behavior |
+| --- | --- |
+| `text.validate(bytes)` | `Result<Text, TextError>`; accepts an immutable `Slice` or shared `&[u8; N]`, scans without copying |
+| `text.bytes(value)` | Immutable `Slice` of the validated bytes |
+| `text.len(value)` | `usize` byte length |
+| `text.copy(&mut allocator, value)` | `Result<OwnedString, TextError>`; copies into explicitly supplied `FixedAllocator` storage |
+| `text.view(&owner)` | Borrows an `OwnedString` as `Text` |
+| `text.c_string(&mut allocator, value)` | `Result<CString, TextError>`; copies text and appends one zero byte |
+| `text.c_bytes(&owner)` | Borrows a `CString` as an immutable `Slice`, including its terminator |
+| `text.c_ptr(&owner)` | Exposes a `CString`'s data as `RawPointer` |
+| `text.release(move owner)` | Consumes an `OwnedString` or `CString`, releasing its allocator reservation |
+
+`TextError` has `InvalidUtf8`, `EmbeddedZero`, and `OutOfMemory` variants.
+Validation can return `InvalidUtf8`. Copying can return `OutOfMemory`. C-string
+conversion first rejects embedded zero with `EmbeddedZero`, then checks capacity
+for the bytes plus terminator. Failures leave allocator reservations unchanged.
+Arbitrary binary data stays in byte arrays and slices; it need not be text.
+
+## Ownership and lifetimes
+
+`Text` copies its view, keeping the backing storage shared and alive until the
+last use. The compiler rejects mutation, release, and escapes that invalidate
+that borrow. `Text<'a>` can express a function's borrowed lifetime contract.
+
+`OwnedString` and `CString` are non-copy resource owners. Each retains its
+allocator dependency, and each must be explicitly released, transferred, or
+leaked according to the ordinary resource rules. `OwnedString<'a>` and
+`CString<'a>` describe that allocator dependency at function boundaries. A copy
+does not retain a dependency on its source text. The fixed allocator supports
+one outstanding allocation and never falls back to a heap.
+
+An empty owned string reserves zero bytes and still requires release. An empty
+C string needs one byte for its terminator. Releasing the owner permits allocator
+reuse; `mem.end(move allocator)` ends the allocator after owners and views end.
+Read [`examples/text.zeo`](../examples/text.zeo) for a complete executable example.
+
+Raw pointers carry no checked lifetime. Code using `text.c_ptr` must keep the
+owner alive throughout every raw read or foreign call, and must not mutate or
+free its bytes through that pointer. A foreign callee must not retain the pointer
+beyond the owner's lifetime. Raw dereference and foreign calls require `unsafe`;
+conversion to a pointer alone does not relax these contracts.
+
+## Cost and current limits
+
+Validation is linear in input bytes. Copying is linear and allocates only from
+the supplied storage; C-string conversion additionally scans for embedded zero.
+Views, lengths, and release take constant time. There is no implicit validation,
+allocation, Unicode normalization, or destructor insertion.
+
+Explicit validation, capacity failures, and C-string zero checks remain active
+with `--runtime-checks off`. Only implicit safety checks, such as slice bounds,
+follow that build setting.
+
+This bootstrap interface uses byte arrays and slices as input. String literals,
+character or grapheme indexing, normalization, resizing, and text editing are
+not implemented yet. Byte length is neither character count nor display width.

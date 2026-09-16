@@ -25,6 +25,7 @@ mod region_owners;
 mod statements;
 mod statics;
 mod tasks;
+mod text;
 
 use crate::syntax::{self, Diagnostic, ExpressionKind as E, Result, Statement as S, Token};
 
@@ -1277,6 +1278,18 @@ impl Checker<'_> {
     ) -> Result<Expression> {
         let offset = value.token.offset;
         if let E::Call(callee, arguments) = &value.kind {
+            if let Some(operation) = callee.token.text.strip_prefix("text.")
+                && crate::aggregate::Types::builtin_generic(self.project, self.file, "text")
+                && self
+                    .lookup(&Token {
+                        text: "text".into(),
+                        ..callee.token.clone()
+                    })
+                    .is_none()
+            {
+                return self.text_operation(operation, arguments, &callee.token);
+            }
+
             if let Some((namespace, operation)) = callee.token.text.split_once('.')
                 && matches!(namespace, "atomic" | "cell")
                 && crate::aggregate::Types::builtin_generic(self.project, self.file, namespace)

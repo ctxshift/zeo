@@ -1075,6 +1075,17 @@ Currently stored resource types cannot themselves contain checked lifetime
 dependencies or pending Results. Capability lifetime arguments, for example
 `RegionOwner<'a, File>`, follow the same signature-based rules as byte regions.
 
+## UTF-8 text and owned strings
+
+`text.validate` creates a borrowed `Text` view from bytes with a typed validation
+error. `text.copy` and `text.c_string` explicitly use caller-supplied allocator
+storage for `OwnedString` and zero-terminated `CString` owners. Owners require
+explicit release, and borrowed views keep their storage alive. Validation and
+allocation failures remain active with runtime checks off.
+
+See [text operations and lifetime contracts](docs/text.md) and the runnable
+[`examples/text.zeo`](examples/text.zeo) example.
+
 ## Future self-hosting
 
 Zeo is intended eventually to compile a compiler written in Zeo. The Rust

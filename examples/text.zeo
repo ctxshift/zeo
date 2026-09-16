@@ -1,0 +1,41 @@
+fn main() -> i32 {
+    var storage: [u8; 8] = [0; 8];
+    var allocator = mem.fixed(&mut storage);
+    const input: [u8; 3] = [65, 195, 169];
+    match text.validate(&input) {
+        Result.Ok(value) => {
+            match text.copy(&mut allocator, value) {
+                Result.Ok(owner) => {
+                    const view = text.view(&owner);
+                    const bytes = text.bytes(view);
+                    const valid = mem.len(bytes) == 3 && bytes[2] == 169;
+                    text.release(move owner);
+                    if !valid { mem.end(move allocator); return 1; }
+                }
+                Result.Err(error) => { mem.end(move allocator); return 2; }
+            }
+            match text.c_string(&mut allocator, value) {
+                Result.Ok(owner) => {
+                    const bytes = text.c_bytes(&owner);
+                    const valid = mem.len(bytes) == 4 && bytes[3] == 0;
+                    text.release(move owner);
+                    if !valid { mem.end(move allocator); return 3; }
+                }
+                Result.Err(error) => { mem.end(move allocator); return 4; }
+            }
+        }
+        Result.Err(error) => { mem.end(move allocator); return 5; }
+    }
+    const nul: [u8; 1] = [0];
+    match text.validate(&nul) {
+        Result.Ok(value) => {
+            match text.c_string(&mut allocator, value) {
+                Result.Ok(owner) => { text.release(move owner); mem.end(move allocator); return 6; }
+                Result.Err(error) => { match error { TextError.EmbeddedZero => {} _ => { mem.end(move allocator); return 7; } } }
+            }
+        }
+        Result.Err(error) => { mem.end(move allocator); return 8; }
+    }
+    mem.end(move allocator);
+    return 42;
+}

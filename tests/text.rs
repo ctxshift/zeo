@@ -1,0 +1,241 @@
+use std::path::PathBuf;
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+struct Workspace(PathBuf);
+impl Workspace {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "zeo text {} {}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+    fn compile(&self, source: &str, build: bool, checks: bool) -> Output {
+        std::fs::write(self.0.join("input.zeo"), source).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg(if build { "build" } else { "emit-c" })
+            .arg(self.0.join("input.zeo"))
+            .arg("-o")
+            .arg(self.0.join(if build { "app.exe" } else { "out.c" }))
+            .arg("--cache-dir")
+            .arg(self.0.join("cache"))
+            .args(["--runtime-checks", if checks { "on" } else { "off" }])
+            .output()
+            .unwrap()
+    }
+    fn run(&self, source: &str, checks: bool) {
+        let output = self.compile(source, true, checks);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            Command::new(self.0.join("app.exe"))
+                .status()
+                .unwrap()
+                .code(),
+            Some(42)
+        );
+    }
+}
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn validates_utf8_boundaries_even_without_runtime_checks() {
+    let cases: &[(&[u8], bool)] = &[
+        (&[], true),
+        (&[0, 65, 127], true),
+        (&[0xc2, 0x80], true),
+        (&[0xdf, 0xbf], true),
+        (&[0xe0, 0xa0, 0x80], true),
+        (&[0xed, 0x9f, 0xbf], true),
+        (&[0xef, 0xbf, 0xbf], true),
+        (&[0xf0, 0x90, 0x80, 0x80], true),
+        (&[0xf4, 0x8f, 0xbf, 0xbf], true),
+        (&[0x80], false),
+        (&[0xc0, 0x80], false),
+        (&[0xc1, 0xbf], false),
+        (&[0xc2], false),
+        (&[0xe0, 0x9f, 0xbf], false),
+        (&[0xed, 0xa0, 0x80], false),
+        (&[0xf0, 0x8f, 0xbf, 0xbf], false),
+        (&[0xf4, 0x90, 0x80, 0x80], false),
+        (&[0xf5, 0x80, 0x80, 0x80], false),
+        (&[0xff], false),
+        (&[0xe2, 0x82], false),
+        (&[0xe2, 0x28, 0xa1], false),
+        (&[0x41, 0xc2, 0x42], false),
+    ];
+    let mut source = String::from("fn main() -> i32 {");
+    for (bytes, valid) in cases {
+        source.push_str(&format!("{{ const bytes: [u8; {}] = {:?}; match text.validate(&bytes) {{ Result.Ok(value) => {{ if {} {{ return 1; }} if text.len(value) != {} {{ return 2; }} }} Result.Err(error) => {{ if {} {{ return 3; }} match error {{ TextError.InvalidUtf8 => {{}} _ => {{ return 4; }} }} }} }} }}", bytes.len(), bytes, !valid, bytes.len(), valid));
+    }
+    source.push_str("return 42; }");
+    let workspace = Workspace::new();
+    workspace.run(&source, true);
+    workspace.run(&source, false);
+}
+
+#[test]
+fn validates_borrowed_buffer_slices_without_allocating() {
+    Workspace::new().run(
+        r#"
+        fn main() -> i32 {
+            var storage: [u8; 3] = [0; 3];
+            var allocator = mem.fixed(&mut storage);
+            const buffer = mem.allocate_or_panic(&mut allocator, 3, 65);
+            match text.validate(mem.slice(&buffer)) {
+                Result.Ok(value) => {
+                    const bytes = text.bytes(value);
+                    const valid = text.len(value) == 3 && bytes[2] == 65;
+                    mem.release(move buffer);
+                    mem.end(move allocator);
+                    if valid { return 42; }
+                    return 1;
+                }
+                Result.Err(error) => {
+                    mem.release(move buffer);
+                    mem.end(move allocator);
+                    return 2;
+                }
+            }
+        }
+        "#,
+        true,
+    );
+}
+
+#[test]
+fn copies_text_and_c_strings_with_explicit_allocator_cleanup() {
+    let workspace = Workspace::new();
+    for checks in [true, false] {
+        workspace.run(include_str!("../examples/text.zeo"), checks);
+    }
+}
+
+#[test]
+fn handles_empty_text_capacity_failure_and_independent_owned_storage() {
+    Workspace::new().run(r#"
+        fn copy<'a>(allocator: &'a mut FixedAllocator) -> Result<OwnedString<'a>, TextError> {
+            const source: [u8; 2] = [65, 66];
+            match text.validate(&source) {
+                Result.Ok(value) => {
+                    return text.copy(move allocator, value);
+                }
+                Result.Err(error) => { return Result.Err(error); }
+            }
+        }
+        fn main() -> i32 {
+            var storage: [u8; 2] = [0; 2];
+            var allocator = mem.fixed(&mut storage);
+            match copy(&mut allocator) {
+                Result.Ok(owner) => {
+                    const view = text.view(&owner);
+                    const bytes = text.bytes(view);
+                    const valid = bytes[0] == 65 && bytes[1] == 66;
+                    text.release(move owner);
+                    mem.end(move allocator);
+                    if !valid { return 1; }
+                }
+                Result.Err(error) => { mem.end(move allocator); return 9; }
+            }
+            var empty: [u8; 0] = [];
+            var zero = mem.fixed(&mut empty);
+            const input: [u8; 0] = [];
+            match text.validate(&input) {
+                Result.Ok(value) => {
+                    match text.copy(&mut zero, value) {
+                        Result.Ok(owner) => { text.release(move owner); }
+                        Result.Err(error) => { mem.end(move zero); return 2; }
+                    }
+                    match text.c_string(&mut zero, value) {
+                        Result.Ok(owner) => { text.release(move owner); mem.end(move zero); return 3; }
+                        Result.Err(error) => {
+                            match error { TextError.OutOfMemory => {} _ => { mem.end(move zero); return 4; } }
+                        }
+                    }
+                    mem.end(move zero);
+                    var byte: [u8; 1] = [99];
+                    var one = mem.fixed(&mut byte);
+                    match text.c_string(&mut one, value) {
+                        Result.Ok(owner) => {
+                            const bytes = text.c_bytes(&owner);
+                            const valid = mem.len(bytes) == 1 && bytes[0] == 0;
+                            const pointer = text.c_ptr(&owner);
+                            unsafe { const first = mem.raw_read(pointer, 0); if first != 0 { text.release(move owner); mem.end(move one); return 5; } }
+                            text.release(move owner); mem.end(move one);
+                            if !valid { return 6; }
+                        }
+                        Result.Err(error) => { mem.end(move one); return 7; }
+                    }
+                }
+                Result.Err(error) => { mem.end(move zero); return 8; }
+            }
+            return 42;
+        }
+    "#, true);
+}
+
+#[test]
+fn permits_user_types_to_shadow_text_names() {
+    let workspace = Workspace::new();
+    for name in ["Text", "OwnedString", "CString", "TextError"] {
+        let source = format!(
+            "struct {name} {{ value: i32 }} fn make() -> {name} {{ return new {name} {{ value: 42 }}; }} fn main() -> i32 {{ const value = make(); return value.value; }}"
+        );
+        let output = workspace.compile(&source, false, true);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn rejects_text_aliasing_escapes_and_unreleased_owners() {
+    let workspace = Workspace::new();
+    let cases = [
+        (
+            "fn escape() -> Text { const bytes: [u8; 1] = [65]; match text.validate(&bytes) { Result.Ok(value) => { return value; } Result.Err(error) => { return escape(); } } } fn main() -> i32 { return 42; }",
+            "returned borrow",
+        ),
+        (
+            "fn main() -> i32 { var bytes: [u8; 1] = [65]; match text.validate(&bytes) { Result.Ok(value) => { bytes[0] = 0; const length = text.len(value); return 42; } Result.Err(error) => { return 1; } } }",
+            "live borrow",
+        ),
+        (
+            "fn main() -> i32 { var storage: [u8; 8] = [0; 8]; var allocator = mem.fixed(&mut storage); const bytes: [u8; 1] = [65]; match text.validate(&bytes) { Result.Ok(value) => { match text.copy(&mut allocator, value) { Result.Ok(owner) => { return 42; } Result.Err(error) => {} } } Result.Err(error) => {} } mem.end(move allocator); return 1; }",
+            "resource",
+        ),
+        (
+            "fn main() -> i32 { const bytes: [u8; 1] = [65]; const invalid: Text = bytes; return 42; }",
+            "expected Text",
+        ),
+        (
+            "fn main() -> i32 { var storage: [u8; 8] = [0; 8]; var allocator = mem.fixed(&mut storage); const bytes: [u8; 1] = [65]; match text.validate(&bytes) { Result.Ok(value) => { match text.copy(&mut allocator, value) { Result.Ok(owner) => { const view = text.view(&owner); text.release(move owner); const length = text.len(view); } Result.Err(error) => {} } } Result.Err(error) => {} } mem.end(move allocator); return 42; }",
+            "live borrow",
+        ),
+        (
+            "fn main() -> i32 { var storage: [u8; 8] = [0; 8]; var allocator = mem.fixed(&mut storage); const bytes: [u8; 1] = [65]; match text.validate(&bytes) { Result.Ok(value) => { match text.copy(&mut allocator, value) { Result.Ok(owner) => { mem.end(move allocator); text.release(move owner); return 42; } Result.Err(error) => {} } } Result.Err(error) => {} } mem.end(move allocator); return 1; }",
+            "live borrow",
+        ),
+    ];
+    for (source, message) in cases {
+        let output = workspace.compile(source, false, true);
+        assert!(!output.status.success(), "accepted: {source}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(message),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}

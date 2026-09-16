@@ -23,6 +23,7 @@ mod reflection;
 mod statics;
 mod syntax;
 mod tasks;
+mod text;
 mod toolchain;
 
 use std::path::{Path, PathBuf};

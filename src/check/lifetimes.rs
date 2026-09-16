@@ -74,7 +74,9 @@ pub(super) fn lifetime<'a>(
                 .map_or(LifetimeUse::Elided, LifetimeUse::Named),
         ));
     }
-    if crate::memory::Kind::parse(&ty.token.text).is_some_and(|kind| kind.borrows()) {
+    if crate::memory::Kind::parse(&ty.token.text).is_some_and(|kind| kind.borrows())
+        && Types::builtin_generic(project, file, &ty.token.text)
+    {
         return Ok(Some(if let TypeKind::Applied(arguments) = &ty.kind {
             arguments.first().map_or(LifetimeUse::Elided, |argument| {
                 LifetimeUse::Named(&argument.token)

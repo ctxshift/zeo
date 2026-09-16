@@ -39,6 +39,7 @@ pub enum EnumerationKind {
     Option,
     Result,
     Allocation,
+    Text,
     Cancellation,
 }
 
@@ -146,6 +147,10 @@ impl Types {
                     kind: EnumerationKind::Cancellation,
                     ..
                 } => "Cancelled".into(),
+                Shape::Enumeration {
+                    kind: EnumerationKind::Text,
+                    ..
+                } => "TextError".into(),
                 Shape::Task { kind, task } => format!(
                     "{}<{}>",
                     match kind {
@@ -312,6 +317,20 @@ impl Types {
         } else {
             None
         }
+    }
+
+    pub fn text_error(&mut self) -> Type {
+        let shape = Shape::Enumeration {
+            kind: EnumerationKind::Text,
+            variants: ["InvalidUtf8", "EmbeddedZero", "OutOfMemory"]
+                .into_iter()
+                .map(|name| Variant {
+                    name: name.into(),
+                    payload: None,
+                })
+                .collect(),
+        };
+        self.insert(&serde_json::to_vec(&shape).unwrap(), shape)
     }
 
     pub fn allocation_error(&mut self) -> Type {
@@ -680,6 +699,9 @@ impl Types {
             }
             if token.text == "Cancelled" {
                 return Ok(self.cancelled());
+            }
+            if token.text == "TextError" {
+                return Ok(self.text_error());
             }
             if token.text == "AllocError" {
                 return Ok(self.allocation_error());

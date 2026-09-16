@@ -4,6 +4,9 @@ pub mod objects;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
+    Text,
+    String,
+    CString,
     FixedAllocator,
     Buffer,
     UninitBuffer,
@@ -17,6 +20,9 @@ pub enum Kind {
 impl Kind {
     pub fn parse(name: &str) -> Option<Self> {
         Some(match name {
+            "Text" => Self::Text,
+            "OwnedString" => Self::String,
+            "CString" => Self::CString,
             "FixedAllocator" => Self::FixedAllocator,
             "Buffer" => Self::Buffer,
             "UninitBuffer" => Self::UninitBuffer,
@@ -30,6 +36,9 @@ impl Kind {
     }
     pub fn name(self) -> &'static str {
         match self {
+            Self::Text => "Text",
+            Self::String => "OwnedString",
+            Self::CString => "CString",
             Self::FixedAllocator => "FixedAllocator",
             Self::Buffer => "Buffer",
             Self::UninitBuffer => "UninitBuffer",
@@ -43,7 +52,13 @@ impl Kind {
     pub fn owns(self) -> bool {
         matches!(
             self,
-            Self::FixedAllocator | Self::Buffer | Self::UninitBuffer | Self::Arena | Self::Region
+            Self::String
+                | Self::CString
+                | Self::FixedAllocator
+                | Self::Buffer
+                | Self::UninitBuffer
+                | Self::Arena
+                | Self::Region
         )
     }
     pub fn borrows(self) -> bool {
@@ -53,6 +68,7 @@ impl Kind {
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub enum Operation {
+    Text(crate::text::Operation),
     Object(objects::Operation),
     Fixed(usize),
     End,
