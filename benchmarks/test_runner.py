@@ -7,9 +7,60 @@ from pathlib import Path
 import run
 import generate
 import runtime
+import acceptance
+import corpus
 
 
 class RunnerTests(unittest.TestCase):
+    def test_budget_evaluation_does_not_hide_a_workload_regression(self):
+        frozen = {"method": {"build_samples": 3, "runtime_samples": 5, "private_edit_budget_seconds": 2,
+                              "runtime_ratio_budget": 1.05}, "workloads": {
+            name: {"parameters": {"variant": 0}, "weight": 0.5} for name in ["fast", "slow"]}}
+        reports = {}
+        for name, ratio in [("fast", 0.5), ("slow", 1.1)]:
+            reports[name] = {"cold": {"iteration": {}},
+                             "warm": [{"scenario": "private", "edit_to_launch_seconds": 1} for _ in range(3)],
+                             "runtime": [{"profile": profile, "variant": 0, "observation": {"runtime_seconds": value}}
+                                         for profile, value in [("iteration", ratio), ("shipping", 1)] for _ in range(5)]}
+        result = acceptance.evaluate(frozen, reports)
+        self.assertLess(result["aggregate_runtime_ratio"], 1)
+        self.assertFalse(result["accepted"])
+        reports["slow"]["runtime"].pop()
+        self.assertIsNone(acceptance.evaluate(frozen, reports)["aggregate_runtime_ratio"])
+
+    def test_failed_baseline_never_creates_warm_or_runtime_samples(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            generate.generate("parser", root / "fixture", 1, 1)
+            method = {"profiles": ["debug", "iteration", "shipping"], "build_timeout_seconds": 1,
+                      "runtime_timeout_seconds": 1, "runtime_samples": 5, "seed": 7}
+            with patch.object(runtime, "native_object", return_value=([], {"exit": 0})), \
+                 patch.object(run, "build", return_value={"exit": None, "timeout": True}) as build:
+                report = acceptance.measure_workload(Path("unused"), root / "fixture", root / "work",
+                                                      {"variant": 0, "rounds": 1}, method)
+            self.assertEqual(build.call_count, 3)
+            self.assertEqual(report["warm"], [])
+            self.assertEqual(report["runtime"], [])
+            self.assertIn("warm_unavailable", report)
+
+    def test_freeze_verification_rejects_changed_source(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            compiler = root / "compiler"
+            compiler.write_bytes(b"compiler identity")
+            with patch.object(corpus, "WORKLOADS", {"parser": {"modules": 1, "size": 1, "rounds": 1, "variant": 0}}):
+                frozen = corpus.freeze(root / "corpus", compiler)
+                corpus.verify(frozen, root / "corpus", compiler)
+                extra = root / "corpus/parser/baseline.c"
+                extra.write_text("int changed_input;\n")
+                with self.assertRaisesRegex(ValueError, "auxiliary source changed"):
+                    corpus.verify(frozen, root / "corpus", compiler)
+                extra.unlink()
+                path = root / "corpus/parser/part0/run.zeo"
+                path.write_text(path.read_text() + "\n")
+                with self.assertRaisesRegex(ValueError, "source changed"):
+                    corpus.verify(frozen, root / "corpus", compiler)
+
     def test_vm_oracle_and_program_length(self):
         import vm
         program = vm.instructions(1, 2)

@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted initial reference and evaluation scope from Q61. The Rust bootstrap compiler and a [restart-based measurement runner](../benchmarks/README.md) now exist. Small-fixture measurements validate the runner; aggregate performance targets remain unproven until the corpus acceptance run. Clean-build budgets remain open.
+Accepted initial reference and evaluation scope from Q61. The Rust bootstrap compiler and [restart-based measurement tools](../benchmarks/README.md) now have a frozen 96,162-line, 1,000-file generated corpus. The [acceptance evaluation](../benchmarks/acceptance.md) exposes Windows linker command-length and reflection-budget limits that prevent complete aggregate measurements. The two-second and 5% targets remain unchanged and unproven. Clean-build budgets remain open.
 
 ## Reference environment
 
@@ -46,4 +46,4 @@ These are provisional acceptance targets, not proven feasibility. Define aggrega
 
 Add deliberate stale-cache tests: changing a semantic dependency must never silently reuse an invalid safety verdict or executable artifact. Changing an unrelated implementation should demonstrate reuse, not merely produce the right output after a full rebuild.
 
-The dispatch comparisons implement Q70's accepted cost baseline. Measure allocation separately from dispatch, and distinguish direct-call optimization opportunities from truly runtime-selected calls. No dispatch performance has yet been demonstrated.
+The dispatch comparisons implement Q70's accepted cost baseline. Measure allocation separately from dispatch, and distinguish direct-call optimization opportunities from truly runtime-selected calls. [Small-fixture dispatch measurements](../benchmarks/containers.md) include concrete/generic and dynamic/manual baselines with consumer disassembly; the frozen full-scale comparison remains unavailable until its build failures are resolved.

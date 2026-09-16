@@ -48,3 +48,14 @@ interpreting a correct executable as evidence of reuse.
 
 The small fixture is infrastructure validation. It does not establish the
 aggregate corpus performance targets in [the benchmark plan](../docs/benchmark-plan.md).
+
+## Workloads and acceptance
+
+- [Bounded parser](parser.md): validated text and typed parsing failures.
+- [Containers, serialization and dispatch](containers.md): generic storage,
+  schema generation, static calls and manual/dynamic dispatch comparisons.
+- [Scoped services](services.md): cancellation, borrowed I/O, explicit task
+  storage, shutdown and parallel CPU workers.
+- [Bytecode VM](vm.md): bounded dispatch and explicit guest storage.
+- [Frozen corpus evaluation](acceptance.md): source hashes, fixed weights,
+  statistical treatment, acceptance criteria and reproducible results.
