@@ -31,12 +31,14 @@ and optimized builds, including with runtime checks disabled.
 
 ## VS Code
 
-The [Zeo extension](editors/vscode/README.md) adds syntax highlighting, comment
-toggling, and bracket support for `.zeo` files. Its README covers building and
-installing a local VSIX. It runs without Node or a Zeo compiler installation.
+The [Zeo extension](editors/vscode/README.md) adds live compiler diagnostics,
+syntax highlighting, comment toggling, and bracket support for `.zeo` files.
+Windows x64 packages bundle the language server and run without a separate
+Rust, Node, C toolchain or Zeo installation. Its README covers local packaging,
+trust settings, target selection and isolated editor tests.
 
-A [bundled language server is planned](docs/language-server.md), starting with
-live diagnostics and followed by navigation, completion, rename, and quick fixes.
+The [language server plan](docs/language-server.md) describes shared analysis and
+the remaining navigation, completion, rename, and quick-fix work.
 
 ## Toolchain
 
@@ -113,7 +115,8 @@ candidate objects are published only after toolchain validation.
 
 ### Precommit
 
-Run the checks before committing:
+Install the pinned tools with `mise install` and the editor development
+dependencies with `npm --prefix editors/vscode ci`, then run:
 
 ```sh
 mise run precommit
@@ -121,7 +124,8 @@ mise run precommit
 
 This checks formatting with `cargo fmt --all -- --check` and runs
 `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`.
-Both checks must pass. Clippy covers the compiler and test code; warnings fail
+It also typechecks and bundles the TypeScript editor client. All checks must
+pass. Clippy covers the compiler and test code; warnings fail
 the task. Rustfmt and Clippy are included in the pinned `rust-toolchain.toml`,
 so contributors use the same versions and the default Rust formatting and lint
 rules. The checks do not rewrite source files or update `Cargo.lock`.

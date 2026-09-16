@@ -2,6 +2,7 @@
 # Keep the Rust version and components in sync with rust-toolchain.toml.
 rust = { version = "1.91.1", profile = "minimal", components = ["rustfmt", "clippy"] }
 "github:ctxshift/bees" = "0.4.0"
+node = "25.6.1"
 
 [tasks.fmt]
 description = "Format all Rust code"
@@ -16,8 +17,13 @@ description = "Lint all Rust targets and features, denying warnings"
 run = "cargo clippy --locked --workspace --all-targets --all-features -- -D warnings"
 
 [tasks.precommit]
-description = "Check Rust formatting and Clippy before committing"
-depends = ["fmt:check", "clippy"]
+description = "Check Rust formatting, Clippy and the TypeScript editor client"
+depends = ["fmt:check", "clippy", "editor:check"]
+
+[tasks."editor:check"]
+description = "Typecheck and bundle the VS Code client (run npm ci in editors/vscode first)"
+dir = "editors/vscode"
+run = "npm run build"
 
 [tasks.test]
 description = "Run Rust and end-to-end tests with the native toolchain configured"

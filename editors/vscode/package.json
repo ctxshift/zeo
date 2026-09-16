@@ -2,25 +2,179 @@
   "name": "zeo",
   "displayName": "Zeo",
   "description": "Syntax highlighting and editing support for the Zeo language.",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "publisher": "ctxshift",
   "license": "UNLICENSED",
-  "engines": { "vscode": "^1.90.0", "node": ">=22" },
-  "categories": ["Programming Languages"],
-  "repository": { "type": "git", "url": "https://github.com/ctxshift/zeo.git", "directory": "editors/vscode" },
+  "engines": {
+    "vscode": "^1.90.0",
+    "node": ">=22"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ctxshift/zeo.git",
+    "directory": "editors/vscode"
+  },
   "homepage": "https://zeolang.com",
-  "files": ["syntaxes/**", "language-configuration.json", "README.md"],
+  "files": [
+    "syntaxes/**",
+    "language-configuration.json",
+    "README.md",
+    "dist/extension.cjs",
+    "dist/server/**"
+  ],
   "contributes": {
-    "languages": [{ "id": "zeo", "aliases": ["Zeo", "zeo"], "extensions": [".zeo"], "configuration": "./language-configuration.json" }],
-    "grammars": [{ "language": "zeo", "scopeName": "source.zeo", "path": "./syntaxes/zeo.tmLanguage.json" }]
+    "languages": [
+      {
+        "id": "zeo",
+        "aliases": [
+          "Zeo",
+          "zeo"
+        ],
+        "extensions": [
+          ".zeo"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "zeo",
+        "scopeName": "source.zeo",
+        "path": "./syntaxes/zeo.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "Zeo",
+      "properties": {
+        "zeo.server.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable native language analysis.",
+          "scope": "resource"
+        },
+        "zeo.server.path": {
+          "type": "string",
+          "default": "",
+          "description": "Optional absolute path to a matching Zeo server. Only user-level configuration is used.",
+          "scope": "machine"
+        },
+        "zeo.manifest": {
+          "type": "string",
+          "default": "",
+          "description": "Manifest path relative to the workspace root. Empty selects the nearest package.toml.",
+          "scope": "resource"
+        },
+        "zeo.target": {
+          "type": "string",
+          "default": "",
+          "description": "Manifest target. Empty requires an unambiguous default.",
+          "scope": "resource"
+        },
+        "zeo.packageCache": {
+          "type": "string",
+          "default": "",
+          "description": "Local package store relative to the manifest.",
+          "scope": "resource"
+        },
+        "zeo.pointerBits": {
+          "type": "number",
+          "default": 64,
+          "description": "Target pointer width.",
+          "scope": "resource",
+          "enum": [
+            16,
+            32,
+            64
+          ]
+        },
+        "zeo.comptimeInputs": {
+          "type": "object",
+          "default": {},
+          "description": "Comptime input names mapped to paths relative to the manifest.",
+          "scope": "resource",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "zeo.comptimeSteps": {
+          "type": "number",
+          "default": 100000,
+          "description": "Evaluation step limit.",
+          "scope": "resource",
+          "minimum": 0,
+          "maximum": 100000
+        },
+        "zeo.comptimeMemory": {
+          "type": "number",
+          "default": 16777216,
+          "description": "Cumulative evaluation allocation limit in bytes.",
+          "scope": "resource",
+          "minimum": 0,
+          "maximum": 16777216
+        },
+        "zeo.comptimeMilliseconds": {
+          "type": "number",
+          "default": 1000,
+          "description": "Time limit per evaluation in milliseconds.",
+          "scope": "resource",
+          "minimum": 0,
+          "maximum": 1000
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "zeo.restartServer",
+        "title": "Zeo: Restart Language Server"
+      },
+      {
+        "command": "zeo.showServerOutput",
+        "title": "Zeo: Show Language Server Output"
+      },
+      {
+        "command": "zeo.selectTarget",
+        "title": "Zeo: Select Target"
+      }
+    ]
   },
   "scripts": {
-    "test": "node --test test/*.test.mjs",
-    "package": "npm test && node -e \"require('node:fs').mkdirSync('dist', { recursive: true })\" && vsce package --no-dependencies --skip-license --out dist/zeo.vsix"
+    "test": "npm run build && node --test test/*.test.mjs",
+    "package": "npm test && node scripts/package.mjs",
+    "build": "tsc --noEmit && node scripts/build.mjs",
+    "test:smoke": "node test/run-smoke.mjs"
   },
   "devDependencies": {
+    "@types/node": "22.19.0",
+    "@types/vscode": "1.90.0",
+    "@vscode/test-electron": "2.5.2",
     "@vscode/vsce": "4.0.0",
+    "esbuild": "0.28.2",
+    "typescript": "5.9.3",
     "vscode-oniguruma": "2.0.1",
     "vscode-textmate": "9.3.2"
+  },
+  "dependencies": {
+    "vscode-languageclient": "9.0.1"
+  },
+  "main": "./dist/extension.cjs",
+  "extensionKind": [
+    "workspace"
+  ],
+  "activationEvents": [
+    "onLanguage:zeo"
+  ],
+  "zeoServerVersion": "0.1.0",
+  "zeoServerPlatforms": [
+    "win32-x64"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Syntax highlighting is available; native analysis starts only after workspace trust is granted."
+    },
+    "virtualWorkspaces": false
   }
 }

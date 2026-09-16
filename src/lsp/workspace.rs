@@ -167,7 +167,8 @@ impl Workspace {
         (path.to_owned(), options)
     }
 
-    pub fn analyze(&self, cancel: Arc<AtomicBool>) -> Vec<(String, Analysis)> {
+    pub fn analyze(&self, cancel: Arc<AtomicBool>) -> (Vec<(String, Analysis)>, BTreeSet<PathBuf>) {
+        let mut input_directories = BTreeSet::new();
         let mut overlays = Overlays::default();
         for buffer in self.buffers.values() {
             let _ = overlays.set(&buffer.path, buffer.version, &buffer.text);
@@ -228,6 +229,9 @@ impl Workspace {
                 for (name, file) in inputs {
                     if let Some(file) = file.as_str() {
                         let path = input.parent().unwrap().join(file);
+                        if let Some(parent) = path.parent() {
+                            input_directories.insert(parent.to_owned());
+                        }
                         if let Err(error) = settings.option(
                             "--comptime-input",
                             &std::ffi::OsString::from(format!("{name}={}", path.display())),
@@ -254,7 +258,7 @@ impl Workspace {
             }
             results.push((uri.clone(), analysis));
         }
-        results
+        (results, input_directories)
     }
 
     fn document_uri(&self, path: &Path, analysis: &Analysis) -> Option<String> {

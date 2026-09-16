@@ -4,6 +4,7 @@
 .zeo-packages/
 /editors/vscode/node_modules/
 /editors/vscode/dist/
+/editors/vscode/.vscode-test/
 __pycache__/
 /benchmarks/history.jsonl.lock
 /benchmarks/.history-*.tmp

@@ -2,9 +2,8 @@
 mod positions;
 mod workspace;
 
-use crate::analysis::Analysis;
 use crossbeam_channel::unbounded;
-use lsp_server::{Connection, Message, Notification, Response};
+use lsp_server::{Connection, Message, Notification, Request, Response};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::{
@@ -39,6 +38,12 @@ pub fn run() -> Result<(), Error> {
     let mut published = BTreeMap::<String, Value>::new();
     let mut shutdown = false;
     let mut clean_exit = false;
+    let dynamic_watches =
+        params["capabilities"]["workspace"]["didChangeWatchedFiles"]["dynamicRegistration"]
+            .as_bool()
+            == Some(true);
+    let mut input_directories = std::collections::BTreeSet::<std::path::PathBuf>::new();
+    let mut watch_id: Option<String> = None;
     loop {
         crossbeam_channel::select! {
             recv(connection.receiver) -> message => {
@@ -63,13 +68,31 @@ pub fn run() -> Result<(), Error> {
                             pending = Some(Instant::now() + Duration::from_millis(30));
                         }
                     }
-                    Message::Response(_) => {}
+                    Message::Response(response) => {
+                        if !shutdown && response.response_result.is_ok() && watch_id.as_ref().is_some_and(|id| response.id == id.clone().into()) {
+                            revision += 1;
+                            cancellation.store(true, Ordering::Relaxed);
+                            pending = Some(Instant::now());
+                        }
+                    }
                 }
             }
             recv(receive) -> result => {
-                let Ok((completed, results)) = result else { break; };
+                let Ok((completed, (results, directories))) = result else { break; };
                 if let Some(handle) = worker.take() { let _: std::thread::Result<()> = handle.join(); }
                 if !shutdown && completed == revision {
+                    if dynamic_watches && directories != input_directories {
+                        input_directories = directories;
+                        if let Some(id) = watch_id.take() {
+                            connection.sender.send(Request::new(format!("unregister-{completed}").into(),"client/unregisterCapability".into(),json!({"unregisterations":[{"id":id,"method":"workspace/didChangeWatchedFiles"}]})).into())?;
+                        }
+                        if !input_directories.is_empty() {
+                            let id = format!("zeo-inputs-{completed}");
+                            let watchers: Vec<_> = input_directories.iter().filter_map(|directory| Some(json!({"globPattern":{"baseUri":positions::uri(directory)?,"pattern":"*"},"kind":7}))).collect();
+                            connection.sender.send(Request::new(id.clone().into(),"client/registerCapability".into(),json!({"registrations":[{"id":id,"method":"workspace/didChangeWatchedFiles","registerOptions":{"watchers":watchers}}]})).into())?;
+                            watch_id = Some(id);
+                        }
+                    }
                     let diagnostics = workspace.diagnostics(results);
                     for (uri, value) in &diagnostics {
                         connection.sender.send(Notification::new("textDocument/publishDiagnostics".into(), value.clone()).into())?;
@@ -91,7 +114,7 @@ pub fn run() -> Result<(), Error> {
             let workspace = workspace.clone();
             let send = send.clone();
             worker = Some(std::thread::spawn(move || {
-                let results: Vec<(String, Analysis)> = workspace.analyze(cancel);
+                let results = workspace.analyze(cancel);
                 let _ = send.send((revision, results));
             }));
         }

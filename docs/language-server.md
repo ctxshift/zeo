@@ -3,8 +3,8 @@
 ## Status and scope
 
 The shared Rust compiler analysis library and the `zeo-lsp` stdio diagnostics
-server are implemented. The current extension still provides TextMate highlighting
-and bracket/comment support only; client integration is not implemented yet. This document describes
+server are implemented. The Windows x64 extension bundles and launches the native
+server with trust gating, version checks and bounded recovery. This document describes
 the implementation direction; Bees holds the work breakdown and dependencies.
 
 The first usable release adds diagnostics for unsaved `.zeo` files. Later slices
@@ -58,8 +58,11 @@ ambiguous targets produce a diagnostic rather than selecting one silently.
 Editor evaluation limits are capped at 100,000 steps, 16 MiB of cumulative
 allocation charges, and 1,000 ms per evaluation. They can be lowered.
 
-Clients must forward watched changes for `.zeo` files, manifests, lockfiles and
-declared comptime inputs. Closing a document restores disk contents; workspace
+Clients forward watched changes for `.zeo` files, manifests and lockfiles. For
+clients supporting dynamic registration, the server registers watches for the
+resolved comptime-input directories, including automatically discovered nested
+packages. Other clients must forward declared-input changes themselves.
+Closing a document restores disk contents; workspace
 removal clears its diagnostics. Untitled documents have isolated virtual paths
 and receive local analysis without writing temporary source files. Unsupported
 URI schemes are ignored. Run protocol tests with
