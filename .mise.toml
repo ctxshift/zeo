@@ -19,6 +19,26 @@ run = "cargo clippy --locked --workspace --all-targets --all-features -- -D warn
 description = "Check Rust formatting and Clippy before committing"
 depends = ["fmt:check", "clippy"]
 
+[tasks.test]
+description = "Run Rust and end-to-end tests with the native toolchain configured"
+run = "cargo test --locked"
+run_windows = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/with-msvc.ps1 cargo test --locked"
+
+[tasks."build:release"]
+description = "Build the release Zeo compiler"
+run = "cargo build --release --locked"
+
+[tasks.bench]
+description = "Run compilation benchmarks with the native toolchain configured"
+depends = ["build:release"]
+run = "python benchmarks/run.py --compiler target/release/zeo"
+run_windows = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/with-msvc.ps1 python benchmarks/run.py --compiler target/release/zeo.exe"
+
+[tasks.toolchain]
+description = "Run a command with the native C toolchain configured"
+run = "sh scripts/with-toolchain.sh"
+run_windows = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/with-msvc.ps1"
+
 [tasks.run]
 description = "Compile and run a Zeo file"
 usage = '''

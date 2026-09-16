@@ -54,8 +54,10 @@ to install them. `rust-toolchain.toml` keeps direct rustup/Cargo use on the same
 Rust version and components; update both files together when upgrading Rust.
 Use a C11-capable C toolchain. On Windows the Visual Studio C++ build
 tools and Windows SDK can provide both the Rust host linker and the C compiler.
-Use an **x64 Developer Command Prompt or Developer PowerShell** so `cl`, the
-linker, headers, and libraries are available. A prebuilt Zeo compiler does
+The `test`, `bench`, `run`, and `toolchain` mise tasks configure installed x64
+MSVC tools automatically. Direct commands need an **x64 Developer Command Prompt
+or Developer PowerShell**, or the current-shell setup below, so `cl`, the linker,
+headers, and libraries are available. A prebuilt Zeo compiler does
 not require a Rust installation to compile `.zeo` programs.
 
 ### Selecting the C compiler
@@ -117,8 +119,16 @@ so contributors use the same versions and the default Rust formatting and lint
 rules. The checks do not rewrite source files or update `Cargo.lock`.
 
 Use `mise run fmt` to apply formatting, or `mise run fmt:check` and
-`mise run clippy` to run either check individually. Run `cargo test --locked`
-separately in the configured C toolchain environment for the end-to-end tests.
+`mise run clippy` to run either check individually. Run the tests separately:
+
+```sh
+mise run test
+mise run test -- --test programs builds_and_runs_a_minimal_program
+```
+
+These work from an ordinary terminal with the C toolchain installed. For other
+commands needing that environment, use `mise run toolchain -- COMMAND ...`.
+See [benchmark instructions](benchmarks/README.md) for `mise run bench`.
 
 ## Build and run
 

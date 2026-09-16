@@ -1,11 +1,18 @@
 # Reproducible measurements
 
-Build the Zeo compiler with `cargo build --release --locked`. Run from a native
-C toolchain environment (an x64 Visual Studio developer shell on Windows):
+Run from an ordinary terminal with the C toolchain installed:
 
 ```sh
-python benchmarks/run.py --compiler target/release/zeo.exe --output build/bench-build --notes "Describe background load and power conditions"
+mise run bench -- --output build/bench-build --notes "Describe background load and power conditions"
 ```
+
+The task builds the release Zeo compiler and configures installed x64 MSVC tools
+on Windows before starting the benchmark runner. Neither setup nor the Rust
+compiler build is included in benchmark timings. It selects the compiler path
+for the host automatically and forwards arguments to `benchmarks/run.py`.
+For the other measurement scripts documented below, prefix their Python command
+with `mise run toolchain --`; this configures the same native environment without
+rebuilding Zeo. Use `mise run build:release` when a fresh compiler is needed.
 
 Python 3.10 or newer is needed only by the measurement tools. The runner uses
 the standard library. Output directories must be new; existing results are never
