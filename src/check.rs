@@ -7,6 +7,7 @@ use std::collections::HashMap;
 
 mod borrow;
 mod cleanup;
+mod closures;
 mod dynamic;
 mod flow;
 mod interop;
@@ -139,6 +140,12 @@ pub struct Expression {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum ExpressionKind {
+    Closure(Vec<Expression>),
+    ClosureCall {
+        function: usize,
+        environment: Box<Expression>,
+        arguments: Vec<Expression>,
+    },
     View {
         data: Box<Expression>,
         methods: Vec<usize>,
@@ -334,7 +341,7 @@ pub(crate) fn check_expanded(
             }
             Ok(Signature {
                 boundary: function.boundary,
-                lifetimes: lifetimes::Contract::check(project, file, function)?,
+                lifetimes: lifetimes::Contract::check(project, file, &mut types, function)?,
                 id,
                 parameters,
                 result: types.resolve(project, file, &function.result)?,
@@ -1201,6 +1208,19 @@ impl Checker<'_> {
     ) -> Result<Expression> {
         let offset = value.token.offset;
         if let E::Call(callee, arguments) = &value.kind {
+            if let Some(function) = callee.token.text.strip_prefix("$closure.") {
+                return self.make_closure(
+                    &Token {
+                        text: function.into(),
+                        ..callee.token.clone()
+                    },
+                    arguments,
+                );
+            }
+            if callee.token.text == "closure.call" {
+                return self.call_closure(arguments, &callee.token);
+            }
+
             if let Some(interface) = callee.token.text.strip_prefix("$owner_view.") {
                 return self.owned_dynamic_view(
                     &Token {

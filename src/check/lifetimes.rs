@@ -22,8 +22,23 @@ impl LifetimeUse<'_> {
 pub(super) fn lifetime<'a>(
     project: &Project,
     file: usize,
+    types: &mut Types,
     ty: &'a crate::syntax::TypeExpr,
 ) -> Result<Option<LifetimeUse<'a>>> {
+    if ty.token.text == "Closure" && Types::builtin_generic(project, file, &ty.token.text) {
+        let resolved = types.resolve(project, file, ty)?;
+        if !types.carries_borrow(resolved) {
+            return Ok(None);
+        }
+        if let TypeKind::Applied(arguments) = &ty.kind {
+            return Ok(Some(
+                arguments
+                    .first()
+                    .filter(|arg| arg.token.text.starts_with('\''))
+                    .map_or(LifetimeUse::Elided, |arg| LifetimeUse::Named(&arg.token)),
+            ));
+        }
+    }
     if matches!(ty.token.text.as_str(), "View" | "ViewMut" | "OwnedView")
         && Types::builtin_generic(project, file, &ty.token.text)
     {
@@ -71,7 +86,7 @@ pub(super) fn lifetime<'a>(
     };
     let mut result: Option<LifetimeUse<'_>> = None;
     for child in children {
-        if let Some(found) = lifetime(project, file, child)? {
+        if let Some(found) = lifetime(project, file, types, child)? {
             if let Some(previous) = result
                 && previous.name() != found.name()
             {
@@ -98,9 +113,10 @@ impl Contract {
         &self,
         project: &Project,
         file: usize,
+        types: &mut Types,
         ty: &crate::syntax::TypeExpr,
     ) -> Result<()> {
-        if let Some(LifetimeUse::Named(name)) = lifetime(project, file, ty)?
+        if let Some(LifetimeUse::Named(name)) = lifetime(project, file, types, ty)?
             && !self.names.contains(&name.text)
         {
             return Err(Diagnostic::new(name.offset, "undeclared local lifetime"));
@@ -108,7 +124,12 @@ impl Contract {
         Ok(())
     }
 
-    pub fn check(project: &Project, file: usize, function: &Function) -> Result<Self> {
+    pub fn check(
+        project: &Project,
+        file: usize,
+        types: &mut Types,
+        function: &Function,
+    ) -> Result<Self> {
         let mut names = BTreeSet::new();
         for name in &function.lifetimes {
             if !names.insert(name.text.clone()) {
@@ -129,7 +150,7 @@ impl Contract {
         }
         let mut inputs = Vec::new();
         for (index, (_, ty)) in function.parameters.iter().enumerate() {
-            if let Some(lifetime) = lifetime(project, file, ty)? {
+            if let Some(lifetime) = lifetime(project, file, types, ty)? {
                 let name = if let LifetimeUse::Named(name) = lifetime {
                     if !names.contains(&name.text) {
                         return Err(Diagnostic::new(
@@ -165,7 +186,7 @@ impl Contract {
             .iter()
             .map(|name| (name.clone(), sources_for(name)))
             .collect();
-        if let Some(lifetime) = lifetime(project, file, &function.result)? {
+        if let Some(lifetime) = lifetime(project, file, types, &function.result)? {
             let output = if let LifetimeUse::Named(name) = lifetime {
                 if !names.contains(&name.text) {
                     return Err(Diagnostic::new(name.offset, "undeclared return lifetime"));

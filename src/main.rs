@@ -3,6 +3,7 @@ mod arithmetic;
 mod c;
 mod cache;
 mod check;
+mod closures;
 mod comptime;
 mod config;
 mod diagnostics;

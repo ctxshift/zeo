@@ -79,7 +79,7 @@ test('comments mask syntax and recover across lines without nesting', () => {
 });
 
 test('repository examples tokenize completely and leave no open comment', async () => {
-  for (const name of ['region_owners.zeo', 'generics_comptime.zeo']) {
+  for (const name of ['region_owners.zeo', 'generics_comptime.zeo', 'owned_interfaces.zeo', 'closures.zeo']) {
     const source = await readFile(new URL(`../../../examples/${name}`, import.meta.url), 'utf8');
     const lines = tokenize(`${source}\nfn sentinel() -> i32 { return 0; }`);
     assert.ok(lines.at(-1).some(token => token.text === 'sentinel' && token.scopes.includes('entity.name.function.zeo')));

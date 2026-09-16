@@ -365,12 +365,12 @@ impl Checker<'_> {
     }
 
     pub(super) fn check_local_lifetime(
-        &self,
+        &mut self,
         ty: &syntax::TypeExpr,
         value: &Expression,
     ) -> Result<()> {
         if let Some(lifetimes::LifetimeUse::Named(name)) =
-            lifetimes::lifetime(self.project, self.file, ty)?
+            lifetimes::lifetime(self.project, self.file, self.types, ty)?
         {
             let sources = &self.lifetimes.named_sources[&name.text];
             let loan = self

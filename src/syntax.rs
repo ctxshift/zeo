@@ -832,6 +832,13 @@ impl Parser {
     }
     fn type_expr(&mut self) -> Result<TypeExpr> {
         let mut token = self.tokens[self.index].clone();
+        if token.text.starts_with(|c: char| c.is_ascii_digit()) {
+            self.take();
+            return Ok(TypeExpr {
+                token,
+                kind: TypeKind::Name,
+            });
+        }
         if token.text.starts_with('\'') {
             self.lifetime()?;
             return Ok(TypeExpr {
@@ -1180,6 +1187,40 @@ impl Parser {
     fn prefix(&mut self) -> Result<Expression> {
         let token = self.take();
         let mut expression = match token.text.as_str() {
+            "closure" if self.at(".") => Expression {
+                token,
+                kind: ExpressionKind::Name,
+            },
+            "closure" => {
+                self.expect("[")?;
+                let mut captures = Vec::new();
+                while !self.at("]") {
+                    if !self.at("&") && !self.at("move") {
+                        return Err(Diagnostic::new(
+                            self.tokens[self.index].offset,
+                            "captures require explicit & or move",
+                        ));
+                    }
+                    captures.push(self.expression(0)?);
+                    if !self.at(",") {
+                        break;
+                    }
+                    self.take();
+                }
+                self.expect("]")?;
+                let mut function = self.path()?;
+                function.text = format!("$closure.{}", function.text);
+                Expression {
+                    token,
+                    kind: ExpressionKind::Call(
+                        Box::new(Expression {
+                            token: function,
+                            kind: ExpressionKind::Name,
+                        }),
+                        captures,
+                    ),
+                }
+            }
             "dyn" => {
                 let owned = self.at("own");
                 if owned {
@@ -1476,5 +1517,6 @@ fn reserved(text: &str) -> bool {
             | "new"
             | "ref"
             | "dyn"
+            | "closure"
     )
 }

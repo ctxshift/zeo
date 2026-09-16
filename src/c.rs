@@ -36,6 +36,7 @@ impl Features {
         let mut pending: Vec<_> = self.aggregates.iter().copied().collect();
         while let Some(key) = pending.pop() {
             let children: Vec<_> = match types.get(key) {
+                crate::aggregate::Shape::Closure(c) => c.captures.clone(),
                 crate::aggregate::Shape::OwnedView(view) => vec![*view],
                 crate::aggregate::Shape::View(view) => view
                     .methods
@@ -92,6 +93,18 @@ pub fn emit(
             .functions
             .iter()
             .any(|function| function.specialization);
+    // Private closure bodies can escape as concrete callable values. Their C
+    // symbols need cross-unit linkage while Zeo visibility stays private.
+    let mut cross_unit = std::collections::BTreeSet::new();
+    for function in &program.functions {
+        let mut calls = std::collections::BTreeSet::new();
+        collect_statements(&function.body, &mut calls, &mut Features::default());
+        cross_unit.extend(
+            calls
+                .into_iter()
+                .filter(|id| program.functions[*id].file != function.file),
+        );
+    }
     let groups: Vec<(usize, Vec<usize>)> = if separate {
         program
             .functions
@@ -145,7 +158,7 @@ pub fn emit(
         }
         let shared = project.kind == crate::config::ArtifactKind::SharedLibrary;
         emitter.line(if shared { "#if defined(_WIN32)\n#define ZEO_EXPORT __declspec(dllexport)\n#else\n#define ZEO_EXPORT __attribute__((visibility(\"default\")))\n#endif" } else { "#define ZEO_EXPORT" });
-        for id in needed { emitter.line(&format!("{};", signature(&program.functions[id], separate))); }
+        for id in needed { emitter.line(&format!("{};", signature(&program.functions[id], separate || cross_unit.contains(&id)))); }
         for table in &features.tables { emitter.view_table(table); }
         for release in &features.releases { emitter.view_release_adapter(*release); }
         for &id in &members {
@@ -157,7 +170,7 @@ pub fn emit(
             let path = std::path::absolute(&source.path).unwrap_or_else(|_| source.path.clone());
             let path = path.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\r', "\\r");
             emitter.mapping = format!("#line {line} \"{path}\"\n");
-            emitter.line(&format!("{} {{", signature(function, separate)));
+            emitter.line(&format!("{} {{", signature(function, separate || cross_unit.contains(&id))));
             let mut function_features = Features::default();
             collect_statements(&function.body, &mut std::collections::BTreeSet::new(), &mut function_features);
             function_features.observe(function.result);
@@ -225,6 +238,22 @@ fn collect_expression(
 ) {
     features.observe(expression.ty);
     match &expression.kind {
+        E::Closure(captures) => {
+            for capture in captures {
+                collect_expression(capture, calls, features);
+            }
+        }
+        E::ClosureCall {
+            function,
+            environment,
+            arguments,
+        } => {
+            calls.insert(*function);
+            collect_expression(environment, calls, features);
+            for argument in arguments {
+                collect_expression(argument, calls, features);
+            }
+        }
         E::OwnView {
             data,
             view,
@@ -382,6 +411,21 @@ impl Emitter<'_> {
     fn definition(&mut self, definition: &crate::aggregate::Definition) {
         use crate::aggregate::Shape;
         let name = definition.key.c_name();
+        if let Shape::Closure(closure) = &definition.shape {
+            let fields = if closure.captures.is_empty() {
+                "unsigned char empty;".into()
+            } else {
+                closure
+                    .captures
+                    .iter()
+                    .enumerate()
+                    .map(|(i, ty)| format!("{} f{i};", c_type(*ty)))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            self.line(&format!("typedef struct {{ {fields} }} {name};"));
+            return;
+        }
         if let Shape::OwnedView(view) = &definition.shape {
             self.line(&format!("typedef struct {{ void *data; void *slot; const {}_table *table; void (*release)(void *); }} {name};", c_type(*view)));
             return;
@@ -476,7 +520,8 @@ impl Emitter<'_> {
             | Shape::Object { .. }
             | Shape::Callback { .. }
             | Shape::View(_)
-            | Shape::OwnedView(_) => unreachable!(),
+            | Shape::OwnedView(_)
+            | Shape::Closure(_) => unreachable!(),
             Shape::Enumeration { variants, .. } => {
                 self.line("uint32_t tag; union { unsigned char zeo_empty;");
                 for (tag, variant) in variants.iter().enumerate() {
@@ -614,6 +659,48 @@ impl Emitter<'_> {
 
     fn expression(&mut self, expression: &Expression) -> String {
         match &expression.kind {
+            E::Closure(captures) => {
+                let mut fields = Vec::new();
+                for capture in captures {
+                    let value = self.expression(capture);
+                    fields.push(self.temporary(capture.ty, &value));
+                }
+                if fields.is_empty() {
+                    fields.push("0".into());
+                }
+                self.temporary(expression.ty, &format!("{{ {} }}", fields.join(", ")))
+            }
+            E::ClosureCall {
+                function,
+                environment,
+                arguments,
+            } => {
+                let value = self.expression(environment);
+                let value = self.temporary(environment.ty, &value);
+                let captures = self
+                    .program
+                    .types
+                    .closure(environment.ty)
+                    .unwrap()
+                    .captures
+                    .len();
+                let mut values: Vec<_> = (0..captures).map(|i| format!("{value}.f{i}")).collect();
+                for argument in arguments {
+                    let value = self.expression(argument);
+                    values.push(self.temporary(argument.ty, &value));
+                }
+                let call = format!(
+                    "{}({})",
+                    self.program.functions[*function].symbol,
+                    values.join(", ")
+                );
+                if expression.ty == Type::Void {
+                    self.line(&format!("{call};"));
+                    String::new()
+                } else {
+                    self.temporary(expression.ty, &call)
+                }
+            }
             E::OwnView {
                 data,
                 view,

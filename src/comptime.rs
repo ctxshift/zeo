@@ -118,7 +118,12 @@ impl Evaluator<'_> {
             | E::OwnView { data, .. }
             | E::BorrowView(data)
             | E::ReleaseView(data) => self.rewrite(data)?,
-            E::DynamicCall {
+            E::ClosureCall {
+                environment: view,
+                arguments,
+                ..
+            }
+            | E::DynamicCall {
                 view, arguments, ..
             } => {
                 self.rewrite(view)?;
@@ -150,7 +155,7 @@ impl Evaluator<'_> {
                 self.rewrite(a)?;
                 self.rewrite(b)?;
             }
-            E::Call(_, args) | E::Numeric(_, args) | E::Memory(_, args) => {
+            E::Closure(args) | E::Call(_, args) | E::Numeric(_, args) | E::Memory(_, args) => {
                 for arg in args {
                     self.rewrite(arg)?;
                 }

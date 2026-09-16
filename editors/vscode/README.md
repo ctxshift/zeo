@@ -4,7 +4,7 @@ Syntax highlighting, comment toggling, bracket matching, automatic bracket
 closing, and brace folding for Zeo's current `.zeo` source files.
 
 The grammar covers declarations, constrained generics, lifetimes, schemas,
-compile-time generation, builtin types, numeric literals, and comments. Colors
+compile-time generation, C boundaries, runtime views, explicit closures, builtin types, numeric literals, and comments. Colors
 come from your VS Code theme. This extension provides lexical highlighting;
 compiler diagnostics, completion, and navigation need a future language server.
 

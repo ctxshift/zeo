@@ -43,6 +43,7 @@ pub enum EnumerationKind {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum Shape {
+    Closure(crate::closures::Closure),
     View(crate::dynamic::View),
     OwnedView(Type),
     Callback {
@@ -87,6 +88,8 @@ pub struct Types {
     pub definitions: Vec<Definition>,
     #[serde(skip)]
     resolving: Vec<Key>,
+    #[serde(skip)]
+    pub(crate) resolving_closures: Vec<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -127,6 +130,7 @@ impl Types {
         let key = Key(Sha256::digest(identity).into());
         if !self.definitions.iter().any(|d| d.key == key) {
             let name = match &shape {
+                Shape::Closure(c) => format!("Closure<{}, {}>", c.function, c.captures.len()),
                 Shape::Object { kind, element } => {
                     format!("{}<{}>", kind.name(), self.name(*element))
                 }
@@ -426,6 +430,7 @@ impl Types {
             return false;
         };
         match self.get(key) {
+            Shape::Closure(c) => c.captures.iter().any(|ty| self.carries_borrow(*ty)),
             Shape::Reference { .. } => true,
             Shape::View(_) | Shape::OwnedView(_) => true,
             Shape::Callback { .. } => false,
@@ -447,6 +452,7 @@ impl Types {
             return false;
         };
         match self.get(key) {
+            Shape::Closure(c) => c.captures.iter().any(|ty| self.exclusive_reference(*ty)),
             Shape::Reference { mutable, .. } => *mutable,
             Shape::View(view) => view.mutable,
             Shape::Memory(kind) => *kind == crate::memory::Kind::SliceMut,
@@ -504,6 +510,9 @@ impl Types {
             TypeKind::Resolved(ty) => Ok(*ty),
             TypeKind::Name => self.named(project, file, token),
             TypeKind::Applied(arguments) => {
+                if token.text == "Closure" && Self::builtin_generic(project, file, &token.text) {
+                    return self.resolve_closure(project, file, token, arguments);
+                }
                 if matches!(token.text.as_str(), "View" | "ViewMut" | "OwnedView")
                     && Self::builtin_generic(project, file, &token.text)
                 {
@@ -840,6 +849,7 @@ impl Types {
                 | Shape::Callback { .. }
                 | Shape::View(_)
                 | Shape::OwnedView(_)
+                | Shape::Closure(_)
                 | Shape::Object { .. } => (0, None),
             },
             _ => (0, None),
@@ -865,13 +875,17 @@ impl Types {
             | Shape::Object { .. }
             | Shape::Callback { .. }
             | Shape::View(_)
-            | Shape::OwnedView(_) => false,
+            | Shape::OwnedView(_)
+            | Shape::Closure(_) => false,
         }
     }
 
     pub fn is_resource(&self, ty: Type) -> bool {
         matches!(ty, Type::Aggregate(key) if matches!(self.get(key), Shape::Record { resource: true, .. }))
             || self.owned_view(ty).is_some()
+            || self
+                .closure(ty)
+                .is_some_and(|c| c.captures.iter().any(|ty| self.owns_resources(*ty)))
             || self.memory_kind(ty).is_some_and(|kind| kind.owns())
             || self.object_parts(ty).is_some_and(|(kind, _)| kind.owns())
     }
@@ -893,6 +907,7 @@ impl Types {
             Shape::Callback { .. } => false,
             Shape::View(_) => false,
             Shape::OwnedView(_) => true,
+            Shape::Closure(c) => c.captures.iter().any(|ty| self.owns_resources(*ty)),
             Shape::Memory(kind) => kind.owns(),
             Shape::Object { kind, .. } => kind.owns(),
         }
@@ -912,6 +927,7 @@ impl Types {
             | Shape::Callback { .. }
             | Shape::View(_)
             | Shape::OwnedView(_)
+            | Shape::Closure(_)
             | Shape::Object { .. } => {
                 unreachable!()
             }
