@@ -59,7 +59,8 @@ shutdown must finish before resource release. Worker scheduling is explicit.
 `cancel.source()` creates local `CancelSource` storage. `cancel.token(&source)`
 returns a copyable borrowed `CancelToken` (or `CancelToken<'a>` in a signature).
 `cancel.request(&source)` sets a persistent request. These are local, single-thread
-capabilities; the signal is not an atomic and cannot be used across worker threads.
+capabilities; the signal is not atomic. A source value may move before it is
+borrowed, but a source cannot be shared and tokens cannot cross worker threads.
 The source must remain alive and cannot be replaced while a token is in use.
 Copying a source creates independent signal storage; copying a token shares its
 existing source. The built-in request operation is an audited interior mutation
@@ -111,6 +112,9 @@ lowers this helper directly; no generic async-library ABI is implied.
 
 [The scoped-task example](../examples/scoped_tasks.zeo) preserves an owning child
 success despite a body error and reuses the borrowed buffer after completion.
+
+[Thread-transfer permissions](thread-permissions.md) describes local-only values,
+inferred task portability, and explicit `portable async fn` promises.
 
 ## Frame dependencies and current scope
 

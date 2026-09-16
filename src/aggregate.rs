@@ -62,6 +62,7 @@ pub enum Shape {
     },
     Memory(crate::memory::Kind),
     Record {
+        local: bool,
         file: usize,
         fields: Vec<Field>,
         resource: bool,
@@ -734,8 +735,12 @@ impl Types {
             let result = (|| match record {
                 Declaration::Record(record) => {
                     let mut shape = self.record_shape(project, *record_file, &record.fields)?;
-                    if let Shape::Record { resource, .. } = &mut shape {
+                    if let Shape::Record {
+                        resource, local, ..
+                    } = &mut shape
+                    {
                         *resource = record.resource;
+                        *local = record.local;
                     }
                     Ok(shape)
                 }
@@ -825,6 +830,7 @@ impl Types {
             });
         }
         Ok(Shape::Record {
+            local: false,
             file,
             fields: checked,
             resource: false,

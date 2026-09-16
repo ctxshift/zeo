@@ -176,6 +176,7 @@ impl Reflection {
             .unit
             .records
             .push(syntax::Record {
+                local: false,
                 representation: None,
                 name: declaration.name,
                 visibility: declaration.visibility,

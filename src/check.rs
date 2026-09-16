@@ -17,6 +17,7 @@ mod liveness;
 mod memory;
 mod methods;
 mod ownership;
+mod permissions;
 mod region;
 mod region_owners;
 mod statements;
@@ -92,6 +93,8 @@ pub struct DispatchBinding {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Function {
+    pub portable: bool,
+    pub transfer: bool,
     pub task: Option<Type>,
     pub boundary: Option<syntax::Boundary>,
     pub offset: usize,
@@ -143,6 +146,12 @@ pub struct Expression {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum ExpressionKind {
+    Permission {
+        shared: bool,
+        ty: Type,
+        offset: usize,
+        value: Box<Expression>,
+    },
     TaskCreate(usize, Vec<Expression>),
     Task(crate::tasks::Operation, Vec<Expression>),
     Cancellation(crate::cancellation::Operation, Vec<Expression>),
@@ -280,6 +289,7 @@ pub fn check(project: &Project) -> std::result::Result<Program, crate::diagnosti
     let (reflected, types) = crate::reflection::expand(project)?;
     let expanded = crate::generics::expand(&reflected, types)?;
     let mut program = check_expanded(&expanded.project, expanded.types)?;
+    crate::permissions::validate(&mut program, project)?;
     crate::comptime::evaluate(&mut program, project)?;
     Ok(program)
 }
@@ -556,6 +566,8 @@ pub(crate) fn check_expanded(
                 &source.module
             };
             Ok(Function {
+                portable: function.portable,
+                transfer: false,
                 task: signature.task,
                 boundary: function.boundary,
                 offset: function.name.offset,
@@ -1225,6 +1237,17 @@ impl Checker<'_> {
     ) -> Result<Expression> {
         let offset = value.token.offset;
         if let E::Call(callee, arguments) = &value.kind {
+            if let Some(operation) = callee.token.text.strip_prefix("thread.")
+                && crate::aggregate::Types::builtin_generic(self.project, self.file, "thread")
+                && self
+                    .lookup(&Token {
+                        text: "thread".into(),
+                        ..callee.token.clone()
+                    })
+                    .is_none()
+            {
+                return self.permission(operation, arguments, &callee.token);
+            }
             if let Some(operation) = callee.token.text.strip_prefix("cancel.")
                 && crate::aggregate::Types::builtin_generic(self.project, self.file, "cancel")
                 && self

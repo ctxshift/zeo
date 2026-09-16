@@ -141,7 +141,8 @@ impl Evaluator<'_> {
                     Value::Void => return Err((*offset, "comptime needs a value".into())),
                 };
             }
-            E::Await(inner)
+            E::Permission { value: inner, .. }
+            | E::Await(inner)
             | E::Not(inner)
             | E::Unary(_, inner)
             | E::Convert(_, _, inner)

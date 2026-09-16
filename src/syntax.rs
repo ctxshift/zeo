@@ -12,6 +12,7 @@ pub struct Token {
 #[derive(Clone)]
 pub struct Function {
     pub asynchronous: bool,
+    pub portable: bool,
     pub boundary: Option<Boundary>,
     pub name: Token,
     pub visibility: Visibility,
@@ -102,6 +103,7 @@ pub enum TypeKind {
 
 #[derive(Clone)]
 pub struct Record {
+    pub local: bool,
     pub representation: Option<Representation>,
     pub name: Token,
     pub visibility: Visibility,
@@ -420,6 +422,10 @@ pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
             } else {
                 None
             };
+            let local = parser.at("local");
+            if local {
+                parser.take();
+            }
             if parser.at("struct") || parser.at("resource") {
                 let resource = parser.at("resource");
                 if resource {
@@ -431,6 +437,7 @@ pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
                 let name = parser.name()?;
                 let fields = parser.fields()?;
                 records.push(Record {
+                    local,
                     representation,
                     name,
                     visibility,
@@ -438,6 +445,12 @@ pub fn parse(source: &str) -> std::result::Result<Unit, Vec<Diagnostic>> {
                     resource,
                 });
                 return Ok(());
+            }
+            if local {
+                return Err(Diagnostic::new(
+                    parser.tokens[parser.index].offset,
+                    "local requires a struct declaration",
+                ));
             }
             if parser.at("enum") {
                 parser.take();
@@ -719,9 +732,19 @@ impl Parser {
         requirement: bool,
         generated: bool,
     ) -> Result<Function> {
+        let portable = self.at("portable");
+        if portable {
+            self.take();
+        }
         let asynchronous = self.at("async");
         if asynchronous {
             self.take();
+        }
+        if portable && !asynchronous {
+            return Err(Diagnostic::new(
+                self.tokens[self.index].offset,
+                "portable requires an async function",
+            ));
         }
         self.expect("fn")?;
         let name = self.name()?;
@@ -809,6 +832,7 @@ impl Parser {
             self.block()?
         };
         Ok(Function {
+            portable,
             asynchronous,
             boundary: None,
             name,

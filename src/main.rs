@@ -14,6 +14,7 @@ mod generics;
 mod interop;
 mod memory;
 mod packages;
+mod permissions;
 mod project;
 mod reflection;
 mod syntax;

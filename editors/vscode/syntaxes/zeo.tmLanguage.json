@@ -18,7 +18,7 @@
     { "name": "support.type.primitive.zeo", "match": "\\b(?:[iu](?:[1-9]|[1-9][0-9]|1[01][0-9]|12[0-8])|[iu]size|f32|f64|bool|void)\\b" },
     { "name": "support.type.zeo", "match": "\\b(?:Option|Result|AllocError|FixedAllocator|Buffer|UninitBuffer|Slice|SliceMut|RawPointer|Arena|Region|OwnerStorage|OwnerArena|OwnerRegion|VacantSlot|RegionOwner|Callback|View|ViewMut|OwnedView|Closure)\\b" },
     { "name": "storage.type.zeo", "match": "\\b(?:fn|struct|enum|interface|type|schema|const|var|static|impl)\\b" },
-    { "name": "storage.modifier.zeo", "match": "\\b(?:pub|private|mut|resource|comptime|unsafe|async|extern|export|repr|ref|dyn|own|closure)\\b" },
+    { "name": "storage.modifier.zeo", "match": "\\b(?:pub|private|mut|resource|comptime|unsafe|async|portable|local|extern|export|repr|ref|dyn|own|closure)\\b" },
     { "name": "keyword.control.zeo", "match": "\\b(?:return|if|else|while|break|continue|for|in|match|defer|errdefer|move|try|await|yield|new|use|as|where)\\b" },
     { "name": "variable.language.zeo", "match": "\\bSelf\\b" },
     { "name": "support.other.namespace.zeo", "match": "\\b(?:num|mem|arena|region|ownership|reflect|ffi|view)(?=\\s*\\.)" },

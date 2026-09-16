@@ -338,7 +338,8 @@ fn collect_expression(
             features.conversions = true;
             collect_expression(value, calls, features);
         }
-        E::Await(value)
+        E::Permission { value, .. }
+        | E::Await(value)
         | E::Not(value)
         | E::Reference(value, _)
         | E::Discard(value)
@@ -709,6 +710,10 @@ impl Emitter<'_> {
 
     fn expression(&mut self, expression: &Expression) -> String {
         match &expression.kind {
+            E::Permission { value, .. } => {
+                self.expression(value);
+                String::new()
+            }
             E::TaskCreate(id, args) => self.create_task(*id, args, expression.ty),
             E::Cancellation(op, args) => self.cancellation_operation(*op, args, expression.ty),
             E::Task(op, args) => self.task_operation(*op, args, expression.ty),

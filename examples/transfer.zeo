@@ -1,0 +1,12 @@
+struct Job { value:i32 }
+portable async fn work(job:Job)->i32 { await task.suspend();return job.value; }
+fn main()->i32 {
+    const job=new Job{value:42};
+    thread.require_send(&job);
+    thread.require_sync(&job);
+    const future=work(job);
+    thread.require_send(&future);
+    var slot=task.storage(work);
+    const running=task.start(&mut slot,move future);
+    return task.run(move running);
+}

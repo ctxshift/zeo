@@ -108,6 +108,14 @@ impl Cache {
                 &[("contents", fingerprint::bytes(source.text.as_bytes()))],
             )?;
         }
+        for function in &program.functions {
+            if function.task.is_some() {
+                self.observe(
+                    &format!("async permission {}", function.symbol),
+                    &[("transfer", function.transfer.to_string())],
+                )?;
+            }
+        }
         let payload = serde_json::to_string(&program).map_err(|e| e.to_string())?;
         let saved = Checked {
             digest: fingerprint::bytes(payload.as_bytes()),
