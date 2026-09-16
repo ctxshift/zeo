@@ -7,7 +7,7 @@ use crate::{
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-pub use symbols::{Location, Reference, Symbol, SymbolKind};
+pub use symbols::{Completion, Location, Reference, Symbol, SymbolKind};
 
 pub use crate::comptime::config::Settings;
 pub use crate::diagnostics::Failure;
@@ -217,6 +217,7 @@ pub enum DeclarationKind {
 }
 
 pub struct Analysis {
+    writable: std::collections::BTreeSet<PathBuf>,
     index: symbols::Index,
     pub diagnostics: Failure,
     pub declarations: Vec<Declaration>,
@@ -285,15 +286,47 @@ impl Session {
 
 impl Snapshot {
     pub fn analyze(self) -> Analysis {
+        self.analyze_at(None)
+    }
+    pub fn complete(self, path: &Path, byte_offset: usize) -> Analysis {
+        let key = lexical_key(path)
+            .ok()
+            .and_then(|path| self.aliases.get(&path));
+        let source = self.project.as_ref().and_then(|project| {
+            project.sources.iter().find(|source| {
+                lexical_key(&source.path)
+                    .ok()
+                    .and_then(|path| self.aliases.get(&path))
+                    == key
+            })
+        });
+        let target = source.map(|source| (source.path.clone(), byte_offset));
+        self.analyze_at(target)
+    }
+    fn analyze_at(self, completion: Option<(PathBuf, usize)>) -> Analysis {
         let mut declarations = Vec::new();
         let mut diagnostics = self.diagnostics;
         let mut program = None;
+        let mut writable = std::collections::BTreeSet::new();
         let index = std::sync::Arc::new(std::sync::Mutex::new(symbols::Index::default()));
+        index.lock().unwrap().completion = completion;
         if let Some(mut project) = self.project {
+            writable.extend(
+                project
+                    .sources
+                    .iter()
+                    .filter(|source| source.editable)
+                    .map(|source| source.path.clone()),
+            );
             project.symbols = Some(index.clone());
             for (file, source) in project.sources.iter().enumerate() {
                 let mut index = index.lock().unwrap();
                 for function in &source.unit.functions {
+                    if !function.generics.is_empty() {
+                        index
+                            .templates
+                            .push((file, function.name.clone(), function.visibility));
+                    }
                     index.define(
                         &project,
                         file,
@@ -499,6 +532,7 @@ impl Snapshot {
             }
         }
         Analysis {
+            writable,
             index: std::mem::take(&mut *index.lock().unwrap()),
             diagnostics,
             declarations,
@@ -510,6 +544,22 @@ impl Snapshot {
 }
 
 impl Analysis {
+    pub fn completions(&self) -> impl Iterator<Item = &Completion> {
+        self.index.completions.values()
+    }
+    pub fn is_editable(&self, path: &Path) -> bool {
+        self.document(path).is_some_and(|document| {
+            self.writable.iter().any(|candidate| {
+                self.document(candidate)
+                    .is_some_and(|other| std::ptr::eq(document, other))
+            })
+        })
+    }
+    pub fn documents(&self) -> impl Iterator<Item = (&Path, &Document)> {
+        self.documents
+            .iter()
+            .map(|(path, document)| (path.as_path(), document))
+    }
     pub fn symbols(&self) -> &[Symbol] {
         &self.index.symbols
     }

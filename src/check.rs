@@ -9,6 +9,7 @@ mod borrow;
 mod cancellation;
 mod cleanup;
 mod closures;
+mod completion;
 mod cpu;
 mod dynamic;
 mod flow;
@@ -1358,6 +1359,7 @@ impl Checker<'_> {
         value: &syntax::Expression,
         expected: Option<Type>,
     ) -> Result<Expression> {
+        self.complete_expression(value);
         let offset = value.token.offset;
         if let E::Call(callee, arguments) = &value.kind {
             if let Some(operation) = callee.token.text.strip_prefix("text.")

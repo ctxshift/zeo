@@ -39,6 +39,7 @@ struct Loader<'a> {
 
 #[derive(Clone)]
 pub struct Source {
+    pub editable: bool,
     pub path: PathBuf,
     pub logical: String,
     pub module: String,
@@ -271,6 +272,7 @@ impl Project {
                 .ok_or("source filename must be UTF-8")?;
             let logical = format!("{key}/{filename}");
             self.sources.push(Source {
+                editable: published.is_none(),
                 path,
                 logical,
                 module: key.clone(),

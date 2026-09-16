@@ -8,7 +8,8 @@ server with trust gating, version checks and bounded recovery. This document des
 the implementation direction; Bees holds the work breakdown and dependencies.
 
 The server provides diagnostics, hover, definitions and document/workspace symbol
-search for analyzed `.zeo` files. Later slices add completion, safe edits, and semantic highlighting. Keep the
+search, completion, references and guarded rename for analyzed `.zeo` files.
+Semantic highlighting and quick fixes are the next layer. Keep the
 existing grammar available while analysis starts, fails, or is disabled.
 
 ## Architecture
@@ -94,7 +95,17 @@ use that index; operations with several resolved generic targets return each tar
 Generated fields navigate to the actual record builder declaration. Symbol searches
 cover captured projects and imports, including retained declarations in invalid files.
 Requests during a pending revision return `ContentModified` rather than stale ranges.
-Safe rename is a separate capability. Ordinary CLI compilation skips index collection.
+Rename emits versioned document edits and rejects incomplete or ambiguous analysis,
+generated references, read-only package sources, changed disk inputs and name collisions.
+Associated contracts and implicit import aliases currently require an explicit manual
+change; the server declines those renames instead of emitting incomplete edits.
+Ordinary CLI compilation skips index collection.
+
+Completion performs an isolated analysis with a temporary identifier at the cursor;
+the checker supplies visible locals, imports, functions, types and receiver members.
+The probe never changes editor buffers, publishes diagnostics or writes files. One
+completion worker may run alongside the diagnostics worker. New requests replace
+queued completion work, and edits or cancellation discard superseded responses.
 
 Manifest targets use the existing explicit selection rules. Locked dependencies
 must already be available locally. Analysis never fetches packages, updates a

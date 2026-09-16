@@ -19,7 +19,7 @@ pub(super) struct Buffer {
 #[derive(Clone, Default)]
 pub(super) struct Workspace {
     pub(super) buffers: BTreeMap<String, Buffer>,
-    roots: BTreeSet<PathBuf>,
+    pub(super) roots: BTreeSet<PathBuf>,
     options: Value,
 }
 
@@ -168,6 +168,13 @@ impl Workspace {
     }
 
     pub fn analyze(&self, cancel: Arc<AtomicBool>) -> (Vec<(String, Analysis)>, BTreeSet<PathBuf>) {
+        self.analyze_at(cancel, None)
+    }
+    fn analyze_at(
+        &self,
+        cancel: Arc<AtomicBool>,
+        completion: Option<(&Path, usize)>,
+    ) -> (Vec<(String, Analysis)>, BTreeSet<PathBuf>) {
         let mut input_directories = BTreeSet::new();
         let mut overlays = Overlays::default();
         for buffer in self.buffers.values() {
@@ -252,13 +259,75 @@ impl Workspace {
                     .as_str()
                     .map(|p| input.parent().unwrap().join(p)),
             };
-            let mut analysis = session.capture(&input, &overlays).analyze();
+            let snapshot = session.capture(&input, &overlays);
+            let mut analysis = if let Some((path, offset)) = completion {
+                snapshot.complete(path, offset)
+            } else {
+                snapshot.analyze()
+            };
             if let Some(error) = input_error {
                 analysis.diagnostics = error.into();
             }
             results.push((uri.clone(), analysis));
         }
         (results, input_directories)
+    }
+
+    pub fn completion(
+        &self,
+        params: &Value,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<Value, (i32, &'static str)> {
+        let uri = params["textDocument"]["uri"]
+            .as_str()
+            .ok_or((-32602, "document URI is required"))?;
+        let buffer = self
+            .buffers
+            .get(uri)
+            .ok_or((-32602, "completion requires an open document"))?;
+        let offset = positions::offset(&buffer.text, &params["position"])
+            .ok_or((-32602, "invalid UTF-16 position"))?;
+        let identifier = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_';
+        let start = offset
+            - buffer.text.as_bytes()[..offset]
+                .iter()
+                .rev()
+                .take_while(|byte| identifier(byte))
+                .count();
+        let end = offset
+            + buffer.text.as_bytes()[offset..]
+                .iter()
+                .take_while(|byte| identifier(byte))
+                .count();
+        let prefix = &buffer.text[start..offset];
+        let range = positions::range(&buffer.text, start, end);
+        let mut probe = self.clone();
+        probe
+            .buffers
+            .get_mut(uri)
+            .unwrap()
+            .text
+            .replace_range(start..end, "_zeo_editor_completion");
+        let (results, _) = probe.analyze_at(cancel, Some((&buffer.path, start)));
+        let mut items = std::collections::BTreeMap::new();
+        for (_, analysis) in results {
+            for completion in analysis
+                .completions()
+                .filter(|item| item.label.starts_with(prefix))
+            {
+                let kind = match completion.kind {
+                    crate::analysis::SymbolKind::Function => 3,
+                    crate::analysis::SymbolKind::Field => 5,
+                    crate::analysis::SymbolKind::Module => 9,
+                    crate::analysis::SymbolKind::Variable | crate::analysis::SymbolKind::Static => {
+                        6
+                    }
+                    _ => 7,
+                };
+                items.entry(completion.label.clone()).or_insert_with(||json!({"label":completion.label,"detail":completion.detail,"kind":kind,"textEdit":{"range":range,"newText":completion.label}}));
+            }
+        }
+        Ok(json!({"isIncomplete":true,"items":items.into_values().collect::<Vec<_>>()}))
     }
 
     pub(super) fn document_uri(&self, path: &Path, analysis: &Analysis) -> Option<String> {

@@ -38,8 +38,18 @@ pub struct Reference {
     pub generated: bool,
 }
 
+#[derive(Clone, Debug)]
+pub struct Completion {
+    pub label: String,
+    pub detail: String,
+    pub kind: SymbolKind,
+}
+
 #[derive(Default)]
 pub(crate) struct Index {
+    pub templates: Vec<(usize, Token, crate::syntax::Visibility)>,
+    pub completion: Option<(PathBuf, usize)>,
+    pub completions: std::collections::BTreeMap<String, Completion>,
     pub symbols: Vec<Symbol>,
     pub references: Vec<Reference>,
     locations: std::collections::BTreeMap<Location, usize>,

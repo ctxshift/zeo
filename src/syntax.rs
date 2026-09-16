@@ -1050,11 +1050,7 @@ impl Parser {
 
     fn name(&mut self) -> Result<Token> {
         let token = self.take();
-        if token
-            .text
-            .starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-            && !reserved(&token.text)
-        {
+        if is_identifier(&token.text) {
             Ok(token)
         } else {
             Err(Diagnostic::new(token.offset, "expected identifier").end(token.end))
@@ -1572,6 +1568,14 @@ impl Parser {
         }
         Ok(expression)
     }
+}
+
+pub(crate) fn is_identifier(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        && !reserved(text)
 }
 
 fn reserved(text: &str) -> bool {

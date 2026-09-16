@@ -1,4 +1,5 @@
 //! Editor protocol adapter. Compiler rules remain in the shared analysis library.
+mod edits;
 mod features;
 mod positions;
 mod workspace;
@@ -27,6 +28,8 @@ pub fn run() -> Result<(), Error> {
                 "positionEncoding":"utf-16",
                 "hoverProvider":true,"definitionProvider":true,
                 "documentSymbolProvider":true,"workspaceSymbolProvider":true,
+                "referencesProvider":true,"renameProvider":{"prepareProvider":true},
+                "completionProvider":{"triggerCharacters":["."]},
                 "textDocumentSync":{"openClose":true,"change":1,"save":{"includeText":false}},
                 "workspace":{"workspaceFolders":{"supported":true,"changeNotifications":true}}
             }
@@ -55,15 +58,32 @@ pub fn run() -> Result<(), Error> {
             == Some(true);
     let mut input_directories = std::collections::BTreeSet::<std::path::PathBuf>::new();
     let mut watch_id: Option<String> = None;
+    let (query_send, query_receive) = unbounded::<(
+        u64,
+        lsp_server::RequestId,
+        Result<Value, (i32, &'static str)>,
+    )>();
+    let mut query_worker: Option<std::thread::JoinHandle<()>> = None;
+    let mut query_cancel = Arc::new(AtomicBool::new(false));
+    let mut query_id = None;
+    let mut query_pending: Option<(u64, Request)> = None;
     loop {
         crossbeam_channel::select! {
             recv(connection.receiver) -> message => {
                 let Ok(message) = message else { break; };
                 match message {
                     Message::Request(request) => {
+                        if !shutdown && request.method=="textDocument/completion" {
+                            query_cancel.store(true,Ordering::Relaxed);
+                            if let Some((_,previous))=query_pending.replace((revision,request)) {
+                                connection.sender.send(Response::new_err(previous.id,-32800,"superseded completion request".into()).into())?;
+                            }
+                            continue;
+                        }
                         let response = if request.method == "shutdown" && !shutdown {
                             shutdown = true;
                             cancellation.store(true, Ordering::Relaxed);
+                            query_cancel.store(true,Ordering::Relaxed);
                             Response::new_ok(request.id, Value::Null)
                         } else if !shutdown {
                             if analyzed_revision != revision {
@@ -82,9 +102,18 @@ pub fn run() -> Result<(), Error> {
                     }
                     Message::Notification(notification) => {
                         if notification.method == "exit" { clean_exit = shutdown; break; }
+                        if notification.method=="$/cancelRequest" {
+                            let id=notification.params.get("id").cloned().and_then(|id|serde_json::from_value::<lsp_server::RequestId>(id).ok());
+                            if id==query_id {query_cancel.store(true,Ordering::Relaxed);}
+                            if query_pending.as_ref().is_some_and(|(_,request)|Some(&request.id)==id.as_ref()) {
+                                let (_,request)=query_pending.take().unwrap();
+                                connection.sender.send(Response::new_err(request.id,-32800,"request cancelled".into()).into())?;
+                            }
+                        }
                         if !shutdown && workspace.update(&notification) {
                             revision += 1;
                             cancellation.store(true, Ordering::Relaxed);
+                            query_cancel.store(true,Ordering::Relaxed);
                             pending = Some(Instant::now() + Duration::from_millis(30));
                         }
                     }
@@ -127,7 +156,30 @@ pub fn run() -> Result<(), Error> {
                     published = diagnostics;
                 }
             }
+            recv(query_receive) -> result => {
+                let Ok((completed,id,result))=result else {break;};
+                if let Some(worker)=query_worker.take() {let _=worker.join();}
+                query_id=None;
+                let response=if completed!=revision {Response::new_err(id,-32801,"source changed during completion".into())}
+                else if query_cancel.load(Ordering::Relaxed) {Response::new_err(id,-32800,"request cancelled".into())}
+                else {match result {Ok(value)=>Response::new_ok(id,value),Err((code,message))=>Response::new_err(id,code,message.into())}};
+                connection.sender.send(response.into())?;
+            }
             default(Duration::from_millis(10)) => {}
+        }
+        if !shutdown
+            && query_worker.is_none()
+            && let Some((requested, request)) = query_pending.take()
+        {
+            query_cancel = Arc::new(AtomicBool::new(false));
+            let cancel = query_cancel.clone();
+            let workspace = workspace.clone();
+            let send = query_send.clone();
+            query_id = Some(request.id.clone());
+            query_worker = Some(std::thread::spawn(move || {
+                let result = workspace.completion(&request.params, cancel);
+                let _ = send.send((requested, request.id, result));
+            }));
         }
         if !shutdown && worker.is_none() && pending.is_some_and(|due| Instant::now() >= due) {
             pending = None;
@@ -142,6 +194,10 @@ pub fn run() -> Result<(), Error> {
         }
     }
     cancellation.store(true, Ordering::Relaxed);
+    query_cancel.store(true, Ordering::Relaxed);
+    if let Some(worker) = query_worker {
+        let _ = worker.join();
+    }
     if let Some(worker) = worker {
         let _ = worker.join();
     }

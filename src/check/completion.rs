@@ -1,0 +1,197 @@
+use super::*;
+use crate::analysis::{Completion, SymbolKind};
+
+impl Checker<'_> {
+    pub(super) fn complete_expression(&mut self, value: &syntax::Expression) {
+        let Some(index) = &self.project.symbols else {
+            return;
+        };
+        let token = match &value.kind {
+            E::Name => &value.token,
+            E::Call(callee, _) if matches!(callee.kind, E::Name) => &callee.token,
+            _ => return,
+        };
+        let requested = index
+            .lock()
+            .unwrap()
+            .completion
+            .as_ref()
+            .is_some_and(|(path, offset)| {
+                path == &self.project.sources[self.file].path
+                    && token.offset <= *offset
+                    && *offset < token.end
+            });
+        if !requested {
+            return;
+        }
+        let index = index.clone();
+        let prefix = token.text.rsplit_once('.').map(|(prefix, _)| prefix);
+        let mut items = std::collections::BTreeMap::new();
+        let mut add = |label: String, detail: String, kind| {
+            if !label.contains('$') {
+                items.entry(label.clone()).or_insert(Completion {
+                    label,
+                    detail,
+                    kind,
+                });
+            }
+        };
+        if let Some(prefix) = prefix {
+            let components = prefix.split('.').count();
+            let receiver = syntax::Expression {
+                kind: E::Name,
+                token: Token {
+                    text: prefix.into(),
+                    offset: token.offset,
+                    end: self
+                        .project
+                        .source_component(self.file, token, components - 1)
+                        .map_or(token.end, |t| t.end),
+                },
+            };
+            if let Ok(place) = self.place(&receiver) {
+                let mut ty = place.expression.ty;
+                if let Type::Aggregate(key) = ty
+                    && let crate::aggregate::Shape::Reference { inner, .. } = self.types.get(key)
+                {
+                    ty = *inner;
+                }
+                if let Type::Aggregate(key) = ty
+                    && let crate::aggregate::Shape::Record { fields, .. } = self.types.get(key)
+                {
+                    for field in fields {
+                        let name = Token {
+                            text: field.name.clone(),
+                            ..token.clone()
+                        };
+                        if self.types.field(self.project, self.file, ty, &name).is_ok() {
+                            add(
+                                field.name.clone(),
+                                self.types.name(field.ty),
+                                SymbolKind::Field,
+                            );
+                        }
+                    }
+                }
+                for method in self.methods.iter().filter(|method| method.receiver == ty) {
+                    add(method.name.clone(), "method".into(), SymbolKind::Function);
+                }
+                index.lock().unwrap().completions.extend(items);
+                return;
+            }
+            // A local receiver shadows a namespace even if its type is incomplete.
+            if self
+                .scopes
+                .iter()
+                .any(|scope| scope.contains_key(prefix.split('.').next().unwrap()))
+            {
+                return;
+            }
+        } else {
+            for scope in self.scopes.iter().rev() {
+                for (name, binding) in scope {
+                    add(
+                        name.clone(),
+                        self.types.name(binding.ty),
+                        SymbolKind::Variable,
+                    );
+                }
+            }
+            for import in &self.project.sources[self.file].unit.imports {
+                add(
+                    import.alias.text.clone(),
+                    "module".into(),
+                    SymbolKind::Module,
+                );
+            }
+        }
+        for (name, signature) in self.signatures {
+            let label = match prefix {
+                Some(prefix) => name.strip_prefix(&format!("{prefix}.")),
+                None => (!name.contains('.')).then_some(name.as_str()),
+            };
+            if let Some(label) = label {
+                add(
+                    label.into(),
+                    format!(
+                        "fn {}({}) -> {}",
+                        label,
+                        signature
+                            .parameters
+                            .iter()
+                            .map(|ty| self.types.name(*ty))
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        self.types.name(signature.result)
+                    ),
+                    SymbolKind::Function,
+                );
+            }
+        }
+        for (owner, name, visibility) in &index.lock().unwrap().templates {
+            let qualified = prefix.map_or_else(
+                || name.text.clone(),
+                |prefix| format!("{prefix}.{}", name.text),
+            );
+            if crate::project::visible(
+                self.project,
+                self.file,
+                *owner,
+                name,
+                *visibility,
+                &qualified,
+            ) {
+                add(
+                    name.text.clone(),
+                    format!("generic fn {}", name.text),
+                    SymbolKind::Function,
+                );
+            }
+        }
+        for (owner, source) in self.project.sources.iter().enumerate() {
+            let declarations = source
+                .unit
+                .records
+                .iter()
+                .map(|item| (&item.name, item.visibility, SymbolKind::Record))
+                .chain(
+                    source
+                        .unit
+                        .enumerations
+                        .iter()
+                        .map(|item| (&item.name, item.visibility, SymbolKind::Enumeration)),
+                )
+                .chain(
+                    source
+                        .unit
+                        .interfaces
+                        .iter()
+                        .map(|item| (&item.name, item.visibility, SymbolKind::Interface)),
+                )
+                .chain(
+                    source
+                        .unit
+                        .statics
+                        .iter()
+                        .map(|item| (&item.name, item.visibility, SymbolKind::Static)),
+                );
+            for (name, visibility, kind) in declarations {
+                let qualified = prefix.map_or_else(
+                    || name.text.clone(),
+                    |prefix| format!("{prefix}.{}", name.text),
+                );
+                if crate::project::visible(
+                    self.project,
+                    self.file,
+                    owner,
+                    name,
+                    visibility,
+                    &qualified,
+                ) {
+                    add(name.text.clone(), name.text.clone(), kind);
+                }
+            }
+        }
+        index.lock().unwrap().completions.extend(items);
+    }
+}

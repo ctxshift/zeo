@@ -53,7 +53,14 @@ impl Workspace {
             }
             return Ok(json!(result));
         }
-        if !matches!(method, "textDocument/hover" | "textDocument/definition") {
+        if !matches!(
+            method,
+            "textDocument/hover"
+                | "textDocument/definition"
+                | "textDocument/references"
+                | "textDocument/rename"
+                | "textDocument/prepareRename"
+        ) {
             return Err((-32601, "method not supported"));
         }
         let uri = params["textDocument"]["uri"]
@@ -79,6 +86,51 @@ impl Workspace {
         let offset = positions::offset(&document.text, &params["position"])
             .ok_or((-32602, "invalid UTF-16 position"))?;
         let symbols = analysis.symbols_at(&path, offset);
+        if matches!(method, "textDocument/rename" | "textDocument/prepareRename") {
+            if symbols.len() != 1 {
+                return Err((-32602, "rename requires one resolved symbol"));
+            }
+            return self.rename(
+                analyses,
+                analysis,
+                symbols[0],
+                method,
+                params,
+                (&path, offset),
+            );
+        }
+        if method == "textDocument/references" {
+            let mut locations = Vec::new();
+            for symbol in symbols {
+                for (_, other) in analyses {
+                    for reference in other
+                        .references()
+                        .iter()
+                        .filter(|reference| reference.definition == symbol.location)
+                    {
+                        if !params["context"]["includeDeclaration"]
+                            .as_bool()
+                            .unwrap_or(false)
+                            && reference.location == symbol.location
+                        {
+                            continue;
+                        }
+                        if let Some(location) = self.location(other, &reference.location)
+                            && !locations.contains(&location)
+                        {
+                            locations.push(location);
+                        }
+                    }
+                }
+                if params["context"]["includeDeclaration"] == true
+                    && let Some(location) = self.location(analysis, &symbol.location)
+                    && !locations.contains(&location)
+                {
+                    locations.push(location);
+                }
+            }
+            return Ok(json!(locations));
+        }
         if symbols.is_empty() {
             return Ok(Value::Null);
         }

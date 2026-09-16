@@ -147,6 +147,250 @@ fn semantic_navigation_uses_current_buffers_and_real_definitions() {
     );
     client.shutdown();
 }
+
+#[test]
+fn references_and_rename_preserve_identity_versions_and_reject_unsafe_edits() {
+    let project = Project::new();
+    let uri = project.uri("main.zeo");
+    let helper = project.uri("helper/lib.zeo");
+    let library = "pub fn answer() -> i32 { return 42; }";
+    project.write("helper/lib.zeo", library);
+    let source = "use helper as h; fn main() -> i32 { const value = h.answer(); { const value = 1; const inner = value; } return value; }";
+    let mut client = Client::new();
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":source}}),
+    );
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":helper,"version":7,"text":library}}),
+    );
+    client.diagnostics(&uri, 1);
+    let params = json!({"textDocument":{"uri":uri},"position":{"line":0,"character":source.rfind("value;").unwrap()},"context":{"includeDeclaration":true}});
+    let references = client.request("textDocument/references", params.clone());
+    assert_eq!(
+        references["result"].as_array().unwrap().len(),
+        2,
+        "{references}"
+    );
+    let mut rename = params.clone();
+    rename["newName"] = json!("result");
+    let edit = client.request("textDocument/rename", rename.clone());
+    assert_eq!(
+        edit["result"]["documentChanges"][0]["textDocument"]["version"], 1,
+        "{edit}"
+    );
+    assert_eq!(
+        edit["result"]["documentChanges"][0]["edits"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    rename["newName"] = json!("inner");
+    assert!(client.request("textDocument/rename", rename)["error"].is_object());
+    let edit = client.request("textDocument/rename",json!({"textDocument":{"uri":uri},"position":{"line":0,"character":source.find("answer()").unwrap()},"newName":"response"}));
+    let changes = edit["result"]["documentChanges"].as_array().unwrap();
+    assert_eq!(changes.len(), 2);
+    assert!(
+        changes
+            .iter()
+            .any(|c| c["textDocument"]["uri"] == helper && c["textDocument"]["version"] == 7)
+    );
+    client.notify("textDocument/didChange",json!({"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":"fn main() -> i32 { const value = unknown; return value; }"}]}));
+    client.diagnostics(&uri, 2);
+    assert!(client.request("textDocument/rename",json!({"textDocument":{"uri":uri},"position":{"line":0,"character":24},"newName":"result"}))["error"].is_object());
+    client.shutdown();
+}
+
+#[test]
+fn rename_rejects_builtin_types_and_implicit_import_paths() {
+    let project = Project::new();
+    project.write("helper/lib.zeo", "pub fn answer()->i32{return 42;}");
+    let uri = project.uri("main.zeo");
+    let mut client = Client::new();
+    let source = "use helper; struct Item { value: i32 } fn main()->i32 { const item=new Item { value: helper.answer() }; return item.value; }";
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":source}}),
+    );
+    assert_eq!(client.diagnostics(&uri, 1), json!([]));
+    for (offset, name) in [
+        (source.find("Item").unwrap(), "bool"),
+        (source.find("Item").unwrap(), "u8"),
+        (source.find("helper;").unwrap(), "h"),
+    ] {
+        let response=client.request("textDocument/rename",json!({"textDocument":{"uri":uri},"position":{"line":0,"character":offset},"newName":name}));
+        assert!(response["error"].is_object(), "{response}");
+    }
+    client.shutdown();
+}
+
+#[test]
+fn rename_rejects_read_only_and_unreported_disk_changes() {
+    let project = Project::new();
+    let path = project.0.join("helper/lib.zeo");
+    let library = "pub fn answer() -> i32 { return 42; }";
+    project.write("helper/lib.zeo", library);
+    let uri = project.uri("main.zeo");
+    let source = "use helper; fn main() -> i32 { return helper.answer(); }";
+    let params = json!({"textDocument":{"uri":uri},"position":{"line":0,"character":source.find("answer()").unwrap()},"newName":"response"});
+    let mut client = Client::new();
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":source}}),
+    );
+    client.diagnostics(&uri, 1);
+    let original = std::fs::metadata(&path).unwrap().permissions();
+    let mut readonly = original.clone();
+    readonly.set_readonly(true);
+    std::fs::set_permissions(&path, readonly).unwrap();
+    let response = client.request("textDocument/rename", params.clone());
+    std::fs::set_permissions(&path, original).unwrap();
+    assert!(response["error"].is_object(), "{response}");
+    project.write(
+        "another.zeo",
+        "use helper; fn main() -> i32 { return helper.answer(); }",
+    );
+    assert!(client.request("textDocument/rename", params.clone())["error"].is_object());
+    std::fs::remove_file(project.0.join("another.zeo")).unwrap();
+    std::fs::write(&path, format!("// changed\n{library}")).unwrap();
+    assert_eq!(
+        client.request("textDocument/rename", params)["error"]["code"],
+        -32801
+    );
+    client.shutdown();
+}
+
+#[test]
+fn completion_cancellation_and_newer_edits_do_not_return_stale_edits() {
+    let mut client = Client::new();
+    let uri = "untitled:completion.zeo";
+    let text = "fn main() -> i32 { const value = 42; return va; }";
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":text}}),
+    );
+    client.diagnostics(uri, 1);
+    let params = json!({"textDocument":{"uri":uri},"position":{"line":0,"character":text.find("va;").unwrap()+2}});
+    client
+        .send(json!({"jsonrpc":"2.0","id":50,"method":"textDocument/completion","params":params}));
+    client.notify("$/cancelRequest", json!({"id":50}));
+    loop {
+        let response = client.receive();
+        if response["id"] == 50 {
+            assert_eq!(response["error"]["code"], -32800);
+            break;
+        }
+    }
+    client
+        .send(json!({"jsonrpc":"2.0","id":51,"method":"textDocument/completion","params":params}));
+    client.notify("textDocument/didChange",json!({"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":"fn main() -> i32 { return 0; }"}]}));
+    loop {
+        let response = client.receive();
+        if response["id"] == 51 {
+            assert_eq!(response["error"]["code"], -32801);
+            break;
+        }
+    }
+    client.shutdown();
+}
+
+#[test]
+fn completion_uses_checker_scopes_import_visibility_and_member_types() {
+    let project = Project::new();
+    project.write(
+        "helper/lib.zeo",
+        "pub fn answer() -> i32 { return 42; } private fn hidden() -> i32 { return 0; } pub fn identity<T>(value:T)->T {return move value;}",
+    );
+    let uri = project.uri("main.zeo");
+    let mut client = Client::new();
+    for (version, source, marker, expected, absent, detail) in [
+        (
+            1,
+            "use helper as h; fn main() -> i32 { return h.an; }",
+            "an;",
+            "answer",
+            "hidden",
+            "i32",
+        ),
+        (
+            2,
+            "fn main() -> i32 { const value = 1; { const value = true; const inner = va; } return value; }",
+            "va;",
+            "value",
+            "inner",
+            "bool",
+        ),
+        (
+            3,
+            "struct Item { count: i32 } fn main() -> i32 { const item = new Item { count: 42 }; return item.co; }",
+            "co;",
+            "count",
+            "main",
+            "i32",
+        ),
+        (
+            4,
+            "struct Item { count: i32 } fn main() -> i32 { const item = new Item { count: 42 }; return item.; }",
+            "; }",
+            "count",
+            "main",
+            "i32",
+        ),
+        (
+            5,
+            "fn identity<T>(value:T)->T {return move value;} fn main()->i32 {return id;}",
+            "id;",
+            "identity",
+            "main",
+            "generic fn",
+        ),
+        (
+            6,
+            "use helper as h; fn main()->i32 {return h.id;}",
+            "id;",
+            "identity",
+            "hidden",
+            "generic fn",
+        ),
+    ] {
+        if version == 1 {
+            client.notify(
+                "textDocument/didOpen",
+                json!({"textDocument":{"uri":uri,"version":version,"text":source}}),
+            );
+        } else {
+            client.notify("textDocument/didChange",json!({"textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":source}]}));
+        }
+        client.diagnostics(&uri, version);
+        let cursor = if version == 4 {
+            source.rfind(marker).unwrap()
+        } else {
+            source.find(marker).unwrap() + 2
+        };
+        let response = client.request(
+            "textDocument/completion",
+            json!({"textDocument":{"uri":uri},"position":{"line":0,"character":cursor}}),
+        );
+        let items = response["result"]["items"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{response}"));
+        let item = items
+            .iter()
+            .find(|item| item["label"] == expected)
+            .unwrap_or_else(|| panic!("{response}"));
+        assert!(
+            item["detail"].as_str().unwrap().contains(detail),
+            "{response}"
+        );
+        assert!(
+            !items.iter().any(|item| item["label"] == absent),
+            "{response}"
+        );
+    }
+    client.shutdown();
+}
 impl Drop for Client {
     fn drop(&mut self) {
         let _ = self.child.kill();
