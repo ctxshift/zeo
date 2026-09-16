@@ -233,8 +233,7 @@ impl Toolchain {
         let result = command.output().map_err(|error| format!("cannot run {role} '{program}': {error}. Set CC to a C11 compiler executable (cl/clang-cl or a GCC/Clang-compatible driver); for MSVC, use a Developer Command Prompt"))?;
         if !result.status.success() {
             return Err(format!(
-                "native build tool '{}' failed ({}):\n{}{}",
-                program,
+                "{role} '{program}' failed ({}):\n{}{}",
                 result.status,
                 String::from_utf8_lossy(&result.stdout),
                 String::from_utf8_lossy(&result.stderr)
