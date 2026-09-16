@@ -1,12 +1,35 @@
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 import run
+import generate
+import runtime
 
 
 class RunnerTests(unittest.TestCase):
+    def test_native_helper_failure_is_reported(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixture = root / "fixture"
+            generate.generate("parser", fixture, 1, 1)
+            with patch.dict("os.environ", {"CC": "zeo-missing-native-compiler"}):
+                report = runtime.measure(Path("unused"), fixture, root / "output", ["iteration"], 1, 1, 7, 1)
+                self.assertIn("failure", report["profiles"]["iteration"])
+                records = run.measure(Path("unused"), fixture, root / "build", ["iteration"], 1, 1, ["cold"])
+                self.assertIn("failure", records[0])
+
+    def test_parser_generation_is_deterministic_and_oracle_is_independent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            first, second = Path(directory) / "first", Path(directory) / "second"
+            spec = generate.generate("parser", first, 2, 3)
+            generate.generate("parser", second, 2, 3)
+            self.assertEqual(run.source_scale(first), run.source_scale(second))
+            self.assertEqual(runtime.oracle(spec, 7, 1), 143)
+            self.assertEqual(runtime.oracle(spec, 7, 2), 288)
+
     def test_launch_failure_is_a_record(self):
         result = run.command(["zeo-benchmark-nonexistent-command"])
         self.assertIsNone(result["exit"])

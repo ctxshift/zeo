@@ -101,8 +101,18 @@ def measure(compiler, fixture, work, profiles, samples, timeout, cases=None):
                 cache, output = directory / "cache", directory / "app.exe"
                 record = {"profile": profile, "scenario": scenario, "sample": sample}
                 records.append(record)
+                link_inputs, runtime_environment = [], None
+                if spec.get("native"):
+                    from runtime import native_object, oracle
+                    native, record["native_build"] = native_object(directory, profile, timeout)
+                    if record["native_build"]["exit"] != 0:
+                        record["failure"] = "native helper build failed or timed out"
+                        continue
+                    link_inputs = [native]
+                    runtime_environment = dict(os.environ, ZEO_BENCH_SEED="7", ZEO_BENCH_ROUNDS="1",
+                                               ZEO_BENCH_EXPECTED=str(oracle(spec, 7, 1)))
                 if scenario != "cold":
-                    record["prime"] = build(compiler, source, output, cache, profile, timeout)
+                    record["prime"] = build(compiler, source, output, cache, profile, timeout, link_inputs)
                     if record["prime"]["exit"] != 0:
                         record["failure"] = "baseline build failed"
                         continue
@@ -114,9 +124,9 @@ def measure(compiler, fixture, work, profiles, samples, timeout, cases=None):
                         raise ValueError(f"edit must match once: {patch}")
                     path.write_text(content.replace(patch["before"], patch["after"]), encoding="utf-8")
                 started = time.perf_counter()
-                record["build"] = build(compiler, source, output, cache, profile, timeout)
+                record["build"] = build(compiler, source, output, cache, profile, timeout, link_inputs)
                 if record["build"]["exit"] == 0:
-                    record["run"] = command([str(output)], timeout, origin=started)
+                    record["run"] = command([str(output)], timeout, env=runtime_environment, origin=started)
                     record["edit_to_launch_seconds"] = record["run"].get("origin_to_launch_seconds")
                     if record["run"]["exit"] != spec["expected_exit"]:
                         record["failure"] = "output oracle failed"
@@ -136,6 +146,7 @@ def measure(compiler, fixture, work, profiles, samples, timeout, cases=None):
 def source_scale(fixture):
     paths = sorted(fixture.rglob("*.zeo"))
     return {"files": len(paths), "lines": sum(len(path.read_text(encoding="utf-8").splitlines()) for path in paths),
+            "modules": len({path.parent for path in paths}),
             "sha256": {str(path.relative_to(fixture)).replace("\\", "/"): digest(path) for path in paths}}
 
 
