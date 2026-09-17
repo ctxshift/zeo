@@ -361,6 +361,22 @@ Metric: `edit_to_launch_seconds`. Comparable series: `4658c43a9f98`.
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | 2026-09-16T14:18:05Z | [Atomic buffered cache publication](reports/9186c0747f3caf34a5a708c9258a2c3ac9830af429f88809be6ba5da60ad4008.json) | 7ee802c | 3 / 3 | 20.3383 | 20.2682–21.3837 | — |
 
+## containers / iteration / private
+
+Metric: `edit_to_launch_seconds`. Comparable series: `46807ff8c78d`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-09-17T05:29:04Z | [zeo92-containers-timed-20260917](reports/8c76b894d2113ada80147975781395da3fdfc4378bf64ab229912fef4338dc86.json) | unknown | 3 / 3 | 6.6897 | 6.3150–6.8456 | — |
+
+## containers / iteration / private
+
+Metric: `edit_to_launch_seconds`. Comparable series: `a6b0179523eb`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-09-17T05:45:30Z | [verified-hit-containers-timed-20260917](reports/ad60e3a3894a3017da5d8e636d7fa85a81c94920bd1f47b45e3922991cc306a2.json) | unknown | 3 / 3 | 6.1867 | 6.1342–6.2500 | — |
+
 ## containers / iteration / runtime variant 0
 
 Metric: `runtime_seconds`. Comparable series: `604e59f9f0ba`.
@@ -411,11 +427,27 @@ Metric: `edit_to_launch_seconds`. Comparable series: `2b8a000437eb`.
 
 ## containers / iteration / unchanged
 
+Metric: `edit_to_launch_seconds`. Comparable series: `3a5fbc62b619`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-09-17T05:29:04Z | [zeo92-containers-timed-20260917](reports/8c76b894d2113ada80147975781395da3fdfc4378bf64ab229912fef4338dc86.json) | unknown | 3 / 3 | 4.3453 | 3.9166–4.5978 | — |
+
+## containers / iteration / unchanged
+
 Metric: `edit_to_launch_seconds`. Comparable series: `8299ada77973`.
 
 | Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | 2026-09-16T14:18:05Z | [Atomic buffered cache publication](reports/9186c0747f3caf34a5a708c9258a2c3ac9830af429f88809be6ba5da60ad4008.json) | 7ee802c | 3 / 3 | 20.7044 | 18.0235–20.7344 | — |
+
+## containers / iteration / unchanged
+
+Metric: `edit_to_launch_seconds`. Comparable series: `922e9d0ae4a4`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-09-17T05:45:30Z | [verified-hit-containers-timed-20260917](reports/ad60e3a3894a3017da5d8e636d7fa85a81c94920bd1f47b45e3922991cc306a2.json) | unknown | 3 / 3 | 3.6534 | 3.4975–5.2279 | — |
 
 ## containers / iteration / unchanged
 

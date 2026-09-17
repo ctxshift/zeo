@@ -95,11 +95,15 @@ Native compilation time is wall time for the MSVC batch, not summed worker time.
 Warm-cache traversal is split into `generated_c_probe`, `observation_load`,
 `object_integrity`, `link_input_digest`, and `final_image_publish`.
 `observation_load` can overlap `check`, and `object_integrity` covers both native
-objects and linked artifacts. `cache_publish` remains nested inside operations
-that publish cache entries. All phase durations are inclusive and accumulated
-across calls, so overlapping phases must not be summed. Their counters report
-successful files and bytes already read, plus calls where a missing file is a
-normal cache miss; instrumentation performs no additional filesystem reads.
+objects and linked artifacts. A verified object hit has no generated-C probe or
+object-observation load, and its integrity digest is reused instead of appearing
+again under `link_input_digest`; these phases can therefore be absent or contain
+only miss and explicit native-input work. `cache_publish` remains nested inside
+operations that publish cache entries. All phase durations are inclusive and
+accumulated across calls, so overlapping phases must not be summed. Their
+counters report successful files and bytes already read, plus calls where a
+missing file is a normal cache miss; instrumentation performs no additional
+filesystem reads.
 
 Artifact changes describe content hashes, while compiler counters/explanations
 describe work performed. Identical output bytes do not prove that compilation

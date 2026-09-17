@@ -49,14 +49,23 @@ fn reports_success_and_failure_without_changing_artifacts() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-#[test]
-fn reports_warm_cache_traversal_without_changing_the_image() {
-    let root = std::env::temp_dir().join(format!("zeo cache metrics {}", std::process::id()));
+fn warm_cache_metrics(
+    label: &str,
+    force_unvalidated: bool,
+) -> (serde_json::Value, Vec<u8>, Vec<u8>) {
+    let root =
+        std::env::temp_dir().join(format!("zeo cache metrics {label} {}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
     let source = root.join("main.zeo");
     let cache = root.join("cache");
     std::fs::write(&source, "fn main() -> i32 { return 42; }").unwrap();
     let extension = if cfg!(windows) { ".exe" } else { "" };
+    let unvalidated_include = (force_unvalidated && cfg!(windows)).then(|| {
+        let mut paths: Vec<_> =
+            std::env::split_paths(&std::env::var_os("INCLUDE").unwrap_or_default()).collect();
+        paths.push(root.join("missing include directory"));
+        std::env::join_paths(paths).unwrap()
+    });
     let build = |name: &str, timed: bool| {
         let image = root.join(format!("{name}{extension}"));
         let mut command = Command::new(env!("CARGO_BIN_EXE_zeo"));
@@ -67,6 +76,9 @@ fn reports_warm_cache_traversal_without_changing_the_image() {
             .arg(&image)
             .arg("--cache-dir")
             .arg(&cache);
+        if let Some(include) = &unvalidated_include {
+            command.env("INCLUDE", include);
+        }
         if timed {
             command.arg("--timings");
         }
@@ -85,32 +97,16 @@ fn reports_warm_cache_traversal_without_changing_the_image() {
     assert_eq!(cold["kind"], "zeo.timings.v1");
     let (timed_image, warm_stderr) = build("timed", true);
     let warm: serde_json::Value = serde_json::from_slice(&warm_stderr).unwrap();
-    for phase in [
-        "generated_c_probe",
-        "observation_load",
-        "object_integrity",
-        "link_input_digest",
-        "final_image_publish",
-    ] {
+    for phase in ["observation_load", "final_image_publish"] {
         assert!(
             warm["phases_seconds"][phase].as_f64().unwrap() >= 0.0,
             "missing phase {phase}: {warm}"
         );
     }
     for counter in [
-        "generated_c_probes",
-        "generated_c_files",
-        "generated_c_bytes",
         "observation_loads",
         "observation_files",
         "observation_bytes",
-        "integrity_checks",
-        "integrity_content_files",
-        "integrity_content_bytes",
-        "integrity_sidecar_files",
-        "integrity_sidecar_bytes",
-        "link_input_files",
-        "link_input_bytes",
         "final_image_publications",
         "final_image_files",
         "final_image_bytes",
@@ -120,15 +116,93 @@ fn reports_warm_cache_traversal_without_changing_the_image() {
             "{counter}: {warm}"
         );
     }
-    assert_eq!(warm["counts"]["generated_c_probes"], 1);
-    assert_eq!(warm["counts"]["generated_c_files"], 1);
     assert_eq!(warm["counts"]["final_image_publications"], 1);
 
     let (untimed_image, untimed_stderr) = build("untimed", false);
     assert!(untimed_stderr.is_empty());
-    assert_eq!(
-        std::fs::read(timed_image).unwrap(),
-        std::fs::read(untimed_image).unwrap()
-    );
+    for image in [&timed_image, &untimed_image] {
+        assert_eq!(Command::new(image).status().unwrap().code(), Some(42));
+    }
+    let timed_bytes = std::fs::read(timed_image).unwrap();
+    let untimed_bytes = std::fs::read(untimed_image).unwrap();
     std::fs::remove_dir_all(root).unwrap();
+    (warm, timed_bytes, untimed_bytes)
+}
+
+fn assert_verified_object_hit(warm: &serde_json::Value) {
+    assert!(
+        warm["phases_seconds"]["object_integrity"].as_f64().unwrap() >= 0.0,
+        "missing object_integrity: {warm}"
+    );
+    for skipped in ["generated_c_probe", "link_input_digest"] {
+        assert!(
+            warm["phases_seconds"].get(skipped).is_none(),
+            "{skipped}: {warm}"
+        );
+    }
+    for counter in [
+        "integrity_checks",
+        "integrity_content_files",
+        "integrity_content_bytes",
+        "integrity_sidecar_files",
+        "integrity_sidecar_bytes",
+        "reused_object_digests",
+    ] {
+        assert!(
+            warm["counts"][counter].as_u64().unwrap() > 0,
+            "{counter}: {warm}"
+        );
+    }
+    for skipped in [
+        "generated_c_probes",
+        "generated_c_files",
+        "generated_c_bytes",
+        "object_observation_loads",
+        "link_input_files",
+        "link_input_bytes",
+    ] {
+        assert!(warm["counts"].get(skipped).is_none(), "{skipped}: {warm}");
+    }
+    assert_eq!(warm["counts"]["observation_loads"], 2);
+    assert_eq!(warm["counts"]["reused_objects"], 1);
+    assert_eq!(warm["counts"]["reused_object_digests"], 1);
+}
+
+fn assert_unvalidated_toolchain_fallback(warm: &serde_json::Value) {
+    for phase in ["generated_c_probe", "link_input_digest", "native_compile"] {
+        assert!(
+            warm["phases_seconds"][phase].as_f64().unwrap() >= 0.0,
+            "missing phase {phase}: {warm}"
+        );
+    }
+    for (counter, expected) in [
+        ("compiled_objects", 1),
+        ("generated_c_probes", 1),
+        ("generated_c_files", 1),
+        ("object_observation_loads", 1),
+        ("link_input_files", 1),
+    ] {
+        assert_eq!(warm["counts"][counter], expected, "{counter}: {warm}");
+    }
+    for skipped in ["reused_objects", "reused_object_digests", "reused_links"] {
+        assert!(warm["counts"].get(skipped).is_none(), "{skipped}: {warm}");
+    }
+    assert_eq!(warm["counts"]["observation_loads"], 3);
+}
+
+#[test]
+fn reports_warm_cache_traversal_without_changing_the_image() {
+    let (warm, timed_image, untimed_image) = warm_cache_metrics("ambient", false);
+    if warm["counts"]["reused_objects"].as_u64() == Some(1) {
+        assert_verified_object_hit(&warm);
+        assert_eq!(timed_image, untimed_image);
+    } else {
+        assert_unvalidated_toolchain_fallback(&warm);
+    }
+}
+
+#[test]
+fn reports_unvalidated_toolchain_fallback() {
+    let (warm, _, _) = warm_cache_metrics("unvalidated", true);
+    assert_unvalidated_toolchain_fallback(&warm);
 }

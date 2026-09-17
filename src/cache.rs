@@ -215,34 +215,6 @@ impl Cache {
         let mut compiled_artifacts = Vec::new();
         for unit in units {
             let artifact = &unit.identity;
-            let c_path = self
-                .root
-                .join("generated")
-                .join(format!("{}.c", project::symbol(artifact)));
-            let generated_matches = {
-                let _phase = crate::metrics::phase("generated_c_probe");
-                crate::metrics::count("generated_c_probes", 1);
-                match std::fs::read(&c_path) {
-                    Ok(bytes) => {
-                        crate::metrics::count("generated_c_files", 1);
-                        crate::metrics::count("generated_c_bytes", bytes.len() as u64);
-                        bytes == unit.code.as_bytes()
-                    }
-                    Err(_) => false,
-                }
-            };
-            if generated_matches {
-                self.report(format!(
-                    "C {}: reused; regenerated contents match",
-                    artifact
-                ));
-            } else {
-                publish_cached(&c_path, unit.code.as_bytes())?;
-                self.report(format!(
-                    "C {}: generated; checked output changed or artifact missing/invalid",
-                    artifact
-                ));
-            }
             let key = fingerprint::bytes(
                 &serde_json::to_vec(&(
                     &identity,
@@ -255,21 +227,59 @@ impl Cache {
                 ))
                 .map_err(|e| e.to_string())?,
             );
-            self.observe(
-                &format!("object {}", artifact),
-                &[
-                    ("generated C", fingerprint::bytes(unit.code.as_bytes())),
-                    (
-                        "toolchain",
-                        identity.clone().unwrap_or_else(|| "unvalidated".into()),
-                    ),
-                    ("profile", profile_input.clone()),
-                    ("debug directory", debug_location.clone()),
-                    ("compiler", self.compiler.clone()),
-                ],
-            )?;
             let cached = self.root.join("objects").join(format!("{key}.obj"));
-            let reused = identity.is_some() && verified(&cached);
+            let verified_digest = identity.as_ref().and_then(|_| verified_digest(&cached));
+            let reused = verified_digest.is_some();
+            let c_path = self
+                .root
+                .join("generated")
+                .join(format!("{}.c", project::symbol(artifact)));
+            if reused {
+                crate::metrics::count("reused_object_digests", 1);
+                self.report(format!(
+                    "C {}: reused; verified object matches regenerated contents",
+                    artifact
+                ));
+            } else {
+                let generated_matches = {
+                    let _phase = crate::metrics::phase("generated_c_probe");
+                    crate::metrics::count("generated_c_probes", 1);
+                    match std::fs::read(&c_path) {
+                        Ok(bytes) => {
+                            crate::metrics::count("generated_c_files", 1);
+                            crate::metrics::count("generated_c_bytes", bytes.len() as u64);
+                            bytes == unit.code.as_bytes()
+                        }
+                        Err(_) => false,
+                    }
+                };
+                if generated_matches {
+                    self.report(format!(
+                        "C {}: reused; regenerated contents match",
+                        artifact
+                    ));
+                } else {
+                    publish_cached(&c_path, unit.code.as_bytes())?;
+                    self.report(format!(
+                        "C {}: generated; checked output changed or artifact missing/invalid",
+                        artifact
+                    ));
+                }
+                crate::metrics::count("object_observation_loads", 1);
+                self.observe(
+                    &format!("object {}", artifact),
+                    &[
+                        ("generated C", fingerprint::bytes(unit.code.as_bytes())),
+                        (
+                            "toolchain",
+                            identity.clone().unwrap_or_else(|| "unvalidated".into()),
+                        ),
+                        ("profile", profile_input.clone()),
+                        ("debug directory", debug_location.clone()),
+                        ("compiler", self.compiler.clone()),
+                    ],
+                )?;
+            }
             if unit.specialization {
                 self.report(format!(
                     "specialization {artifact}: {}",
@@ -290,7 +300,7 @@ impl Cache {
                 pending.push((object.clone(), cached));
                 object
             };
-            object_inputs.push((key, object.clone()));
+            object_inputs.push((key, object.clone(), verified_digest));
             objects.push(object);
         }
         toolchain.compile_many(&compile_inputs)?;
@@ -302,7 +312,12 @@ impl Cache {
         }
         let mut object_inputs = object_inputs
             .into_iter()
-            .map(|(key, path)| link_input_digest(&path).map(|digest| (key, digest)))
+            .map(|(key, path, digest)| {
+                digest
+                    .map(Ok)
+                    .unwrap_or_else(|| link_input_digest(&path))
+                    .map(|digest| (key, digest))
+            })
             .collect::<Result<Vec<_>, _>>()?;
         // Snapshot explicit native inputs before linking and hash their exact
         // bytes. Source paths alone never authorize reuse of an old link.
@@ -530,7 +545,7 @@ fn publish_image(output: &Path, image: &Path, import: Option<&Path>) -> Result<(
     result
 }
 
-fn verified(path: &Path) -> bool {
+fn verified_digest(path: &Path) -> Option<String> {
     let _phase = crate::metrics::phase("object_integrity");
     crate::metrics::count("integrity_checks", 1);
     let actual = fingerprint::file_with_bytes(path).map(|(digest, bytes)| {
@@ -543,9 +558,13 @@ fn verified(path: &Path) -> bool {
         crate::metrics::count("integrity_sidecar_bytes", sidecar.len() as u64);
     });
     match (actual, expected) {
-        (Ok(actual), Ok(expected)) => actual == expected,
-        _ => false,
+        (Ok(actual), Ok(expected)) if actual == expected => Some(actual),
+        _ => None,
     }
+}
+
+fn verified(path: &Path) -> bool {
+    verified_digest(path).is_some()
 }
 
 fn link_input_digest(path: &Path) -> Result<String, String> {

@@ -212,3 +212,35 @@ materially account for the multi-second filesystem/toolchain variation above.
 The end-to-end samples and the isolated measurement support only that bounded
 overhead conclusion; they do not establish statistical confidence about build
 latency.
+
+## Verified-hit cache traversal
+
+The object-hit path now computes the content-addressed object key before opening
+diagnostic cache state. A valid object and integrity sidecar yield the object's
+content digest in one pass; the link key consumes that digest directly. Generated
+C and per-object observation files are opened only after an object miss, where
+they are needed to compile and explain the invalidation.
+
+The [focused result](../../benchmarks/reports/ad60e3a3894a3017da5d8e636d7fa85a81c94920bd1f47b45e3922991cc306a2.json)
+uses the same frozen 241-file, 2,491-unit container serializer, variant 4,
+iteration profile, runtime checks, three independently primed persistent caches,
+120-second timeout, and restarted compiler method as the attribution run. The
+compiler SHA-256 is
+`7cf048f9ef7ac382d0c5d37e3f1189bebcf01f79d61570b7abab7428f5994679`.
+All six builds and executable checksum oracles passed.
+
+| Case | Compiler median (range) | Residual median (range) | Reused / compiled |
+| --- | ---: | ---: | ---: |
+| Unchanged | 3.064 s (2.955--4.699) | 0.947 s (0.932--0.994) | 2,491 / 0 |
+| Private edit | 5.641 s (5.594--5.726) | 0.924 s (0.917--0.932) | 2,490 / 1 |
+
+Residual uses the same calculation as the earlier 17.221-second baseline: total
+compiler time minus load, check, C emission, toolchain identity, native compile,
+native link, and cache publication. The 0.947-second unchanged median is a 94.5%
+reduction from that baseline. With no source change, all 2,491 objects reported a
+reused verification digest, no generated-C probe or object-observation load was
+recorded, and link-input hashing covered only the three explicit native inputs.
+Each private edit probed and observed the single missed unit, compiled that one
+object, and reused the other 2,490 verified digests. Short three-sample groups do
+not establish a confidence interval, and frontend checking plus MSVC toolchain
+validation remain outside this cache-path improvement.
