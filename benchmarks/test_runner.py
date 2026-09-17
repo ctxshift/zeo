@@ -106,6 +106,28 @@ class RunnerTests(unittest.TestCase):
         # Encoded 7 and 8 each have three trailing zero bytes; the slot returns both.
         self.assertEqual(runtime.oracle(spec, 7, 1, 4), (7 + 8) * 31**3)
 
+    def test_build_runner_selects_the_requested_native_variant(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixture = root / "fixture"
+            generate.generate("containers", fixture, 1, 1)
+            expected = runtime.oracle({"name": "containers", "modules": 1, "size": 1}, 7, 1, 4)
+            with patch.object(runtime, "native_object", return_value=([], {"exit": 0})), \
+                 patch.object(run, "build", return_value={"exit": 0}), \
+                 patch.object(run, "command", return_value={"exit": 42}) as command:
+                records = run.measure(Path("unused"), fixture, root / "work", ["iteration"],
+                                      1, 1, ["unchanged"], variant=4)
+            self.assertNotIn("failure", records[0])
+            environment = command.call_args.kwargs["env"]
+            self.assertEqual(environment["ZEO_BENCH_VARIANT"], "4")
+            self.assertEqual(environment["ZEO_BENCH_EXPECTED"], str(expected))
+
+    def test_build_runner_can_disable_timing_records(self):
+        with patch.object(run, "command", return_value={"exit": 0, "stderr": ""}) as command:
+            run.build(Path("compiler"), Path("source"), Path("image"), Path("cache"),
+                      "iteration", 1, timings=False)
+        self.assertNotIn("--timings", command.call_args.args[0])
+
     def test_launch_failure_is_a_record(self):
         result = run.command(["zeo-benchmark-nonexistent-command"])
         self.assertIsNone(result["exit"])

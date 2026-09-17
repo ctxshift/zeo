@@ -105,6 +105,8 @@ def observations(report, context=None):
     elif "records" in report and "scale" in report:
         identity = {"source": {k.replace("\\", "/"): v for k, v in report["scale"]["sha256"].items()},
                     "method": report.get("method"), "fixture": report.get("fixture"),
+                    "compiler_timings": report.get("compiler_timings", "on"),
+                    "variant": report.get("variant", 0),
                     "inputs": context or {"unverified_historical_inputs": digest(report)}}
         groups = defaultdict(list)
         for index, sample in enumerate(report["records"]):

@@ -347,6 +347,14 @@ Metric: `edit_to_launch_seconds`. Comparable series: `66793e5e3156`.
 
 ## containers / iteration / private
 
+Metric: `edit_to_launch_seconds`. Comparable series: `0ebcfdde1982`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-09-17T03:58:32Z | [zeo91-containers-timed-20260916](reports/31549a3d0d736b54c6056a05a028fcdc5102a00c2e540fc60cad4d47d233106e.json) | unknown | 3 / 3 | 7.6920 | 7.1447–7.7602 | — |
+
+## containers / iteration / private
+
 Metric: `edit_to_launch_seconds`. Comparable series: `4658c43a9f98`.
 
 | Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
@@ -395,11 +403,27 @@ Metric: `runtime_seconds`. Comparable series: `aadf0ffd4b73`.
 
 ## containers / iteration / unchanged
 
+Metric: `edit_to_launch_seconds`. Comparable series: `2b8a000437eb`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-09-17T04:32:01Z | [zeo91-containers-untimed-20260916](reports/4d5b09289beef1d0eeb7fe7dbcb8825396cf43195679e4081282e8bdf046393d.json) | unknown | 3 / 3 | 5.0341 | 4.4183–7.6570 | — |
+
+## containers / iteration / unchanged
+
 Metric: `edit_to_launch_seconds`. Comparable series: `8299ada77973`.
 
 | Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | 2026-09-16T14:18:05Z | [Atomic buffered cache publication](reports/9186c0747f3caf34a5a708c9258a2c3ac9830af429f88809be6ba5da60ad4008.json) | 7ee802c | 3 / 3 | 20.7044 | 18.0235–20.7344 | — |
+
+## containers / iteration / unchanged
+
+Metric: `edit_to_launch_seconds`. Comparable series: `fb1eafc04e3e`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-09-17T03:58:32Z | [zeo91-containers-timed-20260916](reports/31549a3d0d736b54c6056a05a028fcdc5102a00c2e540fc60cad4d47d233106e.json) | unknown | 3 / 3 | 5.7774 | 4.6864–8.1770 | — |
 
 ## containers / shipping / cold
 

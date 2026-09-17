@@ -16,6 +16,7 @@ INPUTS = {"fixture": {"fixture.json": "edits-one"}, "harness": {"run.py": "timin
 def report(seconds=1.0):
     return {"environment": {"compiler_sha256": "compiler-one", "platform": "test"},
             "scale": {"sha256": {"main.zeo": "source-one"}}, "method": "restarted build",
+            "compiler_timings": "on", "variant": 0,
             "records": [{"profile": "iteration", "scenario": "private", "sample": 0,
                          "edit_to_launch_seconds": seconds}]}
 
@@ -46,6 +47,29 @@ class HistoryTests(unittest.TestCase):
         changed_inputs = copy.deepcopy(INPUTS)
         changed_inputs["fixture"]["fixture.json"] = "different edit"
         self.assertNotEqual(key, history.observations(original, changed_inputs)[0]["comparison_key"])
+
+    def test_build_options_separate_comparison_series(self):
+        original = report()
+        key = history.observations(original, INPUTS)[0]["comparison_key"]
+        legacy = copy.deepcopy(original)
+        legacy.pop("compiler_timings")
+        legacy.pop("variant")
+        self.assertEqual(key, history.observations(legacy, INPUTS)[0]["comparison_key"])
+        changed = copy.deepcopy(original)
+        changed["compiler_timings"] = "off"
+        self.assertNotEqual(key, history.observations(changed, INPUTS)[0]["comparison_key"])
+        changed = copy.deepcopy(original)
+        changed["variant"] = 4
+        self.assertNotEqual(key, history.observations(changed, INPUTS)[0]["comparison_key"])
+
+    def test_wrapper_context_records_selected_build_options(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory)
+            (fixture / "fixture.json").write_text(json.dumps({"name": "fixture"}))
+            context = run_benchmark.input_context([
+                "--fixture", str(fixture), "--variant", "4", "--timings", "off"])
+        self.assertEqual(context["variant"], 4)
+        self.assertEqual(context["compiler_timings"], "off")
 
     def test_preserves_regressions_failures_and_immutable_reports(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -71,10 +71,12 @@ def inventory(directory):
             and path.suffix in {".c", ".obj", ".o", ".exe", ".bin", ".json"}}
 
 
-def build(compiler, source, output, cache, profile, timeout, link_inputs=()):
+def build(compiler, source, output, cache, profile, timeout, link_inputs=(), timings=True):
     args = [str(compiler), "build", str(source), "-o", str(output),
             "--cache-dir", str(cache), "--profile", profile,
-            "--runtime-checks", "on", "--explain", "--timings"]
+            "--runtime-checks", "on", "--explain"]
+    if timings:
+        args.append("--timings")
     for path in link_inputs:
         args.extend(["--link-input", str(path)])
     result = command(args, timeout)
@@ -96,10 +98,12 @@ def apply_edits(source, patches):
         path.write_text(content.replace(patch["before"], patch["after"]), encoding="utf-8")
 
 
-def measure(compiler, fixture, work, profiles, samples, timeout, cases=None):
+def measure(compiler, fixture, work, profiles, samples, timeout, cases=None, variant=0, timings=True):
     spec = json.loads((fixture / "fixture.json").read_text(encoding="utf-8"))
     if any(case not in {"cold", "unchanged", *spec["edits"]} for case in cases or []):
         raise ValueError("unknown edit case for this fixture")
+    if str(variant) not in spec.get("variants", {"0": "default"}):
+        raise ValueError("unknown runtime variant for this fixture")
     records = []
     for profile in profiles:
         for scenario in cases or ["cold", "unchanged", *spec["edits"]]:
@@ -119,17 +123,17 @@ def measure(compiler, fixture, work, profiles, samples, timeout, cases=None):
                         record["failure"] = "native helper build failed or timed out"
                         continue
                     link_inputs = native
-                    runtime_environment = dict(os.environ, ZEO_BENCH_SEED="7", ZEO_BENCH_ROUNDS="1", ZEO_BENCH_VARIANT="0",
-                                               ZEO_BENCH_EXPECTED=str(oracle(spec, 7, 1)))
+                    runtime_environment = dict(os.environ, ZEO_BENCH_SEED="7", ZEO_BENCH_ROUNDS="1", ZEO_BENCH_VARIANT=str(variant),
+                                               ZEO_BENCH_EXPECTED=str(oracle(spec, 7, 1, variant)))
                 if scenario != "cold":
-                    record["prime"] = build(compiler, source, output, cache, profile, timeout, link_inputs)
+                    record["prime"] = build(compiler, source, output, cache, profile, timeout, link_inputs, timings)
                     if record["prime"]["exit"] != 0:
                         record["failure"] = "baseline build failed"
                         continue
                 before = inventory(cache) if cache.exists() else {}
                 apply_edits(source, spec["edits"].get(scenario, []))
                 started = time.perf_counter()
-                record["build"] = build(compiler, source, output, cache, profile, timeout, link_inputs)
+                record["build"] = build(compiler, source, output, cache, profile, timeout, link_inputs, timings)
                 expected_error = spec.get("expected_errors", {}).get(scenario)
                 if expected_error:
                     record["expected_error"] = expected_error
@@ -181,6 +185,10 @@ def main():
     parser.add_argument("--samples", type=int, default=3)
     parser.add_argument("--profiles", nargs="+", default=["debug", "iteration", "shipping"])
     parser.add_argument("--cases", nargs="+")
+    parser.add_argument("--variant", type=int, default=0,
+                        help="runtime variant used by native fixtures (default: 0)")
+    parser.add_argument("--timings", choices=["on", "off"], default="on",
+                        help="enable compiler timing records (default: on)")
     parser.add_argument("--timeout", type=int, default=300)
     parser.add_argument("--notes", required=True, help="background load and measurement conditions")
     args = parser.parse_args()
@@ -190,9 +198,10 @@ def main():
     compiler, fixture = args.compiler.resolve(), args.fixture.resolve()
     report = {"schema": 1, "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
               "environment": environment(compiler, args.notes), "scale": source_scale(fixture),
-              "method": "new compiler process per build; cold means empty Zeo cache, not cold OS cache; implicit checks on"}
+              "method": "new compiler process per build; cold means empty Zeo cache, not cold OS cache; implicit checks on",
+              "compiler_timings": args.timings, "variant": args.variant}
     report["records"] = measure(compiler, fixture, args.output.resolve() / "work", args.profiles,
-                                args.samples, args.timeout, args.cases)
+                                args.samples, args.timeout, args.cases, args.variant, args.timings == "on")
     report["summary"] = summarize(report["records"])
     (args.output / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     return int(any("failure" in record for record in report["records"]))

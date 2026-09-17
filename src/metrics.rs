@@ -63,3 +63,55 @@ pub fn count(name: &'static str, value: u64) {
         }
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::hint::black_box;
+
+    fn traversal_calls(enabled: bool) -> std::time::Duration {
+        start(enabled);
+        let started = Instant::now();
+        for _ in 0..2_491 {
+            for (phase_name, counters) in [
+                ("generated_c_probe", 3),
+                ("observation_load", 3),
+                ("object_integrity", 5),
+                ("link_input_digest", 2),
+            ] {
+                let phase = phase(phase_name);
+                for _ in 0..counters {
+                    count("measurement_overhead_probe", black_box(1));
+                }
+                drop(phase);
+            }
+        }
+        let phase = phase("final_image_publish");
+        for _ in 0..3 {
+            count("measurement_overhead_probe", black_box(1));
+        }
+        drop(phase);
+        let elapsed = started.elapsed();
+        ACTIVE.with_borrow_mut(|slot| *slot = None);
+        elapsed
+    }
+
+    #[test]
+    fn traversal_instrumentation_overhead_is_bounded() {
+        let mut enabled = Vec::new();
+        let mut disabled = Vec::new();
+        for _ in 0..21 {
+            disabled.push(traversal_calls(false));
+            enabled.push(traversal_calls(true));
+        }
+        enabled.sort_unstable();
+        disabled.sort_unstable();
+        let enabled = enabled[enabled.len() / 2];
+        let disabled = disabled[disabled.len() / 2];
+        let overhead = enabled.saturating_sub(disabled);
+        eprintln!(
+            "2,491-unit traversal instrumentation: enabled={enabled:?}, disabled={disabled:?}, overhead={overhead:?}"
+        );
+        assert!(overhead < std::time::Duration::from_millis(100));
+    }
+}

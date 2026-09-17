@@ -13,6 +13,8 @@ def input_context(args):
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--fixture", type=Path, default=benchmark_history.ROOT / "benchmarks/fixtures/build")
     parser.add_argument("--timeout", type=int, default=300)
+    parser.add_argument("--variant", type=int, default=0)
+    parser.add_argument("--timings", choices=("on", "off"), default="on")
     options, _ = parser.parse_known_args(args)
     fixture = options.fixture
     benchmark = benchmark_history.ROOT / "benchmarks"
@@ -21,7 +23,8 @@ def input_context(args):
     harness = [*benchmark.glob("*.py"), *benchmark.glob("*.c"), *benchmark.glob("*.h"), *benchmark.glob("templates/*.zeo")]
     return {"name": json.loads((fixture / "fixture.json").read_text(encoding="utf-8"))["name"],
             "fixture": hashes(fixture.rglob("*"), fixture), "harness": hashes(harness, benchmark),
-            "timeout_seconds": options.timeout}
+            "timeout_seconds": options.timeout, "variant": options.variant,
+            "compiler_timings": options.timings}
 
 
 def main():

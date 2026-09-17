@@ -158,3 +158,57 @@ mise run bench -- --output build/<new-name> --profiles iteration --samples 3 `
 Use the frozen acceptance harness for scale after the focused cache timers and
 hit-path changes show a clear result. Preserve compiler hashes and raw samples so
 the history does not merge incomparable runs.
+
+## Focused warm-cache attribution
+
+The frozen container fixture was measured again with compiler SHA-256
+`e2e92a3a841208c2c704065a3902eac739ed9e8d7d8a33f7972f214b3320a108`.
+The [timed report](../../benchmarks/reports/31549a3d0d736b54c6056a05a028fcdc5102a00c2e540fc60cad4d47d233106e.json)
+retains three independently primed, restarted-compiler samples for only the
+unchanged and private cases. It uses the frozen variant-4 serializer oracle,
+iteration profile, runtime checks on, unchanged source/native inputs, and the
+environment notes in the report. All six samples passed; these observations are
+not confidence intervals.
+
+The unchanged medians below use compiler time, not edit-to-launch time. The
+private ranges are shown separately because one object is rebuilt.
+
+| Operation | Unchanged median | Unchanged range | Private median | Private range |
+| --- | ---: | ---: | ---: | ---: |
+| Generated-C probe | 0.188 s | 0.182--0.193 | 0.234 s | 0.189--0.259 |
+| Observation load | 0.185 s | 0.181--0.188 | 0.242 s | 0.201--0.265 |
+| Object/artifact integrity | 0.378 s | 0.376--0.387 | 0.433 s | 0.359--0.475 |
+| Link-input digest | 0.166 s | 0.160--0.167 | 0.205 s | 0.196--0.208 |
+| Final-image publication | 0.400 s | 0.011--1.424 | 0.011 s | 0.010--0.011 |
+| Compiler total | 5.221 s | 4.099--7.565 | 7.114 s | 6.599--7.151 |
+
+Each unchanged build probed 2,491 generated-C files (70,708,596 bytes), loaded
+2,493 observation records (1,558,208 bytes), verified 2,493 cached artifacts
+(65,568,271 content bytes plus 159,552 sidecar bytes), and digested 2,494 link
+inputs (34,332,173 bytes). All 2,491 native objects were reused. The final-image
+phase read and published one 4,071,424-byte executable. The final publication
+outliers and the remaining uninstrumented total need more samples before they
+can be treated as stable costs.
+
+The matching [untimed report](../../benchmarks/reports/4d5b09289beef1d0eeb7fe7dbcb8825396cf43195679e4081282e8bdf046393d.json)
+uses the same compiler, fixture, profile, checks, native inputs, serializer oracle,
+and immediate-prime/restarted-compiler method. Its three compiler times are
+7.059, 3.805, and 4.457 seconds, versus 4.099, 7.565, and 5.221 seconds with
+timings enabled. The medians differ by 0.764 seconds, but the ranges overlap and
+the separately validated MSVC closure changed between attempted interleaved
+runs, so these short groups do not isolate instrumentation overhead.
+
+The bookkeeping itself was therefore measured directly in release mode with
+the same phase/counter call pattern used by 2,491 units:
+
+```powershell
+mise run test -- --release traversal_instrumentation_overhead_is_bounded -- --nocapture
+```
+
+Across 21 alternating in-process trials, the median disabled path took 78.8
+microseconds and the enabled path took 1.0293 milliseconds, for 950.5 microseconds
+of overhead. That is under 0.02% of the 5.221-second timed median and cannot
+materially account for the multi-second filesystem/toolchain variation above.
+The end-to-end samples and the isolated measurement support only that bounded
+overhead conclusion; they do not establish statistical confidence about build
+latency.

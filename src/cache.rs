@@ -134,10 +134,18 @@ impl Cache {
             .root
             .join("observed")
             .join(format!("{}.json", fingerprint::bytes(item.as_bytes())));
-        let previous: std::collections::BTreeMap<String, String> = std::fs::read(&path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        let previous: std::collections::BTreeMap<String, String> = {
+            let _phase = crate::metrics::phase("observation_load");
+            crate::metrics::count("observation_loads", 1);
+            match std::fs::read(&path) {
+                Ok(bytes) => {
+                    crate::metrics::count("observation_files", 1);
+                    crate::metrics::count("observation_bytes", bytes.len() as u64);
+                    serde_json::from_slice(&bytes).unwrap_or_default()
+                }
+                Err(_) => Default::default(),
+            }
+        };
         let current: std::collections::BTreeMap<_, _> = inputs.iter().cloned().collect();
         if previous.len() == current.len()
             && current
@@ -211,7 +219,19 @@ impl Cache {
                 .root
                 .join("generated")
                 .join(format!("{}.c", project::symbol(artifact)));
-            if std::fs::read(&c_path).ok().as_deref() == Some(unit.code.as_bytes()) {
+            let generated_matches = {
+                let _phase = crate::metrics::phase("generated_c_probe");
+                crate::metrics::count("generated_c_probes", 1);
+                match std::fs::read(&c_path) {
+                    Ok(bytes) => {
+                        crate::metrics::count("generated_c_files", 1);
+                        crate::metrics::count("generated_c_bytes", bytes.len() as u64);
+                        bytes == unit.code.as_bytes()
+                    }
+                    Err(_) => false,
+                }
+            };
+            if generated_matches {
                 self.report(format!(
                     "C {}: reused; regenerated contents match",
                     artifact
@@ -282,7 +302,7 @@ impl Cache {
         }
         let mut object_inputs = object_inputs
             .into_iter()
-            .map(|(key, path)| fingerprint::file(&path).map(|digest| (key, digest)))
+            .map(|(key, path)| link_input_digest(&path).map(|digest| (key, digest)))
             .collect::<Result<Vec<_>, _>>()?;
         // Snapshot explicit native inputs before linking and hash their exact
         // bytes. Source paths alone never authorize reuse of an old link.
@@ -304,18 +324,25 @@ impl Cache {
             {
                 return Err("static-library builds accept object link inputs; link dependent libraries into the consuming image".into());
             }
-            let bytes = std::fs::read(input).map_err(|e| format!("{}: {e}", input.display()))?;
-            if matches!(extension.as_str(), "lib" | "a") && !bytes.starts_with(b"!<arch>\n") {
-                return Err("native archives must be regular self-contained archives; thin archives and linker scripts are unsupported".into());
-            }
-            if matches!(extension.as_str(), "obj" | "o")
-                && !(bytes.starts_with(b"\x7fELF")
-                    || bytes.starts_with(&[0x64, 0x86])
-                    || bytes.starts_with(&[0, 0, 0xff, 0xff]))
-            {
-                return Err("native objects must be ELF or x64 COFF objects; linker scripts are unsupported".into());
-            }
-            let digest = fingerprint::bytes(&bytes);
+            let (bytes, digest) = {
+                let _phase = crate::metrics::phase("link_input_digest");
+                let bytes =
+                    std::fs::read(input).map_err(|e| format!("{}: {e}", input.display()))?;
+                crate::metrics::count("link_input_files", 1);
+                crate::metrics::count("link_input_bytes", bytes.len() as u64);
+                if matches!(extension.as_str(), "lib" | "a") && !bytes.starts_with(b"!<arch>\n") {
+                    return Err("native archives must be regular self-contained archives; thin archives and linker scripts are unsupported".into());
+                }
+                if matches!(extension.as_str(), "obj" | "o")
+                    && !(bytes.starts_with(b"\x7fELF")
+                        || bytes.starts_with(&[0x64, 0x86])
+                        || bytes.starts_with(&[0, 0, 0xff, 0xff]))
+                {
+                    return Err("native objects must be ELF or x64 COFF objects; linker scripts are unsupported".into());
+                }
+                let digest = fingerprint::bytes(&bytes);
+                (bytes, digest)
+            };
             let snapshot = scratch.0.join(format!("foreign-{index}.{extension}"));
             std::fs::write(&snapshot, bytes).map_err(|e| e.to_string())?;
             object_inputs.push((format!("{}", input.display()), digest.clone()));
@@ -462,7 +489,11 @@ impl Cache {
 }
 
 fn publish_image(output: &Path, image: &Path, import: Option<&Path>) -> Result<(), String> {
+    let _phase = crate::metrics::phase("final_image_publish");
+    crate::metrics::count("final_image_publications", 1);
     let bytes = std::fs::read(image).map_err(|e| e.to_string())?;
+    crate::metrics::count("final_image_files", 1);
+    crate::metrics::count("final_image_bytes", bytes.len() as u64);
     let permissions = std::fs::metadata(image)
         .map_err(|e| e.to_string())?
         .permissions();
@@ -473,10 +504,10 @@ fn publish_image(output: &Path, image: &Path, import: Option<&Path>) -> Result<(
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(error.to_string()),
         };
-        publish(
-            &destination,
-            &std::fs::read(import).map_err(|e| e.to_string())?,
-        )?;
+        let import = std::fs::read(import).map_err(|e| e.to_string())?;
+        crate::metrics::count("final_image_files", 1);
+        crate::metrics::count("final_image_bytes", import.len() as u64);
+        publish(&destination, &import)?;
         previous
     } else {
         None
@@ -500,13 +531,30 @@ fn publish_image(output: &Path, image: &Path, import: Option<&Path>) -> Result<(
 }
 
 fn verified(path: &Path) -> bool {
-    match (
-        fingerprint::file(path),
-        std::fs::read_to_string(integrity_path(path)),
-    ) {
+    let _phase = crate::metrics::phase("object_integrity");
+    crate::metrics::count("integrity_checks", 1);
+    let actual = fingerprint::file_with_bytes(path).map(|(digest, bytes)| {
+        crate::metrics::count("integrity_content_files", 1);
+        crate::metrics::count("integrity_content_bytes", bytes);
+        digest
+    });
+    let expected = std::fs::read_to_string(integrity_path(path)).inspect(|sidecar| {
+        crate::metrics::count("integrity_sidecar_files", 1);
+        crate::metrics::count("integrity_sidecar_bytes", sidecar.len() as u64);
+    });
+    match (actual, expected) {
         (Ok(actual), Ok(expected)) => actual == expected,
         _ => false,
     }
+}
+
+fn link_input_digest(path: &Path) -> Result<String, String> {
+    let _phase = crate::metrics::phase("link_input_digest");
+    fingerprint::file_with_bytes(path).map(|(digest, bytes)| {
+        crate::metrics::count("link_input_files", 1);
+        crate::metrics::count("link_input_bytes", bytes);
+        digest
+    })
 }
 
 fn integrity_path(path: &Path) -> PathBuf {

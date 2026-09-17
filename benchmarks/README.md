@@ -62,16 +62,17 @@ checkout revision separately from the measured executable's hash; it does not
 claim that an arbitrary prebuilt executable came from that checkout.
 
 Comparable series require matching source, fixture/harness inputs where recorded,
-native environment, profile, scenario and timing definition. Raw samples and
-failures remain available, including regressions. Cold compiler duration and
-edit-to-launch duration are distinct metrics. Check environment notes and sample
-counts before interpreting a downward trend; these short runs do not establish
-statistical confidence.
+native environment, selected native variant, compiler timing mode, profile,
+scenario and timing definition. Raw samples and failures remain available,
+including regressions. Cold compiler duration and edit-to-launch duration are
+distinct metrics. Check environment notes and sample counts before interpreting
+a downward trend; these short runs do not establish statistical confidence.
 
 New small-fixture runs capture fixture edits, native helpers, harness hashes and
-timeout settings before measurement. Older small-fixture reports without that
-metadata stay in separate series. History entries are logically append-only;
-atomic file replacement preserves earlier entries if a write is interrupted.
+timeout, variant, and compiler timing settings before measurement. Older
+small-fixture reports without that metadata stay in separate series. History
+entries are logically append-only; atomic file replacement preserves earlier
+entries if a write is interrupted.
 An operating-system lock prevents simultaneous writers and releases on process
 exit. Ctrl+C preserves available checkpoint reports as partial runs; a forced
 kill may require the explicit `record --partial` command above.
@@ -91,6 +92,14 @@ assembly. `fingerprint_paths` counts entries across both validation passes.
 `cache_publish` measures temporary-file writes and atomic replacement of
 rebuildable cache entries; the checking portion is included in `check`.
 Native compilation time is wall time for the MSVC batch, not summed worker time.
+Warm-cache traversal is split into `generated_c_probe`, `observation_load`,
+`object_integrity`, `link_input_digest`, and `final_image_publish`.
+`observation_load` can overlap `check`, and `object_integrity` covers both native
+objects and linked artifacts. `cache_publish` remains nested inside operations
+that publish cache entries. All phase durations are inclusive and accumulated
+across calls, so overlapping phases must not be summed. Their counters report
+successful files and bytes already read, plus calls where a missing file is a
+normal cache miss; instrumentation performs no additional filesystem reads.
 
 Artifact changes describe content hashes, while compiler counters/explanations
 describe work performed. Identical output bytes do not prove that compilation
