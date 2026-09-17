@@ -1,6 +1,7 @@
 [tools]
 # Keep the Rust version and components in sync with rust-toolchain.toml.
 rust = { version = "1.91.1", profile = "minimal", components = ["rustfmt", "clippy"] }
+go = "1.27.0"
 "github:ctxshift/bees" = "0.4.0"
 node = "25.6.1"
 
@@ -49,6 +50,12 @@ run_windows = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/with-
 [tasks."bench:history"]
 description = "Record an existing benchmark report or render timing history"
 run = "python scripts/benchmark_history.py"
+
+[tasks."bench:build-equivalence"]
+description = "Measure matched Zeo, Rust and Go build graphs on Windows"
+depends = ["build:release"]
+run = "python benchmarks/build_equivalence.py run --compiler target/release/zeo"
+run_windows = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/with-msvc.ps1 python benchmarks/build_equivalence.py run --compiler target/release/zeo.exe"
 
 [tasks.toolchain]
 description = "Run a command with the native C toolchain configured"

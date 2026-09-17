@@ -141,11 +141,12 @@ switch, so report its ordinary optimized binary again and label the asymmetry; a
 separate all-language PGO experiment is only valid after representative profiles
 and matching policy exist. Do not mix native-CPU tuning into the portable baseline.
 
-## Proposed Windows build and run commands
+## Windows runtime build and run commands
 
-These commands assume a future `benchmarks/equivalence/` fixture with generated
-`zeo/`, `rust/`, and `go/` directories and a common `run.py`. They are the target
-workflow, not commands supported by the current checkout yet.
+These commands remain the proposed workflow for the separate runtime-equivalence
+fixture. The repository now has a different, implemented
+[matched build corpus](../../benchmarks/build-equivalence.md) for compiler latency;
+do not substitute its multi-package result for this one-engine runtime study.
 
 From an ordinary PowerShell in the repository root:
 
@@ -184,9 +185,8 @@ go env GOOS GOARCH GOAMD64 GOEXPERIMENT
 mise run toolchain -- cl
 ```
 
-The Go toolchain is not pinned in the current `.mise.toml`; add a pin before
-producing a committed baseline. Do not silently use whatever `go` happens to be
-on `PATH`.
+The repository pins Go 1.27.0 in `.mise.toml`. Use that mise-provided tool; do not
+silently use another `go` from `PATH`.
 
 The runner should launch in rotating order (`Zeo, Rust, Go`; then `Rust, Go, Zeo`;
 then `Go, Zeo, Rust`) to spread thermal and background-load drift. Use one process
@@ -218,13 +218,15 @@ repository's existing policy that raw failures remain visible and that short
 sample sets do not imply statistical confidence
 ([benchmark method](../../benchmarks/README.md)).
 
-Compilation measurements belong in a separate report. Zeo's generated C/MSVC
+Compilation measurements belong in a separate report. The implemented
+[build-equivalence corpus](../../benchmarks/build-equivalence.md) now supplies a
+hashed 129-node graph, matched edit scenarios, isolated language caches, restarted
+commands, and a Windows baseline. Zeo's generated C/MSVC
 pipeline, Cargo/rustc, and Go's package cache have different units and cache
 models. Comparing a two-file Rust or Go program with Zeo's 1,000-file compilation
 corpus would not explain Zeo's Windows bottleneck. Continue using Zeo's phase and
-artifact timings for build optimization; only add cross-language clean/warm build
-times after source-graph shape, cache state, output, and timing boundaries are
-specified separately.
+artifact timings for build optimization. Keep the matched build report separate
+from this runtime-equivalence design.
 
 ## Main validity traps
 
