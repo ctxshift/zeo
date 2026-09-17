@@ -195,7 +195,15 @@ fn reports_warm_cache_traversal_without_changing_the_image() {
     let (warm, timed_image, untimed_image) = warm_cache_metrics("ambient", false);
     if warm["counts"]["reused_objects"].as_u64() == Some(1) {
         assert_verified_object_hit(&warm);
-        assert_eq!(timed_image, untimed_image);
+        if warm["counts"]["reused_links"].as_u64() == Some(1) {
+            assert_eq!(timed_image, untimed_image);
+        } else {
+            // Some supported MSVC releases accept LINKREPROFULLPATHRSP but
+            // report only explicit objects, omitting default libraries. Zeo
+            // still reuses the validated object closure, but conservatively
+            // relinks instead of claiming an incomplete image closure.
+            assert_eq!(warm["counts"]["links"], 1);
+        }
     } else {
         assert_unvalidated_toolchain_fallback(&warm);
     }

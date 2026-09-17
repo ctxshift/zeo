@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 
-const OBJECT_KEY_SCHEMA: &str = "zeo-native-object-v2";
-const LINK_KEY_SCHEMA: &str = "zeo-native-link-v3";
+const OBJECT_KEY_SCHEMA: &str = "zeo-native-object-v3";
+const LINK_KEY_SCHEMA: &str = "zeo-native-link-v4";
 
 pub struct Cache {
     pub root: PathBuf,
@@ -37,7 +37,15 @@ impl Cache {
             .map_err(|e| e.to_string())?;
         lock.lock()
             .map_err(|e| format!("cannot lock build cache: {e}"))?;
-        for directory in ["checked", "generated", "objects", "links", "observed"] {
+        for directory in [
+            "checked",
+            "generated",
+            "objects",
+            "links",
+            "observed",
+            "object-closures",
+            "link-closures",
+        ] {
             std::fs::create_dir_all(root.join(directory)).map_err(|e| e.to_string())?;
         }
         Ok(Self {
@@ -204,8 +212,8 @@ impl Cache {
         } else {
             String::new()
         };
-        let identity = toolchain.fingerprint()?;
-        if identity.is_none() {
+        let context = toolchain.context()?;
+        if context.is_none() {
             self.report("toolchain: native reuse disabled; toolchain closure is not validated for this driver/environment");
         }
         let scratch = self.root.join(format!("work-{}", std::process::id()));
@@ -213,25 +221,63 @@ impl Cache {
         let scratch = crate::Scratch(scratch);
         let mut objects = Vec::new();
         let mut pending = Vec::new();
+        let mut pending_closures = Vec::new();
         let mut object_inputs = Vec::new();
         let mut compile_inputs = Vec::new();
         let mut compiled_artifacts = Vec::new();
-        for unit in units {
+        let mut captured_compile_closures = Vec::new();
+        let closure_candidates = units
+            .iter()
+            .map(|unit| {
+                let base_key = fingerprint::bytes(
+                    &serde_json::to_vec(&(
+                        OBJECT_KEY_SCHEMA,
+                        context.as_ref().map(|context| context.compile_identity()),
+                        &unit.code,
+                        profile,
+                        kind,
+                        &debug_location,
+                        "C11-profile-v1",
+                    ))
+                    .map_err(|e| e.to_string())?,
+                );
+                let closure_path = self
+                    .root
+                    .join("object-closures")
+                    .join(format!("{base_key}.json"));
+                let closure = context.as_ref().and_then(|_| load_closure(&closure_path));
+                Ok((base_key, closure_path, closure))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let loaded = closure_candidates
+            .iter()
+            .filter_map(|(_, _, closure)| closure.clone())
+            .collect::<Vec<_>>();
+        let mut identities = if let Some(context) = &context {
+            toolchain.validate_closures(context, &loaded)?.into_iter()
+        } else {
+            Vec::new().into_iter()
+        };
+        for (unit, (base_key, closure_path, closure)) in units.iter().zip(closure_candidates) {
             let artifact = &unit.identity;
-            let key = fingerprint::bytes(
-                &serde_json::to_vec(&(
-                    OBJECT_KEY_SCHEMA,
-                    &identity,
-                    &unit.code,
-                    profile,
-                    kind,
-                    &debug_location,
-                    "C11-profile-v1",
-                ))
-                .map_err(|e| e.to_string())?,
+            let validated_closure = closure.and_then(|closure| {
+                identities
+                    .next()
+                    .flatten()
+                    .map(|identity| (closure, identity))
+            });
+            let key = validated_closure.as_ref().map_or_else(
+                || base_key.clone(),
+                |(_, closure)| {
+                    fingerprint::bytes(
+                        &serde_json::to_vec(&(OBJECT_KEY_SCHEMA, &base_key, closure)).unwrap(),
+                    )
+                },
             );
             let cached = self.root.join("objects").join(format!("{key}.obj"));
-            let verified_digest = identity.as_ref().and_then(|_| verified_digest(&cached));
+            let verified_digest = validated_closure
+                .as_ref()
+                .and_then(|_| verified_digest(&cached));
             let reused = verified_digest.is_some();
             let c_path = self
                 .root
@@ -275,7 +321,10 @@ impl Cache {
                         ("generated C", fingerprint::bytes(unit.code.as_bytes())),
                         (
                             "toolchain",
-                            identity.clone().unwrap_or_else(|| "unvalidated".into()),
+                            context
+                                .as_ref()
+                                .map(|context| context.compile_identity().to_owned())
+                                .unwrap_or_else(|| "unvalidated".into()),
                         ),
                         ("profile", profile_input.clone()),
                         ("artifact kind", format!("{kind:?}")),
@@ -299,15 +348,47 @@ impl Cache {
             } else {
                 let object = scratch.0.join(format!("{}.obj", project::symbol(artifact)));
                 compile_inputs.push((c_path, object.clone()));
-                compiled_artifacts.push(artifact);
-                pending.push((object.clone(), cached));
+                compiled_artifacts.push((artifact, base_key, closure_path));
                 object
             };
             object_inputs.push((key, object.clone(), verified_digest));
             objects.push(object);
         }
-        toolchain.compile_many(&compile_inputs)?;
-        for artifact in compiled_artifacts {
+        let captured = toolchain.compile_many(&compile_inputs, context.as_ref())?;
+        for (((artifact, base_key, closure_path), dependency), object_input) in
+            compiled_artifacts.into_iter().zip(captured).zip(
+                object_inputs
+                    .iter_mut()
+                    .filter(|(_, _, digest)| digest.is_none()),
+            )
+        {
+            let closure_identity = match (&context, dependency) {
+                (Some(context), Some(dependency)) => {
+                    let identity = toolchain
+                        .closure_identity(context, &dependency)?
+                        .ok_or("captured compiler dependencies failed validation")?;
+                    pending_closures.push((
+                        closure_path,
+                        serde_json::to_vec(&dependency).map_err(|e| e.to_string())?,
+                    ));
+                    captured_compile_closures.push(dependency);
+                    Some(identity)
+                }
+                _ => None,
+            };
+            if context.is_some() && closure_identity.is_none() {
+                self.report("object: MSVC dependency capture incomplete; native reuse disabled for this compilation");
+            }
+            let key = closure_identity.map_or(base_key.clone(), |closure| {
+                fingerprint::bytes(
+                    &serde_json::to_vec(&(OBJECT_KEY_SCHEMA, &base_key, closure)).unwrap(),
+                )
+            });
+            object_input.0 = key.clone();
+            pending.push((
+                object_input.1.clone(),
+                self.root.join("objects").join(format!("{key}.obj")),
+            ));
             self.report(format!(
                 "object {}: compiled; C/toolchain inputs changed or object missing/invalid",
                 artifact
@@ -390,22 +471,24 @@ impl Cache {
                 ),
                 (
                     "toolchain",
-                    identity.clone().unwrap_or_else(|| "unvalidated".into()),
+                    context
+                        .as_ref()
+                        .map(|context| {
+                            context
+                                .link_identity(kind == crate::config::ArtifactKind::StaticLibrary)
+                                .to_owned()
+                        })
+                        .unwrap_or_else(|| "unvalidated".into()),
                 ),
                 ("debug directory", debug_location.clone()),
             ],
         )?;
-        // Foreign objects can carry linker directives for dependencies that are
-        // absent from their bytes. Archive creation does not resolve them, but
-        // an executable/shared link must rerun until that closure is modeled.
-        let reusable_link = identity.is_some()
-            && (link_inputs.is_empty() || kind == crate::config::ArtifactKind::StaticLibrary);
-        if !reusable_link && !link_inputs.is_empty() {
-            self.report("link: native inputs supplied; final-image reuse disabled until their transitive linker dependencies are validated");
-        }
+        let archive = kind == crate::config::ArtifactKind::StaticLibrary;
         let link_inputs = serde_json::to_vec(&(
             LINK_KEY_SCHEMA,
-            &identity,
+            context
+                .as_ref()
+                .map(|context| context.link_identity(archive)),
             object_inputs,
             profile,
             kind,
@@ -417,25 +500,25 @@ impl Cache {
             &debug_location,
         ))
         .map_err(|e| e.to_string())?;
-        let link_key = fingerprint::bytes(&link_inputs);
-        publish_cached(
-            &self.root.join("links").join(format!("{link_key}.json")),
-            &link_inputs,
-        )?;
+        let base_link_key = fingerprint::bytes(&link_inputs);
+        // The supported linker capture cannot prove complete implicit inputs,
+        // so executable and DLL cache hits are disabled. Static archives are
+        // reusable from their exact objects and archive-tool identity.
+        let reusable_link = context.is_some() && archive;
         let linked = self
             .root
             .join("links")
-            .join(format!("{link_key}.{}", kind.extension()));
+            .join(format!("{base_link_key}.{}", kind.extension()));
         let debug = linked.with_extension("pdb");
         let import_library = linked.with_extension("lib");
-        let executable = if reusable_link
+        let (executable, import_library) = if reusable_link
             && verified(&linked)
             && (!toolchain.separate_debug() || verified(&debug))
             && (!toolchain.import_library() || verified(&import_library))
         {
             self.report("link: reused; object/toolchain inputs and executable integrity match");
             crate::metrics::count("reused_links", 1);
-            linked.clone()
+            (linked.clone(), import_library)
         } else {
             if !verified(&linked) {
                 self.report("link: executable missing or failed integrity verification");
@@ -452,10 +535,21 @@ impl Cache {
             } else {
                 scratch.0.join(format!("program.{}", kind.extension()))
             };
-            toolchain.link(&objects, &executable, &debug)?;
+            toolchain.link(&objects, &executable, &debug, context.as_ref())?;
+            if context.is_some() && !archive {
+                self.report(
+                    "link: MSVC dependency capture incomplete; final-image cache unavailable",
+                );
+            }
             self.report(
                 "link: linked; object/toolchain inputs changed or executable missing/invalid",
             );
+            let linked = self
+                .root
+                .join("links")
+                .join(format!("{base_link_key}.{}", kind.extension()));
+            let debug = linked.with_extension("pdb");
+            let import_library = linked.with_extension("lib");
             pending.push((executable.clone(), linked));
             if toolchain.separate_debug() {
                 pending.push((executable.with_extension("pdb"), debug));
@@ -463,12 +557,30 @@ impl Cache {
             if toolchain.import_library() {
                 pending.push((executable.with_extension("lib"), import_library.clone()));
             }
-            executable
+            pending_closures.push((
+                self.root
+                    .join("links")
+                    .join(format!("{base_link_key}.json")),
+                link_inputs.clone(),
+            ));
+            (executable, import_library)
         };
-        // Tool files can change while a compiler runs. Do not publish candidates
-        // from such a build under the pre-build toolchain fingerprint.
-        if identity.is_some() && toolchain.fingerprint()? != identity {
-            return Err("C toolchain inputs changed during the build; retry".into());
+        // Newly captured compiler dependencies are replayed after native work
+        // before their objects are published. Reused objects were validated
+        // before selection; the link consumes their fixed bytes, not headers.
+        // Tool components and explicit external link inputs are rechecked for
+        // every newly linked candidate below.
+        if let Some(context) = &context {
+            if toolchain
+                .validate_closures(context, &captured_compile_closures)?
+                .into_iter()
+                .any(|identity| identity.is_none())
+            {
+                return Err("C compiler dependencies changed during the build; retry".into());
+            }
+            if !toolchain.validate_context(context)? {
+                return Err("C toolchain inputs changed during the build; retry".into());
+            }
         }
         for (path, digest) in foreign_inputs {
             if fingerprint::file(path)? != digest {
@@ -491,6 +603,9 @@ impl Cache {
                 &integrity_path(&destination),
                 fingerprint::bytes(&bytes).as_bytes(),
             )?;
+        }
+        for (path, bytes) in pending_closures {
+            publish_cached(&path, &bytes)?;
         }
         // Publish next to the requested output so the final rename stays on the
         // same filesystem, even when the cache lives on another volume.
@@ -545,6 +660,12 @@ fn publish_image(output: &Path, image: &Path, import: Option<&Path>) -> Result<(
         }
     }
     result
+}
+
+fn load_closure(path: &Path) -> Option<crate::toolchain::DependencyClosure> {
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
 }
 
 fn verified_digest(path: &Path) -> Option<String> {

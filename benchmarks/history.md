@@ -55,6 +55,38 @@ Metric: `edit_to_launch_seconds`. Comparable series: `ae1303f22c42`.
 | 2026-09-17T06:31:44Z | [zeo93-after-cross-revision](reports/bb007d501edf8999b546921a41ba6d62ba78e84e2b19fad947d23c90a8d010b8.json) | unknown | 3 / 3 | 0.7045 | 0.7010–0.8167 | -29.0% |
 | 2026-09-17T06:34:47Z | [zeo93-after-final-cross-revision](reports/be56f82f4aa06976101e46a401edca4a75bd5c1a7da3f8202ea382708bc6186b.json) | unknown | 3 / 3 | 0.7102 | 0.7099–0.8282 | +0.8% |
 
+## build / iteration / unchanged
+
+Metric: `edit_to_launch_seconds`. Comparable series: `b927742cca95`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-09-17T13:54:40Z | [zeo94-baseline-6963cf8e](reports/89011839cdefc0196c2514d617f5b34a846c286b390981fd4e9efef1a2e6f8f8.json) | unknown | 3 / 3 | 0.6835 | 0.6669–0.8663 | — |
+| 2026-09-17T14:11:16Z | [zeo94-closure-final](reports/e85626dabee18ea86df50ddcd57b842a9468f448b16fb4b5a18c8700fd4d0a51.json) | unknown | 3 / 3 | 0.3307 | 0.3305–0.3491 | -51.6% |
+| 2026-09-17T14:14:29Z | [zeo94-closure-qualified](reports/0f66bc614d58921acc9ee8a0bc5a5ee3961130df4cd15e271fb272c4433802ea.json) | unknown | 3 / 3 | 0.3432 | 0.3206–0.3466 | +3.8% |
+| 2026-09-17T14:40:23Z | [zeo94-closure-repaired](reports/0181ba078906f89866bdded9a0018043b73960006e80241b4ad44490b4d2f1c2.json) | unknown | 3 / 3 | 0.3731 | 0.3712–0.3821 | +8.7% |
+| 2026-09-17T14:48:52Z | [zeo94-closure-final-repair](reports/c8121a706d463674f7e05fdd84f95aac93a040c00aa928133caf17c0ddaae12e.json) | unknown | 3 / 3 | 0.3946 | 0.3913–0.3988 | +5.8% |
+| 2026-09-17T15:03:26Z | [zeo94-closure-lexical-repair](reports/d28b83cd46180bea4ca65d77b3f576f6439c2ed1a301c94cdd10ddc90e95d790.json) | unknown | 3 / 3 | 0.4185 | 0.3721–0.4798 | +6.1% |
+| 2026-09-17T15:12:00Z | [zeo94-closure-resolution-fallback](reports/d38c24fc75b8d0468eb8500b6804d4f78ea4ded5c57f73b8e29ba694d1930521.json) | unknown | 3 / 3 | 0.5942 | 0.5933–0.6060 | +42.0% |
+| 2026-09-17T15:15:10Z | [zeo94-closure-resolution-final](reports/37a64bfe53f796aa2a3bee3b6f57f9671145f8ddeef3d19a81ec1fae63660960.json) | unknown | 3 / 3 | 0.4269 | 0.4200–0.4385 | -28.2% |
+| 2026-09-17T15:26:14Z | [zeo94-closure-literal-proof](reports/230156581e4e8797d887055ee10a088abe7a293d1f1b34f283f7866f1196c6e0.json) | unknown | 3 / 3 | 0.5944 | 0.5893–0.5971 | +39.3% |
+| 2026-09-17T15:27:33Z | [zeo94-closure-diagnostic](reports/901557562074a2d844dce76096f422496c280b7ea1e34d190d6ed082790e1668.json) | unknown | 1 / 1 | 0.5862 | 0.5862–0.5862 | -1.4% |
+| 2026-09-17T15:28:31Z | [zeo94-closure-diagnostic-2](reports/eaf84e64a92085482be8aa3c25603b2199047bebba5ec4b12b186efbc2d5e4f9.json) | unknown | 1 / 1 | 0.6081 | 0.6081–0.6081 | +3.7% |
+| 2026-09-17T15:38:37Z | [zeo94-closure-active-probe](reports/fb52f02744bced778759b98066d4de4cc7713581e1b84a97f167972cb5ca7b46.json) | unknown | 1 / 1 | 0.4395 | 0.4395–0.4395 | -27.7% |
+| 2026-09-17T15:42:36Z | [zeo94-closure-active-final](reports/3662354d99651189a5d399ed3d5cbac117114539ed74501f1d77aa2ba278d429.json) | unknown | 3 / 3 | 0.3874 | 0.3852–0.3942 | -11.8% |
+| 2026-09-17T15:48:58Z | [zeo94-closure-active-final-r2](reports/fd1fade4c03bb7abc3743be5721920588b2d48102bd69972fcff06e98ad948da.json) | unknown | 3 / 3 | 0.4009 | 0.3852–0.4095 | +3.5% |
+| 2026-09-17T16:02:06Z | [zeo94-site-binding-probe](reports/ef47838c9f1218ca5384a52d1aa7f637f3321124f30c81b37855413ace65d5ea.json) | unknown | 1 / 1 | 0.6522 | 0.6522–0.6522 | +62.7% |
+| 2026-09-17T16:03:04Z | [zeo94-site-binding-diagnostic](reports/762fc8a1539a8ef4bc78a0074e1e122bce5434840966ee58e62cdd8c50968056.json) | unknown | 1 / 1 | 0.6720 | 0.6720–0.6720 | +3.0% |
+| 2026-09-17T16:06:46Z | [zeo94-site-binding-green-probe](reports/e38d6587bf1845485df928ae22c0fc730bd1b2d8e63a13d4cb398783f23c7081.json) | unknown | 1 / 1 | 0.7078 | 0.7078–0.7078 | +5.3% |
+| 2026-09-17T16:15:47Z | [zeo94-site-binding-final](reports/2e1a3451c9a7c9aca7f8f2627cc1e651da161c21e7ad3bb54f3f2ef6ba169268.json) | unknown | 3 / 3 | 0.3815 | 0.3769–0.4967 | -46.1% |
+| 2026-09-17T16:27:22Z | [zeo94-sixth-probe](reports/4e194f6a9ab2bad7d483e32607778d60d8ce1000d61c7afcc6875af2fa174bb4.json) | unknown | 1 / 1 | 0.7334 | 0.7334–0.7334 | +92.2% |
+| 2026-09-17T16:38:05Z | [zeo94-sixth-green-probe](reports/e847fcb8c69deaf25b9a99cfea89e8a0319f758c082d86657539cf53f72d434c.json) | unknown | 1 / 1 | 0.3997 | 0.3997–0.3997 | -45.5% |
+| 2026-09-17T16:41:56Z | [zeo94-sixth-final](reports/14d565fc2ae59a7d100861abfb3b4262cca6ba01371730f72f801002aaa554a3.json) | unknown | 3 / 3 | 0.4996 | 0.4063–0.5512 | +25.0% |
+| 2026-09-17T17:00:02Z | [zeo94-seventh-final](reports/3365d692e560127b76e2eebd01c94c008bb73ed5b37d2ba89fe37fa49ced47ba.json) | unknown | 3 / 3 | 0.7853 | 0.7500–0.8973 | +57.2% |
+| 2026-09-17T17:03:08Z | [zeo94-seventh-final-green](reports/a2c1d41d7d8677d4c9cf6093f14bf10fe174b14b165ee5f5759a1e4ce227439d.json) | unknown | 3 / 3 | 0.4600 | 0.4385–0.4673 | -41.4% |
+| 2026-09-17T17:50:01Z | [zeo94-transcript-final](reports/35a2e2a62d4a76dcce2d3f8eb1a9d9d06e170bc3cfdda6246b7365942db9b385.json) | unknown | 3 / 3 | 0.4373 | 0.4201–0.4581 | -4.9% |
+| 2026-09-17T18:02:22Z | [zeo94-ninth-final](reports/e76216fc5902604f9d964ea56abc9de7f2bbaa306192fca6977fd3af451eb50e.json) | unknown | 3 / 3 | 0.5247 | 0.5127–0.5319 | +20.0% |
+
 ## build fixture (2 files) / debug / cold
 
 Metric: `edit_to_launch_seconds`. Comparable series: `be76c2a5aaf3`.

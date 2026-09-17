@@ -278,3 +278,45 @@ phase counters, environment details, and failures are preserved in the
 [baseline](../../benchmarks/reports/114b2d0d2aaa87d850191ced6afe0970d63d046ff4599c1f506d79abb54b553a.json)
 and [changed](../../benchmarks/reports/be56f82f4aa06976101e46a401edca4a75bd5c1a7da3f8202ea382708bc6186b.json)
 reports and the append-only benchmark history.
+
+## MSVC closure validation
+
+Whole-tree validation has been replaced by persisted per-object dependency
+closures captured from structured MSVC output. The closure contains the exact
+compiler and loaded runtime components, used headers, lexical and resolved path
+identities, controlled environment and command policy, and a digest of the
+complete controlled `/P` preprocessor transcript. Reuse reruns the exact
+preprocessing invocation, in parallel across candidate units, and compares the
+transcript. This delegates include search, conditional existence probes,
+macro-expanded pragmas, line mappings, include guards, and parent/root-clamped
+path semantics to MSVC itself instead of approximating its preprocessor with a
+syntax scanner. Exact used-header content hashes remain required, so an edit
+that happens to preserve the transcript still invalidates. Discovery snapshots
+dependencies and the transcript before artifact production; the production
+compile must report the identical used-file set and the snapshot must still
+validate. Newly compiled closures rerun after native work and before object
+publication. Exact source/header snapshots bracket each replay, and tool
+components are revalidated afterward, so semantic-neutral content or component
+changes during the native replay cannot authorize the old identity. Missing,
+malformed, older, partial, or ambiguous transcript
+metadata cannot authorize a hit. Unrelated SDK files are no longer visited. The
+native object and link key schemas were advanced accordingly.
+
+The reference MSVC 14.44.35207 linker does not satisfy its documented
+`/LINKREPROFULLPATHRSP` completeness contract for Zeo's driver invocation: its
+report contains explicit objects but omits default libraries. Executable and DLL
+image reuse is therefore disabled on that layout, while validated objects and
+static archives remain reusable. This deliberately trades a relink for soundness
+until an installed linker can prove the complete input set.
+
+On the fixed two-file unchanged workload, three restarted-process samples
+reduced median `toolchain_identity` from 0.598 to 0.214 seconds. Median compiler
+time fell from 0.625 to 0.461 seconds and median edit-to-launch time from 0.684
+to 0.525 seconds, despite the conservative relink. The new validation probed
+and read 182 files (136.8 MB) during reuse instead of visiting
+11,876 paths. The raw
+[baseline](../../benchmarks/reports/89011839cdefc0196c2514d617f5b34a846c286b390981fd4e9efef1a2e6f8f8.json)
+and [final changed](../../benchmarks/reports/e76216fc5902604f9d964ea56abc9de7f2bbaa306192fca6977fd3af451eb50e.json)
+reports retain the compiler hashes, per-sample ranges, counters, and exit-42
+oracle. The OS filesystem cache was not flushed; true OS-cold behavior remains
+unavailable rather than being approximated by an empty Zeo cache.

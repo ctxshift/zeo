@@ -94,9 +94,20 @@ Other phases cover loading, C generation, toolchain identity, native compilation
 and linking. Unattributed setup, cache serialization, filesystem publication and
 process overhead remain part of total wall time. Absent counters mean no events
 were observed in that process; cache hits do not pretend to rerun comptime work.
-`fingerprint_collect` and `fingerprint_hash` are included in `toolchain_identity`;
-they separate tree enumeration from concurrent file hashing and ordered digest
-assembly. `fingerprint_paths` counts entries across both validation passes.
+During reuse validation, `fingerprint_hash` and
+`native_dependency_validation` are nested in `toolchain_identity`.
+`fingerprint_hash` covers exact MSVC and resolved runtime components plus
+captured source/header/library closure files, including the snapshots before
+and after each replay. `native_dependency_validation` reruns and compares
+controlled preprocessor transcripts for object candidates. On an object miss,
+the initial dependency snapshot and transcript run under
+`native_dependency_discovery`, so discovery-time hash work is nested there
+instead of `toolchain_identity`.
+`fingerprint_paths`,
+`fingerprint_files`, and `fingerprint_bytes` count content validation across the
+before/after passes. Older reports can also contain `fingerprint_collect` from
+the retired whole-tree enumerator; current closure validation does not enumerate
+unused SDK directories.
 `cache_publish` measures temporary-file writes and atomic replacement of
 rebuildable cache entries; the checking portion is included in `check`.
 Native compilation time is wall time for the MSVC batch, not summed worker time.

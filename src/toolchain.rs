@@ -2,9 +2,12 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod closure;
 mod response;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use closure::{DependencyClosure, ToolchainContext};
 
 pub struct Toolchain {
     kind: crate::config::ArtifactKind,
@@ -55,17 +58,17 @@ impl Toolchain {
     pub fn import_library(&self) -> bool {
         self.msvc && self.kind == crate::config::ArtifactKind::SharedLibrary
     }
-    pub fn fingerprint(&self) -> Result<Option<String>, String> {
+    pub fn context(&self) -> Result<Option<ToolchainContext>, String> {
         let _phase = crate::metrics::phase("toolchain_identity");
         // Reuse is enabled only for the validated native MSVC layout. Unknown
         // drivers/wrappers remain usable but never share native cached artifacts.
         if !cfg!(windows) || !self.msvc || !Path::new(&self.compiler).is_file() {
             return Ok(None);
         }
-        for option in ["CL", "_CL_"] {
+        for option in ["CL", "_CL_", "LINK", "_LINK_"] {
             if std::env::var_os(option).is_some_and(|value| !value.is_empty()) {
                 return Err(format!(
-                    "unset {option}; ambient compiler flags are not supported by controlled Zeo builds"
+                    "unset {option}; ambient native-tool flags are not supported by controlled Zeo builds"
                 ));
             }
         }
@@ -85,76 +88,244 @@ impl Toolchain {
         {
             return Ok(None);
         }
-        let mut roots = vec![bin.to_owned()];
-        for variable in ["INCLUDE", "LIB"] {
-            let Some(value) = std::env::var_os(variable).filter(|v| !v.is_empty()) else {
-                return Ok(None);
-            };
-            for path in std::env::split_paths(&value) {
-                if !path.is_dir() {
-                    return Ok(None);
-                }
-                roots.push(path);
-            }
-        }
-        if let Some(windows) = std::env::var_os("SystemRoot") {
-            for dll in [
-                "ucrtbase.dll",
-                "vcruntime140.dll",
-                "vcruntime140_1.dll",
-                "msvcp140.dll",
-            ] {
-                let path = Path::new(&windows).join("System32").join(dll);
-                if path.exists() {
-                    roots.push(path);
-                }
-            }
-        }
-        let snapshot = crate::fingerprint::trees(&roots)?;
-        let environment: std::collections::BTreeMap<_, _> = std::env::vars_os()
-            .map(|(key, value)| (format!("{key:?}"), format!("{value:?}")))
-            .collect();
-        let bytes = serde_json::to_vec(&(
-            "native-msvc-toolchain-v1",
-            &self.compiler.to_string_lossy(),
-            snapshot,
-            environment,
-            self.floating,
-            self.threads,
-        ))
-        .map_err(|e| e.to_string())?;
-        Ok(Some(crate::fingerprint::bytes(&bytes)))
+        Ok(closure::context(self, bin).ok())
     }
-    pub fn compile(&self, source: &Path, object: &Path) -> Result<(), String> {
+    pub fn validate_context(&self, context: &ToolchainContext) -> Result<bool, String> {
+        let _phase = crate::metrics::phase("toolchain_identity");
+        closure::validate_context(self, context)
+    }
+    pub fn closure_identity(
+        &self,
+        context: &ToolchainContext,
+        dependency: &DependencyClosure,
+    ) -> Result<Option<String>, String> {
+        let _phase = crate::metrics::phase("toolchain_identity");
+        closure::validate(context, dependency)
+    }
+    #[cfg(test)]
+    pub fn validate_closure(
+        &self,
+        context: &ToolchainContext,
+        dependency: &DependencyClosure,
+    ) -> Result<Option<String>, String> {
+        self.validate_closures(context, std::slice::from_ref(dependency))
+            .map(|mut results| results.pop().unwrap())
+    }
+    pub fn validate_closures(
+        &self,
+        context: &ToolchainContext,
+        dependencies: &[DependencyClosure],
+    ) -> Result<Vec<Option<String>>, String> {
+        self.validate_closures_with_hook(context, dependencies, || {})
+    }
+    fn validate_closures_with_hook<F: FnOnce()>(
+        &self,
+        context: &ToolchainContext,
+        dependencies: &[DependencyClosure],
+        after_replay: F,
+    ) -> Result<Vec<Option<String>>, String> {
+        let _phase = crate::metrics::phase("toolchain_identity");
+        let mut identities = dependencies
+            .iter()
+            .map(|dependency| closure::validate(context, dependency))
+            .collect::<Result<Vec<_>, _>>()?;
+        let pending = dependencies
+            .iter()
+            .enumerate()
+            .filter(|(index, dependency)| {
+                identities[*index].is_some()
+                    && closure::preprocessor_witness_data(dependency).is_some()
+            })
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        if pending.is_empty() {
+            return Ok(identities);
+        }
+        let _validation = crate::metrics::phase("native_dependency_validation");
+        crate::metrics::count("dependency_validations", pending.len() as u64);
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let workers = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(8)
+            .min(pending.len());
+        let results = std::thread::scope(|scope| {
+            (0..workers)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut outcomes = Vec::new();
+                        loop {
+                            let offset = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let Some(&index) = pending.get(offset) else {
+                                return outcomes;
+                            };
+                            let dependency = &dependencies[index];
+                            let (source, expected) =
+                                closure::preprocessor_witness_data(dependency).unwrap();
+                            let matches = self
+                                .preprocessor_digest(source)
+                                .is_ok_and(|digest| digest == expected);
+                            outcomes.push((index, matches));
+                        }
+                    })
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|handle| handle.join())
+                .collect::<Vec<_>>()
+        });
+        for result in results {
+            for (index, matches) in result.map_err(|_| "dependency-validation worker panicked")? {
+                if !matches {
+                    identities[index] = None;
+                }
+            }
+        }
+        after_replay();
+        for &index in &pending {
+            if identities[index].is_some() {
+                identities[index] = closure::validate(context, &dependencies[index])?;
+            }
+        }
+        if !closure::validate_context(self, context)? {
+            identities.fill(None);
+        }
+        Ok(identities)
+    }
+    #[cfg(test)]
+    fn validate_closure_with_hook<F: FnOnce()>(
+        &self,
+        context: &ToolchainContext,
+        dependency: &DependencyClosure,
+        after_replay: F,
+    ) -> Result<Option<String>, String> {
+        self.validate_closures_with_hook(context, std::slice::from_ref(dependency), after_replay)
+            .map(|mut results| results.pop().unwrap())
+    }
+    #[cfg(test)]
+    pub fn compile(
+        &self,
+        source: &Path,
+        object: &Path,
+        context: Option<&ToolchainContext>,
+    ) -> Result<Option<DependencyClosure>, String> {
+        self.compile_with_hook(source, object, context, || {})
+    }
+
+    fn compile_with_hook<F: FnOnce()>(
+        &self,
+        source: &Path,
+        object: &Path,
+        context: Option<&ToolchainContext>,
+        between_discovery_and_compile: F,
+    ) -> Result<Option<DependencyClosure>, String> {
+        let dependency = object.with_extension("dependencies.json");
+        let discovery = object.with_extension("discovery.json");
+        let preprocessed = object.with_extension("discovery.i");
+        let baseline = if let Some(context) = context {
+            let _phase = crate::metrics::phase("native_dependency_discovery");
+            crate::metrics::count("dependency_discoveries", 1);
+            let mut command = self.compile_command(object);
+            command
+                .arg("/Zs")
+                .arg("/sourceDependencies")
+                .arg(&discovery)
+                .arg(source);
+            command.current_dir(
+                source
+                    .parent()
+                    .ok_or("C source requires a parent directory")?,
+            );
+            let result = self
+                .run(response::prepare(
+                    command,
+                    &object.with_extension("discovery.rsp"),
+                    self.msvc,
+                )?)
+                .and_then(|()| {
+                    let mut command = self.compile_command(object);
+                    let mut output = std::ffi::OsString::from("/Fi");
+                    output.push(&preprocessed);
+                    command.arg("/P").arg(output).arg(source);
+                    command.current_dir(
+                        source
+                            .parent()
+                            .ok_or("C source requires a parent directory")?,
+                    );
+                    self.run(response::prepare(
+                        command,
+                        &object.with_extension("preprocess.rsp"),
+                        self.msvc,
+                    )?)
+                });
+            result
+                .ok()
+                .and_then(|()| closure::compile(context, &discovery, &preprocessed, source).ok())
+        } else {
+            None
+        };
+        between_discovery_and_compile();
         let _phase = crate::metrics::phase("native_compile");
         crate::metrics::count("compiled_objects", 1);
         let mut command = self.compile_command(object);
         command.arg(source);
         command.current_dir(
-            object
+            source
                 .parent()
-                .ok_or("object requires an output directory")?,
+                .ok_or("C source requires a parent directory")?,
         );
+        if baseline.is_some() {
+            command.arg("/sourceDependencies").arg(&dependency);
+        }
         self.run(response::prepare(
             command,
             &object.with_extension("rsp"),
             self.msvc,
-        )?)
+        )?)?;
+        if let (Some(context), Some(baseline)) = (context, baseline) {
+            if !closure::verify_compile(context, &dependency, source, &baseline)? {
+                return Err("C compiler dependencies changed during compilation; retry".into());
+            }
+            Ok(Some(baseline))
+        } else {
+            Ok(None)
+        }
     }
 
-    pub fn compile_many(&self, inputs: &[(PathBuf, PathBuf)]) -> Result<(), String> {
+    pub fn compile_many(
+        &self,
+        inputs: &[(PathBuf, PathBuf)],
+        context: Option<&ToolchainContext>,
+    ) -> Result<Vec<Option<DependencyClosure>>, String> {
+        self.compile_many_with_hook(inputs, context, || {})
+    }
+
+    fn compile_many_with_hook<F: FnOnce()>(
+        &self,
+        inputs: &[(PathBuf, PathBuf)],
+        context: Option<&ToolchainContext>,
+        between_discovery_and_compile: F,
+    ) -> Result<Vec<Option<DependencyClosure>>, String> {
         let Some((_, first)) = inputs.first() else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let directory = first
             .parent()
             .ok_or("object requires an output directory")?;
+        let source_directory = inputs[0]
+            .0
+            .parent()
+            .ok_or("C source requires a parent directory")?;
+        if inputs
+            .iter()
+            .any(|(source, _)| source.parent() != Some(source_directory))
+        {
+            return Err("batched C sources require one controlled source directory".into());
+        }
         let cl = Path::new(&self.compiler)
             .file_stem()
             .is_some_and(|name| name.eq_ignore_ascii_case("cl"));
         let mut outputs = std::collections::HashSet::new();
         let batch = cl
-            && inputs.len() > 1
             && inputs.iter().all(|(source, object)| {
                 object.parent() == Some(directory)
                     && source.file_stem() == object.file_stem()
@@ -162,11 +333,69 @@ impl Toolchain {
                     && outputs.insert(object)
             });
         if !batch {
+            let mut dependencies = Vec::with_capacity(inputs.len());
+            let mut hook = Some(between_discovery_and_compile);
             for (source, object) in inputs {
-                self.compile(source, object)?;
+                dependencies.push(self.compile_with_hook(source, object, context, || {
+                    if let Some(hook) = hook.take() {
+                        hook();
+                    }
+                })?);
             }
-            return Ok(());
+            return Ok(dependencies);
         }
+        let discovery_directory = directory.join("source-dependencies-discovery");
+        let baselines = if let Some(context) = context {
+            std::fs::create_dir(&discovery_directory).map_err(|e| e.to_string())?;
+            let _phase = crate::metrics::phase("native_dependency_discovery");
+            crate::metrics::count("dependency_discoveries", inputs.len() as u64);
+            let mut output = directory.as_os_str().to_owned();
+            output.push(std::path::MAIN_SEPARATOR_STR);
+            let mut command = self.compile_command(Path::new(&output));
+            let jobs = std::thread::available_parallelism()
+                .map_or(1, usize::from)
+                .min(8);
+            if inputs.len() > 1 {
+                command.arg(format!("/MP{jobs}"));
+            }
+            command
+                .arg("/Zs")
+                .arg("/sourceDependencies")
+                .arg(&discovery_directory)
+                .args(inputs.iter().map(|(source, _)| source));
+            command.current_dir(source_directory);
+            let mut result = self.run(response::prepare(
+                command,
+                &directory.join("discover.rsp"),
+                true,
+            )?);
+            let mut preprocessed = Vec::with_capacity(inputs.len());
+            if result.is_ok() {
+                for (source, object) in inputs {
+                    let output = object.with_extension("discovery.i");
+                    let mut command = self.compile_command(object);
+                    let mut argument = std::ffi::OsString::from("/Fi");
+                    argument.push(&output);
+                    command.arg("/P").arg(argument).arg(source);
+                    command.current_dir(source_directory);
+                    result = self.run(response::prepare(
+                        command,
+                        &object.with_extension("preprocess.rsp"),
+                        true,
+                    )?);
+                    preprocessed.push(output);
+                    if result.is_err() {
+                        break;
+                    }
+                }
+            }
+            result.ok().and_then(|()| {
+                closure::compile_many(context, &discovery_directory, &preprocessed, inputs).ok()
+            })
+        } else {
+            None
+        };
+        between_discovery_and_compile();
         let _phase = crate::metrics::phase("native_compile");
         crate::metrics::count("compiled_objects", inputs.len() as u64);
         let mut output = directory.as_os_str().to_owned();
@@ -175,15 +404,31 @@ impl Toolchain {
         let jobs = std::thread::available_parallelism()
             .map_or(1, usize::from)
             .min(8);
-        command
-            .arg(format!("/MP{jobs}"))
-            .args(inputs.iter().map(|(source, _)| source));
-        command.current_dir(directory);
+        if inputs.len() > 1 {
+            command.arg(format!("/MP{jobs}"));
+        }
+        let dependency_directory = directory.join("source-dependencies");
+        if baselines.is_some() {
+            std::fs::create_dir(&dependency_directory).map_err(|e| e.to_string())?;
+            command
+                .arg("/sourceDependencies")
+                .arg(&dependency_directory);
+        }
+        command.args(inputs.iter().map(|(source, _)| source));
+        command.current_dir(source_directory);
         self.run(response::prepare(
             command,
             &directory.join("compile.rsp"),
             true,
-        )?)
+        )?)?;
+        if let (Some(context), Some(baselines)) = (context, baselines) {
+            if !closure::verify_compile_many(context, &dependency_directory, inputs, &baselines)? {
+                return Err("C compiler dependencies changed during compilation; retry".into());
+            }
+            Ok(baselines.into_iter().map(Some).collect())
+        } else {
+            Ok(vec![None; inputs.len()])
+        }
     }
 
     fn compile_command(&self, object: &Path) -> Command {
@@ -236,7 +481,41 @@ impl Toolchain {
         }
         command
     }
-    pub fn link(&self, objects: &[PathBuf], executable: &Path, debug: &Path) -> Result<(), String> {
+    fn preprocessor_digest(&self, source: &Path) -> Result<String, String> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let stem = format!("zeo-preprocessor-{}-{id}", std::process::id());
+        let output = std::env::temp_dir().join(format!("{stem}.i"));
+        let object = std::env::temp_dir().join(format!("{stem}.obj"));
+        let response = std::env::temp_dir().join(format!("{stem}.rsp"));
+        let mut command = self.compile_command(&object);
+        let mut output_argument = std::ffi::OsString::from("/Fi");
+        output_argument.push(&output);
+        command.arg("/P").arg(output_argument).arg(source);
+        command.current_dir(
+            source
+                .parent()
+                .ok_or("C source requires a parent directory")?,
+        );
+        let result = response::prepare(command, &response, self.msvc)
+            .and_then(|command| self.run(command))
+            .and_then(|()| {
+                std::fs::read(&output)
+                    .map(|bytes| crate::fingerprint::bytes(&bytes))
+                    .map_err(|error| format!("{}: {error}", output.display()))
+            });
+        let _ = std::fs::remove_file(output);
+        let _ = std::fs::remove_file(object);
+        let _ = std::fs::remove_file(response);
+        result
+    }
+    pub fn link(
+        &self,
+        objects: &[PathBuf],
+        executable: &Path,
+        debug: &Path,
+        context: Option<&ToolchainContext>,
+    ) -> Result<(), String> {
         let _phase = crate::metrics::phase("native_link");
         crate::metrics::count("links", 1);
         if self.kind == crate::config::ArtifactKind::StaticLibrary {
@@ -251,11 +530,12 @@ impl Toolchain {
                 command.arg("rcs").arg(executable);
             }
             command.args(objects);
-            return self.run(response::prepare(
+            self.run(response::prepare(
                 command,
                 &executable.with_extension("rsp"),
                 self.msvc,
-            )?);
+            )?)?;
+            return Ok(());
         }
         let mut command = Command::new(&self.compiler);
         if self.msvc {
@@ -275,6 +555,12 @@ impl Toolchain {
         }
         if self.msvc {
             command.args(["/link", "/INCREMENTAL:NO"]);
+            if context.is_some() {
+                command.arg(path_option(
+                    "/LINKREPROFULLPATHRSP:",
+                    &executable.with_extension("link-inputs.rsp"),
+                ));
+            }
             if self.kind == crate::config::ArtifactKind::SharedLibrary {
                 command
                     .arg("/DLL")
@@ -301,7 +587,15 @@ impl Toolchain {
             command,
             &executable.with_extension("rsp"),
             self.msvc,
-        )?)
+        )?)?;
+        if let Some(context) = context {
+            let _ = closure::link(
+                context,
+                &executable.with_extension("link-inputs.rsp"),
+                objects,
+            );
+        }
+        Ok(())
     }
     fn run(&self, mut command: Command) -> Result<(), String> {
         let program = command.get_program().to_string_lossy().into_owned();

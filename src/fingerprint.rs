@@ -1,6 +1,8 @@
 use sha2::{Digest, Sha256};
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 
 #[cfg(test)]
 mod tests;
@@ -34,6 +36,7 @@ fn hash_file(path: &Path, digest: &mut Sha256) -> Result<u64, String> {
     Ok(bytes)
 }
 
+#[cfg(test)]
 pub fn trees(roots: &[PathBuf]) -> Result<String, String> {
     let collect_phase = crate::metrics::phase("fingerprint_collect");
     let mut paths = std::collections::BTreeMap::new();
@@ -65,11 +68,13 @@ pub fn trees(roots: &[PathBuf]) -> Result<String, String> {
     Ok(hex(&digest.finalize()))
 }
 
+#[cfg(test)]
 struct Entry {
     canonical: PathBuf,
     is_file: bool,
 }
 
+#[cfg(test)]
 fn hash_files(entries: &[(PathBuf, Entry)]) -> Result<Vec<Option<String>>, String> {
     let workers = std::thread::available_parallelism()
         .map_or(1, |count| count.get())
@@ -115,6 +120,7 @@ fn hash_files(entries: &[(PathBuf, Entry)]) -> Result<Vec<Option<String>>, Strin
     Ok(contents)
 }
 
+#[cfg(test)]
 fn collect(
     path: &Path,
     regular_file: Option<PathBuf>,

@@ -3503,7 +3503,11 @@ fn reuses_objects_across_restart_and_rejects_stale_artifacts() {
     } // Unvalidated toolchains rebuild conservatively.
     assert!(warm.contains("check: reused"), "{warm}");
     assert!(warm.contains("object /main.zeo: reused"), "{warm}");
-    assert!(warm.contains("link: reused"), "{warm}");
+    if warm.contains("final-image cache unavailable") {
+        assert!(warm.contains("link: linked"), "{warm}");
+    } else {
+        assert!(warm.contains("link: reused"), "{warm}");
+    }
     for (path, modified) in observations {
         assert_eq!(
             path.metadata().unwrap().modified().unwrap(),
@@ -3649,7 +3653,11 @@ fn rechecks_semantics_but_reuses_native_artifacts_across_compiler_revisions() {
     }
     assert!(revised.contains("object /main.zeo: reused"), "{revised}");
     assert!(revised.contains("object /helper.zeo: reused"), "{revised}");
-    assert!(revised.contains("link: reused"), "{revised}");
+    if revised.contains("final-image cache unavailable") {
+        assert!(revised.contains("link: linked"), "{revised}");
+    } else {
+        assert!(revised.contains("link: reused"), "{revised}");
+    }
     assert_eq!(workspace.run().code(), Some(42));
 }
 
@@ -3715,6 +3723,35 @@ fn invalidates_objects_when_an_observed_c_header_changes() {
     assert!(changed.contains("check: reused"), "{changed}");
     assert!(changed.contains("object /input.zeo: compiled"), "{changed}");
     assert_eq!(workspace.run().code(), Some(41));
+}
+
+#[test]
+#[cfg(windows)]
+fn rejects_ambient_msvc_compile_and_link_options() {
+    if Path::new(&configured_compiler())
+        .file_stem()
+        .unwrap()
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        != "cl"
+    {
+        return;
+    }
+    let workspace = Workspace::new();
+    let source = workspace.source("fn main() -> i32 { return 42; }");
+    for variable in ["CL", "_CL_", "LINK", "_LINK_"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(workspace.executable())
+            .env(variable, "/NOLOGO")
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{variable} was accepted");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(&format!("unset {variable}")), "{stderr}");
+    }
 }
 
 impl Drop for Workspace {
