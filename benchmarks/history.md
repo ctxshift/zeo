@@ -5,6 +5,14 @@ Samples with errors or missing results remain recorded; failed elapsed times are
 Series separate workload inputs, harness, native environment, profile and measurement type. Compiler revisions may change within a series.
 Deltas compare successful medians with the previous comparable run. These samples do not establish statistical confidence.
 
+## build / iteration / cold
+
+Metric: `edit_to_launch_seconds`. Comparable series: `afeee5d62227`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-09-17T01:38:42Z | [bench-windows-investigation-20260916](reports/bef5a8d603387268ad2c35525a21c2867df4f4f774746e59602434fefed3d5ab.json) | unknown | 3 / 3 | 1.1044 | 1.0808–6.4913 | — |
+
 ## build / iteration / private
 
 Metric: `edit_to_launch_seconds`. Comparable series: `302e2ab349c4`.
@@ -12,6 +20,30 @@ Metric: `edit_to_launch_seconds`. Comparable series: `302e2ab349c4`.
 | Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | 2026-09-16T14:46:29Z | [history-task-smoke](reports/79556fbc93341b4107e3503bfd57d93757bed2d44956d39c085133a276fb5510.json) | unknown | 1 / 1 | 1.0041 | 1.0041–1.0041 | — |
+
+## build / iteration / private
+
+Metric: `edit_to_launch_seconds`. Comparable series: `ee7b290460b6`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-09-17T01:38:42Z | [bench-windows-investigation-20260916](reports/bef5a8d603387268ad2c35525a21c2867df4f4f774746e59602434fefed3d5ab.json) | unknown | 3 / 3 | 1.1312 | 1.0772–1.1899 | — |
+
+## build / iteration / signature
+
+Metric: `edit_to_launch_seconds`. Comparable series: `2e9ee0bd18c8`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-09-17T01:38:42Z | [bench-windows-investigation-20260916](reports/bef5a8d603387268ad2c35525a21c2867df4f4f774746e59602434fefed3d5ab.json) | unknown | 3 / 3 | 1.1819 | 1.0804–1.1910 | — |
+
+## build / iteration / unchanged
+
+Metric: `edit_to_launch_seconds`. Comparable series: `602069674430`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-09-17T01:38:42Z | [bench-windows-investigation-20260916](reports/bef5a8d603387268ad2c35525a21c2867df4f4f774746e59602434fefed3d5ab.json) | unknown | 3 / 3 | 0.8390 | 0.7589–0.8547 | — |
 
 ## build fixture (2 files) / debug / cold
 

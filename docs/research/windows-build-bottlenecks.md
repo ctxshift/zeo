@@ -1,0 +1,160 @@
+# Windows build bottlenecks
+
+## Outcome
+
+Windows build latency has two different dominant regimes:
+
+1. The two-file fixture is bounded by native MSVC toolchain validation. A warm,
+   unchanged compiler process spends about 0.74 of 0.76 compiler seconds walking
+   and hashing the toolchain closure.
+2. Large warm builds are bounded by per-unit cache traversal and integrity work.
+   The 2,491-unit container fixture reuses every native object but spends about
+   17.2 of 20.2 compiler seconds outside the named phases.
+3. Large clean iteration builds are bounded by MSVC compilation, followed by
+   cache publication and the same per-unit traversal. The container fixture spends
+   43.5 seconds compiling C and 13.7 seconds publishing cache artifacts in a
+   75.5-second clean build.
+
+The first target should be the warm cache hit path, not more frontend or MSVC
+parallelism. It is both the largest measured cost and the path that prevents all
+four frozen workloads from meeting the two-second private-edit target.
+
+## Current-head small fixture
+
+The current compiler at checkout `d2bfa34` was measured on the Windows reference
+workstation with three iteration-profile samples per case. The raw report is
+[preserved in benchmark history](../../benchmarks/reports/bef5a8d603387268ad2c35525a21c2867df4f4f774746e59602434fefed3d5ab.json).
+The editor and Codex were open, the Balanced power plan was active, and the
+samples are observations rather than confidence intervals.
+
+| Scenario | Median edit-to-launch | Median compiler | Toolchain identity | Native compile | Native link |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Empty Zeo cache | 1.104 s | 1.032 s | 0.676 s | 0.113 s | 0.155 s |
+| Unchanged | 0.839 s | 0.764 s | 0.739 s | 0 | 0 |
+| Private edit | 1.131 s | 1.052 s | 0.692 s | 0.106 s | 0.175 s |
+| Signature edit | 1.182 s | 1.109 s | 0.697 s | 0.110 s | 0.177 s |
+
+Each build visits 11,876 toolchain paths across the before/after validation
+passes. The median warm scan spends about 0.21 seconds collecting entries and
+0.46--0.53 seconds hashing them. The first empty-Zeo-cache sample took 6.49
+seconds to launch, with 5.61 seconds in toolchain content hashing; the following
+samples took about 1.1 seconds after Windows had cached the file contents. This is
+an OS-filesystem-cache distinction, not a Zeo-cache distinction.
+
+The existing [toolchain validation investigation](../../benchmarks/toolchain-validation.md)
+records the closure size as roughly 2.4 GB read across both passes. Parallel
+hashing already removed most of the original five-second warm cost, but the
+remaining scan is nearly the entire unchanged time for a small project.
+
+## Frozen-corpus warm builds
+
+The latest complete frozen-corpus run predates the editor changes at current
+head, but the relevant cache implementation differs only in the comptime settings
+value used for the checked-program key. Its
+[raw report](../../benchmarks/reports/9186c0747f3caf34a5a708c9258a2c3ac9830af429f88809be6ba5da60ad4008.json)
+contains three independently restored-cache samples per warm case.
+
+The table reports median compiler seconds. `Residual` is total time minus the
+non-overlapping named phases `load`, `check`, `emit_c`, `toolchain_identity`,
+`native_compile`, `native_link`, and `cache_publish`. It is measured but not yet
+split by internal timers.
+
+| Workload | Units | Case | Total | Load | Check | Emit C | Toolchain | C compile | Link | Publish | Residual |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Parser | 257 | Unchanged | 2.256 | 0.455 | 0.018 | 0.053 | 0.642 | 0 | 0.228 | 0.008 | 0.868 |
+| Parser | 257 | Private | 2.353 | 0.416 | 0.133 | 0.048 | 0.622 | 0.147 | 0.218 | 0.014 | 0.765 |
+| Containers | 2,491 | Unchanged | 20.150 | 0.826 | 0.080 | 0.255 | 0.620 | 0 | 0.828 | 0.031 | 17.221 |
+| Containers | 2,491 | Private | 19.837 | 0.777 | 2.503 | 0.241 | 0.637 | 0.088 | 0.814 | 0.042 | 14.802 |
+| Services | 201 | Unchanged | 2.691 | 0.417 | 0.041 | 0.656 | 0.668 | 0 | 0.246 | 0.010 | 0.634 |
+| Services | 201 | Private | 3.136 | 0.394 | 0.368 | 0.655 | 0.650 | 0.245 | 0.231 | 0.019 | 0.582 |
+| VM | 301 | Unchanged | 4.347 | 1.521 | 0.155 | 0.358 | 0.794 | 0 | 0.263 | 0.010 | 1.149 |
+| VM | 301 | Private | 5.351 | 1.557 | 0.851 | 0.298 | 0.769 | 0.298 | 0.269 | 0.035 | 1.294 |
+
+The container's unchanged residual is 85% of compiler time. It cannot be native
+compilation: the report verifies reuse of all 2,491 objects and records zero
+compiled objects. A local retained cache for that run contains 2,491 generated C
+files (65.6 MiB), 2,494 objects (32.7 MiB, including native inputs), and 2,734
+small observation JSON files. File count and metadata traffic matter more here
+than aggregate bytes.
+
+## Source-level attribution of the residual
+
+The following work has no dedicated phase timer today:
+
+- Every unit reads its generated C file in full to compare it with the newly
+  emitted text ([cache.rs](../../src/cache.rs#L214)).
+- Every unit reads and deserializes an observation JSON record before cache-hit
+  status is known ([cache.rs](../../src/cache.rs#L132)). These records explain why
+  inputs changed; they do not authorize reuse.
+- `verified` hashes each cached object and reads its integrity sidecar
+  ([cache.rs](../../src/cache.rs#L502)).
+- Immediately afterward, every object is hashed again to build the final link
+  input list ([cache.rs](../../src/cache.rs#L285)).
+- Final image reads/publication and several JSON/key serializations are also
+  outside named phases.
+
+This audit strongly identifies cache probing as the residual's source, especially
+because it scales from hundreds of milliseconds for roughly 200--300 units to
+17 seconds for 2,491 units. Add narrow timers before treating the individual
+items as separately quantified facts.
+
+## Clean iteration builds
+
+| Workload | Total | Load | Check | Emit C | Toolchain | C compile | Link | Publish | Residual |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Parser | 9.190 | 0.377 | 0.360 | 0.048 | 0.623 | 5.141 | 0.218 | 1.252 | 1.170 |
+| Containers | 75.500 | 0.800 | 2.752 | 0.261 | 0.675 | 43.507 | 0.852 | 13.688 | 12.965 |
+| Services | 19.807 | 0.420 | 0.909 | 0.776 | 0.718 | 14.291 | 0.239 | 1.711 | 0.742 |
+| VM | 23.288 | 1.387 | 1.118 | 0.377 | 0.809 | 15.786 | 0.265 | 1.710 | 1.838 |
+
+MSVC compilation is the clean-build critical path. The compiler already submits
+independent inputs in one response-file batch with `/MP8`
+([toolchain.rs](../../src/toolchain.rs#L86)). Further improvement likely needs
+fewer translation units or cold-build sharding/unity compilation, not another
+process scheduler. Any grouping design must retain fine-grained object reuse for
+ordinary edits.
+
+## Recommended experiment order
+
+1. **Split the residual.** Add inclusive timers for generated-C probing,
+   observation loading, object verification, link-input hashing, and final-image
+   publication. Re-run only `containers/unchanged` and `containers/private` before
+   choosing a representation change.
+2. **Make cache hits cheap.** Determine the object key before diagnostic
+   observation work. On a verified hit, skip reading the observation record and
+   generated C cache file. Return the verified object's digest and reuse it for
+   the link key rather than hashing the object twice. Observation records can be
+   loaded only on a miss, when an explanation is needed. None of these changes
+   needs to weaken content validation of the reused object.
+3. **Separate semantic and backend compiler identity.** Checked-program reuse must
+   remain tied to the Zeo compiler. Native object keys already contain exact
+   generated C, profile, artifact kind, debug location, and native toolchain
+   identity; the Zeo executable hash appears redundant there. Likewise, the link
+   key already contains object digests and native inputs. Prove this with stale
+   cache tests before allowing unchanged C/object reuse across compiler revisions.
+4. **Reduce the toolchain floor.** The current implementation hashes every file
+   below all `INCLUDE` and `LIB` roots before and after native work
+   ([toolchain.rs](../../src/toolchain.rs#L58),
+   [fingerprint.rs](../../src/fingerprint.rs#L28)). Model the actual compiler,
+   header, library, and linker dependency closure so fewer files need content
+   validation. A timestamp-only shortcut would lose the existing same-size,
+   restored-timestamp protection.
+5. **Add frontend reuse after the cache path is fixed.** The VM's 1.5-second load
+   and 0.85-second private check and the services' 0.65-second full C emission then
+   become visible. A persistent source/dependency manifest can bypass parsing an
+   unchanged graph; stable per-unit IR/codegen keys can avoid regenerating C for
+   unaffected units.
+6. **Treat clean builds separately.** Measure translation-unit sharding on the
+   frozen clean corpus. Keep edit builds fine-grained, and reject a clean-build
+   win that causes broader recompilation after a one-unit edit.
+
+The narrow verification command for build-runner changes remains:
+
+```powershell
+mise run bench -- --output build/<new-name> --profiles iteration --samples 3 `
+  --cases cold unchanged private --notes "Describe load, power, and editor state"
+```
+
+Use the frozen acceptance harness for scale after the focused cache timers and
+hit-path changes show a clear result. Preserve compiler hashes and raw samples so
+the history does not merge incomparable runs.
