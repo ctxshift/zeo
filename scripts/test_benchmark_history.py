@@ -22,6 +22,57 @@ def report(seconds=1.0):
 
 
 class HistoryTests(unittest.TestCase):
+    def assert_unverified_archive_keeps_evidence(self, root, archive_contents=None):
+        log = root / "history.jsonl"
+        archived = root / "reports" / "archived.json"
+        archived.parent.mkdir()
+        expected = json.dumps(report()).encode()
+        if archive_contents is not None:
+            archived.write_bytes(archive_contents)
+        samples = [
+            {"seconds": 1.0, "failure": None, "pointer": "/records/0"},
+            {"seconds": None, "failure": "timed out", "pointer": "/records/1"},
+        ]
+        run = {
+            "schema": 1, "recorded_utc": "2026-09-17T00:00:00+00:00",
+            "measured_utc": "2026-09-17T00:00:00+00:00", "label": "historical",
+            "report": "reports/archived.json", "report_sha256": history.hashlib.sha256(expected).hexdigest(),
+            "partial": False, "compiler_revision": None,
+            "observations": [{
+                "comparison_key": "verified-same-key", "workload": "fixture",
+                "profile": "iteration", "scenario": "private",
+                "metric": "edit_to_launch_seconds", "samples": samples,
+            }],
+        }
+        log.write_text(json.dumps(run) + "\n")
+        before = log.read_bytes()
+
+        current = history.current_observations(run, log)[0]
+        self.assertEqual(current["prime_compiler_relationship"], "unverified")
+        self.assertEqual(
+            current["comparison_key"],
+            history.relationship_key("verified-same-key", "unverified"),
+        )
+        self.assertNotEqual(
+            current["comparison_key"],
+            history.relationship_key("verified-same-key", "distinct"),
+        )
+        self.assertEqual(current["samples"], samples)
+
+        history.render(log)
+        rendered = log.with_suffix(".md").read_text()
+        self.assertIn("1 / 2", rendered)
+        self.assertEqual(log.read_bytes(), before)
+
+    def test_missing_archive_uses_unverified_comparison_identity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.assert_unverified_archive_keeps_evidence(Path(directory))
+
+    def test_hash_mismatch_uses_unverified_comparison_identity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.assert_unverified_archive_keeps_evidence(
+                Path(directory), b"corrupt archived report")
+
     def test_unix_host_identity_keeps_hardware_but_ignores_free_memory(self):
         original = {"host": {"cpu": {"stdout": "cpu model", "seconds": 1},
                              "ram": "MemTotal: 100\nMemFree: 50"}}
@@ -47,6 +98,27 @@ class HistoryTests(unittest.TestCase):
         changed_inputs = copy.deepcopy(INPUTS)
         changed_inputs["fixture"]["fixture.json"] = "different edit"
         self.assertNotEqual(key, history.observations(original, changed_inputs)[0]["comparison_key"])
+
+    def test_prime_compiler_relationship_separates_comparison_series(self):
+        same = report()
+        same["environment"]["compiler"] = "compiler.exe"
+        same["prime_compiler"] = {"path": "compiler.exe", "sha256": "compiler-one"}
+        same_key = history.observations(same, INPUTS)[0]["comparison_key"]
+
+        distinct = copy.deepcopy(same)
+        distinct["prime_compiler"] = {"path": "prime.exe", "sha256": "compiler-zero"}
+        distinct_key = history.observations(distinct, INPUTS)[0]["comparison_key"]
+        self.assertNotEqual(same_key, distinct_key)
+
+        later_revision = copy.deepcopy(distinct)
+        later_revision["environment"].update({
+            "compiler": "compiler-two.exe", "compiler_sha256": "compiler-two"})
+        later_revision["prime_compiler"] = {
+            "path": "prime-two.exe", "sha256": "compiler-three"}
+        self.assertEqual(
+            distinct_key,
+            history.observations(later_revision, INPUTS)[0]["comparison_key"],
+        )
 
     def test_build_options_separate_comparison_series(self):
         original = report()
@@ -94,6 +166,33 @@ class HistoryTests(unittest.TestCase):
             self.assertIn("+100.0%", rendered)
             self.assertIn("1 / 2", rendered)
             self.assertIsNone(rows[0]["compiler_revision"])
+
+    def test_render_reindexes_archived_reports_without_rewriting_history(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            log, source = root / "history.jsonl", root / "report.json"
+            same = report()
+            same["environment"]["compiler"] = "compiler.exe"
+            same["prime_compiler"] = {"path": "compiler.exe", "sha256": "compiler-one"}
+            source.write_text(json.dumps(same))
+            history.record(source, log, "same", context=INPUTS)
+            distinct = copy.deepcopy(same)
+            distinct["records"][0]["edit_to_launch_seconds"] = 2.0
+            distinct["prime_compiler"] = {"path": "prime.exe", "sha256": "compiler-zero"}
+            source.write_text(json.dumps(distinct))
+            history.record(source, log, "distinct", context=INPUTS)
+
+            rows = history.load_history(log)
+            for row in rows:
+                row["observations"][0]["comparison_key"] = "legacy-stale-key"
+                row["observations"][0].pop("prime_compiler_relationship", None)
+            log.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            before = log.read_bytes()
+
+            history.render(log)
+
+            self.assertEqual(before, log.read_bytes())
+            self.assertEqual(log.with_suffix(".md").read_text().count("## build fixture"), 2)
 
     def test_writer_death_releases_lock_and_failed_publication_keeps_history(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -98,7 +98,8 @@ def apply_edits(source, patches):
         path.write_text(content.replace(patch["before"], patch["after"]), encoding="utf-8")
 
 
-def measure(compiler, fixture, work, profiles, samples, timeout, cases=None, variant=0, timings=True):
+def measure(compiler, fixture, work, profiles, samples, timeout, cases=None, variant=0, timings=True,
+            prime_compiler=None):
     spec = json.loads((fixture / "fixture.json").read_text(encoding="utf-8"))
     if any(case not in {"cold", "unchanged", *spec["edits"]} for case in cases or []):
         raise ValueError("unknown edit case for this fixture")
@@ -126,7 +127,8 @@ def measure(compiler, fixture, work, profiles, samples, timeout, cases=None, var
                     runtime_environment = dict(os.environ, ZEO_BENCH_SEED="7", ZEO_BENCH_ROUNDS="1", ZEO_BENCH_VARIANT=str(variant),
                                                ZEO_BENCH_EXPECTED=str(oracle(spec, 7, 1, variant)))
                 if scenario != "cold":
-                    record["prime"] = build(compiler, source, output, cache, profile, timeout, link_inputs, timings)
+                    record["prime"] = build(prime_compiler or compiler, source, output, cache, profile,
+                                            timeout, link_inputs, timings)
                     if record["prime"]["exit"] != 0:
                         record["failure"] = "baseline build failed"
                         continue
@@ -180,6 +182,8 @@ def summarize(records):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", type=Path, required=True)
+    parser.add_argument("--prime-compiler", type=Path,
+                        help="compiler used only to prime warm caches (default: measured compiler)")
     parser.add_argument("--fixture", type=Path, default=ROOT / "fixtures/build")
     parser.add_argument("--output", type=Path, required=True, help="new output directory; never overwritten")
     parser.add_argument("--samples", type=int, default=3)
@@ -196,12 +200,15 @@ def main():
         parser.error("samples and timeout must be positive")
     args.output.mkdir(parents=True, exist_ok=False)
     compiler, fixture = args.compiler.resolve(), args.fixture.resolve()
+    prime_compiler = args.prime_compiler.resolve() if args.prime_compiler else compiler
     report = {"schema": 1, "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
               "environment": environment(compiler, args.notes), "scale": source_scale(fixture),
-              "method": "new compiler process per build; cold means empty Zeo cache, not cold OS cache; implicit checks on",
+              "method": "new compiler process per build; independently primed warm caches; cold means empty Zeo cache, not cold OS cache; implicit checks on",
+              "prime_compiler": {"path": str(prime_compiler), "sha256": digest(prime_compiler)},
               "compiler_timings": args.timings, "variant": args.variant}
     report["records"] = measure(compiler, fixture, args.output.resolve() / "work", args.profiles,
-                                args.samples, args.timeout, args.cases, args.variant, args.timings == "on")
+                                args.samples, args.timeout, args.cases, args.variant,
+                                args.timings == "on", prime_compiler)
     report["summary"] = summarize(report["records"])
     (args.output / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     return int(any("failure" in record for record in report["records"]))

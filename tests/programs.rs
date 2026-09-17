@@ -2509,7 +2509,7 @@ fn configures_runtime_checks_independently_of_profiles() {
             if checks == "on" {
                 let reasons = String::from_utf8_lossy(&output.stderr);
                 assert!(reasons.contains("profile changed"), "{reasons}");
-                assert!(!reasons.contains("reuse object"), "{reasons}");
+                assert!(reasons.contains("object /input.zeo: compiled"), "{reasons}");
             }
             assert_eq!(workspace.run().code(), Some(42));
         }
@@ -3593,6 +3593,64 @@ fn reuses_objects_across_restart_and_rejects_stale_artifacts() {
         .unwrap();
     assert!(!invalid.status.success());
     assert!(String::from_utf8_lossy(&invalid.stderr).contains("expected i32, found bool"));
+}
+
+#[test]
+fn rechecks_semantics_but_reuses_native_artifacts_across_compiler_revisions() {
+    let workspace = Workspace::new();
+    workspace.write("app/main.zeo", "fn main() -> i32 { return answer(); }");
+    workspace.write("app/helper.zeo", "fn answer() -> i32 { return 42; }");
+    let cache = workspace.0.join("cache");
+    let compiler = Path::new(env!("CARGO_BIN_EXE_zeo"));
+    let distinct_compiler = workspace
+        .0
+        .join(format!("zeo-distinct{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(compiler, &distinct_compiler).unwrap();
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&distinct_compiler)
+        .unwrap()
+        .write_all(b"\nzeo-codegen-neutral-identity-marker\n")
+        .unwrap();
+
+    let build = |compiler: &Path| {
+        let output = Command::new(compiler)
+            .arg("build")
+            .arg(workspace.0.join("app"))
+            .arg("-o")
+            .arg(workspace.executable())
+            .arg("--cache-dir")
+            .arg(&cache)
+            .arg("--profile")
+            .arg("iteration")
+            .arg("--runtime-checks")
+            .arg("on")
+            .arg("--explain")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stderr).unwrap()
+    };
+
+    let cold = build(compiler);
+    assert!(cold.contains("check: checked"), "{cold}");
+    assert!(cold.contains("object /main.zeo: compiled"), "{cold}");
+    assert_eq!(workspace.run().code(), Some(42));
+    let revised = build(&distinct_compiler);
+    assert!(revised.contains("check: compiler changed"), "{revised}");
+    assert!(revised.contains("check: checked"), "{revised}");
+    if revised.contains("reuse disabled") {
+        return;
+    }
+    assert!(revised.contains("object /main.zeo: reused"), "{revised}");
+    assert!(revised.contains("object /helper.zeo: reused"), "{revised}");
+    assert!(revised.contains("link: reused"), "{revised}");
+    assert_eq!(workspace.run().code(), Some(42));
 }
 
 #[test]

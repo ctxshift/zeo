@@ -45,6 +45,16 @@ Metric: `edit_to_launch_seconds`. Comparable series: `602069674430`.
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | 2026-09-17T01:38:42Z | [bench-windows-investigation-20260916](reports/bef5a8d603387268ad2c35525a21c2867df4f4f774746e59602434fefed3d5ab.json) | unknown | 3 / 3 | 0.8390 | 0.7589–0.8547 | — |
 
+## build / iteration / unchanged
+
+Metric: `edit_to_launch_seconds`. Comparable series: `ae1303f22c42`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-09-17T06:30:57Z | [zeo93-before-cross-revision](reports/114b2d0d2aaa87d850191ced6afe0970d63d046ff4599c1f506d79abb54b553a.json) | unknown | 3 / 3 | 0.9926 | 0.9882–1.6166 | — |
+| 2026-09-17T06:31:44Z | [zeo93-after-cross-revision](reports/bb007d501edf8999b546921a41ba6d62ba78e84e2b19fad947d23c90a8d010b8.json) | unknown | 3 / 3 | 0.7045 | 0.7010–0.8167 | -29.0% |
+| 2026-09-17T06:34:47Z | [zeo93-after-final-cross-revision](reports/be56f82f4aa06976101e46a401edca4a75bd5c1a7da3f8202ea382708bc6186b.json) | unknown | 3 / 3 | 0.7102 | 0.7099–0.8282 | +0.8% |
+
 ## build fixture (2 files) / debug / cold
 
 Metric: `edit_to_launch_seconds`. Comparable series: `be76c2a5aaf3`.

@@ -154,7 +154,7 @@ Emit executables and static/shared libraries. External shared-library interfaces
 | Comptime result | Definition, values/types, target semantics, observed reflection, declared external inputs |
 | Specialization | Canonical definition/type/value/implementation identities and observed bodies/contracts |
 | Generated C | Lowered unit, required declarations/layouts, codegen target/options, relevant source mapping |
-| Object | Generated C, actual headers, compiler identity/options, target/SDK inputs |
+| Object | Generated C, actual headers, native C compiler/toolchain identity and options, target/SDK inputs |
 | Linked image | Objects, libraries, linker identity/options, scripts and relevant target inputs |
 
 Generate stable declarations and symbols; omit irrelevant timestamps/randomness. Debug-location changes may cause debug work without semantic changes. Include real transitive foreign header/tool dependencies; never use source-file timestamps alone as proof that meaning is unchanged.

@@ -128,6 +128,23 @@ class RunnerTests(unittest.TestCase):
                       "iteration", 1, timings=False)
         self.assertNotIn("--timings", command.call_args.args[0])
 
+    def test_build_runner_can_prime_with_a_distinct_compiler(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixture = root / "fixture"
+            generate.generate("parser", fixture, 1, 1)
+            measured, prime = root / "measured", root / "prime"
+            measured.write_bytes(b"measured")
+            prime.write_bytes(b"prime")
+            with patch.object(runtime, "native_object", return_value=([], {"exit": 0})), \
+                 patch.object(run, "build", return_value={"exit": 0}) as build, \
+                 patch.object(run, "command", return_value={"exit": 42}):
+                records = run.measure(measured, fixture, root / "work", ["iteration"],
+                                      1, 1, ["unchanged"], prime_compiler=prime)
+            self.assertNotIn("failure", records[0])
+            self.assertEqual(build.call_args_list[0].args[0], prime)
+            self.assertEqual(build.call_args_list[1].args[0], measured)
+
     def test_launch_failure_is_a_record(self):
         result = run.command(["zeo-benchmark-nonexistent-command"])
         self.assertIsNone(result["exit"])

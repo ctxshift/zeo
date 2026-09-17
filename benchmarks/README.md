@@ -25,6 +25,9 @@ setup. Unavailable host metadata is recorded explicitly rather than inferred.
 Use `--samples`, `--profiles`, `--cases`, and `--timeout` to select explicit run
 conditions. Default build profiles are debug, iteration, and shipping, with
 three samples per case. Runtime safety checks stay on for all profiles.
+`--prime-compiler PATH` uses a distinct compiler only for each warm sample's
+independent cache priming run; the required `--compiler` remains the measured
+restarted process. Reports retain both executable paths and SHA-256 hashes.
 
 The fixed starting fixture has two handwritten source files in two modules.
 It returns 42. Private and signature edits preserve that oracle. Each warm
@@ -67,6 +70,11 @@ scenario and timing definition. Raw samples and failures remain available,
 including regressions. Cold compiler duration and edit-to-launch duration are
 distinct metrics. Check environment notes and sample counts before interpreting
 a downward trend; these short runs do not establish statistical confidence.
+Warm samples primed by the measured compiler are separate from cross-revision
+samples primed by a byte-distinct compiler; compiler revisions remain comparable
+within either priming relationship. If an archived report is unavailable or
+fails its content-hash check, its retained samples and failures render under a
+separate unverified-priming identity rather than either verified relationship.
 
 New small-fixture runs capture fixture edits, native helpers, harness hashes and
 timeout, variant, and compiler timing settings before measurement. Older
@@ -111,6 +119,13 @@ was skipped. Compiler identity changes invalidate prior cached verdicts. Native
 reuse currently requires the validated MSVC toolchain; GCC/unknown toolchains
 conservatively rebuild native objects. Report that limitation rather than
 interpreting a correct executable as evidence of reuse.
+
+Checked semantic state always follows the Zeo executable identity. Native
+objects and links use separate versioned identities based on exact generated C,
+profile and artifact settings, debug location, validated native toolchain, and
+verified object/link inputs. A byte-distinct compiler may therefore recheck the
+program while reusing native artifacts only when all of those backend inputs
+match.
 
 The small fixture is infrastructure validation. It does not establish the
 aggregate corpus performance targets in [the benchmark plan](../docs/benchmark-plan.md).

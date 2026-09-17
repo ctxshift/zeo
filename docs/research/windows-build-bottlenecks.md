@@ -244,3 +244,37 @@ Each private edit probed and observed the single missed unit, compiled that one
 object, and reused the other 2,490 verified digests. Short three-sample groups do
 not establish a confidence interval, and frontend checking plus MSVC toolchain
 validation remain outside this cache-path improvement.
+
+## Cross-revision native reuse
+
+The native object and link formats now have independent, explicit key-schema
+versions. Checked-program identity still includes the Zeo executable hash, but
+the native keys depend on exact generated C, serialized profile (including
+runtime checks), artifact kind, debug location, validated MSVC closure, verified
+object digests, image name where relevant, and explicit native inputs. This
+implements the earlier semantic/backend identity recommendation without
+weakening content sidecars, before/after toolchain validation, or conservative
+handling of unvalidated toolchains and external link inputs.
+
+The fixed two-file fixture was measured in iteration mode with runtime checks
+on. Every sample used a fresh independently primed persistent cache, then a new
+process running a byte-distinct compiler copy made by appending an inert marker.
+All six executables returned 42. The baseline compiler was preserved from tree
+`a0903e00f9af5a6a03479aef549d7936de5ca715`; its ordinary and marked executable
+SHA-256 values were `7cf048f9ef7ac382d0c5d37e3f1189bebcf01f79d61570b7abab7428f5994679`
+and `4c691a63c1887a8327742889677ae7a6924a251356f0edbd16c079c710064bae`.
+The final changed ordinary and marked compiler hashes were
+`4e7696eaa88ebdbb3d8767f2c8137fc678531025a8ef52f74bf0097730e72853`
+and `cf5ea8acc2dbd819097e8441adf12703dca05d80309d8ad2b839b46ec1339fd9`.
+
+| Compiler behavior | Edit-to-launch samples | Median | Native result |
+| --- | --- | ---: | --- |
+| Baseline key includes Zeo identity | 1.617, 0.993, 0.988 s | 0.993 s | semantic recheck; 2 objects compiled and image linked per sample |
+| Separate native identity | 0.828, 0.710, 0.710 s | 0.710 s | semantic recheck; 2 verified objects and image reused per sample |
+
+The median observation decreased by 0.282 seconds (28.5%). Three samples do not
+establish statistical confidence. Raw commands, explanations, artifact changes,
+phase counters, environment details, and failures are preserved in the
+[baseline](../../benchmarks/reports/114b2d0d2aaa87d850191ced6afe0970d63d046ff4599c1f506d79abb54b553a.json)
+and [changed](../../benchmarks/reports/be56f82f4aa06976101e46a401edca4a75bd5c1a7da3f8202ea382708bc6186b.json)
+reports and the append-only benchmark history.

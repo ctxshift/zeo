@@ -253,6 +253,30 @@ fn validates_library_kind_and_link_inputs() {
     assert!(String::from_utf8_lossy(&result.stderr).contains("requires an object"));
 }
 
+#[test]
+fn artifact_kind_changes_invalidate_native_artifacts() {
+    let work = Workspace::new();
+    let source = work.0.join("input.zeo");
+    std::fs::write(&source, "export C fn answer() -> i32 { return 42; }").unwrap();
+    let static_library = work.0.join("answer.lib");
+    success(&work.build(&source, &static_library, "static-library", &[]));
+    let shared_library = work.0.join(if cfg!(windows) {
+        "answer.dll"
+    } else {
+        "answer.so"
+    });
+    let changed = work.build(&source, &shared_library, "shared-library", &[]);
+    success(&changed);
+    let changed = String::from_utf8(changed.stderr).unwrap();
+    assert!(
+        changed.contains("object /input.zeo: artifact kind changed"),
+        "{changed}"
+    );
+    assert!(changed.contains("object /input.zeo: compiled"), "{changed}");
+    assert!(changed.contains("link: artifact kind changed"), "{changed}");
+    assert!(changed.contains("link: linked"), "{changed}");
+}
+
 #[cfg(windows)]
 #[test]
 fn restores_import_library_when_the_dll_is_locked() {

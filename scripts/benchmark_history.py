@@ -48,9 +48,26 @@ def environment_key(environment):
     }
 
 
+def prime_compiler_relationship(report):
+    prime = report.get("prime_compiler")
+    measured_hash = report.get("environment", {}).get("compiler_sha256")
+    if prime is None:
+        return "same"
+    if not isinstance(prime, dict) or not prime.get("sha256") or not measured_hash:
+        return "unknown"
+    return "same" if prime["sha256"] == measured_hash else "distinct"
+
+
+def relationship_key(base, relationship):
+    if relationship == "same":
+        return base
+    return digest({"comparison_key": base, "prime_compiler_relationship": relationship})
+
+
 def observations(report, context=None):
     """Normalize acceptance.py and run.py reports without dropping failed samples."""
     environment = environment_key(report.get("environment", {}))
+    prime_relationship = prime_compiler_relationship(report)
     rows = []
 
     def add(workload, identity, profile, scenario, metric, records):
@@ -63,9 +80,12 @@ def observations(report, context=None):
             return
         comparable = {"environment": environment, "workload": identity,
                       "profile": profile, "scenario": scenario, "metric": metric}
-        rows.append({"comparison_key": digest(comparable), "workload": workload,
-                     "profile": profile, "scenario": scenario, "metric": metric,
-                     "samples": samples})
+        row = {"comparison_key": relationship_key(digest(comparable), prime_relationship),
+               "workload": workload, "profile": profile, "scenario": scenario,
+               "metric": metric, "samples": samples}
+        if prime_relationship != "same":
+            row["prime_compiler_relationship"] = prime_relationship
+        rows.append(row)
 
     if "frozen" in report:
         frozen = report["frozen"]
@@ -126,6 +146,34 @@ def load_history(history):
     if not history.exists():
         return []
     return [json.loads(line) for line in history.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def rekey_observations(observations, relationship):
+    result = []
+    for observation in observations:
+        if observation.get("prime_compiler_relationship") == relationship:
+            result.append(observation)
+            continue
+        updated = dict(observation)
+        updated["comparison_key"] = relationship_key(
+            observation["comparison_key"], relationship)
+        updated["prime_compiler_relationship"] = relationship
+        result.append(updated)
+    return result
+
+
+def current_observations(run, history):
+    """Reindex an immutable report with current comparison-identity rules."""
+    try:
+        data = (history.parent / run["report"]).read_bytes()
+        if hashlib.sha256(data).hexdigest() != run["report_sha256"]:
+            return rekey_observations(run["observations"], "unverified")
+        relationship = prime_compiler_relationship(json.loads(data))
+        if relationship == "same":
+            return run["observations"]
+        return rekey_observations(run["observations"], relationship)
+    except (OSError, ValueError, KeyError, TypeError):
+        return rekey_observations(run["observations"], "unverified")
 
 
 @contextmanager
@@ -206,7 +254,7 @@ def render(history=DEFAULT_HISTORY, output=None):
     output = output or history.with_suffix(".md")
     groups = defaultdict(list)
     for run in load_history(history):
-        for observation in run["observations"]:
+        for observation in current_observations(run, history):
             groups[observation["comparison_key"]].append((run, observation))
     lines = ["# Benchmark history", "", "Generated from the append-only [history](history.jsonl). Every report is retained by content hash.",
              "Samples with errors or missing results remain recorded; failed elapsed times are not successful-build timings.",

@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 
+const OBJECT_KEY_SCHEMA: &str = "zeo-native-object-v2";
+const LINK_KEY_SCHEMA: &str = "zeo-native-link-v3";
+
 pub struct Cache {
     pub root: PathBuf,
     _lock: File,
@@ -217,9 +220,9 @@ impl Cache {
             let artifact = &unit.identity;
             let key = fingerprint::bytes(
                 &serde_json::to_vec(&(
+                    OBJECT_KEY_SCHEMA,
                     &identity,
                     &unit.code,
-                    &self.compiler,
                     profile,
                     kind,
                     &debug_location,
@@ -275,8 +278,8 @@ impl Cache {
                             identity.clone().unwrap_or_else(|| "unvalidated".into()),
                         ),
                         ("profile", profile_input.clone()),
+                        ("artifact kind", format!("{kind:?}")),
                         ("debug directory", debug_location.clone()),
-                        ("compiler", self.compiler.clone()),
                     ],
                 )?;
             }
@@ -401,9 +404,9 @@ impl Cache {
             self.report("link: native inputs supplied; final-image reuse disabled until their transitive linker dependencies are validated");
         }
         let link_inputs = serde_json::to_vec(&(
+            LINK_KEY_SCHEMA,
             &identity,
             object_inputs,
-            &self.compiler,
             profile,
             kind,
             if kind == crate::config::ArtifactKind::SharedLibrary {
@@ -412,7 +415,6 @@ impl Cache {
                 None
             },
             &debug_location,
-            "link-v2",
         ))
         .map_err(|e| e.to_string())?;
         let link_key = fingerprint::bytes(&link_inputs);
