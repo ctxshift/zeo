@@ -280,15 +280,11 @@ impl Expansion {
         } else {
             &source.module
         };
-        format!(
-            "$impl_{}",
-            crate::fingerprint::bytes(
-                format!(
-                    "{owner}\0{}\0{ty:?}\0{name}",
-                    contract.declaration.name.text
-                )
-                .as_bytes()
-            )
+        crate::identity::interface_implementation_symbol(
+            owner,
+            &contract.declaration.name.text,
+            ty,
+            name,
         )
     }
 
@@ -369,10 +365,7 @@ impl Expansion {
         token: &Token,
         identity: &str,
     ) -> Result<TypeExpr> {
-        let token = renamed(
-            token,
-            format!("$opaque_{}", crate::fingerprint::bytes(identity.as_bytes())),
-        );
+        let token = renamed(token, crate::identity::opaque_type_symbol(identity));
         self.project.sources[file]
             .unit
             .records

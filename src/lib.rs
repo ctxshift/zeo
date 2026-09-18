@@ -16,6 +16,7 @@ mod diagnostics;
 mod dynamic;
 mod fingerprint;
 mod generics;
+mod identity;
 mod interior;
 mod interop;
 pub mod lsp;

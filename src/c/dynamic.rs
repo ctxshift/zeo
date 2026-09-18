@@ -8,14 +8,11 @@ pub(super) struct Table {
 
 impl Emitter<'_> {
     pub(super) fn table_name(&self, view: Type, methods: &[usize]) -> String {
-        let symbols: Vec<_> = methods
+        let symbols: Vec<&str> = methods
             .iter()
-            .map(|id| &self.program.functions[*id].symbol)
+            .map(|id| self.program.functions[*id].symbol.as_str())
             .collect();
-        format!(
-            "zeo_dispatch_{}",
-            crate::fingerprint::bytes(&serde_json::to_vec(&(view, symbols)).unwrap())
-        )
+        crate::identity::dispatch_table_symbol(view, &symbols)
     }
 
     pub(super) fn view_definition(&mut self, name: &str, view: &crate::dynamic::View) {
@@ -99,10 +96,7 @@ impl Emitter<'_> {
 
 impl Emitter<'_> {
     pub(super) fn release_name(&self, release: usize) -> String {
-        format!(
-            "zeo_release_{}",
-            crate::fingerprint::bytes(self.program.functions[release].symbol.as_bytes())
-        )
+        crate::identity::release_adapter_symbol(&self.program.functions[release].symbol)
     }
     pub(super) fn view_release_adapter(&mut self, release: usize) {
         let function = &self.program.functions[release];

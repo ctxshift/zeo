@@ -1,4 +1,4 @@
-use crate::{config::Manifest, fingerprint};
+use crate::{config::Manifest, fingerprint, identity};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -170,12 +170,7 @@ impl Resolver<'_> {
             (
                 format!("registry:{registry}"),
                 None,
-                Some(format!(
-                    "sha256:{}",
-                    fingerprint::bytes(
-                        &serde_json::to_vec(payload.as_ref().unwrap()).map_err(|e| e.to_string())?
-                    )
-                )),
+                Some(identity::package_integrity(payload.as_ref().unwrap())),
             )
         } else {
             (
@@ -184,27 +179,11 @@ impl Resolver<'_> {
                 None,
             )
         };
-        let identity = serde_json::to_vec(&(
-            &source,
-            &path,
-            &manifest.package.name,
-            if published.is_some() {
-                Some(&manifest.package.version)
-            } else {
-                None
-            },
-        ))
-        .map_err(|e| e.to_string())?;
-        let id = format!(
-            "{}@{}:{}",
-            manifest.package.name,
-            if published.is_some() {
-                manifest.package.version.as_str()
-            } else {
-                "editable"
-            },
-            fingerprint::bytes(&identity)
-        );
+        let id = if let Some((registry, _, version)) = published {
+            identity::published_package(&manifest.package.name, registry, version)
+        } else {
+            identity::editable_package(&manifest.package.name, path.as_deref().unwrap())
+        };
         let mut dependencies = BTreeMap::new();
         for (alias, dependency) in &manifest.dependencies {
             let child = if let Some(path) = &dependency.path {

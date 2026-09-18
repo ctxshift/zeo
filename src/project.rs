@@ -322,7 +322,7 @@ impl Project {
 }
 
 pub fn symbol(identity: &str) -> String {
-    format!("zeo_{}", crate::fingerprint::bytes(identity.as_bytes()))
+    crate::identity::generated_symbol(identity)
 }
 
 fn module_key(package: &str, module: &str) -> String {

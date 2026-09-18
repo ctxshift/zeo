@@ -244,7 +244,7 @@ impl Expansion {
         if self.project.sources[caller].module == module {
             return name.into();
         }
-        let alias = format!("$module_{}", crate::fingerprint::bytes(module.as_bytes()));
+        let alias = crate::identity::generic_module_alias(&module);
         let source = &mut self.project.sources[caller];
         if !source.imports.contains_key(&alias) {
             source.imports.insert(alias.clone(), module.clone());
@@ -294,9 +294,9 @@ impl Expansion {
             ));
         }
         let mut env = Environment::default();
-        let mut identity = format!(
-            "{}\0{}",
-            self.project.sources[owner].logical, function.name.text
+        let mut identity = crate::identity::GenericSpecializationIdentity::new(
+            &self.project.sources[owner].logical,
+            &function.name.text,
         );
         for (parameter, argument) in function.generics.iter().zip(arguments) {
             match (parameter, argument) {
@@ -313,7 +313,7 @@ impl Expansion {
                             "generic type arguments currently require values without embedded borrows or pending Results",
                         ));
                     }
-                    identity.push_str(&format!("\0{ty:?}"));
+                    identity.push_type(&format!("{ty:?}"));
                     expression.kind = TypeKind::Resolved(ty);
                     env.types.insert(name.text.clone(), expression);
                     if self.project.symbols.is_some() {
@@ -382,7 +382,7 @@ impl Expansion {
                         continue;
                     }
                     let value = literal(value, ty, self.project.settings.pointer_bits)?;
-                    identity.push_str(&format!("\0{}:{}", ty.token.text, value.token.text));
+                    identity.push_value(&ty.token.text, &value.token.text);
                     env.values.insert(name.text.clone(), value);
                     env.value_types.insert(name.text.clone(), ty.clone());
                 }
@@ -394,7 +394,8 @@ impl Expansion {
                 }
             }
         }
-        if let Some((owner, name)) = self.specializations.get(&identity).cloned() {
+        let identity_key = identity.key();
+        if let Some((owner, name)) = self.specializations.get(&identity_key).cloned() {
             return Ok(self.qualify(file, owner, &name, callee));
         }
         if self.specializations.len() >= 256 {
@@ -403,11 +404,9 @@ impl Expansion {
                 "generic specialization limit exceeded (256)",
             ));
         }
-        let name = format!(
-            "$specialize_{}",
-            crate::fingerprint::bytes(identity.as_bytes())
-        );
-        self.specializations.insert(identity, (owner, name.clone()));
+        let name = identity.symbol();
+        self.specializations
+            .insert(identity_key, (owner, name.clone()));
         function.name.text.clone_from(&name);
         function.visibility = Visibility::Public;
         function.generics.clear();

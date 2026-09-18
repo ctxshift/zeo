@@ -1,4 +1,4 @@
-use crate::{c, check, fingerprint, project::Project};
+use crate::{c, check, fingerprint, identity, project::Project};
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -83,21 +83,7 @@ impl Cache {
                 ("artifact kind", format!("{:?}", project.kind)),
             ],
         )?;
-        let inputs: Vec<_> = project
-            .sources
-            .iter()
-            .map(|s| (&s.logical, &s.module, &s.imports, &s.text))
-            .collect();
-        let key = fingerprint::bytes(
-            &serde_json::to_vec(&(
-                &self.compiler,
-                &project.entry,
-                project.kind,
-                inputs,
-                &project.settings,
-            ))
-            .map_err(|e| e.to_string())?,
-        );
+        let key = identity::checked_semantic(&self.compiler, project);
         let path = self.root.join("checked").join(format!("{key}.json"));
         if let Ok(bytes) = std::fs::read(&path)
             && let Ok(saved) = serde_json::from_slice::<Checked>(&bytes)

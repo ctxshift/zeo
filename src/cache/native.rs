@@ -1,8 +1,5 @@
 use super::*;
-use crate::{fingerprint, project, toolchain::Toolchain};
-
-const OBJECT_KEY_SCHEMA: &str = "zeo-native-object-v3";
-const LINK_KEY_SCHEMA: &str = "zeo-native-link-v4";
+use crate::{fingerprint, identity, project, toolchain::Toolchain};
 
 pub(super) struct Build<'a> {
     pub(super) root: &'a Path,
@@ -111,18 +108,14 @@ where
         let closure_candidates = units
             .iter()
             .map(|unit| {
-                let base_key = fingerprint::bytes(
-                    &serde_json::to_vec(&(
-                        OBJECT_KEY_SCHEMA,
-                        context.as_ref().map(|context| context.compile_identity()),
-                        &unit.code,
-                        profile,
-                        kind,
-                        &debug_location,
-                        "C11-profile-v1",
-                    ))
-                    .map_err(|e| e.to_string())?,
+                let object_identity = identity::NativeObjectIdentity::new(
+                    context.as_ref().map(|context| context.compile_identity()),
+                    &unit.code,
+                    profile,
+                    kind,
+                    &debug_location,
                 );
+                let base_key = object_identity.base_key();
                 let closure_path = self
                     .root
                     .join("object-closures")
@@ -148,13 +141,17 @@ where
                     .flatten()
                     .map(|identity| (closure, identity))
             });
-            let key = validated_closure.as_ref().map_or_else(
-                || base_key.clone(),
-                |(_, closure)| {
-                    fingerprint::bytes(
-                        &serde_json::to_vec(&(OBJECT_KEY_SCHEMA, &base_key, closure)).unwrap(),
-                    )
-                },
+            let object_identity = identity::NativeObjectIdentity::new(
+                context.as_ref().map(|context| context.compile_identity()),
+                &unit.code,
+                profile,
+                kind,
+                &debug_location,
+            );
+            let key = object_identity.key(
+                validated_closure
+                    .as_ref()
+                    .map(|(_, closure)| closure.as_str()),
             );
             let cached = self.root.join("objects").join(format!("{key}.obj"));
             let verified_digest = validated_closure
@@ -235,20 +232,21 @@ where
             } else {
                 let object = scratch.0.join(format!("{}.obj", project::symbol(artifact)));
                 compile_inputs.push((c_path, object.clone()));
-                compiled_artifacts.push((artifact, base_key, closure_path));
+                compiled_artifacts.push((unit, base_key, closure_path));
                 object
             };
             object_inputs.push((key, object.clone(), verified_digest));
             objects.push(object);
         }
         let captured = toolchain.compile_many(&compile_inputs, context.as_ref())?;
-        for (((artifact, base_key, closure_path), dependency), object_input) in
+        for (((unit, base_key, closure_path), dependency), object_input) in
             compiled_artifacts.into_iter().zip(captured).zip(
                 object_inputs
                     .iter_mut()
                     .filter(|(_, _, digest)| digest.is_none()),
             )
         {
+            let artifact = &unit.identity;
             let closure_identity = match (&context, dependency) {
                 (Some(context), Some(dependency)) => {
                     let identity = toolchain
@@ -266,11 +264,15 @@ where
             if context.is_some() && closure_identity.is_none() {
                 self.report("object: MSVC dependency capture incomplete; native reuse disabled for this compilation");
             }
-            let key = closure_identity.map_or(base_key.clone(), |closure| {
-                fingerprint::bytes(
-                    &serde_json::to_vec(&(OBJECT_KEY_SCHEMA, &base_key, closure)).unwrap(),
-                )
-            });
+            let object_identity = identity::NativeObjectIdentity::new(
+                context.as_ref().map(|context| context.compile_identity()),
+                &unit.code,
+                profile,
+                kind,
+                &debug_location,
+            );
+            debug_assert_eq!(base_key, object_identity.base_key());
+            let key = object_identity.key(closure_identity.as_deref());
             object_input.0 = key.clone();
             pending.push((
                 object_input.1.clone(),
@@ -371,12 +373,11 @@ where
             ],
         )?;
         let archive = kind == crate::config::ArtifactKind::StaticLibrary;
-        let link_inputs = serde_json::to_vec(&(
-            LINK_KEY_SCHEMA,
+        let link_identity = identity::NativeLinkIdentity::new(
             context
                 .as_ref()
                 .map(|context| context.link_identity(archive)),
-            object_inputs,
+            &object_inputs,
             profile,
             kind,
             if kind == crate::config::ArtifactKind::SharedLibrary {
@@ -385,9 +386,9 @@ where
                 None
             },
             &debug_location,
-        ))
-        .map_err(|e| e.to_string())?;
-        let base_link_key = fingerprint::bytes(&link_inputs);
+        );
+        let link_inputs = link_identity.encoding();
+        let base_link_key = link_identity.key();
         // The supported linker capture cannot prove complete implicit inputs,
         // so executable and DLL cache hits are disabled. Static archives are
         // reusable from their exact objects and archive-tool identity.
