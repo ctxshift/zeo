@@ -2,14 +2,14 @@ pub use crate::diagnostics::Diagnostic;
 
 pub type Result<T> = std::result::Result<T, Diagnostic>;
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize)]
 pub struct Token {
     pub text: String,
     pub offset: usize,
     pub end: usize,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize)]
 pub struct Function {
     pub asynchronous: bool,
     pub portable: bool,
@@ -27,7 +27,7 @@ pub struct Function {
     pub generator: Option<Expression>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize)]
 pub struct Method {
     pub interface: usize,
     pub receiver: crate::check::Type,
@@ -38,19 +38,19 @@ pub struct Method {
     pub operator: Option<String>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize)]
 pub enum GenericParameter {
     Type(Token, Vec<Token>),
     Value(Token, TypeExpr),
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize)]
 pub enum GenericArgument {
     Type(TypeExpr),
     Value(Expression),
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize)]
 pub struct Interface {
     pub name: Token,
     pub visibility: Visibility,
@@ -59,20 +59,20 @@ pub struct Interface {
     pub constants: Vec<AssociatedConstant>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize)]
 pub struct AssociatedType {
     pub name: Token,
     pub value: Option<TypeExpr>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize)]
 pub struct AssociatedConstant {
     pub name: Token,
     pub ty: TypeExpr,
     pub value: Option<Expression>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize)]
 pub struct Implementation {
     pub interface: Token,
     pub ty: TypeExpr,
@@ -81,13 +81,13 @@ pub struct Implementation {
     pub constants: Vec<AssociatedConstant>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize)]
 pub struct TypeExpr {
     pub token: Token,
     pub kind: TypeKind,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize)]
 pub enum TypeKind {
     Resolved(crate::check::Type),
     Name,
@@ -101,7 +101,7 @@ pub enum TypeKind {
     },
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize)]
 pub struct Record {
     pub local: bool,
     pub representation: Option<Representation>,
@@ -123,21 +123,21 @@ pub struct Representation {
     pub alignment: Option<usize>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize)]
 pub struct Enumeration {
     pub name: Token,
     pub visibility: Visibility,
     pub variants: Vec<(Token, Payload)>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize)]
 pub enum Payload {
     Unit,
     Tuple(Vec<TypeExpr>),
     Record(Vec<(Token, TypeExpr, Visibility)>),
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize)]
 pub struct Arm {
     pub name: Token,
     pub bindings: PatternBindings,
@@ -145,7 +145,7 @@ pub struct Arm {
     pub body: Vec<Statement>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize)]
 pub enum PatternBindings {
     Unit,
     Tuple(Vec<Token>),
@@ -159,13 +159,13 @@ pub enum Visibility {
     Private,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize)]
 pub struct Import {
     pub path: Token,
     pub alias: Token,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize)]
 pub struct Static {
     pub name: Token,
     pub mutable: bool,
@@ -173,7 +173,7 @@ pub struct Static {
     pub initializer: String,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize)]
 pub struct Unit {
     pub statics: Vec<Static>,
     pub runtime_implementations: Vec<RuntimeImplementation>,
@@ -188,7 +188,7 @@ pub struct Unit {
     pub generated_records: Vec<Generator>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize)]
 pub struct RuntimeImplementation {
     pub interface_file: usize,
     pub interface_name: String,
@@ -197,14 +197,14 @@ pub struct RuntimeImplementation {
     pub methods: std::collections::BTreeMap<String, (usize, String)>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize)]
 pub struct Generator {
     pub name: Token,
     pub visibility: Visibility,
     pub expression: Expression,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize)]
 pub enum Statement {
     Local {
         name: Token,
@@ -228,7 +228,7 @@ pub enum Statement {
     },
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize)]
 pub struct Expression {
     pub token: Token,
     pub kind: ExpressionKind,
@@ -255,7 +255,7 @@ impl Expression {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize)]
 pub enum ExpressionKind {
     Literal,
     Name,

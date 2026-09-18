@@ -57,22 +57,29 @@ struct Expansion {
 pub struct Expanded {
     pub project: Project,
     pub types: Types,
+    pub validation_bindings: HashMap<(usize, usize), crate::check::DispatchBinding>,
 }
 
-pub fn expand(project: &Project, types: Types) -> std::result::Result<Expanded, Failure> {
+pub fn expand(
+    project: &Project,
+    types: Types,
+    validated_bindings: Option<HashMap<(usize, usize), crate::check::DispatchBinding>>,
+) -> std::result::Result<Expanded, Failure> {
     let _phase = crate::metrics::phase("generics");
-    if project.sources.iter().all(|source| {
-        source.unit.interfaces.is_empty()
-            && source.unit.implementations.is_empty()
-            && source.unit.functions.iter().all(|f| f.generics.is_empty())
-    }) {
+    if !requires_expansion(project) {
         return Ok(Expanded {
             project: project.clone(),
             types,
+            validation_bindings: HashMap::new(),
         });
     }
     let mut expansion = Expansion::new(project, types)?;
-    expansion.validate_templates()?;
+    if let Some(bindings) = validated_bindings {
+        expansion.bindings = bindings;
+        crate::metrics::count("generic_validations_reused", 1);
+    } else {
+        expansion.validate_templates()?;
+    }
     let functions: Vec<_> = expansion
         .project
         .sources
@@ -101,7 +108,115 @@ pub fn expand(project: &Project, types: Types) -> std::result::Result<Expanded, 
     Ok(Expanded {
         project: expansion.project,
         types: expansion.types,
+        validation_bindings: expansion.bindings,
     })
+}
+
+pub(crate) fn validation_fingerprint(project: &Project) -> String {
+    if !requires_expansion(project) {
+        return "no-generic-validation".into();
+    }
+    #[derive(serde::Serialize)]
+    struct Source<'a> {
+        logical: &'a str,
+        module: &'a str,
+        imports: &'a BTreeMap<String, String>,
+        unit: syntax::Unit,
+    }
+    let sources = project
+        .sources
+        .iter()
+        .map(|source| {
+            let mut unit = source.unit.clone();
+            for function in &mut unit.functions {
+                // Abstract validation observes every ordinary declaration for
+                // lookup and signature checking, but only checks template
+                // bodies. Excluding ordinary bodies keeps private edits from
+                // invalidating an otherwise identical validation result.
+                if function.generics.is_empty() {
+                    function.body.clear();
+                    function.generator = None;
+                }
+            }
+            for implementation in &mut unit.implementations {
+                for method in &mut implementation.methods {
+                    method.body.clear();
+                }
+            }
+            Source {
+                logical: &source.logical,
+                module: &source.module,
+                imports: &source.imports,
+                unit,
+            }
+        })
+        .collect::<Vec<_>>();
+    let binding_inputs = project
+        .sources
+        .iter()
+        .enumerate()
+        .flat_map(|(file, source)| {
+            source
+                .unit
+                .functions
+                .iter()
+                .filter(|function| !function.generics.is_empty())
+                .chain(
+                    source
+                        .unit
+                        .interfaces
+                        .iter()
+                        .flat_map(|interface| interface.methods.iter())
+                        .filter(|method| !method.signature_only),
+                )
+                .map(move |function| (file, function))
+        })
+        .collect::<Vec<_>>();
+    // Validation bindings are keyed by (file, byte offset). Keep the complete
+    // position-bearing template/default inputs alongside the normalized
+    // semantic contract so shifted syntax can never replay stale keys.
+    let binding_input_fingerprint = crate::fingerprint::bytes(
+        &serde_json::to_vec(&binding_inputs)
+            .expect("generic binding inputs have infallible encodings"),
+    );
+    let mut value = serde_json::to_value((
+        "zeo-generic-validation-v2",
+        project.kind,
+        &project.settings,
+        sources,
+    ))
+    .expect("generic validation inputs have infallible encodings");
+    strip_locations(&mut value);
+    crate::fingerprint::bytes(
+        &serde_json::to_vec(&(value, binding_input_fingerprint))
+            .expect("generic validation inputs have infallible encodings"),
+    )
+}
+
+fn requires_expansion(project: &Project) -> bool {
+    project.sources.iter().any(|source| {
+        !source.unit.interfaces.is_empty()
+            || !source.unit.implementations.is_empty()
+            || source.unit.functions.iter().any(|f| !f.generics.is_empty())
+    })
+}
+
+fn strip_locations(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Array(values) => {
+            for value in values {
+                strip_locations(value);
+            }
+        }
+        serde_json::Value::Object(fields) => {
+            fields.remove("offset");
+            fields.remove("end");
+            for value in fields.values_mut() {
+                strip_locations(value);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn renamed(token: &Token, text: String) -> Token {

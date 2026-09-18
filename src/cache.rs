@@ -15,6 +15,7 @@ pub struct Cache {
 
 const CHECKED_SCHEMA: &str = "zeo-checked-artifact-v1";
 const SOURCE_MANIFEST_SCHEMA: &str = "zeo-source-manifest-v2";
+const SEMANTIC_STATE_SCHEMA: &str = "zeo-semantic-state-v2";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -41,6 +42,14 @@ struct SourceManifestPayload {
     project: project::Snapshot,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedSemanticState {
+    schema: String,
+    digest: String,
+    state: String,
+}
+
 pub(crate) struct PreparedProject {
     pub project: Project,
     manifest_path: PathBuf,
@@ -48,6 +57,7 @@ pub(crate) struct PreparedProject {
     cached: Option<(String, String)>,
     allow_checked_lookup: bool,
     parsed: bool,
+    semantic_state: Option<check::SemanticState>,
 }
 
 impl Cache {
@@ -65,6 +75,7 @@ impl Cache {
             .map_err(|e| format!("cannot lock build cache: {e}"))?;
         for directory in [
             "checked",
+            "semantic-state",
             "source-manifests",
             "generated",
             "objects",
@@ -134,7 +145,8 @@ impl Cache {
             prepared.parsed = true;
         }
         let project = &prepared.project;
-        let program = check::check(project)?;
+        let (program, semantic_state) =
+            check::check_incremental(project, prepared.semantic_state.take())?;
         for source in &project.sources {
             self.observe(
                 &format!("source {}", source.logical),
@@ -150,17 +162,10 @@ impl Cache {
             }
         }
         let payload = serde_json::to_string(&program).map_err(|e| e.to_string())?;
-        let saved = Checked {
-            schema: CHECKED_SCHEMA.into(),
-            digest: fingerprint::bytes(payload.as_bytes()),
-            program: payload,
-        };
-        let digest = saved.digest.clone();
+        let digest = fingerprint::bytes(payload.as_bytes());
         let path = self.root.join("checked").join(format!("{key}.json"));
-        publish_cached(
-            &path,
-            &serde_json::to_vec(&saved).map_err(|e| e.to_string())?,
-        )?;
+        publish_cached(&path, &encode_envelope(CHECKED_SCHEMA, payload.as_bytes()))?;
+        self.publish_semantic_state(&prepared.request, &semantic_state)?;
         self.publish_source_manifest(prepared, &key, &digest)?;
         self.report("check: checked; source/compiler fingerprint changed or checked artifact missing/invalid");
         Ok(program)
@@ -192,6 +197,7 @@ impl Cache {
                 cached: Some((payload.checked_key, payload.checked_digest)),
                 allow_checked_lookup: true,
                 parsed: false,
+                semantic_state: None,
             });
         }
         self.report("load: source manifest missing, invalid, or source graph changed");
@@ -199,6 +205,7 @@ impl Cache {
         let mut project = Project::load_input(input)?;
         project.settings = settings;
         project.kind = kind;
+        let semantic_state = self.load_semantic_state(&request);
         Ok(PreparedProject {
             project,
             manifest_path,
@@ -206,12 +213,26 @@ impl Cache {
             cached: None,
             allow_checked_lookup: false,
             parsed: true,
+            semantic_state,
         })
     }
 
     fn load_checked(&self, key: &str, expected: Option<&str>) -> Option<(check::Program, String)> {
         let path = self.root.join("checked").join(format!("{key}.json"));
         let bytes = std::fs::read(path).ok()?;
+        if let Some((schema, digest, payload)) = decode_envelope(&bytes) {
+            if schema != CHECKED_SCHEMA
+                || fingerprint::bytes(payload) != digest
+                || expected.is_some_and(|expected| expected != digest)
+            {
+                return None;
+            }
+            return serde_json::from_slice(payload)
+                .ok()
+                .map(|program| (program, digest.into()));
+        }
+        // Older artifacts used a JSON string wrapper. Keep accepting that
+        // escaped-payload format so an unchanged checked program remains reusable.
         let saved: Checked = serde_json::from_slice(&bytes).ok()?;
         if saved.schema != CHECKED_SCHEMA
             || fingerprint::bytes(saved.program.as_bytes()) != saved.digest
@@ -222,6 +243,68 @@ impl Cache {
         serde_json::from_str(&saved.program)
             .ok()
             .map(|program| (program, saved.digest))
+    }
+
+    fn load_semantic_state(&self, request: &str) -> Option<check::SemanticState> {
+        let path = self
+            .root
+            .join("semantic-state")
+            .join(format!("{request}.json"));
+        let bytes = std::fs::read(path).ok()?;
+        if let Some((schema, digest, payload)) = decode_envelope(&bytes) {
+            if schema != SEMANTIC_STATE_SCHEMA || fingerprint::bytes(payload) != digest {
+                crate::metrics::count("semantic_snapshot_integrity_misses", 1);
+                return None;
+            }
+            return match serde_json::from_slice(payload) {
+                Ok(state) => {
+                    crate::metrics::count("semantic_snapshots_loaded", 1);
+                    Some(state)
+                }
+                Err(_) => {
+                    crate::metrics::count("semantic_snapshot_decode_misses", 1);
+                    None
+                }
+            };
+        }
+        let saved: SavedSemanticState = match serde_json::from_slice(&bytes) {
+            Ok(saved) => saved,
+            Err(_) => {
+                crate::metrics::count("semantic_snapshot_decode_misses", 1);
+                return None;
+            }
+        };
+        if saved.schema != SEMANTIC_STATE_SCHEMA
+            || fingerprint::bytes(saved.state.as_bytes()) != saved.digest
+        {
+            crate::metrics::count("semantic_snapshot_integrity_misses", 1);
+            return None;
+        }
+        match serde_json::from_str(&saved.state) {
+            Ok(state) => {
+                crate::metrics::count("semantic_snapshots_loaded", 1);
+                Some(state)
+            }
+            Err(_) => {
+                crate::metrics::count("semantic_snapshot_decode_misses", 1);
+                None
+            }
+        }
+    }
+
+    fn publish_semantic_state(
+        &self,
+        request: &str,
+        state: &check::SemanticState,
+    ) -> Result<(), String> {
+        let payload = serde_json::to_string(state).map_err(|e| e.to_string())?;
+        publish_cached(
+            &self
+                .root
+                .join("semantic-state")
+                .join(format!("{request}.json")),
+            &encode_envelope(SEMANTIC_STATE_SCHEMA, payload.as_bytes()),
+        )
     }
 
     fn load_source_manifest(&self, path: &Path, request: &str) -> Option<SourceManifestPayload> {
@@ -334,6 +417,31 @@ impl Cache {
 
 pub(crate) fn publish(path: &Path, bytes: &[u8]) -> Result<(), String> {
     publish_with_permissions(path, bytes, None, Publication::Output)
+}
+
+const CACHE_ENVELOPE: &[u8] = b"zeo-cache-envelope-v1\n";
+
+fn encode_envelope(schema: &str, payload: &[u8]) -> Vec<u8> {
+    let digest = fingerprint::bytes(payload);
+    let mut encoded =
+        Vec::with_capacity(CACHE_ENVELOPE.len() + schema.len() + digest.len() + payload.len() + 2);
+    encoded.extend_from_slice(CACHE_ENVELOPE);
+    encoded.extend_from_slice(schema.as_bytes());
+    encoded.push(b'\n');
+    encoded.extend_from_slice(digest.as_bytes());
+    encoded.push(b'\n');
+    encoded.extend_from_slice(payload);
+    encoded
+}
+
+fn decode_envelope(bytes: &[u8]) -> Option<(&str, &str, &[u8])> {
+    let rest = bytes.strip_prefix(CACHE_ENVELOPE)?;
+    let schema_end = rest.iter().position(|byte| *byte == b'\n')?;
+    let schema = std::str::from_utf8(&rest[..schema_end]).ok()?;
+    let rest = &rest[schema_end + 1..];
+    let digest_end = rest.iter().position(|byte| *byte == b'\n')?;
+    let digest = std::str::from_utf8(&rest[..digest_end]).ok()?;
+    Some((schema, digest, &rest[digest_end + 1..]))
 }
 
 enum Publication {

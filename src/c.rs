@@ -135,13 +135,41 @@ pub fn emit(
                 .filter(|id| program.functions[*id].file != function.file),
         );
     }
-    let groups: Vec<(usize, Vec<usize>)> = if separate {
-        program
-            .functions
-            .iter()
-            .enumerate()
-            .map(|(id, function)| (function.file, vec![id]))
-            .collect()
+    let groups: Vec<(usize, Vec<usize>, bool, bool)> = if separate {
+        let mut groups = Vec::new();
+        for file in 0..project.sources.len() {
+            // Reflection-generated functions share their source declaration
+            // inputs and invalidate with that source. Group them with ordinary
+            // functions instead of exploding one schema into per-function
+            // native artifacts. True generic specializations retain their own
+            // stable reusable artifacts.
+            let source_members = program
+                .functions
+                .iter()
+                .enumerate()
+                .filter(|(_, function)| {
+                    function.file == file && (!function.specialization || function.generated)
+                })
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>();
+            if !source_members.is_empty() {
+                let generated = source_members
+                    .iter()
+                    .any(|id| program.functions[*id].generated);
+                groups.push((file, source_members, false, generated));
+            }
+            groups.extend(
+                program
+                    .functions
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, function)| {
+                        function.file == file && function.specialization && !function.generated
+                    })
+                    .map(|(id, _)| (file, vec![id], true, true)),
+            );
+        }
+        groups
     } else {
         (0..project.sources.len())
             .map(|file| {
@@ -154,11 +182,13 @@ pub fn emit(
                         .filter(|(_, function)| function.file == file)
                         .map(|(id, _)| id)
                         .collect(),
+                    false,
+                    false,
                 )
             })
             .collect()
     };
-    groups.into_iter().map(|(file, members)| {
+    groups.into_iter().map(|(file, members, standalone, specialization)| {
         let mut emitter = Emitter { output: String::from("#include <stdbool.h>\n#include <stdint.h>\n#include <limits.h>\n_Static_assert(INT_MAX >= INT32_MAX, \"host requires at least 32-bit int\");\n"), next: 0, program, mapping: String::new(), runtime_checks, task_state: None };
         let mut needed = std::collections::BTreeSet::new();
         let mut features = Features::default();
@@ -223,8 +253,8 @@ pub fn emit(
             emitter.mapping = "#line 1 \"<zeo-generated>\"\n".into();
             emitter.line(&format!("int main(void) {{ return (int){}(); }}", program.functions[main].symbol));
         }
-        let identity = if separate { format!("{}#{}", project.sources[file].logical, program.functions[members[0]].symbol) } else { project.sources[file].logical.clone() };
-        Ok(Unit { threads: features.threads, identity, specialization: separate && program.functions[members[0]].specialization, code: emitter.output, floating: features.floating })
+        let identity = if standalone { format!("{}#{}", project.sources[file].logical, program.functions[members[0]].symbol) } else { project.sources[file].logical.clone() };
+        Ok(Unit { threads: features.threads, identity, specialization, code: emitter.output, floating: features.floating })
     }).collect()
 }
 

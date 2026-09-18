@@ -115,6 +115,12 @@ the retired whole-tree enumerator; current closure validation does not enumerate
 unused SDK directories.
 `cache_publish` measures temporary-file writes and atomic replacement of
 rebuildable cache entries; the checking portion is included in `check`.
+`expanded_check` covers declaration/signature construction and function-body
+checking after reflection and generic expansion. Its nested `semantic_contract`
+and `semantic_plan` phases cover persistent contract fingerprinting and reuse
+planning. `semantic_snapshot`, `statics_validate`, and `permissions_validate`
+separate the raw checked snapshot and whole-program safety postpasses; `comptime`
+continues to cover controlled evaluation and rewriting.
 Native compilation time is wall time for the MSVC batch, not summed worker time.
 Warm-cache traversal is split into `generated_c_probe`, `observation_load`,
 `object_integrity`, `link_input_digest`, and `final_image_publish`.

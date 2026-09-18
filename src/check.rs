@@ -3,7 +3,7 @@ use crate::arithmetic::integer::Integer;
 use crate::project::{Project, symbol};
 use crate::syntax::Visibility;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 mod borrow;
 mod cancellation;
@@ -13,6 +13,7 @@ mod completion;
 mod cpu;
 mod dynamic;
 mod flow;
+mod incremental;
 mod interior;
 mod interop;
 mod lifetimes;
@@ -91,7 +92,7 @@ pub struct Program {
     pub dispatch_bindings: HashMap<(usize, usize), DispatchBinding>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct DispatchBinding {
     pub method: String,
     pub receiver: bool,
@@ -108,6 +109,8 @@ pub struct Function {
     pub file: usize,
     pub private: bool,
     pub specialization: bool,
+    #[serde(default)]
+    pub generated: bool,
     pub parameters: Vec<(usize, Type)>,
     pub result: Type,
     pub body: Vec<Statement>,
@@ -300,6 +303,16 @@ pub fn check(project: &Project) -> std::result::Result<Program, crate::diagnosti
     analyze(project, None)
 }
 
+pub(crate) use incremental::SemanticState;
+
+pub(crate) fn check_incremental(
+    project: &Project,
+    previous: Option<SemanticState>,
+) -> std::result::Result<(Program, SemanticState), crate::diagnostics::Failure> {
+    crate::metrics::count("checker_invocations", 1);
+    analyze_incremental(project, previous, None)
+}
+
 pub(crate) struct ResolvedSignature {
     pub file: usize,
     pub offset: usize,
@@ -311,6 +324,14 @@ pub(crate) fn analyze(
     project: &Project,
     signatures: Option<&mut Vec<ResolvedSignature>>,
 ) -> std::result::Result<Program, crate::diagnostics::Failure> {
+    analyze_incremental(project, None, signatures).map(|(program, _)| program)
+}
+
+fn analyze_incremental(
+    project: &Project,
+    previous: Option<SemanticState>,
+    signatures: Option<&mut Vec<ResolvedSignature>>,
+) -> std::result::Result<(Program, SemanticState), crate::diagnostics::Failure> {
     if project.settings.cancelled() {
         return Err("analysis cancelled".into());
     }
@@ -318,29 +339,58 @@ pub(crate) fn analyze(
     if project.settings.cancelled() {
         return Err("analysis cancelled".into());
     }
-    let expanded = crate::generics::expand(&reflected, types)?;
+    let generic_validation_fingerprint = crate::generics::validation_fingerprint(&reflected);
+    let generic_bindings = previous
+        .as_ref()
+        .and_then(|state| state.generic_bindings(&generic_validation_fingerprint));
+    let expanded = crate::generics::expand(&reflected, types, generic_bindings)?;
     if project.settings.cancelled() {
         return Err("analysis cancelled".into());
     }
-    let mut program = check_expanded_collect(&expanded.project, expanded.types, signatures)?;
-    crate::statics::validate(&program, project)?;
-    crate::permissions::validate(&mut program, project)?;
+    let (mut program, contract) = {
+        let _phase = crate::metrics::phase("expanded_check");
+        check_expanded_collect(&expanded.project, expanded.types, signatures, previous)?
+    };
+    // Persist the pre-postpass form. Comptime rewrites expressions in place, so
+    // caching the final program would lose the inputs needed to reevaluate a
+    // changed comptime callee on the next compiler process.
+    let raw = {
+        let _phase = crate::metrics::phase("semantic_snapshot");
+        program.clone()
+    };
+    {
+        let _phase = crate::metrics::phase("statics_validate");
+        crate::statics::validate(&program, project)?;
+    }
+    {
+        let _phase = crate::metrics::phase("permissions_validate");
+        crate::permissions::validate(&mut program, project)?;
+    }
     crate::comptime::evaluate(&mut program, project)?;
-    Ok(program)
+    let state = SemanticState::new(
+        contract,
+        generic_validation_fingerprint,
+        &expanded.validation_bindings,
+        raw,
+        &expanded.project,
+        &program,
+    );
+    Ok((program, state))
 }
 
 pub(crate) fn check_expanded(
     project: &Project,
     types: crate::aggregate::Types,
 ) -> std::result::Result<Program, crate::diagnostics::Failure> {
-    check_expanded_collect(project, types, None)
+    check_expanded_collect(project, types, None, None).map(|(program, _)| program)
 }
 
 fn check_expanded_collect(
     project: &Project,
     mut types: crate::aggregate::Types,
     mut resolved: Option<&mut Vec<ResolvedSignature>>,
-) -> std::result::Result<Program, crate::diagnostics::Failure> {
+    previous: Option<SemanticState>,
+) -> std::result::Result<(Program, String), crate::diagnostics::Failure> {
     for (file, source) in project.sources.iter().enumerate() {
         for name in source
             .unit
@@ -498,10 +548,71 @@ fn check_expanded_collect(
         project,
         &signatures.iter().map(|s| s.result).collect::<Vec<_>>(),
     )?;
+    let contract = {
+        let _phase = crate::metrics::phase("semantic_contract");
+        incremental::contract_fingerprint(project, &types, &statics, &declarations, &signatures)
+    };
+    let mut plan = {
+        let _phase = crate::metrics::phase("semantic_plan");
+        incremental::Plan::new(previous, project, &contract, &declarations)
+    };
+    plan.merge_types(&mut types);
     let mut checked = Vec::new();
     let mut dispatch_bindings = HashMap::new();
-    for &(file, function) in &declarations {
+    for (function_id, &(file, function)) in declarations.iter().enumerate() {
         let source = &project.sources[file];
+        if let Some(reused) = plan.take_reused(function_id) {
+            checked.push(reused);
+            crate::metrics::count("semantic_units_reused", 1);
+            continue;
+        }
+        crate::metrics::count("semantic_units_rechecked", 1);
+        let signature = &signatures[function_id];
+        if function.signature_only {
+            let mut names = HashSet::new();
+            let mut parameters = Vec::with_capacity(function.parameters.len());
+            for ((name, _), &ty) in function.parameters.iter().zip(&signature.parameters) {
+                if !names.insert(&name.text) {
+                    failures.append(
+                        source.diagnostic(
+                            Diagnostic::new(name.offset, "duplicate parameter name")
+                                .end(name.end)
+                                .default_code("E0302"),
+                        ),
+                    );
+                    break;
+                }
+                parameters.push((parameters.len(), ty));
+            }
+            if parameters.len() == function.parameters.len() {
+                let identity = if function.visibility == Visibility::Private {
+                    &source.logical
+                } else {
+                    &source.module
+                };
+                checked.push(Function {
+                    portable: function.portable,
+                    transfer: false,
+                    task: signature.task,
+                    boundary: function.boundary,
+                    offset: function.name.offset,
+                    symbol: if function.boundary.is_some() {
+                        function.name.text.clone()
+                    } else {
+                        symbol(&format!("{identity}\0{}", function.name.text))
+                    },
+                    file,
+                    private: function.visibility == Visibility::Private,
+                    specialization: function.name.text.starts_with("$specialize_")
+                        || function.generator.is_some(),
+                    generated: function.generator.is_some(),
+                    parameters,
+                    result: signature.result,
+                    body: Vec::new(),
+                });
+            }
+            continue;
+        }
         let mut visible = HashMap::new();
         let mut forbidden = HashMap::new();
         // Shared module declarations first; this file's private declarations
@@ -644,6 +755,7 @@ fn check_expanded_collect(
                 private: function.visibility == Visibility::Private,
                 specialization: function.name.text.starts_with("$specialize_")
                     || function.generator.is_some(),
+                generated: function.generator.is_some(),
                 parameters,
                 result: signature.result,
                 body,
@@ -661,13 +773,16 @@ fn check_expanded_collect(
     if !failures.diagnostics.is_empty() {
         return Err(failures);
     }
-    Ok(Program {
-        statics,
-        types,
-        functions: checked,
-        main,
-        dispatch_bindings,
-    })
+    Ok((
+        Program {
+            statics,
+            types,
+            functions: checked,
+            main,
+            dispatch_bindings,
+        },
+        contract,
+    ))
 }
 
 impl Checker<'_> {

@@ -1390,7 +1390,12 @@ fn enforces_structured_visibility_across_modules() {
         "app/lib/point.zeo",
         "struct Point { pub x: i32, pub y: i32 } pub fn sum(p: Point) -> i32 { return p.x + p.y; }",
     );
-    assert!(!workspace.build(&source).status.success());
+    let build = workspace.build(&source);
+    assert!(
+        !build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
 }
 
 #[test]

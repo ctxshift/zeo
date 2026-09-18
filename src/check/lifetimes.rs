@@ -107,7 +107,7 @@ pub(super) fn lifetime<'a>(
     Ok(result)
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize)]
 pub(super) struct Contract {
     pub names: BTreeSet<String>,
     pub return_sources: BTreeSet<usize>,

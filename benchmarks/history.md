@@ -419,6 +419,34 @@ Metric: `edit_to_launch_seconds`. Comparable series: `a6b0179523eb`.
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | 2026-09-17T05:45:30Z | [verified-hit-containers-timed-20260917](reports/ad60e3a3894a3017da5d8e636d7fa85a81c94920bd1f47b45e3922991cc306a2.json) | unknown | 3 / 3 | 6.1867 | 6.1342–6.2500 | — |
 
+## containers / iteration / private
+
+Metric: `edit_to_launch_seconds`. Comparable series: `ae60c3c8e474`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-09-18T06:43:01Z | [zeo96-containers-prime-diagnosis](reports/7c52ddbeab744aa2439bc8a90e2c7b13011a30f63542890f51cf3beba5a69475.json) | unknown | 0 / 1 | unavailable | unavailable | — |
+
+## containers / iteration / private
+
+Metric: `edit_to_launch_seconds`. Comparable series: `ed87388e0f21`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-09-18T04:56:13Z | [zeo96-containers-private](reports/a3a7029de63355541d70bf44904c5f20b2cdc13d09ea674ccf1c529ba5bda5f5.json) | unknown | 0 / 3 | unavailable | unavailable | — |
+| 2026-09-18T05:09:13Z | [zeo96-containers-private-v2](reports/32d7c6e54e7b5f2c508d0abca1415a3f9996563542b602632dc557626356eaaf.json) | unknown | 0 / 3 | unavailable | unavailable | — |
+| 2026-09-18T05:50:11Z | [zeo96-containers-private-v3](reports/4b353305581371d113b1fc912f81bd761a7f950234f44ddca14c1ab5cf744b87.json) | unknown | 0 / 3 | unavailable | unavailable | — |
+| 2026-09-18T06:10:34Z | [zeo96-containers-private-v4](reports/92ac671a70762786fcea43d912381b1165dbeb9af08a8f132482617e45b48a58.json) | unknown | 0 / 3 | unavailable | unavailable | — |
+| 2026-09-18T06:22:13Z | [zeo96-containers-private-v5](reports/cf77cad1d477a34e71ccf8bc4d3e049df05419fc9cc7a40d1a5958be83e1ebf1.json) | unknown | 0 / 3 | unavailable | unavailable | — |
+| 2026-09-18T06:51:02Z | [zeo96-containers-private-repair-final](reports/45aaf025f0727434cc5e46b3b3b080b92fd0ad6dfa12f257937754163b081ae9.json) | unknown | 3 / 3 | 12.9324 | 12.6642–14.2683 | — |
+| 2026-09-18T06:58:35Z | [zeo96-containers-private-repair-final2](reports/0434c22f933263e2a33de90bcdf63994ef6d708de9d2ce81d3088556dc6f5e61.json) | unknown | 3 / 3 | 12.4264 | 12.0390–13.0305 | -3.9% |
+| 2026-09-18T07:07:05Z | [zeo96-containers-semantic-diagnosis2](reports/3a695ded934f9050a45f03c1bad32030be03c0c5c0205c57a84a97db510e4a68.json) | unknown | 1 / 1 | 12.3941 | 12.3941–12.3941 | -0.3% |
+| 2026-09-18T07:10:38Z | [zeo96-containers-semantic-diagnosis3](reports/a7253622f3434f0997e8da3067b57d990fc1838cd13962efe642e20cfef0994a.json) | unknown | 1 / 1 | 12.3941 | 12.3941–12.3941 | -0.0% |
+| 2026-09-18T07:17:27Z | [zeo96-containers-semantic-diagnosis4](reports/3fdf0294b13394997eb4313900a7dba5ab6e8ee54769b57c6326d10cc457815c.json) | unknown | 1 / 1 | 10.3900 | 10.3900–10.3900 | -16.2% |
+| 2026-09-18T07:22:35Z | [zeo96-containers-private-accepted](reports/90acabfa2885e607cc99f4d4f069016cb20e09e199749611e44c230308012405.json) | unknown | 3 / 3 | 10.4908 | 10.4231–10.5824 | +1.0% |
+| 2026-09-18T07:36:50Z | [zeo96-containers-private-accepted-v2](reports/c9d2f0f6c153642af987143d519bda6750beb5d1461b2b5ba0001545d89832c3.json) | unknown | 3 / 3 | 10.4042 | 10.3305–10.4955 | -0.8% |
+| 2026-09-18T07:54:00Z | [zeo96-containers-private-accepted-v3](reports/219b9af9b8ba084e9e7b750207707ebf26dae89d3e6e9201e06634ad09c8086e.json) | unknown | 3 / 3 | 10.4782 | 10.3847–11.1618 | +0.7% |
+
 ## containers / iteration / runtime variant 0
 
 Metric: `runtime_seconds`. Comparable series: `604e59f9f0ba`.
@@ -737,6 +765,26 @@ Metric: `edit_to_launch_seconds`. Comparable series: `617460879513`.
 | Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | 2026-09-16T14:18:05Z | [Atomic buffered cache publication](reports/9186c0747f3caf34a5a708c9258a2c3ac9830af429f88809be6ba5da60ad4008.json) | 7ee802c | 3 / 3 | 5.7468 | 5.4635–6.3286 | — |
+
+## vm / iteration / private
+
+Metric: `edit_to_launch_seconds`. Comparable series: `6c68350fc9f9`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-09-18T05:03:35Z | [zeo96-vm-private](reports/3864f49851d5c31c29706e4b7bc48d9111253b226b7bc53a5eba442febfe5fd3.json) | unknown | 3 / 3 | 8.7327 | 8.2454–8.8926 | — |
+| 2026-09-18T05:15:46Z | [zeo96-vm-private-v2](reports/67f582530ecc11a4324a7e416b0a85e8a7fe7463aa6f750f97e27c58be27d645.json) | unknown | 3 / 3 | 8.5555 | 7.8909–9.1013 | -2.0% |
+| 2026-09-18T05:21:03Z | [zeo96-vm-private-v3](reports/2f54fc08956e33451a7781dc9d015cebde6aea2aa1f8c692ec378ee5e5bfa73c.json) | unknown | 3 / 3 | 7.7464 | 7.5788–8.3328 | -9.5% |
+| 2026-09-18T05:26:12Z | [zeo96-vm-private-v4](reports/bdfa2afe101fc95c17b27c686ee1615462c6277dccb5ceec711532ee0570e325.json) | unknown | 3 / 3 | 8.0301 | 7.8424–8.0826 | +3.7% |
+| 2026-09-18T05:32:11Z | [zeo96-vm-private-v5](reports/c1695d1646c4c959fdf2f32b267d85a1002a6a77eb4077bedd4593d5ed984593.json) | unknown | 3 / 3 | 7.6248 | 7.4519–7.8593 | -5.0% |
+| 2026-09-18T05:36:08Z | [zeo96-vm-private-v6](reports/1c8a5661446aaa049831008fc1d72ae68fd8175c3c45fa172b20ce126878ad34.json) | unknown | 3 / 3 | 8.2183 | 8.0478–8.3897 | +7.8% |
+| 2026-09-18T05:41:06Z | [zeo96-vm-private-profile](reports/3b7c3c1ee69650d8a0b0c94744c2856b14e2fe4c62bc79eb494ee5aa88145ceb.json) | unknown | 1 / 1 | 9.3775 | 9.3775–9.3775 | +14.1% |
+| 2026-09-18T05:46:14Z | [zeo96-vm-private-v7](reports/c25c362e33c4f635b80fcc617d0bccc61284fc91f33a46d154fc532a6cb964b6.json) | unknown | 3 / 3 | 7.8849 | 7.7682–8.1184 | -15.9% |
+| 2026-09-18T06:07:02Z | [zeo96-vm-private-v8](reports/2ac2fbd89a9d0305c527671de0a406c85db48f156e2a01652896cb3f6187cec0.json) | unknown | 3 / 3 | 7.2648 | 7.2240–7.2940 | -7.9% |
+| 2026-09-18T06:18:56Z | [zeo96-vm-private-v9](reports/90e2d14106efa715df62c9185fbadeb8d7dd9528ba5eec4fac95ffd8cb38498e.json) | unknown | 3 / 3 | 7.2866 | 7.1989–7.3561 | +0.3% |
+| 2026-09-18T07:27:50Z | [zeo96-vm-private-accepted](reports/0706c577787a2f90ad6216f613dbaa3c79d56a23f5ef804da17ec7a31aa4dbfa.json) | unknown | 3 / 3 | 7.5060 | 7.3266–7.6935 | +3.0% |
+| 2026-09-18T07:32:06Z | [zeo96-vm-private-accepted-v2](reports/9ada8f39c3d1fa6f6a22f24563446c30b83930c5655998741b3818d4c2a2ebc7.json) | unknown | 3 / 3 | 7.3065 | 7.2510–7.3171 | -2.7% |
+| 2026-09-18T07:59:10Z | [zeo96-vm-private-accepted-v3](reports/068c8e6b1edc3086b6b123cc7db8095c381314a79ac2e97a92b1be4adaf391e7.json) | unknown | 3 / 3 | 7.3652 | 7.1931–7.7119 | +0.8% |
 
 ## vm / iteration / runtime variant 0
 
