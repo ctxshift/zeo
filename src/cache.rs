@@ -1,4 +1,4 @@
-use crate::{c, check, fingerprint, identity, project::Project};
+use crate::{c, check, fingerprint, identity, project, project::Project};
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -13,10 +13,41 @@ pub struct Cache {
     compiler: String,
 }
 
+const CHECKED_SCHEMA: &str = "zeo-checked-artifact-v1";
+const SOURCE_MANIFEST_SCHEMA: &str = "zeo-source-manifest-v2";
+
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Checked {
+    schema: String,
     digest: String,
     program: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceManifest {
+    schema: String,
+    digest: String,
+    payload: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceManifestPayload {
+    request: String,
+    checked_key: String,
+    checked_digest: String,
+    project: project::Snapshot,
+}
+
+pub(crate) struct PreparedProject {
+    pub project: Project,
+    manifest_path: PathBuf,
+    request: String,
+    cached: Option<(String, String)>,
+    allow_checked_lookup: bool,
+    parsed: bool,
 }
 
 impl Cache {
@@ -34,6 +65,7 @@ impl Cache {
             .map_err(|e| format!("cannot lock build cache: {e}"))?;
         for directory in [
             "checked",
+            "source-manifests",
             "generated",
             "objects",
             "links",
@@ -62,8 +94,9 @@ impl Cache {
     }
     pub fn checked(
         &self,
-        project: &Project,
+        prepared: &mut PreparedProject,
     ) -> Result<check::Program, crate::diagnostics::Failure> {
+        let project = &prepared.project;
         self.observe(
             "check",
             &[
@@ -84,15 +117,23 @@ impl Cache {
             ],
         )?;
         let key = identity::checked_semantic(&self.compiler, project);
-        let path = self.root.join("checked").join(format!("{key}.json"));
-        if let Ok(bytes) = std::fs::read(&path)
-            && let Ok(saved) = serde_json::from_slice::<Checked>(&bytes)
-            && fingerprint::bytes(saved.program.as_bytes()) == saved.digest
-            && let Ok(program) = serde_json::from_str(&saved.program)
+        let expected = prepared
+            .cached
+            .as_ref()
+            .filter(|(cached_key, _)| cached_key == &key)
+            .map(|(_, digest)| digest.as_str());
+        if prepared.allow_checked_lookup
+            && let Some((program, digest)) = self.load_checked(&key, expected)
         {
             self.report("check: reused; source membership, contents and compiler identity match");
+            self.publish_source_manifest(prepared, &key, &digest)?;
             return Ok(program);
         }
+        if !prepared.parsed {
+            prepared.project.parse_cached()?;
+            prepared.parsed = true;
+        }
+        let project = &prepared.project;
         let program = check::check(project)?;
         for source in &project.sources {
             self.observe(
@@ -110,15 +151,119 @@ impl Cache {
         }
         let payload = serde_json::to_string(&program).map_err(|e| e.to_string())?;
         let saved = Checked {
+            schema: CHECKED_SCHEMA.into(),
             digest: fingerprint::bytes(payload.as_bytes()),
             program: payload,
         };
+        let digest = saved.digest.clone();
+        let path = self.root.join("checked").join(format!("{key}.json"));
         publish_cached(
             &path,
             &serde_json::to_vec(&saved).map_err(|e| e.to_string())?,
         )?;
+        self.publish_source_manifest(prepared, &key, &digest)?;
         self.report("check: checked; source/compiler fingerprint changed or checked artifact missing/invalid");
         Ok(program)
+    }
+
+    pub(crate) fn project(
+        &self,
+        input: project::Input<'_>,
+        settings: crate::comptime::config::Settings,
+        kind: crate::config::ArtifactKind,
+    ) -> Result<PreparedProject, crate::diagnostics::Failure> {
+        let input_identity = Project::input_identity(input)?;
+        let request = identity::source_request(&self.compiler, &input_identity, &settings, kind);
+        let manifest_path = self
+            .root
+            .join("source-manifests")
+            .join(format!("{request}.json"));
+        let saved_manifest = self.load_source_manifest(&manifest_path, &request);
+        if let Some(payload) = saved_manifest
+            && let Some(project) = Project::restore(&payload.project, input, settings.clone(), kind)
+            && identity::checked_semantic(&self.compiler, &project) == payload.checked_key
+        {
+            self.report("load: reused checked source manifest; source graph contents match");
+            crate::metrics::count("source_manifest_hits", 1);
+            return Ok(PreparedProject {
+                project,
+                manifest_path,
+                request,
+                cached: Some((payload.checked_key, payload.checked_digest)),
+                allow_checked_lookup: true,
+                parsed: false,
+            });
+        }
+        self.report("load: source manifest missing, invalid, or source graph changed");
+        crate::metrics::count("source_manifest_misses", 1);
+        let mut project = Project::load_input(input)?;
+        project.settings = settings;
+        project.kind = kind;
+        Ok(PreparedProject {
+            project,
+            manifest_path,
+            request,
+            cached: None,
+            allow_checked_lookup: false,
+            parsed: true,
+        })
+    }
+
+    fn load_checked(&self, key: &str, expected: Option<&str>) -> Option<(check::Program, String)> {
+        let path = self.root.join("checked").join(format!("{key}.json"));
+        let bytes = std::fs::read(path).ok()?;
+        let saved: Checked = serde_json::from_slice(&bytes).ok()?;
+        if saved.schema != CHECKED_SCHEMA
+            || fingerprint::bytes(saved.program.as_bytes()) != saved.digest
+            || expected.is_some_and(|expected| expected != saved.digest)
+        {
+            return None;
+        }
+        serde_json::from_str(&saved.program)
+            .ok()
+            .map(|program| (program, saved.digest))
+    }
+
+    fn load_source_manifest(&self, path: &Path, request: &str) -> Option<SourceManifestPayload> {
+        let Ok(bytes) = std::fs::read(path) else {
+            return None;
+        };
+        let Ok(saved) = serde_json::from_slice::<SourceManifest>(&bytes) else {
+            return None;
+        };
+        if saved.schema != SOURCE_MANIFEST_SCHEMA
+            || fingerprint::bytes(saved.payload.as_bytes()) != saved.digest
+        {
+            return None;
+        }
+        let Ok(payload) = serde_json::from_str::<SourceManifestPayload>(&saved.payload) else {
+            return None;
+        };
+        (payload.request == request).then_some(payload)
+    }
+
+    fn publish_source_manifest(
+        &self,
+        prepared: &PreparedProject,
+        checked_key: &str,
+        checked_digest: &str,
+    ) -> Result<(), String> {
+        let payload = serde_json::to_string(&SourceManifestPayload {
+            request: prepared.request.clone(),
+            checked_key: checked_key.into(),
+            checked_digest: checked_digest.into(),
+            project: prepared.project.snapshot()?,
+        })
+        .map_err(|e| e.to_string())?;
+        let saved = SourceManifest {
+            schema: SOURCE_MANIFEST_SCHEMA.into(),
+            digest: fingerprint::bytes(payload.as_bytes()),
+            payload,
+        };
+        publish_cached(
+            &prepared.manifest_path,
+            &serde_json::to_vec(&saved).map_err(|e| e.to_string())?,
+        )
     }
 
     fn observe(&self, item: &str, inputs: &[(&str, String)]) -> Result<(), String> {

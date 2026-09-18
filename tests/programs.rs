@@ -3600,6 +3600,441 @@ fn reuses_objects_across_restart_and_rejects_stale_artifacts() {
 }
 
 #[test]
+fn source_manifest_skips_parsing_and_invalidates_exact_inputs() {
+    let workspace = Workspace::new();
+    let manifest = workspace.write(
+        "package.toml",
+        "manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = ''\n[targets.lib]\nkind = 'static-library'\nroot-module = ''\n",
+    );
+    workspace.write(
+        "src/main.zeo",
+        "fn main() -> i32 { return 42; } export C fn answer() -> i32 { return 42; }",
+    );
+    let cache = workspace.0.join("cache");
+    let mut run = 0;
+    let mut emit = |target: &str, options: &[&str]| {
+        run += 1;
+        let mut command = Command::new(env!("CARGO_BIN_EXE_zeo"));
+        command
+            .arg("emit-c")
+            .arg(&manifest)
+            .arg("-o")
+            .arg(workspace.0.join(format!("c-{run}")))
+            .arg("--cache-dir")
+            .arg(&cache)
+            .arg("--target")
+            .arg(target)
+            .arg("--timings")
+            .arg("--explain")
+            .args(options);
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .find_map(|line| {
+                serde_json::from_str::<serde_json::Value>(line)
+                    .ok()
+                    .filter(|value| value["kind"] == "zeo.timings.v1")
+            })
+            .unwrap()
+    };
+    let count = |timing: &serde_json::Value, name: &str| {
+        timing["counts"][name].as_u64().unwrap_or_default()
+    };
+
+    let cold = emit("app", &[]);
+    assert_eq!(count(&cold, "checker_invocations"), 1);
+    assert_eq!(count(&cold, "parsed_source_files"), 1);
+    let warm = emit("app", &[]);
+    assert_eq!(count(&warm, "source_manifest_hits"), 1);
+    assert_eq!(count(&warm, "checker_invocations"), 0);
+    assert_eq!(count(&warm, "parser_invocations"), 0);
+    assert_eq!(count(&warm, "parsed_source_files"), 0);
+
+    workspace.write("src/added.zeo", "private fn unused() -> i32 { return 1; }");
+    let added = emit("app", &[]);
+    assert_eq!(count(&added, "source_manifest_misses"), 1);
+    assert_eq!(count(&added, "parsed_source_files"), 2);
+    std::fs::rename(
+        workspace.0.join("src/added.zeo"),
+        workspace.0.join("src/renamed.zeo"),
+    )
+    .unwrap();
+    assert_eq!(count(&emit("app", &[]), "source_manifest_misses"), 1);
+    std::fs::remove_file(workspace.0.join("src/renamed.zeo")).unwrap();
+    assert_eq!(count(&emit("app", &[]), "source_manifest_misses"), 1);
+    workspace.write(
+        "src/main.zeo",
+        "fn main() -> i32 { return 41; } export C fn answer() -> i32 { return 41; }",
+    );
+    assert_eq!(count(&emit("app", &[]), "source_manifest_misses"), 1);
+    workspace.write(
+        "src/alpha/value.zeo",
+        "pub fn value() -> i32 { return 41; }",
+    );
+    workspace.write("src/beta/value.zeo", "pub fn value() -> i32 { return 41; }");
+    workspace.write(
+        "src/main.zeo",
+        "use alpha as choice; fn main() -> i32 { return choice.value(); } export C fn answer() -> i32 { return choice.value(); }",
+    );
+    assert_eq!(count(&emit("app", &[]), "source_manifest_misses"), 1);
+    workspace.write(
+        "src/main.zeo",
+        "use beta as choice; fn main() -> i32 { return choice.value(); } export C fn answer() -> i32 { return choice.value(); }",
+    );
+    assert_eq!(count(&emit("app", &[]), "source_manifest_misses"), 1);
+
+    // Restore the app/default manifest entry, then exercise fail-closed formats.
+    let clean = emit("app", &[]);
+    assert_eq!(count(&clean, "source_manifest_hits"), 1);
+    let app_manifest = std::fs::read_dir(cache.join("source-manifests"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .next()
+        .unwrap();
+    for invalid in [
+        String::from("{"),
+        String::from("{\"schema\":"),
+        String::from("{\"schema\":\"unknown\",\"digest\":\"x\",\"payload\":\"{}\"}"),
+        String::from("{\"schema\":\"zeo-source-manifest-v1\"}"),
+    ] {
+        std::fs::write(&app_manifest, invalid).unwrap();
+        let rebuilt = emit("app", &[]);
+        assert_eq!(count(&rebuilt, "source_manifest_misses"), 1);
+        assert_eq!(count(&rebuilt, "checker_invocations"), 1);
+    }
+
+    let settings = emit("app", &["--target-pointer-bits", "32"]);
+    assert_eq!(count(&settings, "source_manifest_misses"), 1);
+    let artifact = emit("lib", &[]);
+    assert_eq!(count(&artifact, "source_manifest_misses"), 1);
+
+    for entry in std::fs::read_dir(cache.join("checked")).unwrap() {
+        std::fs::write(
+            entry.unwrap().path(),
+            "{\"schema\":\"zeo-checked-artifact-v1\"}",
+        )
+        .unwrap();
+    }
+    let repaired = emit("app", &[]);
+    assert_eq!(count(&repaired, "source_manifest_hits"), 1);
+    assert_eq!(count(&repaired, "parsed_source_files"), 2);
+    assert_eq!(count(&repaired, "checker_invocations"), 1);
+}
+
+#[test]
+fn source_manifest_invalidates_dependency_retargeting() {
+    let workspace = Workspace::new();
+    let package = |dependency: &str| {
+        format!(
+            "manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = ''\n[dependencies.dep]\npath = '{dependency}'\n"
+        )
+    };
+    let manifest = workspace.write("app/package.toml", &package("../dep-a"));
+    workspace.write(
+        "app/src/main.zeo",
+        "use dep as choice; fn main() -> i32 { return choice.value(); }",
+    );
+    for directory in ["dep-a", "dep-b"] {
+        workspace.write(
+            &format!("{directory}/package.toml"),
+            "manifest-version = 1\n[package]\nname = 'dep'\nversion = '0.1.0'\nsource-root = 'src'\n",
+        );
+        workspace.write(
+            &format!("{directory}/src/value.zeo"),
+            "pub fn value() -> i32 { return 42; }",
+        );
+    }
+    let package_cache = workspace.0.join("packages");
+    let lock = || {
+        let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("lock")
+            .arg(&manifest)
+            .arg("--package-cache")
+            .arg(&package_cache)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    lock();
+    let cache = workspace.0.join("cache");
+    let mut run = 0;
+    let mut emit = || {
+        run += 1;
+        let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("emit-c")
+            .arg(&manifest)
+            .arg("-o")
+            .arg(workspace.0.join(format!("dependency-c-{run}")))
+            .arg("--target")
+            .arg("app")
+            .arg("--package-cache")
+            .arg(&package_cache)
+            .arg("--cache-dir")
+            .arg(&cache)
+            .arg("--timings")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .find_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .unwrap()
+    };
+    emit();
+    let warm = emit();
+    assert_eq!(warm["counts"]["source_manifest_hits"], 1);
+    workspace.write("app/package.toml", &package("../dep-b"));
+    lock();
+    let retargeted = emit();
+    assert_eq!(retargeted["counts"]["source_manifest_misses"], 1);
+    assert_eq!(retargeted["counts"]["checker_invocations"], 1);
+}
+
+#[test]
+fn source_manifest_does_not_rebind_relative_paths_after_cwd_change() {
+    let workspace = Workspace::new();
+    workspace.write("app/main.zeo", "fn main() -> i32 { return 42; }");
+    workspace.write("app/app/main.zeo", "fn main() -> i32 { return 42; }");
+    let cache = workspace.0.join("cache");
+    let prime = workspace
+        .0
+        .join(format!("prime{}", std::env::consts::EXE_SUFFIX));
+    let stale = workspace
+        .0
+        .join(format!("stale{}", std::env::consts::EXE_SUFFIX));
+    let build = |cwd: &Path, source: &Path, output: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .current_dir(cwd)
+            .arg("build")
+            .arg(source)
+            .arg("-o")
+            .arg(output)
+            .arg("--cache-dir")
+            .arg(&cache)
+            .arg("--timings")
+            .arg("--explain")
+            .output()
+            .unwrap()
+    };
+    let first = build(&workspace.0, Path::new("app/main.zeo"), &prime);
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    workspace.write("app/main.zeo", "fn main() -> i32 { return 43; }");
+    let restarted = build(&workspace.0.join("app"), Path::new("main.zeo"), &stale);
+    assert!(
+        restarted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&restarted.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&restarted.stderr);
+    let timing = stderr
+        .lines()
+        .find_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .unwrap();
+    assert_eq!(timing["counts"]["source_manifest_misses"], 1, "{stderr}");
+    assert_eq!(timing["counts"]["parser_invocations"], 1, "{stderr}");
+    assert_eq!(timing["counts"]["checker_invocations"], 1, "{stderr}");
+    assert_eq!(Command::new(stale).status().unwrap().code(), Some(43));
+}
+
+#[test]
+fn source_manifest_preserves_relative_diagnostic_paths_after_restart() {
+    let workspace = Workspace::new();
+    workspace.write(
+        "diagnostic.zeo",
+        "async fn work() -> i32 { return await work(); } fn main() -> i32 { return 42; }",
+    );
+    let build = || {
+        Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .current_dir(&workspace.0)
+            .args(["build", "diagnostic.zeo", "-o", "diagnostic.exe"])
+            .arg("--cache-dir")
+            .arg("diagnostic-cache")
+            .arg("--diagnostic-format=json")
+            .output()
+            .unwrap()
+    };
+    let cold = build();
+    let restarted = build();
+    assert!(!cold.status.success());
+    assert!(!restarted.status.success());
+    let cold: serde_json::Value = serde_json::from_slice(&cold.stderr).unwrap();
+    let restarted: serde_json::Value = serde_json::from_slice(&restarted.stderr).unwrap();
+    assert_eq!(cold, restarted);
+    assert_eq!(
+        restarted["diagnostics"][0]["primary"]["path"],
+        "diagnostic.zeo"
+    );
+
+    let respelled = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&workspace.0)
+        .arg("build")
+        .arg(Path::new(".").join("diagnostic.zeo"))
+        .args(["-o", "diagnostic.exe"])
+        .arg("--cache-dir")
+        .arg("diagnostic-cache")
+        .arg("--diagnostic-format=json")
+        .arg("--explain")
+        .output()
+        .unwrap();
+    let explanation = String::from_utf8_lossy(&respelled.stdout);
+    assert!(
+        explanation.contains("load: reused checked source manifest"),
+        "{explanation}"
+    );
+    let stderr = String::from_utf8_lossy(&respelled.stderr);
+    let respelled = stderr
+        .lines()
+        .find_map(|line| {
+            serde_json::from_str::<serde_json::Value>(line)
+                .ok()
+                .filter(|value| value.get("diagnostics").is_some())
+        })
+        .unwrap();
+    assert_eq!(
+        respelled["diagnostics"][0]["primary"]["path"],
+        Path::new(".")
+            .join("diagnostic.zeo")
+            .to_string_lossy()
+            .as_ref()
+    );
+
+    let human = || {
+        Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .current_dir(&workspace.0)
+            .args(["build", "diagnostic.zeo", "-o", "diagnostic.exe"])
+            .arg("--cache-dir")
+            .arg("human-cache")
+            .output()
+            .unwrap()
+    };
+    let human_cold = human();
+    let human_restarted = human();
+    assert_eq!(human_cold.stderr, human_restarted.stderr);
+    assert!(String::from_utf8_lossy(&human_restarted.stderr).contains("diagnostic.zeo:1:10"));
+}
+
+#[test]
+fn source_manifest_anchors_directory_membership_across_cwd_changes() {
+    let workspace = Workspace::new();
+    workspace.write("app/main.zeo", "fn main() -> i32 { return 42; }");
+    workspace.write("app/app/main.zeo", "fn main() -> i32 { return 42; }");
+    let cache = workspace.0.join("cache");
+    let build = |cwd: &Path, source: &Path, name: &str| {
+        let output = workspace
+            .0
+            .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        let result = Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .current_dir(cwd)
+            .arg("build")
+            .arg(source)
+            .arg("-o")
+            .arg(&output)
+            .arg("--cache-dir")
+            .arg(&cache)
+            .arg("--timings")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        (output, result)
+    };
+    build(&workspace.0, Path::new("app"), "directory-prime");
+    workspace.write("app/main.zeo", "fn main() -> i32 { return 43; }");
+    let (rebuilt, result) = build(
+        &workspace.0.join("app"),
+        Path::new("."),
+        "directory-rebuilt",
+    );
+    let timing = String::from_utf8_lossy(&result.stderr)
+        .lines()
+        .find_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .unwrap();
+    assert_eq!(timing["counts"]["source_manifest_misses"], 1);
+    assert_eq!(timing["counts"]["parser_invocations"], 1);
+    assert_eq!(timing["counts"]["checker_invocations"], 1);
+    assert_eq!(Command::new(rebuilt).status().unwrap().code(), Some(43));
+}
+
+#[test]
+fn source_manifest_anchors_package_generated_sources_across_cwd_changes() {
+    let workspace = Workspace::new();
+    workspace.write(
+        "app/package.toml",
+        "manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = ''\n[build-steps.generate]\ntool = 'zeo:template'\ninputs = ['template.zeo']\noutputs.generated = 'template.zeo'\n",
+    );
+    workspace.write(
+        "app/src/main.zeo",
+        "use generated as value; fn main() -> i32 { return value.answer(); }",
+    );
+    workspace.write("app/template.zeo", "pub fn answer() -> i32 { return 42; }");
+    let cache = workspace.0.join("cache");
+    let mut run = 0;
+    let mut build = |cwd: &Path, source: &Path| {
+        run += 1;
+        let output = workspace
+            .0
+            .join(format!("generated-{run}{}", std::env::consts::EXE_SUFFIX));
+        let result = Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .current_dir(cwd)
+            .arg("build")
+            .arg(source)
+            .arg("-o")
+            .arg(&output)
+            .arg("--target")
+            .arg("app")
+            .arg("--cache-dir")
+            .arg(&cache)
+            .arg("--timings")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        (output, result)
+    };
+    build(&workspace.0, Path::new("app/package.toml"));
+    let (_, warm) = build(&workspace.0.join("app"), Path::new("package.toml"));
+    let warm_timing = String::from_utf8_lossy(&warm.stderr)
+        .lines()
+        .find_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .unwrap();
+    assert_eq!(warm_timing["counts"]["source_manifest_hits"], 1);
+    assert!(warm_timing["counts"]["parser_invocations"].is_null());
+    assert!(warm_timing["counts"]["checker_invocations"].is_null());
+    workspace.write("app/template.zeo", "pub fn answer() -> i32 { return 43; }");
+    let (rebuilt, changed) = build(&workspace.0.join("app"), Path::new("package.toml"));
+    let changed_timing = String::from_utf8_lossy(&changed.stderr)
+        .lines()
+        .find_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .unwrap();
+    assert_eq!(changed_timing["counts"]["source_manifest_misses"], 1);
+    assert_eq!(changed_timing["counts"]["checker_invocations"], 1);
+    assert_eq!(Command::new(rebuilt).status().unwrap().code(), Some(43));
+}
+
+#[test]
 fn rechecks_semantics_but_reuses_native_artifacts_across_compiler_revisions() {
     let workspace = Workspace::new();
     workspace.write("app/main.zeo", "fn main() -> i32 { return answer(); }");

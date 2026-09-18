@@ -748,6 +748,16 @@ Metric: `runtime_seconds`. Comparable series: `65d3dab97f61`.
 
 ## vm / iteration / unchanged
 
+Metric: `edit_to_launch_seconds`. Comparable series: `8dd64c2ad451`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-09-18T03:42:52Z | [zeo95-vm-bench-20260917-2320](reports/f1e6125f418c36f352511ee550fffed2c90c996b72a26affe0cb8cd214748367.json) | unknown | 3 / 3 | 7.6745 | 7.4440–8.0828 | — |
+| 2026-09-18T04:00:26Z | [zeo95-vm-bench-repair-20260917-2305](reports/f341e5a720530dae5bfcaa8c7316374dd9891400ae4361b1e2919fdde3b167b9.json) | unknown | 3 / 3 | 8.5555 | 8.1130–9.3075 | +11.5% |
+| 2026-09-18T04:19:34Z | [zeo95-vm-bench-diagnostic-repair-20260917-231900](reports/8b1e1aef98633233c3f468d729b378b55f7a77c4c69f0e86ec1156d9ae15da28.json) | unknown | 3 / 3 | 7.8498 | 7.6867–7.8674 | -8.2% |
+
+## vm / iteration / unchanged
+
 Metric: `edit_to_launch_seconds`. Comparable series: `8fe15d9ccdbc`.
 
 | Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |

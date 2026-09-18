@@ -168,7 +168,9 @@ fn run() -> Result<(), diagnostics::Failure> {
         None
     };
     let load_phase = metrics::phase("load");
-    let mut project = if let Some(manifest) = &manifest {
+    let mut prepared = None;
+    let mut plain_project = None;
+    if let Some(manifest) = &manifest {
         let mut graph = packages::Graph::load(source_path, &package_cache, false, locked)?;
         for package in graph.packages.values() {
             if output.canonicalize().ok().is_some_and(|path| {
@@ -190,9 +192,12 @@ fn run() -> Result<(), diagnostics::Failure> {
         if kind.is_some_and(|kind| kind != selected.kind) {
             return Err("--kind conflicts with the selected manifest target".into());
         }
-        kind = Some(selected.kind);
         build_steps::prepare(&mut graph, cache.as_ref().unwrap())?;
-        project::Project::target(&graph, &selected.root_module)?
+        prepared = Some(cache.as_ref().unwrap().project(
+            project::Input::Target(&graph, &selected.root_module),
+            comptime.clone(),
+            selected.kind,
+        )?);
     } else {
         if locked {
             return Err("--locked requires a TOML manifest".into());
@@ -200,11 +205,26 @@ fn run() -> Result<(), diagnostics::Failure> {
         if target.is_some() {
             return Err("--target requires a TOML manifest".into());
         }
-        project::Project::load(source_path)?
-    };
-    project.kind = kind.unwrap_or_default();
-    project.settings = comptime;
+        let resolved_kind = kind.unwrap_or_default();
+        if let Some(cache) = &cache {
+            prepared = Some(cache.project(
+                project::Input::Source(source_path),
+                comptime.clone(),
+                resolved_kind,
+            )?);
+        } else {
+            let mut project = project::Project::load(source_path)?;
+            project.kind = resolved_kind;
+            project.settings = comptime.clone();
+            plain_project = Some(project);
+        }
+    }
     drop(load_phase);
+    let project = prepared
+        .as_ref()
+        .map(|prepared| &prepared.project)
+        .or(plain_project.as_ref())
+        .unwrap();
     metrics::count("source_files", project.sources.len() as u64);
     if args[0] == "emit-c" && !link_inputs.is_empty() {
         return Err("--link-input is only supported by build".into());
@@ -245,15 +265,20 @@ fn run() -> Result<(), diagnostics::Failure> {
     }
     let check_phase = metrics::phase("check");
     let program = if let Some(cache) = &cache {
-        cache.checked(&project)?
+        cache.checked(prepared.as_mut().unwrap())?
     } else {
-        check::check(&project)?
+        check::check(plain_project.as_ref().unwrap())?
     };
     drop(check_phase);
+    let project = prepared
+        .as_ref()
+        .map(|prepared| &prepared.project)
+        .or(plain_project.as_ref())
+        .unwrap();
     let emit_phase = metrics::phase("emit_c");
     let generated = c::emit(
         &program,
-        &project,
+        project,
         profile.runtime_checks,
         args[0] == "build",
     )?;

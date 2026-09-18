@@ -1,5 +1,6 @@
 use crate::diagnostics::{Failure, Label};
 use crate::syntax::{self, Diagnostic};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -37,6 +38,64 @@ struct Loader<'a> {
     provider: &'a dyn SourceProvider,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Input<'a> {
+    Source(&'a Path),
+    Target(&'a crate::packages::Graph, &'a str),
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+enum InputIdentity<'a> {
+    Source {
+        path: PathBuf,
+    },
+    Target {
+        root: &'a str,
+        module: &'a str,
+        packages: Vec<PackageIdentity<'a>>,
+    },
+}
+
+#[derive(Serialize)]
+struct PackageIdentity<'a> {
+    id: &'a str,
+    manifest: &'a str,
+    directory: &'a Path,
+    dependencies: &'a BTreeMap<String, String>,
+    payload: &'a Option<BTreeMap<String, String>>,
+    generated: &'a BTreeMap<String, PathBuf>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Snapshot {
+    entry: String,
+    sources: Vec<SnapshotSource>,
+    modules: BTreeMap<String, Vec<usize>>,
+    proofs: Vec<ModuleProof>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SnapshotSource {
+    editable: bool,
+    validation_path: PathBuf,
+    logical: String,
+    module: String,
+    digest: String,
+    imports: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModuleProof {
+    module: String,
+    directory: PathBuf,
+    members: Vec<PathBuf>,
+    enumerate: bool,
+}
+
 #[derive(Clone)]
 pub struct Source {
     pub editable: bool,
@@ -56,6 +115,7 @@ pub struct Project {
     pub entry: String,
     pub sources: Vec<Source>,
     pub modules: BTreeMap<String, Vec<usize>>,
+    proofs: Vec<ModuleProof>,
 }
 
 impl Source {
@@ -68,6 +128,163 @@ impl Source {
 }
 
 impl Project {
+    pub(crate) fn load_input(input: Input<'_>) -> Result<Self, Failure> {
+        match input {
+            Input::Source(path) => Self::load(path),
+            Input::Target(graph, module) => Self::target(graph, module),
+        }
+    }
+
+    pub(crate) fn input_identity(input: Input<'_>) -> Result<Vec<u8>, String> {
+        let identity = match input {
+            Input::Source(path) => InputIdentity::Source {
+                path: std::path::absolute(path).map_err(|e| e.to_string())?,
+            },
+            Input::Target(graph, module) => InputIdentity::Target {
+                root: &graph.root,
+                module,
+                packages: graph
+                    .packages
+                    .iter()
+                    .map(|(id, package)| PackageIdentity {
+                        id,
+                        manifest: &package.manifest.fingerprint,
+                        directory: &package.directory,
+                        dependencies: &package.dependencies,
+                        payload: &package.payload,
+                        generated: &package.generated,
+                    })
+                    .collect(),
+            },
+        };
+        serde_json::to_vec(&identity).map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn snapshot(&self) -> Result<Snapshot, String> {
+        Ok(Snapshot {
+            entry: self.entry.clone(),
+            sources: self
+                .sources
+                .iter()
+                .map(|source| {
+                    Ok(SnapshotSource {
+                        editable: source.editable,
+                        validation_path: stable_path(&source.path)?,
+                        logical: source.logical.clone(),
+                        module: source.module.clone(),
+                        digest: crate::fingerprint::bytes(source.text.as_bytes()),
+                        imports: source.imports.clone(),
+                    })
+                })
+                .collect::<Result<_, String>>()?,
+            modules: self.modules.clone(),
+            proofs: self
+                .proofs
+                .iter()
+                .map(|proof| {
+                    Ok(ModuleProof {
+                        module: proof.module.clone(),
+                        directory: stable_path(&proof.directory)?,
+                        members: proof
+                            .members
+                            .iter()
+                            .map(|path| stable_path(path))
+                            .collect::<Result<_, _>>()?,
+                        enumerate: proof.enumerate,
+                    })
+                })
+                .collect::<Result<_, String>>()?,
+        })
+    }
+
+    pub(crate) fn parse_cached(&mut self) -> Result<(), Failure> {
+        let mut failures = Failure::default();
+        for source in &mut self.sources {
+            crate::metrics::count("parser_invocations", 1);
+            let (unit, errors) = syntax::parse_recover(&source.text);
+            crate::metrics::count("parsed_source_files", 1);
+            for error in errors {
+                failures.append(Failure::source(error, &source.path, &source.text));
+            }
+            source.unit = unit;
+        }
+        if failures.diagnostics.is_empty() {
+            Ok(())
+        } else {
+            Err(failures)
+        }
+    }
+
+    pub(crate) fn restore(
+        snapshot: &Snapshot,
+        input: Input<'_>,
+        settings: crate::comptime::config::Settings,
+        kind: crate::config::ArtifactKind,
+    ) -> Option<Self> {
+        let mut covered = BTreeSet::new();
+        for proof in &snapshot.proofs {
+            let members = snapshot.modules.get(&proof.module)?;
+            let expected: Vec<_> = members
+                .iter()
+                .map(|&file| {
+                    snapshot
+                        .sources
+                        .get(file)
+                        .map(|source| source.validation_path.clone())
+                })
+                .collect::<Option<_>>()?;
+            if expected != proof.members || !covered.insert(proof.module.clone()) {
+                return None;
+            }
+            if proof.enumerate {
+                let mut actual = Disk.files(&proof.directory).ok()?;
+                actual.sort();
+                if actual != proof.members {
+                    return None;
+                }
+            } else if proof.members.iter().any(|path| !path.is_file()) {
+                return None;
+            }
+        }
+        if covered.len() != snapshot.modules.len()
+            || snapshot.sources.iter().enumerate().any(|(file, source)| {
+                snapshot.modules.get(&source.module).is_none_or(|members| {
+                    members.iter().filter(|&&member| member == file).count() != 1
+                })
+            })
+        {
+            return None;
+        }
+        let sources = snapshot
+            .sources
+            .iter()
+            .map(|source| {
+                let text = Disk.read(&source.validation_path).ok()?;
+                if crate::fingerprint::bytes(text.as_bytes()) != source.digest {
+                    return None;
+                }
+                Some(Source {
+                    editable: source.editable,
+                    path: display_path(input, &source.validation_path)?,
+                    logical: source.logical.clone(),
+                    module: source.module.clone(),
+                    text,
+                    unit: syntax::Unit::default(),
+                    imports: source.imports.clone(),
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self {
+            symbols: None,
+            settings,
+            kind,
+            entry: snapshot.entry.clone(),
+            sources,
+            modules: snapshot.modules.clone(),
+            proofs: snapshot.proofs.clone(),
+        })
+    }
+
     pub fn load(input: &Path) -> Result<Self, Failure> {
         Self::load_with(input, &Disk)
     }
@@ -97,6 +314,7 @@ impl Project {
             entry: String::new(),
             sources: Vec::new(),
             modules: BTreeMap::new(),
+            proofs: Vec::new(),
         };
         let result = project.load_module(
             &Loader {
@@ -137,6 +355,7 @@ impl Project {
             entry: module_key(&graph.root, module),
             sources: Vec::new(),
             modules: BTreeMap::new(),
+            proofs: Vec::new(),
         };
         let root = &graph.packages[&graph.root].directory;
         let result = project.load_module(
@@ -220,6 +439,12 @@ impl Project {
         if paths.is_empty() {
             return Err(format!("{}: module has no .zeo files", directory.display()).into());
         }
+        self.proofs.push(ModuleProof {
+            module: key.clone(),
+            directory: directory.clone(),
+            members: paths.clone(),
+            enumerate: single.is_none() && generated.is_none(),
+        });
         let mut members = Vec::new();
         let mut failures = Failure::default();
         for path in paths {
@@ -244,7 +469,9 @@ impl Project {
                     .into());
                 }
             }
+            crate::metrics::count("parser_invocations", 1);
             let (unit, errors) = syntax::parse_recover(&text);
+            crate::metrics::count("parsed_source_files", 1);
             let invalid_syntax = !errors.is_empty();
             for error in errors {
                 failures.append(Failure::source(error, &path, &text));
@@ -331,6 +558,30 @@ fn module_key(package: &str, module: &str) -> String {
     } else {
         format!("{package}:{module}")
     }
+}
+
+fn stable_path(path: &Path) -> Result<PathBuf, String> {
+    std::path::absolute(path).map_err(|error| error.to_string())
+}
+
+fn display_path(input: Input<'_>, validation_path: &Path) -> Option<PathBuf> {
+    let Input::Source(input) = input else {
+        return Some(validation_path.to_owned());
+    };
+    let input_is_directory = Disk.is_dir(input);
+    if !input_is_directory && stable_path(input).ok()?.as_path() == validation_path {
+        return Some(input.to_owned());
+    }
+    let root = if input_is_directory {
+        input
+    } else {
+        input
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+    };
+    let relative = validation_path.strip_prefix(stable_path(root).ok()?).ok()?;
+    Some(root.join(relative))
 }
 
 pub fn visible(

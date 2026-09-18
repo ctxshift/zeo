@@ -296,6 +296,7 @@ struct Checker<'a> {
 }
 
 pub fn check(project: &Project) -> std::result::Result<Program, crate::diagnostics::Failure> {
+    crate::metrics::count("checker_invocations", 1);
     analyze(project, None)
 }
 

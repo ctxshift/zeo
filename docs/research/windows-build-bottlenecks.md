@@ -320,3 +320,28 @@ and [final changed](../../benchmarks/reports/e76216fc5902604f9d964ea56abc9de7f2b
 reports retain the compiler hashes, per-sample ranges, counters, and exit-42
 oracle. The OS filesystem cache was not flushed; true OS-cold behavior remains
 unavailable rather than being approximated by an empty Zeo cache.
+
+## Checked-program frontend reuse
+
+The persistent frontend cache now records an integrity-protected source and
+dependency manifest beside the checked program. A restarted build validates
+exact source membership and bytes, package/dependency/build-step identities,
+compiler identity, target, artifact kind, and comptime settings before it
+reconstructs the minimal project view needed by C emission. Any missing,
+malformed, incomplete, unknown-schema, or inconsistent record falls back to the
+ordinary deterministic loader and checker; mtimes are not an authority.
+
+The [focused VM report](../../benchmarks/reports/8b1e1aef98633233c3f468d729b378b55f7a77c4c69f0e86ec1156d9ae15da28.json)
+uses a newly generated 150-module, size-48 fixture with 301 source files and
+69,165 generated lines. Each of three iteration-profile samples independently
+primed a persistent cache, restarted the compiler, kept runtime checks on, and
+passed the exit-42 oracle. The unchanged `load` samples were 0.0842107,
+0.0871175, and 0.0789884 seconds, for a 0.0842107-second median. This is a 94.5%
+reduction from the historical frozen-VM 1.521-second median. Every measured
+sample reported one source-manifest hit and no parser or checker invocation.
+
+The corresponding edit-to-launch samples were 7.867, 7.687, and 7.850 seconds.
+They are not a frontend regression: the load target is met, while C emission,
+native dependency validation, linking, publication, and remaining cache
+traversal still dominate the complete unchanged build. Three samples are direct
+observations, not a confidence interval.
