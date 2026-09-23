@@ -146,6 +146,9 @@ See [benchmark instructions](benchmarks/README.md) for `mise run bench`.
 
 ## Build and run
 
+`zeo --help` lists the available commands; `zeo COMMAND --help` shows command
+options, and `zeo --version` identifies the compiler release.
+
 To start a standalone package, run `zeo init DIRECTORY` (or `zeo init` in an
 empty current directory). This creates `package.toml`, an `src/app` executable
 with an imported `app.math` module, a `.gitignore`, and a short project README.

@@ -27,14 +27,65 @@ fn json_diagnostics() -> bool {
         .is_some_and(|arg| arg == "--diagnostic-format=json")
 }
 
+const TOP_HELP: &str = "Zeo compiler
+
+Usage: zeo COMMAND [OPTIONS]
+
+Commands:
+  init DIRECTORY       Create a standalone package in a new or empty directory
+  build SOURCE -o FILE  Check, compile, and link a source or manifest target
+  emit-c SOURCE -o OUT  Check and emit generated C without native compilation
+  lock MANIFEST         Resolve a package dependency lockfile
+
+Use 'zeo COMMAND --help' for command options. 'zeo --version' prints the compiler version.";
+
+fn command_help(command: &str) -> &'static str {
+    match command {
+        "init" => {
+            "zeo init [DIRECTORY]\n\nCreate package.toml, an executable app module, .gitignore, and a project README. The destination must be new or empty. Without DIRECTORY, use the current directory."
+        }
+        "build" => {
+            "zeo build SOURCE_OR_MANIFEST -o OUTPUT [OPTIONS]\n\nOptions: --target NAME, --profile debug|iteration|shipping, --runtime-checks on|off, --cache-dir DIR, --package-cache DIR, --locked, --kind KIND, --link-input FILE, --explain, --timings, --diagnostic-format=json.\n\nExample: zeo build package.toml -o build/app --target app --profile iteration"
+        }
+        "emit-c" => {
+            "zeo emit-c SOURCE_OR_MANIFEST -o OUTPUT [OPTIONS]\n\nCheck source and write C without invoking a native C compiler. Directory modules and manifest targets write a new C output directory. Options include --target NAME, --profile NAME, --runtime-checks on|off, --package-cache DIR, and --diagnostic-format=json."
+        }
+        "lock" => {
+            "zeo lock MANIFEST [--package-cache DIR]\n\nResolve installed source dependencies and write package.lock. Resolution is offline; published sources must already be in the package cache."
+        }
+        _ => unreachable!("only supported commands have help"),
+    }
+}
+
 fn run() -> Result<(), diagnostics::Failure> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    match args.first().and_then(|arg| arg.to_str()) {
+        Some("--help" | "-h" | "help") if args.len() == 1 => {
+            println!("{TOP_HELP}");
+            return Ok(());
+        }
+        Some("--version" | "-V" | "version") if args.len() == 1 => {
+            println!("zeo {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Some(command @ ("init" | "lock" | "build" | "emit-c"))
+            if args.len() == 2 && (args[1] == "--help" || args[1] == "-h") =>
+        {
+            println!("{}", command_help(command));
+            return Ok(());
+        }
+        Some("init" | "lock" | "build" | "emit-c") => {}
+        Some(command) => {
+            return Err(format!("unknown command '{command}'; run 'zeo --help'").into());
+        }
+        None => return Err("missing command; run 'zeo --help'".into()),
+    }
     if args.first().is_some_and(|arg| arg == "init") {
         return init::run(&args[1..]).map_err(Into::into);
     }
     if args.first().is_some_and(|arg| arg == "lock") {
         if args.len() != 2 && !(args.len() == 4 && args[2] == "--package-cache") {
-            return Err("usage: zeo lock MANIFEST [--package-cache DIR]".into());
+            return Err(format!("usage: {}", command_help("lock")).into());
         }
         let manifest = Path::new(&args[1]);
         let package_cache = if args.len() == 4 {
@@ -49,9 +100,7 @@ fn run() -> Result<(), diagnostics::Failure> {
         return Ok(());
     }
     if args.len() < 4 || args[2] != "-o" || (args[0] != "build" && args[0] != "emit-c") {
-        return Err(
-            "usage: zeo <build|emit-c> SOURCE_OR_MANIFEST -o OUTPUT [--target NAME] [--profile NAME] [--runtime-checks on|off] [--cache-dir DIR] [--explain]".into(),
-        );
+        return Err(format!("usage: {}", command_help(args[0].to_str().unwrap())).into());
     }
     let source_path = Path::new(&args[1]);
     let output = Path::new(&args[3]);
