@@ -223,19 +223,39 @@ impl Label {
 }
 
 impl Report {
+    pub fn warning(
+        path: &Path,
+        source: &str,
+        start: usize,
+        end: usize,
+        code: &'static str,
+        message: &str,
+    ) -> Self {
+        Self {
+            code,
+            severity: "warning",
+            message: message.into(),
+            primary: Some(Label::new(path, source, start, Some(end), String::new())),
+            related: vec![],
+            notes: vec![],
+            suggestions: vec![],
+        }
+    }
+
     pub fn render(&self) -> String {
         let mut text = if let Some(primary) = &self.primary {
             format!(
-                "{}:{}:{}: error: {} [{}]\n{}",
+                "{}:{}:{}: {}: {} [{}]\n{}",
                 primary.path,
                 primary.line,
                 primary.column,
+                self.severity,
                 self.message,
                 self.code,
                 primary.render()
             )
         } else {
-            format!("error: {} [{}]\n", self.message, self.code)
+            format!("{}: {} [{}]\n", self.severity, self.message, self.code)
         };
         for related in &self.related {
             text.push_str(&format!(

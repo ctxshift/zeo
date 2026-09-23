@@ -149,6 +149,13 @@ See [benchmark instructions](benchmarks/README.md) for `mise run bench`.
 `zeo --help` lists the available commands; `zeo COMMAND --help` shows command
 options, and `zeo --version` identifies the compiler release.
 
+`zeo check package.toml` typechecks every manifest target without a C compiler
+or an executable output. `--target NAME` checks one target. `zeo lint
+package.toml` adds warnings for trailing whitespace and indentation tabs;
+`--deny-warnings` makes warnings fail CI. Both commands accept
+`--diagnostic-format=json`. Packages with host build steps still require a full
+build because their generated source must first be produced.
+
 To start a standalone package, run `zeo init DIRECTORY` (or `zeo init` in an
 empty current directory). This creates `package.toml`, an `src/app` executable
 with an imported `app.math` module, a `.gitignore`, and a short project README.
