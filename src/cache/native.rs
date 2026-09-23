@@ -283,13 +283,16 @@ where
                 artifact
             ));
         }
+        let mut pending_digests = std::collections::HashMap::new();
         let mut object_inputs = object_inputs
             .into_iter()
             .map(|(key, path, digest)| {
-                digest
-                    .map(Ok)
-                    .unwrap_or_else(|| link_input_digest(&path))
-                    .map(|digest| (key, digest))
+                let reused = digest.is_some();
+                let digest = digest.map(Ok).unwrap_or_else(|| link_input_digest(&path))?;
+                if !reused {
+                    pending_digests.insert(path, digest.clone());
+                }
+                Ok::<_, String>((key, digest))
             })
             .collect::<Result<Vec<_>, _>>()?;
         // Snapshot explicit native inputs before linking and hash their exact
@@ -438,19 +441,28 @@ where
                 .join(format!("{base_link_key}.{}", kind.extension()));
             let debug = linked.with_extension("pdb");
             let import_library = linked.with_extension("lib");
-            pending.push((executable.clone(), linked));
-            if toolchain.separate_debug() {
-                pending.push((executable.with_extension("pdb"), debug));
+            if reusable_link {
+                pending.push((executable.clone(), linked));
+                if toolchain.separate_debug() {
+                    pending.push((executable.with_extension("pdb"), debug));
+                }
+                if toolchain.import_library() {
+                    pending.push((executable.with_extension("lib"), import_library.clone()));
+                }
             }
-            if toolchain.import_library() {
-                pending.push((executable.with_extension("lib"), import_library.clone()));
+            if reusable_link {
+                pending_closures.push((
+                    self.root
+                        .join("links")
+                        .join(format!("{base_link_key}.json")),
+                    link_inputs.clone(),
+                ));
             }
-            pending_closures.push((
-                self.root
-                    .join("links")
-                    .join(format!("{base_link_key}.json")),
-                link_inputs.clone(),
-            ));
+            let import_library = if reusable_link {
+                import_library
+            } else {
+                executable.with_extension("lib")
+            };
             (executable, import_library)
         };
         (self.event)(Event::BeforeFinalValidation);
@@ -477,22 +489,22 @@ where
             }
         }
         (self.event)(Event::BeforeCachePublication);
+        let mut published_executable = executable.clone();
+        let mut published_import_library = import_library.clone();
         for (candidate, destination) in pending {
-            let bytes = std::fs::read(&candidate).map_err(|e| e.to_string())?;
-            publish_with_permissions(
-                &destination,
-                &bytes,
-                Some(
-                    std::fs::metadata(&candidate)
-                        .map_err(|e| e.to_string())?
-                        .permissions(),
-                ),
-                Publication::Cache,
-            )?;
-            publish_cached(
-                &integrity_path(&destination),
-                fingerprint::bytes(&bytes).as_bytes(),
-            )?;
+            let _phase = crate::metrics::phase("cache_publish");
+            let digest = if let Some(digest) = pending_digests.remove(&candidate) {
+                digest
+            } else {
+                fingerprint::file(&candidate)?
+            };
+            install_cached(&candidate, &destination, &digest)?;
+            if candidate == executable {
+                published_executable = destination.clone();
+            }
+            if candidate == import_library {
+                published_import_library = destination;
+            }
         }
         for (path, bytes) in pending_closures {
             publish_cached(&path, &bytes)?;
@@ -504,14 +516,28 @@ where
         (self.event)(Event::BeforeOutputPublication);
         publish_image(
             &output,
-            &executable,
+            &published_executable,
             toolchain
                 .import_library()
-                .then_some(import_library.as_path()),
+                .then_some(published_import_library.as_path()),
         )?;
         (self.event)(Event::OutputPublished);
         Ok(())
     }
+}
+
+fn install_cached(candidate: &Path, destination: &Path, digest: &str) -> Result<(), String> {
+    if !(destination.exists() && verified_digest(destination).as_deref() == Some(digest)) {
+        std::fs::rename(candidate, destination).map_err(|error| {
+            format!(
+                "cannot install cache artifact {}: {error}",
+                destination.display()
+            )
+        })?;
+    }
+    // A crash between the rename and sidecar publication leaves an unusable
+    // cache entry, which the next build detects and replaces.
+    publish_cached(&integrity_path(destination), digest.as_bytes())
 }
 
 #[cfg(all(test, windows))]
@@ -623,6 +649,68 @@ mod tests {
     use crate::config::{ArtifactKind, Profile};
 
     #[test]
+    fn installs_cache_files_atomically_and_preserves_locked_destinations() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let root = std::env::temp_dir().join(format!(
+            "zeo cache install {} {:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let _cleanup = crate::Scratch(root.clone());
+        let candidate = root.join("candidate.obj");
+        let destination = root.join("cached.obj");
+        let first = b"first object";
+        let second = b"second object";
+        let first_digest = fingerprint::bytes(first);
+        let second_digest = fingerprint::bytes(second);
+
+        std::fs::write(&candidate, first).unwrap();
+        install_cached(&candidate, &destination, &first_digest).unwrap();
+        assert!(!candidate.exists());
+        assert_eq!(verified_digest(&destination), Some(first_digest.clone()));
+
+        std::fs::write(&candidate, first).unwrap();
+        install_cached(&candidate, &destination, &first_digest).unwrap();
+        assert_eq!(std::fs::read(&destination).unwrap(), first);
+
+        std::fs::write(&destination, b"corrupt").unwrap();
+        std::fs::write(&candidate, second).unwrap();
+        install_cached(&candidate, &destination, &second_digest).unwrap();
+        assert_eq!(verified_digest(&destination), Some(second_digest.clone()));
+
+        std::fs::remove_file(integrity_path(&destination)).unwrap();
+        std::fs::write(&candidate, first).unwrap();
+        install_cached(&candidate, &destination, &first_digest).unwrap();
+        assert_eq!(verified_digest(&destination), Some(first_digest.clone()));
+
+        std::fs::write(&candidate, second).unwrap();
+        let lock = OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&destination)
+            .unwrap();
+        assert!(install_cached(&candidate, &destination, &second_digest).is_err());
+        drop(lock);
+        assert_eq!(std::fs::read(&destination).unwrap(), first);
+        assert_eq!(verified_digest(&destination), Some(first_digest));
+        assert_eq!(std::fs::read(&candidate).unwrap(), second);
+
+        std::fs::remove_file(integrity_path(&destination)).unwrap();
+        std::fs::create_dir(integrity_path(&destination)).unwrap();
+        assert!(install_cached(&candidate, &destination, &second_digest).is_err());
+        assert!(verified_digest(&destination).is_none());
+        std::fs::remove_dir(integrity_path(&destination)).unwrap();
+        std::fs::write(&candidate, first).unwrap();
+        install_cached(&candidate, &destination, &fingerprint::bytes(first)).unwrap();
+        assert_eq!(
+            verified_digest(&destination),
+            Some(fingerprint::bytes(first))
+        );
+    }
+
+    #[test]
     fn owns_native_reuse_validation_and_publication_outcomes() {
         let root = std::env::temp_dir().join(format!(
             "zeo native artifacts {} {:?}",
@@ -659,6 +747,13 @@ mod tests {
         assert!(cold.contains(&Event::ObjectMiss), "{cold:?}");
         assert!(cold.contains(&Event::CachePublished), "{cold:?}");
         assert!(cold.contains(&Event::OutputPublished), "{cold:?}");
+        assert!(
+            std::fs::read_dir(cache.root.join("links"))
+                .unwrap()
+                .next()
+                .is_none(),
+            "executable links cannot be reused"
+        );
 
         let mut warm = Vec::new();
         build_with_events(

@@ -225,11 +225,35 @@ Metric: `edit_to_launch_seconds`. Comparable series: `5e326ec08edf`.
 
 ## build fixture (241 files) / iteration / cold
 
+Metric: `edit_to_launch_seconds`. Comparable series: `6a8a8f0eda3a`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-09-23T18:54:24Z | [Native cache rename and skip unused links](reports/06ab788ca29ff5c0873183b6ed9ad69e3612237fbdfe8231424e34b562408d2f.json) | unknown | 1 / 1 | 88.6767 | 88.6767–88.6767 | — |
+
+## build fixture (241 files) / iteration / cold
+
 Metric: `edit_to_launch_seconds`. Comparable series: `ac647b319851`.
 
 | Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | 2026-09-23T18:26:47Z | [Simplified integer C emission repeat](reports/b9a50dac0e44dc5a0a687bf651138889bb63490fc2801c23428481585f6d6a77.json) | unknown | 2 / 2 | 93.7422 | 92.5045–94.9798 | — |
+
+## build fixture (241 files) / iteration / cold
+
+Metric: `edit_to_launch_seconds`. Comparable series: `e2374e790f9d`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-09-23T19:03:16Z | [Native cache rename repeat](reports/db0d8715b09be82eab04112426ce5af28a558cfa3d878c2e8143bac2da3b43ab.json) | unknown | 2 / 2 | 88.6819 | 88.3410–89.0228 | — |
+
+## build fixture (241 files) / iteration / private
+
+Metric: `edit_to_launch_seconds`. Comparable series: `04b84ca50985`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-09-23T18:54:24Z | [Native cache rename and skip unused links](reports/06ab788ca29ff5c0873183b6ed9ad69e3612237fbdfe8231424e34b562408d2f.json) | unknown | 1 / 1 | 12.4701 | 12.4701–12.4701 | — |
 
 ## build fixture (241 files) / iteration / private
 
