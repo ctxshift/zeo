@@ -170,6 +170,15 @@ The destination must be new or empty; initialization never overwrites existing
 files. The generated README shows how to select the `app` target and where build
 artifacts go. A C11 toolchain is still required for `zeo build`.
 
+For package tests, add executable targets named `test_*`, each rooted in a
+module whose `fn main() -> i32` returns 0 on success. `zeo test package.toml`
+discovers, builds, and runs them and reports a result per target. Use
+`--target NAME` to select one and `--profile iteration` for optimized test
+builds. Test executables and their cache live under `build/tests/`; a compile
+failure never runs an older test executable. Runtime failures point to that
+target's `main` entry, while compile errors retain their exact source spans.
+This initial convention gives one test result per target rather than per function.
+
 For a quick compile-and-run from the repository root:
 
 ```powershell

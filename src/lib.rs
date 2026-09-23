@@ -32,6 +32,7 @@ mod source_tools;
 mod statics;
 mod syntax;
 mod tasks;
+mod test_runner;
 mod text;
 mod toolchain;
 

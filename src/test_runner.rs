@@ -1,0 +1,187 @@
+use crate::{config, diagnostics, project, syntax};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
+    let mut manifest = None;
+    let mut target = None;
+    let mut profile = "debug".to_owned();
+    let mut locked = false;
+    let mut package_cache = None;
+    let mut index = 0;
+    while index < args.len() {
+        if args[index] == "--target" && index + 1 < args.len() {
+            index += 1;
+            target = Some(
+                args[index]
+                    .to_str()
+                    .ok_or("test target must be UTF-8")?
+                    .to_owned(),
+            );
+        } else if args[index] == "--profile" && index + 1 < args.len() {
+            index += 1;
+            profile = args[index]
+                .to_str()
+                .ok_or("profile must be UTF-8")?
+                .to_owned();
+        } else if args[index] == "--package-cache" && index + 1 < args.len() {
+            index += 1;
+            package_cache = Some(PathBuf::from(&args[index]));
+        } else if args[index] == "--locked" {
+            locked = true;
+        } else if manifest.is_none() && !args[index].to_string_lossy().starts_with('-') {
+            manifest = Some(PathBuf::from(&args[index]));
+        } else {
+            return Err(format!(
+                "unknown option or extra path: {}",
+                args[index].to_string_lossy()
+            )
+            .into());
+        }
+        index += 1;
+    }
+    let manifest = manifest.unwrap_or_else(|| PathBuf::from("package.toml"));
+    let manifest = if manifest.is_absolute() {
+        manifest
+    } else {
+        std::env::current_dir()
+            .map_err(|error| error.to_string())?
+            .join(manifest)
+    };
+    let package = config::Manifest::load(&manifest)?;
+    let _ = package.profile(&profile)?;
+    let directory = manifest.parent().unwrap();
+    let mut tests = Vec::new();
+    for (name, selected) in &package.targets {
+        if !name.starts_with("test_") {
+            continue;
+        }
+        if selected.kind != config::ArtifactKind::Executable {
+            return Err(format!("test target '{name}' must be executable").into());
+        }
+        if target.as_ref().is_none_or(|wanted| wanted == name) {
+            tests.push((name, selected));
+        }
+    }
+    if tests.is_empty() {
+        return Err(if let Some(target) = target {
+            format!("no executable test target named '{target}'; expected a target named test_*")
+        } else {
+            "no test targets found; add [targets.test_name] with kind = 'executable'".into()
+        }
+        .into());
+    }
+    let output_directory = directory.join("build/tests");
+    std::fs::create_dir_all(&output_directory)
+        .map_err(|error| format!("{}: {error}", output_directory.display()))?;
+    let compiler = std::env::current_exe().map_err(|error| error.to_string())?;
+    let mut passed = 0;
+    let mut failed = 0;
+    for (name, selected) in tests {
+        let extension = if cfg!(windows) { ".exe" } else { "" };
+        let executable = output_directory.join(format!("{}{}", project::symbol(name), extension));
+        let location = source_location(
+            directory,
+            &package.package.source_root,
+            &selected.root_module,
+        );
+        let (line, column) = entry_position(&location);
+        let mut build = Command::new(&compiler);
+        build
+            .arg("build")
+            .arg(&manifest)
+            .arg("-o")
+            .arg(&executable)
+            .arg("--target")
+            .arg(name)
+            .arg("--profile")
+            .arg(&profile);
+        if locked {
+            build.arg("--locked");
+        }
+        if let Some(cache) = &package_cache {
+            build.arg("--package-cache").arg(cache);
+        }
+        let result = build
+            .output()
+            .map_err(|error| format!("launch test build: {error}"))?;
+        if !result.status.success() {
+            failed += 1;
+            println!(
+                "FAIL {name} ({}:{line}:{column}; build failed)",
+                location.display()
+            );
+            eprint!(
+                "{}{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+            continue;
+        }
+        let result = Command::new(&executable)
+            .output()
+            .map_err(|error| format!("launch test '{name}': {error}"))?;
+        if result.status.success() {
+            passed += 1;
+            println!("PASS {name}");
+        } else {
+            failed += 1;
+            println!(
+                "FAIL {name} ({}:{line}:{column}; exit {})",
+                location.display(),
+                result
+                    .status
+                    .code()
+                    .map_or_else(|| "signal".into(), |code| code.to_string())
+            );
+            eprint!(
+                "{}{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+    }
+    println!("{passed} passed; {failed} failed");
+    if failed == 0 {
+        Ok(())
+    } else {
+        Err(format!("{failed} test target(s) failed").into())
+    }
+}
+
+fn source_location(directory: &Path, source_root: &Path, module: &str) -> PathBuf {
+    let path = directory.join(source_root).join(module.replace('.', "/"));
+    let main = path.join("main.zeo");
+    if main.exists() {
+        return main;
+    }
+    std::fs::read_dir(&path)
+        .ok()
+        .and_then(|entries| {
+            let mut files: Vec<_> = entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .filter(|path| path.extension().is_some_and(|extension| extension == "zeo"))
+                .collect();
+            files.sort();
+            files.into_iter().next()
+        })
+        .unwrap_or(path)
+}
+
+fn entry_position(path: &Path) -> (usize, usize) {
+    let Ok(source) = std::fs::read_to_string(path) else {
+        return (1, 1);
+    };
+    let (unit, _) = syntax::parse_recover(&source);
+    let Some(entry) = unit
+        .functions
+        .iter()
+        .find(|function| function.name.text == "main")
+    else {
+        return (1, 1);
+    };
+    let label = diagnostics::Label::new(path, &source, entry.name.offset, None, String::new());
+    (label.line, label.column)
+}

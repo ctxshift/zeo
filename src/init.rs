@@ -37,13 +37,15 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
     }
     let source = directory.join("src/app");
     let math = source.join("math");
+    let tests = directory.join("src/tests/smoke");
     fs::create_dir_all(&math).map_err(|error| format!("{}: {error}", math.display()))?;
+    fs::create_dir_all(&tests).map_err(|error| format!("{}: {error}", tests.display()))?;
     fs::create_dir_all(directory.join("build")).map_err(|error| error.to_string())?;
 
     write_new(
         &directory.join("package.toml"),
         &format!(
-            "manifest-version = 1\n\n[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nsource-root = \"src\"\n\n[targets.app]\nkind = \"executable\"\nroot-module = \"app\"\n"
+            "manifest-version = 1\n\n[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nsource-root = \"src\"\n\n[targets.app]\nkind = \"executable\"\nroot-module = \"app\"\n\n[targets.test_smoke]\nkind = \"executable\"\nroot-module = \"tests.smoke\"\n"
         ),
     )?;
     write_new(
@@ -55,13 +57,17 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
         "pub fn answer() -> i32 {\n    return 42;\n}\n",
     )?;
     write_new(
+        &tests.join("main.zeo"),
+        "use app.math as math;\n\nfn main() -> i32 {\n    if math.answer() == 42 {\n        return 0;\n    }\n    return 1;\n}\n",
+    )?;
+    write_new(
         &directory.join(".gitignore"),
         "/build/\n/.zeo-cache/\n/.zeo-packages/\n",
     )?;
     write_new(
         &directory.join("README.md"),
         &format!(
-            "# {name}\n\nThis Zeo package has one executable target. Imports in a manifest build start at `src`, so `app.math` names `src/app/math`.\n\nWith `zeo` and a C11 toolchain available in your shell:\n\n```sh\nzeo build package.toml -o build/app --target app --profile iteration\n./build/app\nzeo build package.toml -o build/app-shipping --target app --profile shipping\n```\n\nOn Windows, use `build/app.exe` and `build/app-shipping.exe` for the output paths. Both programs exit 0 on success. The build cache lives in `build/.zeo-cache`. Runtime checks remain enabled in shipping unless explicitly changed.\n"
+            "# {name}\n\nThis Zeo package has an app and one test target. Imports in a manifest build start at `src`, so `app.math` names `src/app/math`. Test targets begin with `test_`; each has a `main` that returns 0 for success.\n\nWith `zeo` and a C11 toolchain available in your shell:\n\n```sh\nzeo build package.toml -o build/app --target app --profile iteration\n./build/app\nzeo test package.toml --profile iteration\nzeo build package.toml -o build/app-shipping --target app --profile shipping\n```\n\nOn Windows, use `build/app.exe` and `build/app-shipping.exe` for the output paths. The build cache lives beside each output under `.zeo-cache`; test outputs are in `build/tests`. Runtime checks remain enabled in shipping unless explicitly changed.\n"
         ),
     )?;
     println!("Created Zeo package {}", directory.display());

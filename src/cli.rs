@@ -1,6 +1,6 @@
 use crate::{
     build_steps, c, cache, check, comptime, config, diagnostics, formatter, init, metrics,
-    packages, project, source_tools,
+    packages, project, source_tools, test_runner,
 };
 use std::path::{Path, PathBuf};
 
@@ -37,6 +37,7 @@ Commands:
   check SOURCE         Typecheck source or package targets without native compilation
   lint SOURCE          Check source and report style warnings
   fmt [SOURCE]          Normalize Zeo source whitespace
+  test [MANIFEST]       Build and run named test targets
   build SOURCE -o FILE  Check, compile, and link a source or manifest target
   emit-c SOURCE -o OUT  Check and emit generated C without native compilation
   lock MANIFEST         Resolve a package dependency lockfile
@@ -56,6 +57,9 @@ fn command_help(command: &str) -> &'static str {
         }
         "fmt" => {
             "zeo fmt [SOURCE_OR_MANIFEST] [--check]\n\nFormat all .zeo files under the manifest source root, a source directory, or one source file. With no path, use package.toml in the current directory. --check lists files that would change and exits nonzero without writing."
+        }
+        "test" => {
+            "zeo test [MANIFEST] [--target NAME] [--profile debug|iteration|shipping] [--locked] [--package-cache DIR]\n\nDiscover executable manifest targets named test_*. Each target is one named test with a main function that returns 0 for success. Builds run with runtime checks on by default and failed builds never launch old executables."
         }
         "build" => {
             "zeo build SOURCE_OR_MANIFEST -o OUTPUT [OPTIONS]\n\nOptions: --target NAME, --profile debug|iteration|shipping, --runtime-checks on|off, --cache-dir DIR, --package-cache DIR, --locked, --kind KIND, --link-input FILE, --explain, --timings, --diagnostic-format=json.\n\nExample: zeo build package.toml -o build/app --target app --profile iteration"
@@ -81,13 +85,13 @@ fn run() -> Result<(), diagnostics::Failure> {
             println!("zeo {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
-        Some(command @ ("init" | "lock" | "build" | "emit-c" | "check" | "lint" | "fmt"))
-            if args.len() == 2 && (args[1] == "--help" || args[1] == "-h") =>
-        {
+        Some(
+            command @ ("init" | "lock" | "build" | "emit-c" | "check" | "lint" | "fmt" | "test"),
+        ) if args.len() == 2 && (args[1] == "--help" || args[1] == "-h") => {
             println!("{}", command_help(command));
             return Ok(());
         }
-        Some("init" | "lock" | "build" | "emit-c" | "check" | "lint" | "fmt") => {}
+        Some("init" | "lock" | "build" | "emit-c" | "check" | "lint" | "fmt" | "test") => {}
         Some(command) => {
             return Err(format!("unknown command '{command}'; run 'zeo --help'").into());
         }
@@ -98,6 +102,9 @@ fn run() -> Result<(), diagnostics::Failure> {
     }
     if args.first().is_some_and(|arg| arg == "fmt") {
         return formatter::run(&args[1..]);
+    }
+    if args.first().is_some_and(|arg| arg == "test") {
+        return test_runner::run(&args[1..]);
     }
     if args
         .first()
