@@ -1031,6 +1031,10 @@ impl Emitter<'_> {
                     left_value
                 } else {
                     let right_type = right.ty;
+                    let constant_shift = match &right.kind {
+                        E::Integer(value) => value.parse::<u8>().ok(),
+                        _ => None,
+                    };
                     let right = self.expression(right);
                     let right = self.temporary(right_type, &right);
                     if let Type::Float(bits) = left.ty {
@@ -1062,6 +1066,14 @@ impl Emitter<'_> {
                         };
                         self.temporary(Type::Bool, &comparison)
                     } else {
+                        if op == ">>"
+                            && let Type::Integer(integer) = left.ty
+                            && !integer.signed
+                            && matches!(integer.bits, 8 | 16 | 32 | 64)
+                            && constant_shift.is_some_and(|count| count < integer.bits)
+                        {
+                            return self.temporary(left.ty, &format!("({left_value} >> {right})"));
+                        }
                         self.integer_operation(op, left.ty, &left_value, right_type, &right)
                     }
                 }
@@ -1115,6 +1127,16 @@ impl Emitter<'_> {
                 let source = Number::from_type(value.ty).unwrap();
                 let value = self.expression(value);
                 let value = self.temporary(source.ty(), &value);
+                if let (Number::Integer(source), Number::Integer(target)) = (source, *target)
+                    && *mode == Mode::Truncate
+                    && !source.signed
+                    && !target.signed
+                    && matches!(source.bits, 8 | 16 | 32 | 64)
+                    && matches!(target.bits, 8 | 16 | 32 | 64)
+                {
+                    return self
+                        .temporary(expression.ty, &format!("(({}){value})", target.c_type()));
+                }
                 let call =
                     if let (Number::Integer(source), Number::Integer(target)) = (source, *target) {
                         format!(

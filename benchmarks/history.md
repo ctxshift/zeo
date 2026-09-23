@@ -207,6 +207,46 @@ Metric: `edit_to_launch_seconds`. Comparable series: `3aae1325881b`.
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | 2026-09-16T03:06:55Z | [build-windows](reports/c1879ce11ad45cdad0317c9fa87ea39254c9d498bd8b8dea888f5210b0d15d80.json) | unknown | 1 / 1 | 5.2381 | 5.2381–5.2381 | — |
 
+## build fixture (241 files) / iteration / cold
+
+Metric: `edit_to_launch_seconds`. Comparable series: `4869e2d02f34`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-09-23T18:13:48Z | [Simplified integer C emission](reports/2f21eea531a03944ade116fe57fc7a9f4cee8c07b745a772a10fe575f95b8c4d.json) | unknown | 1 / 1 | 95.0929 | 95.0929–95.0929 | — |
+
+## build fixture (241 files) / iteration / cold
+
+Metric: `edit_to_launch_seconds`. Comparable series: `5e326ec08edf`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-09-23T17:27:18Z | [Grouped-unit baseline](reports/e0bcdba27e3e01f785b2aed4e14ea3c4a1e6f9c5555a064cf7294ad75229f1b2.json) | 7b81b2c87d16 | 1 / 1 | 98.9988 | 98.9988–98.9988 | — |
+
+## build fixture (241 files) / iteration / cold
+
+Metric: `edit_to_launch_seconds`. Comparable series: `ac647b319851`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-09-23T18:26:47Z | [Simplified integer C emission repeat](reports/b9a50dac0e44dc5a0a687bf651138889bb63490fc2801c23428481585f6d6a77.json) | unknown | 2 / 2 | 93.7422 | 92.5045–94.9798 | — |
+
+## build fixture (241 files) / iteration / private
+
+Metric: `edit_to_launch_seconds`. Comparable series: `13c0279eba60`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-09-23T17:27:18Z | [Grouped-unit baseline](reports/e0bcdba27e3e01f785b2aed4e14ea3c4a1e6f9c5555a064cf7294ad75229f1b2.json) | 7b81b2c87d16 | 1 / 1 | 12.3506 | 12.3506–12.3506 | — |
+
+## build fixture (241 files) / iteration / private
+
+Metric: `edit_to_launch_seconds`. Comparable series: `355c1d32ccbc`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-09-23T18:13:48Z | [Simplified integer C emission](reports/2f21eea531a03944ade116fe57fc7a9f4cee8c07b745a772a10fe575f95b8c4d.json) | unknown | 1 / 1 | 12.3664 | 12.3664–12.3664 | — |
+
 ## build fixture (5 files) / iteration / cold
 
 Metric: `edit_to_launch_seconds`. Comparable series: `78f5572f1802`.

@@ -2543,6 +2543,42 @@ fn emits_unchecked_arithmetic_without_implicit_guards() {
 }
 
 #[test]
+fn emits_direct_unsigned_constant_shifts_and_truncations() {
+    let workspace = Workspace::new();
+    let source = workspace.source(
+        "fn main() -> i32 {
+        const value: u32 = 0x12345678;
+        var count: u32 = 8;
+        const fixed = value >> 8;
+        const dynamic = value >> count;
+        const low = num.truncate(u8, value);
+        if fixed != 0x123456 || dynamic != fixed || low != 0x78 { return 1; }
+        return 42;
+    }",
+    );
+    let generated = workspace.0.join("direct.c");
+    let emit = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .arg("emit-c")
+        .arg(&source)
+        .arg("-o")
+        .arg(&generated)
+        .output()
+        .unwrap();
+    assert!(emit.status.success(), "{emit:?}");
+    let code = std::fs::read_to_string(generated).unwrap();
+    let bodies = code.split_once("#line ").unwrap().1;
+    assert!(bodies.contains(" >> "), "{bodies}");
+    assert_eq!(
+        bodies.matches("zeo_require_number(zeo_calculate").count(),
+        1
+    );
+    assert!(!bodies.contains("zeo_convert_integer"), "{bodies}");
+    let build = workspace.build(&source);
+    assert!(build.status.success(), "{build:?}");
+    assert_eq!(workspace.run().code(), Some(42));
+}
+
+#[test]
 fn preserves_explicit_numeric_contracts_in_unchecked_builds() {
     let workspace = Workspace::new();
     let source = workspace.source("fn main() -> i32 {
