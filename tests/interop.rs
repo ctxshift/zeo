@@ -97,6 +97,135 @@ fn success(output: &Output) {
 }
 
 #[test]
+#[cfg(windows)]
+fn reuses_validated_msvc_image_and_relinks_changed_native_input() {
+    let compiler = std::env::var_os("CC").unwrap_or_else(|| "cl".into());
+    if Path::new(&compiler)
+        .file_stem()
+        .is_none_or(|name| !name.eq_ignore_ascii_case("cl"))
+    {
+        return;
+    }
+    let work = Workspace::new();
+    let source = work.0.join("main.zeo");
+    std::fs::write(&source, "fn main() -> i32 { return 42; }\n").unwrap();
+    let c = work.0.join("extra.c");
+    let object = work.0.join("extra.obj");
+    let output = work.0.join("app.exe");
+    let compile = |value| {
+        std::fs::write(&c, format!("int extra(void) {{ return {value}; }}\n")).unwrap();
+        success(
+            &Command::new(&compiler)
+                .args(["/nologo", "/c"])
+                .arg(&c)
+                .arg(format!("/Fo{}", object.display()))
+                .output()
+                .unwrap(),
+        );
+    };
+    let build = || {
+        let result = work.build(&source, &output, "executable", &[&object]);
+        success(&result);
+        String::from_utf8(result.stderr).unwrap()
+    };
+    compile(1);
+    assert!(build().contains("link: linked"));
+    let warm = build();
+    assert!(warm.contains("link: reused"), "{warm}");
+    compile(2);
+    let changed = build();
+    assert!(changed.contains("link: linked"), "{changed}");
+    let warm = build();
+    assert!(warm.contains("link: reused"), "{warm}");
+}
+
+#[test]
+#[cfg(windows)]
+fn relinks_when_an_implicit_msvc_library_changes() {
+    let compiler = std::env::var_os("CC").unwrap_or_else(|| "cl".into());
+    if Path::new(&compiler)
+        .file_stem()
+        .is_none_or(|name| !name.eq_ignore_ascii_case("cl"))
+    {
+        return;
+    }
+    let work = Workspace::new();
+    let source = work.0.join("main.zeo");
+    std::fs::write(&source, "fn main() -> i32 { return 42; }\n").unwrap();
+    let caller = work.0.join("caller.c");
+    let caller_object = work.0.join("caller.obj");
+    std::fs::write(
+        &caller,
+        "#pragma comment(lib, \"external.lib\")\nextern int external(void); int call_external(void) { return external(); }\n",
+    )
+    .unwrap();
+    success(
+        &Command::new(&compiler)
+            .args(["/nologo", "/c"])
+            .arg(&caller)
+            .arg(format!("/Fo{}", caller_object.display()))
+            .output()
+            .unwrap(),
+    );
+    let library_source = work.0.join("external.c");
+    let library_object = work.0.join("external.obj");
+    let library = work.0.join("external.lib");
+    let write_library = |value| {
+        std::fs::write(
+            &library_source,
+            format!("int external(void) {{ return {value}; }}\n"),
+        )
+        .unwrap();
+        success(
+            &Command::new(&compiler)
+                .args(["/nologo", "/c"])
+                .arg(&library_source)
+                .arg(format!("/Fo{}", library_object.display()))
+                .output()
+                .unwrap(),
+        );
+        let archiver = Path::new(&compiler).with_file_name("lib.exe");
+        success(
+            &Command::new(archiver)
+                .arg("/NOLOGO")
+                .arg(format!("/OUT:{}", library.display()))
+                .arg(&library_object)
+                .output()
+                .unwrap(),
+        );
+    };
+    let output = work.0.join("app.exe");
+    let library_path = std::env::join_paths(std::iter::once(work.0.clone()).chain(
+        std::env::split_paths(&std::env::var_os("LIB").unwrap_or_default()),
+    ))
+    .unwrap();
+    let build = || {
+        let result = Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(&output)
+            .arg("--link-input")
+            .arg(&caller_object)
+            .arg("--explain")
+            .env("LIB", &library_path)
+            .output()
+            .unwrap();
+        success(&result);
+        String::from_utf8(result.stderr).unwrap()
+    };
+    write_library(1);
+    assert!(build().contains("link: linked"));
+    let warm = build();
+    assert!(warm.contains("link: reused"), "{warm}");
+    write_library(2);
+    let changed = build();
+    assert!(changed.contains("link: linked"), "{changed}");
+    let warm = build();
+    assert!(warm.contains("link: reused"), "{warm}");
+}
+
+#[test]
 fn builds_static_and_shared_libraries_with_explicit_exports() {
     let work = Workspace::new();
     let source = work.0.join("library.zeo");

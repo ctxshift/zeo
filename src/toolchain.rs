@@ -524,7 +524,7 @@ impl Toolchain {
         executable: &Path,
         debug: &Path,
         context: Option<&ToolchainContext>,
-    ) -> Result<(), String> {
+    ) -> Result<Option<DependencyClosure>, String> {
         let _phase = crate::metrics::phase("native_link");
         crate::metrics::count("links", 1);
         if self.kind == crate::config::ArtifactKind::StaticLibrary {
@@ -544,7 +544,7 @@ impl Toolchain {
                 &executable.with_extension("rsp"),
                 self.msvc,
             )?)?;
-            return Ok(());
+            return Ok(None);
         }
         let mut command = Command::new(&self.compiler);
         if self.msvc {
@@ -569,6 +569,7 @@ impl Toolchain {
                     "/LINKREPROFULLPATHRSP:",
                     &executable.with_extension("link-inputs.rsp"),
                 ));
+                command.arg("/VERBOSE:LIB");
             }
             if self.kind == crate::config::ArtifactKind::SharedLibrary {
                 command
@@ -592,21 +593,26 @@ impl Toolchain {
                 .parent()
                 .ok_or("executable requires an output directory")?,
         );
-        self.run(response::prepare(
+        let output = self.run_output(response::prepare(
             command,
             &executable.with_extension("rsp"),
             self.msvc,
         )?)?;
         if let Some(context) = context {
-            let _ = closure::link(
+            return Ok(closure::link(
                 context,
                 &executable.with_extension("link-inputs.rsp"),
                 objects,
-            );
+                &output.stdout,
+            )
+            .ok());
         }
-        Ok(())
+        Ok(None)
     }
-    fn run(&self, mut command: Command) -> Result<(), String> {
+    fn run(&self, command: Command) -> Result<(), String> {
+        self.run_output(command).map(|_| ())
+    }
+    fn run_output(&self, mut command: Command) -> Result<std::process::Output, String> {
         let program = command.get_program().to_string_lossy().into_owned();
         let role = if command.get_program() == self.compiler {
             "C compiler"
@@ -622,7 +628,7 @@ impl Toolchain {
                 String::from_utf8_lossy(&result.stderr)
             ));
         }
-        Ok(())
+        Ok(result)
     }
 }
 

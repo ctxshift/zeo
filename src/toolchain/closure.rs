@@ -356,7 +356,12 @@ pub(super) fn context(toolchain: &Toolchain, bin: &Path) -> Result<ToolchainCont
         &link_components,
         &library_roots,
         &["LIB", "PATH", "TMP", "TEMP", "SystemRoot"],
-        &["/nologo", "/INCREMENTAL:NO", "/LINKREPROFULLPATHRSP"],
+        &[
+            "/nologo",
+            "/INCREMENTAL:NO",
+            "/LINKREPROFULLPATHRSP",
+            "/VERBOSE:LIB",
+        ],
     );
     let archive_recipe = recipe(
         toolchain,
@@ -573,6 +578,7 @@ pub(super) fn link(
     context: &ToolchainContext,
     report: &Path,
     explicit: &[PathBuf],
+    verbose: &[u8],
 ) -> Result<DependencyClosure, String> {
     let bytes = std::fs::read(report).map_err(|e| format!("{}: {e}", report.display()))?;
     let text = decode_response(&bytes)?;
@@ -597,12 +603,81 @@ pub(super) fn link(
     if !explicit.is_subset(&reported) {
         return Err("MSVC linker dependency capture omitted an explicit input".into());
     }
-    // The installed /LINKREPROFULLPATHRSP implementation omits default and
-    // directive-selected libraries. A nonempty report therefore does not prove
-    // completeness. Keep image reuse disabled until a schema with a validated
-    // complete contract is available.
-    let _ = context;
-    Err("MSVC linker dependency capture does not prove complete implicit inputs".into())
+    // Object and explicit library bytes are already in NativeLinkIdentity.
+    // Their temporary copies disappear after the build.
+    reported.retain(|path| !explicit.contains(path));
+    // LINKREPROFULLPATHRSP records objects and command-line inputs, while
+    // VERBOSE:LIB records libraries selected by default and object directives.
+    // Require complete search sections before trusting the combined report.
+    let verbose = std::str::from_utf8(verbose)
+        .map_err(|_| "MSVC verbose linker report is not UTF-8".to_owned())?;
+    let mut sections = 0;
+    let mut finished = 0;
+    let mut libraries = BTreeSet::new();
+    for line in verbose.lines() {
+        let line = line.trim();
+        if line == "Searching libraries" {
+            sections += 1;
+        } else if line == "Finished searching libraries" {
+            finished += 1;
+        } else if let Some(path) = line.strip_prefix("Searching ") {
+            let path = path.trim_end_matches(':');
+            let path = PathBuf::from(path);
+            if !path.is_absolute()
+                || !path.is_file()
+                || !path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("lib"))
+            {
+                return Err("MSVC verbose linker report contains an invalid library".into());
+            }
+            let path = canonical(&path)?;
+            if !explicit.contains(&path) {
+                libraries.insert(path);
+            }
+        }
+    }
+    if sections == 0 || sections != finished || libraries.is_empty() {
+        return Err("MSVC verbose linker report is incomplete".into());
+    }
+    reported.extend(libraries);
+    let files = snapshot_files(reported)?;
+    let mut searches = Vec::new();
+    for selected in &files {
+        if !selected
+            .path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("lib"))
+        {
+            continue;
+        }
+        for root in &context.library_roots {
+            if let Ok(relative) = selected
+                .path
+                .strip_prefix(&root.path)
+                .or_else(|_| selected.target.strip_prefix(&root.target))
+            {
+                if let Some(resolved) = resolve(&context.library_roots, relative)?
+                    && resolved.target == selected.target
+                {
+                    searches.push(SearchResolution {
+                        roots: context.library_roots.clone(),
+                        relative: relative.to_owned(),
+                        selected: resolved,
+                    });
+                }
+                break;
+            }
+        }
+    }
+    Ok(DependencyClosure {
+        schema: CLOSURE_SCHEMA.into(),
+        recipe: context.link_recipe.clone(),
+        files,
+        searches,
+        absent: Vec::new(),
+        preprocessor: None,
+    })
 }
 
 #[derive(Deserialize)]
@@ -2665,7 +2740,39 @@ mod tests {
         let mut context = fake_context(&component, Vec::new());
         context.library_roots = vec![identity(&tree.0.join("lib")).unwrap()];
 
-        assert!(link(&context, &report, &[explicit]).is_err());
+        assert!(link(&context, &report, &[explicit], b"").is_err());
+    }
+
+    #[test]
+    fn complete_link_reports_track_implicit_libraries_and_shadowing() {
+        let tree = Tree::new("complete link report");
+        let component = tree.write("link.exe", "linker");
+        let first = tree.0.join("first");
+        let second = tree.0.join("second");
+        std::fs::create_dir(&first).unwrap();
+        std::fs::create_dir(&second).unwrap();
+        let explicit = tree.write("main.obj", "object");
+        let implicit = tree.write("second/default.lib", "library");
+        let report = tree.write("inputs.rsp", &format!("\"{}\"\n", explicit.display()));
+        let verbose = format!(
+            "Searching libraries\n    Searching {}:\nFinished searching libraries\n",
+            implicit.display()
+        );
+        let mut context = fake_context(&component, Vec::new());
+        context.library_roots = vec![identity(&first).unwrap(), identity(&second).unwrap()];
+        let closure = link(&context, &report, &[explicit], verbose.as_bytes()).unwrap();
+        assert!(
+            !closure.searches.is_empty(),
+            "{:?} {:?}",
+            closure.files,
+            context.library_roots
+        );
+        assert!(validate(&context, &closure).unwrap().is_some());
+        std::fs::write(&implicit, "changed").unwrap();
+        assert!(validate(&context, &closure).unwrap().is_none());
+        std::fs::write(&implicit, "library").unwrap();
+        tree.write("first/default.lib", "shadow");
+        assert!(validate(&context, &closure).unwrap().is_none());
     }
 
     #[test]

@@ -417,16 +417,33 @@ where
         );
         let link_inputs = link_identity.encoding();
         let base_link_key = link_identity.key();
-        // The supported linker capture cannot prove complete implicit inputs,
-        // so executable and DLL cache hits are disabled. Static archives are
-        // reusable from their exact objects and archive-tool identity.
-        let reusable_link = context.is_some() && archive;
+        let link_closure_path = self
+            .root
+            .join("links")
+            .join(format!("{base_link_key}.json"));
+        let cached_link_closure = context
+            .as_ref()
+            .filter(|_| !archive)
+            .and_then(|_| load_closure(&link_closure_path));
+        let reusable_link = context.is_some()
+            && (archive
+                || cached_link_closure
+                    .as_ref()
+                    .zip(context.as_ref())
+                    .is_some_and(|(closure, context)| {
+                        toolchain
+                            .closure_identity(context, closure)
+                            .ok()
+                            .flatten()
+                            .is_some()
+                    }));
         let linked = self
             .root
             .join("links")
             .join(format!("{base_link_key}.{}", kind.extension()));
         let debug = linked.with_extension("pdb");
         let import_library = linked.with_extension("lib");
+        let mut captured_link_closure = None;
         let (executable, import_library) = if reusable_link
             && verified(&linked)
             && (!toolchain.separate_debug() || verified(&debug))
@@ -451,8 +468,14 @@ where
             } else {
                 scratch.0.join(format!("program.{}", kind.extension()))
             };
-            toolchain.link(&objects, &executable, &debug, context.as_ref())?;
-            if context.is_some() && !archive {
+            let captured = toolchain.link(&objects, &executable, &debug, context.as_ref())?;
+            if let (Some(context), Some(closure)) = (&context, captured)
+                && toolchain.closure_identity(context, &closure)?.is_some()
+            {
+                captured_link_closure = Some(closure);
+            }
+            let cache_link = context.is_some() && (archive || captured_link_closure.is_some());
+            if context.is_some() && !cache_link {
                 self.report(
                     "link: MSVC dependency capture incomplete; final-image cache unavailable",
                 );
@@ -466,7 +489,7 @@ where
                 .join(format!("{base_link_key}.{}", kind.extension()));
             let debug = linked.with_extension("pdb");
             let import_library = linked.with_extension("lib");
-            if reusable_link {
+            if cache_link {
                 pending.push((executable.clone(), linked));
                 if toolchain.separate_debug() {
                     pending.push((executable.with_extension("pdb"), debug));
@@ -475,15 +498,20 @@ where
                     pending.push((executable.with_extension("lib"), import_library.clone()));
                 }
             }
-            if reusable_link {
+            if cache_link {
                 pending_closures.push((
-                    self.root
-                        .join("links")
-                        .join(format!("{base_link_key}.json")),
-                    link_inputs.clone(),
+                    link_closure_path.clone(),
+                    if archive {
+                        link_inputs.clone()
+                    } else {
+                        serde_json::to_vec(captured_link_closure.as_ref().unwrap())
+                            .map_err(|e| e.to_string())?
+                    },
                 ));
+            } else if context.is_some() {
+                pending_closures.push((link_closure_path.clone(), Vec::new()));
             }
-            let import_library = if reusable_link {
+            let import_library = if cache_link {
                 import_library
             } else {
                 executable.with_extension("lib")
@@ -506,6 +534,15 @@ where
             }
             if !toolchain.validate_context(context)? {
                 return Err("C toolchain inputs changed during the build; retry".into());
+            }
+            if captured_link_closure.as_ref().is_some_and(|closure| {
+                toolchain
+                    .closure_identity(context, closure)
+                    .ok()
+                    .flatten()
+                    .is_none()
+            }) {
+                return Err("native link dependencies changed during the build; retry".into());
             }
         }
         for (path, digest) in foreign_inputs {
@@ -777,9 +814,12 @@ mod tests {
         assert!(
             std::fs::read_dir(cache.root.join("links"))
                 .unwrap()
-                .next()
-                .is_none(),
-            "executable links cannot be reused"
+                .any(|entry| entry
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .is_some_and(|extension| extension == "exe")),
+            "validated executable is cached"
         );
 
         let mut warm = Vec::new();
