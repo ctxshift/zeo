@@ -156,6 +156,13 @@ package.toml` adds warnings for trailing whitespace and indentation tabs;
 `--diagnostic-format=json`. Packages with host build steps still require a full
 build because their generated source must first be produced.
 
+`zeo fmt` formats the current package; `zeo fmt --check` is a read-only CI gate.
+The initial style normalizes leading tabs to four spaces, removes trailing
+spaces and tabs, removes whitespace on blank lines, and adds a final newline.
+It preserves Zeo tokens and comment text apart from surrounding whitespace.
+Pass a source file or directory to format only that path. The formatter does not
+follow symlinks.
+
 To start a standalone package, run `zeo init DIRECTORY` (or `zeo init` in an
 empty current directory). This creates `package.toml`, an `src/app` executable
 with an imported `app.math` module, a `.gitignore`, and a short project README.

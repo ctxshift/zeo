@@ -15,6 +15,7 @@ mod cpu;
 mod diagnostics;
 mod dynamic;
 mod fingerprint;
+mod formatter;
 mod generics;
 mod identity;
 mod init;
