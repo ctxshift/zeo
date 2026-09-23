@@ -84,3 +84,56 @@ fn propagates_program_status_and_never_runs_stale_output() {
     assert!(error.contains("expected i32, found bool"), "{error}");
     assert!(error.contains("program was not run"), "{error}");
 }
+
+#[test]
+#[cfg(windows)]
+fn explains_cold_warm_edit_and_profile_builds() {
+    let trial = Trial::new();
+    let build = |profile| {
+        let result = trial.run(&[
+            "build",
+            "package.toml",
+            "-o",
+            "build/app.exe",
+            "--target",
+            "app",
+            "--profile",
+            profile,
+            "--cache-dir",
+            "build/custom-cache",
+            "--explain",
+        ]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stderr).unwrap()
+    };
+    let cold = build("iteration");
+    assert!(cold.contains("summary: check checked;"), "{cold}");
+    assert!(cold.contains("link linked (cold cache)"), "{cold}");
+    assert!(
+        cold.contains("artifacts: output build/app.exe; cache"),
+        "{cold}"
+    );
+    assert!(cold.contains("custom-cache"), "{cold}");
+    let warm = build("iteration");
+    assert!(warm.contains("summary: check reused;"), "{warm}");
+    assert!(warm.contains("link reused"), "{warm}");
+    assert!(warm.contains("objects 2 reused, 0 compiled"), "{warm}");
+    std::fs::write(
+        trial.0.join("src/app/math/answer.zeo"),
+        "pub fn answer() -> i32 { return 43; }\n",
+    )
+    .unwrap();
+    let edited = build("iteration");
+    assert!(edited.contains("summary: check checked;"), "{edited}");
+    assert!(edited.contains("link linked (objects changed)"), "{edited}");
+    let switched = build("shipping");
+    assert!(switched.contains("summary: check reused;"), "{switched}");
+    assert!(
+        switched.contains("link linked (profile changed)"),
+        "{switched}"
+    );
+}

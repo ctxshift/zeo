@@ -70,7 +70,7 @@ fn command_help(command: &str) -> &'static str {
             "zeo env powershell\n\nPrint a PowerShell command that loads the installed x64 MSVC toolchain into the current shell. Run it once with: Invoke-Expression (& zeo env powershell)"
         }
         "build" => {
-            "zeo build SOURCE_OR_MANIFEST -o OUTPUT [OPTIONS]\n\nOptions: --target NAME, --profile debug|iteration|shipping, --runtime-checks on|off, --cache-dir DIR, --package-cache DIR, --locked, --kind KIND, --link-input FILE, --explain, --timings, --diagnostic-format=json.\n\nExample: zeo build package.toml -o build/app --target app --profile iteration"
+            "zeo build SOURCE_OR_MANIFEST -o OUTPUT [OPTIONS]\n\nThe executable is written to OUTPUT. Generated C, native objects, link records, and reusable images live in .zeo-cache beside OUTPUT; --cache-dir DIR overrides that cache location. --explain prints a short reuse summary, artifact paths, and detailed reasons.\n\nOptions: --target NAME, --profile debug|iteration|shipping, --runtime-checks on|off, --cache-dir DIR, --package-cache DIR, --locked, --kind KIND, --link-input FILE, --explain, --timings, --diagnostic-format=json.\n\nExample: zeo build package.toml -o build/app --target app --profile iteration"
         }
         "emit-c" => {
             "zeo emit-c SOURCE_OR_MANIFEST -o OUTPUT [OPTIONS]\n\nCheck source and write C without invoking a native C compiler. Directory modules and manifest targets write a new C output directory. Options include --target NAME, --profile NAME, --runtime-checks on|off, --package-cache DIR, and --diagnostic-format=json."
@@ -362,6 +362,9 @@ fn run() -> Result<(), diagnostics::Failure> {
             return Err("output must differ from the source file".into());
         }
     }
+    if let Some(cache) = &cache {
+        cache.reset_summary();
+    }
     let check_phase = metrics::phase("check");
     let program = if let Some(cache) = &cache {
         cache.checked(prepared.as_mut().unwrap())?
@@ -411,15 +414,15 @@ fn run() -> Result<(), diagnostics::Failure> {
             .map(|unit| unit.code)
             .ok_or_else(|| format!("missing checked C unit {identity}"))
     };
-    cache
-        .unwrap()
-        .build(
-            &generated,
-            output,
-            &profile,
-            project.kind,
-            &link_inputs,
-            &regenerate,
-        )
-        .map_err(Into::into)
+    let cache = cache.unwrap();
+    cache.build(
+        &generated,
+        output,
+        &profile,
+        project.kind,
+        &link_inputs,
+        &regenerate,
+    )?;
+    cache.explain_summary(output);
+    Ok(())
 }

@@ -453,6 +453,9 @@ where
             crate::metrics::count("reused_links", 1);
             (linked.clone(), import_library)
         } else {
+            if context.is_some() && !archive && !reusable_link && verified(&linked) {
+                self.report("link: implicit library dependencies changed or cache record invalid");
+            }
             if !verified(&linked) {
                 self.report("link: executable missing or failed integrity verification");
             }
@@ -480,9 +483,7 @@ where
                     "link: MSVC dependency capture incomplete; final-image cache unavailable",
                 );
             }
-            self.report(
-                "link: linked; object/toolchain inputs changed or executable missing/invalid",
-            );
+            self.report("link: linked; link inputs changed or cached image missing/invalid");
             let linked = self
                 .root
                 .join("links")

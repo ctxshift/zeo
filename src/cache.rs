@@ -11,6 +11,58 @@ pub struct Cache {
     explain: bool,
     explain_stdout: bool,
     compiler: String,
+    summary: std::sync::Mutex<BuildSummary>,
+}
+
+#[derive(Default)]
+struct BuildSummary {
+    check: Option<&'static str>,
+    c_reused: usize,
+    c_generated: usize,
+    objects_reused: usize,
+    objects_compiled: usize,
+    link: Option<&'static str>,
+    link_reasons: Vec<String>,
+    cold_link: bool,
+}
+
+impl BuildSummary {
+    fn record(&mut self, message: &str) {
+        if message.starts_with("check: reused;") {
+            self.check = Some("reused");
+        } else if message.starts_with("check: checked;") {
+            self.check = Some("checked");
+        } else if message.starts_with("C ") && message.contains(": reused;") {
+            self.c_reused += 1;
+        } else if message.starts_with("C ") && message.contains(": generated;") {
+            self.c_generated += 1;
+        } else if message.starts_with("object ") && message.contains(": reused;") {
+            self.objects_reused += 1;
+        } else if message.starts_with("object ") && message.contains(": compiled;") {
+            self.objects_compiled += 1;
+        } else if message.starts_with("link: reused;") {
+            self.link = Some("reused");
+        } else if message.starts_with("link: linked;") {
+            self.link = Some("linked");
+        } else if let Some(reason) = message.strip_prefix("link: ") {
+            if message.contains("first observation or missing record") {
+                self.cold_link = true;
+            }
+            if reason.starts_with("implicit library dependencies") {
+                self.link_reasons.push("link dependencies changed".into());
+            } else if let Some(reason) = reason.split(" changed").next()
+                && reason.len() < 40
+                && message.contains(" changed")
+            {
+                self.link_reasons.push(format!("{reason} changed"));
+            } else if reason.starts_with("executable missing") {
+                self.link_reasons
+                    .push("cached image missing/invalid".into());
+            } else if reason.starts_with("PDB missing") {
+                self.link_reasons.push("PDB missing/invalid".into());
+            }
+        }
+    }
 }
 
 const CHECKED_SCHEMA: &str = "zeo-checked-artifact-v1";
@@ -103,16 +155,66 @@ impl Cache {
             _lock: lock,
             explain,
             explain_stdout,
+            summary: std::sync::Mutex::new(BuildSummary::default()),
             compiler: fingerprint::file(&std::env::current_exe().map_err(|e| e.to_string())?)?,
         })
     }
     pub fn report(&self, message: impl AsRef<str>) {
         if self.explain {
+            self.summary.lock().unwrap().record(message.as_ref());
             if self.explain_stdout {
                 println!("{}", message.as_ref());
             } else {
                 eprintln!("{}", message.as_ref());
             }
+        }
+    }
+
+    pub fn explain_summary(&self, output: &Path) {
+        if !self.explain {
+            return;
+        }
+        let summary = self.summary.lock().unwrap();
+        let link = match summary.link {
+            Some("linked") if summary.cold_link => "linked (cold cache)".to_owned(),
+            Some("linked") => {
+                let reason = [
+                    "profile changed",
+                    "objects changed",
+                    "toolchain changed",
+                    "link dependencies changed",
+                    "cached image missing/invalid",
+                    "PDB missing/invalid",
+                ]
+                .into_iter()
+                .find(|reason| summary.link_reasons.iter().any(|item| item == reason))
+                .unwrap_or("inputs changed");
+                format!("linked ({reason})")
+            }
+            Some(status) => status.to_owned(),
+            None => "none".into(),
+        };
+        let line = format!(
+            "summary: check {}; C {} reused, {} generated; objects {} reused, {} compiled; link {}",
+            summary.check.unwrap_or("none"),
+            summary.c_reused,
+            summary.c_generated,
+            summary.objects_reused,
+            summary.objects_compiled,
+            link
+        );
+        drop(summary);
+        self.report(line);
+        self.report(format!(
+            "artifacts: output {}; cache {}",
+            output.display(),
+            self.root.display()
+        ));
+    }
+
+    pub fn reset_summary(&self) {
+        if self.explain {
+            *self.summary.lock().unwrap() = BuildSummary::default();
         }
     }
 

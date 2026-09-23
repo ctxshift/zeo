@@ -201,6 +201,14 @@ are multiple apps, `--profile iteration` for a fast optimized edit loop, or
 `--profile shipping` for a shipping build. Arguments after `--` go to the
 program; its exit status is returned. A failed build never runs an old output.
 
+For `zeo build package.toml -o build/app.exe`, the executable is at
+`build/app.exe` and generated C, objects, link records, and reusable images are
+under `build/.zeo-cache/`. `--cache-dir DIR` moves that persistent cache; it does
+not move the executable. `zeo emit-c package.toml -o DIR` writes a separate C
+output directory. `zeo test` uses `build/tests/` for test executables and its
+cache. Run `zeo build ... --explain` to see a short reuse summary and paths,
+followed by per-unit reasons.
+
 For a quick compile-and-run from the repository root:
 
 ```powershell
