@@ -121,7 +121,7 @@ export async function activate(context: vscode.ExtensionContext) {
       const document = vscode.window.activeTextEditor?.document;
       const folder = document && vscode.workspace.getWorkspaceFolder(document.uri);
       const config = vscode.workspace.getConfiguration('zeo',folder?.uri);
-      const target = await vscode.window.showInputBox({title:'Zeo target',prompt:'Enter a target from package.toml. Leave empty to use its unambiguous default.',value:config.get('target','')});
+      const target = await vscode.window.showInputBox({title:'Zeo target',prompt:'Enter a target from package.toml. Leave empty to select from the open source file.',value:config.get('target','')});
       if (target !== undefined) await config.update('target',target,folder ? vscode.ConfigurationTarget.WorkspaceFolder : vscode.ConfigurationTarget.Global);
     }),
     vscode.workspace.onDidGrantWorkspaceTrust(restart),

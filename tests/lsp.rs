@@ -550,6 +550,38 @@ impl Drop for Project {
 }
 
 #[test]
+fn multi_target_manifest_selects_open_document_target() {
+    let project = Project::new();
+    project.write(
+        "package.toml",
+        "manifest-version = 1\n[package]\nname = \"editor-trial\"\nversion = \"0.1.0\"\nsource-root = \"src\"\n[targets.app]\nkind = \"executable\"\nroot-module = \"app\"\n[targets.test_app]\nkind = \"executable\"\nroot-module = \"tests.app\"\n",
+    );
+    project.write("src/app/main.zeo", "fn main() -> i32 { return 0; }");
+    project.write(
+        "src/tests/app/main.zeo",
+        "fn main() -> i32 { return true; }",
+    );
+    let uri = project.uri("src/app/main.zeo");
+    let mut client = Client::new();
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":"fn main() -> i32 { return 0; }"}}),
+    );
+    assert_eq!(client.diagnostics(&uri, 1), json!([]));
+    let test_uri = project.uri("src/tests/app/main.zeo");
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":test_uri,"version":1,"text":"fn main() -> i32 { return true; }"}}),
+    );
+    let diagnostics = client.diagnostics(&test_uri, 1);
+    assert!(
+        diagnostics.to_string().contains("expected i32, found bool"),
+        "{diagnostics}"
+    );
+    client.shutdown();
+}
+
+#[test]
 fn unsaved_imports_restore_disk_on_close_without_spurious_entry_errors() {
     let project = Project::new();
     let main = project.uri("main.zeo");

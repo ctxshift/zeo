@@ -167,6 +167,28 @@ impl Workspace {
         (path.to_owned(), options)
     }
 
+    fn target_for_document(manifest_path: &Path, document: &Path) -> Option<String> {
+        let manifest = crate::config::Manifest::load(manifest_path).ok()?;
+        let source_root = manifest_path.parent()?.join(&manifest.package.source_root);
+        let mut matches = manifest
+            .targets
+            .iter()
+            .filter_map(|(name, target)| {
+                let module = crate::config::module_path(&target.root_module).ok()?;
+                let root = source_root.join(module);
+                document
+                    .starts_with(&root)
+                    .then_some((root.components().count(), name))
+            })
+            .collect::<Vec<_>>();
+        matches.sort_by_key(|(depth, _)| std::cmp::Reverse(*depth));
+        let (depth, name) = matches.first()?;
+        if matches.get(1).is_some_and(|(next, _)| next == depth) {
+            return None;
+        }
+        Some((*name).clone())
+    }
+
     pub fn analyze(&self, cancel: Arc<AtomicBool>) -> (Vec<(String, Analysis)>, BTreeSet<PathBuf>) {
         self.analyze_at(cancel, None)
     }
@@ -211,7 +233,16 @@ impl Workspace {
             {
                 continue;
             }
-            if !projects.insert((input.clone(), options.to_string())) {
+            let target = options["target"]
+                .as_str()
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+                .or_else(|| {
+                    (!loose)
+                        .then(|| Self::target_for_document(&input, &buffer.path))
+                        .flatten()
+                });
+            if !projects.insert((input.clone(), options.to_string(), target.clone())) {
                 continue;
             }
             contexts.push((loose, root, options.clone()));
@@ -251,10 +282,7 @@ impl Workspace {
             }
             let session = Session {
                 settings,
-                target: options["target"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .map(Into::into),
+                target,
                 package_cache: options["packageCache"]
                     .as_str()
                     .map(|p| input.parent().unwrap().join(p)),

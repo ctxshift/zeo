@@ -109,7 +109,9 @@ Server** restarts it manually and **Zeo: Show Language Server Output** opens log
 Each workspace folder has its own server, with a separate server for loose and
 untitled files. Crashes trigger at most two automatic restarts per server session.
 
-Use **Zeo: Select Target** or `zeo.target` when a manifest has multiple targets.
+When a manifest has multiple targets, the server selects the target whose root
+module contains the open source file. Use **Zeo: Select Target** or `zeo.target`
+when a file is shared or the target is ambiguous.
 `zeo.manifest` explicitly selects a manifest; otherwise the nearest `package.toml`
 is used. `zeo.comptimeInputs` maps names to files beside the manifest, and the
 `zeo.comptime*` limits bound evaluation. The server reads available locked

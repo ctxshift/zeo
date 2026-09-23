@@ -70,7 +70,7 @@
         "zeo.target": {
           "type": "string",
           "default": "",
-          "description": "Manifest target. Empty requires an unambiguous default.",
+          "description": "Manifest target. Empty selects the target containing the open source file when unambiguous.",
           "scope": "resource"
         },
         "zeo.packageCache": {
