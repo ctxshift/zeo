@@ -16,6 +16,17 @@ pub struct Cache {
 const CHECKED_SCHEMA: &str = "zeo-checked-artifact-v1";
 const SOURCE_MANIFEST_SCHEMA: &str = "zeo-source-manifest-v2";
 const SEMANTIC_STATE_SCHEMA: &str = "zeo-semantic-state-v2";
+const CODEGEN_SCHEMA: &str = "zeo-codegen-unit-v1";
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CachedCodegen {
+    pub(crate) input: String,
+    pub(crate) digest: String,
+    pub(crate) frames: Vec<usize>,
+    pub(crate) threads: bool,
+    pub(crate) floating: bool,
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -78,6 +89,7 @@ impl Cache {
             "semantic-state",
             "source-manifests",
             "generated",
+            "codegen",
             "objects",
             "links",
             "observed",
@@ -102,6 +114,48 @@ impl Cache {
                 eprintln!("{}", message.as_ref());
             }
         }
+    }
+
+    pub(crate) fn compiler_id(&self) -> &str {
+        &self.compiler
+    }
+
+    fn codegen_path(&self, identity: &str) -> PathBuf {
+        self.root
+            .join("codegen")
+            .join(format!("{}.json", project::symbol(identity)))
+    }
+
+    pub(crate) fn cached_codegen(&self, identity: &str) -> Option<CachedCodegen> {
+        let bytes = std::fs::read(self.codegen_path(identity)).ok()?;
+        let (schema, digest, payload) = decode_envelope(&bytes)?;
+        if schema != CODEGEN_SCHEMA || fingerprint::bytes(payload) != digest {
+            return None;
+        }
+        serde_json::from_slice(payload).ok()
+    }
+
+    pub(crate) fn record_codegen(
+        &self,
+        identity: &str,
+        input: &str,
+        digest: &str,
+        frames: Vec<usize>,
+        threads: bool,
+        floating: bool,
+    ) -> Result<(), String> {
+        let payload = serde_json::to_vec(&CachedCodegen {
+            input: input.into(),
+            digest: digest.into(),
+            frames,
+            threads,
+            floating,
+        })
+        .map_err(|e| e.to_string())?;
+        publish_cached(
+            &self.codegen_path(identity),
+            &encode_envelope(CODEGEN_SCHEMA, &payload),
+        )
     }
     pub fn checked(
         &self,
@@ -399,6 +453,7 @@ impl Cache {
         profile: &crate::config::Profile,
         kind: crate::config::ArtifactKind,
         link_inputs: &[PathBuf],
+        regenerate: &dyn Fn(&str) -> Result<String, String>,
     ) -> Result<(), String> {
         native::build(
             native::Build {
@@ -411,6 +466,7 @@ impl Cache {
             },
             |message| self.report(message),
             |item, inputs| self.observe(item, inputs),
+            regenerate,
         )
     }
 }

@@ -10,7 +10,7 @@ use std::ffi::OsStr;
 
 const CHECKED_SEMANTIC_SCHEMA: &str = "zeo-checked-semantic-v1";
 const SOURCE_REQUEST_SCHEMA: &str = "zeo-source-request-v1";
-const NATIVE_OBJECT_BASE_SCHEMA: &str = "zeo-native-object-base-v1";
+const NATIVE_OBJECT_BASE_SCHEMA: &str = "zeo-native-object-base-v2";
 const NATIVE_OBJECT_SCHEMA: &str = "zeo-native-object-v4";
 const NATIVE_LINK_SCHEMA: &str = "zeo-native-link-v5";
 const PACKAGE_INTEGRITY_SCHEMA: &str = "zeo-package-integrity-v1";
@@ -106,7 +106,7 @@ pub(crate) fn source_request(
 #[derive(Serialize)]
 struct NativeObjectBase<'a> {
     toolchain: Option<&'a str>,
-    generated_c: &'a str,
+    generated_c_digest: &'a str,
     profile: &'a Profile,
     artifact_kind: ArtifactKind,
     debug_location: &'a str,
@@ -120,7 +120,7 @@ pub(crate) struct NativeObjectIdentity<'a> {
 impl<'a> NativeObjectIdentity<'a> {
     pub(crate) fn new(
         toolchain: Option<&'a str>,
-        generated_c: &'a str,
+        generated_c_digest: &'a str,
         profile: &'a Profile,
         artifact_kind: ArtifactKind,
         debug_location: &'a str,
@@ -128,7 +128,7 @@ impl<'a> NativeObjectIdentity<'a> {
         Self {
             value: NativeObjectBase {
                 toolchain,
-                generated_c,
+                generated_c_digest,
                 profile,
                 artifact_kind,
                 debug_location,

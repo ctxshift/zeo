@@ -14,7 +14,16 @@ pub struct Unit {
     pub identity: String,
     pub specialization: bool,
     pub code: String,
+    pub cached_digest: Option<String>,
     pub floating: bool,
+}
+
+impl Unit {
+    pub fn digest(&self) -> String {
+        self.cached_digest
+            .clone()
+            .unwrap_or_else(|| crate::fingerprint::bytes(self.code.as_bytes()))
+    }
 }
 
 #[derive(Default)]
@@ -116,8 +125,11 @@ pub fn emit(
     project: &crate::project::Project,
     runtime_checks: bool,
     artifacts: bool,
+    cache: Option<&crate::cache::Cache>,
 ) -> Result<Vec<Unit>, crate::diagnostics::Failure> {
+    let frame_phase = crate::metrics::phase("emit_frames");
     let frames = tasks::frames(program, runtime_checks);
+    drop(frame_phase);
     let separate = artifacts
         && program
             .functions
@@ -188,11 +200,100 @@ pub fn emit(
             })
             .collect()
     };
+    let declarations: Vec<_> = program
+        .functions
+        .iter()
+        .map(|function| {
+            (
+                function.portable,
+                function.transfer,
+                function.task,
+                function.boundary,
+                &function.symbol,
+                function.file,
+                function.private,
+                function.specialization,
+                function.generated,
+                &function.parameters,
+                function.result,
+            )
+        })
+        .collect();
+    let statics: Vec<_> = program
+        .statics
+        .iter()
+        .map(|value| {
+            (
+                &value.name,
+                &value.symbol,
+                value.file,
+                value.mutable,
+                value.visibility,
+                value.ty,
+                value.initializer,
+            )
+        })
+        .collect();
+    let global_input = crate::fingerprint::bytes(
+        &serde_json::to_vec(&(
+            "zeo-c-input-v1",
+            &program.types,
+            &declarations,
+            &statics,
+            program.main,
+            &project.settings,
+            project.kind,
+            &project.entry,
+            runtime_checks,
+            separate,
+            &cross_unit,
+            cache.map(crate::cache::Cache::compiler_id),
+        ))
+        .expect("checked codegen inputs serialize"),
+    );
+    let body_inputs: Vec<_> = program
+        .functions
+        .iter()
+        .map(|function| {
+            crate::fingerprint::bytes(
+                &serde_json::to_vec(&function.body).expect("checked body serializes"),
+            )
+        })
+        .collect();
+    let source_inputs: Vec<_> = project
+        .sources
+        .iter()
+        .map(|source| {
+            crate::fingerprint::bytes(
+                &serde_json::to_vec(&(&source.path, &source.text))
+                    .expect("source location serializes"),
+            )
+        })
+        .collect();
     groups.into_iter().map(|(file, members, standalone, specialization)| {
-        let mut emitter = Emitter { output: String::from("#include <stdbool.h>\n#include <stdint.h>\n#include <limits.h>\n_Static_assert(INT_MAX >= INT32_MAX, \"host requires at least 32-bit int\");\n"), next: 0, program, mapping: String::new(), runtime_checks, task_state: None };
+        let _unit_phase = crate::metrics::phase("emit_unit");
+        let identity = if standalone { format!("{}#{}", project.sources[file].logical, program.functions[members[0]].symbol) } else { project.sources[file].logical.clone() };
+        let unit_input = |frame_ids: &[usize]| {
+            frame_ids.iter().all(|id| *id < body_inputs.len()).then(|| {
+                crate::fingerprint::bytes(
+                    &serde_json::to_vec(&(
+                        &global_input,
+                        &source_inputs[file],
+                        members.iter().map(|id| &body_inputs[*id]).collect::<Vec<_>>(),
+                        frame_ids.iter().map(|id| &body_inputs[*id]).collect::<Vec<_>>(),
+                    ))
+                    .expect("codegen unit input serializes"),
+                )
+            })
+        };
+        if let Some(saved) = cache.and_then(|cache| cache.cached_codegen(&identity))
+            && unit_input(&saved.frames).as_deref() == Some(saved.input.as_str())
+        {
+            crate::metrics::count("c_units_reused", 1);
+            return Ok(Unit { threads: saved.threads, identity, specialization, code: String::new(), cached_digest: Some(saved.digest), floating: saved.floating });
+        }
         let mut needed = std::collections::BTreeSet::new();
         let mut features = Features::default();
-        emitter.output.push_str(&crate::arithmetic::integer::helpers(runtime_checks));
         for &id in &members {
             let function = &program.functions[id];
             needed.insert(id);
@@ -210,6 +311,11 @@ pub fn emit(
         for (id, value) in program.statics.iter().enumerate() { if members.contains(&value.initializer) { features.statics.insert(id); features.observe(value.ty); } }
         features.expand(&program.types);
         tasks::expand_frames(&mut features, program, &frames);
+        let frame_ids: Vec<_> = features.frames.iter().copied().collect();
+        let input = unit_input(&frame_ids).expect("checked frame ids");
+        crate::metrics::count("c_units_emitted", 1);
+        let mut emitter = Emitter { output: String::from("#include <stdbool.h>\n#include <stdint.h>\n#include <limits.h>\n_Static_assert(INT_MAX >= INT32_MAX, \"host requires at least 32-bit int\");\n"), next: 0, program, mapping: String::new(), runtime_checks, task_state: None };
+        emitter.output.push_str(&crate::arithmetic::integer::helpers(runtime_checks));
         if features.indices {
             emitter.line(&format!("_Static_assert(sizeof(uintptr_t) * CHAR_BIT == {}, \"unsupported C target index width: selected Zeo and C target must agree\");", project.settings.pointer_bits));
         }
@@ -253,8 +359,10 @@ pub fn emit(
             emitter.mapping = "#line 1 \"<zeo-generated>\"\n".into();
             emitter.line(&format!("int main(void) {{ return (int){}(); }}", program.functions[main].symbol));
         }
-        let identity = if standalone { format!("{}#{}", project.sources[file].logical, program.functions[members[0]].symbol) } else { project.sources[file].logical.clone() };
-        Ok(Unit { threads: features.threads, identity, specialization, code: emitter.output, floating: features.floating })
+        if let Some(cache) = cache {
+            cache.record_codegen(&identity, &input, &crate::fingerprint::bytes(emitter.output.as_bytes()), frame_ids, features.threads, features.floating)?;
+        }
+        Ok(Unit { threads: features.threads, identity, specialization, code: emitter.output, cached_digest: None, floating: features.floating })
     }).collect()
 }
 

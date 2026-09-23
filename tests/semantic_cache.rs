@@ -179,6 +179,174 @@ fn manifest(workspace: &Workspace) {
 }
 
 #[test]
+fn reuses_unchanged_c_units_without_reading_generated_c() {
+    let workspace = Workspace::new();
+    manifest(&workspace);
+    workspace.write("app/main.zeo", "fn main() -> i32 { return answer() + 22; }");
+    workspace.write("app/helper.zeo", "fn answer() -> i32 { return 20; }");
+
+    let cold = workspace.build(0);
+    assert!(cold.status.success(), "{}", diagnostic(&cold));
+    assert_eq!(count(&timing(&cold), "c_units_emitted"), 2);
+    assert_eq!(workspace.run(0), Some(42));
+
+    let warm = workspace.build(1);
+    assert!(warm.status.success(), "{}", diagnostic(&warm));
+    assert_eq!(count(&timing(&warm), "c_units_reused"), 2);
+    assert_eq!(count(&timing(&warm), "c_units_emitted"), 0);
+    assert_eq!(count(&timing(&warm), "generated_c_probes"), 0);
+    assert_eq!(workspace.run(1), Some(42));
+
+    let emitted = workspace.emit(2);
+    assert!(emitted.status.success(), "{}", diagnostic(&emitted));
+    for entry in std::fs::read_dir(workspace.0.join("out-2")).unwrap() {
+        assert!(std::fs::metadata(entry.unwrap().path()).unwrap().len() > 0);
+    }
+
+    let codegen = std::fs::read_dir(workspace.0.join("cache/codegen"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    std::fs::write(codegen, "corrupt metadata").unwrap();
+    let repaired_metadata = workspace.build(6);
+    assert!(
+        repaired_metadata.status.success(),
+        "{}",
+        diagnostic(&repaired_metadata)
+    );
+    assert_eq!(count(&timing(&repaired_metadata), "c_units_emitted"), 1);
+    assert_eq!(workspace.run(6), Some(42));
+
+    workspace.write("app/helper.zeo", "fn answer() -> i32 { return 21; }");
+    let edited = workspace.build(3);
+    assert!(edited.status.success(), "{}", diagnostic(&edited));
+    assert_eq!(count(&timing(&edited), "c_units_emitted"), 1);
+    assert_eq!(count(&timing(&edited), "c_units_reused"), 1);
+    assert_eq!(count(&timing(&edited), "compiled_objects"), 1);
+    assert_eq!(workspace.run(3), Some(43));
+
+    for entry in std::fs::read_dir(workspace.0.join("cache/generated")).unwrap() {
+        std::fs::write(entry.unwrap().path(), "corrupt C").unwrap();
+    }
+    let intact_objects = workspace.build(4);
+    assert!(
+        intact_objects.status.success(),
+        "{}",
+        diagnostic(&intact_objects)
+    );
+    assert_eq!(count(&timing(&intact_objects), "generated_c_probes"), 2);
+    assert_eq!(count(&timing(&intact_objects), "c_units_reused"), 2);
+    assert_eq!(count(&timing(&intact_objects), "compiled_objects"), 2);
+    assert_eq!(workspace.run(4), Some(43));
+
+    for entry in std::fs::read_dir(workspace.0.join("cache/objects")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|extension| extension == "obj") {
+            std::fs::write(path, "corrupt object").unwrap();
+        }
+    }
+    let repaired = workspace.build(5);
+    assert!(repaired.status.success(), "{}", diagnostic(&repaired));
+    assert_eq!(count(&timing(&repaired), "compiled_objects"), 2);
+    assert_eq!(workspace.run(5), Some(43));
+}
+
+#[test]
+fn invalidates_codegen_for_global_contracts_and_external_frames() {
+    let workspace = Workspace::new();
+    manifest(&workspace);
+    workspace.write(
+        "app/main.zeo",
+        "fn main() -> i32 { const future = work(40); var storage = task.storage(work); const running = task.start(&mut storage, move future); return task.run(move running); }",
+    );
+    workspace.write(
+        "app/worker.zeo",
+        "async fn work(value: i32) -> i32 { await task.suspend(); return value + 2; }",
+    );
+    let cold = workspace.build(0);
+    assert!(cold.status.success(), "{}", diagnostic(&cold));
+    assert_eq!(workspace.run(0), Some(42));
+
+    workspace.write(
+        "app/worker.zeo",
+        "async fn work(value: i32) -> i32 { await task.suspend(); const result = value + 2; return result; }",
+    );
+    let frame = workspace.build(1);
+    assert!(frame.status.success(), "{}", diagnostic(&frame));
+    assert_eq!(count(&timing(&frame), "c_units_emitted"), 2);
+    assert_eq!(workspace.run(1), Some(42));
+
+    workspace.write(
+        "app/worker.zeo",
+        "async fn work(value: i32) -> i32 { await task.suspend(); const result = value + 2; return result; } struct Extra { value: i32 } fn unused(value: i32) -> i32 { return value; }",
+    );
+    let layout = workspace.build(2);
+    assert!(layout.status.success(), "{}", diagnostic(&layout));
+    assert_eq!(count(&timing(&layout), "c_units_emitted"), 2);
+    assert_eq!(workspace.run(2), Some(42));
+
+    let options = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .arg("build")
+        .arg(workspace.0.join("app/package.toml"))
+        .arg("-o")
+        .arg(workspace.0.join("out-3.exe"))
+        .arg("--cache-dir")
+        .arg(workspace.0.join("cache"))
+        .args(["--target", "app", "--runtime-checks", "off", "--timings"])
+        .output()
+        .unwrap();
+    assert!(options.status.success(), "{}", diagnostic(&options));
+    assert_eq!(count(&timing(&options), "c_units_emitted"), 2);
+    assert_eq!(workspace.run(3), Some(42));
+
+    workspace.write(
+        "app/worker.zeo",
+        "async fn work(value: i32) -> i32 { await task.suspend(); const result = value + 2; return result; } struct Extra { value: i32 } fn unused(value: i64) -> i64 { return value; }",
+    );
+    let signature = workspace.build(4);
+    assert!(signature.status.success(), "{}", diagnostic(&signature));
+    assert_eq!(count(&timing(&signature), "c_units_emitted"), 2);
+    assert_eq!(workspace.run(4), Some(42));
+}
+
+#[test]
+fn invalidates_specialized_and_comptime_codegen() {
+    let workspace = Workspace::new();
+    manifest(&workspace);
+    workspace.write(
+        "app/main.zeo",
+        "fn main() -> i32 { return id::<i32>(20) + comptime.eval(base()); }",
+    );
+    workspace.write(
+        "app/helper.zeo",
+        "fn base() -> i32 { return 22; } fn id<T>(value: T) -> T { return move value; }",
+    );
+    let cold = workspace.build(0);
+    assert!(cold.status.success(), "{}", diagnostic(&cold));
+    assert_eq!(workspace.run(0), Some(42));
+
+    workspace.write(
+        "app/helper.zeo",
+        "fn base() -> i32 { return 22; } fn id<T>(value: T) -> T { const copy = move value; return move copy; }",
+    );
+    let specialized = workspace.build(1);
+    assert!(specialized.status.success(), "{}", diagnostic(&specialized));
+    assert!(count(&timing(&specialized), "c_units_emitted") >= 2);
+    assert_eq!(workspace.run(1), Some(42));
+
+    workspace.write(
+        "app/helper.zeo",
+        "fn base() -> i32 { return 23; } fn id<T>(value: T) -> T { const copy = move value; return move copy; }",
+    );
+    let comptime = workspace.build(2);
+    assert!(comptime.status.success(), "{}", diagnostic(&comptime));
+    assert!(count(&timing(&comptime), "c_units_emitted") >= 2);
+    assert_eq!(workspace.run(2), Some(43));
+}
+
+#[test]
 fn private_edit_rechecks_real_function_units_and_reuses_unrelated_bodies() {
     let workspace = Workspace::new();
     manifest(&workspace);

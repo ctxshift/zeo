@@ -99,6 +99,9 @@ Other phases cover loading, C generation, toolchain identity, native compilation
 and linking. Unattributed setup, cache serialization, filesystem publication and
 process overhead remain part of total wall time. Absent counters mean no events
 were observed in that process; cache hits do not pretend to rerun comptime work.
+`emit_frames` and the accumulated `emit_unit` phase are nested within `emit_c`.
+The `c_units_emitted` and `c_units_reused` counters distinguish generated text
+from checked-unit codegen cache hits.
 During reuse validation, `fingerprint_hash` and
 `native_dependency_validation` are nested in `toolchain_identity`.
 `fingerprint_hash` covers exact MSVC and resolved runtime components plus

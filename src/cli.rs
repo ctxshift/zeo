@@ -281,6 +281,7 @@ fn run() -> Result<(), diagnostics::Failure> {
         project,
         profile.runtime_checks,
         args[0] == "build",
+        (args[0] == "build").then_some(cache.as_ref()).flatten(),
     )?;
     metrics::count("c_units", generated.len() as u64);
     metrics::count(
@@ -303,8 +304,23 @@ fn run() -> Result<(), diagnostics::Failure> {
         }
         return Ok(());
     }
+    let regenerate = |identity: &str| {
+        c::emit(&program, project, profile.runtime_checks, true, None)
+            .map_err(|error| format!("{error:?}"))?
+            .into_iter()
+            .find(|unit| unit.identity == identity)
+            .map(|unit| unit.code)
+            .ok_or_else(|| format!("missing checked C unit {identity}"))
+    };
     cache
         .unwrap()
-        .build(&generated, output, &profile, project.kind, &link_inputs)
+        .build(
+            &generated,
+            output,
+            &profile,
+            project.kind,
+            &link_inputs,
+            &regenerate,
+        )
         .map_err(Into::into)
 }

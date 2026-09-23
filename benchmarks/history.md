@@ -207,6 +207,22 @@ Metric: `edit_to_launch_seconds`. Comparable series: `3aae1325881b`.
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | 2026-09-16T03:06:55Z | [build-windows](reports/c1879ce11ad45cdad0317c9fa87ea39254c9d498bd8b8dea888f5210b0d15d80.json) | unknown | 1 / 1 | 5.2381 | 5.2381–5.2381 | — |
 
+## build fixture (201 files) / iteration / private
+
+Metric: `edit_to_launch_seconds`. Comparable series: `2d816f0aab62`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-09-23T19:12:37Z | [Services private-edit C emission baseline](reports/588d18aa6c5da2c18b4f90744959647c205dc398c89533245d92eed875e45dc4.json) | 10b5b07 | 1 / 1 | 20.2828 | 20.2828–20.2828 | — |
+
+## build fixture (201 files) / iteration / private
+
+Metric: `edit_to_launch_seconds`. Comparable series: `8e6568e344e9`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-09-23T19:39:10Z | [Checked-unit C emission reuse](reports/a508404e3a4d16e666d84fceb9c49c97b1fe6ef87f38edae706419efb2b19257.json) | unknown | 2 / 2 | 17.4982 | 17.4388–17.5576 | — |
+
 ## build fixture (241 files) / iteration / cold
 
 Metric: `edit_to_launch_seconds`. Comparable series: `4869e2d02f34`.
@@ -754,6 +770,14 @@ Metric: `diagnostic_seconds`. Comparable series: `86498abb15ba`.
 | Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | 2026-09-16T14:18:05Z | [Atomic buffered cache publication](reports/9186c0747f3caf34a5a708c9258a2c3ac9830af429f88809be6ba5da60ad4008.json) | 7ee802c | 3 / 3 | 0.3544 | 0.3448–0.3667 | — |
+
+## services / iteration / private
+
+Metric: `edit_to_launch_seconds`. Comparable series: `ebbf21390afa`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-09-23T19:48:33Z | [zeo97-final-exact](reports/281387ecb4bc6a9f48d10a4394d0f2a05cea5192ae377434d1352a5bbdc06b57.json) | unknown | 1 / 1 | 17.3368 | 17.3368–17.3368 | — |
 
 ## services / iteration / private
 

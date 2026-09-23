@@ -10,7 +10,12 @@ pub(super) struct Build<'a> {
     pub(super) link_inputs: &'a [PathBuf],
 }
 
-pub(super) fn build<R, O>(intent: Build<'_>, report: R, observe: O) -> Result<(), String>
+pub(super) fn build<R, O>(
+    intent: Build<'_>,
+    report: R,
+    observe: O,
+    regenerate: &dyn Fn(&str) -> Result<String, String>,
+) -> Result<(), String>
 where
     R: Fn(&str),
     O: Fn(&str, &[(&str, String)]) -> Result<(), String>,
@@ -19,6 +24,7 @@ where
         root: intent.root,
         report,
         observe,
+        regenerate,
         event: &mut |_| {},
     }
     .build(
@@ -45,6 +51,7 @@ struct NativeArtifacts<'a, R, O, F> {
     root: &'a Path,
     report: R,
     observe: O,
+    regenerate: &'a dyn Fn(&str) -> Result<String, String>,
     event: &'a mut F,
 }
 
@@ -108,9 +115,10 @@ where
         let closure_candidates = units
             .iter()
             .map(|unit| {
+                let code_digest = unit.digest();
                 let object_identity = identity::NativeObjectIdentity::new(
                     context.as_ref().map(|context| context.compile_identity()),
-                    &unit.code,
+                    &code_digest,
                     profile,
                     kind,
                     &debug_location,
@@ -135,6 +143,7 @@ where
         };
         for (unit, (base_key, closure_path, closure)) in units.iter().zip(closure_candidates) {
             let artifact = &unit.identity;
+            let code_digest = unit.digest();
             let validated_closure = closure.and_then(|closure| {
                 identities
                     .next()
@@ -143,7 +152,7 @@ where
             });
             let object_identity = identity::NativeObjectIdentity::new(
                 context.as_ref().map(|context| context.compile_identity()),
-                &unit.code,
+                &code_digest,
                 profile,
                 kind,
                 &debug_location,
@@ -170,7 +179,7 @@ where
             if reused {
                 crate::metrics::count("reused_object_digests", 1);
                 self.report(format!(
-                    "C {}: reused; verified object matches regenerated contents",
+                    "C {}: reused; checked-unit inputs and object integrity match",
                     artifact
                 ));
             } else {
@@ -181,7 +190,11 @@ where
                         Ok(bytes) => {
                             crate::metrics::count("generated_c_files", 1);
                             crate::metrics::count("generated_c_bytes", bytes.len() as u64);
-                            bytes == unit.code.as_bytes()
+                            if unit.cached_digest.is_some() {
+                                fingerprint::bytes(&bytes) == code_digest
+                            } else {
+                                bytes == unit.code.as_bytes()
+                            }
                         }
                         Err(_) => false,
                     }
@@ -192,7 +205,17 @@ where
                         artifact
                     ));
                 } else {
-                    publish_cached(&c_path, unit.code.as_bytes())?;
+                    let code = if unit.cached_digest.is_some() {
+                        (self.regenerate)(artifact)?
+                    } else {
+                        unit.code.clone()
+                    };
+                    if fingerprint::bytes(code.as_bytes()) != code_digest {
+                        return Err(format!(
+                            "cached codegen input changed for {artifact}; retry with a fresh cache"
+                        ));
+                    }
+                    publish_cached(&c_path, code.as_bytes())?;
                     self.report(format!(
                         "C {}: generated; checked output changed or artifact missing/invalid",
                         artifact
@@ -202,7 +225,7 @@ where
                 self.observe(
                     &format!("object {}", artifact),
                     &[
-                        ("generated C", fingerprint::bytes(unit.code.as_bytes())),
+                        ("generated C", code_digest.clone()),
                         (
                             "toolchain",
                             context
@@ -247,6 +270,7 @@ where
             )
         {
             let artifact = &unit.identity;
+            let code_digest = unit.digest();
             let closure_identity = match (&context, dependency) {
                 (Some(context), Some(dependency)) => {
                     let identity = toolchain
@@ -266,7 +290,7 @@ where
             }
             let object_identity = identity::NativeObjectIdentity::new(
                 context.as_ref().map(|context| context.compile_identity()),
-                &unit.code,
+                &code_digest,
                 profile,
                 kind,
                 &debug_location,
@@ -554,6 +578,7 @@ fn build_with_events<F: FnMut(Event)>(
         root: &cache.root,
         report: |_: &str| {},
         observe: |item: &str, inputs: &[(&str, String)]| cache.observe(item, inputs),
+        regenerate: &|_| Err("unexpected C regeneration".into()),
         event,
     }
     .build(units, output, profile, kind, link_inputs)
@@ -727,6 +752,7 @@ mod tests {
             identity: "/main.zeo".into(),
             specialization: false,
             code: "#include \"value.h\"\nint main(void) { return VALUE; }\n".into(),
+            cached_digest: None,
             floating: false,
         };
         let units = [unit];
