@@ -28,6 +28,7 @@ mod packages;
 mod permissions;
 mod project;
 mod reflection;
+mod run_command;
 mod source_tools;
 mod statics;
 mod syntax;

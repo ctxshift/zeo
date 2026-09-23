@@ -13,7 +13,7 @@ fn lists_current_commands_and_version() {
     assert!(help.status.success());
     let text = String::from_utf8(help.stdout).unwrap();
     for command in [
-        "init", "check", "lint", "fmt", "test", "build", "emit-c", "lock",
+        "init", "check", "lint", "fmt", "test", "run", "build", "emit-c", "lock",
     ] {
         assert!(text.contains(command), "{text}");
     }
@@ -33,6 +33,7 @@ fn gives_command_options_and_identifies_unknown_commands() {
         ("lint", "--deny-warnings"),
         ("fmt", "--check"),
         ("test", "test_*"),
+        ("run", "PROGRAM_ARGS"),
         ("build", "--profile"),
         ("emit-c", "native C compiler"),
         ("lock", "--package-cache"),

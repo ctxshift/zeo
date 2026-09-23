@@ -179,6 +179,13 @@ failure never runs an older test executable. Runtime failures point to that
 target's `main` entry, while compile errors retain their exact source spans.
 This initial convention gives one test result per target rather than per function.
 
+`zeo run` in a package directory builds and launches its sole non-test
+executable target, using `build/TARGET` (or `.exe` on Windows) and the same
+persistent cache as `zeo build -o` at that path. Use `--target NAME` when there
+are multiple apps, `--profile iteration` for a fast optimized edit loop, or
+`--profile shipping` for a shipping build. Arguments after `--` go to the
+program; its exit status is returned. A failed build never runs an old output.
+
 For a quick compile-and-run from the repository root:
 
 ```powershell
