@@ -36,6 +36,7 @@ mod tasks;
 mod test_runner;
 mod text;
 mod toolchain;
+mod toolchain_env;
 
 use std::path::PathBuf;
 

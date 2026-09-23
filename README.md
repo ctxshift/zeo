@@ -64,6 +64,21 @@ or Developer PowerShell**, or the current-shell setup below, so `cl`, the linker
 headers, and libraries are available. A prebuilt Zeo compiler does
 not require a Rust installation to compile `.zeo` programs.
 
+From an ordinary PowerShell session with a packaged Zeo executable on `PATH`,
+configure installed x64 MSVC tools once for the current shell:
+
+```powershell
+Invoke-Expression (& zeo env powershell)
+zeo run --profile iteration
+```
+
+`zeo env powershell` locates Visual Studio C++ Build Tools and prints the shell
+command to load its compiler, linker, headers, and SDK libraries. The
+`Invoke-Expression` applies that command to the current shell. Subsequent Zeo
+invocations use the configured environment directly, without repository tasks.
+If discovery fails, install the Desktop development with C++ workload and
+Windows SDK. On Unix, use the existing `CC` setting or `cc` on `PATH`.
+
 ### Selecting the C compiler
 
 Set `CC` to one executable name or path. When unset, it defaults to `cl` on

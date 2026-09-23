@@ -1,6 +1,6 @@
 use crate::{
     build_steps, c, cache, check, comptime, config, diagnostics, formatter, init, metrics,
-    packages, project, run_command, source_tools, test_runner,
+    packages, project, run_command, source_tools, test_runner, toolchain_env,
 };
 use std::path::{Path, PathBuf};
 
@@ -39,6 +39,7 @@ Commands:
   fmt [SOURCE]          Normalize Zeo source whitespace
   test [MANIFEST]       Build and run named test targets
   run [SOURCE]          Build and run an executable
+  env powershell        Print a current-shell x64 MSVC setup command
   build SOURCE -o FILE  Check, compile, and link a source or manifest target
   emit-c SOURCE -o OUT  Check and emit generated C without native compilation
   lock MANIFEST         Resolve a package dependency lockfile
@@ -64,6 +65,9 @@ fn command_help(command: &str) -> &'static str {
         }
         "run" => {
             "zeo run [SOURCE_OR_MANIFEST] [--target NAME] [--profile debug|iteration|shipping] [--runtime-checks on|off] [--cache-dir DIR] [--locked] [-- PROGRAM_ARGS...]\n\nBuild and run one executable, preserving its exit status and output. In a package, the sole non-test executable is selected automatically. Output defaults to build/TARGET (or .exe on Windows) and shares the build cache. A failed build never launches stale output."
+        }
+        "env" => {
+            "zeo env powershell\n\nPrint a PowerShell command that loads the installed x64 MSVC toolchain into the current shell. Run it once with: Invoke-Expression (& zeo env powershell)"
         }
         "build" => {
             "zeo build SOURCE_OR_MANIFEST -o OUTPUT [OPTIONS]\n\nOptions: --target NAME, --profile debug|iteration|shipping, --runtime-checks on|off, --cache-dir DIR, --package-cache DIR, --locked, --kind KIND, --link-input FILE, --explain, --timings, --diagnostic-format=json.\n\nExample: zeo build package.toml -o build/app --target app --profile iteration"
@@ -91,12 +95,15 @@ fn run() -> Result<(), diagnostics::Failure> {
         }
         Some(
             command @ ("init" | "lock" | "build" | "emit-c" | "check" | "lint" | "fmt" | "test"
-            | "run"),
+            | "run" | "env"),
         ) if args.len() == 2 && (args[1] == "--help" || args[1] == "-h") => {
             println!("{}", command_help(command));
             return Ok(());
         }
-        Some("init" | "lock" | "build" | "emit-c" | "check" | "lint" | "fmt" | "test" | "run") => {}
+        Some(
+            "init" | "lock" | "build" | "emit-c" | "check" | "lint" | "fmt" | "test" | "run"
+            | "env",
+        ) => {}
         Some(command) => {
             return Err(format!("unknown command '{command}'; run 'zeo --help'").into());
         }
@@ -113,6 +120,9 @@ fn run() -> Result<(), diagnostics::Failure> {
     }
     if args.first().is_some_and(|arg| arg == "run") {
         return run_command::run(&args[1..]);
+    }
+    if args.first().is_some_and(|arg| arg == "env") {
+        return toolchain_env::run(&args[1..]).map_err(Into::into);
     }
     if args
         .first()
