@@ -92,7 +92,8 @@ where
             units.iter().any(|unit| unit.floating),
             units.iter().any(|unit| unit.threads),
             kind,
-        )?;
+        )?
+        .with_aggressive_inlining(units.iter().any(|unit| unit.specialization || unit.threads));
         let debug_location = if profile.debug_info {
             self.root.to_string_lossy().into_owned()
         } else {

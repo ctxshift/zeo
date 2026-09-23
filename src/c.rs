@@ -1245,6 +1245,17 @@ impl Emitter<'_> {
                     return self
                         .temporary(expression.ty, &format!("(({}){value})", target.c_type()));
                 }
+                if let (Number::Integer(source), Number::Integer(target)) = (source, *target)
+                    && *mode == Mode::Assert
+                    && source.signed
+                    && !target.signed
+                    && source.bits == target.bits
+                    && source.bits <= 64
+                {
+                    self.line(&format!("zeo_require_conversion({value} < 0);"));
+                    return self
+                        .temporary(expression.ty, &format!("(({}){value})", target.c_type()));
+                }
                 let call =
                     if let (Number::Integer(source), Number::Integer(target)) = (source, *target) {
                         format!(

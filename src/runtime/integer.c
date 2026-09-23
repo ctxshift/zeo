@@ -91,6 +91,11 @@ static zeo_number ZEO_CALCULATE(unsigned op, uint64_t a, uint64_t b,
 #if ZEO_CHECKED
 static zeo_number zeo_number_mode(unsigned op, uint64_t a, uint64_t b,
                                       unsigned width, bool is_signed, unsigned mode) {
+    if (mode == 1 && op <= 2) {
+        uint64_t bits = op == 0 ? a + b : op == 1 ? a - b : a * b;
+        zeo_number value = {bits & zeo_mask(width), 0};
+        return value;
+    }
     zeo_number value = zeo_calculate(op, a, b, width, is_signed);
     if (mode != 0 && value.error == 1) {
         if (mode == 2) {

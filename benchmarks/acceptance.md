@@ -1,5 +1,8 @@
 # Frozen corpus evaluation
 
+See the later [serializer iteration follow-up](serializer-iteration.md) for
+five-sample runtime results and private-edit snapshots across all workloads.
+
 ## Latest result: working benchmarks, performance targets not met
 
 The [complete follow-up report](reports/9186c0747f3caf34a5a708c9258a2c3ac9830af429f88809be6ba5da60ad4008.json)

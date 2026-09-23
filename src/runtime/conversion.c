@@ -5,6 +5,17 @@ static zeo_wide zeo_conversion_mask(unsigned width) {
 
 static zeo_wide_number zeo_convert_integer(zeo_wide value, unsigned source_width,
         bool source_signed, unsigned target_width, bool target_signed, bool truncate) {
+    if (source_width <= 64 && target_width <= 64) {
+        uint64_t source_mask = zeo_mask(source_width);
+        uint64_t target_mask = zeo_mask(target_width);
+        uint64_t bits = value.lo & source_mask;
+        bool negative = source_signed && (bits & (UINT64_C(1) << (source_width - 1))) != 0;
+        uint64_t magnitude = negative ? (UINT64_C(0) - bits) & source_mask : bits;
+        uint64_t limit = target_signed ? (UINT64_C(1) << (target_width - 1)) - !negative : target_mask;
+        int error = !truncate && ((negative && !target_signed && magnitude != 0) || magnitude > limit);
+        zeo_wide_number converted = {zeo_wide_make((negative ? UINT64_C(0) - magnitude : magnitude) & target_mask, 0), error};
+        return converted;
+    }
     zeo_wide source_mask = zeo_conversion_mask(source_width);
     zeo_wide target_mask = zeo_conversion_mask(target_width);
     bool negative;

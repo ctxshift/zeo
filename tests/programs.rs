@@ -2971,12 +2971,14 @@ fn converts_integer_values_explicitly_across_logical_widths() {
     let source = workspace.source(
         "fn convert(a: i128, b: u128) -> bool {
         const small = num.exact(i7, a);
+        var positive: i32 = 42;
         return num.is_ok(small) && num.value_or(small, 0) == -64
             && !num.is_ok(num.exact(u7, a))
             && !num.is_ok(num.exact(i64, b))
             && num.assert_exact(i128, num.assert_exact(i8, a)) == a
             && num.truncate(u8, a) == 192
             && num.truncate(i8, b) == -1
+            && num.assert_exact(u32, positive) == 42
             && num.assert_exact(u128, num.assert_exact(u64, b)) == b;
     } fn main() -> i32 { if convert(-64, 18446744073709551615) { return 42; } return 1; }",
     );
@@ -3170,6 +3172,7 @@ fn preserves_asserted_conversion_failures_and_rejects_invalid_conversion_request
     let workspace = Workspace::new();
     for body in [
         "const n: i128 = 256; const x = num.assert_exact(u8, n);",
+        "var n: i32 = -1; const x = num.assert_exact(u32, n);",
         "const x = num.assert_exact(f32, 0.1);",
     ] {
         let source = workspace.source(&format!("fn main() -> i32 {{ {body} return 0; }}"));

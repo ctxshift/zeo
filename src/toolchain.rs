@@ -16,6 +16,7 @@ pub struct Toolchain {
     profile: crate::config::Profile,
     floating: bool,
     threads: bool,
+    aggressive_inlining: bool,
 }
 
 impl Toolchain {
@@ -48,7 +49,12 @@ impl Toolchain {
             profile: profile.clone(),
             floating,
             threads,
+            aggressive_inlining: false,
         })
+    }
+    pub fn with_aggressive_inlining(mut self, enabled: bool) -> Self {
+        self.aggressive_inlining = enabled;
+        self
     }
     pub fn separate_debug(&self) -> bool {
         self.msvc
@@ -443,6 +449,9 @@ impl Toolchain {
             }
             if self.profile.debug_info {
                 command.arg("/Z7");
+            }
+            if self.profile.name == "iteration" && self.aggressive_inlining {
+                command.arg("/Ob3");
             }
             if self.profile.lto {
                 command.arg("/GL");

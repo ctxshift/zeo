@@ -1,5 +1,8 @@
 # Generic storage, schema generation, and dispatch
 
+The later [serializer iteration measurements](serializer-iteration.md) include
+the frozen corpus, all other workload runtimes, and private-edit timings.
+
 ```sh
 python benchmarks/generate.py containers --output build/containers-fixture --modules 2 --size 4
 python benchmarks/runtime.py --compiler target/release/zeo.exe --fixture build/containers-fixture --output build/dispatch-runtime --rounds 30000000 --samples 5 --variants 0 1 2 3 --notes "Describe load/power"

@@ -327,6 +327,19 @@ pub(super) fn context(toolchain: &Toolchain, bin: &Path) -> Result<ToolchainCont
     // link.exe /LIB. Archive identity therefore includes the complete linker
     // component set as well as the stub itself.
     let archive_components = component(ARCHIVE);
+    let mut compile_flags = vec![
+        "/nologo",
+        "/std:c11",
+        "/TC",
+        "/c",
+        "controlled current directory = generated C directory",
+        "/Zs discovery",
+        "/sourceDependencies discovery and production",
+        "/P preprocessor transcript discovery and validation",
+    ];
+    if toolchain.profile.name == "iteration" && toolchain.aggressive_inlining {
+        compile_flags.push("/Ob3");
+    }
     let compile_recipe = recipe(
         toolchain,
         &environment,
@@ -334,16 +347,7 @@ pub(super) fn context(toolchain: &Toolchain, bin: &Path) -> Result<ToolchainCont
         &compile_components,
         &include_roots,
         &["INCLUDE", "PATH", "TMP", "TEMP", "SystemRoot"],
-        &[
-            "/nologo",
-            "/std:c11",
-            "/TC",
-            "/c",
-            "controlled current directory = generated C directory",
-            "/Zs discovery",
-            "/sourceDependencies discovery and production",
-            "/P preprocessor transcript discovery and validation",
-        ],
+        &compile_flags,
     );
     let link_recipe = recipe(
         toolchain,
