@@ -146,6 +146,13 @@ See [benchmark instructions](benchmarks/README.md) for `mise run bench`.
 
 ## Build and run
 
+To start a standalone package, run `zeo init DIRECTORY` (or `zeo init` in an
+empty current directory). This creates `package.toml`, an `src/app` executable
+with an imported `app.math` module, a `.gitignore`, and a short project README.
+The destination must be new or empty; initialization never overwrites existing
+files. The generated README shows how to select the `app` target and where build
+artifacts go. A C11 toolchain is still required for `zeo build`.
+
 For a quick compile-and-run from the repository root:
 
 ```powershell

@@ -1,5 +1,5 @@
 use crate::{
-    build_steps, c, cache, check, comptime, config, diagnostics, metrics, packages, project,
+    build_steps, c, cache, check, comptime, config, diagnostics, init, metrics, packages, project,
 };
 use std::path::{Path, PathBuf};
 
@@ -29,6 +29,9 @@ fn json_diagnostics() -> bool {
 
 fn run() -> Result<(), diagnostics::Failure> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "init") {
+        return init::run(&args[1..]).map_err(Into::into);
+    }
     if args.first().is_some_and(|arg| arg == "lock") {
         if args.len() != 2 && !(args.len() == 4 && args[2] == "--package-cache") {
             return Err("usage: zeo lock MANIFEST [--package-cache DIR]".into());
