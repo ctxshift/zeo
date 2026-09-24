@@ -149,6 +149,142 @@ fn semantic_navigation_uses_current_buffers_and_real_definitions() {
 }
 
 #[test]
+fn package_namespace_navigation_and_completion_respect_visibility() {
+    let project = Project::new();
+    project.write(
+        "src/main.zeo",
+        "use std; fn main() -> i32 { return std.testing.expect(); }",
+    );
+    let dependency = Project::new();
+    dependency.write("package.toml", "manifest-version = 1\n[package]\nname = 'std'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.lib]\nkind = 'static-library'\nroot-module = ''\n");
+    dependency.write(
+        "src/testing/testing.zeo",
+        "pub fn expect() -> i32 { return 42; } private fn hidden() -> i32 { return 0; }",
+    );
+    project.write("package.toml", &format!("manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = ''\n[dependencies.std]\npath = {}\n", serde_json::to_string(&dependency.0).unwrap()));
+    let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .arg("lock")
+        .arg(project.0.join("package.toml"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let uri = project.uri("src/main.zeo");
+    let mut client = Client::new();
+    let source = "use std; fn main() -> i32 { return std.testing.expect(); }";
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":source}}),
+    );
+    assert_eq!(client.diagnostics(&uri, 1), json!([]));
+    let position = json!({"line":0,"character":source.find("expect").unwrap()+2});
+    let params = json!({"textDocument":{"uri":uri},"position":position});
+    let definition = client.request("textDocument/definition", params.clone());
+    assert_eq!(
+        definition["result"]["uri"],
+        dependency.uri("src/testing/testing.zeo"),
+        "{definition}"
+    );
+    assert_eq!(definition["result"]["range"]["start"]["character"], 7);
+    let hover = client.request("textDocument/hover", params);
+    assert!(
+        hover["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains("i32"),
+        "{hover}"
+    );
+    let source = "use std; fn main() -> i32 { return std.testing.ex; }";
+    client.notify(
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":source}]}),
+    );
+    client.diagnostics(&uri, 2);
+    let completion = client.request("textDocument/completion", json!({"textDocument":{"uri":uri},"position":{"line":0,"character":source.find("ex;").unwrap()+2}}));
+    let items = completion["result"]["items"].as_array().unwrap();
+    assert!(
+        items.iter().any(|item| item["label"] == "expect"),
+        "{completion}"
+    );
+    assert!(
+        !items.iter().any(|item| item["label"] == "hidden"),
+        "{completion}"
+    );
+    for (version, member) in [(3, "hidden"), (4, "missing")] {
+        let source = format!("use std; fn main() -> i32 {{ return std.testing.{member}(); }}");
+        client.notify("textDocument/didChange", json!({"textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":source}]}));
+        let diagnostics = client.diagnostics(&uri, version);
+        assert!(!diagnostics.as_array().unwrap().is_empty(), "{diagnostics}");
+        let definition = client.request("textDocument/definition", json!({"textDocument":{"uri":uri},"position":{"line":0,"character":source.find(member).unwrap()+2}}));
+        assert!(definition["result"].is_null(), "{definition}");
+    }
+    let source = "use std; fn main() -> i32 { return std.testing.expect(); }";
+    client.notify(
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri,"version":5},"contentChanges":[{"text":source}]}),
+    );
+    client.notify("textDocument/didOpen", json!({"textDocument":{"uri":dependency.uri("src/testing/testing.zeo"),"version":1,"text":"pub fn expect() -> i32 { return 42; } private fn hidden() -> i32 { return 0; } pub fn added() -> i32 { return 1; }"}}));
+    assert_eq!(client.diagnostics(&uri, 5), json!([]));
+    let definition = client.request("textDocument/definition", json!({"textDocument":{"uri":uri},"position":{"line":0,"character":source.find("expect").unwrap()+2}}));
+    assert_eq!(
+        definition["result"]["uri"],
+        dependency.uri("src/testing/testing.zeo"),
+        "{definition}"
+    );
+    client.shutdown();
+}
+
+#[test]
+fn locked_registry_package_namespace_navigates_to_cached_source() {
+    let project = Project::new();
+    project.write("package.toml", "manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = ''\n[dependencies.std]\nregistry = 'team'\npackage = 'std'\nversion = '1.0.0'\n");
+    project.write(
+        "src/main.zeo",
+        "use std; fn main() -> i32 { return std.testing.expect(); }",
+    );
+    project.write(
+        "packages/team/std/1.0.0/package.toml",
+        "manifest-version = 1\n[package]\nname = 'std'\nversion = '1.0.0'\nsource-root = 'src'\n",
+    );
+    project.write(
+        "packages/team/std/1.0.0/src/testing/testing.zeo",
+        "pub fn expect() -> i32 { return 42; }",
+    );
+    let cache = project.0.join("packages");
+    let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .arg("lock")
+        .arg(project.0.join("package.toml"))
+        .arg("--package-cache")
+        .arg(&cache)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let uri = project.uri("src/main.zeo");
+    let mut client = Client::initialize(
+        json!({"capabilities":{},"rootUri":project.uri(""),"initializationOptions":{"packageCache":"packages"}}),
+    );
+    client.notify("textDocument/didOpen", json!({"textDocument":{"uri":uri,"version":1,"text":"use std; fn main() -> i32 { return std.testing.expect(); }"}}));
+    assert_eq!(client.diagnostics(&uri, 1), json!([]));
+    let definition = client.request(
+        "textDocument/definition",
+        json!({"textDocument":{"uri":uri},"position":{"line":0,"character":51}}),
+    );
+    assert_eq!(
+        definition["result"]["uri"],
+        project.uri("packages/team/std/1.0.0/src/testing/testing.zeo"),
+        "{definition}"
+    );
+    client.shutdown();
+}
+
+#[test]
 fn code_actions_preserve_compiler_applicability_and_snapshot_versions() {
     let mut client = Client::new();
     let uri = "untitled:fixes.zeo";
