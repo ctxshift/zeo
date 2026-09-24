@@ -51,8 +51,8 @@ fn compiles_selected_named_tests_without_a_written_main() {
     let trial = Trial::new();
     std::fs::write(
         trial.0.join("src/app/main.zeo"),
-        "test \"passes with spaces\" { if 2 + 2 != 4 { return 1; } }\n\
-         test \"returns failure\" { return 7; }\n",
+        "test \"passes with spaces\" { if 2 + 2 != 4 { return Result.Err(1); } }\n\
+         test \"returns failure\" { return Result.Err(7); }\n",
     )
     .unwrap();
     let executable = if cfg!(windows) {
@@ -74,7 +74,7 @@ fn compiles_selected_named_tests_without_a_written_main() {
             name,
         ])
     };
-    for (name, expected) in [("passes with spaces", 0), ("returns failure", 7)] {
+    for (name, expected) in [("passes with spaces", 0), ("returns failure", 101)] {
         let result = build(name);
         assert!(
             result.status.success(),
@@ -102,7 +102,7 @@ fn compiles_selected_named_tests_without_a_written_main() {
     std::fs::write(
         trial.0.join("src/app/main.zeo"),
         "fn main() -> i32 { return 0; }\n\
-         test \"passes with spaces\" { if 2 + 2 != 4 { return 1; } }\n\
+         test \"passes with spaces\" { if 2 + 2 != 4 { return Result.Err(1); } }\n\
          test \"type error\" { const invalid: bool = 1; }\n",
     )
     .unwrap();
