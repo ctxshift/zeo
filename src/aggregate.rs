@@ -340,7 +340,9 @@ impl Types {
     }
 
     pub fn reference(&mut self, inner: Type, mutable: bool, token: &Token) -> Result<Type> {
-        self.value_type(inner, token)?;
+        if self.memory_kind(inner) != Some(crate::memory::Kind::SliceMut) {
+            self.value_type(inner, token)?;
+        }
         let shape = Shape::Reference { inner, mutable };
         Ok(self.insert(&serde_json::to_vec(&shape).unwrap(), shape))
     }

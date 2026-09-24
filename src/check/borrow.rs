@@ -176,7 +176,8 @@ impl Checker<'_> {
                     .collect();
                 self.combine_loans(loans, false)
             }
-            ExpressionKind::Try(inner, _, _)
+            ExpressionKind::Deref(inner)
+            | ExpressionKind::Try(inner, _, _)
             | ExpressionKind::Field(inner, _)
             | ExpressionKind::Index(inner, _, _)
             | ExpressionKind::Repeat(inner, _) => self
@@ -318,7 +319,12 @@ impl Checker<'_> {
         mutable: bool,
         token: &Token,
     ) -> Result<Expression> {
-        let place = self.place(value)?;
+        let mut place = self.place(value)?;
+        if self.types.memory_kind(place.expression.ty) == Some(crate::memory::Kind::SliceMut)
+            && place.borrowed.is_none()
+        {
+            place.borrowed = self.borrowed.get(&place.binding.id).cloned();
+        }
         if self.packed_projection(&place.expression) {
             return Err(Diagnostic::new(
                 token.offset,

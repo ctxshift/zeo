@@ -1179,6 +1179,9 @@ produces an exclusive, non-copy `SliceMut`. Index with `usize`; `mem.len(slice)`
 returns `usize`. Bounds checks follow `--runtime-checks`. An unchecked out-of-range
 access violates the programmer's preconditions. A slice keeps its buffer live,
 and a buffer keeps its allocator live even after its last ordinary read.
+An exclusive slice can be passed to helpers through sequential `&mut SliceMut`
+reborrows, including from a `const` slice binding. The checker rejects
+overlapping mutable reborrows and mutation through a shared `&SliceMut`.
 Helpers can express these relationships as `Buffer<'a>` and `Slice<'a>`:
 
 ```text

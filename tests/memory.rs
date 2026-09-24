@@ -81,6 +81,76 @@ impl Workspace {
 }
 
 #[test]
+fn reborrows_exclusive_slices_for_sequential_helpers() {
+    let workspace = Workspace::new();
+    let source = workspace.source(
+        r#"
+fn put(output: &mut SliceMut, index: usize, value: u8) -> void {
+    (*output)[index] = value;
+}
+fn main() -> i32 {
+    var storage: [u8; 8] = [0; 8];
+    var allocator = mem.fixed(&mut storage);
+    var buffer = mem.allocate_or_panic(&mut allocator, 4, 0);
+    const output = mem.slice_mut(&mut buffer);
+    put(&mut output, 0, 40);
+    put(&mut output, 1, 2);
+    const result = num.assert_exact(i32, output[0]) + num.assert_exact(i32, output[1]);
+    mem.release(move buffer);
+    mem.end(move allocator);
+    return result;
+}
+"#,
+    );
+    let executable = workspace
+        .0
+        .join(format!("program{}", std::env::consts::EXE_SUFFIX));
+    let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .arg("build")
+        .arg(source)
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(Command::new(executable).status().unwrap().code(), Some(42));
+}
+
+#[test]
+fn rejects_overlapping_and_shared_slice_reborrows() {
+    let setup = "var storage: [u8; 8] = [0; 8]; var allocator = mem.fixed(&mut storage); var buffer = mem.allocate_or_panic(&mut allocator, 4, 0); const output = mem.slice_mut(&mut buffer);";
+    for (body, expected) in [
+        (
+            "const first = &mut output; const second = &mut output; (*first)[0] = 1; (*second)[1] = 2;",
+            "access conflicts with a live borrow",
+        ),
+        (
+            "const shared = &output; (*shared)[0] = 42;",
+            "cannot mutate through a shared reference",
+        ),
+        (
+            "const first = &mut output; output[0] = 1; (*first)[1] = 2;",
+            "access conflicts with a live borrow",
+        ),
+    ] {
+        let source = format!(
+            "fn main() -> i32 {{ {setup} {body} mem.release(move buffer); mem.end(move allocator); return 0; }}"
+        );
+        let output = Workspace::new().emit(&source);
+        assert!(!output.status.success(), "accepted {body}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(expected),
+            "{body}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
 fn rejects_invalid_memory_lifetimes_and_raw_access() {
     for (body, expected) in [
         (
