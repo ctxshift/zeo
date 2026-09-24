@@ -221,19 +221,20 @@ fn package_namespace_navigation_and_completion_respect_visibility() {
         let definition = client.request("textDocument/definition", json!({"textDocument":{"uri":uri},"position":{"line":0,"character":source.find(member).unwrap()+2}}));
         assert!(definition["result"].is_null(), "{definition}");
     }
-    let source = "use std; fn main() -> i32 { return std.testing.expect(); }";
+    let source = "use std; fn main() -> i32 { return std.testing.added(); }";
     client.notify(
         "textDocument/didChange",
         json!({"textDocument":{"uri":uri,"version":5},"contentChanges":[{"text":source}]}),
     );
     client.notify("textDocument/didOpen", json!({"textDocument":{"uri":dependency.uri("src/testing/testing.zeo"),"version":1,"text":"pub fn expect() -> i32 { return 42; } private fn hidden() -> i32 { return 0; } pub fn added() -> i32 { return 1; }"}}));
     assert_eq!(client.diagnostics(&uri, 5), json!([]));
-    let definition = client.request("textDocument/definition", json!({"textDocument":{"uri":uri},"position":{"line":0,"character":source.find("expect").unwrap()+2}}));
+    let definition = client.request("textDocument/definition", json!({"textDocument":{"uri":uri},"position":{"line":0,"character":source.find("added").unwrap()+2}}));
     assert_eq!(
         definition["result"]["uri"],
         dependency.uri("src/testing/testing.zeo"),
         "{definition}"
     );
+    assert_eq!(definition["result"]["range"]["start"]["character"], 86);
     client.shutdown();
 }
 
