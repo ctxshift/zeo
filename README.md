@@ -572,7 +572,7 @@ remain unimplemented. Non-void functions
 need a structurally guaranteed return; the checker conservatively assumes a
 loop may terminate. Floating-point and explicit numeric conversions are supported.
 Language execution here uses stack locals and direct calls with
-no language heap allocation or implicit cleanup. The hosted Rust compiler uses
+explicit heap allocation when a program requests it and no implicit cleanup. The hosted Rust compiler uses
 its own standard-library allocations.
 
 ### Floating-point arithmetic
@@ -1099,10 +1099,9 @@ nested reference types remain unsupported. Assignment through a reference
 currently accepts plain values; replacing resource owners or pending Results
 requires a future explicit replacement operation.
 
-## Caller-backed byte buffers
+## Explicit byte buffers
 
-The bootstrap memory primitives use explicitly supplied byte storage. There is
-no heap fallback. `mem.fixed(&mut bytes)` creates a `FixedAllocator` retaining
+`mem.fixed(&mut bytes)` creates a `FixedAllocator` retaining
 the exclusive borrow of a `[u8; N]` array. This first allocator supports one
 outstanding allocation; release permits another allocation from its capacity.
 
@@ -1126,8 +1125,16 @@ borrows end. Neither operation inserts resource destructors.
 
 `mem.resize(&mut buffer, new_length, fill)` returns `Result<void, AllocError>`.
 Growth fills new bytes; shrinkage changes the visible length. A capacity failure
-leaves the buffer and its contents unchanged. The allocator remains exclusive to
-that buffer, so resizing never moves storage. Live slices prevent resize.
+leaves the buffer and its contents unchanged. A fixed allocator remains exclusive
+to that buffer, so its resize never moves storage. Live slices prevent resize.
+
+Hosted programs can opt into `mem.heap()` and `mem.allocate_heap(&heap, length,
+fill)`. The latter returns `Result<Buffer, AllocError>`; the
+`mem.allocate_heap_or_panic` variant chooses panic on failure. One heap
+capability supports multiple live buffers. `mem.resize` may move a heap buffer,
+so its slices must end first. `mem.release` frees its allocation; `mem.end`
+consumes the heap capability after every dependent buffer is released. No
+allocation or cleanup occurs implicitly.
 
 `mem.slice(&buffer)` produces a shared `Slice`; `mem.slice_mut(&mut buffer)`
 produces an exclusive, non-copy `SliceMut`. Index with `usize`; `mem.len(slice)`

@@ -35,6 +35,8 @@ struct Features {
     tables: Vec<dynamic::Table>,
     releases: std::collections::BTreeSet<usize>,
     memory: bool,
+    heap: bool,
+    buffer_ops: bool,
     text: bool,
     indices: bool,
     floating: bool,
@@ -325,6 +327,8 @@ pub fn emit(
         if features.atomic { emitter.output.push_str(include_str!("runtime/atomic.c")); }
         if features.threads { emitter.output.push_str(include_str!("runtime/cpu.c")); }
         if features.memory { emitter.output.push_str(include_str!("runtime/memory.c")); }
+        if features.buffer_ops { emitter.output.push_str(include_str!("runtime/buffer.c")); }
+        if features.heap { emitter.output.push_str(include_str!("runtime/heap.c")); }
         if features.text { emitter.output.push_str(include_str!("runtime/text.c")); }
         emitter.task_definitions(&features, &frames).map_err(|id| project.sources[program.functions[id].file].diagnostic(crate::syntax::Diagnostic::new(program.functions[id].offset,"recursive caller-owned async frames require an explicit indirection and are not supported")))?;
         emitter.statics(&features, &members);
@@ -477,6 +481,11 @@ fn collect_expression(
         }
         E::Memory(op, args) => {
             features.text |= matches!(op, crate::memory::Operation::Text(_));
+            features.heap |= matches!(op, crate::memory::Operation::HeapAllocate { .. });
+            features.buffer_ops |= matches!(
+                op,
+                crate::memory::Operation::Resize | crate::memory::Operation::Release
+            );
             features.memory = true;
             for argument in args {
                 collect_expression(argument, calls, features);
@@ -670,6 +679,7 @@ impl Emitter<'_> {
             use crate::memory::Kind;
             let storage = match kind {
                 Kind::FixedAllocator => "zeo_fixed_allocator",
+                Kind::HeapAllocator => "zeo_heap_allocator",
                 Kind::Arena => "zeo_arena",
                 Kind::Region => "zeo_region",
                 Kind::Buffer | Kind::UninitBuffer => "zeo_buffer",

@@ -48,11 +48,18 @@ impl Checker<'_> {
         token: &Token,
     ) -> Result<Expression> {
         let arity = match name {
-            "allocate" | "allocate_or_panic" | "resize" | "raw_write" | "subslice" => 3,
+            "allocate"
+            | "allocate_or_panic"
+            | "allocate_heap"
+            | "allocate_heap_or_panic"
+            | "resize"
+            | "raw_write"
+            | "subslice" => 3,
             "allocate_uninit" | "allocate_uninit_or_panic" | "raw_read" => 2,
             "fixed" | "end" | "release" | "slice" | "slice_mut" | "len" | "raw" | "assume_init" => {
                 1
             }
+            "heap" => 0,
             _ => return Err(Diagnostic::new(token.offset, "unknown memory operation")),
         };
         if arguments.len() != arity {
@@ -69,6 +76,7 @@ impl Checker<'_> {
         }
         let mut values = Vec::new();
         let (op, ty) = match name {
+            "heap" => (Op::Heap, self.types.memory(Kind::HeapAllocator)),
             "fixed" => {
                 let value = self.expression(&arguments[0])?;
                 let Some((array, true)) = self.types.reference_parts(value.ty) else {
@@ -103,6 +111,20 @@ impl Checker<'_> {
                 };
                 (Op::Allocate { initialized, panic }, ty)
             }
+            "allocate_heap" | "allocate_heap_or_panic" => {
+                values.push(self.memory_reference(&arguments[0], Kind::HeapAllocator, false)?);
+                values.push(self.memory_number(&arguments[1], "usize")?);
+                values.push(self.memory_number(&arguments[2], "u8")?);
+                let panic = name.ends_with("or_panic");
+                let buffer = self.types.memory(Kind::Buffer);
+                let ty = if panic {
+                    buffer
+                } else {
+                    let error = self.types.allocation_error();
+                    self.types.result(buffer, error, token)?
+                };
+                (Op::HeapAllocate { panic }, ty)
+            }
             "resize" => {
                 values.push(self.memory_reference(&arguments[0], Kind::Buffer, true)?);
                 values.push(self.memory_number(&arguments[1], "usize")?);
@@ -114,7 +136,7 @@ impl Checker<'_> {
                 let value = self.expression(&arguments[0])?;
                 let kind = self.types.memory_kind(value.ty);
                 let valid = match name {
-                    "end" => kind == Some(Kind::FixedAllocator),
+                    "end" => matches!(kind, Some(Kind::FixedAllocator | Kind::HeapAllocator)),
                     "assume_init" => kind == Some(Kind::UninitBuffer),
                     _ => matches!(kind, Some(Kind::Buffer | Kind::UninitBuffer)),
                 };
@@ -207,13 +229,14 @@ impl Checker<'_> {
             }
             _ => unreachable!(),
         };
-        let loan = if self.types.carries_borrow(ty) {
+        let loan = if !matches!(op, Op::Heap) && self.types.carries_borrow(ty) {
             let source = self
                 .reference_origin(&values[0])
                 .expect("memory source capability");
             Some(self.combine_loans(
                 vec![source],
-                self.types.owns_resources(ty) || self.types.exclusive_reference(ty),
+                !matches!(op, Op::HeapAllocate { .. })
+                    && (self.types.owns_resources(ty) || self.types.exclusive_reference(ty)),
             ))
         } else {
             None

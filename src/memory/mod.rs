@@ -8,6 +8,7 @@ pub enum Kind {
     String,
     CString,
     FixedAllocator,
+    HeapAllocator,
     Buffer,
     UninitBuffer,
     Slice,
@@ -24,6 +25,7 @@ impl Kind {
             "OwnedString" => Self::String,
             "CString" => Self::CString,
             "FixedAllocator" => Self::FixedAllocator,
+            "HeapAllocator" => Self::HeapAllocator,
             "Buffer" => Self::Buffer,
             "UninitBuffer" => Self::UninitBuffer,
             "Slice" => Self::Slice,
@@ -40,6 +42,7 @@ impl Kind {
             Self::String => "OwnedString",
             Self::CString => "CString",
             Self::FixedAllocator => "FixedAllocator",
+            Self::HeapAllocator => "HeapAllocator",
             Self::Buffer => "Buffer",
             Self::UninitBuffer => "UninitBuffer",
             Self::Slice => "Slice",
@@ -55,6 +58,7 @@ impl Kind {
             Self::String
                 | Self::CString
                 | Self::FixedAllocator
+                | Self::HeapAllocator
                 | Self::Buffer
                 | Self::UninitBuffer
                 | Self::Arena
@@ -62,7 +66,7 @@ impl Kind {
         )
     }
     pub fn borrows(self) -> bool {
-        self != Self::RawPointer
+        !matches!(self, Self::RawPointer | Self::HeapAllocator)
     }
 }
 
@@ -71,8 +75,10 @@ pub enum Operation {
     Text(crate::text::Operation),
     Object(objects::Operation),
     Fixed(usize),
+    Heap,
     End,
     Allocate { initialized: bool, panic: bool },
+    HeapAllocate { panic: bool },
     Resize,
     Release,
     Slice { mutable: bool },

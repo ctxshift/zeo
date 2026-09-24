@@ -173,6 +173,37 @@ impl Drop for Workspace {
 }
 
 #[test]
+fn hosted_heap_supports_multiple_owned_buffers_and_resize() {
+    let workspace = Workspace::new();
+    let source = workspace.source(
+        "fn main() -> i32 { var heap = mem.heap(); var first = mem.allocate_heap_or_panic(&heap, 2, 7); var second = mem.allocate_heap_or_panic(&heap, 3, 9); match mem.resize(&mut first, 5, 4) { Result.Ok => {} Result.Err(error) => { mem.release(move first); mem.release(move second); mem.end(move heap); return 1; } } const left = mem.slice(&first); const right = mem.slice(&second); if mem.len(left) != 5 || left[0] != 7 || left[4] != 4 || right[2] != 9 { mem.release(move first); mem.release(move second); mem.end(move heap); return 2; } mem.release(move first); mem.release(move second); mem.end(move heap); return 42; }",
+    );
+    for profile in ["debug", "shipping"] {
+        let executable = workspace
+            .0
+            .join(format!("program-{profile}{}", std::env::consts::EXE_SUFFIX));
+        let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(&executable)
+            .arg("--profile")
+            .arg(profile)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{profile}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(Command::new(executable).status().unwrap().code(), Some(42));
+    }
+    let invalid = Workspace::new().emit("fn main() -> i32 { var heap = mem.heap(); var buffer = mem.allocate_heap_or_panic(&heap, 2, 0); mem.end(move heap); mem.release(move buffer); return 0; }");
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("live borrow"));
+}
+
+#[test]
 fn allocates_disjoint_region_bytes_and_resets_after_last_use() {
     let workspace = Workspace::new();
     let source = workspace.source(r#"

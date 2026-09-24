@@ -15,9 +15,12 @@ impl Emitter<'_> {
         if let Op::Object(op) = op {
             return self.region_owner(op, &values, ty);
         }
+        if let Op::Heap = op {
+            return self.temporary(ty, "{0}");
+        }
         let first = &values[0];
         match op {
-            Op::Object(_) | Op::Text(_) => unreachable!(),
+            Op::Object(_) | Op::Text(_) | Op::Heap => unreachable!(),
             Op::Arena(length) => {
                 let data = if length == 0 {
                     format!("&{first}->zeo_empty")
@@ -76,13 +79,30 @@ impl Emitter<'_> {
                 }
                 result
             }
+            Op::HeapAllocate { panic } => {
+                let result = self.storage(ty);
+                let output = if panic {
+                    result.clone()
+                } else {
+                    format!("{result}.payload.v0.f0")
+                };
+                let call = format!("zeo_heap_allocate({}, {}, &{output})", values[1], values[2]);
+                if panic {
+                    self.line(&format!(
+                        "if (!{call}) zeo_memory_panic(\"Zeo panic: allocation failed\\n\");"
+                    ));
+                } else {
+                    self.line(&format!("if ({call}) {{ {result}.tag = 0; }} else {{ {result}.tag = 1; {result}.payload.v1.f0.tag = 0; }}"));
+                }
+                result
+            }
             Op::Resize => {
                 let result = self.storage(ty);
                 self.line(&format!("if (zeo_resize({first}, {}, {})) {{ {result}.tag = 0; }} else {{ {result}.tag = 1; {result}.payload.v1.f0.tag = 0; }}", values[1], values[2]));
                 result
             }
             Op::Release => {
-                self.line(&format!("{first}.allocator->used = false;"));
+                self.line(&format!("zeo_release({first});"));
                 String::new()
             }
             Op::Slice { .. } => self.temporary(ty, &format!("{{{first}->data, {first}->length}}")),

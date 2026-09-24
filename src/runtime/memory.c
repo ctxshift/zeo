@@ -1,4 +1,6 @@
-/* Caller-owned byte storage; no heap, global allocator, or implicit cleanup. */
+/* Caller-owned byte storage with an explicit hosted heap capability. */
+#include <stdlib.h>
+typedef struct { uint8_t reserved; } zeo_heap_allocator;
 typedef struct {
     uint8_t *data;
     uintptr_t capacity;
@@ -50,13 +52,6 @@ static inline bool zeo_allocate(zeo_fixed_allocator *allocator,
     if (initialize) {
         for (uintptr_t i = 0; i < length; ++i) output->data[i] = fill;
     }
-    return true;
-}
-
-static inline bool zeo_resize(zeo_buffer *buffer, uintptr_t length, uint8_t fill) {
-    if (length > buffer->allocator->capacity) return false;
-    for (uintptr_t i = buffer->length; i < length; ++i) buffer->data[i] = fill;
-    buffer->length = length;
     return true;
 }
 
