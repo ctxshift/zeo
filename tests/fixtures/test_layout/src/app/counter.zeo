@@ -1,0 +1,5 @@
+private fn twice(value: i32) -> i32 { return value + value; }
+
+pub fn answer() -> i32 { return twice(21); }
+
+test "short private case" { test.expect(twice(1) == 2); }

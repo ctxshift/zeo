@@ -58,6 +58,44 @@ impl Drop for Trial {
 }
 
 #[test]
+fn documented_layout_fixture_builds_and_runs() {
+    let trial = Trial::new();
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/test_layout");
+    for relative in [
+        "package.toml",
+        "src/app/main.zeo",
+        "src/app/counter.zeo",
+        "src/app/counter_test.zeo",
+        "src/tests/api/main.zeo",
+    ] {
+        let source = fixture.join(relative);
+        let destination = trial.0.join(relative);
+        std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
+        std::fs::copy(source, destination).unwrap();
+    }
+    let result = trial.run(&["test"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let output = String::from_utf8_lossy(&result.stdout);
+    assert!(
+        output.contains("PASS app::counter::short private case"),
+        "{output}"
+    );
+    assert!(
+        output.contains("PASS app::counter_test::paired private case"),
+        "{output}"
+    );
+    assert!(
+        output.contains("PASS verify_api::public package API"),
+        "{output}"
+    );
+    assert!(output.contains("3 passed; 0 failed"), "{output}");
+}
+
+#[test]
 fn explicit_integration_target_sees_only_public_package_exports() {
     let trial = Trial::new();
     std::fs::write(

@@ -1,0 +1,34 @@
+# Organizing Zeo tests
+
+Use a same-file `test` declaration for a short check tied to an implementation detail. Put a larger unit suite in the paired `<stem>_test.zeo` file beside `<stem>.zeo`. Use a separate integration target to check the package's public API. The [working layout fixture](../tests/fixtures/test_layout/package.toml) runs all three styles.
+
+```text
+src/
+  app/
+    main.zeo
+    counter.zeo
+    counter_test.zeo
+  tests/
+    api/
+      main.zeo
+package.toml
+```
+
+In [counter.zeo](../tests/fixtures/test_layout/src/app/counter.zeo), a short test calls the private `twice` function. The longer suite can move to [counter_test.zeo](../tests/fixtures/test_layout/src/app/counter_test.zeo); it can still call `twice` because the stem and directory match exactly. A sidecar cannot call a private declaration in another file. Both layouts can use ordinary module-visible declarations, and imports from another module still require `pub`.
+
+Integration tests live in a distinct module. The fixture declares:
+
+```toml
+[targets.verify_api]
+kind = "executable"
+root-module = "tests.api"
+integration-test = true
+```
+
+[The integration test](../tests/fixtures/test_layout/src/tests/api/main.zeo) imports `app` and calls its public `answer` function. It cannot reach `private` or default module-visible declarations in `app`, even if its file is moved beside implementation source. Give each integration target a root module different from every implementation target. The manifest rejects a shared root module and suggests moving the test. Integration tests may have their own private helpers.
+
+Run the fixture from its directory with `zeo test`. Use `zeo test --list` to see stable names and source positions, `zeo test --filter "paired private"` for a focused run, and `zeo test --target verify_api` for one integration target. `zeo check package.toml --target app` checks unit-test bodies as well as implementation code. Select `app` or `verify_api` as the editor target to see diagnostics in that context. The [conformance tests](../tests/testing.rs) exercise access errors and the runner's output on Windows and Linux.
+
+An ordinary `zeo build` excludes named test bodies and sibling test files. `zeo test` writes executables and cache data under `build/tests/`. A failed compile never runs an older executable. A failing case reports its name, the failing expression's path and source excerpt when available, captured stdout and stderr, and a summary such as `1 passed; 2 failed`. `try` propagates a `Result<void, i32>` error after deferred cleanup; `test.expect` exits immediately on failure. Use `try std.testing.expect(...)` when the hosted standard library is available and cleanup must run.
+
+Existing executable targets named `test_*` remain integration targets. They can keep their names and behavior. For a new name, add `integration-test = true`; move any fixture that calls private implementation declarations into its defining source file or exact paired sidecar. Keep integration imports limited to public API rather than making an internal helper public only for a test. The detailed visibility contract is in [Test source and visibility model](testing-model.md).

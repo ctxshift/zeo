@@ -56,6 +56,9 @@ other paths resolve beside the selected manifest or loose file. A `projects`
 map keyed by workspace-folder URI supplies separate options per root. Without
 an explicit manifest the nearest `package.toml` inside the workspace is used;
 ambiguous targets produce a diagnostic rather than selecting one silently.
+Select the implementation target to check same-file and paired sibling unit
+tests, or select an integration target to check imports against the package's
+public API. The [test layout guide](testing.md) shows both contexts.
 Editor evaluation limits are capped at 100,000 steps, 16 MiB of cumulative
 allocation charges, and 1,000 ms per evaluation. They can be lowered.
 

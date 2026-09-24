@@ -1,0 +1,3 @@
+use app;
+
+test "public package API" { test.expect(app.answer() == 42); }

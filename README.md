@@ -188,6 +188,9 @@ The destination must be new or empty; initialization never overwrites existing
 files. The generated README shows how to select the `app` target and where build
 artifacts go. A C11 toolchain is still required for `zeo build`.
 
+For short unit tests, add a named `test` declaration to the implementation file;
+for a larger suite, use an exactly paired `<stem>_test.zeo` sibling. See the
+[test layout guide](docs/testing.md) and its runnable fixture.
 For integration tests, declare an executable target with
 `integration-test = true` and a root module distinct from implementation
 targets. Existing executable `test_*` targets remain supported. A target module may

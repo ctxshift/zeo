@@ -1,0 +1,15 @@
+manifest-version = 1
+
+[package]
+name = "test-layout"
+version = "0.1.0"
+source-root = "src"
+
+[targets.app]
+kind = "executable"
+root-module = "app"
+
+[targets.verify_api]
+kind = "executable"
+root-module = "tests.api"
+integration-test = true
