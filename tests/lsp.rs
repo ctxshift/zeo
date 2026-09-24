@@ -582,6 +582,101 @@ fn multi_target_manifest_selects_open_document_target() {
 }
 
 #[test]
+fn multi_target_manifest_selects_target_importing_shared_document() {
+    let project = Project::new();
+    project.write(
+        "package.toml",
+        "manifest-version = 1\n[package]\nname = 'editor-trial'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.first]\nkind = 'executable'\nroot-module = 'tests.first'\nintegration-test = true\n[targets.second]\nkind = 'executable'\nroot-module = 'tests.second'\nintegration-test = true\n",
+    );
+    project.write(
+        "src/tests/first/first.zeo",
+        "test \"first\" { test.expect(true); }",
+    );
+    project.write(
+        "src/tests/second/second.zeo",
+        "use shared; test \"second\" { test.expect(shared.value() == 42); }",
+    );
+    let source = "pub fn value() -> i32 { return true; }";
+    project.write("src/shared/shared.zeo", source);
+    let uri = project.uri("src/shared/shared.zeo");
+    let mut client = Client::new();
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":source}}),
+    );
+    let diagnostics = client.diagnostics(&uri, 1);
+    assert!(
+        diagnostics.to_string().contains("expected i32, found bool"),
+        "{diagnostics}"
+    );
+    assert!(!diagnostics.to_string().contains("select a manifest target"));
+    client.shutdown();
+}
+
+#[test]
+fn multi_target_manifest_analyzes_unreferenced_unit_module() {
+    let project = Project::new();
+    project.write(
+        "package.toml",
+        "manifest-version = 1\n[package]\nname = 'editor-trial'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.first]\nkind = 'executable'\nroot-module = 'tests.first'\nintegration-test = true\n[targets.second]\nkind = 'executable'\nroot-module = 'tests.second'\nintegration-test = true\n",
+    );
+    project.write(
+        "src/tests/first/first.zeo",
+        "test \"first\" { test.expect(true); }",
+    );
+    project.write(
+        "src/tests/second/second.zeo",
+        "test \"second\" { test.expect(true); }",
+    );
+    let source = "fn value() -> i32 { return true; }";
+    project.write("src/standalone/standalone.zeo", source);
+    let uri = project.uri("src/standalone/standalone.zeo");
+    let mut client = Client::new();
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":source}}),
+    );
+    let diagnostics = client.diagnostics(&uri, 1);
+    assert!(
+        diagnostics.to_string().contains("expected i32, found bool"),
+        "{diagnostics}"
+    );
+    assert!(!diagnostics.to_string().contains("select a manifest target"));
+    client.shutdown();
+}
+
+#[test]
+fn multi_target_manifest_analyzes_unit_sidecar_without_entry_errors() {
+    let project = Project::new();
+    project.write(
+        "package.toml",
+        "manifest-version = 1\n[package]\nname = 'editor-trial'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.integration]\nkind = 'executable'\nroot-module = 'tests.integration'\nintegration-test = true\n[targets.other]\nkind = 'executable'\nroot-module = 'tests.other'\nintegration-test = true\n",
+    );
+    project.write(
+        "src/tests/integration/integration.zeo",
+        "test \"integration\" { test.expect(true); }",
+    );
+    project.write(
+        "src/tests/other/other.zeo",
+        "test \"other\" { test.expect(true); }",
+    );
+    project.write(
+        "src/standalone/standalone.zeo",
+        "fn value() -> i32 { return 42; }",
+    );
+    let sidecar = "test \"private helper\" { test.expect(value() == 42); }";
+    project.write("src/standalone/standalone_test.zeo", sidecar);
+    let uri = project.uri("src/standalone/standalone_test.zeo");
+    let mut client = Client::new();
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":sidecar}}),
+    );
+    assert_eq!(client.diagnostics(&uri, 1), json!([]));
+    client.shutdown();
+}
+
+#[test]
 fn unsaved_imports_restore_disk_on_close_without_spurious_entry_errors() {
     let project = Project::new();
     let main = project.uri("main.zeo");

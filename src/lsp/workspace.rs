@@ -23,6 +23,12 @@ pub(super) struct Workspace {
     options: Value,
 }
 
+#[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
+enum ManifestSelection {
+    Target(String),
+    Module(String),
+}
+
 impl Workspace {
     pub fn new(params: &Value) -> Self {
         let mut roots = BTreeSet::new();
@@ -167,7 +173,12 @@ impl Workspace {
         (path.to_owned(), options)
     }
 
-    fn target_for_document(manifest_path: &Path, document: &Path) -> Option<String> {
+    fn target_for_document(
+        manifest_path: &Path,
+        document: &Path,
+        overlays: &Overlays,
+        package_cache: Option<PathBuf>,
+    ) -> Option<ManifestSelection> {
         let manifest = crate::config::Manifest::load(manifest_path).ok()?;
         let source_root = manifest_path.parent()?.join(&manifest.package.source_root);
         let mut matches = manifest
@@ -182,11 +193,30 @@ impl Workspace {
             })
             .collect::<Vec<_>>();
         matches.sort_by_key(|(depth, _)| std::cmp::Reverse(*depth));
-        let (depth, name) = matches.first()?;
-        if matches.get(1).is_some_and(|(next, _)| next == depth) {
-            return None;
+        if let Some((depth, name)) = matches.first()
+            && matches.get(1).is_none_or(|(next, _)| next != depth)
+        {
+            return Some(ManifestSelection::Target((*name).clone()));
         }
-        Some((*name).clone())
+        if let Some(name) = manifest.targets.keys().find(|name| {
+            Session {
+                target: Some((*name).clone()),
+                package_cache: package_cache.clone(),
+                ..Session::default()
+            }
+            .capture(manifest_path, overlays)
+            .contains_document(document)
+        }) {
+            return Some(ManifestSelection::Target(name.clone()));
+        }
+        let module = document.parent()?.strip_prefix(&source_root).ok()?;
+        let module = module
+            .components()
+            .map(|part| part.as_os_str().to_str())
+            .collect::<Option<Vec<_>>>()?
+            .join(".");
+        crate::config::module_path(&module).ok()?;
+        Some(ManifestSelection::Module(module))
     }
 
     pub fn analyze(&self, cancel: Arc<AtomicBool>) -> (Vec<(String, Analysis)>, BTreeSet<PathBuf>) {
@@ -233,16 +263,25 @@ impl Workspace {
             {
                 continue;
             }
-            let target = options["target"]
+            let selection = options["target"]
                 .as_str()
                 .filter(|name| !name.is_empty())
-                .map(str::to_owned)
+                .map(|name| ManifestSelection::Target(name.to_owned()))
                 .or_else(|| {
                     (!loose)
-                        .then(|| Self::target_for_document(&input, &buffer.path))
+                        .then(|| {
+                            Self::target_for_document(
+                                &input,
+                                &buffer.path,
+                                &overlays,
+                                options["packageCache"]
+                                    .as_str()
+                                    .map(|p| input.parent().unwrap().join(p)),
+                            )
+                        })
                         .flatten()
                 });
-            if !projects.insert((input.clone(), options.to_string(), target.clone())) {
+            if !projects.insert((input.clone(), options.to_string(), selection.clone())) {
                 continue;
             }
             contexts.push((loose, root, options.clone()));
@@ -282,7 +321,14 @@ impl Workspace {
             }
             let session = Session {
                 settings,
-                target,
+                target: match &selection {
+                    Some(ManifestSelection::Target(name)) => Some(name.clone()),
+                    _ => None,
+                },
+                module: match &selection {
+                    Some(ManifestSelection::Module(name)) => Some(name.clone()),
+                    _ => None,
+                },
                 package_cache: options["packageCache"]
                     .as_str()
                     .map(|p| input.parent().unwrap().join(p)),

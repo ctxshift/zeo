@@ -315,7 +315,7 @@ pub(crate) fn check_incremental(
     previous: Option<SemanticState>,
 ) -> std::result::Result<(Program, SemanticState), crate::diagnostics::Failure> {
     crate::metrics::count("checker_invocations", 1);
-    analyze_incremental(project, previous, None)
+    analyze_incremental(project, previous, None, true)
 }
 
 pub(crate) struct ResolvedSignature {
@@ -329,13 +329,21 @@ pub(crate) fn analyze(
     project: &Project,
     signatures: Option<&mut Vec<ResolvedSignature>>,
 ) -> std::result::Result<Program, crate::diagnostics::Failure> {
-    analyze_incremental(project, None, signatures).map(|(program, _)| program)
+    analyze_incremental(project, None, signatures, true).map(|(program, _)| program)
+}
+
+pub(crate) fn analyze_module(
+    project: &Project,
+    signatures: Option<&mut Vec<ResolvedSignature>>,
+) -> std::result::Result<Program, crate::diagnostics::Failure> {
+    analyze_incremental(project, None, signatures, false).map(|(program, _)| program)
 }
 
 fn analyze_incremental(
     project: &Project,
     previous: Option<SemanticState>,
     signatures: Option<&mut Vec<ResolvedSignature>>,
+    validate_artifact: bool,
 ) -> std::result::Result<(Program, SemanticState), crate::diagnostics::Failure> {
     if project.settings.cancelled() {
         return Err("analysis cancelled".into());
@@ -355,7 +363,13 @@ fn analyze_incremental(
     }
     let (mut program, contract) = {
         let _phase = crate::metrics::phase("expanded_check");
-        check_expanded_collect(&expanded.project, expanded.types, signatures, previous)?
+        check_expanded_collect(
+            &expanded.project,
+            expanded.types,
+            signatures,
+            previous,
+            validate_artifact,
+        )?
     };
     // Persist the pre-postpass form. Comptime rewrites expressions in place, so
     // caching the final program would lose the inputs needed to reevaluate a
@@ -388,7 +402,7 @@ pub(crate) fn check_expanded(
     project: &Project,
     types: crate::aggregate::Types,
 ) -> std::result::Result<Program, crate::diagnostics::Failure> {
-    check_expanded_collect(project, types, None, None).map(|(program, _)| program)
+    check_expanded_collect(project, types, None, None, true).map(|(program, _)| program)
 }
 
 fn check_expanded_collect(
@@ -396,6 +410,7 @@ fn check_expanded_collect(
     mut types: crate::aggregate::Types,
     mut resolved: Option<&mut Vec<ResolvedSignature>>,
     previous: Option<SemanticState>,
+    validate_artifact: bool,
 ) -> std::result::Result<(Program, String), crate::diagnostics::Failure> {
     for (file, source) in project.sources.iter().enumerate() {
         for name in source
@@ -523,7 +538,7 @@ fn check_expanded_collect(
         .map(|(id, _)| id)
         .collect();
     let executable = project.kind == crate::config::ArtifactKind::Executable;
-    if executable && entries.len() != 1 {
+    if validate_artifact && executable && entries.len() != 1 {
         return Err(project.sources[0].diagnostic(Diagnostic::new(
             0,
             if entries.is_empty() {
@@ -533,7 +548,11 @@ fn check_expanded_collect(
             },
         )));
     }
-    let main = if executable { Some(entries[0]) } else { None };
+    let main = if validate_artifact && executable {
+        Some(entries[0])
+    } else {
+        None
+    };
     if let Some(main) = main
         && (!signatures[main].parameters.is_empty()
             || (signatures[main].result != Type::I32
@@ -549,7 +568,8 @@ fn check_expanded_collect(
             )),
         );
     }
-    if !executable
+    if validate_artifact
+        && !executable
         && !declarations
             .iter()
             .any(|(_, f)| f.boundary == Some(syntax::Boundary::Export))

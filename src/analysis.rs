@@ -181,11 +181,13 @@ impl SourceProvider for Capture<'_> {
 pub struct Session {
     pub settings: Settings,
     pub target: Option<String>,
+    pub module: Option<String>,
     pub package_cache: Option<PathBuf>,
 }
 
 pub struct Snapshot {
     project: Option<Project>,
+    module_only: bool,
     diagnostics: Failure,
     documents: BTreeMap<PathBuf, Document>,
     aliases: BTreeMap<PathBuf, PathBuf>,
@@ -242,7 +244,6 @@ impl Session {
             });
             let graph = crate::packages::Graph::load(input, &cache, false, false)?;
             let manifest = &graph.packages[&graph.root].manifest;
-            let selected = manifest.target(self.target.as_deref())?;
             if graph
                 .packages
                 .values()
@@ -250,13 +251,27 @@ impl Session {
             {
                 return Err("background analysis does not execute build steps; generated dependencies are unavailable".into());
             }
+            let selected = if self.module.is_some() {
+                None
+            } else {
+                Some(manifest.target(self.target.as_deref())?)
+            };
+            let module = match (self.module.as_deref(), selected) {
+                (Some(module), _) => module,
+                (_, Some(selected)) => &selected.root_module,
+                _ => unreachable!(),
+            };
             let (mut project, diagnostics) =
-                Project::capture_target_with(&graph, &selected.root_module, provider, true);
-            project.kind = selected.kind;
+                Project::capture_target_with(&graph, module, provider, true);
+            if let Some(selected) = selected {
+                project.kind = selected.kind;
+            } else {
+                project.kind = crate::config::ArtifactKind::StaticLibrary;
+            }
             Ok((project, diagnostics))
         } else {
-            if self.target.is_some() {
-                return Err("--target requires a TOML manifest".into());
+            if self.target.is_some() || self.module.is_some() {
+                return Err("target or module selection requires a TOML manifest".into());
             }
             Ok(Project::capture_with(input, provider))
         }
@@ -277,6 +292,7 @@ impl Session {
         };
         Snapshot {
             project,
+            module_only: self.module.is_some(),
             diagnostics,
             documents: provider.documents.into_inner(),
             aliases: provider.aliases.into_inner(),
@@ -285,6 +301,13 @@ impl Session {
 }
 
 impl Snapshot {
+    pub fn contains_document(&self, path: &Path) -> bool {
+        lexical_key(path)
+            .ok()
+            .and_then(|key| self.aliases.get(&key))
+            .is_some_and(|key| self.documents.contains_key(key))
+    }
+
     pub fn analyze(self) -> Analysis {
         self.analyze_at(None)
     }
@@ -540,7 +563,11 @@ impl Snapshot {
                 let ordinary = if only_named_tests {
                     None
                 } else {
-                    Some(check::analyze(&project, Some(&mut signatures)))
+                    Some(if self.module_only {
+                        check::analyze_module(&project, Some(&mut signatures))
+                    } else {
+                        check::analyze(&project, Some(&mut signatures))
+                    })
                 };
                 match ordinary {
                     None => {}
@@ -602,6 +629,9 @@ impl Snapshot {
                 for name in tests {
                     let mut selected = project.clone();
                     selected.symbols = None;
+                    if self.module_only {
+                        selected.kind = crate::config::ArtifactKind::Executable;
+                    }
                     match selected
                         .select_test(&name)
                         .and_then(|()| check::check(&selected))
