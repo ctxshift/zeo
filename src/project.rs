@@ -589,8 +589,9 @@ impl Project {
                 failures.append(Failure::source(error, &path, &text));
             }
             if !invalid_syntax {
-                unit.imports
-                    .extend(package_namespace_imports(&unit, &text, graph, package));
+                unit.imports.extend(package_namespace_imports(
+                    &unit, &text, graph, package, provider,
+                ));
             }
             let mut aliases = BTreeMap::new();
             for import in &unit.imports {
@@ -669,6 +670,7 @@ fn package_namespace_imports(
     source: &str,
     graph: Option<&crate::packages::Graph>,
     package: &str,
+    provider: &dyn SourceProvider,
 ) -> Vec<syntax::Import> {
     let Some(graph) = graph else {
         return Vec::new();
@@ -690,6 +692,11 @@ fn package_namespace_imports(
     };
     let mut imports = BTreeMap::new();
     for namespace in namespaces {
+        let dependency =
+            &graph.packages[&graph.packages[package].dependencies[&namespace.path.text]];
+        let source_root = dependency
+            .directory
+            .join(&dependency.manifest.package.source_root);
         for (index, token) in tokens.iter().enumerate() {
             if token.text != namespace.alias.text {
                 continue;
@@ -707,7 +714,24 @@ fn package_namespace_imports(
             if components.len() < 2 {
                 continue;
             }
-            let module = components[..components.len() - 1]
+            let module_length = (1..components.len())
+                .rev()
+                .find(|&length| {
+                    let module = components[..length]
+                        .iter()
+                        .map(|part| part.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join(".");
+                    if dependency.generated.contains_key(&module) {
+                        return true;
+                    }
+                    let directory = source_root.join(module.replace('.', "/"));
+                    provider
+                        .files(&directory)
+                        .is_ok_and(|files| !files.is_empty())
+                })
+                .unwrap_or(components.len() - 1);
+            let module = components[..module_length]
                 .iter()
                 .map(|part| part.text.as_str())
                 .collect::<Vec<_>>()
@@ -719,12 +743,12 @@ fn package_namespace_imports(
                     path: syntax::Token {
                         text: format!("{}.{}", namespace.path.text, module),
                         offset: token.offset,
-                        end: components[components.len() - 2].end,
+                        end: components[module_length - 1].end,
                     },
                     alias: syntax::Token {
                         text: alias,
                         offset: token.offset,
-                        end: components[components.len() - 2].end,
+                        end: components[module_length - 1].end,
                     },
                 });
         }

@@ -1761,7 +1761,7 @@ fn resolves_locked_package_namespaces_without_root_sources() {
     );
     let app = workspace.write(
         "app/src/main.zeo",
-        "use dep; use remote as external; fn read(value: dep.tools.math.Value) -> i32 { return value.number; } fn main() -> i32 { return read(dep.tools.math.make()) + external.tools.offset.get(); } test \"namespace assertion\" { try dep.testing.expect(true); }",
+        "use dep; use remote as external; fn read(value: dep.tools.math.Value) -> i32 { return value.number; } fn main() -> i32 { return read(dep.tools.math.make()) + dep.tools.math.ready(dep.tools.math.State.Ready) + external.tools.offset.get(); } test \"namespace assertion\" { try dep.testing.expect(true); }",
     );
     workspace.write(
         "dep/package.toml",
@@ -1769,7 +1769,7 @@ fn resolves_locked_package_namespaces_without_root_sources() {
     );
     workspace.write(
         "dep/src/tools/math/math.zeo",
-        "pub struct Value { pub number: i32 } pub fn make() -> Value { return new Value { number: 42 }; } private fn hidden() -> i32 { return 7; }",
+        "pub struct Value { pub number: i32 } pub enum State { Ready } pub fn ready(value: State) -> i32 { match value { State.Ready => { return 1; } } } pub fn make() -> Value { return new Value { number: 42 }; } private fn hidden() -> i32 { return 7; }",
     );
     workspace.write(
         "dep/src/testing/testing.zeo",
@@ -1828,7 +1828,7 @@ fn resolves_locked_package_namespaces_without_root_sources() {
         "{}",
         String::from_utf8_lossy(&build.stderr)
     );
-    assert_eq!(workspace.run().code(), Some(42));
+    assert_eq!(workspace.run().code(), Some(43));
     let test = Command::new(env!("CARGO_BIN_EXE_zeo"))
         .arg("test")
         .arg(&manifest)
