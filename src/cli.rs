@@ -204,6 +204,7 @@ fn run() -> Result<(), diagnostics::Failure> {
         .join(".zeo-packages");
     let mut target = None;
     let mut test_name = None;
+    let mut test_module = None;
     let mut kind = None;
     let mut link_inputs = Vec::new();
     let mut profile_name = String::from("debug");
@@ -264,6 +265,14 @@ fn run() -> Result<(), diagnostics::Failure> {
                 args[index]
                     .to_str()
                     .ok_or("test name must be UTF-8")?
+                    .to_owned(),
+            );
+        } else if args[index] == "--test-module" && index + 1 < args.len() {
+            index += 1;
+            test_module = Some(
+                args[index]
+                    .to_str()
+                    .ok_or("test module must be UTF-8")?
                     .to_owned(),
             );
         } else if (args[index] == "--target" || args[index] == "--profile")
@@ -335,20 +344,39 @@ fn run() -> Result<(), diagnostics::Failure> {
         }) {
             return Err("output must differ from the package lockfile".into());
         }
-        let selected = manifest.target(target.as_deref())?;
-        if kind.is_some_and(|kind| kind != selected.kind) {
+        if test_module.is_some() && (target.is_some() || test_name.is_none() || kind.is_some()) {
+            return Err(
+                "--test-module requires --test-name and cannot combine with --target or --kind"
+                    .into(),
+            );
+        }
+        let selected = if test_module.is_none() {
+            Some(manifest.target(target.as_deref())?)
+        } else {
+            None
+        };
+        if selected.is_some_and(|selected| kind.is_some_and(|kind| kind != selected.kind)) {
             return Err("--kind conflicts with the selected manifest target".into());
         }
         build_steps::prepare(&mut graph, cache.as_ref().unwrap())?;
         native_sources = graph.native_sources()?;
         native_assets = graph.native_assets()?;
         prepared = Some(cache.as_ref().unwrap().project(
-            project::Input::Target(&graph, &selected.root_module),
+            project::Input::Target(
+                &graph,
+                match &test_module {
+                    Some(module) => module,
+                    None => &selected.unwrap().root_module,
+                },
+            ),
             comptime.clone(),
-            selected.kind,
+            selected.map_or(config::ArtifactKind::Executable, |selected| selected.kind),
             test_name.as_deref(),
         )?);
     } else {
+        if test_module.is_some() {
+            return Err("--test-module requires a TOML manifest".into());
+        }
         if locked {
             return Err("--locked requires a TOML manifest".into());
         }

@@ -6,6 +6,7 @@ use std::process::Command;
 
 struct TestCase {
     target: String,
+    module: Option<String>,
     label: String,
     test_name: Option<String>,
     location: PathBuf,
@@ -91,11 +92,27 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
             )?);
         }
     }
+    if target
+        .as_ref()
+        .is_none_or(|wanted| package.targets.contains_key(wanted) && !wanted.starts_with("test_"))
+    {
+        let excluded: Vec<_> = package
+            .targets
+            .iter()
+            .filter(|(name, _)| name.starts_with("test_"))
+            .map(|(_, selected)| selected.root_module.replace('.', "/"))
+            .collect();
+        tests.extend(discover_units(
+            &directory.join(&package.package.source_root),
+            &package.package.name,
+            &excluded,
+        )?);
+    }
     if tests.is_empty() {
         return Err(if let Some(target) = target {
             format!("no executable test target named '{target}'; expected a target named test_*")
         } else {
-            "no test targets found; add [targets.test_name] with kind = 'executable'".into()
+            "no tests found; add a named test to an implementation file or an executable test_* target".into()
         }
         .into());
     }
@@ -128,15 +145,13 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
         let executable =
             output_directory.join(format!("{}{}", project::symbol(&case.label), extension));
         let mut build = Command::new(&compiler);
-        build
-            .arg("build")
-            .arg(&manifest)
-            .arg("-o")
-            .arg(&executable)
-            .arg("--target")
-            .arg(&case.target)
-            .arg("--profile")
-            .arg(&profile);
+        build.arg("build").arg(&manifest).arg("-o").arg(&executable);
+        if let Some(module) = &case.module {
+            build.arg("--test-module").arg(module);
+        } else {
+            build.arg("--target").arg(&case.target);
+        }
+        build.arg("--profile").arg(&profile);
         if let Some(name) = &case.test_name {
             build.arg("--test-name").arg(name);
         }
@@ -243,6 +258,7 @@ fn discover(
                 diagnostics::Label::new(&path, &source, test.offset, None, String::new());
             cases.push(TestCase {
                 target: target.into(),
+                module: None,
                 label: format!("{target}::{}", test.name),
                 test_name: Some(test.name),
                 location: path.clone(),
@@ -258,6 +274,7 @@ fn discover(
             0,
             TestCase {
                 target: target.into(),
+                module: None,
                 label: target.into(),
                 test_name: None,
                 location,
@@ -266,6 +283,90 @@ fn discover(
             },
         );
     }
+    Ok(cases)
+}
+
+fn discover_units(
+    source_root: &Path,
+    package: &str,
+    excluded: &[String],
+) -> Result<Vec<TestCase>, diagnostics::Failure> {
+    let mut pending = vec![source_root.to_path_buf()];
+    let mut cases = Vec::new();
+    let mut names = BTreeMap::new();
+    while let Some(directory) = pending.pop() {
+        let relative = directory.strip_prefix(source_root).unwrap();
+        let module = relative.to_string_lossy().replace('\\', "/");
+        if excluded
+            .iter()
+            .any(|root| module == *root || module.starts_with(&format!("{root}/")))
+        {
+            continue;
+        }
+        if directory != source_root && directory.join("package.toml").is_file() {
+            continue;
+        }
+        let mut entries = std::fs::read_dir(&directory)
+            .map_err(|error| format!("{}: {error}", directory.display()))?
+            .collect::<std::io::Result<Vec<_>>>()
+            .map_err(|error| format!("{}: {error}", directory.display()))?;
+        entries.sort_by_key(|entry| entry.path());
+        for entry in entries {
+            let path = entry.path();
+            if path.is_dir() {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if !name.starts_with('.') && name != "build" && name != "target" {
+                    pending.push(path);
+                }
+                continue;
+            }
+            if path.extension().is_none_or(|extension| extension != "zeo")
+                || path
+                    .file_stem()
+                    .is_some_and(|stem| stem.to_string_lossy().ends_with("_test"))
+            {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path)
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+            let (unit, errors) = syntax::parse_recover(&source);
+            if let Some(error) = errors.into_iter().next() {
+                return Err(diagnostics::Failure::source(error, &path, &source));
+            }
+            let filename = path.file_name().unwrap().to_string_lossy();
+            let stem = path.file_stem().unwrap().to_string_lossy();
+            let module_name = module.replace('/', ".");
+            for test in unit.tests {
+                let label = if module.is_empty() {
+                    format!("{package}::{stem}::{}", test.name)
+                } else {
+                    format!("{}::{stem}::{}", module.replace('/', "::"), test.name)
+                };
+                if let Some(previous) = names.insert(label.clone(), path.clone()) {
+                    return Err(format!(
+                        "duplicate named test '{}' in {} and {}",
+                        test.name,
+                        previous.display(),
+                        path.display()
+                    )
+                    .into());
+                }
+                let position =
+                    diagnostics::Label::new(&path, &source, test.offset, None, String::new());
+                cases.push(TestCase {
+                    target: String::new(),
+                    module: Some(module_name.clone()),
+                    label,
+                    test_name: Some(format!("{filename}::{}", test.name)),
+                    location: path.clone(),
+                    line: position.line,
+                    column: position.column,
+                });
+            }
+        }
+    }
+    cases.sort_by(|left, right| left.label.cmp(&right.label));
     Ok(cases)
 }
 

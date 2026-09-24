@@ -130,17 +130,40 @@ impl Source {
 
 impl Project {
     pub(crate) fn select_test(&mut self, name: &str) -> Result<(), Failure> {
+        let qualified = name
+            .split_once("::")
+            .filter(|(filename, _)| filename.ends_with(".zeo"));
         let matches: Vec<_> = self
             .sources
             .iter()
             .enumerate()
-            .filter(|(_, source)| source.module == self.entry)
+            .filter(|(_, source)| {
+                if qualified.is_some() {
+                    source
+                        .module
+                        .split_once(':')
+                        .map_or("", |(package, _)| package)
+                        == self
+                            .entry
+                            .split_once(':')
+                            .map_or("", |(package, _)| package)
+                } else {
+                    source.module == self.entry
+                }
+            })
             .flat_map(|(file, source)| {
                 source
                     .unit
                     .tests
                     .iter()
-                    .filter(move |test| test.name == name)
+                    .filter(move |test| {
+                        if let Some((filename, test_name)) = qualified {
+                            source.path.file_name().is_some_and(|file| file == filename)
+                                && test.name == test_name
+                        } else {
+                            test.name == name
+                        }
+                    })
                     .map(move |test| (file, test.clone()))
             })
             .collect();
@@ -151,6 +174,8 @@ impl Project {
             )
             .into());
         }
+        let (file, test) = &matches[0];
+        self.entry = self.sources[*file].module.clone();
         for source in &mut self.sources {
             if source.module == self.entry {
                 source
@@ -159,7 +184,6 @@ impl Project {
                     .retain(|function| function.name.text != "main");
             }
         }
-        let (file, test) = &matches[0];
         self.sources[*file]
             .unit
             .functions

@@ -96,6 +96,37 @@ fn analyzes_named_test_bodies_without_a_main_function() {
 }
 
 #[test]
+fn analyzes_named_tests_in_imported_modules() {
+    let workspace = Workspace::new();
+    let root = workspace.0.join("main.zeo");
+    let helper = workspace.0.join("helper/value.zeo");
+    std::fs::create_dir(helper.parent().unwrap()).unwrap();
+    std::fs::write(
+        &root,
+        "use helper as h; fn main() -> i32 { return h.answer(); }",
+    )
+    .unwrap();
+    std::fs::write(
+        &helper,
+        "pub fn answer() -> i32 { return 42; }\ntest \"broken\" { test.expect(42); }",
+    )
+    .unwrap();
+    let result = Session::default()
+        .capture(&root, &Overlays::default())
+        .analyze();
+    assert!(result.diagnostics.render().contains("expected bool"));
+    std::fs::write(
+        &helper,
+        "pub fn answer() -> i32 { return 42; }\ntest \"good\" { test.expect(true); }",
+    )
+    .unwrap();
+    let result = Session::default()
+        .capture(&root, &Overlays::default())
+        .analyze();
+    assert!(result.is_complete(), "{}", result.diagnostics.render());
+}
+
+#[test]
 fn cancelled_snapshot_stops_analysis_without_affecting_another_session() {
     let workspace = Workspace::new();
     let path = workspace.0.join("main.zeo");

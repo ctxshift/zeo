@@ -197,3 +197,89 @@ fn check_reports_errors_inside_named_tests() {
     assert!(stderr.contains("expected bool, found"), "{stderr}");
     assert!(stderr.contains("main.zeo:1:"), "{stderr}");
 }
+
+#[test]
+fn discovers_unit_tests_in_implementation_files() {
+    let trial = Trial::new();
+    std::fs::write(
+        trial.0.join("src/app/main.zeo"),
+        "private fn answer() -> i32 { return 42; }\n\
+         fn main() -> i32 { return answer(); }\n\
+         test \"calls private helper\" { test.expect(answer() == 42); }\n",
+    )
+    .unwrap();
+    let listed = trial.run(&["test", "--list"]);
+    assert!(
+        listed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&listed.stderr)
+    );
+    let listing = String::from_utf8_lossy(&listed.stdout);
+    assert!(
+        listing.contains("app::main::calls private helper"),
+        "{listing}"
+    );
+    let result = trial.run(&["test", "--filter", "calls private helper"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed; 0 failed"));
+    let build = trial.run(&[
+        "build",
+        "package.toml",
+        "-o",
+        "build/app",
+        "--target",
+        "app",
+    ]);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+}
+
+#[test]
+fn discovers_tests_in_imported_modules_and_checks_their_bodies() {
+    let trial = Trial::new();
+    std::fs::write(
+        trial.0.join("src/app/main.zeo"),
+        "use app.math as math;\nfn main() -> i32 { return math.answer(); }\n",
+    )
+    .unwrap();
+    let module = trial.0.join("src/app/math/answer.zeo");
+    std::fs::write(
+        &module,
+        "pub fn answer() -> i32 { return 42; }\n\
+         private fn secret() -> i32 { return 7; }\n\
+         test \"private imported module\" { test.expect(secret() == 7); }\n",
+    )
+    .unwrap();
+    let listed = trial.run(&["test", "--list"]);
+    assert!(
+        listed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&listed.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&listed.stdout)
+            .contains("app::math::answer::private imported module")
+    );
+    let result = trial.run(&["test", "--filter", "private imported module"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    std::fs::write(
+        module,
+        "pub fn answer() -> i32 { return 42; }\n\
+         test \"bad body\" { test.expect(42); }\n",
+    )
+    .unwrap();
+    let checked = trial.run(&["check", "package.toml", "--target", "app"]);
+    assert!(!checked.status.success());
+    assert!(String::from_utf8_lossy(&checked.stderr).contains("expected bool, found"));
+}

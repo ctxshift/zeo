@@ -27,8 +27,8 @@ duplicate candidate names, and duplicate qualified test names are errors with
 both relevant source locations when available. A test source cannot pair to a
 generated or dependency-owned source.
 
-`zeo test` discovers unit tests in distinct local source files reachable from
-the package's ordinary targets. Shared modules are discovered once. Test names
+`zeo test` discovers unit tests in distinct local source files beneath the
+package source root, excluding integration target modules. Test names
 include the package, module, source, and declaration name, so filters and
 listings identify one case even when several targets import the same module.
 `zeo check` and editor analysis validate test bodies in their test context.

@@ -124,12 +124,29 @@ fn check_named_tests(project: &project::Project) -> Result<(), diagnostics::Fail
     let names: Vec<_> = project
         .sources
         .iter()
-        .filter(|source| source.module == project.entry)
-        .flat_map(|source| source.unit.tests.iter().map(|test| test.name.clone()))
+        .filter(|source| {
+            source
+                .module
+                .split_once(':')
+                .map_or("", |(package, _)| package)
+                == project
+                    .entry
+                    .split_once(':')
+                    .map_or("", |(package, _)| package)
+        })
+        .flat_map(|source| {
+            let filename = source.path.file_name().unwrap().to_string_lossy();
+            source
+                .unit
+                .tests
+                .iter()
+                .map(move |test| format!("{filename}::{}", test.name))
+        })
         .collect();
     for name in names {
         let mut selected = project.clone();
         selected.select_test(&name)?;
+        selected.kind = config::ArtifactKind::Executable;
         check::check(&selected)?;
     }
     Ok(())
