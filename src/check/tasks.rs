@@ -66,7 +66,7 @@ impl Checker<'_> {
             ));
         }
         if let E::Call(callee, args) = &inner.kind
-            && callee.token.text == "cpu.join"
+            && self.intrinsic_name(&callee.token.text) == "cpu.join"
             && crate::aggregate::Types::builtin_generic(self.project, self.file, "cpu")
             && self
                 .lookup(&Token {
@@ -78,7 +78,7 @@ impl Checker<'_> {
             return self.cpu_operation("join", args, token, true);
         }
         if let E::Call(callee, args) = &inner.kind
-            && callee.token.text == "task.scoped"
+            && self.intrinsic_name(&callee.token.text) == "task.scoped"
             && crate::aggregate::Types::builtin_generic(self.project, self.file, "task")
             && self
                 .lookup(&Token {
@@ -90,7 +90,7 @@ impl Checker<'_> {
             return self.scoped_tasks(args, token);
         }
         if let E::Call(callee, args) = &inner.kind
-            && callee.token.text == "task.suspend"
+            && self.intrinsic_name(&callee.token.text) == "task.suspend"
             && args.is_empty()
             && crate::aggregate::Types::builtin_generic(self.project, self.file, "task")
             && self

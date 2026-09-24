@@ -22,6 +22,7 @@ mod identity;
 mod init;
 mod interior;
 mod interop;
+mod intrinsics;
 pub mod lsp;
 mod memory;
 mod metrics;

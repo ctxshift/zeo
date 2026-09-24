@@ -671,6 +671,11 @@ impl Project {
                     graph.and_then(|graph| graph.packages[package].dependencies.get(first));
                 let (import_package, import_module) = if let Some(dependency) = dependency {
                     (dependency.as_str(), rest)
+                } else if graph.is_none() && name == "std" {
+                    self.sources[file]
+                        .imports
+                        .insert(alias, "builtin:std".into());
+                    continue;
                 } else if graph.is_some_and(|graph| {
                     graph.packages[package]
                         .manifest
@@ -762,6 +767,12 @@ fn package_namespace_imports(
                 components.push(&tokens[cursor]);
             }
             if components.len() < 2 {
+                continue;
+            }
+            if crate::intrinsics::is_builtin_path(&format!(
+                "{}.{}",
+                components[0].text, components[1].text
+            )) {
                 continue;
             }
             let module_length = (1..components.len())

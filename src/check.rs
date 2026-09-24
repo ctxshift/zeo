@@ -828,6 +828,9 @@ fn check_expanded_collect(
 }
 
 impl Checker<'_> {
+    fn intrinsic_name<'a>(&self, name: &'a str) -> &'a str {
+        crate::intrinsics::qualified(name, &self.project.sources[self.file].imports).unwrap_or(name)
+    }
     fn require(&self, actual: Type, expected: Type, span: std::ops::Range<usize>) -> Result<()> {
         if actual == expected {
             Ok(())
@@ -1554,8 +1557,9 @@ impl Checker<'_> {
                 .get(&callee.token.text)
                 .map(|signature| signature.task.unwrap_or(signature.result))
                 .or_else(|| {
-                    if self.numeric_builtins && callee.token.text.starts_with("num.") {
-                        let name = &callee.token.text[4..];
+                    let intrinsic = self.intrinsic_name(&callee.token.text);
+                    if self.numeric_builtins && intrinsic.starts_with("num.") {
+                        let name = &intrinsic[4..];
                         if let Some(mode) = Mode::parse(name) {
                             let target = Number::from_type(
                                 Type::parse(
@@ -1629,7 +1633,8 @@ impl Checker<'_> {
         self.complete_expression(value);
         let offset = value.token.offset;
         if let E::Call(callee, arguments) = &value.kind {
-            if let Some(operation) = callee.token.text.strip_prefix("text.")
+            let intrinsic = self.intrinsic_name(&callee.token.text);
+            if let Some(operation) = intrinsic.strip_prefix("text.")
                 && crate::aggregate::Types::builtin_generic(self.project, self.file, "text")
                 && self
                     .lookup(&Token {
@@ -1641,7 +1646,7 @@ impl Checker<'_> {
                 return self.text_operation(operation, arguments, &callee.token);
             }
 
-            if let Some((namespace, operation)) = callee.token.text.split_once('.')
+            if let Some((namespace, operation)) = intrinsic.split_once('.')
                 && matches!(namespace, "atomic" | "cell")
                 && crate::aggregate::Types::builtin_generic(self.project, self.file, namespace)
                 && self
@@ -1662,7 +1667,7 @@ impl Checker<'_> {
                     &callee.token,
                 );
             }
-            if let Some(operation) = callee.token.text.strip_prefix("cpu.")
+            if let Some(operation) = intrinsic.strip_prefix("cpu.")
                 && crate::aggregate::Types::builtin_generic(self.project, self.file, "cpu")
                 && self
                     .lookup(&Token {
@@ -1673,7 +1678,7 @@ impl Checker<'_> {
             {
                 return self.cpu_operation(operation, arguments, &callee.token, false);
             }
-            if let Some(operation) = callee.token.text.strip_prefix("thread.")
+            if let Some(operation) = intrinsic.strip_prefix("thread.")
                 && crate::aggregate::Types::builtin_generic(self.project, self.file, "thread")
                 && self
                     .lookup(&Token {
@@ -1684,7 +1689,7 @@ impl Checker<'_> {
             {
                 return self.permission(operation, arguments, &callee.token);
             }
-            if let Some(operation) = callee.token.text.strip_prefix("cancel.")
+            if let Some(operation) = intrinsic.strip_prefix("cancel.")
                 && crate::aggregate::Types::builtin_generic(self.project, self.file, "cancel")
                 && self
                     .lookup(&Token {
@@ -1696,7 +1701,7 @@ impl Checker<'_> {
                 return self.cancellation_operation(operation, arguments, &callee.token);
             }
 
-            if let Some(operation) = callee.token.text.strip_prefix("task.")
+            if let Some(operation) = intrinsic.strip_prefix("task.")
                 && crate::aggregate::Types::builtin_generic(self.project, self.file, "task")
                 && self
                     .lookup(&Token {
@@ -1717,7 +1722,7 @@ impl Checker<'_> {
                     arguments,
                 );
             }
-            if callee.token.text == "closure.call" {
+            if intrinsic == "closure.call" {
                 return self.call_closure(arguments, &callee.token);
             }
 
@@ -1730,7 +1735,7 @@ impl Checker<'_> {
                     arguments,
                 );
             }
-            if let Some(operation) = callee.token.text.strip_prefix("view.")
+            if let Some(operation) = intrinsic.strip_prefix("view.")
                 && crate::aggregate::Types::builtin_generic(self.project, self.file, "view")
                 && self
                     .lookup(&Token {
@@ -1750,19 +1755,17 @@ impl Checker<'_> {
                     arguments,
                 );
             }
-            if callee.token.text == "comptime.pointer_bits"
-                || callee.token.text.starts_with("comptime.input.")
-            {
+            if intrinsic == "comptime.pointer_bits" || intrinsic.starts_with("comptime.input.") {
                 if !arguments.is_empty() {
                     return Err(Diagnostic::new(
                         offset,
                         "comptime property expects no arguments",
                     ));
                 }
-                let text = if callee.token.text == "comptime.pointer_bits" {
+                let text = if intrinsic == "comptime.pointer_bits" {
                     self.project.settings.pointer_bits.to_string()
                 } else {
-                    let name = &callee.token.text[15..];
+                    let name = &intrinsic[15..];
                     self.project.settings.inputs.get(name).ok_or_else(|| Diagnostic::new(offset, format!("undeclared comptime input '{name}'; declare it with --comptime-input NAME=FILE")))?.trim().to_owned()
                 };
                 return self.expression_with(
@@ -1776,7 +1779,7 @@ impl Checker<'_> {
                     expected,
                 );
             }
-            if callee.token.text == "comptime.eval" {
+            if intrinsic == "comptime.eval" {
                 if arguments.len() != 1 {
                     return Err(Diagnostic::new(
                         offset,
@@ -1797,16 +1800,17 @@ impl Checker<'_> {
             }
         }
         if let E::Call(callee, arguments) = &value.kind {
-            if let Some(name) = callee.token.text.strip_prefix("arena.") {
+            let intrinsic = self.intrinsic_name(&callee.token.text);
+            if let Some(name) = intrinsic.strip_prefix("arena.") {
                 return self.region_operation(true, name, arguments, &value.token);
             }
-            if let Some(name) = callee.token.text.strip_prefix("region.") {
+            if let Some(name) = intrinsic.strip_prefix("region.") {
                 return self.region_operation(false, name, arguments, &value.token);
             }
-            if let Some(name) = callee.token.text.strip_prefix("mem.") {
+            if let Some(name) = intrinsic.strip_prefix("mem.") {
                 return self.memory_operation(name, arguments, &value.token);
             }
-            if let Some(name) = callee.token.text.strip_prefix("storage.") {
+            if let Some(name) = intrinsic.strip_prefix("storage.") {
                 return self.vector_operation(name, arguments, &value.token, expected);
             }
         }
@@ -2195,6 +2199,7 @@ impl Checker<'_> {
                 )
             }
             E::Call(callee, arguments) => {
+                let intrinsic = self.intrinsic_name(&callee.token.text);
                 if !matches!(callee.kind, E::Name)
                     || self
                         .lookup(&Token {
@@ -2209,23 +2214,23 @@ impl Checker<'_> {
                             .end(callee.token.end),
                     );
                 }
-                if callee.token.text == "test.expect"
+                if intrinsic == "test.expect"
                     && !self.project.sources[self.file].imports.contains_key("test")
                 {
                     return self.test_expect(arguments, &callee.token);
                 }
                 if self.numeric_builtins
-                    && let Some(name) = callee.token.text.strip_prefix("num.")
+                    && let Some(name) = intrinsic.strip_prefix("num.")
                 {
                     return self.numeric(name, arguments, expected, &callee.token);
                 }
                 if crate::aggregate::Types::builtin_generic(self.project, self.file, "ffi")
-                    && callee.token.text == "ffi.callback"
+                    && intrinsic == "ffi.callback"
                 {
                     return self.callback(arguments, &callee.token);
                 }
                 if crate::aggregate::Types::builtin_generic(self.project, self.file, "ownership")
-                    && let Some(name) = callee.token.text.strip_prefix("ownership.")
+                    && let Some(name) = intrinsic.strip_prefix("ownership.")
                 {
                     return self.ownership_operation(name, arguments, &callee.token);
                 }

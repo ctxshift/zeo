@@ -1871,7 +1871,7 @@ fn resolves_explicit_self_package_namespace() {
     );
     workspace.write(
         "src/app/main.zeo",
-        "use core; fn main() -> i32 { return core.testing.answer(); }",
+        "use core; fn main() -> i32 { const data = b\"X\"; if core.mem.len(data) == 1 { return core.testing.answer(); } return 0; }",
     );
     workspace.write(
         "src/testing/testing.zeo",
@@ -1894,6 +1894,21 @@ fn resolves_explicit_self_package_namespace() {
         .arg(workspace.executable())
         .output()
         .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run().code(), Some(42));
+}
+
+#[test]
+fn source_files_can_import_qualified_std_intrinsics() {
+    let workspace = Workspace::new();
+    let source = workspace.source(
+        "use std; fn main() -> i32 { const data = b\"X\"; if std.mem.len(data) == 1 { return 42; } return 0; }",
+    );
+    let build = workspace.build(&source);
     assert!(
         build.status.success(),
         "{}",
