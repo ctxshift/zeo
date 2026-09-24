@@ -102,3 +102,20 @@ fn preserves_crlf_and_comments_in_a_direct_file() {
         "/* keep block */\r\nfn main() -> i32 {\r\n    return 0;\r\n}\r\n"
     );
 }
+
+#[test]
+fn formats_named_test_declarations() {
+    let trial = Trial::new();
+    let source = trial.0.join("named.zeo");
+    std::fs::write(&source, "test \"one\" {\n\ttest.expect(true);  \n}\n").unwrap();
+    let result = trial.zeo(&["fmt", "named.zeo"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(source).unwrap(),
+        "test \"one\" {\n    test.expect(true);\n}\n"
+    );
+}

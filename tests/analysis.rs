@@ -79,6 +79,23 @@ fn analyzes_a_saved_file_without_native_tools_or_build_artifacts() {
 }
 
 #[test]
+fn analyzes_named_test_bodies_without_a_main_function() {
+    let workspace = Workspace::new();
+    let path = workspace.0.join("main.zeo");
+    std::fs::write(&path, "test \"broken\" { test.expect(1); }\n").unwrap();
+    let result = Session::default()
+        .capture(&path, &Overlays::default())
+        .analyze();
+    assert!(result.diagnostics.render().contains("expected bool"));
+    assert!(result.declarations.iter().any(|item| item.name == "broken"));
+    std::fs::write(&path, "test \"good\" { test.expect(true); }\n").unwrap();
+    let result = Session::default()
+        .capture(&path, &Overlays::default())
+        .analyze();
+    assert!(result.is_complete(), "{}", result.diagnostics.render());
+}
+
+#[test]
 fn cancelled_snapshot_stops_analysis_without_affecting_another_session() {
     let workspace = Workspace::new();
     let path = workspace.0.join("main.zeo");

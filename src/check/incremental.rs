@@ -679,6 +679,7 @@ fn expression(value: &Expression, comptime: bool, visit: &mut impl FnMut(usize, 
             }
         }
         E::Variant(_, Some(value)) => expression(value, comptime, visit),
+        E::TestExpect(value, _) => expression(value, comptime, visit),
         E::Try(value, _, cleanup) => {
             expression(value, comptime, visit);
             statements(cleanup, comptime, visit);

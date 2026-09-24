@@ -53,6 +53,12 @@ test('declarations, generics, lifetimes, and primitive widths', () => {
   }
 });
 
+test('named declarations and assertion helpers', () => {
+  expectScope('test "checks path" { test.expect(true); }', 'test', 'storage.type.function.zeo');
+  expectScope('test "checks path" { test.expect(true); }', '"checks path"', 'entity.name.function.zeo');
+  expectScope('test.expect(true)', 'test', 'support.other.namespace.zeo');
+});
+
 test('schemas, generated functions, and generic calls', () => {
   expectScope('schema Shape = reflect.fields(Source);', 'Shape', 'entity.name.type.zeo');
   expectScope('comptime struct Packet = reflect.record(Shape);', 'Packet', 'entity.name.type.zeo');

@@ -9,6 +9,10 @@
       "captures": { "1": { "name": "storage.type.function.zeo" }, "3": { "name": "entity.name.function.zeo" } }
     },
     {
+      "match": "\\b(test)(\\s+)(\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\")",
+      "captures": { "1": { "name": "storage.type.function.zeo" }, "3": { "name": "entity.name.function.zeo" } }
+    },
+    {
       "match": "\\b(struct|enum|interface|type|schema)(\\s+)([A-Za-z_][A-Za-z0-9_]*)",
       "captures": { "1": { "name": "storage.type.zeo" }, "3": { "name": "entity.name.type.zeo" } }
     },
@@ -21,7 +25,7 @@
     { "name": "storage.modifier.zeo", "match": "\\b(?:pub|private|mut|resource|comptime|unsafe|async|portable|local|extern|export|repr|ref|dyn|own|closure)\\b" },
     { "name": "keyword.control.zeo", "match": "\\b(?:return|if|else|while|break|continue|for|in|match|defer|errdefer|move|try|await|yield|new|use|as|where)\\b" },
     { "name": "variable.language.zeo", "match": "\\bSelf\\b" },
-    { "name": "support.other.namespace.zeo", "match": "\\b(?:num|mem|text|arena|region|ownership|reflect|ffi|view|task|cancel|thread|atomic|cell|cpu)(?=\\s*\\.)" },
+    { "name": "support.other.namespace.zeo", "match": "\\b(?:num|mem|text|arena|region|ownership|reflect|ffi|view|task|test|cancel|thread|atomic|cell|cpu)(?=\\s*\\.)" },
     { "name": "entity.name.function.call.zeo", "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*(?:\\(|::\\s*<))" },
     { "name": "keyword.operator.zeo", "match": "->|=>|==|!=|<=|>=|&&|\\|\\||<<|>>|[=+*/%~&|^!<>-]" },
     { "name": "punctuation.section.zeo", "match": "[{}()\\[\\]]" },

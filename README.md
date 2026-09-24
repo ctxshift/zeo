@@ -192,9 +192,12 @@ For package tests, add executable targets named `test_*`. A target module may
 contain named declarations such as `test "parses an empty path" { ... }` without
 a `main` function. Each declaration runs independently; reaching its closing
 brace succeeds, and `return` with a nonzero integer fails. Test bodies are
-excluded from ordinary builds. Legacy test targets with `fn main() -> i32`
-continue to run. `zeo test package.toml --list` shows discovered cases;
-`--target NAME` selects a target, `--filter TEXT` selects matching case names,
+excluded from ordinary builds. `test.expect(condition)` fails the selected test
+with its assertion location when the condition is false. `zeo check` and editor
+diagnostics check named test bodies even when the target has no `main` function.
+Legacy test targets with `fn main() -> i32` continue to run.
+`zeo test package.toml --list` shows discovered cases; `--target NAME` selects
+a target, `--filter TEXT` selects matching case names,
 and `--profile iteration` selects optimized builds. Test executables and their
 cache live under `build/tests/`. A compile failure never runs an older test
 executable. Runtime failures point to the named declaration or legacy `main`;

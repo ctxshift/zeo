@@ -70,7 +70,10 @@ pub(crate) fn run(
         for selected in targets {
             let mut project = project::Project::target(&graph, &selected.root_module)?;
             project.kind = selected.kind;
-            check::check(&project)?;
+            if !has_named_tests_without_main(&project) {
+                check::check(&project)?;
+            }
+            check_named_tests(&project)?;
             if command == "lint" {
                 collect_warnings(&project, &mut seen, &mut warnings);
             }
@@ -80,7 +83,10 @@ pub(crate) fn run(
             return Err("--locked and --target require a TOML manifest".into());
         }
         let project = project::Project::load(source)?;
-        check::check(&project)?;
+        if !has_named_tests_without_main(&project) {
+            check::check(&project)?;
+        }
+        check_named_tests(&project)?;
         if command == "lint" {
             collect_warnings(&project, &mut seen, &mut warnings);
         }
@@ -94,6 +100,37 @@ pub(crate) fn run(
         } else {
             eprintln!("{}", warnings.render());
         }
+    }
+    Ok(())
+}
+
+fn has_named_tests_without_main(project: &project::Project) -> bool {
+    let mut sources = project
+        .sources
+        .iter()
+        .filter(|source| source.module == project.entry);
+    let has_tests = sources.clone().any(|source| !source.unit.tests.is_empty());
+    let has_main = sources.any(|source| {
+        source
+            .unit
+            .functions
+            .iter()
+            .any(|function| function.name.text == "main")
+    });
+    has_tests && !has_main
+}
+
+fn check_named_tests(project: &project::Project) -> Result<(), diagnostics::Failure> {
+    let names: Vec<_> = project
+        .sources
+        .iter()
+        .filter(|source| source.module == project.entry)
+        .flat_map(|source| source.unit.tests.iter().map(|test| test.name.clone()))
+        .collect();
+    for name in names {
+        let mut selected = project.clone();
+        selected.select_test(&name)?;
+        check::check(&selected)?;
     }
     Ok(())
 }

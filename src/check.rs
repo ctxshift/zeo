@@ -207,6 +207,7 @@ pub enum ExpressionKind {
     Binary(String, Box<Expression>, Box<Expression>),
     Call(usize, Vec<Expression>),
     Numeric(String, Vec<Expression>),
+    TestExpect(Box<Expression>, String),
     Convert(crate::arithmetic::convert::Mode, Number, Box<Expression>),
     ConvertedLiteral(crate::arithmetic::convert::Mode, Box<Expression>, bool),
     Assign(Box<Expression>, Box<Expression>),
@@ -1335,6 +1336,28 @@ impl Checker<'_> {
         Ok(checked)
     }
 
+    fn test_expect(
+        &mut self,
+        arguments: &[syntax::Expression],
+        token: &Token,
+    ) -> Result<Expression> {
+        if arguments.len() != 1 {
+            return Err(Diagnostic::new(
+                token.offset,
+                format!("expected 1 argument, found {}", arguments.len()),
+            ));
+        }
+        let condition = self.condition(&arguments[0])?;
+        let label = self.project.sources[self.file].label(token.offset, "assertion failed");
+        Ok(Expression {
+            ty: Type::Void,
+            kind: ExpressionKind::TestExpect(
+                Box::new(condition),
+                format!("{}:{}:{}", label.path, label.line, label.column),
+            ),
+        })
+    }
+
     fn expression(&mut self, value: &syntax::Expression) -> Result<Expression> {
         self.expression_with(value, None)
     }
@@ -2046,6 +2069,11 @@ impl Checker<'_> {
                         Diagnostic::new(callee.token.offset, "expected a function name")
                             .end(callee.token.end),
                     );
+                }
+                if callee.token.text == "test.expect"
+                    && !self.project.sources[self.file].imports.contains_key("test")
+                {
+                    return self.test_expect(arguments, &callee.token);
                 }
                 if self.numeric_builtins
                     && let Some(name) = callee.token.text.strip_prefix("num.")

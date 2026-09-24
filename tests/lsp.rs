@@ -559,7 +559,7 @@ fn multi_target_manifest_selects_open_document_target() {
     project.write("src/app/main.zeo", "fn main() -> i32 { return 0; }");
     project.write(
         "src/tests/app/main.zeo",
-        "fn main() -> i32 { return true; }",
+        "test \"bad type\" { test.expect(1); }",
     );
     let uri = project.uri("src/app/main.zeo");
     let mut client = Client::new();
@@ -571,11 +571,11 @@ fn multi_target_manifest_selects_open_document_target() {
     let test_uri = project.uri("src/tests/app/main.zeo");
     client.notify(
         "textDocument/didOpen",
-        json!({"textDocument":{"uri":test_uri,"version":1,"text":"fn main() -> i32 { return true; }"}}),
+        json!({"textDocument":{"uri":test_uri,"version":1,"text":"test \"bad type\" { test.expect(1); }"}}),
     );
     let diagnostics = client.diagnostics(&test_uri, 1);
     assert!(
-        diagnostics.to_string().contains("expected i32, found bool"),
+        diagnostics.to_string().contains("expected bool, found"),
         "{diagnostics}"
     );
     client.shutdown();

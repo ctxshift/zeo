@@ -138,6 +138,7 @@ fn expression_contains_comptime(value: &Expression) -> bool {
         | E::Borrow(value)
         | E::Deref(value)
         | E::Discard(value)
+        | E::TestExpect(value, _)
         | E::Reference(value, _) => expression_contains_comptime(value),
         E::View { data, .. } | E::OwnView { data, .. } => expression_contains_comptime(data),
         E::ClosureCall {

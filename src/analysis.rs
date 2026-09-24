@@ -478,6 +478,16 @@ impl Snapshot {
                 for item in &source.unit.functions {
                     add(&item.name, DeclarationKind::Function);
                 }
+                for item in &source.unit.tests {
+                    add(
+                        &crate::syntax::Token {
+                            text: item.name.clone(),
+                            offset: item.offset,
+                            end: item.offset + item.name.len() + 2,
+                        },
+                        DeclarationKind::Function,
+                    );
+                }
                 for item in &source.unit.records {
                     add(&item.name, DeclarationKind::Record);
                 }
@@ -499,14 +509,36 @@ impl Snapshot {
             }
             if diagnostics.diagnostics.is_empty() {
                 let mut signatures = Vec::new();
-                match check::analyze(&project, Some(&mut signatures)) {
-                    Ok(checked) => {
+                let only_named_tests = project
+                    .sources
+                    .iter()
+                    .filter(|source| source.module == project.entry)
+                    .any(|source| !source.unit.tests.is_empty())
+                    && !project
+                        .sources
+                        .iter()
+                        .filter(|source| source.module == project.entry)
+                        .any(|source| {
+                            source
+                                .unit
+                                .functions
+                                .iter()
+                                .any(|function| function.name.text == "main")
+                        });
+                let ordinary = if only_named_tests {
+                    None
+                } else {
+                    Some(check::analyze(&project, Some(&mut signatures)))
+                };
+                match ordinary {
+                    None => {}
+                    Some(Ok(checked)) => {
                         program = Some(checked);
                         for declaration in &mut declarations {
                             declaration.checked = true;
                         }
                     }
-                    Err(failure) => diagnostics = failure,
+                    Some(Err(failure)) => diagnostics = failure,
                 }
                 for signature in signatures {
                     let token = project.source_token(signature.file, signature.offset);
@@ -531,6 +563,30 @@ impl Snapshot {
                             parameters: signature.parameters,
                             result: signature.result,
                         });
+                    }
+                }
+                let tests: Vec<_> = project
+                    .sources
+                    .iter()
+                    .filter(|source| source.module == project.entry)
+                    .flat_map(|source| source.unit.tests.iter().map(|test| test.name.clone()))
+                    .collect();
+                for name in tests {
+                    let mut selected = project.clone();
+                    selected.symbols = None;
+                    match selected
+                        .select_test(&name)
+                        .and_then(|()| check::check(&selected))
+                    {
+                        Ok(checked) => {
+                            if program.is_none() {
+                                program = Some(checked);
+                            }
+                            for declaration in &mut declarations {
+                                declaration.checked = true;
+                            }
+                        }
+                        Err(error) => diagnostics.append(error),
                     }
                 }
             }

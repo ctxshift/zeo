@@ -185,6 +185,7 @@ fn expression<'a>(value: &'a Expression, visit: &mut impl FnMut(Event<'a>)) {
         | E::Not(value)
         | E::Reference(value, _)
         | E::Discard(value)
+        | E::TestExpect(value, _)
         | E::Unary(_, value)
         | E::Repeat(value, _)
         | E::Field(value, _)

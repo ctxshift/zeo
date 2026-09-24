@@ -44,6 +44,7 @@ struct Features {
     conversions: bool,
     aggregates: std::collections::BTreeSet<crate::aggregate::Key>,
     bounds: bool,
+    assertions: bool,
 }
 impl Features {
     fn observe(&mut self, ty: Type) {
@@ -324,6 +325,7 @@ pub fn emit(
         }
         if features.floating { emitter.output.push_str(crate::arithmetic::float::helpers()); }
         if features.conversions { emitter.output.push_str(crate::arithmetic::convert::helpers()); if features.floating { emitter.output.push_str(crate::arithmetic::convert::float_helpers()); } }
+        if features.assertions { emitter.line("#include <stdio.h>\n#include <stdlib.h>"); }
         if features.bounds && runtime_checks { emitter.line("static inline void zeo_bounds_failure(void) { fputs(\"Zeo panic: array index out of bounds\\n\", stderr); fflush(stderr); _Exit(101); }"); }
         if features.atomic { emitter.output.push_str(include_str!("runtime/atomic.c")); }
         if features.threads { emitter.output.push_str(include_str!("runtime/cpu.c")); }
@@ -494,6 +496,10 @@ fn collect_expression(
         }
         E::String(_) => {
             features.memory = true;
+        }
+        E::TestExpect(value, _) => {
+            features.assertions = true;
+            collect_expression(value, calls, features);
         }
         E::SliceIndex(base, index) => {
             features.memory = true;
@@ -1224,6 +1230,19 @@ impl Emitter<'_> {
                 } else {
                     self.temporary(expression.ty, &call)
                 }
+            }
+            E::TestExpect(condition, location) => {
+                let value = self.expression(condition);
+                let value = self.temporary(condition.ty, &value);
+                let message = format!("Zeo test assertion failed at {location}\n");
+                let encoded: String = message
+                    .bytes()
+                    .map(|byte| format!("\\{byte:03o}"))
+                    .collect();
+                self.line(&format!(
+                    "if (!{value}) {{ fputs(\"{encoded}\", stderr); fflush(stderr); _Exit(101); }}"
+                ));
+                String::new()
             }
             E::ConvertedLiteral(mode, value, error) => {
                 let number = crate::arithmetic::convert::Number::from_type(value.ty).unwrap();
