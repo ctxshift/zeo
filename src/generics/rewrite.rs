@@ -232,12 +232,13 @@ impl Expansion {
                 ));
             }
             E::Record(name, fields) => {
-                if env.types.contains_key(&name.text) {
+                if env.types.contains_key(&name.token.text) {
                     return Err(Diagnostic::new(
-                        name.offset,
+                        name.token.offset,
                         "ordinary generics cannot construct unknown fields",
                     ));
                 }
+                ty(name, env, &self.project, file);
                 for (_, field) in fields {
                     self.expression(file, field, env)?;
                 }

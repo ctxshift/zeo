@@ -4,7 +4,7 @@ impl Checker<'_> {
     fn receiver_type(&mut self, expression: &syntax::Expression) -> Option<Type> {
         let ty = match &expression.kind {
             E::Borrow { inner, .. } | E::Move(inner) => return self.receiver_type(inner),
-            E::Record(name, _) => self.types.named(self.project, self.file, name).ok()?,
+            E::Record(name, _) => self.types.resolve(self.project, self.file, name).ok()?,
             E::Call(callee, _) if self.member(callee).is_some() => {
                 let (receiver, name) = self.member(callee)?;
                 let receiver = self.receiver_type(&receiver)?;

@@ -106,6 +106,7 @@ pub struct Record {
     pub local: bool,
     pub representation: Option<Representation>,
     pub name: Token,
+    pub generics: Vec<Token>,
     pub visibility: Visibility,
     pub fields: Vec<(Token, TypeExpr, Visibility)>,
     pub resource: bool,
@@ -126,6 +127,7 @@ pub struct Representation {
 #[derive(Clone, serde::Serialize)]
 pub struct Enumeration {
     pub name: Token,
+    pub generics: Vec<Token>,
     pub visibility: Visibility,
     pub variants: Vec<(Token, Payload)>,
 }
@@ -266,7 +268,7 @@ pub enum ExpressionKind {
     Call(Box<Expression>, Vec<Expression>),
     Specialize(Box<Expression>, Vec<GenericArgument>),
     Assign(Box<Expression>, Box<Expression>),
-    Record(Token, Vec<(Token, Expression)>),
+    Record(TypeExpr, Vec<(Token, Expression)>),
     Tuple(Vec<Expression>),
     Array(Vec<Expression>),
     Repeat(Box<Expression>, Token),
@@ -491,11 +493,13 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                     parser.take();
                 }
                 let name = parser.name()?;
+                let generics = parser.type_parameters()?;
                 let fields = parser.fields()?;
                 records.push(Record {
                     local,
                     representation,
                     name,
+                    generics,
                     visibility,
                     fields,
                     resource,
@@ -511,6 +515,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
             if parser.at("enum") {
                 parser.take();
                 let name = parser.name()?;
+                let generics = parser.type_parameters()?;
                 parser.expect("{")?;
                 let mut variants = Vec::new();
                 while !parser.at("}") {
@@ -539,6 +544,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                 parser.expect("}")?;
                 enumerations.push(Enumeration {
                     name,
+                    generics,
                     visibility,
                     variants,
                 });
@@ -1080,6 +1086,30 @@ impl Parser {
         self.expect("}")?;
         Ok(fields)
     }
+    fn type_parameters(&mut self) -> Result<Vec<Token>> {
+        if !self.at("<") {
+            return Ok(Vec::new());
+        }
+        self.take();
+        let mut parameters: Vec<Token> = Vec::new();
+        loop {
+            let parameter = self.name()?;
+            if parameters.iter().any(|old| old.text == parameter.text) {
+                return Err(Diagnostic::new(
+                    parameter.offset,
+                    "duplicate type parameter",
+                ));
+            }
+            parameters.push(parameter);
+            if self.at(">") {
+                break;
+            }
+            self.expect(",")?;
+        }
+        self.expect(">")?;
+        Ok(parameters)
+    }
+
     fn type_expr(&mut self) -> Result<TypeExpr> {
         let mut token = self.tokens[self.index].clone();
         if token.text.starts_with(|c: char| c.is_ascii_digit()) {
@@ -1522,7 +1552,7 @@ impl Parser {
                 kind: ExpressionKind::Deref(Box::new(self.prefix()?)),
             },
             "new" => {
-                let name = self.path()?;
+                let name = self.type_expr()?;
                 self.expect("{")?;
                 let mut fields = Vec::new();
                 while !self.at("}") {

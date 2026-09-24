@@ -124,6 +124,72 @@ impl Declaration<'_> {
     }
 }
 
+fn specialize_type(expression: &TypeExpr, bindings: &[(&str, Type)]) -> TypeExpr {
+    let mut expression = expression.clone();
+    if let Some((_, ty)) = bindings.iter().find(|(name, _)| {
+        matches!(expression.kind, TypeKind::Name) && *name == expression.token.text
+    }) {
+        expression.kind = TypeKind::Resolved(*ty);
+        return expression;
+    }
+    expression.kind = match expression.kind {
+        TypeKind::Applied(arguments) => TypeKind::Applied(
+            arguments
+                .iter()
+                .map(|argument| specialize_type(argument, bindings))
+                .collect(),
+        ),
+        TypeKind::Tuple(elements) => TypeKind::Tuple(
+            elements
+                .iter()
+                .map(|element| specialize_type(element, bindings))
+                .collect(),
+        ),
+        TypeKind::Array(element, count) => {
+            TypeKind::Array(Box::new(specialize_type(&element, bindings)), count)
+        }
+        TypeKind::Reference {
+            inner,
+            mutable,
+            lifetime,
+        } => TypeKind::Reference {
+            inner: Box::new(specialize_type(&inner, bindings)),
+            mutable,
+            lifetime,
+        },
+        other => other,
+    };
+    expression
+}
+
+fn specialize_fields(
+    fields: &[(Token, TypeExpr, Visibility)],
+    bindings: &[(&str, Type)],
+) -> Vec<(Token, TypeExpr, Visibility)> {
+    fields
+        .iter()
+        .map(|(name, ty, visibility)| (name.clone(), specialize_type(ty, bindings), *visibility))
+        .collect()
+}
+
+fn specialize_payload(
+    payload: &crate::syntax::Payload,
+    bindings: &[(&str, Type)],
+) -> crate::syntax::Payload {
+    match payload {
+        crate::syntax::Payload::Unit => crate::syntax::Payload::Unit,
+        crate::syntax::Payload::Tuple(elements) => crate::syntax::Payload::Tuple(
+            elements
+                .iter()
+                .map(|element| specialize_type(element, bindings))
+                .collect(),
+        ),
+        crate::syntax::Payload::Record(fields) => {
+            crate::syntax::Payload::Record(specialize_fields(fields, bindings))
+        }
+    }
+}
+
 impl Types {
     pub(crate) fn intern_callback(&mut self, shape: Shape) -> Type {
         self.insert(&serde_json::to_vec(&shape).unwrap(), shape)
@@ -443,14 +509,24 @@ impl Types {
                 }
                 ty
             } else {
-                let Ok(ty) = self.named(
+                let candidate = self.named(
                     project,
                     file,
                     &Token {
                         text: name.into(),
                         ..token.clone()
                     },
-                ) else {
+                );
+                let ty = if let Ok(ty) = candidate {
+                    ty
+                } else if let Some(expected @ Type::Aggregate(key)) = expected {
+                    if !self.definitions.iter().any(|definition| {
+                        definition.key == key && definition.name.ends_with(&format!("::{name}"))
+                    }) {
+                        return Ok(None);
+                    }
+                    expected
+                } else {
                     return Ok(None);
                 };
                 if self.variants(ty, token).is_err() {
@@ -646,10 +722,11 @@ impl Types {
                     ("Option", 1) | ("Result", 2)
                 ) || !Self::builtin_generic(project, file, &token.text)
                 {
-                    return Err(Diagnostic::new(
-                        token.offset,
-                        "only Option<T> and Result<T, E> type arguments are supported in this slice",
-                    ));
+                    let arguments = arguments
+                        .iter()
+                        .map(|argument| self.resolve(project, file, argument))
+                        .collect::<Result<Vec<_>>>()?;
+                    return self.named_instantiated(project, file, token, Some(&arguments));
                 }
                 let element = self.resolve(project, file, &arguments[0])?;
                 if token.text == "Result" {
@@ -711,6 +788,16 @@ impl Types {
                 return Ok(self.allocation_error());
             }
         }
+        self.named_instantiated(project, file, token, None)
+    }
+
+    fn named_instantiated(
+        &mut self,
+        project: &Project,
+        file: usize,
+        token: &Token,
+        arguments: Option<&[Type]>,
+    ) -> Result<Type> {
         let source = &project.sources[file];
         let (module, name, imported) = if let Some((alias, name)) = token.text.split_once('.') {
             (source.imports.get(alias).map(String::as_str), name, true)
@@ -760,6 +847,25 @@ impl Types {
             .end(token.end));
         };
         let owner = &project.sources[*record_file];
+        let parameters = match record {
+            Declaration::Record(record) => &record.generics,
+            Declaration::Enumeration(enumeration) => &enumeration.generics,
+        };
+        if parameters.len() != arguments.map_or(0, <[Type]>::len) {
+            return Err(Diagnostic::new(
+                token.offset,
+                format!(
+                    "type '{}' expects {} type arguments",
+                    name,
+                    parameters.len()
+                ),
+            ));
+        }
+        let bindings: Vec<_> = parameters
+            .iter()
+            .zip(arguments.unwrap_or(&[]))
+            .map(|(parameter, ty)| (parameter.text.as_str(), *ty))
+            .collect();
         if project.symbols.is_some() {
             let kind = match record {
                 Declaration::Record(_) => crate::analysis::SymbolKind::Record,
@@ -778,7 +884,11 @@ impl Types {
         } else {
             &owner.module
         };
-        let key = Key(Sha256::digest(format!("record\0{identity}\0{name}").as_bytes()).into());
+        let key = if let Some(arguments) = arguments {
+            Key(Sha256::digest(serde_json::to_vec(&(identity, name, arguments)).unwrap()).into())
+        } else {
+            Key(Sha256::digest(format!("record\0{identity}\0{name}").as_bytes()).into())
+        };
         if self.resolving.contains(&key) {
             return Err(
                 Diagnostic::new(token.offset, "recursive value type has no finite layout")
@@ -789,7 +899,8 @@ impl Types {
             self.resolving.push(key);
             let result = (|| match record {
                 Declaration::Record(record) => {
-                    let mut shape = self.record_shape(project, *record_file, &record.fields)?;
+                    let fields = specialize_fields(&record.fields, &bindings);
+                    let mut shape = self.record_shape(project, *record_file, &fields)?;
                     if let Shape::Record {
                         resource, local, ..
                     } = &mut shape
@@ -802,10 +913,11 @@ impl Types {
                 Declaration::Enumeration(enumeration) => {
                     let mut variants: Vec<Variant> = Vec::new();
                     for (name, payload) in &enumeration.variants {
+                        let payload = specialize_payload(payload, &bindings);
                         if variants.iter().any(|v| v.name == name.text) {
                             return Err(Diagnostic::new(name.offset, "duplicate enum variant"));
                         }
-                        let payload = match payload {
+                        let payload = match &payload {
                             crate::syntax::Payload::Unit => None,
                             crate::syntax::Payload::Tuple(elements) => {
                                 if elements.is_empty() {

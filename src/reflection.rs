@@ -197,6 +197,7 @@ impl Reflection {
                 local: false,
                 representation: None,
                 name: declaration.name,
+                generics: Vec::new(),
                 visibility: declaration.visibility,
                 fields: schema.fields,
                 resource: schema.resource,

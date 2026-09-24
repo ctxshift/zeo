@@ -407,11 +407,17 @@ fn check_expanded_collect(
             }
         }
         for record in &source.unit.records {
+            if !record.generics.is_empty() {
+                continue;
+            }
             types
                 .named(project, file, &record.name)
                 .map_err(|e| source.diagnostic(e))?;
         }
         for enumeration in &source.unit.enumerations {
+            if !enumeration.generics.is_empty() {
+                continue;
+            }
             types
                 .named(project, file, &enumeration.name)
                 .map_err(|e| source.diagnostic(e))?;
@@ -1747,9 +1753,10 @@ impl Checker<'_> {
             }
 
             E::Record(name, fields) => {
-                if let Some((ty, tag, variant)) =
-                    self.types
-                        .variant(self.project, self.file, name, expected)?
+                if matches!(name.kind, crate::syntax::TypeKind::Name)
+                    && let Some((ty, tag, variant)) =
+                        self.types
+                            .variant(self.project, self.file, &name.token, expected)?
                 {
                     let payload = variant.payload.ok_or_else(|| {
                         Diagnostic::new(offset, "unit variant has no named payload")
@@ -1760,7 +1767,7 @@ impl Checker<'_> {
                         kind: ExpressionKind::Variant(tag, Some(Box::new(payload))),
                     });
                 }
-                let ty = self.types.named(self.project, self.file, name)?;
+                let ty = self.types.resolve(self.project, self.file, name)?;
                 return self.record_value(ty, fields, &value.token);
             }
             E::Tuple(values) | E::Array(values) => {

@@ -529,8 +529,8 @@ is a bootstrap convention, not a completed application/runtime API. C lowering
 sequences call arguments and non-short-circuit operands left to right using
 local temporaries; logical right operands execute only when required.
 
-This is a subset, not full 0.1 conformance. Generic record declarations, foreign
-calls, and other deferred design features are not implemented. Non-void functions
+This is a subset, not full 0.1 conformance. Several deferred design features
+remain unimplemented. Non-void functions
 need a structurally guaranteed return; the checker conservatively assumes a
 loop may terminate. Floating-point and explicit numeric conversions are supported.
 Language execution here uses stack locals and direct calls with
@@ -778,12 +778,19 @@ arguments can be scalars or aggregates, but cannot currently contain checked
 borrows or pending Results. Lifetime parameters on function references remain
 supported and are inferred at calls.
 
-The initial subset supports function templates and concrete implementations.
-Generic record declarations, generic implementations, generic interface methods,
+The initial subset supports function templates, generic value records and enums,
+and concrete implementations. Generic implementations, generic interface methods,
 arbitrary comptime expressions and value-dependent
 types remain outside this subset. Comptime parameters keep their declared types
 inside specialized bodies. Generic-parameter shadowing is rejected, and each
 compilation is limited to 256 concrete specializations.
+
+Value declarations accept type parameters: `struct Pair<T, U> { first: T,
+second: U }` and `enum Maybe<T> { None, Some(T) }`. Instantiate a record with
+`new Pair<i32, bool> { first: 42, second: true }`. Enum variants use the
+expected instantiated type, for example `const value: Maybe<i32> =
+Maybe.Some(42);`. Every specialization has its own layout. Type parameters
+have no bounds yet, and a generic type without its arguments is an error.
 
 ### Methods and operators
 
@@ -919,7 +926,7 @@ The bootstrap provides `Option<T>` with `Option.Some(value)` and `Option.None()`
 `Some` can infer `T` from its argument; `None` requires context. Nested options,
 record/array payloads, and copies through function boundaries are supported.
 A visible declaration or module alias named `Option` shadows the bootstrap
-name. Generic record declarations and stored references remain later work;
+name. Stored references remain later work;
 resource payloads follow the explicit ownership rules below.
 
 Lowering uses a tag and a C union with naturally aligned payloads. No native tag

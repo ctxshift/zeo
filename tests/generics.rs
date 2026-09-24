@@ -41,6 +41,91 @@ impl Drop for Workspace {
 }
 
 #[test]
+fn specializes_generic_value_records() {
+    let workspace = Workspace::new();
+    let output = workspace.compile(
+        r#"
+struct Pair<T, U> { first: T, second: U }
+fn make_pair<T, U>(first: T, second: U) -> Pair<T, U> {
+    return new Pair<T, U> { first: move first, second: move second };
+}
+fn main() -> i32 {
+    const first = make_pair::<i32, bool>(42, true);
+    const second = new Pair<bool, i32> { first: false, second: 9 };
+    if !first.second || second.first { return 1; }
+    return first.first;
+}
+"#,
+        "build",
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        Command::new(workspace.0.join("out.exe"))
+            .status()
+            .unwrap()
+            .code(),
+        Some(42)
+    );
+}
+
+#[test]
+fn specializes_generic_value_enums() {
+    let workspace = Workspace::new();
+    let output = workspace.compile(
+        r#"
+enum Maybe<T> { None, Some(T) }
+fn main() -> i32 {
+    const value: Maybe<i32> = Maybe.Some(42);
+    match value {
+        Maybe.Some(number) => { return number; }
+        Maybe.None => { return 1; }
+    }
+}
+"#,
+        "build",
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        Command::new(workspace.0.join("out.exe"))
+            .status()
+            .unwrap()
+            .code(),
+        Some(42)
+    );
+}
+
+#[test]
+fn rejects_invalid_generic_value_specializations() {
+    for (source, message) in [
+        (
+            "struct Box<T> { value: T } fn main() -> i32 { const item = new Box { value: 1 }; return 0; }",
+            "expects 1 type arguments",
+        ),
+        (
+            "struct Box<T> { value: T } fn main() -> i32 { const item = new Box<i32, bool> { value: 1 }; return 0; }",
+            "expects 1 type arguments",
+        ),
+        (
+            "struct Box<T, T> { value: T } fn main() -> i32 { return 0; }",
+            "duplicate type parameter",
+        ),
+    ] {
+        let workspace = Workspace::new();
+        let output = workspace.compile(source, "emit-c");
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(message));
+    }
+}
+
+#[test]
 fn specializes_constrained_functions_and_value_parameters() {
     let workspace = Workspace::new();
     let result = workspace.compile(

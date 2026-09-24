@@ -373,6 +373,7 @@ impl Expansion {
                 local: false,
                 representation: None,
                 name: token.clone(),
+                generics: Vec::new(),
                 visibility: Visibility::Private,
                 fields: Vec::new(),
                 resource: true,
