@@ -1079,6 +1079,11 @@ the buffer and uses its retained allocator pointer; callers do not supply an
 allocator again. `mem.end` consumes the allocator after dependent owners and
 borrows end. Neither operation inserts resource destructors.
 
+`mem.resize(&mut buffer, new_length, fill)` returns `Result<void, AllocError>`.
+Growth fills new bytes; shrinkage changes the visible length. A capacity failure
+leaves the buffer and its contents unchanged. The allocator remains exclusive to
+that buffer, so resizing never moves storage. Live slices prevent resize.
+
 `mem.slice(&buffer)` produces a shared `Slice`; `mem.slice_mut(&mut buffer)`
 produces an exclusive, non-copy `SliceMut`. Index with `usize`; `mem.len(slice)`
 returns `usize`. Bounds checks follow `--runtime-checks`. An unchecked out-of-range

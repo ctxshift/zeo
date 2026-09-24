@@ -48,7 +48,7 @@ impl Checker<'_> {
         token: &Token,
     ) -> Result<Expression> {
         let arity = match name {
-            "allocate" | "allocate_or_panic" | "raw_write" | "subslice" => 3,
+            "allocate" | "allocate_or_panic" | "resize" | "raw_write" | "subslice" => 3,
             "allocate_uninit" | "allocate_uninit_or_panic" | "raw_read" => 2,
             "fixed" | "end" | "release" | "slice" | "slice_mut" | "len" | "raw" | "assume_init" => {
                 1
@@ -102,6 +102,13 @@ impl Checker<'_> {
                     self.types.result(buffer, error, token)?
                 };
                 (Op::Allocate { initialized, panic }, ty)
+            }
+            "resize" => {
+                values.push(self.memory_reference(&arguments[0], Kind::Buffer, true)?);
+                values.push(self.memory_number(&arguments[1], "usize")?);
+                values.push(self.memory_number(&arguments[2], "u8")?);
+                let error = self.types.allocation_error();
+                (Op::Resize, self.types.result(Type::Void, error, token)?)
             }
             "end" | "release" | "assume_init" => {
                 let value = self.expression(&arguments[0])?;

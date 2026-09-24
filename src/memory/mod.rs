@@ -73,6 +73,7 @@ pub enum Operation {
     Fixed(usize),
     End,
     Allocate { initialized: bool, panic: bool },
+    Resize,
     Release,
     Slice { mutable: bool },
     Subslice,

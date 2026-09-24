@@ -76,6 +76,11 @@ impl Emitter<'_> {
                 }
                 result
             }
+            Op::Resize => {
+                let result = self.storage(ty);
+                self.line(&format!("if (zeo_resize({first}, {}, {})) {{ {result}.tag = 0; }} else {{ {result}.tag = 1; {result}.payload.v1.f0.tag = 0; }}", values[1], values[2]));
+                result
+            }
             Op::Release => {
                 self.line(&format!("{first}.allocator->used = false;"));
                 String::new()

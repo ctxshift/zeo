@@ -53,6 +53,13 @@ static inline bool zeo_allocate(zeo_fixed_allocator *allocator,
     return true;
 }
 
+static inline bool zeo_resize(zeo_buffer *buffer, uintptr_t length, uint8_t fill) {
+    if (length > buffer->allocator->capacity) return false;
+    for (uintptr_t i = buffer->length; i < length; ++i) buffer->data[i] = fill;
+    buffer->length = length;
+    return true;
+}
+
 static inline void zeo_memory_panic(char const *message) {
     fputs(message, stderr);
     fflush(stderr);

@@ -739,6 +739,7 @@ fn returns_allocator_bound_owners_and_initializes_raw_storage() {
 fn allocate<'a>(allocator: &'a mut FixedAllocator) -> Result<Buffer<'a>, AllocError> {
     return mem.allocate(&mut *allocator, 2, 21);
 }
+
 fn read<'a>(buffer: &'a Buffer) -> Slice<'a> { return mem.slice(buffer); }
 fn work() -> Result<i32, AllocError> {
     var storage: [u8; 4] = [0; 4];
@@ -782,4 +783,58 @@ fn main() -> i32 { match work() { Result.Ok(value) => { return value; } Result.E
         );
         assert_eq!(Command::new(&executable).status().unwrap().code(), Some(42));
     }
+}
+
+#[test]
+fn resizes_owned_fixed_buffers_with_preserved_failure_state() {
+    let workspace = Workspace::new();
+    let source = workspace.source(r#"
+fn work() -> Result<i32, AllocError> {
+    var storage: [u8; 8] = [0; 8];
+    var allocator = mem.fixed(&mut storage);
+    defer mem.end(move allocator);
+    var buffer = try mem.allocate(&mut allocator, 3, 65);
+    defer mem.release(move buffer);
+    try mem.resize(&mut buffer, 6, 66);
+    {
+        const view = mem.slice(&buffer);
+        if mem.len(view) != 6 || view[0] != 65 || view[2] != 65 || view[3] != 66 || view[5] != 66 { return Result.Ok(1); }
+    }
+    try mem.resize(&mut buffer, 2, 0);
+    try mem.resize(&mut buffer, 5, 67);
+    match mem.resize(&mut buffer, 9, 0) {
+        Result.Ok => { return Result.Ok(2); }
+        Result.Err(error) => { match error { AllocError.OutOfMemory => {} } }
+    }
+    const view = mem.slice(&buffer);
+    if mem.len(view) != 5 || view[0] != 65 || view[1] != 65 || view[2] != 67 || view[4] != 67 { return Result.Ok(3); }
+    return Result.Ok(42);
+}
+fn main() -> i32 { match work() { Result.Ok(value) => { return value; } Result.Err(error) => { return 4; } } }
+"#);
+    let executable = workspace
+        .0
+        .join(format!("program{}", std::env::consts::EXE_SUFFIX));
+    for checks in ["on", "off"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(&executable)
+            .args(["--runtime-checks", checks])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(Command::new(&executable).status().unwrap().code(), Some(42));
+    }
+
+    let invalid = Workspace::new().emit("fn main() -> i32 { var storage: [u8; 8] = [0; 8]; var allocator = mem.fixed(&mut storage); var buffer = mem.allocate_or_panic(&mut allocator, 2, 1); const view = mem.slice(&buffer); const outcome = mem.resize(&mut buffer, 4, 0); const x = view[0]; mem.release(move buffer); mem.end(move allocator); return 0; }");
+    assert!(!invalid.status.success());
+    assert!(
+        String::from_utf8_lossy(&invalid.stderr).contains("access conflicts with a live borrow")
+    );
 }
