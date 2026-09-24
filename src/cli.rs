@@ -269,6 +269,7 @@ fn run() -> Result<(), diagnostics::Failure> {
     let load_phase = metrics::phase("load");
     let mut prepared = None;
     let mut plain_project = None;
+    let mut native_sources = Vec::new();
     if let Some(manifest) = &manifest {
         let mut graph = packages::Graph::load(source_path, &package_cache, false, locked)?;
         for package in graph.packages.values() {
@@ -292,6 +293,7 @@ fn run() -> Result<(), diagnostics::Failure> {
             return Err("--kind conflicts with the selected manifest target".into());
         }
         build_steps::prepare(&mut graph, cache.as_ref().unwrap())?;
+        native_sources = graph.native_sources()?;
         prepared = Some(cache.as_ref().unwrap().project(
             project::Input::Target(&graph, &selected.root_module),
             comptime.clone(),
@@ -415,6 +417,65 @@ fn run() -> Result<(), diagnostics::Failure> {
             .ok_or_else(|| format!("missing checked C unit {identity}"))
     };
     let cache = cache.unwrap();
+    let native_work = if native_sources.is_empty() {
+        None
+    } else {
+        let directory = cache.root.join(format!(
+            "native-work-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|error| error.to_string())?
+                .as_nanos()
+        ));
+        std::fs::create_dir(&directory).map_err(|error| error.to_string())?;
+        Some(crate::Scratch(directory))
+    };
+    if let Some(work) = &native_work {
+        let floating = generated.iter().any(|unit| unit.floating);
+        let threads = generated.iter().any(|unit| unit.threads);
+        let toolchain =
+            crate::toolchain::Toolchain::new(&profile, floating, threads, project.kind)?;
+        let context = toolchain.context()?;
+        let native_objects = cache.root.join("native-objects");
+        std::fs::create_dir_all(&native_objects).map_err(|error| error.to_string())?;
+        for (index, source) in native_sources.iter().enumerate() {
+            let stable = native_objects.join(format!("native-{index}.obj"));
+            let record = native_objects.join(format!("native-{index}.json"));
+            let key = crate::fingerprint::bytes(
+                &serde_json::to_vec(&(
+                    &source.path,
+                    &source.input_hash,
+                    context.as_ref().map(|context| context.compile_identity()),
+                    &profile,
+                    project.kind,
+                    floating,
+                    threads,
+                ))
+                .map_err(|error| error.to_string())?,
+            );
+            let saved = std::fs::read(&record)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<(String, String)>(&bytes).ok());
+            let reusable = context.is_some()
+                && saved.as_ref().is_some_and(|(previous, digest)| {
+                    previous == &key
+                        && crate::fingerprint::file(&stable).ok().as_ref() == Some(digest)
+                });
+            if !reusable {
+                let object = work.0.join(format!("native-{index}.obj"));
+                toolchain.compile_many(&[(source.path.clone(), object.clone())], None)?;
+                let bytes = std::fs::read(&object).map_err(|error| error.to_string())?;
+                let digest = crate::fingerprint::bytes(&bytes);
+                crate::cache::publish(&stable, &bytes)?;
+                crate::cache::publish(
+                    &record,
+                    &serde_json::to_vec(&(key, digest)).map_err(|error| error.to_string())?,
+                )?;
+            }
+            link_inputs.push(stable);
+        }
+    }
     cache.build(
         &generated,
         output,

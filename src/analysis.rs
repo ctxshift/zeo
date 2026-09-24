@@ -13,7 +13,7 @@ pub use crate::comptime::config::Settings;
 pub use crate::diagnostics::Failure;
 
 // Normalize Windows verbatim paths without consulting the filesystem.
-fn lexical_key(path: &Path) -> std::io::Result<PathBuf> {
+pub(crate) fn lexical_key(path: &Path) -> std::io::Result<PathBuf> {
     let absolute = std::path::absolute(path)?;
     #[cfg(windows)]
     {

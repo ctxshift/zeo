@@ -16,6 +16,11 @@ pub struct Graph {
     pub packages: BTreeMap<String, Package>,
 }
 
+pub struct NativeSource {
+    pub path: PathBuf,
+    pub input_hash: String,
+}
+
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct Lock {
@@ -48,6 +53,55 @@ struct Resolver<'a> {
 }
 
 impl Graph {
+    pub fn native_sources(&self) -> Result<Vec<NativeSource>, String> {
+        let mut sources = Vec::new();
+        for package in self.packages.values() {
+            if package.manifest.native_sources.is_empty() {
+                continue;
+            }
+            let payload = if let Some(payload) = &package.payload {
+                payload.clone()
+            } else {
+                content_payload(&package.directory, &package.manifest)?
+            };
+            let input_hash = identity::package_integrity(&payload);
+            for source in &package.manifest.native_sources {
+                let path = package
+                    .directory
+                    .join(source)
+                    .canonicalize()
+                    .map_err(|error| format!("native source '{}': {error}", source.display()))?;
+                let source_root = package
+                    .directory
+                    .join(&package.manifest.package.source_root)
+                    .canonicalize()
+                    .map_err(|error| error.to_string())?;
+                if !path.starts_with(&source_root) || !path.is_file() {
+                    return Err(format!(
+                        "native source '{}' escapes source-root or is not a file",
+                        source.display()
+                    ));
+                }
+                let relative = source
+                    .to_str()
+                    .ok_or("native source path must be UTF-8")?
+                    .replace('\\', "/");
+                let digest = fingerprint::file(&path)?;
+                if payload.get(&relative) != Some(&digest) {
+                    return Err(format!(
+                        "native source '{}' differs from the package payload",
+                        source.display()
+                    ));
+                }
+                sources.push(NativeSource {
+                    path: crate::analysis::lexical_key(&path).map_err(|error| error.to_string())?,
+                    input_hash: input_hash.clone(),
+                });
+            }
+        }
+        Ok(sources)
+    }
+
     pub fn load(
         manifest: &Path,
         cache: &Path,

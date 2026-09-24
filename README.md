@@ -452,6 +452,20 @@ are rejected. Loaded published module membership and source bytes are checked
 against that snapshot before compilation. Published packages cannot depend on
 editable paths. Dependency cycles are rejected even before loading imports.
 
+Packages can list C translation units under their source root:
+
+```toml
+native-sources = ["src/native/shim.c"]
+```
+
+Zeo compiles native sources from every package in the locked dependency graph
+and links their objects for `build`, `run`, and `test`. Each source retains its
+original directory for local C includes. The published payload hash covers its
+source-root tree, including C files and adjacent headers. When the native
+toolchain has a validated identity, unchanged package inputs reuse compiled
+objects and their link. Other toolchains recompile the C sources on each build.
+Prebuilt host assets are a separate package feature.
+
 Logical identities include the published source/name/version or the editable
 package's name and relative source relationship. Content hashes remain separate:
 ordinary editable source changes require no lock update and preserve declaration

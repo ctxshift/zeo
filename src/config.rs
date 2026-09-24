@@ -17,6 +17,8 @@ pub struct Manifest {
     profiles: BTreeMap<String, ProfileOverrides>,
     #[serde(default)]
     pub build_steps: BTreeMap<String, crate::build_steps::Step>,
+    #[serde(default)]
+    pub native_sources: Vec<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -149,6 +151,19 @@ impl Manifest {
             return Err("package name and version must be nonempty".into());
         }
         relative_path(&self.package.source_root)?;
+        let mut native_sources = std::collections::BTreeSet::new();
+        for source in &self.native_sources {
+            relative_path(source).map_err(|_| "native sources must be relative package paths")?;
+            if source.extension().is_none_or(|extension| extension != "c") {
+                return Err("native sources must use .c filenames".into());
+            }
+            if !source.starts_with(&self.package.source_root) {
+                return Err("native sources must be within source-root".into());
+            }
+            if !native_sources.insert(source) {
+                return Err("duplicate native source".into());
+            }
+        }
         for (alias, dependency) in &self.dependencies {
             if alias.contains('.') || module_path(alias).is_err() || alias.is_empty() {
                 return Err(format!("invalid dependency alias '{alias}'"));

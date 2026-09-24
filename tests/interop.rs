@@ -97,6 +97,89 @@ fn success(output: &Output) {
 }
 
 #[test]
+fn builds_transitive_native_c_sources_from_manifests() {
+    let work = Workspace::new();
+    let app = work.0.join("app");
+    let native = work.0.join("native");
+    std::fs::create_dir_all(app.join("src/app")).unwrap();
+    std::fs::create_dir_all(native.join("src/native")).unwrap();
+    std::fs::write(
+        app.join("package.toml"),
+        "manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[dependencies]\nnative = { path = '../native' }\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n[targets.test_native]\nkind = 'executable'\nroot-module = 'tests.native'\n",
+    ).unwrap();
+    std::fs::write(
+        native.join("package.toml"),
+        "manifest-version = 1\nnative-sources = ['src/native/answer.c']\n[package]\nname = 'native'\nversion = '0.1.0'\nsource-root = 'src'\n",
+    ).unwrap();
+    std::fs::write(
+        app.join("src/app/main.zeo"),
+        "extern C fn answer() -> i32; fn main() -> i32 { unsafe { return answer(); } }",
+    )
+    .unwrap();
+    std::fs::create_dir_all(app.join("src/tests/native")).unwrap();
+    std::fs::write(app.join("src/tests/native/main.zeo"), "extern C fn answer() -> i32; fn main() -> i32 { unsafe { if answer() == 42 { return 0; } return 1; } }").unwrap();
+    std::fs::write(native.join("src/native/answer.h"), "#define ANSWER 42\n").unwrap();
+    std::fs::write(
+        native.join("src/native/answer.c"),
+        "#include \"answer.h\"\nint answer(void) { return ANSWER; }\n",
+    )
+    .unwrap();
+    let manifest = app.join("package.toml");
+    success(
+        &Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("lock")
+            .arg(&manifest)
+            .output()
+            .unwrap(),
+    );
+    let output = work
+        .0
+        .join(format!("program{}", std::env::consts::EXE_SUFFIX));
+    let build = || {
+        Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("build")
+            .arg(&manifest)
+            .arg("-o")
+            .arg(&output)
+            .args(["--target", "app", "--locked", "--explain"])
+            .output()
+            .unwrap()
+    };
+    success(&build());
+    assert_eq!(Command::new(&output).status().unwrap().code(), Some(42));
+    let warm = build();
+    success(&warm);
+    if cfg!(windows) {
+        assert!(
+            String::from_utf8_lossy(&warm.stderr).contains("link: reused"),
+            "{}",
+            String::from_utf8_lossy(&warm.stderr)
+        );
+    }
+    success(
+        &Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("test")
+            .arg(&manifest)
+            .args(["--target", "test_native", "--locked"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("run")
+            .arg(&manifest)
+            .args(["--target", "app", "--locked"])
+            .status()
+            .unwrap()
+            .code(),
+        Some(42)
+    );
+    std::fs::write(native.join("src/native/answer.h"), "#define ANSWER 43\n").unwrap();
+    success(&build());
+    assert_eq!(Command::new(&output).status().unwrap().code(), Some(43));
+}
+
+#[test]
 #[cfg(windows)]
 fn reuses_validated_msvc_image_and_relinks_changed_native_input() {
     let compiler = std::env::var_os("CC").unwrap_or_else(|| "cl".into());
