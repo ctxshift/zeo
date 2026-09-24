@@ -49,6 +49,68 @@ impl Drop for Workspace {
 }
 
 #[test]
+fn string_literals_have_static_storage_and_checked_escapes() {
+    let source = r#"
+        fn message() -> Text<'static> { return "A\n\u{e9}\0"; }
+        fn main() -> i32 {
+            const value = message();
+            const text_bytes = text.bytes(value);
+            if text.len(value) != 5 || text_bytes[0] != 65 || text_bytes[1] != 10
+                || text_bytes[2] != 195 || text_bytes[3] != 169 || text_bytes[4] != 0 { return 1; }
+            const raw = b"\xFF\0Z";
+            if mem.len(raw) != 3 || raw[0] != 255 || raw[1] != 0 || raw[2] != 90 { return 2; }
+            if text.len("é") != 2 || text.len("") != 0 { return 3; }
+            return 42;
+        }
+    "#;
+    let workspace = Workspace::new();
+    workspace.run(source, true);
+    workspace.run(source, false);
+}
+
+#[test]
+fn string_literals_reject_malformed_escapes_and_invalid_utf8() {
+    for (source, reason) in [
+        (
+            r#"fn main() -> i32 { const x = "\q"; return 0; }"#,
+            "unknown string escape",
+        ),
+        (
+            r#"fn main() -> i32 { const x = "\xG0"; return 0; }"#,
+            "invalid hex byte escape",
+        ),
+        (
+            r#"fn main() -> i32 { const x = "\xFF"; return 0; }"#,
+            "text literal is not valid UTF-8",
+        ),
+        (
+            r#"fn main() -> i32 { const x = "\u{d800}"; return 0; }"#,
+            "invalid Unicode scalar value",
+        ),
+        (
+            r#"fn main() -> i32 { const x = b"\u{41}"; return 0; }"#,
+            "unknown string escape",
+        ),
+        (
+            "fn main() -> i32 { const x = \"unterminated; return 0; }",
+            "unterminated string literal",
+        ),
+    ] {
+        let output = Workspace::new().compile(source, false, true);
+        assert!(!output.status.success(), "accepted {source}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(reason),
+            "{source}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let borrowed = "fn bad<'a>(value: Text<'a>) -> Text<'static> { return value; } fn main() -> i32 { return 0; }";
+    let output = Workspace::new().compile(borrowed, false, true);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("returned borrow is not justified"));
+}
+
+#[test]
 fn validates_utf8_boundaries_even_without_runtime_checks() {
     let cases: &[(&[u8], bool)] = &[
         (&[], true),

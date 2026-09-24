@@ -131,6 +131,7 @@ impl Checker<'_> {
             return Ok(expression);
         }
         let loan = match &expression.kind {
+            ExpressionKind::String(_) => self.new_loan(Vec::new(), false, BTreeSet::new()),
             ExpressionKind::Local(id) => self
                 .borrowed
                 .get(id)

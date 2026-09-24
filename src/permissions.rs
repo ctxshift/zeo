@@ -249,6 +249,7 @@ fn expression<'a>(value: &'a Expression, visit: &mut impl FnMut(Event<'a>)) {
         | E::Bool(_)
         | E::Integer(_)
         | E::Float(_)
+        | E::String(_)
         | E::Void
         | E::Local(_)
         | E::Yield

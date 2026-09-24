@@ -40,6 +40,17 @@ Arbitrary binary data stays in byte arrays and slices; it need not be text.
 last use. The compiler rejects mutation, release, and escapes that invalidate
 that borrow. `Text<'a>` can express a function's borrowed lifetime contract.
 
+`"text"` constructs a validated `Text` view of immutable source bytes. It does
+not allocate or append a terminator. Its backing bytes live for the program's
+duration, so a function returning a literal may declare `Text<'static>`.
+`b"bytes"` constructs an immutable `Slice` with the same storage lifetime.
+Both support escaped quote, backslash, newline, carriage return, tab, zero,
+and `\xNN`; text also supports `\u{...}` Unicode scalar escapes. Raw non-ASCII
+text is valid UTF-8; byte literals require raw ASCII or escapes. Malformed
+escapes and text that decodes to invalid UTF-8 are compile-time errors. A
+borrow from local storage cannot satisfy `Text<'static>`. Declaring a `static`
+variable of borrowed `Text` remains outside the current static-storage model.
+
 `OwnedString` and `CString` are non-copy resource owners. Each retains its
 allocator dependency, and each must be explicitly released, transferred, or
 leaked according to the ordinary resource rules. `OwnedString<'a>` and
@@ -69,6 +80,5 @@ Explicit validation, capacity failures, and C-string zero checks remain active
 with `--runtime-checks off`. Only implicit safety checks, such as slice bounds,
 follow that build setting.
 
-This bootstrap interface uses byte arrays and slices as input. String literals,
-character or grapheme indexing, normalization, resizing, and text editing are
+Character or grapheme indexing, normalization, resizing, and text editing are
 not implemented yet. Byte length is neither character count nor display width.

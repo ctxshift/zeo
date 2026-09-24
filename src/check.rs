@@ -197,6 +197,7 @@ pub enum ExpressionKind {
     Bool(bool),
     Integer(String),
     Float(u64),
+    String(Vec<u8>),
     Comptime(Box<Expression>, usize),
     Void,
     Local(usize),
@@ -1886,6 +1887,17 @@ impl Checker<'_> {
             E::Deref(_) => unreachable!(),
             E::Literal => match value.token.text.as_str() {
                 "true" | "false" => (Type::Bool, ExpressionKind::Bool(value.token.text == "true")),
+                text if text.starts_with('"') || text.starts_with("b\"") => {
+                    let bytes = syntax::decode_string(&value.token)?;
+                    (
+                        self.types.memory(if text.starts_with("b\"") {
+                            crate::memory::Kind::Slice
+                        } else {
+                            crate::memory::Kind::Text
+                        }),
+                        ExpressionKind::String(bytes),
+                    )
+                }
                 text => {
                     if matches!(expected, Some(Type::Float(_)))
                         || crate::arithmetic::float::is_literal(text)
@@ -2413,7 +2425,7 @@ impl Checker<'_> {
 
 fn literal_spelling(value: &syntax::Expression) -> Option<String> {
     match &value.kind {
-        E::Literal if value.token.text.bytes().any(|b| b.is_ascii_digit()) => {
+        E::Literal if value.token.text.starts_with(|c: char| c.is_ascii_digit()) => {
             Some(value.token.text.clone())
         }
         E::Unary(inner) if value.token.text == "-" => {

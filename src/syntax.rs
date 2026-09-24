@@ -665,7 +665,34 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>> {
             })? + 2;
             continue;
         }
-        let length = if byte.is_ascii_digit()
+        let length = if byte == b'"' || rest.starts_with("b\"") {
+            let quote = usize::from(byte == b'b');
+            let bytes = rest.as_bytes();
+            let mut end = quote + 1;
+            let mut closed = false;
+            while end < bytes.len() {
+                if bytes[end] == b'\\' {
+                    end += 1;
+                    if end < bytes.len() {
+                        end += 1;
+                    }
+                } else if bytes[end] == b'"' {
+                    end += 1;
+                    closed = true;
+                    break;
+                } else if matches!(bytes[end], b'\n' | b'\r') {
+                    return Err(Diagnostic::new(offset + end, "newline in string literal"));
+                } else {
+                    end += 1;
+                }
+            }
+            if !closed {
+                return Err(
+                    Diagnostic::new(offset, "unterminated string literal").end(source.len())
+                );
+            }
+            end
+        } else if byte.is_ascii_digit()
             && !["0x", "0o", "0b"]
                 .iter()
                 .any(|prefix| rest.starts_with(prefix))
@@ -737,6 +764,130 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>> {
         end: source.len(),
     });
     Ok(tokens)
+}
+
+pub(crate) fn decode_string(token: &Token) -> Result<Vec<u8>> {
+    let raw = token.text.as_bytes();
+    let bytes_literal = raw.first() == Some(&b'b');
+    let start = if bytes_literal { 2 } else { 1 };
+    let mut decoded = Vec::with_capacity(raw.len().saturating_sub(start + 1));
+    let mut index = start;
+    while index + 1 < raw.len() {
+        if raw[index] != b'\\' {
+            if bytes_literal && !raw[index].is_ascii() {
+                return Err(Diagnostic::new(
+                    token.offset + index,
+                    "byte string requires ASCII or escapes",
+                ));
+            }
+            decoded.push(raw[index]);
+            index += 1;
+            continue;
+        }
+        let escape = index;
+        index += 1;
+        let Some(&kind) = raw.get(index) else {
+            return Err(Diagnostic::new(
+                token.offset + escape,
+                "incomplete string escape",
+            ));
+        };
+        index += 1;
+        match kind {
+            b'0' => decoded.push(0),
+            b'n' => decoded.push(b'\n'),
+            b'r' => decoded.push(b'\r'),
+            b't' => decoded.push(b'\t'),
+            b'"' => decoded.push(b'"'),
+            b'\\' => decoded.push(b'\\'),
+            b'x' => {
+                let digits = raw.get(index..index + 2).ok_or_else(|| {
+                    Diagnostic::new(token.offset + escape, "byte escape requires two hex digits")
+                })?;
+                let hex = |byte: u8| -> Option<u8> {
+                    match byte {
+                        b'0'..=b'9' => Some(byte - b'0'),
+                        b'a'..=b'f' => Some(byte - b'a' + 10),
+                        b'A'..=b'F' => Some(byte - b'A' + 10),
+                        _ => None,
+                    }
+                };
+                let (Some(high), Some(low)) = (hex(digits[0]), hex(digits[1])) else {
+                    return Err(Diagnostic::new(
+                        token.offset + escape,
+                        "invalid hex byte escape",
+                    ));
+                };
+                decoded.push(high * 16 + low);
+                index += 2;
+            }
+            b'u' if !bytes_literal => {
+                if raw.get(index) != Some(&b'{') {
+                    return Err(Diagnostic::new(
+                        token.offset + escape,
+                        "Unicode escape requires braces",
+                    ));
+                }
+                index += 1;
+                let digits_start = index;
+                let mut scalar = 0u32;
+                while let Some(&byte) = raw.get(index) {
+                    if byte == b'}' {
+                        break;
+                    }
+                    let digit = match byte {
+                        b'0'..=b'9' => u32::from(byte - b'0'),
+                        b'a'..=b'f' => u32::from(byte - b'a' + 10),
+                        b'A'..=b'F' => u32::from(byte - b'A' + 10),
+                        _ => {
+                            return Err(Diagnostic::new(
+                                token.offset + index,
+                                "invalid Unicode escape digit",
+                            ));
+                        }
+                    };
+                    scalar = scalar
+                        .checked_mul(16)
+                        .and_then(|value| value.checked_add(digit))
+                        .ok_or_else(|| {
+                            Diagnostic::new(token.offset + escape, "Unicode escape is too large")
+                        })?;
+                    index += 1;
+                    if index - digits_start > 6 {
+                        return Err(Diagnostic::new(
+                            token.offset + escape,
+                            "Unicode escape has more than six digits",
+                        ));
+                    }
+                }
+                if index == digits_start || raw.get(index) != Some(&b'}') {
+                    return Err(Diagnostic::new(
+                        token.offset + escape,
+                        "incomplete Unicode escape",
+                    ));
+                }
+                index += 1;
+                let ch = char::from_u32(scalar).ok_or_else(|| {
+                    Diagnostic::new(token.offset + escape, "invalid Unicode scalar value")
+                })?;
+                let mut encoded = [0u8; 4];
+                decoded.extend_from_slice(ch.encode_utf8(&mut encoded).as_bytes());
+            }
+            _ => {
+                return Err(Diagnostic::new(
+                    token.offset + escape,
+                    "unknown string escape",
+                ));
+            }
+        }
+    }
+    if !bytes_literal && std::str::from_utf8(&decoded).is_err() {
+        return Err(Diagnostic::new(
+            token.offset,
+            "text literal is not valid UTF-8",
+        ));
+    }
+    Ok(decoded)
 }
 
 struct Parser {
@@ -1469,6 +1620,10 @@ impl Parser {
                 inner
             }
             "true" | "false" => Expression {
+                token,
+                kind: ExpressionKind::Literal,
+            },
+            text if text.starts_with('"') || text.starts_with("b\"") => Expression {
                 token,
                 kind: ExpressionKind::Literal,
             },

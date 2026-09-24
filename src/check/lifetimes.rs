@@ -123,6 +123,7 @@ impl Contract {
         ty: &crate::syntax::TypeExpr,
     ) -> Result<()> {
         if let Some(LifetimeUse::Named(name)) = lifetime(project, file, types, ty)?
+            && name.text != "'static"
             && !self.names.contains(&name.text)
         {
             return Err(Diagnostic::new(name.offset, "undeclared local lifetime"));
@@ -138,6 +139,12 @@ impl Contract {
     ) -> Result<Self> {
         let mut names = BTreeSet::new();
         for name in &function.lifetimes {
+            if name.text == "'static" {
+                return Err(Diagnostic::new(
+                    name.offset,
+                    "'static is a built-in lifetime",
+                ));
+            }
             if !names.insert(name.text.clone()) {
                 return Err(Diagnostic::new(name.offset, "duplicate lifetime parameter"));
             }
@@ -158,6 +165,12 @@ impl Contract {
         for (index, (_, ty)) in function.parameters.iter().enumerate() {
             if let Some(lifetime) = lifetime(project, file, types, ty)? {
                 let name = if let LifetimeUse::Named(name) = lifetime {
+                    if name.text == "'static" {
+                        return Err(Diagnostic::new(
+                            name.offset,
+                            "static parameter lifetimes are not supported yet",
+                        ));
+                    }
                     if !names.contains(&name.text) {
                         return Err(Diagnostic::new(
                             name.offset,
@@ -188,12 +201,20 @@ impl Contract {
                 .map(|(index, _)| *index)
                 .collect::<BTreeSet<_>>()
         };
-        let named_sources = names
+        let mut named_sources: BTreeMap<String, BTreeSet<usize>> = names
             .iter()
             .map(|name| (name.clone(), sources_for(name)))
             .collect();
+        named_sources.insert("'static".into(), BTreeSet::new());
         if let Some(lifetime) = lifetime(project, file, types, &function.result)? {
             let output = if let LifetimeUse::Named(name) = lifetime {
+                if name.text == "'static" {
+                    return Ok(Self {
+                        names,
+                        return_sources,
+                        named_sources,
+                    });
+                }
                 if !names.contains(&name.text) {
                     return Err(Diagnostic::new(name.offset, "undeclared return lifetime"));
                 }

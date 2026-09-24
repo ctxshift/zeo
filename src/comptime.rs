@@ -182,6 +182,7 @@ fn expression_contains_comptime(value: &Expression) -> bool {
         | E::Bool(_)
         | E::Integer(_)
         | E::Float(_)
+        | E::String(_)
         | E::Void
         | E::Local(_)
         | E::Yield

@@ -482,6 +482,9 @@ fn collect_expression(
                 collect_expression(argument, calls, features);
             }
         }
+        E::String(_) => {
+            features.memory = true;
+        }
         E::SliceIndex(base, index) => {
             features.memory = true;
             collect_expression(base, calls, features);
@@ -1107,6 +1110,13 @@ impl Emitter<'_> {
                 };
                 let bits = bits.bits();
                 format!("zeo_f{bits}_literal(UINT{bits}_C({value}))")
+            }
+            E::String(bytes) => {
+                let encoded: String = bytes.iter().map(|byte| format!("\\{byte:03o}")).collect();
+                self.temporary(
+                    expression.ty,
+                    &format!("{{(uint8_t const*)\"{encoded}\", {}}}", bytes.len()),
+                )
             }
             E::Void => String::new(),
             E::Local(id) => self.local_name(*id),

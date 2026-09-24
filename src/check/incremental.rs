@@ -686,6 +686,7 @@ fn expression(value: &Expression, comptime: bool, visit: &mut impl FnMut(usize, 
         E::Bool(_)
         | E::Integer(_)
         | E::Float(_)
+        | E::String(_)
         | E::Void
         | E::Local(_)
         | E::Yield

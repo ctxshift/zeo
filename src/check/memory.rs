@@ -231,17 +231,17 @@ impl Checker<'_> {
         let value = self.read_place(base, false)?;
         let value = self.reference_value(value)?;
         let loan = self.reference_origin(&value).expect("checked slice origin");
-        let origin = loan
-            .origins
-            .first()
-            .ok_or_else(|| Diagnostic::new(token.offset, "slice has no storage origin"))?;
-        let id = match origin.root {
-            borrow::Root::Local(id) | borrow::Root::Parameter(id) => id,
-            borrow::Root::Static(id) => statics::binding_id(id),
+        let binding = if let Some(origin) = loan.origins.first() {
+            let id = match origin.root {
+                borrow::Root::Local(id) | borrow::Root::Parameter(id) => id,
+                borrow::Root::Static(id) => statics::binding_id(id),
+            };
+            self.binding_by_id(id)
+                .ok_or_else(|| Diagnostic::new(token.offset, "slice outlives its storage"))?
+        } else {
+            // Literal-backed slices borrow static source storage, with no local origin.
+            self.place(base)?.binding
         };
-        let binding = self
-            .binding_by_id(id)
-            .ok_or_else(|| Diagnostic::new(token.offset, "slice outlives its storage"))?;
         let index = self.memory_number(index, "usize")?;
         Ok(Place {
             expression: Expression {
