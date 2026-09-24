@@ -64,6 +64,59 @@ fn initializes_static_tables_and_atomics_with_explicit_application_owners() {
 }
 
 #[test]
+fn module_constants_inline_into_values_and_array_lengths() {
+    let workspace = Workspace::new();
+    let source = "const CAPACITY: usize = 3; const DOUBLE: usize = CAPACITY * 2; \
+        const LETTER: u8 = b'A'; const ENABLED: bool = true && !false; const MIN: i8 = -128; \
+        fn main() -> i32 { var values: [u8; DOUBLE] = [0; DOUBLE]; \
+        values[5] = LETTER; if ENABLED && values[5] == b'A' && DOUBLE == 6 && MIN == -128 { return 42; } return 1; }";
+    workspace.run(source);
+    let output = workspace.command(source, false);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let c = std::fs::read_to_string(workspace.0.join("out.c")).unwrap();
+    assert!(!c.contains("CAPACITY"), "{c}");
+    assert!(!c.contains("DOUBLE"), "{c}");
+}
+
+#[test]
+fn module_constants_reject_cycles_runtime_values_and_bad_lengths() {
+    for (source, expected) in [
+        (
+            "const A: usize = B; const B: usize = A; fn main() -> i32 { return 0; }",
+            "cycle",
+        ),
+        (
+            "fn runtime() -> usize { return 3; } const A: usize = runtime(); fn main() -> i32 { return 0; }",
+            "nonconstant",
+        ),
+        (
+            "const A: u8 = 256; fn main() -> i32 { return 0; }",
+            "outside u8 range",
+        ),
+        (
+            "const A: bool = true; fn main() -> i32 { const x: [u8; A] = [0; A]; return 0; }",
+            "integer compile-time constant required",
+        ),
+        (
+            "const A: usize = 1; const A: usize = 2; fn main() -> i32 { return 0; }",
+            "duplicate compile-time constant",
+        ),
+    ] {
+        let output = Workspace::new().command(source, false);
+        assert!(!output.status.success(), "accepted {source}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(expected),
+            "{source}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
 fn raw_mutable_static_access_still_checks_aliasing() {
     Workspace::new().run("static mut VALUE: i32 = 20; fn main() -> i32 { unsafe { VALUE = VALUE + 22; return VALUE; } }");
     let cases = [

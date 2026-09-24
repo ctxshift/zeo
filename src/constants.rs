@@ -1,0 +1,289 @@
+use crate::check::Type;
+use crate::diagnostics::Failure;
+use crate::project::Project;
+use crate::syntax::{self, Diagnostic, ExpressionKind as E, Token, TypeKind, Visibility};
+use num_bigint::BigInt;
+
+#[derive(Clone)]
+pub enum Data {
+    Integer(BigInt),
+    Bool(bool),
+}
+
+#[derive(Clone)]
+pub struct Value {
+    pub ty: Type,
+    pub data: Data,
+    pub file: usize,
+    pub offset: usize,
+}
+
+impl Value {
+    pub fn integer(&self, offset: usize) -> syntax::Result<String> {
+        let (Type::Integer(ty), Data::Integer(value)) = (self.ty, &self.data) else {
+            return Err(Diagnostic::new(
+                offset,
+                "integer compile-time constant required",
+            ));
+        };
+        crate::check::integer(&value.to_string(), offset, ty)
+    }
+}
+
+pub fn validate(project: &Project) -> Result<(), Failure> {
+    for (file, source) in project.sources.iter().enumerate() {
+        for constant in &source.unit.constants {
+            let duplicates = project
+                .sources
+                .iter()
+                .enumerate()
+                .any(|(other_file, other)| {
+                    let same_scope = other_file == file
+                        || (other.module == source.module
+                            && constant.visibility != Visibility::Private);
+                    same_scope
+                        && other.unit.constants.iter().any(|item| {
+                            item.name.text == constant.name.text
+                                && (other_file != file || item.name.offset != constant.name.offset)
+                                && (other_file == file || item.visibility != Visibility::Private)
+                        })
+                });
+            let collides = source
+                .unit
+                .functions
+                .iter()
+                .any(|item| item.name.text == constant.name.text)
+                || source
+                    .unit
+                    .statics
+                    .iter()
+                    .any(|item| item.name.text == constant.name.text);
+            if duplicates || collides {
+                return Err(source.diagnostic(Diagnostic::new(
+                    constant.name.offset,
+                    "duplicate compile-time constant or value name",
+                )));
+            }
+            if let Err(error) = evaluate(project, file, constant, &mut Vec::new()) {
+                return Err(source.diagnostic(error));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn lookup(project: &Project, file: usize, token: &Token) -> syntax::Result<Option<Value>> {
+    resolve(project, file, token, &mut Vec::new())
+}
+
+fn resolve(
+    project: &Project,
+    file: usize,
+    token: &Token,
+    stack: &mut Vec<(usize, usize)>,
+) -> syntax::Result<Option<Value>> {
+    let mut found: Option<(Value, bool)> = None;
+    for (owner, source) in project.sources.iter().enumerate() {
+        for constant in &source.unit.constants {
+            if crate::project::visible(
+                project,
+                file,
+                owner,
+                &constant.name,
+                constant.visibility,
+                &token.text,
+            ) {
+                let private_here = owner == file && constant.visibility == Visibility::Private;
+                let value = evaluate(project, owner, constant, stack)?;
+                if found.as_ref().is_some_and(|(_, private)| *private) {
+                    continue;
+                }
+                if found.is_some() && !private_here {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        "ambiguous compile-time constant",
+                    ));
+                }
+                found = Some((value, private_here));
+            }
+        }
+    }
+    Ok(found.map(|(value, _)| value))
+}
+
+fn evaluate(
+    project: &Project,
+    file: usize,
+    constant: &syntax::Constant,
+    stack: &mut Vec<(usize, usize)>,
+) -> syntax::Result<Value> {
+    let key = (file, constant.name.offset);
+    if stack.contains(&key) || stack.len() >= 64 {
+        return Err(Diagnostic::new(
+            constant.name.offset,
+            "compile-time constant cycle or nesting limit",
+        ));
+    }
+    if !matches!(&constant.ty.kind, TypeKind::Name) {
+        return Err(Diagnostic::new(
+            constant.ty.token.offset,
+            "compile-time constants require a scalar type",
+        ));
+    }
+    let ty = Type::parse(&constant.ty.token, project.settings.pointer_bits)?;
+    if !matches!(ty, Type::Integer(_) | Type::Bool) {
+        return Err(Diagnostic::new(
+            constant.ty.token.offset,
+            "compile-time constants require an integer or bool type",
+        ));
+    }
+    stack.push(key);
+    let data = expression(project, file, ty, &constant.value, stack);
+    stack.pop();
+    Ok(Value {
+        ty,
+        data: data?,
+        file,
+        offset: constant.name.offset,
+    })
+}
+
+fn expression(
+    project: &Project,
+    file: usize,
+    ty: Type,
+    value: &syntax::Expression,
+    stack: &mut Vec<(usize, usize)>,
+) -> syntax::Result<Data> {
+    let invalid = || Diagnostic::new(value.token.offset, "nonconstant compile-time expression");
+    let data = match &value.kind {
+        E::Literal => literal(ty, &value.token)?,
+        E::Name => {
+            let other = resolve(project, file, &value.token, stack)
+                .map_err(|error| {
+                    Diagnostic::new(
+                        value.token.offset,
+                        format!("invalid referenced constant: {}", error.message),
+                    )
+                })?
+                .ok_or_else(|| {
+                    Diagnostic::new(value.token.offset, "unknown compile-time constant")
+                })?;
+            if other.ty != ty {
+                return Err(Diagnostic::new(
+                    value.token.offset,
+                    "compile-time constants require matching types",
+                ));
+            }
+            other.data
+        }
+        E::Not(inner) if ty == Type::Bool => {
+            let Data::Bool(inner) = expression(project, file, ty, inner, stack)? else {
+                return Err(invalid());
+            };
+            Data::Bool(!inner)
+        }
+        E::Unary(inner) if value.token.text == "-" => {
+            if matches!(inner.kind, E::Literal)
+                && inner.token.text.starts_with(|ch: char| ch.is_ascii_digit())
+            {
+                let Type::Integer(integer) = ty else {
+                    return Err(invalid());
+                };
+                let text = crate::check::integer(
+                    &format!("-{}", inner.token.text),
+                    value.token.offset,
+                    integer,
+                )?;
+                return Ok(Data::Integer(
+                    BigInt::parse_bytes(text.as_bytes(), 10).ok_or_else(invalid)?,
+                ));
+            }
+            let Data::Integer(inner) = expression(project, file, ty, inner, stack)? else {
+                return Err(invalid());
+            };
+            Data::Integer(-inner)
+        }
+        E::Binary(left, right) => {
+            let left = expression(project, file, ty, left, stack)?;
+            let right = expression(project, file, ty, right, stack)?;
+            binary(&value.token, left, right)?
+        }
+        _ => return Err(invalid()),
+    };
+    match (ty, &data) {
+        (Type::Bool, Data::Bool(_)) => {}
+        (Type::Integer(integer), Data::Integer(number)) => {
+            crate::check::integer(&number.to_string(), value.token.offset, integer)?;
+        }
+        _ => {
+            return Err(Diagnostic::new(
+                value.token.offset,
+                "constant type mismatch",
+            ));
+        }
+    }
+    Ok(data)
+}
+
+fn literal(ty: Type, token: &Token) -> syntax::Result<Data> {
+    match token.text.as_str() {
+        "true" => Ok(Data::Bool(true)),
+        "false" => Ok(Data::Bool(false)),
+        text if text.starts_with("b'") => {
+            if !matches!(ty, Type::Integer(integer) if !integer.signed && integer.bits == 8) {
+                return Err(Diagnostic::new(token.offset, "byte character has type u8"));
+            }
+            Ok(Data::Integer(BigInt::from(syntax::decode_byte_character(
+                token,
+            )?)))
+        }
+        text => {
+            let Type::Integer(integer) = ty else {
+                return Err(Diagnostic::new(token.offset, "constant type mismatch"));
+            };
+            let text = crate::check::integer(text, token.offset, integer)?;
+            Ok(Data::Integer(
+                BigInt::parse_bytes(text.as_bytes(), 10).ok_or_else(|| {
+                    Diagnostic::new(token.offset, "malformed compile-time integer")
+                })?,
+            ))
+        }
+    }
+}
+
+fn binary(token: &Token, left: Data, right: Data) -> syntax::Result<Data> {
+    let invalid = || Diagnostic::new(token.offset, "nonconstant compile-time expression");
+    match (left, right, token.text.as_str()) {
+        (Data::Bool(left), Data::Bool(right), "&&") => Ok(Data::Bool(left && right)),
+        (Data::Bool(left), Data::Bool(right), "||") => Ok(Data::Bool(left || right)),
+        (Data::Integer(left), Data::Integer(right), op) => {
+            let result = match op {
+                "+" => left + right,
+                "-" => left - right,
+                "*" => left * right,
+                "/" if right != BigInt::from(0) => left / right,
+                "%" if right != BigInt::from(0) => left % right,
+                _ => return Err(invalid()),
+            };
+            Ok(Data::Integer(result))
+        }
+        _ => Err(invalid()),
+    }
+}
+
+pub fn length(project: &Project, file: usize, token: &Token) -> syntax::Result<usize> {
+    if token.text.starts_with(|ch: char| ch.is_ascii_digit()) {
+        return crate::aggregate::literal_length(token, project.settings.pointer_bits);
+    }
+    let value = lookup(project, file, token)?.ok_or_else(|| {
+        Diagnostic::new(
+            token.offset,
+            "array length requires a compile-time constant",
+        )
+    })?;
+    value
+        .integer(token.offset)?
+        .parse()
+        .map_err(|_| Diagnostic::new(token.offset, "array length is outside target usize range"))
+}

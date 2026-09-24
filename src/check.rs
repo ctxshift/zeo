@@ -338,6 +338,7 @@ fn analyze_incremental(
     if project.settings.cancelled() {
         return Err("analysis cancelled".into());
     }
+    crate::constants::validate(project)?;
     let (reflected, types) = crate::reflection::expand(project)?;
     if project.settings.cancelled() {
         return Err("analysis cancelled".into());
@@ -1199,6 +1200,11 @@ impl Checker<'_> {
     }
 
     fn read_place(&mut self, value: &syntax::Expression, consume: bool) -> Result<Expression> {
+        if matches!(value.kind, E::Name)
+            && let Some(constant) = self.module_constant(&value.token)?
+        {
+            return Ok(constant);
+        }
         let place = self.place(value)?;
         self.check_place_read(&place, value.token.offset)?;
         if consume && self.types.noncopy(place.expression.ty) {
@@ -1356,6 +1362,38 @@ impl Checker<'_> {
                 format!("{}:{}:{}", label.path, label.line, label.column),
             ),
         })
+    }
+
+    fn module_constant(&self, token: &Token) -> Result<Option<Expression>> {
+        if self
+            .scopes
+            .iter()
+            .any(|scope| scope.contains_key(token.text.split('.').next().unwrap_or("")))
+        {
+            return Ok(None);
+        }
+        let Some(constant) = crate::constants::lookup(self.project, self.file, token)? else {
+            return Ok(None);
+        };
+        if self.project.symbols.is_some() {
+            let target = self.project.source_token(constant.file, constant.offset);
+            self.project.record_symbol(
+                self.file,
+                token,
+                (constant.file, &target),
+                crate::analysis::SymbolKind::Static,
+                constant.ty.name(),
+            );
+        }
+        Ok(Some(Expression {
+            ty: constant.ty,
+            kind: match constant.data {
+                crate::constants::Data::Integer(value) => {
+                    ExpressionKind::Integer(value.to_string())
+                }
+                crate::constants::Data::Bool(value) => ExpressionKind::Bool(value),
+            },
+        }))
     }
 
     fn expression(&mut self, value: &syntax::Expression) -> Result<Expression> {
@@ -1855,7 +1893,7 @@ impl Checker<'_> {
                 (ty, ExpressionKind::Aggregate(checked))
             }
             E::Repeat(inner, count) => {
-                let length = crate::aggregate::length(count, self.project.settings.pointer_bits)?;
+                let length = crate::constants::length(self.project, self.file, count)?;
                 let context = expected
                     .and_then(|ty| self.array_element(ty, &value.token).ok().map(|(ty, _)| ty));
                 let inner = self.expression_with(inner, context)?;

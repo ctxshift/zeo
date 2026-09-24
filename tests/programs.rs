@@ -3305,6 +3305,35 @@ fn builds_directory_modules_with_mutual_references_and_public_imports() {
 }
 
 #[test]
+fn imported_constant_lengths_invalidate_cached_builds() {
+    let workspace = Workspace::new();
+    workspace.write(
+        "app/main.zeo",
+        "use sizes as count; fn main() -> i32 { const values: [i32; count.SIZE] = [21; count.SIZE]; if count.SIZE == 2 { return values[0] + values[1]; } return 43; }",
+    );
+    let constant = workspace.write("app/sizes/capacity.zeo", "pub const SIZE: usize = 2;");
+    let build = workspace.build(&workspace.0.join("app"));
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run().code(), Some(42));
+    std::fs::write(&constant, "pub const SIZE: usize = 3;").unwrap();
+    let build = workspace.build(&workspace.0.join("app"));
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run().code(), Some(43));
+    std::fs::write(constant, "private const SIZE: usize = 3;").unwrap();
+    let build = workspace.build(&workspace.0.join("app"));
+    assert!(!build.status.success());
+    assert!(String::from_utf8_lossy(&build.stderr).contains("compile-time constant"));
+}
+
+#[test]
 fn rejects_module_visibility_violations_and_import_cycles() {
     let cases = [
         (

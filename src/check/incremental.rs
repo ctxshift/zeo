@@ -329,6 +329,7 @@ pub(super) fn contract_fingerprint(
         // otherwise identical. Keep them in the global contract so a cached
         // body cannot bypass (for example) a public-to-module type change.
         statics: &'a [crate::syntax::Static],
+        constants: &'a [crate::syntax::Constant],
         runtime_implementations: &'a [crate::syntax::RuntimeImplementation],
         records: &'a [crate::syntax::Record],
         enumerations: &'a [crate::syntax::Enumeration],
@@ -425,6 +426,7 @@ pub(super) fn contract_fingerprint(
             module: &source.module,
             imports: &source.imports,
             statics: &source.unit.statics,
+            constants: &source.unit.constants,
             runtime_implementations: &source.unit.runtime_implementations,
             records: &source.unit.records,
             enumerations: &source.unit.enumerations,

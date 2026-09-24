@@ -11,6 +11,7 @@ mod cli;
 mod closures;
 mod comptime;
 mod config;
+mod constants;
 mod cpu;
 mod diagnostics;
 mod dynamic;

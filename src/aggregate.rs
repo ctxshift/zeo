@@ -747,7 +747,7 @@ impl Types {
                 let element = self.resolve(project, file, element)?;
                 self.array(
                     element,
-                    length(count, project.settings.pointer_bits)?,
+                    crate::constants::length(project, file, count)?,
                     token,
                 )
             }
@@ -1237,7 +1237,7 @@ impl Types {
     }
 }
 
-pub fn length(token: &Token, pointer_bits: u8) -> Result<usize> {
+pub fn literal_length(token: &Token, pointer_bits: u8) -> Result<usize> {
     let integer = crate::arithmetic::integer::Integer {
         signed: false,
         bits: pointer_bits,

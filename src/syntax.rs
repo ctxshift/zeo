@@ -182,9 +182,18 @@ pub struct Static {
     pub initializer: String,
 }
 
+#[derive(Clone, serde::Serialize)]
+pub struct Constant {
+    pub name: Token,
+    pub visibility: Visibility,
+    pub ty: TypeExpr,
+    pub value: Expression,
+}
+
 #[derive(Clone, Default, serde::Serialize)]
 pub struct Unit {
     pub tests: Vec<NamedTest>,
+    pub constants: Vec<Constant>,
     pub statics: Vec<Static>,
     pub runtime_implementations: Vec<RuntimeImplementation>,
     pub imports: Vec<Import>,
@@ -303,6 +312,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
     let mut parser = Parser { tokens, index: 0 };
     let mut functions = Vec::new();
     let mut tests = Vec::new();
+    let mut constants = Vec::new();
     let mut statics = Vec::new();
     let mut imports = Vec::new();
     let mut records = Vec::new();
@@ -404,6 +414,22 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
             } else {
                 Visibility::Module
             };
+            if parser.at("const") {
+                parser.take();
+                let name = parser.name()?;
+                parser.expect(":")?;
+                let ty = parser.type_expr()?;
+                parser.expect("=")?;
+                let value = parser.expression(0)?;
+                parser.expect(";")?;
+                constants.push(Constant {
+                    name,
+                    visibility,
+                    ty,
+                    value,
+                });
+                return Ok(());
+            }
             if parser.at("static") {
                 parser.take();
                 let mutable = if parser.at("mut") {
@@ -699,6 +725,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                 && !parser.at("struct")
                 && !parser.at("enum")
                 && !parser.at("static")
+                && !parser.at("const")
             {
                 parser.take();
             }
@@ -707,6 +734,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
     (
         Unit {
             tests,
+            constants,
             statics,
             runtime_implementations: Vec::new(),
             imports,
@@ -1216,6 +1244,17 @@ impl Parser {
         Ok(parameters)
     }
 
+    fn length_token(&mut self) -> Result<Token> {
+        if self.tokens[self.index]
+            .text
+            .starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
+        {
+            self.path()
+        } else {
+            Ok(self.take())
+        }
+    }
+
     fn type_expr(&mut self) -> Result<TypeExpr> {
         let mut token = self.tokens[self.index].clone();
         if token.text.starts_with(|c: char| c.is_ascii_digit()) {
@@ -1236,7 +1275,7 @@ impl Parser {
             self.take();
             let element = self.type_expr()?;
             self.expect(";")?;
-            let count = self.take();
+            let count = self.length_token()?;
             token.end = self.expect("]")?.end;
             TypeKind::Array(Box::new(element), count)
         } else if self.at("(") {
@@ -1688,7 +1727,7 @@ impl Parser {
                 }
                 let kind = if self.at(";") {
                     self.take();
-                    ExpressionKind::Repeat(Box::new(values.pop().unwrap()), self.take())
+                    ExpressionKind::Repeat(Box::new(values.pop().unwrap()), self.length_token()?)
                 } else {
                     ExpressionKind::Array(values)
                 };

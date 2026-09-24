@@ -921,7 +921,9 @@ fn main() -> i32 {
 ```
 
 Array types use `[T; N]`; `[value; N]` evaluates its value once and copies it to
-each element. Lengths currently require nonnegative integer literals. Empty
+each element. Lengths accept nonnegative integer literals and visible module
+constants such as `const CAPACITY: usize = 64;`. Module constants are evaluated
+at compile time and inlined without native static storage. Empty
 arrays need an element type from context. Records are nominal types; tuples and
 arrays with equal element types and lengths are the same structural type.
 Fields follow module/public/file-private visibility. Tuple fields use `.0`,

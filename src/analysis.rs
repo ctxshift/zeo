@@ -440,6 +440,15 @@ impl Snapshot {
                         String::new(),
                     );
                 }
+                for item in &source.unit.constants {
+                    index.define(
+                        &project,
+                        file,
+                        &item.name,
+                        SymbolKind::Static,
+                        item.ty.token.text.clone(),
+                    );
+                }
                 for item in &source.unit.schemas {
                     index.define(
                         &project,
@@ -498,6 +507,9 @@ impl Snapshot {
                     add(&item.name, DeclarationKind::Interface);
                 }
                 for item in &source.unit.statics {
+                    add(&item.name, DeclarationKind::Static);
+                }
+                for item in &source.unit.constants {
                     add(&item.name, DeclarationKind::Static);
                 }
                 for item in &source.unit.schemas {
