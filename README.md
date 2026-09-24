@@ -429,6 +429,9 @@ Published packages live in a source store. Install payloads at
 `STORE/REGISTRY/PACKAGE/VERSION/package.toml`, with the manifest's source root
 beside it. Each dependency package has a `package.toml`; library packages may
 omit targets. Source names and versions must match their requested coordinates.
+Packages can declare `minimum-compiler-version = "0.2.0"` under `[package]`.
+Zeo checks this version floor before loading package source, so the compiler
+and library can release independently.
 Versions currently require exact `major.minor.patch` values; version ranges
 are not yet implemented. `zeo fetch` downloads missing `.tar.gz` source archives
 and writes the lockfile. First-party `zeo` packages come from `zeo-stdlib`

@@ -44,6 +44,7 @@ pub struct Package {
     pub name: String,
     pub version: String,
     pub source_root: PathBuf,
+    pub minimum_compiler_version: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -158,6 +159,18 @@ impl Manifest {
         if self.package.name.is_empty() || self.package.version.is_empty() {
             return Err("package name and version must be nonempty".into());
         }
+        if let Some(required) = &self.package.minimum_compiler_version {
+            let minimum = version_numbers(required)
+                .ok_or("minimum-compiler-version must be an exact major.minor.patch version")?;
+            let actual = version_numbers(env!("CARGO_PKG_VERSION")).unwrap();
+            if actual < minimum {
+                return Err(format!(
+                    "package '{}' requires Zeo compiler {required} or newer (current {})",
+                    self.package.name,
+                    env!("CARGO_PKG_VERSION")
+                ));
+            }
+        }
         relative_path(&self.package.source_root)?;
         let mut native_sources = std::collections::BTreeSet::new();
         for source in &self.native_sources {
@@ -222,14 +235,7 @@ impl Manifest {
                             return Err(format!("invalid published source component '{part}'"));
                         }
                     }
-                    let parts: Vec<_> = version.split('.').collect();
-                    if parts.len() != 3
-                        || parts.iter().any(|part| {
-                            part.is_empty()
-                                || !part.bytes().all(|b| b.is_ascii_digit())
-                                || (part.len() > 1 && part.starts_with('0'))
-                        })
-                    {
+                    if version_numbers(version).is_none() {
                         return Err(
                             "published versions must be exact major.minor.patch versions".into(),
                         );
@@ -317,6 +323,24 @@ impl Manifest {
     }
 }
 
+fn version_numbers(version: &str) -> Option<[u64; 3]> {
+    let parts: Vec<_> = version.split('.').collect();
+    if parts.len() != 3
+        || parts.iter().any(|part| {
+            part.is_empty()
+                || !part.bytes().all(|b| b.is_ascii_digit())
+                || (part.len() > 1 && part.starts_with('0'))
+        })
+    {
+        return None;
+    }
+    Some([
+        parts[0].parse().ok()?,
+        parts[1].parse().ok()?,
+        parts[2].parse().ok()?,
+    ])
+}
+
 pub fn module_path(module: &str) -> Result<PathBuf, String> {
     if module.is_empty() {
         return Ok(PathBuf::new());
@@ -347,4 +371,54 @@ fn relative_path(path: &Path) -> Result<(), String> {
         return Err("source-root must be a relative path within the package".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod compatibility_tests {
+    use super::*;
+
+    #[test]
+    fn checks_exact_minimum_compiler_versions() {
+        assert!(version_numbers("0.2.0") < version_numbers("0.10.0"));
+        assert_eq!(version_numbers("01.2.0"), None);
+        assert_eq!(version_numbers("1.2.3-beta"), None);
+        let directory =
+            std::env::temp_dir().join(format!("zeo-compiler-version-test-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let cleanup = crate::Scratch(directory.clone());
+        let path = directory.join("package.toml");
+        let base = "manifest-version = 1\n[package]\nname = 'example'\nversion = '0.1.0'\nsource-root = 'src'\n";
+        std::fs::write(
+            &path,
+            format!(
+                "{base}minimum-compiler-version = '{}'\n",
+                env!("CARGO_PKG_VERSION")
+            ),
+        )
+        .unwrap();
+        assert!(Manifest::load(&path).is_ok());
+        std::fs::write(
+            &path,
+            format!("{base}minimum-compiler-version = '999.0.0'\n"),
+        )
+        .unwrap();
+        assert!(
+            Manifest::load(&path)
+                .err()
+                .unwrap()
+                .contains("requires Zeo compiler 999.0.0")
+        );
+        std::fs::write(
+            &path,
+            format!("{base}minimum-compiler-version = 'latest'\n"),
+        )
+        .unwrap();
+        assert!(
+            Manifest::load(&path)
+                .err()
+                .unwrap()
+                .contains("exact major.minor.patch")
+        );
+        drop(cleanup);
+    }
 }
