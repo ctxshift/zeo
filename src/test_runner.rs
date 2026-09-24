@@ -77,11 +77,8 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
     let directory = manifest.parent().unwrap();
     let mut tests = Vec::new();
     for (name, selected) in &package.targets {
-        if !name.starts_with("test_") {
+        if !selected.is_integration_test(name) {
             continue;
-        }
-        if selected.kind != config::ArtifactKind::Executable {
-            return Err(format!("test target '{name}' must be executable").into());
         }
         if target.as_ref().is_none_or(|wanted| wanted == name) {
             tests.extend(discover(
@@ -92,14 +89,16 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
             )?);
         }
     }
-    if target
-        .as_ref()
-        .is_none_or(|wanted| package.targets.contains_key(wanted) && !wanted.starts_with("test_"))
-    {
+    if target.as_ref().is_none_or(|wanted| {
+        package
+            .targets
+            .get(wanted)
+            .is_some_and(|selected| !selected.is_integration_test(wanted))
+    }) {
         let excluded: Vec<_> = package
             .targets
             .iter()
-            .filter(|(name, _)| name.starts_with("test_"))
+            .filter(|(name, selected)| selected.is_integration_test(name))
             .map(|(_, selected)| selected.root_module.replace('.', "/"))
             .collect();
         tests.extend(discover_units(
@@ -110,9 +109,9 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
     }
     if tests.is_empty() {
         return Err(if let Some(target) = target {
-            format!("no executable test target named '{target}'; expected a target named test_*")
+            format!("no test target named '{target}'; declare integration-test = true or use a test_* target")
         } else {
-            "no tests found; add a named test to an implementation file or an executable test_* target".into()
+            "no tests found; add a named test to an implementation file or declare an integration test target".into()
         }
         .into());
     }

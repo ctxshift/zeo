@@ -52,6 +52,14 @@ pub struct Package {
 pub struct Target {
     pub kind: ArtifactKind,
     pub root_module: String,
+    #[serde(default)]
+    pub integration_test: bool,
+}
+
+impl Target {
+    pub fn is_integration_test(&self, name: &str) -> bool {
+        self.integration_test || name.starts_with("test_")
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -248,8 +256,26 @@ impl Manifest {
                 }
             }
         }
-        for target in self.targets.values() {
+        for (name, target) in &self.targets {
             module_path(&target.root_module)?;
+            if target.is_integration_test(name) {
+                if target.kind != ArtifactKind::Executable {
+                    return Err(format!(
+                        "integration test target '{name}' must be executable"
+                    ));
+                }
+                if let Some((implementation, _)) =
+                    self.targets.iter().find(|(other_name, other)| {
+                        !other.is_integration_test(other_name)
+                            && other.root_module == target.root_module
+                    })
+                {
+                    return Err(format!(
+                        "integration test target '{name}' and implementation target '{implementation}' share root-module '{}'; move integration tests to a distinct module and import the public API",
+                        target.root_module
+                    ));
+                }
+            }
         }
         crate::build_steps::validate(self)?;
         for name in self.profiles.keys() {

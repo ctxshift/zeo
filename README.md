@@ -188,7 +188,9 @@ The destination must be new or empty; initialization never overwrites existing
 files. The generated README shows how to select the `app` target and where build
 artifacts go. A C11 toolchain is still required for `zeo build`.
 
-For package tests, add executable targets named `test_*`. A target module may
+For integration tests, declare an executable target with
+`integration-test = true` and a root module distinct from implementation
+targets. Existing executable `test_*` targets remain supported. A target module may
 contain named declarations such as `test "parses an empty path" { ... }` without
 a `main` function. Each declaration runs independently and has an implicit
 `Result<void, i32>` return: reaching its closing brace succeeds, while

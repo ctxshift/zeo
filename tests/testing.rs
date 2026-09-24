@@ -58,6 +58,128 @@ impl Drop for Trial {
 }
 
 #[test]
+fn explicit_integration_target_sees_only_public_package_exports() {
+    let trial = Trial::new();
+    std::fs::write(
+        trial.0.join("src/app/main.zeo"),
+        "pub fn public_answer() -> i32 { return 42; }\nfn module_answer() -> i32 { return 7; }\nprivate fn private_answer() -> i32 { return 9; }\nfn main() -> i32 { return 0; }\n",
+    )
+    .unwrap();
+    let manifest = trial.0.join("package.toml");
+    let mut text = std::fs::read_to_string(&manifest).unwrap();
+    text.push_str("\n[targets.verify_api]\nkind = 'executable'\nroot-module = 'tests.api'\nintegration-test = true\n");
+    std::fs::write(&manifest, &text).unwrap();
+    let directory = trial.0.join("src/tests/api");
+    std::fs::create_dir_all(&directory).unwrap();
+    let integration = directory.join("main.zeo");
+    std::fs::write(
+        &integration,
+        "use app;\ntest \"public API\" { test.expect(app.public_answer() == 42); }\n",
+    )
+    .unwrap();
+    let listed = trial.run(&["test", "--list", "--target", "verify_api"]);
+    assert!(
+        listed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&listed.stderr)
+    );
+    assert!(String::from_utf8_lossy(&listed.stdout).contains("verify_api::public API"));
+    let run = trial.run(&["test", "--target", "verify_api"]);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let app_run = trial.run(&["run"]);
+    assert!(
+        app_run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&app_run.stderr)
+    );
+
+    for name in ["module_answer", "private_answer"] {
+        std::fs::write(
+            &integration,
+            format!("use app;\ntest \"hidden\" {{ test.expect(app.{name}() == 42); }}\n"),
+        )
+        .unwrap();
+        let checked = trial.run(&["check", "package.toml", "--target", "verify_api"]);
+        assert!(!checked.status.success(), "{name} unexpectedly visible");
+        let error = String::from_utf8_lossy(&checked.stderr);
+        assert!(error.contains("not visible"), "{error}");
+        assert!(error.contains("main.zeo"), "{error}");
+    }
+
+    let dependency = trial.0.join("dependency");
+    std::fs::create_dir_all(&dependency).unwrap();
+    std::fs::write(
+        dependency.join("package.toml"),
+        "manifest-version = 1\n[package]\nname = 'dependency'\nversion = '0.1.0'\nsource-root = '.'\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dependency.join("api.zeo"),
+        "pub fn open() -> i32 { return 42; }\nfn hidden() -> i32 { return 7; }\npub struct Seed { pub value: i32 }\npub schema Fields = reflect.fields(Seed);\nschema HiddenFields = reflect.fields(Seed);\n",
+    )
+    .unwrap();
+    text.push_str("\n[dependencies.dep]\npath = 'dependency'\n");
+    std::fs::write(&manifest, &text).unwrap();
+    let lock = trial.run(&["lock", "package.toml"]);
+    assert!(
+        lock.status.success(),
+        "{}",
+        String::from_utf8_lossy(&lock.stderr)
+    );
+    std::fs::write(
+        &integration,
+        "use dep;\ntest \"dependency API\" { test.expect(dep.open() == 42); }\n",
+    )
+    .unwrap();
+    let checked = trial.run(&["check", "package.toml", "--target", "verify_api"]);
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    for source in [
+        "use dep;\ntest \"hidden dependency\" { test.expect(dep.hidden() == 7); }\n",
+        "use dep;\ncomptime struct View = reflect.record(dep.HiddenFields);\ntest \"hidden schema\" { test.expect(true); }\n",
+    ] {
+        std::fs::write(&integration, source).unwrap();
+        let checked = trial.run(&["check", "package.toml", "--target", "verify_api"]);
+        assert!(
+            !checked.status.success(),
+            "dependency declaration unexpectedly visible"
+        );
+        let error = String::from_utf8_lossy(&checked.stderr);
+        assert!(
+            error.contains("not visible")
+                || error.contains("not public")
+                || error.contains("schema needs one visible declaration"),
+            "{error}"
+        );
+    }
+    std::fs::write(&integration, "use dep;\ncomptime struct View = reflect.record(dep.Fields);\ntest \"public schema\" { const item = new View { value: dep.open() }; test.expect(item.value == 42); }\n").unwrap();
+    let checked = trial.run(&["check", "package.toml", "--target", "verify_api"]);
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+
+    std::fs::write(
+        &manifest,
+        text.replace("root-module = 'tests.api'", "root-module = 'app'"),
+    )
+    .unwrap();
+    let listed = trial.run(&["test", "--list", "--target", "verify_api"]);
+    assert!(!listed.status.success());
+    let error = String::from_utf8_lossy(&listed.stderr);
+    assert!(error.contains("share root-module"), "{error}");
+    assert!(error.contains("distinct module"), "{error}");
+}
+
+#[test]
 fn discovers_named_tests_and_reports_source_failures() {
     let trial = Trial::new();
     trial.add_test("bad", "fn main() -> i32 { return 7; }\n");

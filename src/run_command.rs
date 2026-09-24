@@ -82,7 +82,8 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
                 .targets
                 .iter()
                 .filter(|(name, target)| {
-                    !name.starts_with("test_") && target.kind == config::ArtifactKind::Executable
+                    !target.is_integration_test(name)
+                        && target.kind == config::ArtifactKind::Executable
                 })
                 .collect();
             if apps.len() != 1 {

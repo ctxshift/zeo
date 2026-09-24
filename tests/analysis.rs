@@ -445,6 +445,46 @@ fn retains_resolved_signatures_when_a_function_body_has_errors() {
 }
 
 #[test]
+fn integration_target_editor_reports_private_imports() {
+    let workspace = Workspace::new();
+    let manifest = workspace.0.join("package.toml");
+    let app = workspace.0.join("src/app");
+    let tests = workspace.0.join("src/tests/api");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::create_dir_all(&tests).unwrap();
+    std::fs::write(
+        &manifest,
+        "manifest-version = 1\n[package]\nname = 'editor'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n[targets.verify_api]\nkind = 'executable'\nroot-module = 'tests.api'\nintegration-test = true\n",
+    )
+    .unwrap();
+    std::fs::write(app.join("main.zeo"), "pub fn open() -> i32 { return 42; }\nprivate fn hidden() -> i32 { return 7; }\nfn main() -> i32 { return 0; }\n").unwrap();
+    let test_file = tests.join("main.zeo");
+    std::fs::write(
+        &test_file,
+        "use app;\ntest \"API\" { test.expect(app.hidden() == 7); }\n",
+    )
+    .unwrap();
+    let session = Session {
+        target: Some("verify_api".into()),
+        ..Session::default()
+    };
+    let result = session.capture(&manifest, &Overlays::default()).analyze();
+    assert!(
+        result.diagnostics.render().contains("not visible"),
+        "{}",
+        result.diagnostics.render()
+    );
+    assert!(result.document(&test_file).is_some());
+    std::fs::write(
+        &test_file,
+        "use app;\ntest \"API\" { test.expect(app.open() == 42); }\n",
+    )
+    .unwrap();
+    let result = session.capture(&manifest, &Overlays::default()).analyze();
+    assert!(result.is_complete(), "{}", result.diagnostics.render());
+}
+
+#[test]
 fn manifest_editor_checks_paired_test_files() {
     let workspace = Workspace::new();
     let manifest = workspace.0.join("package.toml");

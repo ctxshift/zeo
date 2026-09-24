@@ -1,8 +1,6 @@
 # Test source and visibility model
 
-This document specifies the local-test design. The current runner still
-discovers tests through explicit `test_*` targets; the sections below are the
-implementation contract for the new unit-test behavior.
+This document specifies the local-test design and current visibility rules.
 
 Zeo has two test contexts. A **unit test** belongs to one implementation source
 file. An **integration test** is a consumer of a package's public interface.
@@ -35,8 +33,10 @@ listings identify one case even when several targets import the same module.
 
 ## Integration tests
 
-An executable manifest target named `test_*` is an integration test target for
-compatibility with existing packages. Its test declarations and legacy `main`
+Declare an executable integration target with `integration-test = true`. Existing
+executable targets named `test_*` remain integration tests for compatibility;
+they can migrate by adding the flag and may then use another target name. Its
+test declarations and legacy `main`
 are run by `zeo test`. The target must use a distinct test module, rather than
 an implementation target's root module. It accesses implementation modules
 through imports as an external consumer would: only `pub` declarations are
