@@ -311,6 +311,8 @@ fn discover_units(
             .collect::<std::io::Result<Vec<_>>>()
             .map_err(|error| format!("{}: {error}", directory.display()))?;
         entries.sort_by_key(|entry| entry.path());
+        let filenames: std::collections::BTreeSet<_> =
+            entries.iter().map(|entry| entry.file_name()).collect();
         for entry in entries {
             let path = entry.path();
             if path.is_dir() {
@@ -321,12 +323,20 @@ fn discover_units(
                 }
                 continue;
             }
-            if path.extension().is_none_or(|extension| extension != "zeo")
-                || path
-                    .file_stem()
-                    .is_some_and(|stem| stem.to_string_lossy().ends_with("_test"))
-            {
+            if path.extension().is_none_or(|extension| extension != "zeo") {
                 continue;
+            }
+            let stem = path.file_stem().unwrap().to_string_lossy();
+            if let Some(pair) = stem.strip_suffix("_test") {
+                let expected = format!("{pair}.zeo");
+                if pair.ends_with("_test") || !filenames.contains(std::ffi::OsStr::new(&expected)) {
+                    return Err(format!(
+                        "{}: unit-test sidecar needs paired implementation file {} in the same directory",
+                        path.display(),
+                        directory.join(expected).display()
+                    )
+                    .into());
+                }
             }
             let source = std::fs::read_to_string(&path)
                 .map_err(|error| format!("{}: {error}", path.display()))?;
@@ -335,7 +345,6 @@ fn discover_units(
                 return Err(diagnostics::Failure::source(error, &path, &source));
             }
             let filename = path.file_name().unwrap().to_string_lossy();
-            let stem = path.file_stem().unwrap().to_string_lossy();
             let module_name = module.replace('/', ".");
             for test in unit.tests {
                 let label = if module.is_empty() {

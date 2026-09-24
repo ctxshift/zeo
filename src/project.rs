@@ -36,12 +36,14 @@ struct Loader<'a> {
     root: &'a Path,
     graph: Option<&'a crate::packages::Graph>,
     provider: &'a dyn SourceProvider,
+    include_sidecars: bool,
 }
 
 #[derive(Clone, Copy)]
 pub(crate) enum Input<'a> {
     Source(&'a Path),
     Target(&'a crate::packages::Graph, &'a str),
+    TestModule(&'a crate::packages::Graph, &'a str),
 }
 
 #[derive(Serialize)]
@@ -53,6 +55,7 @@ enum InputIdentity<'a> {
     Target {
         root: &'a str,
         module: &'a str,
+        include_sidecars: bool,
         packages: Vec<PackageIdentity<'a>>,
     },
 }
@@ -94,6 +97,7 @@ struct ModuleProof {
     directory: PathBuf,
     members: Vec<PathBuf>,
     enumerate: bool,
+    include_sidecars: bool,
 }
 
 #[derive(Clone)]
@@ -196,6 +200,7 @@ impl Project {
         match input {
             Input::Source(path) => Self::load(path),
             Input::Target(graph, module) => Self::target(graph, module),
+            Input::TestModule(graph, module) => Self::test_target(graph, module),
         }
     }
 
@@ -204,22 +209,25 @@ impl Project {
             Input::Source(path) => InputIdentity::Source {
                 path: std::path::absolute(path).map_err(|e| e.to_string())?,
             },
-            Input::Target(graph, module) => InputIdentity::Target {
-                root: &graph.root,
-                module,
-                packages: graph
-                    .packages
-                    .iter()
-                    .map(|(id, package)| PackageIdentity {
-                        id,
-                        manifest: &package.manifest.fingerprint,
-                        directory: &package.directory,
-                        dependencies: &package.dependencies,
-                        payload: &package.payload,
-                        generated: &package.generated,
-                    })
-                    .collect(),
-            },
+            Input::Target(graph, module) | Input::TestModule(graph, module) => {
+                InputIdentity::Target {
+                    root: &graph.root,
+                    module,
+                    include_sidecars: matches!(input, Input::TestModule(..)),
+                    packages: graph
+                        .packages
+                        .iter()
+                        .map(|(id, package)| PackageIdentity {
+                            id,
+                            manifest: &package.manifest.fingerprint,
+                            directory: &package.directory,
+                            dependencies: &package.dependencies,
+                            payload: &package.payload,
+                            generated: &package.generated,
+                        })
+                        .collect(),
+                }
+            }
         };
         serde_json::to_vec(&identity).map_err(|e| e.to_string())
     }
@@ -255,6 +263,7 @@ impl Project {
                             .map(|path| stable_path(path))
                             .collect::<Result<_, _>>()?,
                         enumerate: proof.enumerate,
+                        include_sidecars: proof.include_sidecars,
                     })
                 })
                 .collect::<Result<_, String>>()?,
@@ -302,6 +311,9 @@ impl Project {
             }
             if proof.enumerate {
                 let mut actual = Disk.files(&proof.directory).ok()?;
+                if !proof.include_sidecars {
+                    actual.retain(|path| !is_sidecar(path));
+                }
                 actual.sort();
                 if actual != proof.members {
                     return None;
@@ -387,6 +399,7 @@ impl Project {
                 root,
                 graph: None,
                 provider,
+                include_sidecars: false,
             },
             "",
             "",
@@ -409,10 +422,31 @@ impl Project {
         }
     }
 
+    pub(crate) fn test_target(
+        graph: &crate::packages::Graph,
+        module: &str,
+    ) -> Result<Self, Failure> {
+        let (project, failure) = Self::capture_target_with(graph, module, &Disk, true);
+        if failure.diagnostics.is_empty() {
+            Ok(project)
+        } else {
+            Err(failure)
+        }
+    }
+
     pub(crate) fn capture_target(
         graph: &crate::packages::Graph,
         module: &str,
         provider: &dyn SourceProvider,
+    ) -> (Self, Failure) {
+        Self::capture_target_with(graph, module, provider, false)
+    }
+
+    pub(crate) fn capture_target_with(
+        graph: &crate::packages::Graph,
+        module: &str,
+        provider: &dyn SourceProvider,
+        include_sidecars: bool,
     ) -> (Self, Failure) {
         let mut project = Self {
             symbols: None,
@@ -430,6 +464,7 @@ impl Project {
                 root,
                 graph: Some(graph),
                 provider,
+                include_sidecars,
             },
             &graph.root,
             module,
@@ -451,6 +486,7 @@ impl Project {
             root,
             graph,
             provider,
+            include_sidecars,
         } = *loader;
         let key = module_key(package, module);
         if visiting.contains(&key) {
@@ -480,6 +516,11 @@ impl Project {
                 .map_err(|e| format!("{}: {e}", directory.display()))?
         };
         paths.sort();
+        let include_test_sources =
+            include_sidecars && graph.is_some_and(|graph| package == graph.root);
+        if !include_test_sources {
+            paths.retain(|path| !is_sidecar(path));
+        }
         let published = graph.filter(|_| generated.is_none()).and_then(|graph| {
             let node = &graph.packages[package];
             node.payload.as_ref().map(|payload| (node, payload))
@@ -492,6 +533,7 @@ impl Project {
                 .filter(|path| {
                     path.parent() == Some(directory.as_path())
                         && path.extension().is_some_and(|e| e == "zeo")
+                        && (include_test_sources || !is_sidecar(path))
                 })
                 .collect();
             expected.sort();
@@ -511,6 +553,7 @@ impl Project {
             directory: directory.clone(),
             members: paths.clone(),
             enumerate: single.is_none() && generated.is_none(),
+            include_sidecars: include_test_sources,
         });
         let mut members = Vec::new();
         let mut failures = Failure::default();
@@ -625,6 +668,11 @@ fn module_key(package: &str, module: &str) -> String {
     } else {
         format!("{package}:{module}")
     }
+}
+
+fn is_sidecar(path: &Path) -> bool {
+    path.file_stem()
+        .is_some_and(|stem| stem.to_string_lossy().ends_with("_test"))
 }
 
 fn stable_path(path: &Path) -> Result<PathBuf, String> {

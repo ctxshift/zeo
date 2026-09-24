@@ -283,3 +283,69 @@ fn discovers_tests_in_imported_modules_and_checks_their_bodies() {
     assert!(!checked.status.success());
     assert!(String::from_utf8_lossy(&checked.stderr).contains("expected bool, found"));
 }
+
+#[test]
+fn discovers_paired_sibling_tests_without_building_them_normally() {
+    let trial = Trial::new();
+    std::fs::write(
+        trial.0.join("src/app/main.zeo"),
+        "fn answer() -> i32 { return 42; }\nfn main() -> i32 { return answer(); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        trial.0.join("src/app/main_test.zeo"),
+        "test \"sibling case\" { test.expect(answer() == 42); }\n",
+    )
+    .unwrap();
+    let listed = trial.run(&["test", "--list"]);
+    assert!(
+        listed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&listed.stderr)
+    );
+    assert!(String::from_utf8_lossy(&listed.stdout).contains("app::main_test::sibling case"));
+    let result = trial.run(&["test", "--filter", "sibling case"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let build = trial.run(&[
+        "build",
+        "package.toml",
+        "-o",
+        "build/app",
+        "--target",
+        "app",
+    ]);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let sidecar = trial.0.join("src/app/main_test.zeo");
+    std::fs::write(&sidecar, "test \"bad body\" { test.expect(42); }\n").unwrap();
+    let checked = trial.run(&["check", "package.toml", "--target", "app"]);
+    assert!(!checked.status.success());
+    assert!(String::from_utf8_lossy(&checked.stderr).contains("expected bool, found"));
+    let build = trial.run(&[
+        "build",
+        "package.toml",
+        "-o",
+        "build/app",
+        "--target",
+        "app",
+    ]);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    std::fs::rename(&sidecar, trial.0.join("src/app/missing_test.zeo")).unwrap();
+    let listed = trial.run(&["test", "--list"]);
+    assert!(!listed.status.success());
+    let error = String::from_utf8_lossy(&listed.stderr);
+    assert!(error.contains("missing_test.zeo"), "{error}");
+    assert!(error.contains("missing.zeo"), "{error}");
+}

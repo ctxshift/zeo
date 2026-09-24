@@ -445,6 +445,37 @@ fn retains_resolved_signatures_when_a_function_body_has_errors() {
 }
 
 #[test]
+fn manifest_editor_checks_paired_test_files() {
+    let workspace = Workspace::new();
+    let manifest = workspace.0.join("package.toml");
+    let app_dir = workspace.0.join("src/app");
+    std::fs::create_dir_all(&app_dir).unwrap();
+    std::fs::write(
+        &manifest,
+        "manifest-version = 1\n[package]\nname = 'editor'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n",
+    )
+    .unwrap();
+    std::fs::write(app_dir.join("main.zeo"), "fn main() -> i32 { return 0; }").unwrap();
+    let sidecar = app_dir.join("main_test.zeo");
+    std::fs::write(
+        &sidecar,
+        "test \"invalid expectation\" { test.expect(42); }",
+    )
+    .unwrap();
+    let session = Session {
+        target: Some("app".into()),
+        ..Session::default()
+    };
+    let result = session.capture(&manifest, &Overlays::default()).analyze();
+    assert!(
+        result.diagnostics.render().contains("expected bool, found"),
+        "{}",
+        result.diagnostics.render()
+    );
+    assert!(result.document(&sidecar).is_some());
+}
+
+#[test]
 fn manifest_targets_are_explicit_and_analysis_does_not_run_build_steps() {
     let workspace = Workspace::new();
     let manifest = workspace.0.join("package.toml");

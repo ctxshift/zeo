@@ -362,13 +362,10 @@ fn run() -> Result<(), diagnostics::Failure> {
         native_sources = graph.native_sources()?;
         native_assets = graph.native_assets()?;
         prepared = Some(cache.as_ref().unwrap().project(
-            project::Input::Target(
-                &graph,
-                match &test_module {
-                    Some(module) => module,
-                    None => &selected.unwrap().root_module,
-                },
-            ),
+            match &test_module {
+                Some(module) => project::Input::TestModule(&graph, module),
+                None => project::Input::Target(&graph, &selected.unwrap().root_module),
+            },
             comptime.clone(),
             selected.map_or(config::ArtifactKind::Executable, |selected| selected.kind),
             test_name.as_deref(),

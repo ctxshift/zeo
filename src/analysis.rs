@@ -251,7 +251,7 @@ impl Session {
                 return Err("background analysis does not execute build steps; generated dependencies are unavailable".into());
             }
             let (mut project, diagnostics) =
-                Project::capture_target(&graph, &selected.root_module, provider);
+                Project::capture_target_with(&graph, &selected.root_module, provider, true);
             project.kind = selected.kind;
             Ok((project, diagnostics))
         } else {
