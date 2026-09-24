@@ -123,6 +123,17 @@ pub(crate) struct PreparedProject {
     semantic_state: Option<check::SemanticState>,
 }
 
+impl PreparedProject {
+    pub(crate) fn select_test(&mut self, name: &str) -> Result<(), crate::diagnostics::Failure> {
+        if !self.parsed {
+            self.project.parse_cached()?;
+            self.parsed = true;
+        }
+        self.semantic_state = None;
+        self.project.select_test(name)
+    }
+}
+
 impl Cache {
     pub fn open(root: &Path, explain: bool, explain_stdout: bool) -> Result<Self, String> {
         let root = std::path::absolute(root).map_err(|e| e.to_string())?;

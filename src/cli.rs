@@ -203,6 +203,7 @@ fn run() -> Result<(), diagnostics::Failure> {
         .unwrap_or(Path::new("."))
         .join(".zeo-packages");
     let mut target = None;
+    let mut test_name = None;
     let mut kind = None;
     let mut link_inputs = Vec::new();
     let mut profile_name = String::from("debug");
@@ -257,6 +258,14 @@ fn run() -> Result<(), diagnostics::Failure> {
                 Some("off") => false,
                 _ => return Err("--runtime-checks expects on or off".into()),
             });
+        } else if args[index] == "--test-name" && index + 1 < args.len() {
+            index += 1;
+            test_name = Some(
+                args[index]
+                    .to_str()
+                    .ok_or("test name must be UTF-8")?
+                    .to_owned(),
+            );
         } else if (args[index] == "--target" || args[index] == "--profile")
             && index + 1 < args.len()
         {
@@ -360,6 +369,13 @@ fn run() -> Result<(), diagnostics::Failure> {
         }
     }
     drop(load_phase);
+    if let Some(name) = &test_name {
+        if let Some(prepared) = &mut prepared {
+            prepared.select_test(name)?;
+        } else if let Some(project) = &mut plain_project {
+            project.select_test(name)?;
+        }
+    }
     let project = prepared
         .as_ref()
         .map(|prepared| &prepared.project)

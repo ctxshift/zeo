@@ -50,6 +50,7 @@ struct CheckedSource<'a> {
 struct CheckedSemantic<'a> {
     compiler: &'a str,
     entry_module: &'a str,
+    test_entry: Option<&'a str>,
     artifact_kind: ArtifactKind,
     sources: Vec<CheckedSource<'a>>,
     settings: &'a crate::comptime::config::Settings,
@@ -71,6 +72,7 @@ pub(crate) fn checked_semantic(compiler: &str, project: &crate::project::Project
         &CheckedSemantic {
             compiler,
             entry_module: &project.entry,
+            test_entry: project.test_entry.as_deref(),
             artifact_kind: project.kind,
             sources,
             settings: &project.settings,
@@ -394,6 +396,7 @@ mod tests {
         let make = |compiler| CheckedSemantic {
             compiler,
             entry_module: "main",
+            test_entry: None,
             artifact_kind: ArtifactKind::Executable,
             sources: vec![CheckedSource {
                 logical_name: "/main.zeo",

@@ -113,6 +113,7 @@ pub struct Project {
     pub settings: crate::comptime::config::Settings,
     pub kind: crate::config::ArtifactKind,
     pub entry: String,
+    pub test_entry: Option<String>,
     pub sources: Vec<Source>,
     pub modules: BTreeMap<String, Vec<usize>>,
     proofs: Vec<ModuleProof>,
@@ -128,6 +129,45 @@ impl Source {
 }
 
 impl Project {
+    pub(crate) fn select_test(&mut self, name: &str) -> Result<(), Failure> {
+        let matches: Vec<_> = self
+            .sources
+            .iter()
+            .enumerate()
+            .filter(|(_, source)| source.module == self.entry)
+            .flat_map(|(file, source)| {
+                source
+                    .unit
+                    .tests
+                    .iter()
+                    .filter(move |test| test.name == name)
+                    .map(move |test| (file, test.clone()))
+            })
+            .collect();
+        if matches.len() != 1 {
+            return Err(format!(
+                "expected exactly one named test '{name}' in the selected target; found {}",
+                matches.len()
+            )
+            .into());
+        }
+        for source in &mut self.sources {
+            if source.module == self.entry {
+                source
+                    .unit
+                    .functions
+                    .retain(|function| function.name.text != "main");
+            }
+        }
+        let (file, test) = &matches[0];
+        self.sources[*file]
+            .unit
+            .functions
+            .push(test.function.clone());
+        self.test_entry = Some(name.into());
+        Ok(())
+    }
+
     pub(crate) fn load_input(input: Input<'_>) -> Result<Self, Failure> {
         match input {
             Input::Source(path) => Self::load(path),
@@ -279,6 +319,7 @@ impl Project {
             settings,
             kind,
             entry: snapshot.entry.clone(),
+            test_entry: None,
             sources,
             modules: snapshot.modules.clone(),
             proofs: snapshot.proofs.clone(),
@@ -312,6 +353,7 @@ impl Project {
             settings: Default::default(),
             kind: Default::default(),
             entry: String::new(),
+            test_entry: None,
             sources: Vec::new(),
             modules: BTreeMap::new(),
             proofs: Vec::new(),
@@ -353,6 +395,7 @@ impl Project {
             settings: Default::default(),
             kind: Default::default(),
             entry: module_key(&graph.root, module),
+            test_entry: None,
             sources: Vec::new(),
             modules: BTreeMap::new(),
             proofs: Vec::new(),

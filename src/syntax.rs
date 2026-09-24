@@ -28,6 +28,13 @@ pub struct Function {
 }
 
 #[derive(Clone, serde::Serialize)]
+pub struct NamedTest {
+    pub name: String,
+    pub offset: usize,
+    pub function: Function,
+}
+
+#[derive(Clone, serde::Serialize)]
 pub struct Method {
     pub interface: usize,
     pub receiver: crate::check::Type,
@@ -177,6 +184,7 @@ pub struct Static {
 
 #[derive(Clone, Default, serde::Serialize)]
 pub struct Unit {
+    pub tests: Vec<NamedTest>,
     pub statics: Vec<Static>,
     pub runtime_implementations: Vec<RuntimeImplementation>,
     pub imports: Vec<Import>,
@@ -294,6 +302,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
     };
     let mut parser = Parser { tokens, index: 0 };
     let mut functions = Vec::new();
+    let mut tests = Vec::new();
     let mut statics = Vec::new();
     let mut imports = Vec::new();
     let mut records = Vec::new();
@@ -321,6 +330,63 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                 };
                 parser.expect(";")?;
                 imports.push(Import { path, alias });
+                return Ok(());
+            }
+            if parser.at("test") {
+                parser.take();
+                let label = parser.take();
+                if !label.text.starts_with('"') {
+                    return Err(Diagnostic::new(label.offset, "test requires a quoted name"));
+                }
+                let name = String::from_utf8(decode_string(&label)?)
+                    .map_err(|_| Diagnostic::new(label.offset, "test name must be valid UTF-8"))?;
+                if name.is_empty() {
+                    return Err(Diagnostic::new(label.offset, "test name must not be empty"));
+                }
+                let mut body = parser.block()?;
+                let result_token = Token {
+                    text: "0".into(),
+                    offset: label.offset,
+                    end: label.offset,
+                };
+                body.push(Statement::Return(
+                    result_token.clone(),
+                    Some(Expression {
+                        token: result_token,
+                        kind: ExpressionKind::Literal,
+                    }),
+                ));
+                tests.push(NamedTest {
+                    name,
+                    offset: label.offset,
+                    function: Function {
+                        asynchronous: false,
+                        portable: false,
+                        boundary: None,
+                        name: Token {
+                            text: "main".into(),
+                            offset: label.offset,
+                            end: label.end,
+                        },
+                        visibility: Visibility::Module,
+                        parameters: Vec::new(),
+                        result: TypeExpr {
+                            token: Token {
+                                text: "i32".into(),
+                                offset: label.offset,
+                                end: label.end,
+                            },
+                            kind: TypeKind::Name,
+                        },
+                        body,
+                        lifetimes: Vec::new(),
+                        outlives: Vec::new(),
+                        generics: Vec::new(),
+                        signature_only: false,
+                        methods: Vec::new(),
+                        generator: None,
+                    },
+                });
                 return Ok(());
             }
             let visibility = if parser.at("pub") {
@@ -621,6 +687,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
             }
             while !parser.at("")
                 && !parser.at("fn")
+                && !parser.at("test")
                 && !parser.at("pub")
                 && !parser.at("private")
                 && !parser.at("struct")
@@ -633,6 +700,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
     }
     (
         Unit {
+            tests,
             statics,
             runtime_implementations: Vec::new(),
             imports,

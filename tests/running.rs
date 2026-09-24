@@ -47,6 +47,93 @@ impl Drop for Trial {
 }
 
 #[test]
+fn compiles_selected_named_tests_without_a_written_main() {
+    let trial = Trial::new();
+    std::fs::write(
+        trial.0.join("src/app/main.zeo"),
+        "test \"passes with spaces\" { if 2 + 2 != 4 { return 1; } }\n\
+         test \"returns failure\" { return 7; }\n",
+    )
+    .unwrap();
+    let executable = if cfg!(windows) {
+        "build/named.exe"
+    } else {
+        "build/named"
+    };
+    let build = |name: &str| {
+        trial.run(&[
+            "build",
+            "package.toml",
+            "-o",
+            executable,
+            "--target",
+            "app",
+            "--profile",
+            "iteration",
+            "--test-name",
+            name,
+        ])
+    };
+    for (name, expected) in [("passes with spaces", 0), ("returns failure", 7)] {
+        let result = build(name);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let status = Command::new(trial.0.join(executable)).status().unwrap();
+        assert_eq!(status.code(), Some(expected));
+    }
+    let missing = build("missing");
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("expected exactly one named test"));
+    let without_main = trial.run(&[
+        "build",
+        "package.toml",
+        "-o",
+        executable,
+        "--target",
+        "app",
+        "--profile",
+        "iteration",
+    ]);
+    assert!(!without_main.status.success());
+    assert!(String::from_utf8_lossy(&without_main.stderr).contains("missing entry point"));
+    std::fs::write(
+        trial.0.join("src/app/main.zeo"),
+        "fn main() -> i32 { return 0; }\n\
+         test \"passes with spaces\" { if 2 + 2 != 4 { return 1; } }\n\
+         test \"type error\" { const invalid: bool = 1; }\n",
+    )
+    .unwrap();
+    let ordinary = trial.run(&[
+        "build",
+        "package.toml",
+        "-o",
+        executable,
+        "--target",
+        "app",
+        "--profile",
+        "iteration",
+    ]);
+    assert!(
+        ordinary.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ordinary.stderr)
+    );
+    assert_eq!(
+        Command::new(trial.0.join(executable))
+            .status()
+            .unwrap()
+            .code(),
+        Some(0)
+    );
+    let invalid_test = build("type error");
+    assert!(!invalid_test.status.success());
+    assert!(String::from_utf8_lossy(&invalid_test.stderr).contains("expected bool"));
+}
+
+#[test]
 fn runs_a_standalone_package_with_profiles_and_persistent_cache() {
     let trial = Trial::new();
     let iteration = trial.run(&["run", "--profile", "iteration"]);
