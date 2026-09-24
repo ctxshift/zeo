@@ -323,7 +323,7 @@ impl Manifest {
     }
 }
 
-fn version_numbers(version: &str) -> Option<[u64; 3]> {
+pub(crate) fn version_numbers(version: &str) -> Option<[u64; 3]> {
     let parts: Vec<_> = version.split('.').collect();
     if parts.len() != 3
         || parts.iter().any(|part| {

@@ -36,6 +36,9 @@ impl Drop for Trial {
 fn formats_a_package_without_changing_program_behavior() {
     let trial = Trial::new();
     assert!(trial.zeo(&["init"]).status.success());
+    let manifest = trial.0.join("package.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(&manifest, text.replace("[dependencies]\nstd = { registry = \"zeo\", package = \"zeo-std\", version = \"0.1.0\" }\n\n", "")).unwrap();
     let main = trial.0.join("src/app/main.zeo");
     let math = trial.0.join("src/app/math/answer.zeo");
     let source = "// Keep this comment  \nuse app.math as math;\n\nfn main() -> i32 {\n\tif math.answer() == 42 {  \n\t\treturn 0;\n\t}\n\treturn 1;\n}\n";

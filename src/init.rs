@@ -35,6 +35,10 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
             directory.display()
         ));
     }
+    let std_version = default_std_version().ok_or(format!(
+        "no published std preview supports Zeo {}; update the compiler",
+        env!("CARGO_PKG_VERSION")
+    ))?;
     let source = directory.join("src/app");
     let math = source.join("math");
     let tests = directory.join("src/tests/smoke");
@@ -45,12 +49,12 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
     write_new(
         &directory.join("package.toml"),
         &format!(
-            "manifest-version = 1\n\n[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nsource-root = \"src\"\n\n[targets.app]\nkind = \"executable\"\nroot-module = \"app\"\n\n[targets.test_smoke]\nkind = \"executable\"\nroot-module = \"tests.smoke\"\n"
+            "manifest-version = 1\n\n[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nsource-root = \"src\"\n\n[dependencies]\nstd = {{ registry = \"zeo\", package = \"zeo-std\", version = \"{std_version}\" }}\n\n[targets.app]\nkind = \"executable\"\nroot-module = \"app\"\n\n[targets.test_smoke]\nkind = \"executable\"\nroot-module = \"tests.smoke\"\n"
         ),
     )?;
     write_new(
         &source.join("main.zeo"),
-        "use app.math as math;\n\nfn main() -> i32 {\n    if math.answer() == 42 {\n        return 0;\n    }\n    return 1;\n}\n",
+        "use app.math as math;\nuse std.console;\n\nfn main() -> i32 {\n    if math.answer() != 42 { return 1; }\n    match console.println(\"Hello from Zeo!\") {\n        Result.Ok => { return 0; }\n        Result.Err(error) => { return 2; }\n    }\n}\n",
     )?;
     write_new(
         &math.join("answer.zeo"),
@@ -67,11 +71,20 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
     write_new(
         &directory.join("README.md"),
         &format!(
-            "# {name}\n\nThis Zeo package has an app and one test target. Imports in a manifest build start at `src`, so `app.math` names `src/app/math`. Test targets begin with `test_`; each has a `main` that returns 0 for success.\n\nWith `zeo` and a C11 toolchain available in your shell:\n\n```sh\nzeo build package.toml -o build/app --target app --profile iteration --explain\n./build/app\nzeo test package.toml --profile iteration\nzeo build package.toml -o build/app-shipping --target app --profile shipping\n```\n\nOn Windows, run `Invoke-Expression (& zeo env powershell)` once in an ordinary PowerShell shell and use `build/app.exe` and `build/app-shipping.exe` for the output paths. Generated C, objects, link records, and reusable images live in `build/.zeo-cache`; `--cache-dir DIR` moves that persistent cache without moving the executable. `zeo emit-c package.toml -o build/emitted-c` writes a separate C output directory. Test executables and cache are in `build/tests`. `--explain` summarizes reuse and shows artifact paths and detailed reasons. Runtime checks remain enabled in shipping unless explicitly changed.\n"
+            "# {name}\n\nThis Zeo package has an app, one test target, and a pinned standard library preview. Imports in a manifest build start at `src`, so `app.math` names `src/app/math`. Test targets begin with `test_`; each has a `main` that returns 0 for success.\n\nWith `zeo` and a C11 toolchain available in your shell:\n\n```sh\nzeo fetch package.toml\nzeo build package.toml -o build/app --target app --profile iteration --locked --explain\n./build/app\nzeo test package.toml --profile iteration --locked\nzeo build package.toml -o build/app-shipping --target app --profile shipping --locked\n```\n\nCommit `package.lock` so subsequent builds use the exact source content. Add `zeo-http` explicitly if the application needs HTTP; plain console applications only fetch `zeo-std` and `zeo-core`. On Windows, run `Invoke-Expression (& zeo env powershell)` once in an ordinary PowerShell shell and use `build/app.exe` and `build/app-shipping.exe` for the output paths. Generated C, objects, link records, and reusable images live in `build/.zeo-cache`; `--cache-dir DIR` moves that persistent cache without moving the executable. `zeo emit-c package.toml -o build/emitted-c` writes a separate C output directory. Test executables and cache are in `build/tests`. `--explain` summarizes reuse and shows artifact paths and detailed reasons. Runtime checks remain enabled in shipping unless explicitly changed.\n"
         ),
     )?;
     println!("Created Zeo package {}", directory.display());
     Ok(())
+}
+
+fn default_std_version() -> Option<&'static str> {
+    // New previews are added here with their minimum compiler version.
+    const PREVIEWS: &[(&str, &str)] = &[("0.1.0", "0.2.0")];
+    let compiler = crate::config::version_numbers(env!("CARGO_PKG_VERSION"))?;
+    PREVIEWS.iter().rev().find_map(|(version, minimum)| {
+        (crate::config::version_numbers(minimum)? <= compiler).then_some(*version)
+    })
 }
 
 fn package_name(name: &str) -> String {

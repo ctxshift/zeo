@@ -24,6 +24,9 @@ impl Trial {
             "{}",
             String::from_utf8_lossy(&init.stderr)
         );
+        let manifest = directory.join("package.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(&manifest, text.replace("[dependencies]\nstd = { registry = \"zeo\", package = \"zeo-std\", version = \"0.1.0\" }\n\n", "")).unwrap();
         Self(directory)
     }
 

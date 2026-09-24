@@ -25,7 +25,7 @@ impl Drop for Trial {
 }
 
 #[test]
-fn initializes_buildable_standalone_project() {
+fn initializes_standalone_project_with_compatible_std() {
     let trial = Trial::new();
     let package = trial.0.join("Fresh Project");
     let init = Command::new(env!("CARGO_BIN_EXE_zeo"))
@@ -38,15 +38,16 @@ fn initializes_buildable_standalone_project() {
         "{}",
         String::from_utf8_lossy(&init.stderr)
     );
+    let manifest = std::fs::read_to_string(package.join("package.toml")).unwrap();
+    assert!(manifest.contains("name = \"fresh-project\""));
     assert!(
-        std::fs::read_to_string(package.join("package.toml"))
-            .unwrap()
-            .contains("name = \"fresh-project\"")
+        manifest
+            .contains("std = { registry = \"zeo\", package = \"zeo-std\", version = \"0.1.0\" }")
     );
     assert!(
         std::fs::read_to_string(package.join("src/app/main.zeo"))
             .unwrap()
-            .contains("use app.math as math;")
+            .contains("use std.console;")
     );
     assert!(
         std::fs::read_to_string(package.join(".gitignore"))
@@ -54,26 +55,11 @@ fn initializes_buildable_standalone_project() {
             .contains("/build/")
     );
 
-    let executable = package.join(if cfg!(windows) {
-        "build/app.exe"
-    } else {
-        "build/app"
-    });
-    let build = Command::new(env!("CARGO_BIN_EXE_zeo"))
-        .current_dir(&package)
-        .arg("build")
-        .arg("package.toml")
-        .arg("-o")
-        .arg(&executable)
-        .args(["--target", "app", "--profile", "iteration"])
-        .output()
-        .unwrap();
     assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
+        std::fs::read_to_string(package.join("README.md"))
+            .unwrap()
+            .contains("zeo fetch package.toml")
     );
-    assert_eq!(Command::new(&executable).status().unwrap().code(), Some(0));
 }
 
 #[test]

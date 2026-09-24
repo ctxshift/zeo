@@ -50,7 +50,7 @@ Use 'zeo COMMAND --help' for command options. 'zeo --version' prints the compile
 fn command_help(command: &str) -> &'static str {
     match command {
         "init" => {
-            "zeo init [DIRECTORY]\n\nCreate package.toml, an executable app module, .gitignore, and a project README. The destination must be new or empty. Without DIRECTORY, use the current directory."
+            "zeo init [DIRECTORY]\n\nCreate package.toml with a compatible pinned std preview, an executable app module, .gitignore, and a project README. Run zeo fetch in the new project to install dependencies and write package.lock. The destination must be new or empty. Without DIRECTORY, use the current directory."
         }
         "check" => {
             "zeo check SOURCE_OR_MANIFEST [--target NAME] [--package-cache DIR] [--locked] [--diagnostic-format=json]\n\nTypecheck without invoking the native C compiler or writing an executable. A manifest checks all targets unless --target selects one."
