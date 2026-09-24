@@ -188,7 +188,8 @@ fn discovers_named_tests_and_reports_source_failures() {
     let output = String::from_utf8(result.stdout).unwrap();
     assert!(output.contains("PASS test_smoke"), "{output}");
     assert!(output.contains("FAIL test_bad"), "{output}");
-    assert!(output.contains("main.zeo:1:4; exit 7"), "{output}");
+    assert!(output.contains("runtime exited 7"), "{output}");
+    assert!(output.contains("main.zeo:1:4"), "{output}");
     assert!(output.contains("1 passed; 1 failed"), "{output}");
     let selected = trial.run(&["test", "--target", "test_smoke"]);
     assert!(selected.status.success());
@@ -216,9 +217,9 @@ fn failed_compilation_never_launches_a_stale_test() {
     assert!(!result.status.success());
     let output = String::from_utf8(result.stdout).unwrap();
     assert!(output.contains("FAIL test_edit"), "{output}");
-    assert!(output.contains("build failed"), "{output}");
+    assert!(output.contains("compilation failed"), "{output}");
     assert!(!output.contains("PASS test_edit"), "{output}");
-    assert!(String::from_utf8_lossy(&result.stderr).contains("expected i32, found bool"));
+    assert!(output.contains("expected i32, found bool"), "{output}");
 }
 
 #[test]
@@ -256,8 +257,10 @@ fn discovers_filters_and_reports_named_declarations() {
     let output = String::from_utf8(all.stdout).unwrap();
     assert!(output.contains("PASS test_named::passes"), "{output}");
     assert!(output.contains("FAIL test_named::fails"), "{output}");
-    assert!(output.contains("main.zeo:2:6; exit 101"), "{output}");
-    assert!(String::from_utf8_lossy(&all.stderr).contains("main.zeo:2:16"));
+    assert!(output.contains("assertion failed"), "{output}");
+    assert!(output.contains("main.zeo:2:16"), "{output}");
+    assert!(output.contains("test.expect(3 == 4)"), "{output}");
+    assert!(output.contains("  stderr:\n"), "{output}");
     assert!(output.contains("1 passed; 1 failed"), "{output}");
     let missing = trial.run(&["test", "--filter", "not-here"]);
     assert!(!missing.status.success());
@@ -294,10 +297,35 @@ fn fallible_named_test_reports_try_site_after_deferred_cleanup() {
         output.contains("FAIL test_fallible::failure cleans up"),
         "{output}"
     );
-    let errors = String::from_utf8_lossy(&result.stderr);
-    assert!(errors.contains("Zeo test failure at"), "{errors}");
-    assert!(errors.contains("main.zeo:8:1"), "{errors}");
-    assert!(errors.contains('D'), "{errors}");
+    assert!(output.contains("propagated Result error"), "{output}");
+    assert!(output.contains("main.zeo:8:1"), "{output}");
+    assert!(output.contains("Zeo test error code: 7"), "{output}");
+    assert!(output.contains("  stdout:\n    D"), "{output}");
+    assert!(output.contains('D'), "{output}");
+}
+
+#[test]
+fn direct_result_error_and_unmarked_runtime_exit_have_distinct_reports() {
+    let trial = Trial::new();
+    trial.add_test(
+        "reasons",
+        "extern C fn exit(code: i32) -> void;\n\
+         test \"result error\" { return Result.Err(29); }\n\
+         test \"runtime stop\" { unsafe { exit(23); } }\n",
+    );
+    let result = trial.run(&["test", "--target", "test_reasons"]);
+    assert!(!result.status.success());
+    let output = String::from_utf8_lossy(&result.stdout);
+    assert!(
+        output.contains("FAIL test_reasons::result error: propagated Result error"),
+        "{output}"
+    );
+    assert!(output.contains("Zeo test error code: 29"), "{output}");
+    assert!(
+        output.contains("FAIL test_reasons::runtime stop: runtime trap; exit 23"),
+        "{output}"
+    );
+    assert!(output.contains("0 passed; 2 failed"), "{output}");
 }
 
 #[test]

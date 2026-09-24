@@ -165,18 +165,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
             .map_err(|error| format!("launch test build: {error}"))?;
         if !result.status.success() {
             failed += 1;
-            println!(
-                "FAIL {} ({}:{}:{}; build failed)",
-                case.label,
-                case.location.display(),
-                case.line,
-                case.column
-            );
-            eprint!(
-                "{}{}",
-                String::from_utf8_lossy(&result.stdout),
-                String::from_utf8_lossy(&result.stderr)
-            );
+            report_failure(&case, "compilation failed", &result);
             continue;
         }
         let result = Command::new(&executable)
@@ -187,22 +176,28 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
             println!("PASS {}", case.label);
         } else {
             failed += 1;
-            println!(
-                "FAIL {} ({}:{}:{}; exit {})",
-                case.label,
-                case.location.display(),
-                case.line,
-                case.column,
-                result
-                    .status
-                    .code()
-                    .map_or_else(|| "signal".into(), |code| code.to_string())
-            );
-            eprint!(
-                "{}{}",
-                String::from_utf8_lossy(&result.stdout),
-                String::from_utf8_lossy(&result.stderr)
-            );
+            let stderr = String::from_utf8_lossy(&result.stderr);
+            let reason = if stderr.contains("Zeo test assertion failed at ") {
+                "assertion failed".to_owned()
+            } else if stderr.contains("Zeo test failure at ")
+                || stderr.contains("Zeo test error code: ")
+            {
+                "propagated Result error".to_owned()
+            } else {
+                format!(
+                    "{} {}",
+                    if case.test_name.is_some() {
+                        "runtime trap; exit"
+                    } else {
+                        "runtime exited"
+                    },
+                    result
+                        .status
+                        .code()
+                        .map_or_else(|| "without an exit code".into(), |code| code.to_string())
+                )
+            };
+            report_failure(&case, &reason, &result);
         }
     }
     println!("{passed} passed; {failed} failed");
@@ -211,6 +206,45 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
     } else {
         Err(format!("{failed} test(s) failed").into())
     }
+}
+
+fn report_failure(case: &TestCase, reason: &str, output: &std::process::Output) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let site = stderr
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("Zeo test assertion failed at ")
+                .or_else(|| line.strip_prefix("Zeo test failure at "))
+        })
+        .and_then(parse_site)
+        .unwrap_or_else(|| (case.location.clone(), case.line, case.column));
+    println!("FAIL {}: {reason}", case.label);
+    println!("  --> {}:{}:{}", site.0.display(), site.1, site.2);
+    if let Ok(source) = std::fs::read_to_string(&site.0)
+        && let Some(line) = source.lines().nth(site.1.saturating_sub(1))
+    {
+        println!("  | {line}");
+        println!("  | {}^", " ".repeat(site.2.saturating_sub(1)));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for (name, content) in [("stdout", stdout.as_ref()), ("stderr", stderr.as_ref())] {
+        if !content.is_empty() {
+            println!("  {name}:");
+            for line in content.lines() {
+                println!("    {line}");
+            }
+        }
+    }
+}
+
+fn parse_site(text: &str) -> Option<(PathBuf, usize, usize)> {
+    let (path_and_line, column) = text.rsplit_once(':')?;
+    let (path, line) = path_and_line.rsplit_once(':')?;
+    Some((
+        PathBuf::from(path),
+        line.parse().ok()?,
+        column.parse().ok()?,
+    ))
 }
 
 fn discover(

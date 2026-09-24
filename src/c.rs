@@ -366,7 +366,7 @@ pub fn emit(
             emitter.mapping = "#line 1 \"<zeo-generated>\"\n".into();
             if project.test_entry.is_some() {
                 emitter.line(&format!(
-                    "int main(void) {{ {} result = {}(); return result.tag == 0 ? 0 : 101; }}",
+                    "int main(void) {{ {} result = {}(); if (result.tag != 0) {{ fprintf(stderr, \"Zeo test error code: %d\\n\", (int)result.payload.v1.f0); return 101; }} return 0; }}",
                     c_type(program.functions[main].result), program.functions[main].symbol
                 ));
             } else {
