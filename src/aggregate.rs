@@ -320,7 +320,11 @@ impl Types {
                             .chain(other.unit.enumerations.iter().map(Declaration::Enumeration))
                             .any(|d| {
                                 d.name().text == name
-                                    && (d.visibility() != Visibility::Private || other_file == file)
+                                    && (d.visibility() != Visibility::Private
+                                        || other_file == file
+                                        || crate::project::paired_unit_test(
+                                            project, file, other_file,
+                                        ))
                             })
                 })
     }
@@ -807,6 +811,7 @@ impl Types {
             (Some(source.module.as_str()), token.text.as_str(), false)
         };
         let mut candidates = Vec::new();
+        let mut inaccessible = None;
         for (other_file, other) in project.sources.iter().enumerate() {
             if Some(other.module.as_str()) != module {
                 continue;
@@ -824,10 +829,14 @@ impl Types {
                 let visible = if imported {
                     declaration.visibility() == Visibility::Public
                 } else {
-                    declaration.visibility() != Visibility::Private || other_file == file
+                    declaration.visibility() != Visibility::Private
+                        || other_file == file
+                        || crate::project::paired_unit_test(project, file, other_file)
                 };
                 if visible {
                     candidates.push((other_file, declaration));
+                } else if inaccessible.is_none() {
+                    inaccessible = Some((other_file, declaration));
                 }
             }
         }
@@ -839,6 +848,22 @@ impl Types {
             candidates.retain(|(_, r)| r.visibility() == Visibility::Private);
         }
         let [(record_file, record)] = candidates.as_slice() else {
+            if candidates.is_empty()
+                && let Some((other_file, declaration)) = inaccessible
+            {
+                return Err(Diagnostic::new(
+                    token.offset,
+                    format!(
+                        "type '{}' is not visible: put its unit test in the defining file or its paired _test.zeo file, or expose a public API for integration tests",
+                        token.text
+                    ),
+                )
+                .end(token.end)
+                .related(project.sources[other_file].label(
+                    declaration.name().offset,
+                    "private type declared here",
+                )));
+            }
             return Err(Diagnostic::new(
                 token.offset,
                 format!(
@@ -1043,14 +1068,41 @@ impl Types {
                     .ok_or_else(|| {
                         Diagnostic::new(token.offset, format!("unknown field '{}'", token.text))
                     })?;
-                if (*owner != file && field.visibility == Visibility::Private)
+                if (*owner != file
+                    && field.visibility == Visibility::Private
+                    && !crate::project::paired_unit_test(project, file, *owner))
                     || (project.sources[*owner].module != project.sources[file].module
                         && field.visibility != Visibility::Public)
                 {
-                    return Err(Diagnostic::new(
+                    let mut diagnostic = Diagnostic::new(
                         token.offset,
-                        "field is not visible in this scope",
-                    ));
+                        "field is not visible: put its unit test in the defining file or its paired _test.zeo file, or expose a public API for integration tests",
+                    );
+                    if let Some(declaration) = self
+                        .definitions
+                        .iter()
+                        .find(|definition| definition.key == key)
+                        .and_then(|definition| definition.name.rsplit("::").next())
+                        .and_then(|name| {
+                            project.sources[*owner]
+                                .unit
+                                .records
+                                .iter()
+                                .find(|record| record.name.text == name)
+                        })
+                        .and_then(|record| {
+                            record
+                                .fields
+                                .iter()
+                                .find(|(name, _, _)| name.text == field.name)
+                        })
+                    {
+                        diagnostic = diagnostic.related(
+                            project.sources[*owner]
+                                .label(declaration.0.offset, "private field declared here"),
+                        );
+                    }
+                    return Err(diagnostic);
                 }
                 if project.symbols.is_some()
                     && let Some(definition) = self

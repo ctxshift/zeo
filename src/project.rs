@@ -716,6 +716,27 @@ pub fn visible(
     } else {
         requested == name.text
             && source.module == target.module
-            && (visibility != syntax::Visibility::Private || caller == owner)
+            && (visibility != syntax::Visibility::Private
+                || caller == owner
+                || paired_unit_test(project, caller, owner))
     }
+}
+
+pub(crate) fn paired_unit_test(project: &Project, caller: usize, owner: usize) -> bool {
+    let test = &project.sources[caller];
+    let implementation = &project.sources[owner];
+    test.module == implementation.module
+        && test.path.parent() == implementation.path.parent()
+        && test
+            .path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .and_then(|stem| stem.strip_suffix("_test"))
+            .filter(|stem| !stem.is_empty() && !stem.ends_with("_test"))
+            .is_some_and(|stem| {
+                implementation
+                    .path
+                    .file_name()
+                    .is_some_and(|name| name == std::ffi::OsStr::new(&format!("{stem}.zeo")))
+            })
 }

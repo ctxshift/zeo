@@ -289,7 +289,7 @@ fn discovers_paired_sibling_tests_without_building_them_normally() {
     let trial = Trial::new();
     std::fs::write(
         trial.0.join("src/app/main.zeo"),
-        "fn answer() -> i32 { return 42; }\nfn main() -> i32 { return answer(); }\n",
+        "private fn answer() -> i32 { return 42; }\nfn main() -> i32 { return answer(); }\n",
     )
     .unwrap();
     std::fs::write(
@@ -348,4 +348,88 @@ fn discovers_paired_sibling_tests_without_building_them_normally() {
     let error = String::from_utf8_lossy(&listed.stderr);
     assert!(error.contains("missing_test.zeo"), "{error}");
     assert!(error.contains("missing.zeo"), "{error}");
+}
+
+#[test]
+fn sibling_private_access_stays_with_its_exact_implementation_file() {
+    let trial = Trial::new();
+    std::fs::write(
+        trial.0.join("src/app/main.zeo"),
+        "private struct Secret { private value: i32 }\nprivate fn secret() -> i32 { return 42; }\nfn main() -> i32 { return 0; }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        trial.0.join("src/app/other.zeo"),
+        "private fn other_secret() -> i32 { return 7; }\n",
+    )
+    .unwrap();
+    let sidecar = trial.0.join("src/app/main_test.zeo");
+    std::fs::write(
+        &sidecar,
+        "test \"paired private\" { const item = new Secret { value: secret() }; test.expect(item.value == 42); }\n",
+    )
+    .unwrap();
+    let run = trial.run(&["test", "--filter", "paired private"]);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    std::fs::write(
+        &sidecar,
+        "test \"unpaired private\" { test.expect(other_secret() == 7); }\n",
+    )
+    .unwrap();
+    let checked = trial.run(&["check", "package.toml", "--target", "app"]);
+    assert!(!checked.status.success());
+    let error = String::from_utf8_lossy(&checked.stderr);
+    assert!(error.contains("not visible"), "{error}");
+    assert!(error.contains("other.zeo"), "{error}");
+    assert!(error.contains("paired _test.zeo"), "{error}");
+
+    std::fs::write(
+        trial.0.join("src/app/other.zeo"),
+        "private struct OtherSecret { pub value: i32 }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &sidecar,
+        "test \"unpaired type\" { const item = new OtherSecret { value: 7 }; test.expect(item.value == 7); }\n",
+    )
+    .unwrap();
+    let checked = trial.run(&["check", "package.toml", "--target", "app"]);
+    assert!(!checked.status.success());
+    let error = String::from_utf8_lossy(&checked.stderr);
+    assert!(error.contains("not visible"), "{error}");
+    assert!(error.contains("other.zeo"), "{error}");
+
+    std::fs::write(
+        trial.0.join("src/app/other.zeo"),
+        "pub struct OtherSecret { private value: i32 }\nfn make_other() -> OtherSecret { return new OtherSecret { value: 7 }; }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &sidecar,
+        "test \"unpaired field\" { const item = make_other(); test.expect(item.value == 7); }\n",
+    )
+    .unwrap();
+    let checked = trial.run(&["check", "package.toml", "--target", "app"]);
+    assert!(!checked.status.success());
+    let error = String::from_utf8_lossy(&checked.stderr);
+    assert!(error.contains("private field declared here"), "{error}");
+    assert!(error.contains("other.zeo"), "{error}");
+
+    std::fs::create_dir_all(trial.0.join("src/app/helper")).unwrap();
+    std::fs::write(
+        trial.0.join("src/app/helper/api.zeo"),
+        "private fn dependency_secret() -> i32 { return 7; }\n",
+    )
+    .unwrap();
+    std::fs::write(&sidecar, "use app.helper as helper;\ntest \"imported private\" { test.expect(helper.dependency_secret() == 7); }\n").unwrap();
+    let checked = trial.run(&["check", "package.toml", "--target", "app"]);
+    assert!(!checked.status.success());
+    let error = String::from_utf8_lossy(&checked.stderr);
+    assert!(error.contains("not visible"), "{error}");
+    assert!(error.contains("api.zeo"), "{error}");
 }
