@@ -81,6 +81,13 @@ impl Emitter<'_> {
                 String::new()
             }
             Op::Slice { .. } => self.temporary(ty, &format!("{{{first}->data, {first}->length}}")),
+            Op::Subslice => {
+                self.line(&format!("if ({} > {first}.length || {} > {first}.length - {}) zeo_memory_panic(\"Zeo panic: subslice out of bounds\\n\");", values[1], values[2], values[1]));
+                self.temporary(
+                    ty,
+                    &format!("{{{first}.data + {}, {}}}", values[1], values[2]),
+                )
+            }
             Op::Length => self.temporary(ty, &format!("{first}.length")),
             Op::Raw => self.temporary(ty, &format!("{first}->data")),
             Op::RawRead => self.temporary(ty, &format!("{first}[{}]", values[1])),

@@ -75,6 +75,7 @@ pub enum Operation {
     Allocate { initialized: bool, panic: bool },
     Release,
     Slice { mutable: bool },
+    Subslice,
     Length,
     Raw,
     RawRead,

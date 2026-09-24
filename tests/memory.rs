@@ -527,6 +527,8 @@ fn scenario(index: usize, fail: bool) -> i32 {
     const bytes = mem.slice(&buffer);
     return num.assert_exact(i32, bytes[index]) + 21;
 }
+
+
 fn main() -> i32 { return 0; }
 "#,
     );
@@ -581,6 +583,106 @@ fn main() -> i32 { return 0; }
             }
         }
     }
+}
+
+#[test]
+fn forms_bounded_borrowed_subslices_with_checks_on_and_off() {
+    let workspace = Workspace::new();
+    let source = workspace.source(
+        r#"
+fn main() -> i32 {
+    const input: [u8; 3] = [65, 195, 169];
+    match text.validate(&input) {
+        Result.Ok(value) => {
+            const tail = mem.subslice(text.bytes(value), 1, 2);
+            match text.validate(tail) {
+                Result.Ok(valid) => {
+                    const bytes = text.bytes(valid);
+                    if text.len(valid) != 2 || bytes[0] != 195 { return 1; }
+                }
+                Result.Err(error) => { return 2; }
+            }
+            const continuation = mem.subslice(text.bytes(value), 2, 1);
+            match text.validate(continuation) {
+                Result.Ok(invalid) => { return 3; }
+                Result.Err(error) => {
+                    match error { TextError.InvalidUtf8 => {} _ => { return 4; } }
+                }
+            }
+            return 42;
+        }
+        Result.Err(error) => { return 5; }
+    }
+}
+"#,
+    );
+    for checks in ["on", "off"] {
+        let executable = workspace.0.join(format!("valid-{checks}.exe"));
+        let build = Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .args(["build", source.to_str().unwrap(), "-o"])
+            .arg(&executable)
+            .args(["--runtime-checks", checks])
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        assert_eq!(Command::new(&executable).status().unwrap().code(), Some(42));
+    }
+
+    let invalid = workspace.source(
+        r#"
+fn main() -> i32 {
+    const input: [u8; 2] = [65, 66];
+    match text.validate(&input) {
+        Result.Ok(value) => {
+            const outside = mem.subslice(text.bytes(value), 2, 1);
+            return num.assert_exact(i32, mem.len(outside));
+        }
+        Result.Err(error) => { return 1; }
+    }
+}
+"#,
+    );
+    for checks in ["on", "off"] {
+        let executable = workspace.0.join(format!("invalid-{checks}.exe"));
+        let build = Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .args(["build", invalid.to_str().unwrap(), "-o"])
+            .arg(&executable)
+            .args(["--runtime-checks", checks])
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = Command::new(&executable).output().unwrap();
+        assert_eq!(run.status.code(), Some(101));
+        assert!(String::from_utf8_lossy(&run.stderr).contains("subslice out of bounds"));
+    }
+}
+
+#[test]
+fn rejects_releasing_subslice_storage_while_borrowed() {
+    let output = Workspace::new().emit(
+        r#"
+fn main() -> i32 {
+    var storage: [u8; 2] = [0; 2];
+    var allocator = mem.fixed(&mut storage);
+    const buffer = mem.allocate_or_panic(&mut allocator, 2, 65);
+    const part = mem.subslice(mem.slice(&buffer), 0, 1);
+    mem.release(move buffer);
+    const result = num.assert_exact(i32, part[0]);
+    mem.end(move allocator);
+    return result;
+}
+"#,
+    );
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("borrow"));
 }
 
 #[test]

@@ -20,6 +20,14 @@ are rejected. Empty input and embedded zero bytes are valid text.
 | `text.c_ptr(&owner)` | Exposes a `CString`'s data as `RawPointer` |
 | `text.release(move owner)` | Consumes an `OwnedString` or `CString`, releasing its allocator reservation |
 
+`mem.subslice(value, start, length)` forms an immutable borrowed `Slice` from
+another immutable `Slice`. `start` and `length` are byte counts; the operation
+checks that the requested range is within the source even when runtime checks
+are off, and panics on an invalid range. The result retains the source storage
+borrow. To form a smaller `Text`, validate the resulting bytes with
+`text.validate`; a range that starts or ends inside a multibyte scalar fails
+UTF-8 validation rather than becoming malformed Text.
+
 `TextError` has `InvalidUtf8`, `EmbeddedZero`, and `OutOfMemory` variants.
 Validation can return `InvalidUtf8`. Copying can return `OutOfMemory`. C-string
 conversion first rejects embedded zero with `EmbeddedZero`, then checks capacity

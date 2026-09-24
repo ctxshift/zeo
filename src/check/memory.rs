@@ -48,7 +48,7 @@ impl Checker<'_> {
         token: &Token,
     ) -> Result<Expression> {
         let arity = match name {
-            "allocate" | "allocate_or_panic" | "raw_write" => 3,
+            "allocate" | "allocate_or_panic" | "raw_write" | "subslice" => 3,
             "allocate_uninit" | "allocate_uninit_or_panic" | "raw_read" => 2,
             "fixed" | "end" | "release" | "slice" | "slice_mut" | "len" | "raw" | "assume_init" => {
                 1
@@ -132,6 +132,19 @@ impl Checker<'_> {
                     self.types
                         .memory(if mutable { Kind::SliceMut } else { Kind::Slice }),
                 )
+            }
+            "subslice" => {
+                let source = self.expression(&arguments[0])?;
+                if self.types.memory_kind(source.ty) != Some(Kind::Slice) {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        "mem.subslice requires an immutable checked Slice",
+                    ));
+                }
+                values.push(source);
+                values.push(self.memory_number(&arguments[1], "usize")?);
+                values.push(self.memory_number(&arguments[2], "usize")?);
+                (Op::Subslice, self.types.memory(Kind::Slice))
             }
             "len" => {
                 let place = self.read_place(&arguments[0], false)?;
