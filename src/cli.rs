@@ -270,6 +270,7 @@ fn run() -> Result<(), diagnostics::Failure> {
     let mut prepared = None;
     let mut plain_project = None;
     let mut native_sources = Vec::new();
+    let mut native_assets = Vec::new();
     if let Some(manifest) = &manifest {
         let mut graph = packages::Graph::load(source_path, &package_cache, false, locked)?;
         for package in graph.packages.values() {
@@ -294,6 +295,7 @@ fn run() -> Result<(), diagnostics::Failure> {
         }
         build_steps::prepare(&mut graph, cache.as_ref().unwrap())?;
         native_sources = graph.native_sources()?;
+        native_assets = graph.native_assets()?;
         prepared = Some(cache.as_ref().unwrap().project(
             project::Input::Target(&graph, &selected.root_module),
             comptime.clone(),
@@ -345,7 +347,7 @@ fn run() -> Result<(), diagnostics::Failure> {
     if args[0] == "build" && cfg!(windows) && project.kind == config::ArtifactKind::SharedLibrary {
         destinations.push(output.with_extension("lib"));
     }
-    for input in &link_inputs {
+    for input in link_inputs.iter().chain(&native_assets) {
         if !input.is_file() {
             return Err("link inputs must be files".into());
         }
@@ -362,6 +364,14 @@ fn run() -> Result<(), diagnostics::Failure> {
             .any(|path| path.canonicalize().ok() == source.path.canonicalize().ok())
         {
             return Err("output must differ from the source file".into());
+        }
+    }
+    for source in &native_sources {
+        if destinations
+            .iter()
+            .any(|path| path.canonicalize().ok() == source.path.canonicalize().ok())
+        {
+            return Err("output must differ from native source files".into());
         }
     }
     if let Some(cache) = &cache {
@@ -476,6 +486,7 @@ fn run() -> Result<(), diagnostics::Failure> {
             link_inputs.push(stable);
         }
     }
+    link_inputs.extend(native_assets);
     cache.build(
         &generated,
         output,

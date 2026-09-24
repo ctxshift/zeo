@@ -53,6 +53,91 @@ struct Resolver<'a> {
 }
 
 impl Graph {
+    fn link_order(&self) -> Vec<&Package> {
+        let mut incoming: BTreeMap<&str, usize> =
+            self.packages.keys().map(|id| (id.as_str(), 0)).collect();
+        for package in self.packages.values() {
+            for dependency in package.dependencies.values() {
+                *incoming.get_mut(dependency.as_str()).unwrap() += 1;
+            }
+        }
+        let mut ready: BTreeSet<&str> = incoming
+            .iter()
+            .filter_map(|(id, count)| (*count == 0).then_some(*id))
+            .collect();
+        let mut ordered = Vec::new();
+        while let Some(id) = ready.pop_first() {
+            let package = &self.packages[id];
+            ordered.push(package);
+            for dependency in package.dependencies.values() {
+                let count = incoming.get_mut(dependency.as_str()).unwrap();
+                *count -= 1;
+                if *count == 0 {
+                    ready.insert(dependency);
+                }
+            }
+        }
+        ordered
+    }
+
+    pub fn native_assets(&self) -> Result<Vec<PathBuf>, String> {
+        let mut inputs = Vec::new();
+        for package in self.link_order() {
+            if package.manifest.native_assets.is_empty() {
+                continue;
+            }
+            let host = match (std::env::consts::OS, std::env::consts::ARCH) {
+                ("windows", "x86_64") => "windows-x64",
+                ("linux", "x86_64") => "linux-x64",
+                _ => {
+                    return Err(
+                        "native package assets support Windows x64 and Linux x64 only".into(),
+                    );
+                }
+            };
+            let assets = package.manifest.native_assets.get(host).ok_or_else(|| {
+                format!(
+                    "package '{}' has no native assets for {host}",
+                    package.manifest.package.name
+                )
+            })?;
+            let root = package
+                .directory
+                .join(&package.manifest.package.source_root)
+                .canonicalize()
+                .map_err(|error| error.to_string())?;
+            for input in &assets.link_inputs {
+                let path = package
+                    .directory
+                    .join(input)
+                    .canonicalize()
+                    .map_err(|error| format!("native asset '{}': {error}", input.display()))?;
+                if !path.starts_with(&root) || !path.is_file() {
+                    return Err(format!(
+                        "native asset '{}' escapes source-root or is not a file",
+                        input.display()
+                    ));
+                }
+                if let Some(payload) = &package.payload {
+                    let relative = input
+                        .to_str()
+                        .ok_or("native asset path must be UTF-8")?
+                        .replace('\\', "/");
+                    let digest = fingerprint::file(&path)?;
+                    if payload.get(&relative) != Some(&digest) {
+                        return Err(format!(
+                            "native asset '{}' differs from the locked package payload",
+                            input.display()
+                        ));
+                    }
+                }
+                inputs
+                    .push(crate::analysis::lexical_key(&path).map_err(|error| error.to_string())?);
+            }
+        }
+        Ok(inputs)
+    }
+
     pub fn native_sources(&self) -> Result<Vec<NativeSource>, String> {
         let mut sources = Vec::new();
         for package in self.packages.values() {

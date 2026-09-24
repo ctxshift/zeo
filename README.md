@@ -464,7 +464,21 @@ original directory for local C includes. The published payload hash covers its
 source-root tree, including C files and adjacent headers. When the native
 toolchain has a validated identity, unchanged package inputs reuse compiled
 objects and their link. Other toolchains recompile the C sources on each build.
-Prebuilt host assets are a separate package feature.
+Prebuilt objects or static libraries can instead be selected for each supported
+host. Place the files under the package source root and declare their link
+inputs in dependency order:
+
+```toml
+[native-assets.windows-x64]
+link-inputs = ["src/native/windows/shim.lib"]
+[native-assets.linux-x64]
+link-inputs = ["src/native/linux/libshim.a"]
+```
+
+The selected inputs propagate through dependencies into ordinary `build`,
+`run`, and `test` commands. Published package locks cover their exact bytes;
+missing host entries and changed assets fail before linking. The source archive
+can include the recipes used to produce these assets.
 
 Logical identities include the published source/name/version or the editable
 package's name and relative source relationship. Content hashes remain separate:

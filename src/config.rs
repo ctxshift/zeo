@@ -19,6 +19,14 @@ pub struct Manifest {
     pub build_steps: BTreeMap<String, crate::build_steps::Step>,
     #[serde(default)]
     pub native_sources: Vec<PathBuf>,
+    #[serde(default)]
+    pub native_assets: BTreeMap<String, NativeAssets>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct NativeAssets {
+    pub link_inputs: Vec<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -162,6 +170,35 @@ impl Manifest {
             }
             if !native_sources.insert(source) {
                 return Err("duplicate native source".into());
+            }
+        }
+        for (host, assets) in &self.native_assets {
+            let extensions = match host.as_str() {
+                "windows-x64" => ["obj", "lib"],
+                "linux-x64" => ["o", "a"],
+                _ => return Err(format!("unsupported native asset host '{host}'")),
+            };
+            if assets.link_inputs.is_empty() {
+                return Err(format!("native asset host '{host}' needs link inputs"));
+            }
+            let mut names = std::collections::BTreeSet::new();
+            for input in &assets.link_inputs {
+                relative_path(input).map_err(|_| "native assets must be relative package paths")?;
+                if !input.starts_with(&self.package.source_root) {
+                    return Err("native assets must be within source-root".into());
+                }
+                if input
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_none_or(|extension| !extensions.contains(&extension))
+                {
+                    return Err(format!(
+                        "native asset for '{host}' has an unsupported extension"
+                    ));
+                }
+                if !names.insert(input) {
+                    return Err("duplicate native asset".into());
+                }
             }
         }
         for (alias, dependency) in &self.dependencies {

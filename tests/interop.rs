@@ -180,6 +180,85 @@ fn builds_transitive_native_c_sources_from_manifests() {
 }
 
 #[test]
+fn selects_and_verifies_published_host_native_assets() {
+    let work = Workspace::new();
+    let app = work.0.join("app");
+    let store = work.0.join("store");
+    let native = store.join("team/native/0.1.0");
+    std::fs::create_dir_all(app.join("src/app")).unwrap();
+    std::fs::create_dir_all(native.join("src/native")).unwrap();
+    let host = if cfg!(windows) {
+        "windows-x64"
+    } else {
+        "linux-x64"
+    };
+    let extension = if cfg!(windows) { "obj" } else { "o" };
+    let source = native.join("src/native/answer.c");
+    let object = native.join(format!("src/native/answer.{extension}"));
+    std::fs::write(&source, "int answer(void) { return 42; }\n").unwrap();
+    let compiler =
+        std::env::var_os("CC").unwrap_or_else(|| if cfg!(windows) { "cl" } else { "cc" }.into());
+    let mut compile = Command::new(compiler);
+    if cfg!(windows) {
+        compile
+            .args(["/nologo", "/std:c11", "/c"])
+            .arg(&source)
+            .arg(format!("/Fo{}", object.display()));
+    } else {
+        compile
+            .args(["-std=c11", "-c"])
+            .arg(&source)
+            .arg("-o")
+            .arg(&object);
+    }
+    success(&compile.output().unwrap());
+    std::fs::write(
+        native.join("package.toml"),
+        format!("manifest-version = 1\n[native-assets.{host}]\nlink-inputs = ['src/native/answer.{extension}']\n[package]\nname = 'native'\nversion = '0.1.0'\nsource-root = 'src'\n"),
+    ).unwrap();
+    std::fs::write(
+        app.join("package.toml"),
+        "manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[dependencies]\nnative = { registry = 'team', package = 'native', version = '0.1.0' }\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n",
+    ).unwrap();
+    std::fs::write(
+        app.join("src/app/main.zeo"),
+        "extern C fn answer() -> i32; fn main() -> i32 { unsafe { return answer(); } }",
+    )
+    .unwrap();
+    let manifest = app.join("package.toml");
+    success(
+        &Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("lock")
+            .arg(&manifest)
+            .arg("--package-cache")
+            .arg(&store)
+            .output()
+            .unwrap(),
+    );
+    let output = work
+        .0
+        .join(format!("program{}", std::env::consts::EXE_SUFFIX));
+    let build = || {
+        Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("build")
+            .arg(&manifest)
+            .arg("-o")
+            .arg(&output)
+            .args(["--target", "app", "--locked"])
+            .arg("--package-cache")
+            .arg(&store)
+            .output()
+            .unwrap()
+    };
+    success(&build());
+    assert_eq!(Command::new(&output).status().unwrap().code(), Some(42));
+    std::fs::write(&object, b"damaged").unwrap();
+    let invalid = build();
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("integrity"));
+}
+
+#[test]
 #[cfg(windows)]
 fn reuses_validated_msvc_image_and_relinks_changed_native_input() {
     let compiler = std::env::var_os("CC").unwrap_or_else(|| "cl".into());
