@@ -74,11 +74,19 @@ fn cooperative_children_complete_shutdown_before_scope_returns() {
                 Result.Err(error)=>{*value=1;await shutdown(&mut *value);return Result.Err(error);}
             }
         }
+        async fn observer(token:CancelToken)->Result<i32,Cancelled>{
+            await task.suspend();
+            match cancel.check(token){
+                Result.Ok=>{return Result.Ok(0);}
+                Result.Err(error)=>{await task.suspend();return Result.Err(error);}
+            }
+        }
         async fn scope(fail:bool,value:&mut i32)->i32{
             const source=cancel.source();
-            const results=await task.scoped(body(fail),child(cancel.token(&source),&mut *value),&source);
+            const results=await task.scoped(body(fail),child(cancel.token(&source),&mut *value),observer(cancel.token(&source)),&source);
             var output=0;
             match results.0{Result.Ok(v)=>{output=v;}Result.Err(e)=>{output=e;}}
+            match results.2{Result.Ok(v)=>{output=output+v;}Result.Err(e)=>{}}
             match results.1{Result.Ok(v)=>{return output+v;}Result.Err(e)=>{return output+*value;}}
         }
         fn run(fail:bool)->i32{var value=0;var slot=task.storage(scope);const future=scope(fail,&mut value);const running=task.start(&mut slot,move future);return task.run(move running);}
@@ -101,6 +109,12 @@ fn rejects_implicit_completion_conflicting_captures_and_lost_results() {
         );
         assert!(!output.status.success(), "{body}");
     }
+    let too_many = Workspace::new().command(
+        "async fn child()->Result<i32,i32>{return Result.Ok(1);} async fn scope()->void{const source=cancel.source();const results=await task.scoped(child(),child(),child(),child(),child(),child(),child(),child(),child(),&source);} fn main()->i32{return 0;}",
+        false,
+    );
+    assert!(!too_many.status.success());
+    assert!(String::from_utf8_lossy(&too_many.stderr).contains("2 to 8 tasks"));
     let source = include_str!("../examples/scoped_tasks.zeo").replace(
         "const value=task.run(move running);",
         "buffer=7;const value=task.run(move running);",

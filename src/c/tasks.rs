@@ -399,7 +399,8 @@ impl Emitter<'_> {
             let value = self.expression(arg);
             values.push(self.temporary(arg.ty, &value));
         }
-        let ids: Vec<_> = args[..2]
+        let count = args.len() - 1;
+        let ids: Vec<_> = args[..count]
             .iter()
             .map(|a| task_id(self.program, self.program.types.task(a.ty).unwrap().1))
             .collect();
@@ -416,34 +417,41 @@ impl Emitter<'_> {
             state.children.insert(*id);
             children.push(format!("zeo_frame->{field}"));
         }
-        for index in 0..2 {
+        for index in 0..count {
             self.initialize_frame(&children[index], &values[index], ids[index]);
         }
         self.line(&format!("zeo_frame->pc = {label}; zeo_resume_{label}: ;"));
-        let body_ready = self.temporary(
-            Type::Bool,
-            &format!(
-                "{}_poll(&{})",
-                self.program.functions[ids[0]].symbol, children[0]
-            ),
-        );
+        let mut ready = Vec::new();
+        for (id, child) in ids.iter().zip(&children) {
+            ready.push(self.temporary(
+                Type::Bool,
+                &format!("{}_poll(&{child})", self.program.functions[*id].symbol),
+            ));
+            if ready.len() == 1 {
+                self.line(&format!(
+                    "if ({} && {child}.result.tag == 1) *((bool *)&{}->requested) = true;",
+                    ready[0], values[count]
+                ));
+            }
+        }
         self.line(&format!(
-            "if ({body_ready} && {}.result.tag == 1) *((bool *)&{}->requested) = true;",
-            children[0], values[2]
-        ));
-        let child_ready = self.temporary(
-            Type::Bool,
-            &format!(
-                "{}_poll(&{})",
-                self.program.functions[ids[1]].symbol, children[1]
-            ),
-        );
-        self.line(&format!(
-            "if (!{body_ready} || !{child_ready}) return false;"
+            "if ({}) return false;",
+            ready
+                .iter()
+                .map(|value| format!("!{value}"))
+                .collect::<Vec<_>>()
+                .join(" || ")
         ));
         self.temporary(
             ty,
-            &format!("{{{}.result, {}.result}}", children[0], children[1]),
+            &format!(
+                "{{{}}}",
+                children
+                    .iter()
+                    .map(|child| format!("{child}.result"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
         )
     }
 }

@@ -122,10 +122,10 @@ impl Checker<'_> {
         })
     }
     fn scoped_tasks(&mut self, args: &[syntax::Expression], token: &Token) -> Result<Expression> {
-        if args.len() != 3 {
+        if !(3..=9).contains(&args.len()) {
             return Err(Diagnostic::new(
                 token.offset,
-                "task.scoped expects body task, child task, and shared cancellation source",
+                "task.scoped expects 2 to 8 tasks followed by a shared cancellation source",
             ));
         }
         let values = args
@@ -133,7 +133,8 @@ impl Checker<'_> {
             .map(|a| self.expression(a))
             .collect::<Result<Vec<_>>>()?;
         let mut results = Vec::new();
-        for value in &values[..2] {
+        let last = values.len() - 1;
+        for value in &values[..last] {
             let Some((Kind::Value, task)) = self.types.task(value.ty) else {
                 return Err(Diagnostic::new(
                     token.offset,
@@ -150,7 +151,7 @@ impl Checker<'_> {
         }
         if !self
             .types
-            .reference_parts(values[2].ty)
+            .reference_parts(values[last].ty)
             .is_some_and(|(ty, mutable)| {
                 !mutable
                     && self.types.cancellation_kind(ty) == Some(crate::cancellation::Kind::Source)
