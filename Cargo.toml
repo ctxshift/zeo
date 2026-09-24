@@ -18,6 +18,9 @@ sha2 = "0.11.0"
 toml = { version = "0.9", default-features = false, features = ["display", "parse", "serde"] }
 unicode-width = "0.2"
 url = "=2.5.8"
+ureq = "=3.4.2"
+tar = "=0.4.44"
+flate2 = "=1.1.5"
 
 [profile.dev.package.sha2]
 opt-level = 3

@@ -1,6 +1,6 @@
 use crate::{
     build_steps, c, cache, check, comptime, config, diagnostics, formatter, init, metrics,
-    packages, project, run_command, source_tools, test_runner, toolchain_env,
+    package_fetch, packages, project, run_command, source_tools, test_runner, toolchain_env,
 };
 use std::path::{Path, PathBuf};
 
@@ -43,6 +43,7 @@ Commands:
   build SOURCE -o FILE  Check, compile, and link a source or manifest target
   emit-c SOURCE -o OUT  Check and emit generated C without native compilation
   lock MANIFEST         Resolve a package dependency lockfile
+  fetch MANIFEST        Install source archives and write package.lock
 
 Use 'zeo COMMAND --help' for command options. 'zeo --version' prints the compiler version.";
 
@@ -78,6 +79,9 @@ fn command_help(command: &str) -> &'static str {
         "lock" => {
             "zeo lock MANIFEST [--package-cache DIR]\n\nResolve installed source dependencies and write package.lock. Resolution is offline; published sources must already be in the package cache."
         }
+        "fetch" => {
+            "zeo fetch MANIFEST [--package-cache DIR] [--registry-url URL]\n\nFetch missing published source archives into the package cache and write package.lock. The first-party zeo registry uses zeo-stdlib GitHub Releases; --registry-url selects an alternate HTTP(S) archive base."
+        }
         _ => unreachable!("only supported commands have help"),
     }
 }
@@ -94,15 +98,15 @@ fn run() -> Result<(), diagnostics::Failure> {
             return Ok(());
         }
         Some(
-            command @ ("init" | "lock" | "build" | "emit-c" | "check" | "lint" | "fmt" | "test"
-            | "run" | "env"),
+            command @ ("init" | "lock" | "fetch" | "build" | "emit-c" | "check" | "lint" | "fmt"
+            | "test" | "run" | "env"),
         ) if args.len() == 2 && (args[1] == "--help" || args[1] == "-h") => {
             println!("{}", command_help(command));
             return Ok(());
         }
         Some(
-            "init" | "lock" | "build" | "emit-c" | "check" | "lint" | "fmt" | "test" | "run"
-            | "env",
+            "init" | "lock" | "fetch" | "build" | "emit-c" | "check" | "lint" | "fmt" | "test"
+            | "run" | "env",
         ) => {}
         Some(command) => {
             return Err(format!("unknown command '{command}'; run 'zeo --help'").into());
@@ -144,6 +148,32 @@ fn run() -> Result<(), diagnostics::Failure> {
                 .join(".zeo-packages")
         };
         packages::Graph::load(manifest, &package_cache, true, false)?;
+        return Ok(());
+    }
+    if args.first().is_some_and(|arg| arg == "fetch") {
+        if args.len() < 2 {
+            return Err(format!("usage: {}", command_help("fetch")).into());
+        }
+        let manifest = Path::new(&args[1]);
+        let mut package_cache = manifest
+            .parent()
+            .unwrap_or(Path::new("."))
+            .join(".zeo-packages");
+        let mut registry_url = None;
+        let mut index = 2;
+        while index < args.len() {
+            if args[index] == "--package-cache" && index + 1 < args.len() {
+                index += 1;
+                package_cache = PathBuf::from(&args[index]);
+            } else if args[index] == "--registry-url" && index + 1 < args.len() {
+                index += 1;
+                registry_url = Some(args[index].to_str().ok_or("registry URL must be UTF-8")?);
+            } else {
+                return Err(format!("usage: {}", command_help("fetch")).into());
+            }
+            index += 1;
+        }
+        package_fetch::run(manifest, &package_cache, registry_url)?;
         return Ok(());
     }
     if args.len() < 4 || args[2] != "-o" || (args[0] != "build" && args[0] != "emit-c") {

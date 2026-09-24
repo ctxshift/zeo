@@ -425,21 +425,28 @@ as reader;` imports its `read` submodule. The leading dependency alias selects
 the package and takes precedence over a same-named local module. Only declared
 dependencies are available. Imported functions must be public.
 
-The bootstrap uses an **offline source store**. Install published payloads at
+Published packages live in a source store. Install payloads at
 `STORE/REGISTRY/PACKAGE/VERSION/package.toml`, with the manifest's source root
 beside it. Each dependency package has a `package.toml`; library packages may
 omit targets. Source names and versions must match their requested coordinates.
-Versions currently require exact `major.minor.patch` values; version ranges,
-registry network transport, and fetching are not yet implemented.
+Versions currently require exact `major.minor.patch` values; version ranges
+are not yet implemented. `zeo fetch` downloads missing `.tar.gz` source archives
+and writes the lockfile. First-party `zeo` packages come from `zeo-stdlib`
+GitHub Releases: the `PACKAGE-vVERSION` tag contains
+`PACKAGE-VERSION.tar.gz`. Archives have `package.toml` and the source root at
+their top level. Other registries require `--registry-url HTTPS_BASE`, which
+serves `REGISTRY/PACKAGE/VERSION.tar.gz`; an HTTP base is also accepted for
+local development.
 
 ```text
-zeo lock package.toml --package-cache STORE
+zeo fetch package.toml --package-cache STORE
 zeo build package.toml -o build/app.exe --package-cache STORE --locked
 ```
 
 The default store is `.zeo-packages` beside the root manifest. `zeo lock`
-explicitly resolves the installed source graph and atomically writes
-`package.lock`. Builds never change resolution or access the network; a missing
+resolves sources already installed there without network access. Both commands atomically write
+`package.lock`. When a lock already exists, `zeo fetch` verifies its source
+bytes and does not update it. Builds never change resolution or access the network; a missing
 lock, missing installed dependency, changed alias/source relationship, or damaged
 published payload is an error. Every manifest with dependencies requires a lock;
 `--locked` also requires one for dependency-free manifests.

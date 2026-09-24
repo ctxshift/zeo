@@ -24,6 +24,7 @@ mod interop;
 pub mod lsp;
 mod memory;
 mod metrics;
+mod package_fetch;
 mod packages;
 mod permissions;
 mod project;
