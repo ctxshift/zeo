@@ -437,10 +437,15 @@ codec_v1 = { registry = "team", package = "codec", version = "1.0.0" }
 codec_v2 = { registry = "team", package = "codec", version = "2.0.0" }
 ```
 
-`use support;` imports the dependency's source-root module; `use codec_v1.read
-as reader;` imports its `read` submodule. The leading dependency alias selects
-the package and takes precedence over a same-named local module. Only declared
-dependencies are available. Imported functions must be public.
+`use support;` makes the dependency available as a package namespace:
+`support.testing.expect(...)` resolves the public `expect` function in its
+`testing` module. If the dependency has `.zeo` files directly in its source
+root, the same import also exposes their public declarations as
+`support.answer()`. `use codec_v1.read as reader;` imports only the `read`
+submodule. The leading dependency alias selects the package and takes
+precedence over a same-named local module. Only declared dependencies are
+available, and imported declarations must be public. Package imports are
+explicit in each source file; hosted `std` is not imported automatically.
 
 Published packages live in a source store. Install payloads at
 `STORE/REGISTRY/PACKAGE/VERSION/package.toml`, with the manifest's source root

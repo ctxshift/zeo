@@ -545,7 +545,9 @@ impl Project {
                 .into());
             }
         }
-        if paths.is_empty() {
+        if paths.is_empty()
+            && !graph.is_some_and(|graph| module.is_empty() && package != graph.root)
+        {
             return Err(format!("{}: module has no .zeo files", directory.display()).into());
         }
         self.proofs.push(ModuleProof {
@@ -580,11 +582,15 @@ impl Project {
                 }
             }
             crate::metrics::count("parser_invocations", 1);
-            let (unit, errors) = syntax::parse_recover(&text);
+            let (mut unit, errors) = syntax::parse_recover(&text);
             crate::metrics::count("parsed_source_files", 1);
             let invalid_syntax = !errors.is_empty();
             for error in errors {
                 failures.append(Failure::source(error, &path, &text));
+            }
+            if !invalid_syntax {
+                unit.imports
+                    .extend(package_namespace_imports(&unit, &text, graph, package));
             }
             let mut aliases = BTreeMap::new();
             for import in &unit.imports {
@@ -658,6 +664,74 @@ impl Project {
     }
 }
 
+fn package_namespace_imports(
+    unit: &syntax::Unit,
+    source: &str,
+    graph: Option<&crate::packages::Graph>,
+    package: &str,
+) -> Vec<syntax::Import> {
+    let Some(graph) = graph else {
+        return Vec::new();
+    };
+    let namespaces: Vec<_> = unit
+        .imports
+        .iter()
+        .filter(|import| {
+            graph.packages[package]
+                .dependencies
+                .contains_key(&import.path.text)
+        })
+        .collect();
+    if namespaces.is_empty() {
+        return Vec::new();
+    }
+    let Ok(tokens) = syntax::lex(source) else {
+        return Vec::new();
+    };
+    let mut imports = BTreeMap::new();
+    for namespace in namespaces {
+        for (index, token) in tokens.iter().enumerate() {
+            if token.text != namespace.alias.text {
+                continue;
+            }
+            let mut components = Vec::new();
+            let mut cursor = index;
+            while tokens.get(cursor + 1).is_some_and(|next| next.text == ".")
+                && tokens
+                    .get(cursor + 2)
+                    .is_some_and(|next| syntax::is_identifier(&next.text))
+            {
+                cursor += 2;
+                components.push(&tokens[cursor]);
+            }
+            if components.len() < 2 {
+                continue;
+            }
+            let module = components[..components.len() - 1]
+                .iter()
+                .map(|part| part.text.as_str())
+                .collect::<Vec<_>>()
+                .join(".");
+            let alias = format!("{}.{}", namespace.alias.text, module);
+            imports
+                .entry(alias.clone())
+                .or_insert_with(|| syntax::Import {
+                    path: syntax::Token {
+                        text: format!("{}.{}", namespace.path.text, module),
+                        offset: token.offset,
+                        end: components[components.len() - 2].end,
+                    },
+                    alias: syntax::Token {
+                        text: alias,
+                        offset: token.offset,
+                        end: components[components.len() - 2].end,
+                    },
+                });
+        }
+    }
+    imports.into_values().collect()
+}
+
 pub fn symbol(identity: &str) -> String {
     crate::identity::generated_symbol(identity)
 }
@@ -709,7 +783,7 @@ pub fn visible(
 ) -> bool {
     let source = &project.sources[caller];
     let target = &project.sources[owner];
-    if let Some((alias, item)) = requested.split_once('.') {
+    if let Some((alias, item)) = requested.rsplit_once('.') {
         visibility == syntax::Visibility::Public
             && item == name.text
             && source.imports.get(alias) == Some(&target.module)

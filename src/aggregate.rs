@@ -805,7 +805,7 @@ impl Types {
         arguments: Option<&[Type]>,
     ) -> Result<Type> {
         let source = &project.sources[file];
-        let (module, name, imported) = if let Some((alias, name)) = token.text.split_once('.') {
+        let (module, name, imported) = if let Some((alias, name)) = token.text.rsplit_once('.') {
             (source.imports.get(alias).map(String::as_str), name, true)
         } else {
             (Some(source.module.as_str()), token.text.as_str(), false)

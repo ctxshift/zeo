@@ -1753,6 +1753,116 @@ fn diagnoses_cross_file_types_and_tentative_name_repairs() {
 }
 
 #[test]
+fn resolves_locked_package_namespaces_without_root_sources() {
+    let workspace = Workspace::new();
+    let manifest = workspace.write(
+        "app/package.toml",
+        "manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = ''\n[dependencies.dep]\npath = '../dep'\n[dependencies.remote]\nregistry = 'team'\npackage = 'codec'\nversion = '1.0.0'\n",
+    );
+    let app = workspace.write(
+        "app/src/main.zeo",
+        "use dep; use remote as external; fn read(value: dep.tools.math.Value) -> i32 { return value.number; } fn main() -> i32 { return read(dep.tools.math.make()) + external.tools.offset.get(); } test \"namespace assertion\" { try dep.testing.expect(true); }",
+    );
+    workspace.write(
+        "dep/package.toml",
+        "manifest-version = 1\n[package]\nname = 'dep'\nversion = '0.1.0'\nsource-root = 'src'\n",
+    );
+    workspace.write(
+        "dep/src/tools/math/math.zeo",
+        "pub struct Value { pub number: i32 } pub fn make() -> Value { return new Value { number: 42 }; } private fn hidden() -> i32 { return 7; }",
+    );
+    workspace.write(
+        "dep/src/testing/testing.zeo",
+        "pub fn expect(condition: bool) -> Result<void, i32> { if !condition { return Result.Err(1); } return Result.Ok; }",
+    );
+    workspace.write("dep/src/tools/missing/readme.txt", "empty module");
+    workspace.write(
+        "packages/team/codec/1.0.0/package.toml",
+        "manifest-version = 1\n[package]\nname = 'codec'\nversion = '1.0.0'\nsource-root = 'src'\n",
+    );
+    workspace.write(
+        "packages/team/codec/1.0.0/src/tools/offset/offset.zeo",
+        "pub fn get() -> i32 { return 0; }",
+    );
+    let package_cache = workspace.0.join("packages");
+    let run = |command: &str| {
+        Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg(command)
+            .arg(&manifest)
+            .arg("--locked")
+            .arg("--package-cache")
+            .arg(&package_cache)
+            .output()
+            .unwrap()
+    };
+    let lock = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .arg("lock")
+        .arg(&manifest)
+        .arg("--package-cache")
+        .arg(&package_cache)
+        .output()
+        .unwrap();
+    assert!(
+        lock.status.success(),
+        "{}",
+        String::from_utf8_lossy(&lock.stderr)
+    );
+    let check = run("check");
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    let build = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .arg("build")
+        .arg(&manifest)
+        .arg("-o")
+        .arg(workspace.executable())
+        .args(["--target", "app", "--locked"])
+        .arg("--package-cache")
+        .arg(&package_cache)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run().code(), Some(42));
+    let test = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .arg("test")
+        .arg(&manifest)
+        .args(["--filter", "namespace assertion", "--locked"])
+        .arg("--package-cache")
+        .arg(&package_cache)
+        .output()
+        .unwrap();
+    assert!(
+        test.status.success(),
+        "{}",
+        String::from_utf8_lossy(&test.stderr)
+    );
+    for (call, expected) in [
+        ("dep.tools.math.hidden()", "not visible"),
+        ("dep.tools.missing.make()", "module has no .zeo files"),
+        ("dep.tools.math.absent()", "unknown function"),
+    ] {
+        std::fs::write(
+            &app,
+            format!("use dep; fn main() -> i32 {{ return {call}; }}"),
+        )
+        .unwrap();
+        let check = run("check");
+        let stderr = String::from_utf8_lossy(&check.stderr);
+        assert!(
+            !check.status.success() && stderr.contains(expected),
+            "{call}: {stderr}"
+        );
+        assert!(stderr.contains("main.zeo"), "{stderr}");
+    }
+}
+
+#[test]
 fn builds_locked_versions_and_editable_dependencies() {
     let workspace = Workspace::new();
     let root = workspace.write("app/package.toml", "manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = ''\n[dependencies]\nold = { registry = 'team', package = 'codec', version = '1.0.0' }\nlatest = { registry = 'team', package = 'codec', version = '2.0.0' }\nlocal = { path = '../local' }\n");
