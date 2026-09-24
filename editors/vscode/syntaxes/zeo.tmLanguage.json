@@ -13,6 +13,14 @@
       "captures": { "1": { "name": "storage.type.function.zeo" }, "3": { "name": "entity.name.function.zeo" } }
     },
     {
+      "name": "string.quoted.double.zeo",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        { "name": "constant.character.escape.zeo", "match": "\\\\." }
+      ]
+    },
+    {
       "match": "\\b(struct|enum|interface|type|schema)(\\s+)([A-Za-z_][A-Za-z0-9_]*)",
       "captures": { "1": { "name": "storage.type.zeo" }, "3": { "name": "entity.name.type.zeo" } }
     },

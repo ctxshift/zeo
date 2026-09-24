@@ -63,6 +63,10 @@ exports.run = async function () {
     change.replace(document.uri,new vscode.Range(0,0,document.lineCount,0),text);
     assert.ok(await vscode.workspace.applyEdit(change));
   };
+  await replace('test "named case" {');
+  await eventually(() => vscode.languages.getDiagnostics(document.uri).length > 0, 'incomplete named test is analyzed');
+  await replace('test "named case" {}');
+  await eventually(() => vscode.languages.getDiagnostics(document.uri).length === 0, 'named test declaration is accepted');
   await replace('fn answer()->i32 {return 42;} fn main()->i32 { const value=answer(); return value; }');
   const usage=document.getText().lastIndexOf('value;');
   await eventually(async () => (await vscode.commands.executeCommand('vscode.executeHoverProvider',document.uri,new vscode.Position(0,usage)))?.some(hover => hover.contents.some(content => String(content.value ?? content).includes('i32'))),'semantic hover');

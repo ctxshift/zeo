@@ -59,6 +59,16 @@ test('named declarations and assertion helpers', () => {
   expectScope('test.expect(true)', 'test', 'support.other.namespace.zeo');
 });
 
+test('quoted URLs do not turn into comments', () => {
+  const lines = tokenize('const url = "http://example.com/a:b"; // actual comment\nfn next() {}');
+  assert.ok(lines[0].some(token => token.text.includes('http://example.com/a:b') && token.scopes.includes('string.quoted.double.zeo')));
+  assert.ok(lines[0].some(token => token.text.includes('actual comment') && token.scopes.includes('comment.line.double-slash.zeo')));
+  assert.ok(lines[1].some(token => token.text === 'next' && token.scopes.includes('entity.name.function.zeo')));
+  const escaped = tokenize('const url = "http://a\\\"//b"; return 1;')[0];
+  assert.ok(escaped.some(token => token.text === '\\"' && token.scopes.includes('constant.character.escape.zeo')));
+  assert.ok(escaped.some(token => token.text === 'return' && token.scopes.includes('keyword.control.zeo')));
+});
+
 test('byte characters remain distinct from lifetimes', () => {
   expectScope("const slash: u8 = b'/';", "b'/'", 'constant.character.byte.zeo');
   expectScope("const quote: u8 = b'\\'';", "b'\\''", 'constant.character.byte.zeo');
