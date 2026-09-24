@@ -117,6 +117,42 @@ fn module_constants_reject_cycles_runtime_values_and_bad_lengths() {
 }
 
 #[test]
+fn local_compile_time_values_drive_array_types_and_repetitions() {
+    Workspace::new().run(
+        "const CAPACITY: usize = 8; fn main() -> i32 { \
+        const HALF: usize = CAPACITY / 2 - 1; const CAPACITY: usize = HALF * 2; \
+        var values: [u8; CAPACITY] = [0; CAPACITY]; values[5] = b'*'; \
+        if values[5] == b'*' { return 42; } return 1; }",
+    );
+}
+
+#[test]
+fn local_lengths_reject_runtime_mutable_and_out_of_scope_values() {
+    for (source, expected) in [
+        (
+            "fn capacity() -> usize { return 2; } fn main() -> i32 { const N: usize = capacity(); const values: [u8; N] = [0; N]; return 0; }",
+            "compile-time integer constant",
+        ),
+        (
+            "fn main() -> i32 { var N: usize = 2; const values: [u8; N] = [0; N]; return 0; }",
+            "compile-time integer constant",
+        ),
+        (
+            "fn main() -> i32 { { const N: usize = 2; } const values: [u8; N] = [0; N]; return 0; }",
+            "compile-time constant",
+        ),
+    ] {
+        let output = Workspace::new().command(source, false);
+        assert!(!output.status.success(), "accepted {source}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(expected),
+            "{source}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
 fn raw_mutable_static_access_still_checks_aliasing() {
     Workspace::new().run("static mut VALUE: i32 = 20; fn main() -> i32 { unsafe { VALUE = VALUE + 22; return VALUE; } }");
     let cases = [

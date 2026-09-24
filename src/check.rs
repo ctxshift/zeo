@@ -275,6 +275,7 @@ struct Checker<'a> {
     signatures: &'a HashMap<String, Signature>,
     forbidden: &'a HashMap<String, (String, usize, usize, String)>,
     scopes: Vec<HashMap<String, Binding>>,
+    constant_values: HashMap<usize, crate::constants::Data>,
     next_local: usize,
     result: Type,
     result_offset: usize,
@@ -697,6 +698,7 @@ fn check_expanded_collect(
                 signatures: &visible,
                 forbidden: &forbidden,
                 scopes: vec![HashMap::new()],
+                constant_values: HashMap::new(),
                 next_local: 0,
                 result: signature.result,
                 result_offset: function.result.token.offset,
@@ -1215,6 +1217,56 @@ impl Checker<'_> {
         }
         Ok(place.expression)
     }
+
+    fn constant_length(&self, token: &Token) -> Result<usize> {
+        let first = token.text.split('.').next().unwrap_or("");
+        if let Some(binding) = self.scopes.iter().rev().find_map(|scope| scope.get(first)) {
+            let Some(crate::constants::Data::Integer(value)) =
+                self.constant_values.get(&binding.id)
+            else {
+                return Err(Diagnostic::new(
+                    token.offset,
+                    "array length requires a compile-time integer constant",
+                ));
+            };
+            if first != token.text {
+                return Err(Diagnostic::new(
+                    token.offset,
+                    "array length cannot access fields of a local constant",
+                ));
+            }
+            return crate::constants::integer_length(
+                &value.to_string(),
+                token,
+                self.project.settings.pointer_bits,
+            );
+        }
+        crate::constants::length(self.project, self.file, token)
+    }
+
+    fn resolve_local_type(&mut self, ty: &syntax::TypeExpr) -> Result<Type> {
+        let mut ty = ty.clone();
+        self.replace_local_lengths(&mut ty)?;
+        self.types.resolve(self.project, self.file, &ty)
+    }
+
+    fn replace_local_lengths(&self, ty: &mut syntax::TypeExpr) -> Result<()> {
+        match &mut ty.kind {
+            syntax::TypeKind::Array(element, count) => {
+                self.replace_local_lengths(element)?;
+                count.text = self.constant_length(count)?.to_string();
+            }
+            syntax::TypeKind::Applied(arguments) | syntax::TypeKind::Tuple(arguments) => {
+                for argument in arguments {
+                    self.replace_local_lengths(argument)?;
+                }
+            }
+            syntax::TypeKind::Reference { inner, .. } => self.replace_local_lengths(inner)?,
+            syntax::TypeKind::Name | syntax::TypeKind::Resolved(_) => {}
+        }
+        Ok(())
+    }
+
     fn array_element(&self, ty: Type, token: &Token) -> Result<(Type, usize)> {
         if let Type::Aggregate(key) = ty
             && let crate::aggregate::Shape::Array { element, length } = self.types.get(key)
@@ -1893,7 +1945,7 @@ impl Checker<'_> {
                 (ty, ExpressionKind::Aggregate(checked))
             }
             E::Repeat(inner, count) => {
-                let length = crate::constants::length(self.project, self.file, count)?;
+                let length = self.constant_length(count)?;
                 let context = expected
                     .and_then(|ty| self.array_element(ty, &value.token).ok().map(|(ty, _)| ty));
                 let inner = self.expression_with(inner, context)?;

@@ -3,6 +3,7 @@ use crate::diagnostics::Failure;
 use crate::project::Project;
 use crate::syntax::{self, Diagnostic, ExpressionKind as E, Token, TypeKind, Visibility};
 use num_bigint::BigInt;
+use std::collections::HashMap;
 
 #[derive(Clone)]
 pub enum Data {
@@ -282,8 +283,71 @@ pub fn length(project: &Project, file: usize, token: &Token) -> syntax::Result<u
             "array length requires a compile-time constant",
         )
     })?;
-    value
-        .integer(token.offset)?
+    integer_length(
+        &value.integer(token.offset)?,
+        token,
+        project.settings.pointer_bits,
+    )
+}
+
+pub fn integer_length(value: &str, token: &Token, pointer_bits: u8) -> syntax::Result<usize> {
+    let integer = crate::arithmetic::integer::Integer {
+        signed: false,
+        bits: pointer_bits,
+        index: true,
+    };
+    crate::check::integer(value, token.offset, integer)
+        .map_err(|_| Diagnostic::new(token.offset, "array length is outside target usize range"))?
         .parse()
         .map_err(|_| Diagnostic::new(token.offset, "array length is outside target usize range"))
+}
+
+pub fn checked(value: &crate::check::Expression, locals: &HashMap<usize, Data>) -> Option<Data> {
+    use crate::check::ExpressionKind as E;
+    let data = match &value.kind {
+        E::Integer(text) => Data::Integer(BigInt::parse_bytes(text.as_bytes(), 10)?),
+        E::Bool(value) => Data::Bool(*value),
+        E::Local(id) => locals.get(id)?.clone(),
+        E::Comptime(inner, _) => checked(inner, locals)?,
+        E::Not(inner) => {
+            let Data::Bool(inner) = checked(inner, locals)? else {
+                return None;
+            };
+            Data::Bool(!inner)
+        }
+        E::Unary(op, inner) if op == "-" => {
+            let Data::Integer(inner) = checked(inner, locals)? else {
+                return None;
+            };
+            Data::Integer(-inner)
+        }
+        E::Binary(op, left, right) => {
+            let left = checked(left, locals)?;
+            let right = checked(right, locals)?;
+            match (left, right, op.as_str()) {
+                (Data::Bool(left), Data::Bool(right), "&&") => Data::Bool(left && right),
+                (Data::Bool(left), Data::Bool(right), "||") => Data::Bool(left || right),
+                (Data::Integer(left), Data::Integer(right), "+") => Data::Integer(left + right),
+                (Data::Integer(left), Data::Integer(right), "-") => Data::Integer(left - right),
+                (Data::Integer(left), Data::Integer(right), "*") => Data::Integer(left * right),
+                (Data::Integer(left), Data::Integer(right), "/") if right != BigInt::from(0) => {
+                    Data::Integer(left / right)
+                }
+                (Data::Integer(left), Data::Integer(right), "%") if right != BigInt::from(0) => {
+                    Data::Integer(left % right)
+                }
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    match (value.ty, &data) {
+        (Type::Bool, Data::Bool(_)) => Some(data),
+        (Type::Integer(integer), Data::Integer(number))
+            if crate::check::integer(&number.to_string(), 0, integer).is_ok() =>
+        {
+            Some(data)
+        }
+        _ => None,
+    }
 }

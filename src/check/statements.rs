@@ -26,6 +26,7 @@ impl<'a> Checker<'a> {
         let result = self.statements(statements);
         for binding in self.scopes.pop().unwrap().values() {
             self.borrowed.remove(&binding.id);
+            self.constant_values.remove(&binding.id);
         }
         self.pinned_bindings = pinned;
         result
@@ -77,7 +78,7 @@ impl<'a> Checker<'a> {
                     value,
                 } => {
                     if let Some(ty) = ty { self.lifetimes.validate_local(self.project, self.file, self.types, ty)?; }
-                    let expected = ty.as_ref().map(|t| self.types.resolve(self.project, self.file, t)).transpose()?;
+                    let expected = ty.as_ref().map(|t| self.resolve_local_type(t)).transpose()?;
                     let Some(value) = value else {
                         let expected = expected.ok_or_else(|| Diagnostic::new(name.offset, "uninitialized local requires an explicit type"))?;
                         self.types.value_type(expected, name)?;
@@ -113,6 +114,9 @@ impl<'a> Checker<'a> {
                         self.active_bindings.insert(id);
                     }
                     self.flow.initialize(id, &[], value.ty, self.types);
+                    if !*mutable && let Some(constant) = crate::constants::checked(&value, &self.constant_values) {
+                        self.constant_values.insert(id, constant);
+                    }
                     Statement::Local(id, value)
                 }
                 S::Return(token, value) => {
@@ -231,7 +235,10 @@ impl<'a> Checker<'a> {
                         self.active_bindings.extend(match_bindings.iter().copied());
                         let guard = arm.guard.as_ref().map(|g| self.condition(g)).transpose()?;
                         let (body, exits) = self.statements(&arm.body)?;
-                        for binding in self.scopes.pop().unwrap().values() { self.borrowed.remove(&binding.id); }
+                        for binding in self.scopes.pop().unwrap().values() {
+                            self.borrowed.remove(&binding.id);
+                            self.constant_values.remove(&binding.id);
+                        }
                         self.pinned_bindings = pinned;
                         if !exits { after = Some(after.map_or_else(|| self.flow.clone(), |state| state.merge(&self.flow))); }
                         if guard.is_none() {
