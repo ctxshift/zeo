@@ -11,6 +11,8 @@ src/
   tests/
     api/
       main.zeo
+  testing/
+    testing.zeo
 package.toml
 ```
 
@@ -29,6 +31,8 @@ integration-test = true
 
 Run the fixture from its directory with `zeo test`. Use `zeo test --list` to see stable names and source positions, `zeo test --filter "paired private"` for a focused run, and `zeo test --target verify_api` for one integration target. `zeo check package.toml --target app` checks unit-test bodies as well as implementation code. Select `app` or `verify_api` as the editor target to see diagnostics in that context. The [conformance tests](../tests/testing.rs) exercise access errors and the runner's output on Windows and Linux.
 
-An ordinary `zeo build` excludes named test bodies and sibling test files. `zeo test` writes executables and cache data under `build/tests/`. A failed compile never runs an older executable. A failing case reports its name, the failing expression's path and source excerpt when available, captured stdout and stderr, and a summary such as `1 passed; 2 failed`. `try` propagates a `Result<void, i32>` error after deferred cleanup; `test.expect` exits immediately on failure. Use `try std.testing.expect(...)` when the hosted standard library is available and cleanup must run.
+An ordinary `zeo build` excludes named test bodies and sibling test files. `zeo test` writes executables and cache data under `build/tests/`. A failed compile never runs an older executable. A failing case reports its name, the failing expression's path and source excerpt when available, captured stdout and stderr, and a summary such as `1 passed; 2 failed`. `try` propagates a `Result<void, i32>` error after deferred cleanup. The fixture includes a tiny local `testing.expect` module so compiler tests stay self-contained. In hosted projects, declare the std dependency, write `use std;`, and call `try std.testing.expect(...)`.
+
+The compiler builtin `test.expect` remains a 0.x compatibility path for old source. Its failure exits immediately and skips deferred cleanup. Migrate calls to the fallible helper and use `try`; compiler conformance retains one dedicated legacy case until the builtin is removed.
 
 Existing executable targets named `test_*` remain integration targets. They can keep their names and behavior. For a new name, add `integration-test = true`; move any fixture that calls private implementation declarations into its defining source file or exact paired sidecar. Keep integration imports limited to public API rather than making an internal helper public only for a test. The detailed visibility contract is in [Test source and visibility model](testing-model.md).

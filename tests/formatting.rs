@@ -107,7 +107,11 @@ fn preserves_crlf_and_comments_in_a_direct_file() {
 fn formats_named_test_declarations() {
     let trial = Trial::new();
     let source = trial.0.join("named.zeo");
-    std::fs::write(&source, "test \"one\" {\n\ttest.expect(true);  \n}\n").unwrap();
+    std::fs::write(
+        &source,
+        "use testing;\ntest \"one\" {\n\ttry testing.expect(true);  \n}\n",
+    )
+    .unwrap();
     let result = trial.zeo(&["fmt", "named.zeo"]);
     assert!(
         result.status.success(),
@@ -116,7 +120,7 @@ fn formats_named_test_declarations() {
     );
     assert_eq!(
         std::fs::read_to_string(source).unwrap(),
-        "test \"one\" {\n    test.expect(true);\n}\n"
+        "use testing;\ntest \"one\" {\n    try testing.expect(true);\n}\n"
     );
 }
 

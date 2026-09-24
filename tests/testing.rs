@@ -4,6 +4,26 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
+fn fixture_write(
+    path: impl AsRef<std::path::Path>,
+    contents: impl AsRef<[u8]>,
+) -> std::io::Result<()> {
+    let path = path.as_ref();
+    let mut contents = contents.as_ref().to_vec();
+    if path.extension().is_some_and(|extension| extension == "zeo")
+        && contents
+            .windows(b"testing.expect(".len())
+            .any(|bytes| bytes == b"testing.expect(")
+        && !contents
+            .windows(b"use testing;".len())
+            .any(|bytes| bytes == b"use testing;")
+    {
+        // Append the import so existing source line and column expectations remain stable.
+        contents.extend_from_slice(b"\nuse testing;\n");
+    }
+    std::fs::write(path, contents)
+}
+
 struct Trial(PathBuf);
 
 impl Trial {
@@ -26,7 +46,16 @@ impl Trial {
         );
         let manifest = directory.join("package.toml");
         let text = std::fs::read_to_string(&manifest).unwrap();
-        std::fs::write(&manifest, text.replace("[dependencies]\nstd = { registry = \"zeo\", package = \"zeo-std\", version = \"0.1.0\" }\n\n", "")).unwrap();
+        fixture_write(&manifest, text.replace("[dependencies]\nstd = { registry = \"zeo\", package = \"zeo-std\", version = \"0.1.0\" }\n\n", "")).unwrap();
+        let testing = directory.join("src/testing");
+        std::fs::create_dir_all(&testing).unwrap();
+        // Keep compiler fixtures self-contained while exercising the same
+        // fallible Result shape as Core's public assertion helper.
+        fixture_write(
+            testing.join("testing.zeo"),
+            include_str!("fixtures/test_layout/src/testing/testing.zeo"),
+        )
+        .unwrap();
         Self(directory)
     }
 
@@ -44,10 +73,10 @@ impl Trial {
         text.push_str(&format!(
             "\n[targets.test_{name}]\nkind = 'executable'\nroot-module = 'tests.{name}'\n"
         ));
-        std::fs::write(manifest, text).unwrap();
+        fixture_write(manifest, text).unwrap();
         let directory = self.0.join("src/tests").join(name);
         std::fs::create_dir_all(&directory).unwrap();
-        std::fs::write(directory.join("main.zeo"), source).unwrap();
+        fixture_write(directory.join("main.zeo"), source).unwrap();
     }
 }
 
@@ -98,7 +127,7 @@ fn documented_layout_fixture_builds_and_runs() {
 #[test]
 fn explicit_integration_target_sees_only_public_package_exports() {
     let trial = Trial::new();
-    std::fs::write(
+    fixture_write(
         trial.0.join("src/app/main.zeo"),
         "pub fn public_answer() -> i32 { return 42; }\nfn module_answer() -> i32 { return 7; }\nprivate fn private_answer() -> i32 { return 9; }\nfn main() -> i32 { return 0; }\n",
     )
@@ -106,13 +135,13 @@ fn explicit_integration_target_sees_only_public_package_exports() {
     let manifest = trial.0.join("package.toml");
     let mut text = std::fs::read_to_string(&manifest).unwrap();
     text.push_str("\n[targets.verify_api]\nkind = 'executable'\nroot-module = 'tests.api'\nintegration-test = true\n");
-    std::fs::write(&manifest, &text).unwrap();
+    fixture_write(&manifest, &text).unwrap();
     let directory = trial.0.join("src/tests/api");
     std::fs::create_dir_all(&directory).unwrap();
     let integration = directory.join("main.zeo");
-    std::fs::write(
+    fixture_write(
         &integration,
-        "use app;\ntest \"public API\" { test.expect(app.public_answer() == 42); }\n",
+        "use app;\ntest \"public API\" { try testing.expect(app.public_answer() == 42); }\n",
     )
     .unwrap();
     let listed = trial.run(&["test", "--list", "--target", "verify_api"]);
@@ -136,9 +165,9 @@ fn explicit_integration_target_sees_only_public_package_exports() {
     );
 
     for name in ["module_answer", "private_answer"] {
-        std::fs::write(
+        fixture_write(
             &integration,
-            format!("use app;\ntest \"hidden\" {{ test.expect(app.{name}() == 42); }}\n"),
+            format!("use app;\ntest \"hidden\" {{ try testing.expect(app.{name}() == 42); }}\n"),
         )
         .unwrap();
         let checked = trial.run(&["check", "package.toml", "--target", "verify_api"]);
@@ -150,27 +179,27 @@ fn explicit_integration_target_sees_only_public_package_exports() {
 
     let dependency = trial.0.join("dependency");
     std::fs::create_dir_all(&dependency).unwrap();
-    std::fs::write(
+    fixture_write(
         dependency.join("package.toml"),
         "manifest-version = 1\n[package]\nname = 'dependency'\nversion = '0.1.0'\nsource-root = '.'\n",
     )
     .unwrap();
-    std::fs::write(
+    fixture_write(
         dependency.join("api.zeo"),
         "pub fn open() -> i32 { return 42; }\nfn hidden() -> i32 { return 7; }\npub struct Seed { pub value: i32 }\npub schema Fields = reflect.fields(Seed);\nschema HiddenFields = reflect.fields(Seed);\n",
     )
     .unwrap();
     text.push_str("\n[dependencies.dep]\npath = 'dependency'\n");
-    std::fs::write(&manifest, &text).unwrap();
+    fixture_write(&manifest, &text).unwrap();
     let lock = trial.run(&["lock", "package.toml"]);
     assert!(
         lock.status.success(),
         "{}",
         String::from_utf8_lossy(&lock.stderr)
     );
-    std::fs::write(
+    fixture_write(
         &integration,
-        "use dep;\ntest \"dependency API\" { test.expect(dep.open() == 42); }\n",
+        "use dep;\ntest \"dependency API\" { try testing.expect(dep.open() == 42); }\n",
     )
     .unwrap();
     let checked = trial.run(&["check", "package.toml", "--target", "verify_api"]);
@@ -180,10 +209,10 @@ fn explicit_integration_target_sees_only_public_package_exports() {
         String::from_utf8_lossy(&checked.stderr)
     );
     for source in [
-        "use dep;\ntest \"hidden dependency\" { test.expect(dep.hidden() == 7); }\n",
-        "use dep;\ncomptime struct View = reflect.record(dep.HiddenFields);\ntest \"hidden schema\" { test.expect(true); }\n",
+        "use dep;\ntest \"hidden dependency\" { try testing.expect(dep.hidden() == 7); }\n",
+        "use dep;\ncomptime struct View = reflect.record(dep.HiddenFields);\ntest \"hidden schema\" { try testing.expect(true); }\n",
     ] {
-        std::fs::write(&integration, source).unwrap();
+        fixture_write(&integration, source).unwrap();
         let checked = trial.run(&["check", "package.toml", "--target", "verify_api"]);
         assert!(
             !checked.status.success(),
@@ -197,7 +226,7 @@ fn explicit_integration_target_sees_only_public_package_exports() {
             "{error}"
         );
     }
-    std::fs::write(&integration, "use dep;\ncomptime struct View = reflect.record(dep.Fields);\ntest \"public schema\" { const item = new View { value: dep.open() }; test.expect(item.value == 42); }\n").unwrap();
+    fixture_write(&integration, "use dep;\ncomptime struct View = reflect.record(dep.Fields);\ntest \"public schema\" { const item = new View { value: dep.open() }; try testing.expect(item.value == 42); }\n").unwrap();
     let checked = trial.run(&["check", "package.toml", "--target", "verify_api"]);
     assert!(
         checked.status.success(),
@@ -205,7 +234,7 @@ fn explicit_integration_target_sees_only_public_package_exports() {
         String::from_utf8_lossy(&checked.stderr)
     );
 
-    std::fs::write(
+    fixture_write(
         &manifest,
         text.replace("root-module = 'tests.api'", "root-module = 'app'"),
     )
@@ -246,7 +275,7 @@ fn failed_compilation_never_launches_a_stale_test() {
             .status
             .success()
     );
-    std::fs::write(
+    fixture_write(
         trial.0.join("src/tests/edit/main.zeo"),
         "fn main() -> i32 { return false; }\n",
     )
@@ -265,8 +294,8 @@ fn discovers_filters_and_reports_named_declarations() {
     let trial = Trial::new();
     trial.add_test(
         "named",
-        "test \"passes\" { test.expect(3 == 3); }\n\
-         test \"fails\" { test.expect(3 == 4); }\n",
+        "test \"passes\" { try testing.expect(3 == 3); }\n\
+         test \"fails\" { try testing.expect(3 == 4); }\n",
     );
     let listed = trial.run(&["test", "--target", "test_named", "--list"]);
     assert!(listed.status.success());
@@ -295,14 +324,28 @@ fn discovers_filters_and_reports_named_declarations() {
     let output = String::from_utf8(all.stdout).unwrap();
     assert!(output.contains("PASS test_named::passes"), "{output}");
     assert!(output.contains("FAIL test_named::fails"), "{output}");
-    assert!(output.contains("assertion failed"), "{output}");
+    assert!(output.contains("propagated Result error"), "{output}");
     assert!(output.contains("main.zeo:2:16"), "{output}");
-    assert!(output.contains("test.expect(3 == 4)"), "{output}");
+    assert!(output.contains("try testing.expect(3 == 4)"), "{output}");
     assert!(output.contains("  stderr:\n"), "{output}");
     assert!(output.contains("1 passed; 1 failed"), "{output}");
     let missing = trial.run(&["test", "--filter", "not-here"]);
     assert!(!missing.status.success());
     assert!(String::from_utf8_lossy(&missing.stderr).contains("no tests matched filter"));
+}
+
+#[test]
+fn legacy_test_expect_remains_a_compatibility_path() {
+    let trial = Trial::new();
+    trial.add_test("legacy", "test \"legacy\" { test.expect(false); }\n");
+    let result = trial.run(&["test", "--target", "test_legacy"]);
+    assert!(!result.status.success());
+    let output = String::from_utf8_lossy(&result.stdout);
+    assert!(
+        output.contains("FAIL test_legacy::legacy: assertion failed"),
+        "{output}"
+    );
+    assert!(output.contains("test.expect(false)"), "{output}");
 }
 
 #[test]
@@ -369,19 +412,19 @@ fn direct_result_error_and_unmarked_runtime_exit_have_distinct_reports() {
 #[test]
 fn report_blocks_keep_unicode_crlf_sites_and_captured_expectations() {
     let trial = Trial::new();
-    std::fs::write(
+    fixture_write(
         trial.0.join("src/app/main.zeo"),
         "fn main() -> i32 { return 0; }\n",
     )
     .unwrap();
     let implementation = trial.0.join("src/app/café.zeo");
     let sidecar = trial.0.join("src/app/café_test.zeo");
-    std::fs::write(
+    fixture_write(
         &implementation,
         "private fn answer() -> i32 { return 42; }\r\n",
     )
     .unwrap();
-    std::fs::write(
+    fixture_write(
         &sidecar,
         "extern C fn putchar(code: i32) -> i32;\r\n\
          fn compare(expected: i32, actual: i32) -> Result<void, i32> {\r\n\
@@ -391,9 +434,9 @@ fn report_blocks_keep_unicode_crlf_sites_and_captured_expectations() {
              }\r\n\
              return Result.Ok;\r\n\
          }\r\n\
-         test \"passes\" { test.expect(answer() == 42); }\r\n\
+         test \"passes\" { try testing.expect(answer() == 42); }\r\n\
          test \"expected actual\" { try compare(2, 3); }\r\n\
-         test \"asserts\" { test.expect(false); }\r\n",
+         test \"asserts\" { try testing.expect(false); }\r\n",
     )
     .unwrap();
     let listed = trial.run(&["test", "--list"]);
@@ -433,12 +476,13 @@ fn report_blocks_keep_unicode_crlf_sites_and_captured_expectations() {
         .replace('\\', "/")
         .replace(&root, "<project>");
     let expected = concat!(
-        "FAIL app::café_test::asserts: assertion failed\n",
+        "FAIL app::café_test::asserts: propagated Result error\n",
         "  --> <project>/src/app/café_test.zeo:11:18\n",
-        "  | test \"asserts\" { test.expect(false); }\n",
+        "  | test \"asserts\" { try testing.expect(false); }\n",
         "  |                  ^\n",
         "  stderr:\n",
-        "    Zeo test assertion failed at <project>/src/app/café_test.zeo:11:18\n",
+        "    Zeo test failure at <project>/src/app/café_test.zeo:11:18\n",
+        "    Zeo test error code: 1\n",
         "FAIL app::café_test::expected actual: propagated Result error\n",
         "  --> <project>/src/app/café_test.zeo:10:26\n",
         "  | test \"expected actual\" { try compare(2, 3); }\n",
@@ -467,7 +511,7 @@ fn rejects_duplicate_named_tests_before_building() {
 #[test]
 fn check_reports_errors_inside_named_tests() {
     let trial = Trial::new();
-    trial.add_test("broken", "test \"bad type\" { test.expect(42); }\n");
+    trial.add_test("broken", "test \"bad type\" { try testing.expect(42); }\n");
     let result = trial.run(&["check", "package.toml", "--target", "test_broken"]);
     assert!(!result.status.success());
     let stderr = String::from_utf8_lossy(&result.stderr);
@@ -478,11 +522,11 @@ fn check_reports_errors_inside_named_tests() {
 #[test]
 fn discovers_unit_tests_in_implementation_files() {
     let trial = Trial::new();
-    std::fs::write(
+    fixture_write(
         trial.0.join("src/app/main.zeo"),
         "private fn answer() -> i32 { return 42; }\n\
          fn main() -> i32 { return answer(); }\n\
-         test \"calls private helper\" { test.expect(answer() == 42); }\n",
+         test \"calls private helper\" { try testing.expect(answer() == 42); }\n",
     )
     .unwrap();
     let listed = trial.run(&["test", "--list"]);
@@ -521,17 +565,17 @@ fn discovers_unit_tests_in_implementation_files() {
 #[test]
 fn discovers_tests_in_imported_modules_and_checks_their_bodies() {
     let trial = Trial::new();
-    std::fs::write(
+    fixture_write(
         trial.0.join("src/app/main.zeo"),
         "use app.math as math;\nfn main() -> i32 { return math.answer(); }\n",
     )
     .unwrap();
     let module = trial.0.join("src/app/math/answer.zeo");
-    std::fs::write(
+    fixture_write(
         &module,
         "pub fn answer() -> i32 { return 42; }\n\
          private fn secret() -> i32 { return 7; }\n\
-         test \"private imported module\" { test.expect(secret() == 7); }\n",
+         test \"private imported module\" { try testing.expect(secret() == 7); }\n",
     )
     .unwrap();
     let listed = trial.run(&["test", "--list"]);
@@ -550,10 +594,10 @@ fn discovers_tests_in_imported_modules_and_checks_their_bodies() {
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    std::fs::write(
+    fixture_write(
         module,
         "pub fn answer() -> i32 { return 42; }\n\
-         test \"bad body\" { test.expect(42); }\n",
+         test \"bad body\" { try testing.expect(42); }\n",
     )
     .unwrap();
     let checked = trial.run(&["check", "package.toml", "--target", "app"]);
@@ -564,14 +608,14 @@ fn discovers_tests_in_imported_modules_and_checks_their_bodies() {
 #[test]
 fn discovers_paired_sibling_tests_without_building_them_normally() {
     let trial = Trial::new();
-    std::fs::write(
+    fixture_write(
         trial.0.join("src/app/main.zeo"),
         "private fn answer() -> i32 { return 42; }\nfn main() -> i32 { return answer(); }\n",
     )
     .unwrap();
-    std::fs::write(
+    fixture_write(
         trial.0.join("src/app/main_test.zeo"),
-        "test \"sibling case\" { test.expect(answer() == 42); }\n",
+        "test \"sibling case\" { try testing.expect(answer() == 42); }\n",
     )
     .unwrap();
     let listed = trial.run(&["test", "--list"]);
@@ -601,7 +645,7 @@ fn discovers_paired_sibling_tests_without_building_them_normally() {
         String::from_utf8_lossy(&build.stderr)
     );
     let sidecar = trial.0.join("src/app/main_test.zeo");
-    std::fs::write(&sidecar, "test \"bad body\" { test.expect(42); }\n").unwrap();
+    fixture_write(&sidecar, "test \"bad body\" { try testing.expect(42); }\n").unwrap();
     let checked = trial.run(&["check", "package.toml", "--target", "app"]);
     assert!(!checked.status.success());
     assert!(String::from_utf8_lossy(&checked.stderr).contains("expected bool, found"));
@@ -630,20 +674,20 @@ fn discovers_paired_sibling_tests_without_building_them_normally() {
 #[test]
 fn sibling_private_access_stays_with_its_exact_implementation_file() {
     let trial = Trial::new();
-    std::fs::write(
+    fixture_write(
         trial.0.join("src/app/main.zeo"),
         "private struct Secret { private value: i32 }\nprivate fn secret() -> i32 { return 42; }\nfn main() -> i32 { return 0; }\n",
     )
     .unwrap();
-    std::fs::write(
+    fixture_write(
         trial.0.join("src/app/other.zeo"),
         "private fn other_secret() -> i32 { return 7; }\n",
     )
     .unwrap();
     let sidecar = trial.0.join("src/app/main_test.zeo");
-    std::fs::write(
+    fixture_write(
         &sidecar,
-        "test \"paired private\" { const item = new Secret { value: secret() }; test.expect(item.value == 42); }\n",
+        "test \"paired private\" { const item = new Secret { value: secret() }; try testing.expect(item.value == 42); }\n",
     )
     .unwrap();
     let run = trial.run(&["test", "--filter", "paired private"]);
@@ -653,9 +697,9 @@ fn sibling_private_access_stays_with_its_exact_implementation_file() {
         String::from_utf8_lossy(&run.stderr)
     );
 
-    std::fs::write(
+    fixture_write(
         &sidecar,
-        "test \"unpaired private\" { test.expect(other_secret() == 7); }\n",
+        "test \"unpaired private\" { try testing.expect(other_secret() == 7); }\n",
     )
     .unwrap();
     let checked = trial.run(&["check", "package.toml", "--target", "app"]);
@@ -665,14 +709,14 @@ fn sibling_private_access_stays_with_its_exact_implementation_file() {
     assert!(error.contains("other.zeo"), "{error}");
     assert!(error.contains("paired _test.zeo"), "{error}");
 
-    std::fs::write(
+    fixture_write(
         trial.0.join("src/app/other.zeo"),
         "private struct OtherSecret { pub value: i32 }\n",
     )
     .unwrap();
-    std::fs::write(
+    fixture_write(
         &sidecar,
-        "test \"unpaired type\" { const item = new OtherSecret { value: 7 }; test.expect(item.value == 7); }\n",
+        "test \"unpaired type\" { const item = new OtherSecret { value: 7 }; try testing.expect(item.value == 7); }\n",
     )
     .unwrap();
     let checked = trial.run(&["check", "package.toml", "--target", "app"]);
@@ -681,14 +725,14 @@ fn sibling_private_access_stays_with_its_exact_implementation_file() {
     assert!(error.contains("not visible"), "{error}");
     assert!(error.contains("other.zeo"), "{error}");
 
-    std::fs::write(
+    fixture_write(
         trial.0.join("src/app/other.zeo"),
         "pub struct OtherSecret { private value: i32 }\nfn make_other() -> OtherSecret { return new OtherSecret { value: 7 }; }\n",
     )
     .unwrap();
-    std::fs::write(
+    fixture_write(
         &sidecar,
-        "test \"unpaired field\" { const item = make_other(); test.expect(item.value == 7); }\n",
+        "test \"unpaired field\" { const item = make_other(); try testing.expect(item.value == 7); }\n",
     )
     .unwrap();
     let checked = trial.run(&["check", "package.toml", "--target", "app"]);
@@ -698,12 +742,12 @@ fn sibling_private_access_stays_with_its_exact_implementation_file() {
     assert!(error.contains("other.zeo"), "{error}");
 
     std::fs::create_dir_all(trial.0.join("src/app/helper")).unwrap();
-    std::fs::write(
+    fixture_write(
         trial.0.join("src/app/helper/api.zeo"),
         "private fn dependency_secret() -> i32 { return 7; }\n",
     )
     .unwrap();
-    std::fs::write(&sidecar, "use app.helper as helper;\ntest \"imported private\" { test.expect(helper.dependency_secret() == 7); }\n").unwrap();
+    fixture_write(&sidecar, "use app.helper as helper;\ntest \"imported private\" { try testing.expect(helper.dependency_secret() == 7); }\n").unwrap();
     let checked = trial.run(&["check", "package.toml", "--target", "app"]);
     assert!(!checked.status.success());
     let error = String::from_utf8_lossy(&checked.stderr);

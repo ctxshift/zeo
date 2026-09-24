@@ -199,9 +199,10 @@ a `main` function. Each declaration runs independently and has an implicit
 `Result<void, i32>` return: reaching its closing brace succeeds, while
 `return Result.Err(code)` or `try` on an error fails. Deferred cleanup runs
 before a propagated failure; the failing `try` site is reported. Test bodies
-are excluded from ordinary builds. The earlier compiler builtin
-`test.expect(condition)` remains available, but its immediate exit skips
-deferred cleanup. `zeo check` and editor
+are excluded from ordinary builds. Use `use std; try std.testing.expect(...)`
+in hosted projects. The earlier compiler builtin `test.expect(condition)`
+remains available for 0.x compatibility, but its immediate exit skips
+deferred cleanup. Migrate to the fallible helper. `zeo check` and editor
 diagnostics check named test bodies even when the target has no `main` function.
 Legacy test targets with `fn main() -> i32` continue to run.
 `zeo test package.toml --list` shows discovered cases; `--target NAME` selects

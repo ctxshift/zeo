@@ -1,3 +1,5 @@
 use app;
 
-test "public package API" { test.expect(app.answer() == 42); }
+test "public package API" { try testing.expect(app.answer() == 42); }
+
+use testing;

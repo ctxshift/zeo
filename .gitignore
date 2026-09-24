@@ -1,5 +1,6 @@
 /target/
 /build/
+/tests/fixtures/test_layout/build/
 .zeo-cache/
 .zeo-packages/
 /editors/vscode/node_modules/

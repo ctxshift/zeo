@@ -1,0 +1,4 @@
+pub fn expect(value: bool) -> Result<void, i32> {
+    if !value { return Result.Err(1); }
+    return Result.Ok;
+}

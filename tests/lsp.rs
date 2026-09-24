@@ -693,10 +693,7 @@ fn multi_target_manifest_selects_open_document_target() {
         "manifest-version = 1\n[package]\nname = \"editor-trial\"\nversion = \"0.1.0\"\nsource-root = \"src\"\n[targets.app]\nkind = \"executable\"\nroot-module = \"app\"\n[targets.test_app]\nkind = \"executable\"\nroot-module = \"tests.app\"\n",
     );
     project.write("src/app/main.zeo", "fn main() -> i32 { return 0; }");
-    project.write(
-        "src/tests/app/main.zeo",
-        "test \"bad type\" { test.expect(1); }",
-    );
+    project.write("src/tests/app/main.zeo", "test \"bad type\" { if 1 {} }");
     let uri = project.uri("src/app/main.zeo");
     let mut client = Client::new();
     client.notify(
@@ -707,7 +704,7 @@ fn multi_target_manifest_selects_open_document_target() {
     let test_uri = project.uri("src/tests/app/main.zeo");
     client.notify(
         "textDocument/didOpen",
-        json!({"textDocument":{"uri":test_uri,"version":1,"text":"test \"bad type\" { test.expect(1); }"}}),
+        json!({"textDocument":{"uri":test_uri,"version":1,"text":"test \"bad type\" { if 1 {} }"}}),
     );
     let diagnostics = client.diagnostics(&test_uri, 1);
     assert!(
@@ -724,13 +721,10 @@ fn multi_target_manifest_selects_target_importing_shared_document() {
         "package.toml",
         "manifest-version = 1\n[package]\nname = 'editor-trial'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.first]\nkind = 'executable'\nroot-module = 'tests.first'\nintegration-test = true\n[targets.second]\nkind = 'executable'\nroot-module = 'tests.second'\nintegration-test = true\n",
     );
-    project.write(
-        "src/tests/first/first.zeo",
-        "test \"first\" { test.expect(true); }",
-    );
+    project.write("src/tests/first/first.zeo", "test \"first\" {  }");
     project.write(
         "src/tests/second/second.zeo",
-        "use shared; test \"second\" { test.expect(shared.value() == 42); }",
+        "use shared; test \"second\" { if !(shared.value() == 42) { return Result.Err(1); } }",
     );
     let source = "pub fn value() -> i32 { return true; }";
     project.write("src/shared/shared.zeo", source);
@@ -756,14 +750,8 @@ fn multi_target_manifest_analyzes_unreferenced_unit_module() {
         "package.toml",
         "manifest-version = 1\n[package]\nname = 'editor-trial'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.first]\nkind = 'executable'\nroot-module = 'tests.first'\nintegration-test = true\n[targets.second]\nkind = 'executable'\nroot-module = 'tests.second'\nintegration-test = true\n",
     );
-    project.write(
-        "src/tests/first/first.zeo",
-        "test \"first\" { test.expect(true); }",
-    );
-    project.write(
-        "src/tests/second/second.zeo",
-        "test \"second\" { test.expect(true); }",
-    );
+    project.write("src/tests/first/first.zeo", "test \"first\" {  }");
+    project.write("src/tests/second/second.zeo", "test \"second\" {  }");
     let source = "fn value() -> i32 { return true; }";
     project.write("src/standalone/standalone.zeo", source);
     let uri = project.uri("src/standalone/standalone.zeo");
@@ -790,17 +778,14 @@ fn multi_target_manifest_analyzes_unit_sidecar_without_entry_errors() {
     );
     project.write(
         "src/tests/integration/integration.zeo",
-        "test \"integration\" { test.expect(true); }",
+        "test \"integration\" {  }",
     );
-    project.write(
-        "src/tests/other/other.zeo",
-        "test \"other\" { test.expect(true); }",
-    );
+    project.write("src/tests/other/other.zeo", "test \"other\" {  }");
     project.write(
         "src/standalone/standalone.zeo",
         "fn value() -> i32 { return 42; }",
     );
-    let sidecar = "test \"private helper\" { test.expect(value() == 42); }";
+    let sidecar = "test \"private helper\" { if !(value() == 42) { return Result.Err(1); } }";
     project.write("src/standalone/standalone_test.zeo", sidecar);
     let uri = project.uri("src/standalone/standalone_test.zeo");
     let mut client = Client::new();

@@ -82,13 +82,13 @@ fn analyzes_a_saved_file_without_native_tools_or_build_artifacts() {
 fn analyzes_named_test_bodies_without_a_main_function() {
     let workspace = Workspace::new();
     let path = workspace.0.join("main.zeo");
-    std::fs::write(&path, "test \"broken\" { test.expect(1); }\n").unwrap();
+    std::fs::write(&path, "test \"broken\" { if 1 {} }\n").unwrap();
     let result = Session::default()
         .capture(&path, &Overlays::default())
         .analyze();
     assert!(result.diagnostics.render().contains("expected bool"));
     assert!(result.declarations.iter().any(|item| item.name == "broken"));
-    std::fs::write(&path, "test \"good\" { test.expect(true); }\n").unwrap();
+    std::fs::write(&path, "test \"good\" {  }\n").unwrap();
     let result = Session::default()
         .capture(&path, &Overlays::default())
         .analyze();
@@ -108,7 +108,7 @@ fn analyzes_named_tests_in_imported_modules() {
     .unwrap();
     std::fs::write(
         &helper,
-        "pub fn answer() -> i32 { return 42; }\ntest \"broken\" { test.expect(42); }",
+        "pub fn answer() -> i32 { return 42; }\ntest \"broken\" { if 42 {} }",
     )
     .unwrap();
     let result = Session::default()
@@ -117,7 +117,7 @@ fn analyzes_named_tests_in_imported_modules() {
     assert!(result.diagnostics.render().contains("expected bool"));
     std::fs::write(
         &helper,
-        "pub fn answer() -> i32 { return 42; }\ntest \"good\" { test.expect(true); }",
+        "pub fn answer() -> i32 { return 42; }\ntest \"good\" {  }",
     )
     .unwrap();
     let result = Session::default()
@@ -461,7 +461,7 @@ fn integration_target_editor_reports_private_imports() {
     let test_file = tests.join("main.zeo");
     std::fs::write(
         &test_file,
-        "use app;\ntest \"API\" { test.expect(app.hidden() == 7); }\n",
+        "use app;\ntest \"API\" { if !(app.hidden() == 7) { return Result.Err(1); } }\n",
     )
     .unwrap();
     let session = Session {
@@ -477,7 +477,7 @@ fn integration_target_editor_reports_private_imports() {
     assert!(result.document(&test_file).is_some());
     std::fs::write(
         &test_file,
-        "use app;\ntest \"API\" { test.expect(app.open() == 42); }\n",
+        "use app;\ntest \"API\" { if !(app.open() == 42) { return Result.Err(1); } }\n",
     )
     .unwrap();
     let result = session.capture(&manifest, &Overlays::default()).analyze();
@@ -497,11 +497,7 @@ fn manifest_editor_checks_paired_test_files() {
     .unwrap();
     std::fs::write(app_dir.join("main.zeo"), "fn main() -> i32 { return 0; }").unwrap();
     let sidecar = app_dir.join("main_test.zeo");
-    std::fs::write(
-        &sidecar,
-        "test \"invalid expectation\" { test.expect(42); }",
-    )
-    .unwrap();
+    std::fs::write(&sidecar, "test \"invalid expectation\" { if 42 {} }").unwrap();
     let session = Session {
         target: Some("app".into()),
         ..Session::default()
