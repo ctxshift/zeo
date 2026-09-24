@@ -496,6 +496,9 @@ The selected inputs propagate through dependencies into ordinary `build`,
 `run`, and `test` commands. Published package locks cover their exact bytes;
 missing host entries and changed assets fail before linking. The source archive
 can include the recipes used to produce these assets.
+The independent [stdlib preview smoke test](https://github.com/ctxshift/zeo-stdlib/blob/main/scripts/smoke-preview.py)
+fetches and locks the hosted and HTTP packages, then exercises `run` and `test`
+with their transitive native inputs on Windows x64 and WSL Linux x64.
 
 Logical identities include the published source/name/version or the editable
 package's name and relative source relationship. Content hashes remain separate:
