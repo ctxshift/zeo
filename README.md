@@ -440,7 +440,11 @@ are not yet implemented. `zeo fetch` downloads missing `.tar.gz` source archives
 and writes the lockfile. First-party `zeo` packages come from `zeo-stdlib`
 GitHub Releases: the `PACKAGE-vVERSION` tag contains
 `PACKAGE-VERSION.tar.gz`. Archives have `package.toml` and the source root at
-their top level. Other registries require `--registry-url HTTPS_BASE`, which
+their top level. If the release repository is private, install GitHub CLI,
+run `gh auth login` with an account that has read access, then use `zeo fetch`.
+Zeo tries the public URL first and uses `gh release download` for a private
+asset. Use `--github-repo OWNER/REPO` when the library lives in another GitHub
+repository. Other registries require `--registry-url HTTPS_BASE`, which
 serves `REGISTRY/PACKAGE/VERSION.tar.gz`; an HTTP base is also accepted for
 local development.
 

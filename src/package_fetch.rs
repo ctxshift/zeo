@@ -6,8 +6,16 @@ use std::path::{Component, Path, PathBuf};
 const MAX_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_UNPACKED_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_ENTRIES: usize = 10_000;
+const DEFAULT_GITHUB_REPO: &str = "ctxshift/zeo-stdlib";
 
-pub fn run(manifest: &Path, cache: &Path, registry_url: Option<&str>) -> Result<(), String> {
+pub fn run(
+    manifest: &Path,
+    cache: &Path,
+    registry_url: Option<&str>,
+    github_repo: Option<&str>,
+) -> Result<(), String> {
+    let github_repo = github_repo.unwrap_or(DEFAULT_GITHUB_REPO);
+    validate_github_repo(github_repo)?;
     let lock_exists = manifest
         .canonicalize()
         .map_err(|e| e.to_string())?
@@ -16,7 +24,7 @@ pub fn run(manifest: &Path, cache: &Path, registry_url: Option<&str>) -> Result<
         .join("package.lock")
         .exists();
     let mut seen = BTreeSet::new();
-    fetch_dependencies(manifest, cache, registry_url, &mut seen)?;
+    fetch_dependencies(manifest, cache, registry_url, github_repo, &mut seen)?;
     packages::Graph::load(manifest, cache, !lock_exists, lock_exists)?;
     Ok(())
 }
@@ -25,6 +33,7 @@ fn fetch_dependencies(
     manifest_path: &Path,
     cache: &Path,
     registry_url: Option<&str>,
+    github_repo: &str,
     seen: &mut BTreeSet<PathBuf>,
 ) -> Result<(), String> {
     let manifest_path = manifest_path.canonicalize().map_err(|e| e.to_string())?;
@@ -42,13 +51,21 @@ fn fetch_dependencies(
             let version = dependency.version.as_deref().unwrap();
             let destination = cache.join(registry).join(name).join(version);
             if !destination.exists() {
-                let url = archive_url(registry, name, version, registry_url)?;
-                let archive = download(&url)?;
+                let url = archive_url(registry, name, version, registry_url, github_repo)?;
+                let archive = match download(&url) {
+                    Err(ureq::Error::StatusCode(404))
+                        if registry == "zeo" && registry_url.is_none() =>
+                    {
+                        download_private(github_repo, name, version)?
+                    }
+                    Err(error) => return Err(format!("fetch {url}: {error}")),
+                    Ok(archive) => archive,
+                };
                 install(&archive, &destination, name, version)?;
             }
             destination.join("package.toml")
         };
-        fetch_dependencies(&child, cache, registry_url, seen)?;
+        fetch_dependencies(&child, cache, registry_url, github_repo, seen)?;
     }
     Ok(())
 }
@@ -58,6 +75,7 @@ fn archive_url(
     name: &str,
     version: &str,
     override_url: Option<&str>,
+    github_repo: &str,
 ) -> Result<String, String> {
     if let Some(base) = override_url {
         let base = url::Url::parse(base).map_err(|e| format!("invalid registry URL: {e}"))?;
@@ -75,23 +93,83 @@ fn archive_url(
         ));
     }
     Ok(format!(
-        "https://github.com/code0100fun/zeo-stdlib/releases/download/{name}-v{version}/{name}-{version}.tar.gz"
+        "https://github.com/{github_repo}/releases/download/{name}-v{version}/{name}-{version}.tar.gz"
     ))
 }
 
-fn download(url: &str) -> Result<Vec<u8>, String> {
-    let response = ureq::get(url)
-        .call()
-        .map_err(|e| format!("fetch {url}: {e}"))?;
+fn validate_github_repo(repo: &str) -> Result<(), String> {
+    let mut parts = repo.split('/');
+    if parts.clone().count() != 2
+        || parts.any(|part| {
+            part.is_empty()
+                || !part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+        })
+    {
+        return Err("GitHub repo must be OWNER/REPO".into());
+    }
+    Ok(())
+}
+
+fn download(url: &str) -> Result<Vec<u8>, ureq::Error> {
+    let response = ureq::get(url).call()?;
     let mut bytes = Vec::new();
     response
         .into_body()
         .as_reader()
         .take(MAX_ARCHIVE_BYTES + 1)
         .read_to_end(&mut bytes)
-        .map_err(|e| format!("fetch {url}: {e}"))?;
+        .map_err(ureq::Error::Io)?;
     if bytes.len() as u64 > MAX_ARCHIVE_BYTES {
-        return Err(format!("fetch {url}: archive exceeds 64 MiB"));
+        return Err(ureq::Error::Io(std::io::Error::other(
+            "archive exceeds 64 MiB",
+        )));
+    }
+    Ok(bytes)
+}
+
+fn download_private(repo: &str, name: &str, version: &str) -> Result<Vec<u8>, String> {
+    let directory = std::env::temp_dir().join(format!(
+        "zeo-private-fetch-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_nanos()
+    ));
+    std::fs::create_dir(&directory).map_err(|e| e.to_string())?;
+    let _cleanup = crate::Scratch(directory.clone());
+    let filename = format!("{name}-{version}.tar.gz");
+    let output = std::process::Command::new("gh")
+        .args([
+            "release",
+            "download",
+            &format!("{name}-v{version}"),
+            "-R",
+            repo,
+            "-p",
+            &filename,
+            "-D",
+        ])
+        .arg(&directory)
+        .output()
+        .map_err(|e| {
+            format!("private release needs GitHub CLI: {e}; install gh and run gh auth login")
+        })?;
+    if !output.status.success() {
+        return Err(format!(
+            "private release download failed for {repo}/{name} {version}; run gh auth login and ensure repository access: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let file = std::fs::File::open(directory.join(filename)).map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    file.take(MAX_ARCHIVE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_ARCHIVE_BYTES {
+        return Err("private release archive exceeds 64 MiB".into());
     }
     Ok(bytes)
 }
@@ -252,14 +330,20 @@ mod tests {
             }
         });
         let cache = directory.join("cache");
-        run(&root, &cache, Some(&format!("http://127.0.0.1:{port}"))).unwrap();
+        run(
+            &root,
+            &cache,
+            Some(&format!("http://127.0.0.1:{port}")),
+            None,
+        )
+        .unwrap();
         server.join().unwrap();
         assert!(directory.join("package.lock").exists());
         assert!(cache.join("zeo/data/0.1.0/src/lib.zeo").exists());
         assert!(packages::Graph::load(&root, &cache, false, true).is_ok());
         std::fs::write(cache.join("zeo/data/0.1.0/src/lib.zeo"), "changed").unwrap();
         assert!(packages::Graph::load(&root, &cache, false, true).is_err());
-        assert!(run(&root, &cache, None).is_err());
+        assert!(run(&root, &cache, None, None).is_err());
         drop(cleanup);
     }
 

@@ -80,7 +80,7 @@ fn command_help(command: &str) -> &'static str {
             "zeo lock MANIFEST [--package-cache DIR]\n\nResolve installed source dependencies and write package.lock. Resolution is offline; published sources must already be in the package cache."
         }
         "fetch" => {
-            "zeo fetch MANIFEST [--package-cache DIR] [--registry-url URL]\n\nFetch missing published source archives into the package cache and write package.lock. The first-party zeo registry uses zeo-stdlib GitHub Releases; --registry-url selects an alternate HTTP(S) archive base."
+            "zeo fetch MANIFEST [--package-cache DIR] [--registry-url URL] [--github-repo OWNER/REPO]\n\nFetch missing published source archives into the package cache and write package.lock. The first-party zeo registry uses zeo-stdlib GitHub Releases. For private releases, install GitHub CLI and run gh auth login; Zeo uses that credential on HTTP 404. --github-repo selects a first-party release repository; --registry-url selects an alternate HTTP(S) archive base."
         }
         _ => unreachable!("only supported commands have help"),
     }
@@ -160,6 +160,7 @@ fn run() -> Result<(), diagnostics::Failure> {
             .unwrap_or(Path::new("."))
             .join(".zeo-packages");
         let mut registry_url = None;
+        let mut github_repo = None;
         let mut index = 2;
         while index < args.len() {
             if args[index] == "--package-cache" && index + 1 < args.len() {
@@ -168,12 +169,18 @@ fn run() -> Result<(), diagnostics::Failure> {
             } else if args[index] == "--registry-url" && index + 1 < args.len() {
                 index += 1;
                 registry_url = Some(args[index].to_str().ok_or("registry URL must be UTF-8")?);
+            } else if args[index] == "--github-repo" && index + 1 < args.len() {
+                index += 1;
+                github_repo = Some(args[index].to_str().ok_or("GitHub repo must be UTF-8")?);
             } else {
                 return Err(format!("usage: {}", command_help("fetch")).into());
             }
             index += 1;
         }
-        package_fetch::run(manifest, &package_cache, registry_url)?;
+        if registry_url.is_some() && github_repo.is_some() {
+            return Err("--registry-url and --github-repo cannot be combined".into());
+        }
+        package_fetch::run(manifest, &package_cache, registry_url, github_repo)?;
         return Ok(());
     }
     if args.len() < 4 || args[2] != "-o" || (args[0] != "build" && args[0] != "emit-c") {
