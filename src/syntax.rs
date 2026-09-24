@@ -361,7 +361,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                 }
                 let mut body = parser.block()?;
                 let result_token = Token {
-                    text: "0".into(),
+                    text: "Result.Ok".into(),
                     offset: label.offset,
                     end: label.offset,
                 };
@@ -369,7 +369,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                     result_token.clone(),
                     Some(Expression {
                         token: result_token,
-                        kind: ExpressionKind::Literal,
+                        kind: ExpressionKind::Name,
                     }),
                 ));
                 tests.push(NamedTest {
@@ -388,11 +388,28 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                         parameters: Vec::new(),
                         result: TypeExpr {
                             token: Token {
-                                text: "i32".into(),
+                                text: "Result".into(),
                                 offset: label.offset,
                                 end: label.end,
                             },
-                            kind: TypeKind::Name,
+                            kind: TypeKind::Applied(vec![
+                                TypeExpr {
+                                    token: Token {
+                                        text: "void".into(),
+                                        offset: label.offset,
+                                        end: label.end,
+                                    },
+                                    kind: TypeKind::Name,
+                                },
+                                TypeExpr {
+                                    token: Token {
+                                        text: "i32".into(),
+                                        offset: label.offset,
+                                        end: label.end,
+                                    },
+                                    kind: TypeKind::Name,
+                                },
+                            ]),
                         },
                         body,
                         lifetimes: Vec::new(),

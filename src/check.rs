@@ -218,7 +218,7 @@ pub enum ExpressionKind {
     Borrow(Box<Expression>),
     Deref(Box<Expression>),
     Variant(usize, Option<Box<Expression>>),
-    Try(Box<Expression>, Type, Vec<Statement>),
+    Try(Box<Expression>, Type, Vec<Statement>, Option<String>),
     Discard(Box<Expression>),
     Reference(Box<Expression>, #[serde(skip)] usize),
     Memory(crate::memory::Operation, Vec<Expression>),
@@ -282,6 +282,7 @@ struct Checker<'a> {
     loops: Vec<Loop>,
     loop_boundary: usize,
     numeric_builtins: bool,
+    test_entry: bool,
     types: &'a mut crate::aggregate::Types,
     file: usize,
     flow: flow::State,
@@ -535,7 +536,10 @@ fn check_expanded_collect(
     let main = if executable { Some(entries[0]) } else { None };
     if let Some(main) = main
         && (!signatures[main].parameters.is_empty()
-            || signatures[main].result != Type::I32
+            || (signatures[main].result != Type::I32
+                && !(project.test_entry.is_some()
+                    && types.result_parts(signatures[main].result)
+                        == Some((Type::Void, Type::I32))))
             || signatures[main].task.is_some())
     {
         return Err(
@@ -709,6 +713,9 @@ fn check_expanded_collect(
                     .imports
                     .iter()
                     .any(|import| import.alias.text == "num"),
+                test_entry: project.test_entry.is_some()
+                    && source.module == project.entry
+                    && function.name.text == "main",
             };
             let mut parameters = Vec::new();
             for ((name, token), &ty) in function.parameters.iter().zip(&signature.parameters) {
@@ -1865,7 +1872,16 @@ impl Checker<'_> {
                 self.flow = state;
                 (
                     ty,
-                    ExpressionKind::Try(Box::new(inner), self.result, cleanup),
+                    ExpressionKind::Try(
+                        Box::new(inner),
+                        self.result,
+                        cleanup,
+                        self.test_entry.then(|| {
+                            let label =
+                                self.project.sources[self.file].label(offset, "test failure");
+                            format!("{}:{}:{}", label.path, label.line, label.column)
+                        }),
+                    ),
                 )
             }
             E::Await(inner) => {

@@ -364,7 +364,14 @@ pub fn emit(
         }
         if let Some(main) = program.main && members.contains(&main) {
             emitter.mapping = "#line 1 \"<zeo-generated>\"\n".into();
-            emitter.line(&format!("int main(void) {{ return (int){}(); }}", program.functions[main].symbol));
+            if project.test_entry.is_some() {
+                emitter.line(&format!(
+                    "int main(void) {{ {} result = {}(); return result.tag == 0 ? 0 : 101; }}",
+                    c_type(program.functions[main].result), program.functions[main].symbol
+                ));
+            } else {
+                emitter.line(&format!("int main(void) {{ return (int){}(); }}", program.functions[main].symbol));
+            }
         }
         if let Some(cache) = cache {
             cache.record_codegen(&identity, &input, &crate::fingerprint::bytes(emitter.output.as_bytes()), frame_ids, features.threads, features.floating)?;
@@ -552,7 +559,8 @@ fn collect_expression(
             }
         }
         E::Variant(_, Some(payload)) => collect_expression(payload, calls, features),
-        E::Try(value, result, cleanup) => {
+        E::Try(value, result, cleanup, location) => {
+            features.assertions |= location.is_some();
             features.observe(*result);
             collect_expression(value, calls, features);
             collect_statements(cleanup, calls, features);
@@ -1026,10 +1034,18 @@ impl Emitter<'_> {
             }
             E::FunctionPointer(id) => format!("&{}", self.program.functions[*id].symbol),
             E::Reference(value, _) => self.expression(value),
-            E::Try(value, result, cleanup) => {
+            E::Try(value, result, cleanup, location) => {
                 let checked = self.expression(value);
                 let checked = self.temporary(value.ty, &checked);
                 self.line(&format!("if ({checked}.tag == 1) {{"));
+                if let Some(location) = location {
+                    let message = format!("Zeo test failure at {location}\n");
+                    let encoded: String = message
+                        .bytes()
+                        .map(|byte| format!("\\{byte:03o}"))
+                        .collect();
+                    self.line(&format!("fputs(\"{encoded}\", stderr); fflush(stderr);"));
+                }
                 let failure = self.storage(*result);
                 self.line(&format!("{failure}.tag = 1;"));
                 if self.program.types.result_parts(*result).unwrap().1 == Type::Void {

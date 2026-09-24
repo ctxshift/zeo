@@ -177,7 +177,7 @@ impl Checker<'_> {
                 self.combine_loans(loans, false)
             }
             ExpressionKind::Deref(inner)
-            | ExpressionKind::Try(inner, _, _)
+            | ExpressionKind::Try(inner, _, _, _)
             | ExpressionKind::Field(inner, _)
             | ExpressionKind::Index(inner, _, _)
             | ExpressionKind::Repeat(inner, _) => self

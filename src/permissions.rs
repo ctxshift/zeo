@@ -241,7 +241,7 @@ fn expression<'a>(value: &'a Expression, visit: &mut impl FnMut(Event<'a>)) {
                 expression(value, visit);
             }
         }
-        E::Try(value, ty, cleanup) => {
+        E::Try(value, ty, cleanup, _) => {
             expression(value, visit);
             visit(Event::Type(*ty));
             walk(cleanup, visit);

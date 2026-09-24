@@ -143,6 +143,42 @@ fn discovers_filters_and_reports_named_declarations() {
 }
 
 #[test]
+fn fallible_named_test_reports_try_site_after_deferred_cleanup() {
+    let trial = Trial::new();
+    trial.add_test(
+        "fallible",
+        "extern C fn putchar(code: i32) -> i32;\n\
+         fn verify(value: bool) -> Result<void, i32> {\n\
+             if !value { return Result.Err(7); }\n\
+             return Result.Ok;\n\
+         }\n\
+         test \"failure cleans up\" {\n\
+             defer { unsafe { const written = putchar(68); } }\n\
+             try verify(false);\n\
+         }\n\
+         test \"success\" { try verify(true); }\n",
+    );
+    let result = trial.run(&[
+        "test",
+        "--target",
+        "test_fallible",
+        "--profile",
+        "iteration",
+    ]);
+    assert!(!result.status.success());
+    let output = String::from_utf8_lossy(&result.stdout);
+    assert!(output.contains("PASS test_fallible::success"), "{output}");
+    assert!(
+        output.contains("FAIL test_fallible::failure cleans up"),
+        "{output}"
+    );
+    let errors = String::from_utf8_lossy(&result.stderr);
+    assert!(errors.contains("Zeo test failure at"), "{errors}");
+    assert!(errors.contains("main.zeo:8:1"), "{errors}");
+    assert!(errors.contains('D'), "{errors}");
+}
+
+#[test]
 fn rejects_duplicate_named_tests_before_building() {
     let trial = Trial::new();
     trial.add_test("duplicate", "test \"same\" { }\ntest \"same\" { }\n");

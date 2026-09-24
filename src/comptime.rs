@@ -176,7 +176,7 @@ fn expression_contains_comptime(value: &Expression) -> bool {
         E::Variant(_, value) => value
             .as_ref()
             .is_some_and(|value| expression_contains_comptime(value)),
-        E::Try(value, _, cleanup) => {
+        E::Try(value, _, cleanup, _) => {
             expression_contains_comptime(value) || statements_contain_comptime(cleanup)
         }
         E::FunctionPointer(_)
@@ -349,7 +349,7 @@ impl Evaluator<'_> {
                 }
             }
             E::Variant(_, Some(inner)) => self.rewrite(inner)?,
-            E::Try(inner, _, cleanup) => {
+            E::Try(inner, _, cleanup, _) => {
                 self.rewrite(inner)?;
                 self.rewrite_statements(cleanup)?;
             }

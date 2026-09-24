@@ -190,10 +190,13 @@ artifacts go. A C11 toolchain is still required for `zeo build`.
 
 For package tests, add executable targets named `test_*`. A target module may
 contain named declarations such as `test "parses an empty path" { ... }` without
-a `main` function. Each declaration runs independently; reaching its closing
-brace succeeds, and `return` with a nonzero integer fails. Test bodies are
-excluded from ordinary builds. `test.expect(condition)` fails the selected test
-with its assertion location when the condition is false. `zeo check` and editor
+a `main` function. Each declaration runs independently and has an implicit
+`Result<void, i32>` return: reaching its closing brace succeeds, while
+`return Result.Err(code)` or `try` on an error fails. Deferred cleanup runs
+before a propagated failure; the failing `try` site is reported. Test bodies
+are excluded from ordinary builds. The earlier compiler builtin
+`test.expect(condition)` remains available, but its immediate exit skips
+deferred cleanup. `zeo check` and editor
 diagnostics check named test bodies even when the target has no `main` function.
 Legacy test targets with `fn main() -> i32` continue to run.
 `zeo test package.toml --list` shows discovered cases; `--target NAME` selects
