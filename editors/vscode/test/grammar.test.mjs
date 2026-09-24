@@ -59,6 +59,12 @@ test('named declarations and assertion helpers', () => {
   expectScope('test.expect(true)', 'test', 'support.other.namespace.zeo');
 });
 
+test('byte characters remain distinct from lifetimes', () => {
+  expectScope("const slash: u8 = b'/';", "b'/'", 'constant.character.byte.zeo');
+  expectScope("const quote: u8 = b'\\'';", "b'\\''", 'constant.character.byte.zeo');
+  expectScope("fn borrow<'a>(x: &'a u8) {}", "'a", 'entity.name.label.lifetime.zeo');
+});
+
 test('schemas, generated functions, and generic calls', () => {
   expectScope('schema Shape = reflect.fields(Source);', 'Shape', 'entity.name.type.zeo');
   expectScope('comptime struct Packet = reflect.record(Shape);', 'Packet', 'entity.name.type.zeo');

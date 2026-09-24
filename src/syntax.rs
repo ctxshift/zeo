@@ -745,8 +745,10 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>> {
             })? + 2;
             continue;
         }
-        let length = if byte == b'"' || rest.starts_with("b\"") {
+        let length = if byte == b'"' || rest.starts_with("b\"") || rest.starts_with("b'") {
             let quote = usize::from(byte == b'b');
+            let character = rest.starts_with("b'");
+            let delimiter = if character { b'\'' } else { b'"' };
             let bytes = rest.as_bytes();
             let mut end = quote + 1;
             let mut closed = false;
@@ -756,20 +758,33 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>> {
                     if end < bytes.len() {
                         end += 1;
                     }
-                } else if bytes[end] == b'"' {
+                } else if bytes[end] == delimiter {
                     end += 1;
                     closed = true;
                     break;
                 } else if matches!(bytes[end], b'\n' | b'\r') {
-                    return Err(Diagnostic::new(offset + end, "newline in string literal"));
+                    return Err(Diagnostic::new(
+                        offset + end,
+                        if character {
+                            "newline in byte character literal"
+                        } else {
+                            "newline in string literal"
+                        },
+                    ));
                 } else {
                     end += 1;
                 }
             }
             if !closed {
-                return Err(
-                    Diagnostic::new(offset, "unterminated string literal").end(source.len())
-                );
+                return Err(Diagnostic::new(
+                    offset,
+                    if character {
+                        "unterminated byte character literal"
+                    } else {
+                        "unterminated string literal"
+                    },
+                )
+                .end(source.len()));
             }
             end
         } else if byte.is_ascii_digit()
@@ -857,7 +872,11 @@ pub(crate) fn decode_string(token: &Token) -> Result<Vec<u8>> {
             if bytes_literal && !raw[index].is_ascii() {
                 return Err(Diagnostic::new(
                     token.offset + index,
-                    "byte string requires ASCII or escapes",
+                    if raw.get(1) == Some(&b'\'') {
+                        "byte character requires ASCII or escapes"
+                    } else {
+                        "byte string requires ASCII or escapes"
+                    },
                 ));
             }
             decoded.push(raw[index]);
@@ -879,6 +898,7 @@ pub(crate) fn decode_string(token: &Token) -> Result<Vec<u8>> {
             b'r' => decoded.push(b'\r'),
             b't' => decoded.push(b'\t'),
             b'"' => decoded.push(b'"'),
+            b'\'' => decoded.push(b'\''),
             b'\\' => decoded.push(b'\\'),
             b'x' => {
                 let digits = raw.get(index..index + 2).ok_or_else(|| {
@@ -968,6 +988,18 @@ pub(crate) fn decode_string(token: &Token) -> Result<Vec<u8>> {
         ));
     }
     Ok(decoded)
+}
+
+pub(crate) fn decode_byte_character(token: &Token) -> Result<u8> {
+    let bytes = decode_string(token)?;
+    if bytes.len() != 1 {
+        return Err(Diagnostic::new(
+            token.offset,
+            "byte character literal must contain exactly one byte",
+        )
+        .end(token.end));
+    }
+    Ok(bytes[0])
 }
 
 struct Parser {
@@ -1727,10 +1759,12 @@ impl Parser {
                 token,
                 kind: ExpressionKind::Literal,
             },
-            text if text.starts_with('"') || text.starts_with("b\"") => Expression {
-                token,
-                kind: ExpressionKind::Literal,
-            },
+            text if text.starts_with('"') || text.starts_with("b\"") || text.starts_with("b'") => {
+                Expression {
+                    token,
+                    kind: ExpressionKind::Literal,
+                }
+            }
             text if text.starts_with(|c: char| c.is_ascii_digit()) => Expression {
                 token,
                 kind: ExpressionKind::Literal,

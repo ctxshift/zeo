@@ -1924,6 +1924,16 @@ impl Checker<'_> {
             E::Deref(_) => unreachable!(),
             E::Literal => match value.token.text.as_str() {
                 "true" | "false" => (Type::Bool, ExpressionKind::Bool(value.token.text == "true")),
+                text if text.starts_with("b'") => (
+                    Type::Integer(Integer {
+                        signed: false,
+                        bits: 8,
+                        index: false,
+                    }),
+                    ExpressionKind::Integer(
+                        syntax::decode_byte_character(&value.token)?.to_string(),
+                    ),
+                ),
                 text if text.starts_with('"') || text.starts_with("b\"") => {
                     let bytes = syntax::decode_string(&value.token)?;
                     (

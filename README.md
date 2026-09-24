@@ -574,6 +574,9 @@ bootstrap supports:
   follow annotations, returns, parameters, and typed operands; otherwise they
   default to `i32`. Typed values never convert implicitly. Out-of-range literals
   fail before code generation. `()` is the void value; assignment produces void.
+- Byte character literals such as `b'/'`, `b'\n'`, and `b'\xFF'` have type `u8`.
+  Each contains exactly one ASCII byte or an escape; Unicode characters require
+  a text literal.
 - UTF-8 files, an optional initial BOM, ASCII identifiers, comments, and trailing
   commas in parameter and argument lists.
 

@@ -119,3 +119,24 @@ fn formats_named_test_declarations() {
         "test \"one\" {\n    test.expect(true);\n}\n"
     );
 }
+
+#[test]
+fn preserves_byte_character_literals() {
+    let trial = Trial::new();
+    let source = trial.0.join("bytes.zeo");
+    std::fs::write(
+        &source,
+        "fn main() -> i32 {\n\tconst slash: u8 = b'/';  \n\treturn 0;\n}\n",
+    )
+    .unwrap();
+    let result = trial.zeo(&["fmt", "bytes.zeo"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(source).unwrap(),
+        "fn main() -> i32 {\n    const slash: u8 = b'/';\n    return 0;\n}\n"
+    );
+}

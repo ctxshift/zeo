@@ -111,6 +111,45 @@ fn string_literals_reject_malformed_escapes_and_invalid_utf8() {
 }
 
 #[test]
+fn byte_character_literals_have_u8_type_and_checked_escapes() {
+    let workspace = Workspace::new();
+    let source = r#"
+        fn main() -> i32 {
+            const a: u8 = b'A';
+            if a != 65 || b'\n' != 10 || b'\'' != 39 || b'\\' != 92
+                || b'\xFF' != 255 || b'0' != 48 { return 1; }
+            return 42;
+        }
+    "#;
+    workspace.run(source, true);
+    for (literal, reason) in [
+        ("b''", "exactly one byte"),
+        ("b'AB'", "exactly one byte"),
+        ("b'é'", "ASCII or escapes"),
+        ("b'\\q'", "unknown string escape"),
+        ("b'\\xGG'", "invalid hex byte escape"),
+        ("b'\\u{41}'", "unknown string escape"),
+        ("b'A", "unterminated byte character literal"),
+    ] {
+        let source = format!("fn main() -> i32 {{ const value = {literal}; return 0; }}");
+        let output = Workspace::new().compile(&source, false, true);
+        assert!(!output.status.success(), "accepted {literal}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(reason),
+            "{literal}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let output = Workspace::new().compile(
+        "fn main() -> i32 { const value: i32 = b'A'; return value; }",
+        false,
+        true,
+    );
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("expected i32, found u8"));
+}
+
+#[test]
 fn validates_utf8_boundaries_even_without_runtime_checks() {
     let cases: &[(&[u8], bool)] = &[
         (&[], true),

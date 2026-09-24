@@ -16,6 +16,7 @@
       "match": "\\b(struct|enum|interface|type|schema)(\\s+)([A-Za-z_][A-Za-z0-9_]*)",
       "captures": { "1": { "name": "storage.type.zeo" }, "3": { "name": "entity.name.type.zeo" } }
     },
+    { "name": "constant.character.byte.zeo", "match": "b'(?:[^'\\\\\\r\\n]|\\\\.)*'" },
     { "name": "entity.name.label.lifetime.zeo", "match": "'[A-Za-z_][A-Za-z0-9_]*" },
     { "name": "constant.numeric.zeo", "match": "\\b(?:0x[0-9a-fA-F](?:_?[0-9a-fA-F])*|0b[01](?:_?[01])*|0o[0-7](?:_?[0-7])*|[0-9](?:_?[0-9])*(?:\\.[0-9](?:_?[0-9])*)?(?:[eE][+-]?[0-9](?:_?[0-9])*)?)(?![A-Za-z0-9_])" },
     { "name": "constant.language.zeo", "match": "\\b(?:true|false|None|Some|Ok|Err|OutOfMemory)\\b" },
