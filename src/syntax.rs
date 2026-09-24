@@ -343,6 +343,12 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                 if name.is_empty() {
                     return Err(Diagnostic::new(label.offset, "test name must not be empty"));
                 }
+                if name.chars().any(char::is_control) {
+                    return Err(Diagnostic::new(
+                        label.offset,
+                        "test name must not contain control characters",
+                    ));
+                }
                 let mut body = parser.block()?;
                 let result_token = Token {
                     text: "0".into(),

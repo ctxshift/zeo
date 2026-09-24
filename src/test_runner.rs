@@ -1,11 +1,23 @@
 use crate::{config, diagnostics, project, syntax};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+struct TestCase {
+    target: String,
+    label: String,
+    test_name: Option<String>,
+    location: PathBuf,
+    line: usize,
+    column: usize,
+}
+
 pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
     let mut manifest = None;
     let mut target = None;
+    let mut filter = None;
+    let mut list = false;
     let mut profile = "debug".to_owned();
     let mut locked = false;
     let mut package_cache = None;
@@ -19,6 +31,16 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
                     .ok_or("test target must be UTF-8")?
                     .to_owned(),
             );
+        } else if args[index] == "--filter" && index + 1 < args.len() {
+            index += 1;
+            filter = Some(
+                args[index]
+                    .to_str()
+                    .ok_or("test filter must be UTF-8")?
+                    .to_owned(),
+            );
+        } else if args[index] == "--list" {
+            list = true;
         } else if args[index] == "--profile" && index + 1 < args.len() {
             index += 1;
             profile = args[index]
@@ -61,7 +83,12 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
             return Err(format!("test target '{name}' must be executable").into());
         }
         if target.as_ref().is_none_or(|wanted| wanted == name) {
-            tests.push((name, selected));
+            tests.extend(discover(
+                directory,
+                &package.package.source_root,
+                &selected.root_module,
+                name,
+            )?);
         }
     }
     if tests.is_empty() {
@@ -72,21 +99,34 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
         }
         .into());
     }
+    if let Some(filter) = &filter {
+        tests.retain(|case| case.label.contains(filter));
+        if tests.is_empty() {
+            return Err(format!("no tests matched filter '{filter}'").into());
+        }
+    }
+    if list {
+        for case in &tests {
+            println!(
+                "{} ({}:{}:{})",
+                case.label,
+                case.location.display(),
+                case.line,
+                case.column
+            );
+        }
+        return Ok(());
+    }
     let output_directory = directory.join("build/tests");
     std::fs::create_dir_all(&output_directory)
         .map_err(|error| format!("{}: {error}", output_directory.display()))?;
     let compiler = std::env::current_exe().map_err(|error| error.to_string())?;
     let mut passed = 0;
     let mut failed = 0;
-    for (name, selected) in tests {
+    for case in tests {
         let extension = if cfg!(windows) { ".exe" } else { "" };
-        let executable = output_directory.join(format!("{}{}", project::symbol(name), extension));
-        let location = source_location(
-            directory,
-            &package.package.source_root,
-            &selected.root_module,
-        );
-        let (line, column) = entry_position(&location);
+        let executable =
+            output_directory.join(format!("{}{}", project::symbol(&case.label), extension));
         let mut build = Command::new(&compiler);
         build
             .arg("build")
@@ -94,9 +134,12 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
             .arg("-o")
             .arg(&executable)
             .arg("--target")
-            .arg(name)
+            .arg(&case.target)
             .arg("--profile")
             .arg(&profile);
+        if let Some(name) = &case.test_name {
+            build.arg("--test-name").arg(name);
+        }
         if locked {
             build.arg("--locked");
         }
@@ -109,8 +152,11 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
         if !result.status.success() {
             failed += 1;
             println!(
-                "FAIL {name} ({}:{line}:{column}; build failed)",
-                location.display()
+                "FAIL {} ({}:{}:{}; build failed)",
+                case.label,
+                case.location.display(),
+                case.line,
+                case.column
             );
             eprint!(
                 "{}{}",
@@ -121,15 +167,18 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
         }
         let result = Command::new(&executable)
             .output()
-            .map_err(|error| format!("launch test '{name}': {error}"))?;
+            .map_err(|error| format!("launch test '{}': {error}", case.label))?;
         if result.status.success() {
             passed += 1;
-            println!("PASS {name}");
+            println!("PASS {}", case.label);
         } else {
             failed += 1;
             println!(
-                "FAIL {name} ({}:{line}:{column}; exit {})",
-                location.display(),
+                "FAIL {} ({}:{}:{}; exit {})",
+                case.label,
+                case.location.display(),
+                case.line,
+                case.column,
                 result
                     .status
                     .code()
@@ -146,8 +195,78 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
     if failed == 0 {
         Ok(())
     } else {
-        Err(format!("{failed} test target(s) failed").into())
+        Err(format!("{failed} test(s) failed").into())
     }
+}
+
+fn discover(
+    directory: &Path,
+    source_root: &Path,
+    module: &str,
+    target: &str,
+) -> Result<Vec<TestCase>, diagnostics::Failure> {
+    let module_path = directory.join(source_root).join(module.replace('.', "/"));
+    let mut paths: Vec<_> = std::fs::read_dir(&module_path)
+        .map_err(|error| format!("{}: {error}", module_path.display()))?
+        .collect::<std::io::Result<Vec<_>>>()
+        .map_err(|error| format!("{}: {error}", module_path.display()))?
+        .into_iter()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "zeo"))
+        .collect();
+    paths.sort();
+    let mut names = BTreeMap::new();
+    let mut cases = Vec::new();
+    let mut has_main = false;
+    for path in paths {
+        let source = std::fs::read_to_string(&path)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        let (unit, errors) = syntax::parse_recover(&source);
+        if let Some(error) = errors.into_iter().next() {
+            return Err(diagnostics::Failure::source(error, &path, &source));
+        }
+        has_main |= unit
+            .functions
+            .iter()
+            .any(|function| function.name.text == "main");
+        for test in unit.tests {
+            if let Some(previous) = names.insert(test.name.clone(), path.clone()) {
+                return Err(format!(
+                    "duplicate named test '{}' in {} and {}",
+                    test.name,
+                    previous.display(),
+                    path.display()
+                )
+                .into());
+            }
+            let position =
+                diagnostics::Label::new(&path, &source, test.offset, None, String::new());
+            cases.push(TestCase {
+                target: target.into(),
+                label: format!("{target}::{}", test.name),
+                test_name: Some(test.name),
+                location: path.clone(),
+                line: position.line,
+                column: position.column,
+            });
+        }
+    }
+    if cases.is_empty() || has_main {
+        let location = source_location(directory, source_root, module);
+        let (line, column) = entry_position(&location);
+        cases.insert(
+            0,
+            TestCase {
+                target: target.into(),
+                label: target.into(),
+                test_name: None,
+                location,
+                line,
+                column,
+            },
+        );
+    }
+    Ok(cases)
 }
 
 fn source_location(directory: &Path, source_root: &Path, module: &str) -> PathBuf {

@@ -98,3 +98,54 @@ fn failed_compilation_never_launches_a_stale_test() {
     assert!(!output.contains("PASS test_edit"), "{output}");
     assert!(String::from_utf8_lossy(&result.stderr).contains("expected i32, found bool"));
 }
+
+#[test]
+fn discovers_filters_and_reports_named_declarations() {
+    let trial = Trial::new();
+    trial.add_test(
+        "named",
+        "test \"passes\" { if 3 != 3 { return 1; } }\n\
+         test \"fails\" { return 9; }\n",
+    );
+    let listed = trial.run(&["test", "--target", "test_named", "--list"]);
+    assert!(listed.status.success());
+    let listing = String::from_utf8(listed.stdout).unwrap();
+    assert!(listing.contains("test_named::passes"), "{listing}");
+    assert!(listing.contains("test_named::fails"), "{listing}");
+    let selected = trial.run(&[
+        "test",
+        "--target",
+        "test_named",
+        "--filter",
+        "passes",
+        "--profile",
+        "iteration",
+    ]);
+    assert!(
+        selected.status.success(),
+        "{}",
+        String::from_utf8_lossy(&selected.stderr)
+    );
+    let output = String::from_utf8(selected.stdout).unwrap();
+    assert!(output.contains("PASS test_named::passes"), "{output}");
+    assert!(!output.contains("::fails"), "{output}");
+    let all = trial.run(&["test", "--target", "test_named", "--profile", "iteration"]);
+    assert!(!all.status.success());
+    let output = String::from_utf8(all.stdout).unwrap();
+    assert!(output.contains("PASS test_named::passes"), "{output}");
+    assert!(output.contains("FAIL test_named::fails"), "{output}");
+    assert!(output.contains("main.zeo:2:6; exit 9"), "{output}");
+    assert!(output.contains("1 passed; 1 failed"), "{output}");
+    let missing = trial.run(&["test", "--filter", "not-here"]);
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("no tests matched filter"));
+}
+
+#[test]
+fn rejects_duplicate_named_tests_before_building() {
+    let trial = Trial::new();
+    trial.add_test("duplicate", "test \"same\" { }\ntest \"same\" { }\n");
+    let result = trial.run(&["test", "--target", "test_duplicate"]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("duplicate named test 'same'"));
+}

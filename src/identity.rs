@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 
 const CHECKED_SEMANTIC_SCHEMA: &str = "zeo-checked-semantic-v1";
-const SOURCE_REQUEST_SCHEMA: &str = "zeo-source-request-v1";
+const SOURCE_REQUEST_SCHEMA: &str = "zeo-source-request-v2";
 const NATIVE_OBJECT_BASE_SCHEMA: &str = "zeo-native-object-base-v2";
 const NATIVE_OBJECT_SCHEMA: &str = "zeo-native-object-v4";
 const NATIVE_LINK_SCHEMA: &str = "zeo-native-link-v5";
@@ -86,6 +86,7 @@ struct SourceRequest<'a> {
     input: &'a [u8],
     settings: &'a crate::comptime::config::Settings,
     artifact_kind: ArtifactKind,
+    test_entry: Option<&'a str>,
 }
 
 pub(crate) fn source_request(
@@ -93,6 +94,7 @@ pub(crate) fn source_request(
     input: &[u8],
     settings: &crate::comptime::config::Settings,
     artifact_kind: ArtifactKind,
+    test_entry: Option<&str>,
 ) -> String {
     digest(
         SOURCE_REQUEST_SCHEMA,
@@ -101,6 +103,7 @@ pub(crate) fn source_request(
             input,
             settings,
             artifact_kind,
+            test_entry,
         },
     )
 }

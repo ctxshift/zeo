@@ -343,29 +343,34 @@ impl Cache {
         input: project::Input<'_>,
         settings: crate::comptime::config::Settings,
         kind: crate::config::ArtifactKind,
+        test_entry: Option<&str>,
     ) -> Result<PreparedProject, crate::diagnostics::Failure> {
         let input_identity = Project::input_identity(input)?;
-        let request = identity::source_request(&self.compiler, &input_identity, &settings, kind);
+        let request =
+            identity::source_request(&self.compiler, &input_identity, &settings, kind, test_entry);
         let manifest_path = self
             .root
             .join("source-manifests")
             .join(format!("{request}.json"));
         let saved_manifest = self.load_source_manifest(&manifest_path, &request);
         if let Some(payload) = saved_manifest
-            && let Some(project) = Project::restore(&payload.project, input, settings.clone(), kind)
-            && identity::checked_semantic(&self.compiler, &project) == payload.checked_key
+            && let Some(mut project) =
+                Project::restore(&payload.project, input, settings.clone(), kind)
         {
-            self.report("load: reused checked source manifest; source graph contents match");
-            crate::metrics::count("source_manifest_hits", 1);
-            return Ok(PreparedProject {
-                project,
-                manifest_path,
-                request,
-                cached: Some((payload.checked_key, payload.checked_digest)),
-                allow_checked_lookup: true,
-                parsed: false,
-                semantic_state: None,
-            });
+            project.test_entry = test_entry.map(str::to_owned);
+            if identity::checked_semantic(&self.compiler, &project) == payload.checked_key {
+                self.report("load: reused checked source manifest; source graph contents match");
+                crate::metrics::count("source_manifest_hits", 1);
+                return Ok(PreparedProject {
+                    project,
+                    manifest_path,
+                    request,
+                    cached: Some((payload.checked_key, payload.checked_digest)),
+                    allow_checked_lookup: true,
+                    parsed: false,
+                    semantic_state: None,
+                });
+            }
         }
         self.report("load: source manifest missing, invalid, or source graph changed");
         crate::metrics::count("source_manifest_misses", 1);

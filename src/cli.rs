@@ -37,7 +37,7 @@ Commands:
   check SOURCE         Typecheck source or package targets without native compilation
   lint SOURCE          Check source and report style warnings
   fmt [SOURCE]          Normalize Zeo source whitespace
-  test [MANIFEST]       Build and run named test targets
+  test [MANIFEST]       Build and run named test declarations and targets
   run [SOURCE]          Build and run an executable
   env powershell        Print a current-shell x64 MSVC setup command
   build SOURCE -o FILE  Check, compile, and link a source or manifest target
@@ -62,7 +62,7 @@ fn command_help(command: &str) -> &'static str {
             "zeo fmt [SOURCE_OR_MANIFEST] [--check]\n\nFormat all .zeo files under the manifest source root, a source directory, or one source file. With no path, use package.toml in the current directory. --check lists files that would change and exits nonzero without writing."
         }
         "test" => {
-            "zeo test [MANIFEST] [--target NAME] [--profile debug|iteration|shipping] [--locked] [--package-cache DIR]\n\nDiscover executable manifest targets named test_*. Each target is one named test with a main function that returns 0 for success. Builds run with runtime checks on by default and failed builds never launch old executables."
+            "zeo test [MANIFEST] [--target NAME] [--filter TEXT] [--list] [--profile debug|iteration|shipping] [--locked] [--package-cache DIR]\n\nDiscover named test declarations inside executable manifest targets named test_*. Each declaration runs independently and returns 0 on success. Legacy targets with a main function also run. --filter selects names containing TEXT; --list prints discovered tests without building. Builds run with runtime checks on by default and failed builds never launch old executables."
         }
         "run" => {
             "zeo run [SOURCE_OR_MANIFEST] [--target NAME] [--profile debug|iteration|shipping] [--runtime-checks on|off] [--cache-dir DIR] [--locked] [-- PROGRAM_ARGS...]\n\nBuild and run one executable, preserving its exit status and output. In a package, the sole non-test executable is selected automatically. Output defaults to build/TARGET (or .exe on Windows) and shares the build cache. A failed build never launches stale output."
@@ -346,6 +346,7 @@ fn run() -> Result<(), diagnostics::Failure> {
             project::Input::Target(&graph, &selected.root_module),
             comptime.clone(),
             selected.kind,
+            test_name.as_deref(),
         )?);
     } else {
         if locked {
@@ -360,6 +361,7 @@ fn run() -> Result<(), diagnostics::Failure> {
                 project::Input::Source(source_path),
                 comptime.clone(),
                 resolved_kind,
+                test_name.as_deref(),
             )?);
         } else {
             let mut project = project::Project::load(source_path)?;
