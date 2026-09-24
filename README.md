@@ -1136,6 +1136,22 @@ so its slices must end first. `mem.release` frees its allocation; `mem.end`
 consumes the heap capability after every dependent buffer is released. No
 allocation or cleanup occurs implicitly.
 
+Typed `VectorStorage<T>` gives a library implementation contiguous owner slots
+without byte casts. `storage.fixed(&mut slots)` borrows an array of
+`OwnerStorage<T>`; `storage.heap(T, &heap, capacity)` allocates slots and returns
+`Result<VectorStorage<T>, AllocError>`. Generic code can use
+`var slots: VectorStorage<T> = try storage.heap(&heap, capacity)` to infer the
+element type from the annotation. The [Vec example](examples/vec_storage.zeo)
+keeps its growth policy in Zeo. `storage.push` transfers `T` into the
+next slot and returns it in `Result.Err` when full. `storage.pop` returns an
+`Option<T>`, and `storage.get`/`get_mut` lend a checked reference. A heap store
+can grow with `storage.grow`; a fixed store reports `AllocError.OutOfMemory`
+when its capacity is exceeded. `storage.end` consumes an empty store and frees
+heap slots. Stored values must be popped and released explicitly before end.
+The slots accept plain values and resource owners without borrowed fields or
+pending Results. A Zeo library can set its own growth policy around these
+operations.
+
 `mem.slice(&buffer)` produces a shared `Slice`; `mem.slice_mut(&mut buffer)`
 produces an exclusive, non-copy `SliceMut`. Index with `usize`; `mem.len(slice)`
 returns `usize`. Bounds checks follow `--runtime-checks`. An unchecked out-of-range

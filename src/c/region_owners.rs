@@ -11,6 +11,9 @@ impl Emitter<'_> {
                 c_type(element)
             ),
             Kind::Arena | Kind::Region => format!("{storage} *data; uintptr_t capacity;"),
+            Kind::Vector => {
+                format!("{storage} *data; uintptr_t capacity; uintptr_t length; bool heap;")
+            }
             Kind::Vacant | Kind::Owner => format!("{storage} *slot;"),
         };
         self.line(&format!("typedef struct {{ {fields} }} {name};"));

@@ -74,6 +74,7 @@ impl Kind {
 pub enum Operation {
     Text(crate::text::Operation),
     Object(objects::Operation),
+    Vector(objects::VectorOperation),
     Fixed(usize),
     Heap,
     End,

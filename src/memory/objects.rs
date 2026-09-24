@@ -8,6 +8,7 @@ pub enum Kind {
     Region,
     Vacant,
     Owner,
+    Vector,
 }
 
 impl Kind {
@@ -18,6 +19,7 @@ impl Kind {
             "OwnerRegion" => Self::Region,
             "VacantSlot" => Self::Vacant,
             "RegionOwner" => Self::Owner,
+            "VectorStorage" => Self::Vector,
             _ => return None,
         })
     }
@@ -28,11 +30,28 @@ impl Kind {
             Self::Region => "OwnerRegion",
             Self::Vacant => "VacantSlot",
             Self::Owner => "RegionOwner",
+            Self::Vector => "VectorStorage",
         }
     }
     pub fn owns(self) -> bool {
         self != Self::Storage
     }
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub enum VectorOperation {
+    Fixed(usize),
+    Heap(crate::check::Type),
+    Grow,
+    Push(crate::check::Type),
+    Pop(crate::check::Type),
+    Get {
+        mutable: bool,
+        element: crate::check::Type,
+    },
+    Length,
+    Capacity,
+    End,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]

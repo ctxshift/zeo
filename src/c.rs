@@ -8,6 +8,7 @@ mod region_owners;
 mod statics;
 mod tasks;
 mod text;
+mod vector;
 
 pub struct Unit {
     pub threads: bool,

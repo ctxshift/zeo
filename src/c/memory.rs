@@ -15,12 +15,15 @@ impl Emitter<'_> {
         if let Op::Object(op) = op {
             return self.region_owner(op, &values, ty);
         }
+        if let Op::Vector(op) = op {
+            return self.vector_storage(op, &values, arguments, ty);
+        }
         if let Op::Heap = op {
             return self.temporary(ty, "{0}");
         }
         let first = &values[0];
         match op {
-            Op::Object(_) | Op::Text(_) | Op::Heap => unreachable!(),
+            Op::Object(_) | Op::Text(_) | Op::Vector(_) | Op::Heap => unreachable!(),
             Op::Arena(length) => {
                 let data = if length == 0 {
                     format!("&{first}->zeo_empty")

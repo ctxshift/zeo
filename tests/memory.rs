@@ -204,6 +204,190 @@ fn hosted_heap_supports_multiple_owned_buffers_and_resize() {
 }
 
 #[test]
+fn typed_vector_storage_moves_values_and_grows() {
+    let workspace = Workspace::new();
+    let source = workspace.source(r#"
+fn work() -> Result<i32, AllocError> {
+    var heap = mem.heap();
+    defer mem.end(move heap);
+    var values = try storage.heap(i32, &heap, 1);
+    defer storage.end(move values);
+    match storage.push(&mut values, 20) {
+        Result.Ok => {}
+        Result.Err(value) => { return Result.Ok(value); }
+    }
+    try storage.grow(&mut values, 3);
+    match storage.push(&mut values, 22) {
+        Result.Ok => {}
+        Result.Err(value) => { return Result.Ok(value); }
+    }
+    if storage.len(&values) != 2 || storage.capacity(&values) != 3 { return Result.Ok(1); }
+    const value = storage.get(&values, 0);
+    if *value != 20 { return Result.Ok(2); }
+    var answer = 0;
+    match storage.pop(&mut values) {
+        Option.Some(value) => { answer = value; }
+        Option.None => { return Result.Ok(4); }
+    }
+    match storage.pop(&mut values) {
+        Option.Some(value) => { answer = answer + value; }
+        Option.None => { return Result.Ok(5); }
+    }
+    return Result.Ok(answer);
+}
+
+fn main() -> i32 { match work() { Result.Ok(value) => { return value; } Result.Err(error) => { return 6; } } }
+"#);
+    let executable = workspace
+        .0
+        .join(format!("vector{}", std::env::consts::EXE_SUFFIX));
+    let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .arg("build")
+        .arg(source)
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(Command::new(executable).status().unwrap().code(), Some(42));
+}
+
+#[test]
+fn fixed_typed_storage_returns_failed_push_values() {
+    let workspace = Workspace::new();
+    let source = workspace.source(
+        r#"
+fn main() -> i32 {
+    var backing = [region.storage(i32); 1];
+    var values = storage.fixed(&mut backing);
+    match storage.push(&mut values, 20) {
+        Result.Ok => {}
+        Result.Err(value) => { storage.end(move values); return 1; }
+    }
+    match storage.push(&mut values, 22) {
+        Result.Ok => { storage.end(move values); return 2; }
+        Result.Err(value) => {
+            match storage.pop(&mut values) {
+                Option.Some(first) => { storage.end(move values); return first + value; }
+                Option.None => { storage.end(move values); return 3; }
+            }
+        }
+    }
+}
+"#,
+    );
+    let executable = workspace
+        .0
+        .join(format!("fixed-vector{}", std::env::consts::EXE_SUFFIX));
+    let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .arg("build")
+        .arg(source)
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(Command::new(executable).status().unwrap().code(), Some(42));
+}
+
+#[test]
+fn typed_storage_transfers_resource_owners() {
+    let workspace = Workspace::new();
+    let source = workspace.source(r#"
+resource struct Ticket { id: i32 }
+fn close(ticket: Ticket) -> i32 {
+    const id = ticket.id;
+    unsafe { ownership.assume_released(move ticket); }
+    return id;
+}
+fn work() -> Result<i32, AllocError> {
+    var heap = mem.heap();
+    defer mem.end(move heap);
+    var values = try storage.heap(Ticket, &heap, 1);
+    defer storage.end(move values);
+    match storage.push(&mut values, new Ticket { id: 20 }) {
+        Result.Ok => {}
+        Result.Err(ticket) => { return Result.Ok(close(move ticket)); }
+    }
+    try storage.grow(&mut values, 2);
+    match storage.push(&mut values, new Ticket { id: 22 }) {
+        Result.Ok => {}
+        Result.Err(ticket) => { return Result.Ok(close(move ticket)); }
+    }
+    var answer = 0;
+    match storage.pop(&mut values) {
+        Option.Some(ticket) => { answer = close(move ticket); }
+        Option.None => { return Result.Ok(1); }
+    }
+    match storage.pop(&mut values) {
+        Option.Some(ticket) => { answer = answer + close(move ticket); }
+        Option.None => { return Result.Ok(2); }
+    }
+    return Result.Ok(answer);
+}
+fn main() -> i32 { match work() { Result.Ok(value) => { return value; } Result.Err(error) => { return 3; } } }
+"#);
+    let executable = workspace
+        .0
+        .join(format!("owners-vector{}", std::env::consts::EXE_SUFFIX));
+    let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .arg("build")
+        .arg(source)
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(Command::new(executable).status().unwrap().code(), Some(42));
+}
+
+#[test]
+fn typed_storage_keeps_borrowed_values_live() {
+    let workspace = Workspace::new();
+    let output = workspace.emit("fn main() -> i32 { var backing = [region.storage(i32); 1]; var values = storage.fixed(&mut backing); const borrowed = storage.get(&values, 0); storage.end(move values); return *borrowed; }");
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("live borrow"));
+}
+
+#[test]
+fn generic_vec_uses_typed_storage() {
+    let workspace = Workspace::new();
+    let source = workspace.source(include_str!("../examples/vec_storage.zeo"));
+    for profile in ["debug", "shipping"] {
+        let executable = workspace
+            .0
+            .join(format!("vec-{profile}{}", std::env::consts::EXE_SUFFIX));
+        let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(&executable)
+            .arg("--profile")
+            .arg(profile)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{profile}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(Command::new(executable).status().unwrap().code(), Some(42));
+    }
+}
+
+#[test]
 fn allocates_disjoint_region_bytes_and_resets_after_last_use() {
     let workspace = Workspace::new();
     let source = workspace.source(r#"

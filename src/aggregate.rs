@@ -1227,10 +1227,10 @@ impl Types {
     }
 
     pub fn owner_element(&self, ty: Type, token: &Token) -> Result<()> {
-        if !self.owns_resources(ty) || self.carries_borrow(ty) || self.contains_result(ty) {
+        if self.carries_borrow(ty) || self.contains_result(ty) {
             return Err(Diagnostic::new(
                 token.offset,
-                "owner slots require a resource type without borrowed fields or pending Results",
+                "owner slots require a type without borrowed fields or pending Results",
             ));
         }
         Ok(())

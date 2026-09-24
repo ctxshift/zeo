@@ -28,6 +28,7 @@ mod statements;
 mod statics;
 mod tasks;
 mod text;
+mod vector;
 
 use crate::syntax::{self, Diagnostic, ExpressionKind as E, Result, Statement as S, Token};
 
@@ -1662,6 +1663,9 @@ impl Checker<'_> {
             if let Some(name) = callee.token.text.strip_prefix("mem.") {
                 return self.memory_operation(name, arguments, &value.token);
             }
+            if let Some(name) = callee.token.text.strip_prefix("storage.") {
+                return self.vector_operation(name, arguments, &value.token, expected);
+            }
         }
         if let Some(call) = self.dynamic_call(value)? {
             return Ok(call);
@@ -1712,15 +1716,18 @@ impl Checker<'_> {
                         "deferred code must handle errors locally; try cannot propagate",
                     ));
                 }
-                let inner = self.expression(inner)?;
-                let (ty, error) = self
-                    .types
-                    .result_parts(inner.ty)
-                    .ok_or_else(|| Diagnostic::new(offset, "try requires a Result value"))?;
                 let (_, expected_error) =
                     self.types.result_parts(self.result).ok_or_else(|| {
                         Diagnostic::new(offset, "try requires a function returning Result")
                     })?;
+                let inner_expected = expected
+                    .map(|ty| self.types.result(ty, expected_error, &value.token))
+                    .transpose()?;
+                let inner = self.expression_with(inner, inner_expected)?;
+                let (ty, error) = self
+                    .types
+                    .result_parts(inner.ty)
+                    .ok_or_else(|| Diagnostic::new(offset, "try requires a Result value"))?;
                 self.require(error, expected_error, value.span())?;
                 // The tried Result is handled by this branch. Earlier operands
                 // remain live until their enclosing call/construction executes.

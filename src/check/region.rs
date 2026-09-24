@@ -158,7 +158,18 @@ impl Checker<'_> {
                     origin.opaque = true;
                 }
             }
-            Some(self.combine_loans(vec![source], !matches!(op, Op::Object(ObjectOp::Borrow))))
+            Some(self.combine_loans(
+                vec![source],
+                !matches!(
+                    op,
+                    Op::Object(ObjectOp::Borrow)
+                        | Op::Vector(crate::memory::objects::VectorOperation::Heap(_))
+                        | Op::Vector(crate::memory::objects::VectorOperation::Get {
+                            mutable: false,
+                            ..
+                        })
+                ),
+            ))
         } else {
             None
         };
