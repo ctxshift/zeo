@@ -1863,6 +1863,46 @@ fn resolves_locked_package_namespaces_without_root_sources() {
 }
 
 #[test]
+fn resolves_explicit_self_package_namespace() {
+    let workspace = Workspace::new();
+    let manifest = workspace.write(
+        "package.toml",
+        "manifest-version = 1\n[package]\nname = 'zeo-core'\nversion = '0.1.0'\nsource-root = 'src'\nnamespace = 'core'\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n",
+    );
+    workspace.write(
+        "src/app/main.zeo",
+        "use core; fn main() -> i32 { return core.testing.answer(); }",
+    );
+    workspace.write(
+        "src/testing/testing.zeo",
+        "pub fn answer() -> i32 { return 42; }",
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .arg("lock")
+        .arg(&manifest)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let build = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .arg("build")
+        .arg(&manifest)
+        .arg("-o")
+        .arg(workspace.executable())
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run().code(), Some(42));
+}
+
+#[test]
 fn builds_locked_versions_and_editable_dependencies() {
     let workspace = Workspace::new();
     let root = workspace.write("app/package.toml", "manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = ''\n[dependencies]\nold = { registry = 'team', package = 'codec', version = '1.0.0' }\nlatest = { registry = 'team', package = 'codec', version = '2.0.0' }\nlocal = { path = '../local' }\n");

@@ -45,6 +45,7 @@ pub struct Package {
     pub version: String,
     pub source_root: PathBuf,
     pub minimum_compiler_version: Option<String>,
+    pub namespace: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -180,6 +181,16 @@ impl Manifest {
             }
         }
         relative_path(&self.package.source_root)?;
+        if let Some(namespace) = &self.package.namespace
+            && (namespace.is_empty()
+                || namespace.contains('.')
+                || module_path(namespace).is_err()
+                || self.dependencies.contains_key(namespace))
+        {
+            return Err(format!(
+                "invalid or conflicting package namespace '{namespace}'"
+            ));
+        }
         let mut native_sources = std::collections::BTreeSet::new();
         for source in &self.native_sources {
             relative_path(source).map_err(|_| "native sources must be relative package paths")?;

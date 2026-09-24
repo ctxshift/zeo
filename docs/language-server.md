@@ -8,7 +8,7 @@ server with trust gating, version checks and bounded recovery. This document des
 the implementation direction; Bees holds the work breakdown and dependencies.
 
 The server provides diagnostics, hover, definitions and document/workspace symbol
-search, completion, references, guarded rename, compiler quick fixes and semantic
+search, completion, call signature help, references, guarded rename, compiler quick fixes and semantic
 highlighting for analyzed `.zeo` files. Keep the
 existing grammar available while analysis starts, fails, or is disabled.
 

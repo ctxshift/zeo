@@ -133,6 +133,31 @@ impl Source {
 }
 
 impl Project {
+    pub(crate) fn function_detail(
+        &self,
+        file: usize,
+        offset: usize,
+        parameters: &[String],
+        result: &str,
+    ) -> String {
+        let name = self.source_token(file, offset);
+        let function = self.sources[file]
+            .unit
+            .functions
+            .iter()
+            .find(|function| function.name.offset == offset);
+        let parameters = parameters
+            .iter()
+            .enumerate()
+            .map(|(index, ty)| {
+                function
+                    .and_then(|function| function.parameters.get(index))
+                    .map_or_else(|| ty.clone(), |(name, _)| format!("{}: {ty}", name.text))
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("fn {}({parameters}) -> {result}", name.text)
+    }
     pub(crate) fn select_test(&mut self, name: &str) -> Result<(), Failure> {
         let qualified = name
             .split_once("::")
@@ -546,7 +571,11 @@ impl Project {
             }
         }
         if paths.is_empty()
-            && !graph.is_some_and(|graph| module.is_empty() && package != graph.root)
+            && !graph.is_some_and(|graph| {
+                module.is_empty()
+                    && (package != graph.root
+                        || graph.packages[package].manifest.package.namespace.is_some())
+            })
         {
             return Err(format!("{}: module has no .zeo files", directory.display()).into());
         }
@@ -642,12 +671,24 @@ impl Project {
                     graph.and_then(|graph| graph.packages[package].dependencies.get(first));
                 let (import_package, import_module) = if let Some(dependency) = dependency {
                     (dependency.as_str(), rest)
+                } else if graph.is_some_and(|graph| {
+                    graph.packages[package]
+                        .manifest
+                        .package
+                        .namespace
+                        .as_deref()
+                        == Some(first)
+                }) {
+                    (package, rest)
                 } else {
                     (package, name.as_str())
                 };
                 self.sources[file]
                     .imports
                     .insert(alias, module_key(import_package, import_module));
+                if import_package == package && import_module == module {
+                    continue;
+                }
                 self.load_module(loader, import_package, import_module, None, visiting)
                     .map_err(|mut failure| {
                         for diagnostic in &mut failure.diagnostics {
@@ -682,6 +723,12 @@ fn package_namespace_imports(
             graph.packages[package]
                 .dependencies
                 .contains_key(&import.path.text)
+                || graph.packages[package]
+                    .manifest
+                    .package
+                    .namespace
+                    .as_deref()
+                    == Some(import.path.text.as_str())
         })
         .collect();
     if namespaces.is_empty() {
@@ -692,8 +739,11 @@ fn package_namespace_imports(
     };
     let mut imports = BTreeMap::new();
     for namespace in namespaces {
-        let dependency =
-            &graph.packages[&graph.packages[package].dependencies[&namespace.path.text]];
+        let dependency_id = graph.packages[package]
+            .dependencies
+            .get(&namespace.path.text)
+            .map_or(package, String::as_str);
+        let dependency = &graph.packages[dependency_id];
         let source_root = dependency
             .directory
             .join(&dependency.manifest.package.source_root);

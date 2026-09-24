@@ -77,6 +77,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 if (owns(document)) return next(document);
               },
               provideHover:(document,position,token,next) => owns(document) ? next(document,position,token) : null,
+              provideSignatureHelp:(document,position,context,token,next) => owns(document) ? next(document,position,context,token) : null,
               provideDefinition:(document,position,token,next) => owns(document) ? next(document,position,token) : null,
               provideCompletionItem:(document,position,context,token,next) => owns(document) ? next(document,position,context,token) : null,
               provideReferences:(document,position,options,token,next) => owns(document) ? next(document,position,options,token) : null,

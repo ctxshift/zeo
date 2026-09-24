@@ -447,6 +447,11 @@ submodule. The leading dependency alias selects the package and takes
 precedence over a same-named local module. Only declared dependencies are
 available, and imported declarations must be public. Package imports are
 explicit in each source file; hosted `std` is not imported automatically.
+Packages may declare `namespace = "core"` under `[package]` to import their
+own public modules with `use core;`. This lets Core tests call
+`core.testing.expect(...)` without depending on hosted `std`. Hosted packages
+can likewise expose their own namespace, such as `use std;` and
+`std.testing.expect(...)`.
 
 Published packages live in a source store. Install payloads at
 `STORE/REGISTRY/PACKAGE/VERSION/package.toml`, with the manifest's source root

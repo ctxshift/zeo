@@ -62,6 +62,7 @@ impl Workspace {
                 | "textDocument/prepareRename"
                 | "textDocument/codeAction"
                 | "textDocument/semanticTokens/full"
+                | "textDocument/signatureHelp"
         ) {
             return Err((-32601, "method not supported"));
         }
@@ -93,6 +94,9 @@ impl Workspace {
         }
         let offset = positions::offset(&document.text, &params["position"])
             .ok_or((-32602, "invalid UTF-16 position"))?;
+        if method == "textDocument/signatureHelp" {
+            return Ok(self.signature_help(analysis, &path, &document.text, offset));
+        }
         let symbols = analysis.symbols_at(&path, offset);
         if matches!(method, "textDocument/rename" | "textDocument/prepareRename") {
             if symbols.len() != 1 {
@@ -168,4 +172,103 @@ impl Workspace {
             json!({"contents":{"kind":"plaintext","value":details.join("\n")}})
         })
     }
+}
+
+impl Workspace {
+    fn signature_help(
+        &self,
+        analysis: &Analysis,
+        path: &std::path::Path,
+        source: &str,
+        offset: usize,
+    ) -> Value {
+        let Some(prefix) = source.get(..offset) else {
+            return Value::Null;
+        };
+        let Ok(tokens) = crate::syntax::lex(prefix) else {
+            return Value::Null;
+        };
+        let mut frames: Vec<(char, Option<usize>, usize)> = Vec::new();
+        for (index, token) in tokens.iter().enumerate() {
+            match token.text.as_str() {
+                "(" => {
+                    let callee = index.checked_sub(1).and_then(|previous| {
+                        let previous = &tokens[previous];
+                        crate::syntax::is_identifier(&previous.text).then_some(previous.offset)
+                    });
+                    frames.push(('(', callee, 0));
+                }
+                "[" => frames.push(('[', None, 0)),
+                "{" => frames.push(('{', None, 0)),
+                ")" | "]" | "}" => {
+                    frames.pop();
+                }
+                "," => {
+                    if let Some(('(', _, commas)) = frames.last_mut() {
+                        *commas += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some((_, Some(callee), argument)) = frames
+            .iter()
+            .rev()
+            .find(|(delimiter, callee, _)| *delimiter == '(' && callee.is_some())
+        else {
+            return Value::Null;
+        };
+        let Some(symbol) = analysis
+            .symbols_at(path, *callee)
+            .into_iter()
+            .find(|symbol| symbol.kind == SymbolKind::Function)
+        else {
+            return Value::Null;
+        };
+        let label = &symbol.detail;
+        let parameters = signature_parameters(label);
+        json!({"signatures":[{"label":label,"parameters":parameters.iter().map(|label|json!({"label":label})).collect::<Vec<_>>()}],"activeSignature":0,"activeParameter":argument.min(&parameters.len().saturating_sub(1))})
+    }
+}
+
+fn signature_parameters(label: &str) -> Vec<&str> {
+    let Some(open) = label.find('(') else {
+        return Vec::new();
+    };
+    let mut depth = 0;
+    let mut close = None;
+    for (index, character) in label.char_indices().skip_while(|(index, _)| *index <= open) {
+        match character {
+            '(' | '<' | '[' => depth += 1,
+            ')' if depth == 0 => {
+                close = Some(index);
+                break;
+            }
+            ')' | '>' | ']' => depth -= 1,
+            _ => {}
+        }
+    }
+    let Some(close) = close else {
+        return Vec::new();
+    };
+    let body = &label[open + 1..close];
+    if body.trim().is_empty() {
+        return Vec::new();
+    }
+    let mut parameters = Vec::new();
+    let mut start = 0;
+    let mut depth = 0;
+    for (index, character) in body.char_indices() {
+        match character {
+            '(' | '<' | '[' => depth += 1,
+            ')' | '>' | ']' => depth -= 1,
+            ',' if depth == 0 => {
+                parameters.push(body[start..index].trim());
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    parameters.push(body[start..].trim());
+    parameters
 }

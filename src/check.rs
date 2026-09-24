@@ -1400,7 +1400,7 @@ impl Checker<'_> {
                 name,
                 (self.file, name),
                 crate::analysis::SymbolKind::Variable,
-                self.types.name(ty),
+                format!("{}: {}", name.text, self.types.name(ty)),
             );
         }
         Ok(id)
@@ -2257,16 +2257,15 @@ impl Checker<'_> {
                         &callee.token,
                         (signature.file, &target),
                         crate::analysis::SymbolKind::Function,
-                        format!(
-                            "fn {}({}) -> {}",
-                            target.text,
-                            signature
+                        self.project.function_detail(
+                            signature.file,
+                            signature.offset,
+                            &signature
                                 .parameters
                                 .iter()
                                 .map(|ty| self.types.name(*ty))
-                                .collect::<Vec<_>>()
-                                .join(", "),
-                            self.types.name(signature.result)
+                                .collect::<Vec<_>>(),
+                            &self.types.name(signature.result),
                         ),
                     );
                 }

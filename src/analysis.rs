@@ -586,11 +586,11 @@ impl Snapshot {
                         signature.file,
                         &token,
                         SymbolKind::Function,
-                        format!(
-                            "fn {}({}) -> {}",
-                            token.text,
-                            signature.parameters.join(", "),
-                            signature.result
+                        project.function_detail(
+                            signature.file,
+                            signature.offset,
+                            &signature.parameters,
+                            &signature.result,
                         ),
                     );
                     if let Some(declaration) = declarations.iter_mut().find(|declaration| {
@@ -628,7 +628,6 @@ impl Snapshot {
                     .collect();
                 for name in tests {
                     let mut selected = project.clone();
-                    selected.symbols = None;
                     if self.module_only {
                         selected.kind = crate::config::ArtifactKind::Executable;
                     }

@@ -1,6 +1,6 @@
 # Zeo for VS Code
 
-Live compiler diagnostics, completion, hover, navigation, guarded rename, quick
+Live compiler diagnostics, completion, hover, call signature help, navigation, guarded rename, quick
 fixes, semantic and syntax highlighting, comment toggling, bracket
 matching, automatic bracket closing, and brace folding for `.zeo` source files.
 

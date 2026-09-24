@@ -28,6 +28,7 @@ pub fn run() -> Result<(), Error> {
             "capabilities":{
                 "positionEncoding":"utf-16",
                 "hoverProvider":true,"definitionProvider":true,
+                "signatureHelpProvider":{"triggerCharacters":["(",","],"retriggerCharacters":[","]},
                 "documentSymbolProvider":true,"workspaceSymbolProvider":true,
                 "referencesProvider":true,"renameProvider":{"prepareProvider":true},
                 "completionProvider":{"triggerCharacters":["."]},

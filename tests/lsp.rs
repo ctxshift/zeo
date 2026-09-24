@@ -149,6 +149,80 @@ fn semantic_navigation_uses_current_buffers_and_real_definitions() {
 }
 
 #[test]
+fn core_module_same_file_navigation_and_call_help() {
+    let project = Project::new();
+    project.write("package.toml", "manifest-version = 1\n[package]\nname = 'zeo-core'\nversion = '0.1.0'\nsource-root = 'src'\nnamespace = 'core'\n[targets.test_core]\nkind = 'executable'\nroot-module = 'tests.core'\nintegration-test = true\n");
+    project.write("src/testing/testing.zeo", "pub fn expect(value: bool) -> Result<void, i32> { if !value { return Result.Err(1); } return Result.Ok; }");
+    let source = "use core;\npub fn is_digit(byte: u8) -> bool { return byte >= b'0' && byte <= b'9'; }\ntest \"digit\" { try core.testing.expect(is_digit(b'7')); }\n";
+    project.write("src/ascii/ascii.zeo", source);
+    let uri = project.uri("src/ascii/ascii.zeo");
+    let mut client = Client::initialize(json!({"capabilities":{},"rootUri":project.uri("")}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":source}}),
+    );
+    assert_eq!(client.diagnostics(&uri, 1), json!([]));
+    let call = json!({"textDocument":{"uri":uri},"position":{"line":2,"character":source.lines().nth(2).unwrap().find("is_digit").unwrap()+2}});
+    let definition = client.request("textDocument/definition", call.clone());
+    assert_eq!(definition["result"]["uri"], uri, "{definition}");
+    assert_eq!(definition["result"]["range"]["start"]["line"], 1);
+    let expect_call = json!({"textDocument":{"uri":uri},"position":{"line":2,"character":source.lines().nth(2).unwrap().find("expect").unwrap()+2}});
+    let expect_definition = client.request("textDocument/definition", expect_call.clone());
+    assert_eq!(
+        expect_definition["result"]["uri"],
+        project.uri("src/testing/testing.zeo"),
+        "{expect_definition}"
+    );
+    let expect_hover = client.request("textDocument/hover", expect_call);
+    assert!(
+        expect_hover["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains("fn expect(value: bool)"),
+        "{expect_hover}"
+    );
+    let hover = client.request("textDocument/hover", call);
+    assert!(
+        hover["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains("is_digit(byte: u8) -> bool"),
+        "{hover}"
+    );
+    let declaration_hover = client.request(
+        "textDocument/hover",
+        json!({"textDocument":{"uri":uri},"position":{"line":1,"character":9}}),
+    );
+    assert!(
+        declaration_hover["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains("is_digit(byte: u8) -> bool"),
+        "{declaration_hover}"
+    );
+    let parameter_hover = client.request(
+        "textDocument/hover",
+        json!({"textDocument":{"uri":uri},"position":{"line":1,"character":17}}),
+    );
+    assert!(
+        parameter_hover["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains("byte: u8"),
+        "{parameter_hover}"
+    );
+    let signature = client.request("textDocument/signatureHelp", json!({"textDocument":{"uri":uri},"position":{"line":2,"character":source.lines().nth(2).unwrap().find("b'7'").unwrap()}}));
+    assert!(
+        signature["result"]["signatures"][0]["label"]
+            .as_str()
+            .unwrap_or("")
+            .contains("is_digit(byte: u8) -> bool"),
+        "{signature}"
+    );
+    client.shutdown();
+}
+
+#[test]
 fn package_namespace_navigation_and_completion_respect_visibility() {
     let project = Project::new();
     project.write(
