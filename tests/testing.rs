@@ -329,6 +329,95 @@ fn direct_result_error_and_unmarked_runtime_exit_have_distinct_reports() {
 }
 
 #[test]
+fn report_blocks_keep_unicode_crlf_sites_and_captured_expectations() {
+    let trial = Trial::new();
+    std::fs::write(
+        trial.0.join("src/app/main.zeo"),
+        "fn main() -> i32 { return 0; }\n",
+    )
+    .unwrap();
+    let implementation = trial.0.join("src/app/café.zeo");
+    let sidecar = trial.0.join("src/app/café_test.zeo");
+    std::fs::write(
+        &implementation,
+        "private fn answer() -> i32 { return 42; }\r\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &sidecar,
+        "extern C fn putchar(code: i32) -> i32;\r\n\
+         fn compare(expected: i32, actual: i32) -> Result<void, i32> {\r\n\
+             if expected != actual {\r\n\
+                 unsafe { const e0 = putchar(101); const e1 = putchar(120); const e2 = putchar(112); const e3 = putchar(101); const e4 = putchar(99); const e5 = putchar(116); const e6 = putchar(101); const e7 = putchar(100); const e8 = putchar(61); const want = putchar(48 + expected); const space = putchar(32); const a0 = putchar(97); const a1 = putchar(99); const a2 = putchar(116); const a3 = putchar(117); const a4 = putchar(97); const a5 = putchar(108); const a6 = putchar(61); const got = putchar(48 + actual); const newline = putchar(10); }\r\n\
+                 return Result.Err(5);\r\n\
+             }\r\n\
+             return Result.Ok;\r\n\
+         }\r\n\
+         test \"passes\" { test.expect(answer() == 42); }\r\n\
+         test \"expected actual\" { try compare(2, 3); }\r\n\
+         test \"asserts\" { test.expect(false); }\r\n",
+    )
+    .unwrap();
+    let listed = trial.run(&["test", "--list"]);
+    assert!(
+        listed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&listed.stderr)
+    );
+    let listing = String::from_utf8_lossy(&listed.stdout);
+    assert!(
+        listing.contains("app::café_test::expected actual"),
+        "{listing}"
+    );
+    let filtered = trial.run(&["test", "--filter", "passes"]);
+    assert!(
+        filtered.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&filtered.stdout),
+        String::from_utf8_lossy(&filtered.stderr)
+    );
+    let filtered_output = String::from_utf8_lossy(&filtered.stdout);
+    assert!(
+        filtered_output.contains("1 passed; 0 failed"),
+        "{filtered_output}"
+    );
+    assert!(
+        !filtered_output.contains("expected actual"),
+        "{filtered_output}"
+    );
+
+    let result = trial.run(&["test", "--filter", "café_test"]);
+    assert!(!result.status.success());
+    let output = String::from_utf8_lossy(&result.stdout);
+    let root = trial.0.to_string_lossy().replace('\\', "/");
+    let normalized = output
+        .replace("\\\\?\\", "")
+        .replace('\\', "/")
+        .replace(&root, "<project>");
+    let expected = concat!(
+        "FAIL app::café_test::asserts: assertion failed\n",
+        "  --> <project>/src/app/café_test.zeo:11:18\n",
+        "  | test \"asserts\" { test.expect(false); }\n",
+        "  |                  ^\n",
+        "  stderr:\n",
+        "    Zeo test assertion failed at <project>/src/app/café_test.zeo:11:18\n",
+        "FAIL app::café_test::expected actual: propagated Result error\n",
+        "  --> <project>/src/app/café_test.zeo:10:26\n",
+        "  | test \"expected actual\" { try compare(2, 3); }\n",
+        "  |                          ^\n",
+        "  stdout:\n",
+        "    expected=2 actual=3\n",
+        "  stderr:\n",
+        "    Zeo test failure at <project>/src/app/café_test.zeo:10:26\n",
+        "    Zeo test error code: 5\n",
+        "PASS app::café_test::passes\n",
+        "1 passed; 2 failed\n",
+    );
+    assert_eq!(normalized, expected);
+    assert!(!output.contains('\u{1b}'), "{output}");
+}
+
+#[test]
 fn rejects_duplicate_named_tests_before_building() {
     let trial = Trial::new();
     trial.add_test("duplicate", "test \"same\" { }\ntest \"same\" { }\n");
