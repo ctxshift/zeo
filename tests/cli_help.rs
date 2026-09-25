@@ -13,7 +13,8 @@ fn lists_current_commands_and_version() {
     assert!(help.status.success());
     let text = String::from_utf8(help.stdout).unwrap();
     for command in [
-        "init", "check", "lint", "fmt", "test", "run", "env", "build", "emit-c", "lock",
+        "init", "check", "lint", "fmt", "test", "run", "env", "setup", "doctor", "build", "emit-c",
+        "lock",
     ] {
         assert!(text.contains(command), "{text}");
     }
@@ -56,6 +57,8 @@ fn gives_command_options_and_identifies_unknown_commands() {
         ("test", "test_*"),
         ("run", "PROGRAM_ARGS"),
         ("env", "Invoke-Expression"),
+        ("setup", "--sdk-dir"),
+        ("doctor", "receipt"),
         ("build", "--profile"),
         ("emit-c", "native C compiler"),
         ("lock", "--package-cache"),
@@ -69,4 +72,17 @@ fn gives_command_options_and_identifies_unknown_commands() {
     let error = String::from_utf8(unknown.stderr).unwrap();
     assert!(error.contains("unknown command 'frobnicate'"), "{error}");
     assert!(error.contains("zeo --help"), "{error}");
+}
+
+#[test]
+fn wasm_doctor_explains_a_missing_explicit_installation() {
+    let missing = std::env::temp_dir().join(format!("zeo-missing-wasm-{}", std::process::id()));
+    let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .args(["doctor", "wasm"])
+        .env("ZEO_WASM_TOOLCHAIN_DIR", missing)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("zeo setup wasm"), "{error}");
 }

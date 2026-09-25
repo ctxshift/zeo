@@ -1,6 +1,7 @@
 use crate::{
     build_steps, c, cache, check, comptime, config, diagnostics, formatter, init, metrics,
     package_fetch, packages, project, run_command, source_tools, test_runner, toolchain_env,
+    wasm_toolchain,
 };
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -41,6 +42,8 @@ Commands:
   test [MANIFEST]       Build and run named test declarations and targets
   run [SOURCE]          Build and run an executable
   env powershell        Print a current-shell x64 MSVC setup command
+  setup wasm            Install pinned WASI component tools once
+  doctor wasm           Verify installed WASI component tools
   build [SOURCE]       Check, compile, and link a source or manifest target
   emit-c SOURCE -o OUT  Check and emit generated C without native compilation
   lock MANIFEST         Resolve a package dependency lockfile
@@ -70,6 +73,12 @@ fn command_help(command: &str) -> &'static str {
         }
         "env" => {
             "zeo env powershell\n\nPrint a PowerShell command that loads the installed x64 MSVC toolchain into the current shell. Run it once with: Invoke-Expression (& zeo env powershell)"
+        }
+        "setup" => {
+            "zeo setup wasm [--sdk-dir DIR --runtime FILE --validator FILE]\n\nDownload and verify pinned WASI SDK, Wasmtime, and wasm-tools releases into a shared cache. Run once; builds stay offline. Specify all three paths to record an explicit system installation instead. Set ZEO_WASM_TOOLCHAIN_DIR to choose a cache directory."
+        }
+        "doctor" => {
+            "zeo doctor wasm\n\nVerify the installed WASI toolchain receipt, tool versions, hashes, and wasm32-wasip3 sysroot without network access."
         }
         "build" => {
             "zeo build [SOURCE_OR_MANIFEST] [-o OUTPUT] [OPTIONS]\n\nWithout a source, use package.toml in the current directory. Select the sole ordinary target, or the sole executable when the package also has library targets. The default output is build/TARGET (with the platform suffix), and the default profile is iteration. Use --target when multiple apps exist; --platform verifies the selected manifest platform. Generated C, native objects, link records, and reusable images live in .zeo-cache beside OUTPUT; --cache-dir overrides that location. --explain prints reuse and artifact details.\n\nOptions: --target NAME, --platform host|wasm32-wasip3, --profile debug|iteration|shipping, --runtime-checks on|off, --cache-dir DIR, --package-cache DIR, --locked, --kind KIND, --link-input FILE, --explain, --timings, --diagnostic-format=json.\n\nExample: zeo build"
@@ -248,14 +257,14 @@ fn run() -> Result<(), diagnostics::Failure> {
         }
         Some(
             command @ ("init" | "lock" | "fetch" | "build" | "emit-c" | "check" | "lint" | "fmt"
-            | "test" | "run" | "env"),
+            | "test" | "run" | "env" | "setup" | "doctor"),
         ) if args.len() == 2 && (args[1] == "--help" || args[1] == "-h") => {
             println!("{}", command_help(command));
             return Ok(());
         }
         Some(
             "init" | "lock" | "fetch" | "build" | "emit-c" | "check" | "lint" | "fmt" | "test"
-            | "run" | "env",
+            | "run" | "env" | "setup" | "doctor",
         ) => {}
         Some(command) => {
             return Err(format!("unknown command '{command}'; run 'zeo --help'").into());
@@ -276,6 +285,12 @@ fn run() -> Result<(), diagnostics::Failure> {
     }
     if args.first().is_some_and(|arg| arg == "env") {
         return toolchain_env::run(&args[1..]).map_err(Into::into);
+    }
+    if args
+        .first()
+        .is_some_and(|arg| arg == "setup" || arg == "doctor")
+    {
+        return wasm_toolchain::run(args[0].to_str().unwrap(), &args[1..]).map_err(Into::into);
     }
     if args
         .first()

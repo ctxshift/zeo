@@ -1,0 +1,514 @@
+//! Explicit, pinned installation of the tools used by WASI component targets.
+//! Compilation only reads this receipt; it never downloads a tool implicitly.
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::ffi::OsString;
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const SDK_VERSION: &str = "34.0";
+const RUNTIME_VERSION: &str = "49.0.1";
+const VALIDATOR_VERSION: &str = "1.259.0";
+
+#[derive(Clone, Copy)]
+struct Asset {
+    name: &'static str,
+    url: &'static str,
+    sha256: &'static str,
+    bytes: u64,
+    executable: &'static str,
+}
+
+#[cfg(windows)]
+const ASSETS: &[Asset] = &[
+    Asset {
+        name: "wasi-sdk-34.0",
+        url: "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-windows.tar.gz",
+        sha256: "cccb5c323a9b34f0349a9b09e8804a0a7632c68c3310f4b5f437ed57d7e71d8f",
+        bytes: 619_003_408,
+        executable: "clang.exe",
+    },
+    Asset {
+        name: "wasmtime-49.0.1",
+        url: "https://github.com/bytecodealliance/wasmtime/releases/download/v49.0.1/wasmtime-v49.0.1-x86_64-windows.zip",
+        sha256: "db0dd3dd77696fa189b08e256a50ddbe46d10a4d1e6c862d8d268ad0abc8c2c1",
+        bytes: 13_327_962,
+        executable: "wasmtime.exe",
+    },
+    Asset {
+        name: "wasm-tools-1.259.0",
+        url: "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.259.0/wasm-tools-1.259.0-x86_64-windows.zip",
+        sha256: "3c669d3706a5db7611a11afc422124df53a2c67294575e21f28c9b3deb95fa08",
+        bytes: 4_625_989,
+        executable: "wasm-tools.exe",
+    },
+];
+
+#[cfg(target_os = "linux")]
+const ASSETS: &[Asset] = &[
+    Asset {
+        name: "wasi-sdk-34.0",
+        url: "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-linux.tar.gz",
+        sha256: "b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4",
+        bytes: 192_383_077,
+        executable: "clang",
+    },
+    Asset {
+        name: "wasmtime-49.0.1",
+        url: "https://github.com/bytecodealliance/wasmtime/releases/download/v49.0.1/wasmtime-v49.0.1-x86_64-linux.tar.xz",
+        sha256: "c71f7e0d30a92e418f0d17db7c6d8f6664c1ad764340a1278678f4209deab534",
+        bytes: 11_615_796,
+        executable: "wasmtime",
+    },
+    Asset {
+        name: "wasm-tools-1.259.0",
+        url: "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.259.0/wasm-tools-1.259.0-x86_64-linux.tar.gz",
+        sha256: "3e9b374b4c7715b771b69bf0d65a337990ed4546ec5e97e01c0ff587dfc52160",
+        bytes: 5_853_150,
+        executable: "wasm-tools",
+    },
+];
+
+#[cfg(not(any(windows, target_os = "linux")))]
+const ASSETS: &[Asset] = &[];
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Tool {
+    pub(crate) path: PathBuf,
+    pub(crate) sha256: String,
+    pub(crate) version: String,
+    pub(crate) archive_sha256: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct FileIdentity {
+    path: PathBuf,
+    sha256: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Selection {
+    schema: u32,
+    platform: String,
+    pub(crate) sdk: Tool,
+    pub(crate) linker: Tool,
+    pub(crate) runtime: Tool,
+    pub(crate) validator: Tool,
+    pub(crate) sysroot: PathBuf,
+    sysroot_files: Vec<FileIdentity>,
+    source: String,
+}
+
+fn platform() -> Result<&'static str, String> {
+    if cfg!(all(target_arch = "x86_64", windows)) {
+        Ok("x86_64-windows")
+    } else if cfg!(all(target_arch = "x86_64", target_os = "linux")) {
+        Ok("x86_64-linux")
+    } else {
+        Err("WASI setup currently supports Windows x64 and Linux x64 only".into())
+    }
+}
+
+fn root() -> Result<PathBuf, String> {
+    if let Some(path) = std::env::var_os("ZEO_WASM_TOOLCHAIN_DIR") {
+        return Ok(PathBuf::from(path));
+    }
+    #[cfg(windows)]
+    {
+        let base = std::env::var_os("LOCALAPPDATA")
+            .ok_or("LOCALAPPDATA is unavailable; set ZEO_WASM_TOOLCHAIN_DIR")?;
+        Ok(PathBuf::from(base).join("Zeo/toolchains/wasm32-wasip3"))
+    }
+    #[cfg(not(windows))]
+    {
+        let base = std::env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
+            .ok_or("HOME is unavailable; set ZEO_WASM_TOOLCHAIN_DIR")?;
+        Ok(base.join("zeo/toolchains/wasm32-wasip3"))
+    }
+}
+
+fn digest(path: &Path) -> Result<String, String> {
+    crate::fingerprint::file(path)
+}
+
+fn download(asset: Asset, destination: &Path) -> Result<(), String> {
+    let response = ureq::get(asset.url)
+        .call()
+        .map_err(|e| format!("cannot download {}: {e}", asset.url))?;
+    let mut input = response.into_body().into_reader();
+    let mut output = File::create(destination).map_err(|e| e.to_string())?;
+    let mut hash = Sha256::new();
+    let mut count = 0u64;
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let size = input.read(&mut buffer).map_err(|e| e.to_string())?;
+        if size == 0 {
+            break;
+        }
+        count += size as u64;
+        if count > asset.bytes {
+            return Err(format!("{} exceeds its pinned size", asset.name));
+        }
+        output
+            .write_all(&buffer[..size])
+            .map_err(|e| e.to_string())?;
+        hash.update(&buffer[..size]);
+    }
+    output.sync_all().map_err(|e| e.to_string())?;
+    let actual = hash
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    if count != asset.bytes || actual != asset.sha256 {
+        return Err(format!(
+            "{} failed integrity check (expected {} bytes, sha256 {})",
+            asset.name, asset.bytes, asset.sha256
+        ));
+    }
+    Ok(())
+}
+
+fn find_file(directory: &Path, name: &str) -> Result<PathBuf, String> {
+    let mut directories = vec![directory.to_path_buf()];
+    while let Some(current) = directories.pop() {
+        for item in fs::read_dir(&current).map_err(|e| e.to_string())? {
+            let item = item.map_err(|e| e.to_string())?;
+            let path = item.path();
+            if path.is_file() && path.file_name().is_some_and(|file| file == name) {
+                return Ok(path);
+            }
+            if path.is_dir() {
+                directories.push(path);
+            }
+        }
+    }
+    Err(format!("{} is missing from {}", name, directory.display()))
+}
+
+fn version(path: &Path) -> Result<String, String> {
+    let output = Command::new(path)
+        .arg("--version")
+        .output()
+        .map_err(|e| format!("cannot run {}: {e}", path.display()))?;
+    if !output.status.success() {
+        return Err(format!("{} --version failed", path.display()));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .lines()
+        .next()
+        .unwrap_or("")
+        .to_owned())
+}
+
+fn tool(path: PathBuf, archive_sha256: Option<String>) -> Result<Tool, String> {
+    let path = path.canonicalize().map_err(|e| e.to_string())?;
+    Ok(Tool {
+        sha256: digest(&path)?,
+        version: version(&path)?,
+        path,
+        archive_sha256,
+    })
+}
+
+fn sdk_files(sysroot: &Path) -> Result<Vec<FileIdentity>, String> {
+    [
+        "lib/wasm32-wasip3/crt1-command.o",
+        "lib/wasm32-wasip3/libc.a",
+    ]
+    .into_iter()
+    .map(|name| {
+        let path = sysroot
+            .join(name)
+            .canonicalize()
+            .map_err(|e| e.to_string())?;
+        Ok(FileIdentity {
+            sha256: digest(&path)?,
+            path,
+        })
+    })
+    .collect()
+}
+
+fn sdk_linker(clang: &Path, archive_sha256: Option<String>) -> Result<Tool, String> {
+    let path = clang
+        .parent()
+        .ok_or("SDK Clang has no parent directory")?
+        .join(format!("wasm-component-ld{}", std::env::consts::EXE_SUFFIX));
+    tool(path, archive_sha256)
+}
+
+fn sdk_sysroot(clang: &Path) -> Result<PathBuf, String> {
+    let sdk = clang
+        .parent()
+        .and_then(Path::parent)
+        .ok_or_else(|| format!("{} is not inside a WASI SDK bin directory", clang.display()))?;
+    let release = fs::read_to_string(sdk.join("VERSION"))
+        .map_err(|_| format!("{} has no WASI SDK VERSION file", sdk.display()))?;
+    if release.lines().next() != Some(SDK_VERSION) {
+        return Err(format!(
+            "{} is not the tested WASI SDK {SDK_VERSION}",
+            sdk.display()
+        ));
+    }
+    let sysroot = sdk.join("share/wasi-sysroot");
+    if !sysroot.join("lib/wasm32-wasip3/crt1-command.o").is_file()
+        || !sdk
+            .join(format!(
+                "bin/wasm-component-ld{}",
+                std::env::consts::EXE_SUFFIX
+            ))
+            .is_file()
+    {
+        return Err(format!(
+            "{} has no WASI Preview 3 sysroot and component linker",
+            sdk.display()
+        ));
+    }
+    // Clang must select Preview 3 explicitly; a default Preview 1 target is invalid.
+    let output = Command::new(clang)
+        .args(["--target=wasm32-wasip3", "-print-target-triple"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !output.status.success()
+        || String::from_utf8_lossy(&output.stdout).trim() != "wasm32-unknown-wasip3"
+    {
+        return Err(format!("{} does not select wasm32-wasip3", clang.display()));
+    }
+    sysroot.canonicalize().map_err(|e| e.to_string())
+}
+
+fn validate(selection: &Selection) -> Result<(), String> {
+    if selection.schema != 2 || selection.platform != platform()? {
+        return Err(
+            "WASI toolchain receipt has a different schema or host platform; run `zeo setup wasm`"
+                .into(),
+        );
+    }
+    for (name, item) in [
+        ("SDK", &selection.sdk),
+        ("component linker", &selection.linker),
+        ("Wasmtime", &selection.runtime),
+        ("wasm-tools", &selection.validator),
+    ] {
+        if !item.path.is_file()
+            || digest(&item.path)? != item.sha256
+            || version(&item.path)? != item.version
+        {
+            return Err(format!(
+                "{name} differs from the recorded installation at {}; run `zeo setup wasm`",
+                item.path.display()
+            ));
+        }
+    }
+    if sdk_sysroot(&selection.sdk.path)? != selection.sysroot {
+        return Err("WASI SDK sysroot has changed; run `zeo setup wasm`".into());
+    }
+    if selection.sysroot_files.len() != 2
+        || selection.sysroot_files.iter().any(|file| {
+            !file.path.starts_with(&selection.sysroot)
+                || digest(&file.path).ok().as_deref() != Some(&file.sha256)
+        })
+    {
+        return Err("WASI Preview 3 sysroot files differ from the recorded installation; run `zeo setup wasm`".into());
+    }
+    if !selection.runtime.version.contains(RUNTIME_VERSION)
+        || !selection.validator.version.contains(VALIDATOR_VERSION)
+    {
+        return Err("WASI runtime or validator version differs from the tested releases".into());
+    }
+    if selection.source == "managed" {
+        for (name, item, asset) in [
+            ("SDK", &selection.sdk, ASSETS[0]),
+            ("component linker", &selection.linker, ASSETS[0]),
+            ("Wasmtime", &selection.runtime, ASSETS[1]),
+            ("wasm-tools", &selection.validator, ASSETS[2]),
+        ] {
+            if item.archive_sha256.as_deref() != Some(asset.sha256) {
+                return Err(format!(
+                    "managed {name} archive identity differs from the pinned release"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn selected() -> Result<Selection, String> {
+    let path = root()?.join("selection.json");
+    let bytes = fs::read(&path).map_err(|_| {
+        format!(
+            "WASI toolchain is missing; run `zeo setup wasm` (receipt: {})",
+            path.display()
+        )
+    })?;
+    let selection: Selection = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("invalid WASI toolchain receipt: {e}; run `zeo setup wasm`"))?;
+    validate(&selection)?;
+    Ok(selection)
+}
+
+fn write_selection(selection: &Selection) -> Result<(), String> {
+    let directory = root()?;
+    fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+    let temporary = directory.join(format!("selection-{}.json", std::process::id()));
+    fs::write(
+        &temporary,
+        serde_json::to_vec_pretty(selection).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    fs::rename(&temporary, directory.join("selection.json")).map_err(|e| e.to_string())
+}
+
+fn managed_setup() -> Result<Selection, String> {
+    let directory = root()?;
+    if directory.join("selection.json").is_file() {
+        match selected() {
+            Ok(selection) => return Ok(selection),
+            Err(reason) => eprintln!("Existing WASI installation needs repair: {reason}"),
+        }
+    }
+    fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_nanos();
+    let installation = directory.join(format!("installation-{}-{nonce}", std::process::id()));
+    fs::create_dir_all(&installation).map_err(|e| e.to_string())?;
+    let mut tools = Vec::new();
+    for &asset in ASSETS {
+        let install = installation.join(asset.name);
+        let executable = {
+            let archive = installation.join(format!("{}.download", asset.name));
+            println!(
+                "Downloading {} ({:.1} MiB)...",
+                asset.name,
+                asset.bytes as f64 / 1_048_576.0
+            );
+            download(asset, &archive)?;
+            fs::create_dir_all(&install).map_err(|e| e.to_string())?;
+            let status = Command::new("tar")
+                .arg("-xf")
+                .arg(&archive)
+                .arg("-C")
+                .arg(&install)
+                .status()
+                .map_err(|e| format!("cannot extract {} (install tar): {e}", asset.name))?;
+            if !status.success() {
+                return Err(format!("cannot extract {}", asset.name));
+            }
+            let path = find_file(&install, asset.executable)?;
+            let _ = fs::remove_file(&archive);
+            path
+        };
+        tools.push(tool(executable, Some(asset.sha256.to_owned()))?);
+    }
+    let sdk = tools.remove(0);
+    let sysroot = sdk_sysroot(&sdk.path)?;
+    let linker = sdk_linker(&sdk.path, sdk.archive_sha256.clone())?;
+    let sysroot_files = sdk_files(&sysroot)?;
+    let selection = Selection {
+        schema: 2,
+        platform: platform()?.into(),
+        sdk,
+        linker,
+        runtime: tools.remove(0),
+        validator: tools.remove(0),
+        sysroot,
+        sysroot_files,
+        source: "managed".into(),
+    };
+    validate(&selection)?;
+    write_selection(&selection)?;
+    Ok(selection)
+}
+
+fn system_setup(args: &[OsString]) -> Result<Selection, String> {
+    let mut sdk = None;
+    let mut runtime = None;
+    let mut validator = None;
+    let mut index = 0;
+    while index < args.len() {
+        let value = args
+            .get(index + 1)
+            .ok_or("system override needs --sdk-dir DIR --runtime FILE --validator FILE")?;
+        match args[index].to_str() {
+            Some("--sdk-dir") => sdk = Some(PathBuf::from(value)),
+            Some("--runtime") => runtime = Some(PathBuf::from(value)),
+            Some("--validator") => validator = Some(PathBuf::from(value)),
+            _ => {
+                return Err(
+                    "usage: zeo setup wasm [--sdk-dir DIR --runtime FILE --validator FILE]".into(),
+                );
+            }
+        }
+        index += 2;
+    }
+    let sdk = sdk.ok_or("system override needs --sdk-dir DIR")?;
+    let executable = find_file(&sdk, ASSETS[0].executable)?;
+    let sdk = tool(executable, None)?;
+    let runtime = tool(runtime.ok_or("system override needs --runtime FILE")?, None)?;
+    let validator = tool(
+        validator.ok_or("system override needs --validator FILE")?,
+        None,
+    )?;
+    if !runtime.version.starts_with("wasmtime ") || !validator.version.starts_with("wasm-tools ") {
+        return Err("system override must use Wasmtime and wasm-tools executables".into());
+    }
+    let sysroot = sdk_sysroot(&sdk.path)?;
+    let linker = sdk_linker(&sdk.path, None)?;
+    let sysroot_files = sdk_files(&sysroot)?;
+    let selection = Selection {
+        schema: 2,
+        platform: platform()?.into(),
+        sdk,
+        linker,
+        runtime,
+        validator,
+        sysroot,
+        sysroot_files,
+        source: "system override".into(),
+    };
+    validate(&selection)?;
+    write_selection(&selection)?;
+    Ok(selection)
+}
+
+pub(crate) fn run(command: &str, args: &[OsString]) -> Result<(), String> {
+    if args.first().is_none_or(|arg| arg != "wasm") {
+        return Err(format!("usage: zeo {command} wasm"));
+    }
+    platform()?;
+    let selection = match command {
+        "setup" => {
+            if args.len() == 1 {
+                managed_setup()?
+            } else {
+                system_setup(&args[1..])?
+            }
+        }
+        "doctor" if args.len() == 1 => selected()?,
+        _ => return Err(format!("usage: zeo {command} wasm")),
+    };
+    println!(
+        "WASI component tools ({}, {}):",
+        selection.platform, selection.source
+    );
+    for (name, tool) in [
+        ("SDK", &selection.sdk),
+        ("linker", &selection.linker),
+        ("runtime", &selection.runtime),
+        ("validator", &selection.validator),
+    ] {
+        println!("  {name}: {} [{}]", tool.version, tool.path.display());
+    }
+    println!("  sysroot: {}", selection.sysroot.display());
+    println!("  receipt: {}", root()?.join("selection.json").display());
+    Ok(())
+}

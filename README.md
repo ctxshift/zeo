@@ -404,6 +404,16 @@ world = "wasi:cli/command@0.3.0"
 ```
 
 `zeo check` applies 32-bit pointer and no-shared-atomics target semantics.
+Run `zeo setup wasm` once to download the pinned WASI SDK 34.0, Wasmtime
+49.0.1, and wasm-tools 1.259.0 releases. The installer checks each archive's
+size and SHA-256 before extraction and records the installed compiler, component
+linker, runtime, validator, and Preview 3 sysroot files. `zeo doctor wasm`
+checks the receipt and installed files locally. Set `ZEO_WASM_TOOLCHAIN_DIR`
+to choose a shared cache directory. For a preinstalled copy of the tested
+releases, run `zeo setup wasm --sdk-dir DIR --runtime FILE --validator FILE`;
+all three paths are required and their hashes are recorded. Build and run
+commands never download tools implicitly.
+
 `zeo build --platform wasm32-wasip3` validates the selection and currently
 reports that component code generation is pending; a successful WebAssembly
 artifact is not yet available.

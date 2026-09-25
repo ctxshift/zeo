@@ -40,6 +40,7 @@ mod test_runner;
 mod text;
 mod toolchain;
 mod toolchain_env;
+mod wasm_toolchain;
 
 use std::path::PathBuf;
 
