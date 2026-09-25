@@ -18,6 +18,7 @@ struct Record {
 #[derive(Clone)]
 struct Variant {
     name: String,
+    wit_name: String,
     wit_id: wit_parser::TypeId,
     cases: Vec<(String, Option<String>)>,
     import_c: String,
@@ -311,6 +312,7 @@ fn variant_binding(
     let c = format!("{prefix}_{}_t", names(name)?.1);
     Ok(Some(Variant {
         name: format!("{}{}", pascal(&owner)?, pascal(name)?),
+        wit_name: name.to_owned(),
         wit_id: id,
         cases,
         import_c: c.clone(),
@@ -755,6 +757,9 @@ fn generated_source(
         }
     }
     for variant in variants {
+        if variant_exports_resource(variant, resources) {
+            continue;
+        }
         source.push_str(&format!("pub enum {} {{ ", variant.name));
         for (name, payload) in &variant.cases {
             source.push_str(&pascal(name).unwrap());
@@ -1133,6 +1138,14 @@ fn variant_owns_resource(variant: &Variant, resources: &[Resource]) -> bool {
     })
 }
 
+fn variant_exports_resource(variant: &Variant, resources: &[Resource]) -> bool {
+    variant.cases.iter().any(|(_, payload)| {
+        resources
+            .iter()
+            .any(|resource| payload.as_deref() == Some(resource.name.as_str()) && resource.exported)
+    })
+}
+
 fn raw_variant_name(variant: &Variant) -> String {
     format!("{}Raw", variant.name)
 }
@@ -1371,7 +1384,12 @@ fn variant_to_c(
     for (index, (name, payload)) in variant.cases.iter().enumerate() {
         if let Some(payload) = payload {
             if let Some((resource, _)) = resource(bindings, payload) {
-                source.push_str(&format!("  if ({zeo}.tag == {index}) {output}.val.{name} = ({}){{{zeo}.payload.v{index}.f0}};\n", resource.import_c));
+                if export && resource.exported {
+                    let stem = resource.drop_c.strip_suffix("_drop_own").unwrap();
+                    source.push_str(&format!("  if ({zeo}.tag == {index}) {{ {stem}_t* rep = malloc(sizeof(*rep)); if (!rep) abort(); rep->value = {zeo}.payload.v{index}.f0; rep->transferred = false; {output}.val.{name} = {stem}_new(rep); }}\n"));
+                } else {
+                    source.push_str(&format!("  if ({zeo}.tag == {index}) {output}.val.{name} = ({}){{{zeo}.payload.v{index}.f0}};\n", resource.import_c));
+                }
             } else if c_type(payload) == "void" {
                 source.push_str(&format!("  if ({zeo}.tag == {index}) memcpy(&{output}.val.{name}, &{zeo}.payload.v{index}.f0, sizeof({output}.val.{name}));\n"));
             } else {
@@ -1390,6 +1408,7 @@ fn variant_from_c(
     zeo_ty: &str,
     input: &str,
     output: &str,
+    export: bool,
 ) -> String {
     let mut source = format!(
         "  if ({input}.tag >= {}) abort();\n  {zeo_ty} {output} = {{0}}; {output}.tag = {input}.tag;\n",
@@ -1397,8 +1416,13 @@ fn variant_from_c(
     );
     for (index, (name, payload)) in variant.cases.iter().enumerate() {
         if let Some(payload) = payload {
-            if resource(bindings, payload).is_some() {
-                source.push_str(&format!("  if ({input}.tag == {index}) {output}.payload.v{index}.f0 = {input}.val.{name}.__handle;\n"));
+            if let Some((resource, _)) = resource(bindings, payload) {
+                if export && resource.exported {
+                    let stem = resource.drop_c.strip_suffix("_drop_own").unwrap();
+                    source.push_str(&format!("  if ({input}.tag == {index}) {{ {stem}_t* rep = {stem}_rep({input}.val.{name}); if (!rep) abort(); {output}.payload.v{index}.f0 = rep->value; rep->transferred = true; {}({input}.val.{name}); }}\n", resource.drop_c));
+                } else {
+                    source.push_str(&format!("  if ({input}.tag == {index}) {output}.payload.v{index}.f0 = {input}.val.{name}.__handle;\n"));
+                }
             } else if c_type(payload) == "void" {
                 source.push_str(&format!("  if ({input}.tag == {index}) memcpy(&{output}.payload.v{index}.f0, &{input}.val.{name}, sizeof({input}.val.{name}));\n"));
             } else {
@@ -1681,6 +1705,7 @@ fn import_bridge(
             &types[&raw_result],
             "c_ret",
             "result",
+            false,
         ));
         source.push_str("  return result;\n");
     } else if let Some(record) = record(bindings, &function.result) {
@@ -1822,6 +1847,7 @@ fn export_bridge(
                 &types[name],
                 &format!("(*p{index})"),
                 &format!("z{index}"),
+                true,
             ));
             arguments.push(format!("z{index}"));
         } else if let Some(record) = record(bindings, name)
@@ -2125,18 +2151,82 @@ pub(crate) fn export_adapters(
         types.insert(record.name.clone(), c_name);
     }
     for variant in &bindings.variants {
+        let exported_resource = variant_exports_resource(variant, &bindings.resources);
         let Some(definition) = program.types.definitions.iter().find(|definition| {
             definition.name.rsplit("::").next() == Some(variant.name.as_str())
                 && matches!(
                     &definition.shape,
                     crate::aggregate::Shape::Enumeration { .. }
                 )
+                && (!exported_resource
+                    || definition.name == format!("{}::{}", project.entry, variant.name))
         }) else {
+            if exported_resource {
+                let (path, contents, offset) = bindings.wit_location(&variant.wit_name);
+                return Err(diagnostics::Failure::source(
+                    syntax::Diagnostic::new(
+                        offset,
+                        format!(
+                            "WIT variant `{}` with an exported resource requires root-module `pub enum {}`",
+                            variant.wit_name, variant.name
+                        ),
+                    ),
+                    Path::new(path),
+                    contents,
+                ));
+            }
             continue;
         };
+        if exported_resource {
+            let crate::aggregate::Shape::Enumeration { variants, .. } = &definition.shape else {
+                unreachable!()
+            };
+            let valid = variants.len() == variant.cases.len()
+                && variants
+                    .iter()
+                    .zip(&variant.cases)
+                    .all(|(actual, (name, payload))| {
+                        let actual_payload = actual.payload.map(|ty| {
+                            let inner = if let check::Type::Aggregate(key) = ty {
+                                match program.types.get(key) {
+                                    crate::aggregate::Shape::Tuple(elements)
+                                        if elements.len() == 1 =>
+                                    {
+                                        elements[0]
+                                    }
+                                    _ => ty,
+                                }
+                            } else {
+                                ty
+                            };
+                            program
+                                .types
+                                .name(inner)
+                                .rsplit("::")
+                                .next()
+                                .unwrap()
+                                .to_owned()
+                        });
+                        actual.name == pascal(name).unwrap() && actual_payload == *payload
+                    });
+            if !valid {
+                let (path, contents, offset) = bindings.wit_location(&variant.wit_name);
+                return Err(diagnostics::Failure::source(
+                    syntax::Diagnostic::new(
+                        offset,
+                        format!(
+                            "root-module enum `{}` must match WIT variant `{}` cases and payloads",
+                            variant.name, variant.wit_name
+                        ),
+                    ),
+                    Path::new(path),
+                    contents,
+                ));
+            }
+        }
         types.insert(variant.name.clone(), definition.key.c_name());
         zeo_values.push(check::Type::Aggregate(definition.key));
-        if variant_owns_resource(variant, &bindings.resources) {
+        if variant_owns_resource(variant, &bindings.resources) && !exported_resource {
             let raw_name = raw_variant_name(variant);
             let raw = program
                 .types
