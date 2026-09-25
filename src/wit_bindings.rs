@@ -3,7 +3,7 @@
 
 use crate::{c, check, diagnostics, fingerprint, packages, project, syntax, wit};
 use std::path::{Path, PathBuf};
-use wit_parser::{FunctionKind, Type, TypeDefKind, WorldItem, WorldKey};
+use wit_parser::{FunctionKind, Type, TypeDefKind, TypeOwner, WorldItem, WorldKey};
 
 #[derive(Clone)]
 struct Record {
@@ -98,112 +98,199 @@ fn scalar(ty: Type) -> Result<&'static str, String> {
     })
 }
 
+fn canonical_type(
+    resolved: &wit::Resolved,
+    mut id: wit_parser::TypeId,
+) -> Result<wit_parser::TypeId, String> {
+    for _ in 0..resolved.resolve.types.len() {
+        if let TypeDefKind::Type(Type::Id(inner)) = resolved.resolve.types[id].kind {
+            id = inner;
+        } else {
+            return Ok(id);
+        }
+    }
+    Err("cyclic WIT type alias".into())
+}
+
+fn owner_names(
+    resolved: &wit::Resolved,
+    id: wit_parser::TypeId,
+) -> Result<(String, String), String> {
+    match resolved.resolve.types[id].owner {
+        TypeOwner::Interface(interface_id) => {
+            let interface = &resolved.resolve.interfaces[interface_id];
+            let name = interface
+                .name
+                .as_deref()
+                .ok_or("inline WIT interfaces are not supported yet")?;
+            let package = &resolved.resolve.packages
+                [interface.package.ok_or("WIT interface has no package")?]
+            .name;
+            Ok((
+                name.to_owned(),
+                format!(
+                    "{}_{}_{}",
+                    names(&package.namespace)?.1,
+                    names(&package.name)?.1,
+                    names(name)?.1
+                ),
+            ))
+        }
+        TypeOwner::World(world_id) => {
+            let world = &resolved.resolve.worlds[world_id];
+            Ok((world.name.clone(), names(&world.name)?.1))
+        }
+        TypeOwner::None => Err("anonymous WIT aggregate has no binding owner".into()),
+    }
+}
+
+fn record_field_type(resolved: &wit::Resolved, ty: Type) -> Result<String, String> {
+    if let Type::Id(id) = ty {
+        let id = canonical_type(resolved, id)?;
+        if matches!(resolved.resolve.types[id].kind, TypeDefKind::Record(_)) {
+            let name = resolved.resolve.types[id]
+                .name
+                .as_deref()
+                .ok_or("anonymous WIT record needs a named binding")?;
+            let (owner, _) = owner_names(resolved, id)?;
+            return Ok(format!("{}{}", pascal(&owner)?, pascal(name)?));
+        }
+    }
+    scalar(ty).map(str::to_owned)
+}
+
+fn record_binding(
+    resolved: &wit::Resolved,
+    id: wit_parser::TypeId,
+) -> Result<Option<Record>, String> {
+    let id = canonical_type(resolved, id)?;
+    let definition = &resolved.resolve.types[id];
+    let TypeDefKind::Record(record) = &definition.kind else {
+        return Ok(None);
+    };
+    let name = definition
+        .name
+        .as_deref()
+        .ok_or("anonymous WIT record needs a named binding")?;
+    let (owner, prefix) = owner_names(resolved, id)?;
+    let fields = record
+        .fields
+        .iter()
+        .map(|field| {
+            Ok((
+                names(&field.name)?.0,
+                record_field_type(resolved, field.ty)?,
+            ))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let c = format!("{prefix}_{}_t", names(name)?.1);
+    Ok(Some(Record {
+        name: format!("{}{}", pascal(&owner)?, pascal(name)?),
+        wit_name: name.to_owned(),
+        wit_id: id,
+        fields,
+        import_c: c.clone(),
+        export_c: format!("exports_{c}"),
+    }))
+}
+
 fn records(resolved: &wit::Resolved) -> Result<Vec<Record>, String> {
     let world = &resolved.resolve.worlds[resolved.world_id];
     let mut records = Vec::new();
     for item in world.imports.values().chain(world.exports.values()) {
-        let WorldItem::Interface { id, .. } = item else {
-            continue;
+        let types: Vec<_> = match item {
+            WorldItem::Interface { id, .. } => resolved.resolve.interfaces[*id]
+                .types
+                .values()
+                .copied()
+                .collect(),
+            WorldItem::Type { id, .. } => vec![*id],
+            WorldItem::Function(_) => Vec::new(),
         };
-        let interface = &resolved.resolve.interfaces[*id];
-        let interface_name = interface
-            .name
-            .as_deref()
-            .ok_or("inline WIT interfaces are not supported yet")?;
-        let package = &resolved.resolve.packages
-            [interface.package.ok_or("WIT interface has no package")?]
-        .name;
-        let c_prefix = format!(
-            "{}_{}_{}",
-            names(&package.namespace)?.1,
-            names(&package.name)?.1,
-            names(interface_name)?.1
-        );
-        for (name, &wit_id) in &interface.types {
-            if records
-                .iter()
-                .any(|record: &Record| record.wit_id == wit_id)
-            {
-                continue;
+        for id in types {
+            if let Some(mut record) = record_binding(resolved, id)? {
+                if let Some(existing) = records
+                    .iter_mut()
+                    .find(|existing: &&mut Record| existing.wit_id == record.wit_id)
+                {
+                    if matches!(item, WorldItem::Type { .. }) {
+                        existing.export_c = existing.import_c.clone();
+                    }
+                } else {
+                    if matches!(item, WorldItem::Type { .. }) {
+                        record.export_c = record.import_c.clone();
+                    }
+                    records.push(record);
+                }
             }
-            let definition = &resolved.resolve.types[wit_id];
-            let TypeDefKind::Record(record) = &definition.kind else {
-                continue;
-            };
-            let fields = record
-                .fields
-                .iter()
-                .map(|field| Ok((names(&field.name)?.0, scalar(field.ty)?.to_owned())))
-                .collect::<Result<Vec<_>, String>>()?;
-            let zeo_name = format!("{}{}", pascal(interface_name)?, pascal(name)?);
-            let c = format!(
-                "{c_prefix}_{}{}_t",
-                names(&definition.name.clone().unwrap_or_default())?.1,
-                ""
-            );
-            records.push(Record {
-                name: zeo_name,
-                wit_name: name.to_owned(),
-                wit_id,
-                fields,
-                import_c: c.clone(),
-                export_c: format!("exports_{c}"),
-            });
         }
     }
     Ok(records)
+}
+
+fn variant_binding(
+    resolved: &wit::Resolved,
+    id: wit_parser::TypeId,
+) -> Result<Option<Variant>, String> {
+    let id = canonical_type(resolved, id)?;
+    let definition = &resolved.resolve.types[id];
+    let TypeDefKind::Variant(variant) = &definition.kind else {
+        return Ok(None);
+    };
+    let name = definition
+        .name
+        .as_deref()
+        .ok_or("anonymous WIT variant needs a named binding")?;
+    let (owner, prefix) = owner_names(resolved, id)?;
+    let cases = variant
+        .cases
+        .iter()
+        .map(|case| {
+            Ok((
+                names(&case.name)?.0,
+                case.ty.map(scalar).transpose()?.map(str::to_owned),
+            ))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let c = format!("{prefix}_{}_t", names(name)?.1);
+    Ok(Some(Variant {
+        name: format!("{}{}", pascal(&owner)?, pascal(name)?),
+        wit_id: id,
+        cases,
+        import_c: c.clone(),
+        export_c: format!("exports_{c}"),
+    }))
 }
 
 fn variants(resolved: &wit::Resolved) -> Result<Vec<Variant>, String> {
     let world = &resolved.resolve.worlds[resolved.world_id];
     let mut variants = Vec::new();
     for item in world.imports.values().chain(world.exports.values()) {
-        let WorldItem::Interface { id, .. } = item else {
-            continue;
+        let types: Vec<_> = match item {
+            WorldItem::Interface { id, .. } => resolved.resolve.interfaces[*id]
+                .types
+                .values()
+                .copied()
+                .collect(),
+            WorldItem::Type { id, .. } => vec![*id],
+            WorldItem::Function(_) => Vec::new(),
         };
-        let interface = &resolved.resolve.interfaces[*id];
-        let interface_name = interface
-            .name
-            .as_deref()
-            .ok_or("inline WIT interfaces are not supported yet")?;
-        let package = &resolved.resolve.packages
-            [interface.package.ok_or("WIT interface has no package")?]
-        .name;
-        let c_prefix = format!(
-            "{}_{}_{}",
-            names(&package.namespace)?.1,
-            names(&package.name)?.1,
-            names(interface_name)?.1
-        );
-        for (name, &wit_id) in &interface.types {
-            if variants
-                .iter()
-                .any(|variant: &Variant| variant.wit_id == wit_id)
-            {
-                continue;
+        for id in types {
+            if let Some(mut variant) = variant_binding(resolved, id)? {
+                if let Some(existing) = variants
+                    .iter_mut()
+                    .find(|existing: &&mut Variant| existing.wit_id == variant.wit_id)
+                {
+                    if matches!(item, WorldItem::Type { .. }) {
+                        existing.export_c = existing.import_c.clone();
+                    }
+                } else {
+                    if matches!(item, WorldItem::Type { .. }) {
+                        variant.export_c = variant.import_c.clone();
+                    }
+                    variants.push(variant);
+                }
             }
-            let definition = &resolved.resolve.types[wit_id];
-            let TypeDefKind::Variant(variant) = &definition.kind else {
-                continue;
-            };
-            let cases = variant
-                .cases
-                .iter()
-                .map(|case| {
-                    Ok((
-                        names(&case.name)?.0,
-                        case.ty.map(scalar).transpose()?.map(str::to_owned),
-                    ))
-                })
-                .collect::<Result<Vec<_>, String>>()?;
-            let c = format!("{c_prefix}_{}_t", names(name)?.1);
-            variants.push(Variant {
-                name: format!("{}{}", pascal(interface_name)?, pascal(name)?),
-                wit_id,
-                cases,
-                import_c: c.clone(),
-                export_c: format!("exports_{c}"),
-            });
         }
     }
     Ok(variants)
@@ -225,6 +312,7 @@ fn value_type(
         .into());
     }
     if let Type::Id(id) = ty {
+        let id = canonical_type(resolved, id)?;
         if let TypeDefKind::List(Type::U8) = &resolved.resolve.types[id].kind {
             return Ok(if result {
                 "Buffer<'static>"
@@ -402,9 +490,7 @@ fn functions(
                     append(name, function, &zeo_prefix, &c_prefix, true)?;
                 }
             }
-            WorldItem::Type { .. } => {
-                return Err("WIT world type bindings need aggregate generation".into());
-            }
+            WorldItem::Type { .. } => {}
         }
     }
     Ok(result)

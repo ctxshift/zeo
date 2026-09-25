@@ -912,6 +912,92 @@ fn zeo_exports_a_record_interface_to_an_independent_c_component() {
 }
 
 #[test]
+fn world_type_aliases_round_trip_with_an_independent_c_component() {
+    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+        return;
+    };
+    let Some(tools) = installed_tools() else {
+        return;
+    };
+    let trial = Trial::new();
+    let manifest = trial.0.join("package.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        text.replace("wasi:cli/command@0.3.0", "demo:alias/app@0.1.0"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(trial.0.join("wit")).unwrap();
+    let shapes = "interface shapes { record pair { left: s32, right: s32 } record box { item: pair, extra: s32 } variant choice { no, number(s32) } }";
+    std::fs::write(trial.0.join("wit/api.wit"), format!("package demo:alias@0.1.0; {shapes} world app {{ use shapes.{{pair, box, choice}}; export inspect: func(value: pair) -> s32; export total: func(value: box) -> s32; export choose: func(value: choice) -> s32; }}")).unwrap();
+    trial.source("use wit; pub fn inspect(value: wit.ShapesPair) -> i32 { return value.left + value.right; } pub fn total(value: wit.ShapesBox) -> i32 { return value.item.left + value.item.right + value.extra; } pub fn choose(value: wit.ShapesChoice) -> i32 { match value { wit.ShapesChoice.No => { return 0; } wit.ShapesChoice.Number(number) => { return number; } } }");
+    let guest = trial.build("iteration");
+
+    let peer = trial.0.join("peer");
+    let wit = peer.join("wit");
+    let generated = peer.join("generated");
+    std::fs::create_dir_all(&wit).unwrap();
+    std::fs::create_dir_all(&generated).unwrap();
+    std::fs::write(wit.join("peer.wit"), format!("package demo:alias@0.1.0; {shapes} world consumer {{ use shapes.{{pair, box, choice}}; import inspect: func(value: pair) -> s32; import total: func(value: box) -> s32; import choose: func(value: choice) -> s32; export run: func() -> s32; }}")).unwrap();
+    let generation = Command::new(&tools.bindgen)
+        .arg("c")
+        .arg(&wit)
+        .args(["--world", "consumer", "--out-dir"])
+        .arg(&generated)
+        .output()
+        .unwrap();
+    assert!(
+        generation.status.success(),
+        "{}",
+        String::from_utf8_lossy(&generation.stderr)
+    );
+    std::fs::write(peer.join("peer.c"), "#include \"consumer.h\"\nint32_t exports_consumer_run(void) { consumer_pair_t value = {2, 3}; consumer_box_t box = { .item = {2, 3}, .extra = 37 }; consumer_choice_t choice = {0}; choice.tag = 1; choice.val.number = 37; return consumer_inspect(&value) + consumer_total(&box) + consumer_choose(&choice); }\n").unwrap();
+    let component = peer.join("peer.wasm");
+    let compile = Command::new(&tools.sdk)
+        .args(["--target=wasm32-wasip3", "-mexec-model=reactor"])
+        .arg(peer.join("peer.c"))
+        .arg(generated.join("consumer.c"))
+        .arg(generated.join("consumer_component_type.o"))
+        .arg("-I")
+        .arg(&generated)
+        .arg("-o")
+        .arg(&component)
+        .output()
+        .unwrap();
+    assert!(
+        compile.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let composed = trial.0.join("composed.wasm");
+    let composition = Command::new(composer)
+        .arg("plug")
+        .arg(&component)
+        .arg("--plug")
+        .arg(&guest)
+        .arg("-o")
+        .arg(&composed)
+        .output()
+        .unwrap();
+    assert!(
+        composition.status.success(),
+        "{}",
+        String::from_utf8_lossy(&composition.stderr)
+    );
+    let run = Command::new(&tools.runtime)
+        .args(["run", "--invoke", "run()"])
+        .arg(&composed)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8(run.stdout).unwrap().trim(), "84");
+}
+
+#[test]
 fn record_export_signature_mismatch_points_to_wit_contract() {
     let trial = Trial::new();
     let manifest = trial.0.join("package.toml");
