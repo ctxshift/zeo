@@ -417,9 +417,12 @@ commands never download tools implicitly.
 `zeo build --platform wasm32-wasip3` compiles a `wasi:cli/command@0.3.0`
 target to `build/app.wasm` by default. Zeo checks the component encoding,
 validates it with wasm-tools, and verifies the Preview 3 command export before
-publishing the artifact. The current backend accepts a synchronous integer
-`fn main() -> i32` without native assets. Floating point, threads, other WIT
-worlds, and the 0.3.1 feature set remain separate implementation steps.
+publishing the artifact. The current backend accepts a synchronous
+`fn main() -> i32` without native assets. Its guest conformance tests cover
+f32/f64 edge cases, wide integers, ownership and Result values, and checked
+panics on Windows and WSL. Shared atomics, native threads, and raw C
+imports/exports are unavailable on this target. Other WIT worlds and the
+0.3.1 feature set remain separate implementation steps.
 
 All profiles run the same compile-time semantic checks. Optimizations alone do
 not disable runtime safety checks. Set `runtime-checks = false` in any profile,

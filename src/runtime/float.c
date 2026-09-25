@@ -1,15 +1,19 @@
 
 #include <float.h>
-#include <fenv.h>
 #include <string.h>
 #include <math.h>
-#if !defined(__x86_64__) && !defined(_M_X64)
-#error "strict floating-point support is currently validated only for x86-64 targets"
+#if defined(__wasm32__) && defined(__wasi__)
+#define ZEO_WASI_FLOAT 1
+#elif defined(__x86_64__) || defined(_M_X64)
+#define ZEO_WASI_FLOAT 0
+#include <fenv.h>
+#include <xmmintrin.h>
+#else
+#error "strict floating-point support requires a validated x86-64 or WASI wasm32 target"
 #endif
 #if defined(__FAST_MATH__) || defined(_M_FP_FAST) || defined(_M_FP_CONTRACT) || (defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__ > 0)
 #error "strict floating-point support requires fast-math, finite-math-only, and implicit contraction to be disabled"
 #endif
-#include <xmmintrin.h>
 _Static_assert(FLT_RADIX == 2 && FLT_MANT_DIG == 24 && DBL_MANT_DIG == 53 &&
                FLT_MAX_EXP == 128 && DBL_MAX_EXP == 1024 &&
                FLT_MIN_EXP == -125 && DBL_MIN_EXP == -1021 &&
@@ -23,6 +27,10 @@ _Static_assert(FLT_RADIX == 2 && FLT_MANT_DIG == 24 && DBL_MANT_DIG == 53 &&
 #endif
 
 static void zeo_float_environment(void) {
+#if ZEO_WASI_FLOAT
+    /* WebAssembly defines nearest/even arithmetic and gradual underflow;
+       there is no mutable host floating-point control register to reset. */
+#else
     if (fesetenv(FE_DFL_ENV) != 0 || fesetround(FE_TONEAREST) != 0) {
         fputs("Zeo panic: strict floating-point environment unavailable\n", stderr);
         fflush(stderr);
@@ -30,6 +38,7 @@ static void zeo_float_environment(void) {
     }
     /* Mask exceptions, use nearest/even, and clear FTZ and DAZ. */
     _mm_setcsr(0x1f80);
+#endif
 }
 
 #define ZEO_FLOAT(BITS, TYPE, UINT, SIGN, EXPONENT, FRACTION, FMA) \

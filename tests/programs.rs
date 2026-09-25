@@ -3230,7 +3230,7 @@ fn rejects_c_targets_and_modes_without_strict_float_support() {
     for (prefix, expected) in [
         (
             "#include <stdio.h>\n#include <stdlib.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <limits.h>\n#include <float.h>\n#include <fenv.h>\n#include <string.h>\n#include <math.h>\n#include <xmmintrin.h>\n#undef __x86_64__\n#undef _M_X64\n",
-            "validated only for x86-64",
+            "validated x86-64 or WASI wasm32 target",
         ),
         ("#define __FAST_MATH__ 1\n", "requires fast-math"),
         ("#define _M_FP_FAST 1\n", "requires fast-math"),

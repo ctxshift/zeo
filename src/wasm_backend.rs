@@ -35,9 +35,6 @@ pub(crate) fn build(
             "WASI components do not support native threads; use target-aware task APIs".into(),
         );
     }
-    if units.iter().any(|unit| unit.floating) {
-        return Err("WASI floating-point lowering requires its target conformance checks".into());
-    }
     let tools = wasm_toolchain::selected()?;
     let directory = cache.root.join(format!(
         "wasm-work-{}-{}",
@@ -69,6 +66,8 @@ pub(crate) fn build(
         command
             .arg("--target=wasm32-wasip3")
             .arg("-std=c17")
+            .arg("-fno-fast-math")
+            .arg("-ffp-contract=off")
             .arg(optimization)
             .arg("-c")
             .arg(&source)
@@ -85,6 +84,7 @@ pub(crate) fn build(
     link.arg("--target=wasm32-wasip3")
         .arg(optimization)
         .args(&objects)
+        .arg("-lm")
         .arg("-o")
         .arg(&staged);
     run(&mut link, "component link")?;

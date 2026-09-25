@@ -1,12 +1,18 @@
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 struct Trial(PathBuf);
 
 impl Trial {
     fn new() -> Self {
-        let directory =
-            std::env::temp_dir().join(format!("zeo-wasi-component-test-{}", std::process::id()));
+        let directory = std::env::temp_dir().join(format!(
+            "zeo-wasi-component-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         std::fs::create_dir_all(directory.join("src/app")).unwrap();
         std::fs::write(
             directory.join("package.toml"),
@@ -19,6 +25,26 @@ impl Trial {
         .unwrap();
         Self(directory)
     }
+
+    fn source(&self, source: &str) {
+        std::fs::write(self.0.join("src/app/main.zeo"), source).unwrap();
+    }
+
+    fn build(&self, profile: &str) -> PathBuf {
+        let artifact = self.0.join(format!("build/{profile}.wasm"));
+        let built = Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .current_dir(&self.0)
+            .args(["build", "--profile", profile, "-o"])
+            .arg(&artifact)
+            .output()
+            .unwrap();
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        artifact
+    }
 }
 
 impl Drop for Trial {
@@ -27,8 +53,7 @@ impl Drop for Trial {
     }
 }
 
-#[test]
-fn builds_and_runs_a_preview_three_command_component() {
+fn installed_tools() -> Option<(String, String)> {
     let doctor = Command::new(env!("CARGO_BIN_EXE_zeo"))
         .args(["doctor", "wasm"])
         .output()
@@ -40,25 +65,8 @@ fn builds_and_runs_a_preview_three_command_component() {
             String::from_utf8_lossy(&doctor.stderr)
         );
         eprintln!("skipping installed WASI toolchain test; run `zeo setup wasm` to enable it");
-        return;
+        return None;
     }
-    let trial = Trial::new();
-    for _ in 0..2 {
-        let built = Command::new(env!("CARGO_BIN_EXE_zeo"))
-            .current_dir(&trial.0)
-            .arg("build")
-            .output()
-            .unwrap();
-        assert!(
-            built.status.success(),
-            "{}",
-            String::from_utf8_lossy(&built.stderr)
-        );
-    }
-    let artifact = trial.0.join("build/app.wasm");
-    let binary = std::fs::read(&artifact).unwrap();
-    assert!(binary.starts_with(b"\0asm\x0d\0\x01\0"));
-
     let receipt_path = if let Some(directory) = std::env::var_os("ZEO_WASM_TOOLCHAIN_DIR") {
         PathBuf::from(directory).join("selection.json")
     } else if cfg!(windows) {
@@ -72,9 +80,25 @@ fn builds_and_runs_a_preview_three_command_component() {
     };
     let receipt: serde_json::Value =
         serde_json::from_slice(&std::fs::read(receipt_path).unwrap()).unwrap();
-    let runtime = receipt["runtime"]["path"].as_str().unwrap();
-    let validator = receipt["validator"]["path"].as_str().unwrap();
-    let run = Command::new(runtime)
+    Some((
+        receipt["runtime"]["path"].as_str().unwrap().to_owned(),
+        receipt["validator"]["path"].as_str().unwrap().to_owned(),
+    ))
+}
+
+#[test]
+fn builds_and_runs_a_preview_three_command_component() {
+    let Some((runtime, validator)) = installed_tools() else {
+        return;
+    };
+    let trial = Trial::new();
+    for _ in 0..2 {
+        trial.build("iteration");
+    }
+    let artifact = trial.0.join("build/iteration.wasm");
+    let binary = std::fs::read(&artifact).unwrap();
+    assert!(binary.starts_with(b"\0asm\x0d\0\x01\0"));
+    let run = Command::new(&runtime)
         .arg("run")
         .arg(&artifact)
         .output()
@@ -84,7 +108,7 @@ fn builds_and_runs_a_preview_three_command_component() {
         "{}",
         String::from_utf8_lossy(&run.stderr)
     );
-    let wit = Command::new(validator)
+    let wit = Command::new(&validator)
         .args(["component", "wit"])
         .arg(&artifact)
         .output()
@@ -95,4 +119,126 @@ fn builds_and_runs_a_preview_three_command_component() {
             .unwrap()
             .contains("export wasi:cli/run@0.3.0;")
     );
+}
+
+#[test]
+fn wasm_guest_preserves_numeric_ownership_and_checked_failure_semantics() {
+    let Some((runtime, _)) = installed_tools() else {
+        return;
+    };
+    let trial = Trial::new();
+    trial.source(
+        r#"use std;
+fn main() -> i32 {
+    const tiny: f32 = 1.401298464324817e-45;
+    const zero: f32 = 0.0;
+    const a: f32 = 1.00000011920928955078125;
+    const b: f32 = 0.99999988079071044921875;
+    const tiny64: f64 = 4.9406564584124654e-324;
+    const max64: f64 = 1.7976931348623157e308;
+    const c: f64 = 1.0000000000000002220446049250313080847263336181640625;
+    const d: f64 = 0.9999999999999997779553950749686919152736663818359375;
+    const wide: u128 = 18446744073709551616;
+    if tiny <= zero || tiny * 0.5 != zero { return 1; }
+    if !std.num.signbit(-zero) || std.num.signbit(zero) { return 2; }
+    if std.num.fma(a, b, -1.0) != -1.4210854715202004e-14 { return 3; }
+    if tiny64 <= 0.0 || tiny64 * 0.5 != 0.0 { return 6; }
+    if !std.num.is_inf(max64 * 2.0) || !std.num.is_nan(0.0 / 0.0) { return 7; }
+    if std.num.fma(c, d, -1.0) != -4.930380657631324e-32 { return 8; }
+    if wide / 2 != 9223372036854775808 { return 4; }
+    if !std.num.is_ok(std.num.exact(u8, 255)) { return 5; }
+    return 0;
+}"#,
+    );
+    for profile in ["debug", "iteration", "shipping"] {
+        let artifact = trial.build(profile);
+        let run = Command::new(&runtime)
+            .arg("run")
+            .arg(&artifact)
+            .output()
+            .unwrap();
+        assert_eq!(
+            run.status.code(),
+            Some(0),
+            "{profile}: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+    trial.source(
+        r#"use std;
+resource struct Handle { id: i32 }
+fn release(handle: Handle) -> void { unsafe { std.ownership.assume_released(move handle); } }
+fn compute() -> Result<i32, i32> {
+    const handle = new Handle { id: 42 };
+    const answer = handle.id;
+    release(move handle);
+    return Result.Ok(answer);
+}
+fn main() -> i32 {
+    match compute() {
+        Result.Ok(value) => { return value - 42; }
+        Result.Err(_) => { return 1; }
+    }
+}"#,
+    );
+    let artifact = trial.build("iteration");
+    let run = Command::new(&runtime)
+        .arg("run")
+        .arg(&artifact)
+        .output()
+        .unwrap();
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    trial.source("fn divide(a: i32, b: i32) -> i32 { return a / b; } fn main() -> i32 { return divide(1, 0); }");
+    let artifact = trial.build("iteration");
+    let run = Command::new(&runtime)
+        .arg("run")
+        .arg(&artifact)
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(101));
+    assert!(String::from_utf8_lossy(&run.stderr).contains("Zeo panic: division by zero"));
+
+    trial.source("fn at(index: usize) -> i32 { const values = [1, 2]; return values[index]; } fn main() -> i32 { return at(2); }");
+    let artifact = trial.build("iteration");
+    let run = Command::new(&runtime)
+        .arg("run")
+        .arg(&artifact)
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(101));
+    assert!(String::from_utf8_lossy(&run.stderr).contains("Zeo panic: array index out of bounds"));
+}
+
+#[test]
+fn wasm_target_rejects_host_ffi_and_shared_atomics_before_linking() {
+    let trial = Trial::new();
+    for (source, expected) in [
+        (
+            "extern C fn answer() -> i32; fn main() -> i32 { return 0; }",
+            "raw C import/export declarations are unavailable",
+        ),
+        (
+            "use std; static VALUE: AtomicI32 = std.atomic.i32(42); fn main() -> i32 { return std.atomic.load(&VALUE); }",
+            "target does not provide declared lock-free 32-bit atomics",
+        ),
+    ] {
+        trial.source(source);
+        let check = Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .current_dir(&trial.0)
+            .args(["check", "package.toml", "--target", "app"])
+            .output()
+            .unwrap();
+        assert!(!check.status.success());
+        assert!(
+            String::from_utf8_lossy(&check.stderr).contains(expected),
+            "{}",
+            String::from_utf8_lossy(&check.stderr)
+        );
+    }
 }
