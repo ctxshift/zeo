@@ -111,6 +111,14 @@ dynamic child counts, and fallible executor admission are separate capabilities.
 The bootstrap compiler
 lowers this helper directly; no generic async-library ABI is implied.
 
+The hosted `std.reactor` loop provides wakeable timers and TCP operations for
+these tasks. A pending operation yields to the loop instead of repeatedly
+polling a native handle. Cancelling an operation with a borrowed buffer requests
+native cancellation and keeps its task frame alive until native completion is
+observed; only then may the caller reuse or release the buffer. The independent
+stdlib consumer exercises timers, a three-task scope, TCP exchange, and
+cancellation on Windows x64 and Linux x64.
+
 On Windows x64, Zeo links executables with an 8 MiB stack reserve so a bounded
 server can keep dozens of caller-owned task frames live. This reserves virtual
 address space; committed stack pages still grow on demand. Large scopes still
