@@ -1,8 +1,11 @@
 # WASI component developer experience (proposal)
 
-Status: proposed, 2026-09-25. This is a product and implementation plan, not a
-claim that Zeo can produce WebAssembly today. The [WASI 0.3 research
+Status: approved direction, 2026-09-25. This is a product and implementation
+plan, not a claim that Zeo can produce WebAssembly today. The [WASI 0.3 research
 note](research/wasi-03-landscape.md) cites the current specifications and tools.
+Compiler, component tooling, and developer-loop work is tracked in this
+repository; target-aware Core, std, and HTTP backends are tracked in the
+companion `zeo-stdlib` repository.
 
 ## Product boundary
 
@@ -152,7 +155,7 @@ throughput against a frozen equivalent C or Rust component. Set numeric budgets
 from that baseline; do not call the abstraction cost-free from C output alone.
 Run project tests in the guest, plus separate host-only tests for portable Core.
 
-## Decisions to confirm before implementation tickets
+## Approved delivery defaults
 
 1. Default new projects to exact WASI 0.3.1 after Stage 4 passes; offer 0.3.0
    as an explicit compatibility selection. Before Stage 4, default to the
