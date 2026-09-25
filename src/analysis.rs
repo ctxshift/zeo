@@ -242,7 +242,7 @@ impl Session {
                     .unwrap_or(Path::new("."))
                     .join(".zeo-packages")
             });
-            let graph = crate::packages::Graph::load(input, &cache, false, false)?;
+            let mut graph = crate::packages::Graph::load(input, &cache, false, false)?;
             let manifest = &graph.packages[&graph.root].manifest;
             if graph
                 .packages
@@ -254,9 +254,14 @@ impl Session {
             let selected = if self.module.is_some() {
                 None
             } else {
-                Some(manifest.target(self.target.as_deref())?)
+                Some(manifest.target(self.target.as_deref())?.clone())
             };
-            let module = match (self.module.as_deref(), selected) {
+            if let Some(selected) = selected.as_ref()
+                && selected.kind == crate::config::ArtifactKind::Component
+            {
+                crate::wit_bindings::prepare(&mut graph, selected.world.as_deref().unwrap())?;
+            }
+            let module = match (self.module.as_deref(), selected.as_ref()) {
                 (Some(module), _) => module,
                 (_, Some(selected)) => &selected.root_module,
                 _ => unreachable!(),
@@ -264,7 +269,7 @@ impl Session {
             let (mut project, diagnostics) =
                 Project::capture_target_with(&graph, module, provider, true);
             project.settings = self.settings.clone();
-            if let Some(selected) = selected {
+            if let Some(selected) = selected.as_ref() {
                 project.kind = selected.kind;
                 project.settings.select_target(selected, false, false)?;
                 if selected.kind == crate::config::ArtifactKind::Component {

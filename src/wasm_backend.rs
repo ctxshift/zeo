@@ -1,4 +1,4 @@
-use crate::{Scratch, c, cache, config, wasm_toolchain};
+use crate::{Scratch, c, cache, config, wasm_toolchain, wit_bindings};
 use std::path::Path;
 use std::process::Command;
 
@@ -24,10 +24,11 @@ pub(crate) fn build(
     world: &str,
     cache: &cache::Cache,
     regenerate: &impl Fn(&str) -> Result<String, String>,
+    bindings: Option<(&wit_bindings::Prepared, &str)>,
 ) -> Result<(), String> {
-    if world != "wasi:cli/command@0.3.0" {
+    if world != "wasi:cli/command@0.3.0" && bindings.is_none() {
         return Err(format!(
-            "WASI component backend currently supports wasi:cli/command@0.3.0; selected {world} requires WIT bindings or the 0.3.1 conformance gate"
+            "selected WIT world {world} has no generated bindings"
         ));
     }
     if units.iter().any(|unit| unit.threads) {
@@ -79,10 +80,58 @@ pub(crate) fn build(
         run(&mut command, "C compilation")?;
         objects.push(object);
     }
+    if let Some((bindings, adapters)) = bindings {
+        let generated = directory.join("wit-bindgen");
+        std::fs::create_dir(&generated).map_err(|error| error.to_string())?;
+        run(
+            Command::new(&tools.bindgen.path)
+                .arg("c")
+                .arg(&bindings.wit_directory)
+                .arg("--world")
+                .arg(&bindings.world)
+                .arg("--out-dir")
+                .arg(&generated),
+            "WIT C binding generation",
+        )?;
+        let adapter_source = directory.join("zeo-wit-exports.c");
+        std::fs::write(&adapter_source, adapters).map_err(|error| error.to_string())?;
+        let mut sources = vec![adapter_source];
+        let mut metadata = Vec::new();
+        for item in std::fs::read_dir(&generated).map_err(|error| error.to_string())? {
+            let path = item.map_err(|error| error.to_string())?.path();
+            match path.extension().and_then(|extension| extension.to_str()) {
+                Some("c") => sources.push(path),
+                Some("o") => metadata.push(path),
+                _ => {}
+            }
+        }
+        if sources.len() < 2 || metadata.len() != 1 {
+            return Err("wit-bindgen did not produce a C adapter and component type object".into());
+        }
+        for (index, source) in sources.iter().enumerate() {
+            let object = directory.join(format!("wit-{index}.o"));
+            run(
+                Command::new(&tools.sdk.path)
+                    .arg("--target=wasm32-wasip3")
+                    .arg("-std=c17")
+                    .arg("-fno-fast-math")
+                    .arg("-ffp-contract=off")
+                    .arg(optimization)
+                    .arg("-c")
+                    .arg(source)
+                    .arg("-o")
+                    .arg(&object),
+                "WIT adapter compilation",
+            )?;
+            objects.push(object);
+        }
+        objects.extend(metadata);
+    }
     let staged = directory.join("component.wasm");
     let mut link = Command::new(&tools.sdk.path);
     link.arg("--target=wasm32-wasip3")
         .arg(optimization)
+        .args(bindings.is_some().then_some("-mexec-model=reactor"))
         .args(&objects)
         .arg("-lm")
         .arg("-o")
@@ -108,7 +157,9 @@ pub(crate) fn build(
         "WIT inspection",
     )?;
     let wit = String::from_utf8_lossy(&wit.stdout);
-    if !wit.contains("export wasi:cli/run@0.3.0;") || wit.contains("wasi:cli/run@0.2") {
+    if world == "wasi:cli/command@0.3.0"
+        && (!wit.contains("export wasi:cli/run@0.3.0;") || wit.contains("wasi:cli/run@0.2"))
+    {
         return Err(format!(
             "component does not implement {world} with a Preview 3 command export; inspected WIT:\n{wit}"
         ));

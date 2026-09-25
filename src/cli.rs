@@ -1,7 +1,7 @@
 use crate::{
     build_steps, c, cache, check, comptime, config, diagnostics, formatter, init, metrics,
     package_fetch, packages, project, run_command, source_tools, test_runner, toolchain_env,
-    wasm_backend, wasm_toolchain, wit,
+    wasm_backend, wasm_toolchain, wit, wit_bindings,
 };
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -75,7 +75,7 @@ fn command_help(command: &str) -> &'static str {
             "zeo env powershell\n\nPrint a PowerShell command that loads the installed x64 MSVC toolchain into the current shell. Run it once with: Invoke-Expression (& zeo env powershell)"
         }
         "setup" => {
-            "zeo setup wasm [--sdk-dir DIR --runtime FILE --validator FILE]\n\nDownload and verify pinned WASI SDK, Wasmtime, and wasm-tools releases into a shared cache. Run once; builds stay offline. Specify all three paths to record an explicit system installation instead. Set ZEO_WASM_TOOLCHAIN_DIR to choose a cache directory."
+            "zeo setup wasm [--sdk-dir DIR --runtime FILE --validator FILE --bindgen FILE]\n\nDownload and verify pinned WASI SDK, Wasmtime, wasm-tools, and wit-bindgen releases into a shared cache. Run once; builds stay offline. Specify all four paths to record an explicit system installation instead. Set ZEO_WASM_TOOLCHAIN_DIR to choose a cache directory."
         }
         "doctor" => {
             "zeo doctor wasm\n\nVerify the installed WASI toolchain receipt, tool versions, hashes, and wasm32-wasip3 sysroot without network access."
@@ -498,6 +498,7 @@ fn run() -> Result<(), diagnostics::Failure> {
     };
     let load_phase = metrics::phase("load");
     let mut prepared = None;
+    let mut component_bindings = None;
     let mut plain_project = None;
     let mut native_sources = Vec::new();
     let mut native_assets = Vec::new();
@@ -541,8 +542,12 @@ fn run() -> Result<(), diagnostics::Failure> {
             let explicit_atomics = args.iter().any(|arg| arg == "--target-atomics");
             comptime.select_target(selected, explicit_pointer_bits, explicit_atomics)?;
             if selected.kind == config::ArtifactKind::Component {
-                comptime.wit_identity =
-                    Some(wit::resolve(&graph, selected.world.as_deref().unwrap())?);
+                let world = selected.world.as_deref().unwrap();
+                component_bindings = wit_bindings::prepare(&mut graph, world)?;
+                comptime.wit_identity = Some(match &component_bindings {
+                    Some(bindings) => bindings.identity.clone(),
+                    None => wit::resolve(&graph, world)?,
+                });
             }
         }
         build_steps::prepare(&mut graph, cache.as_ref().unwrap())?;
@@ -661,6 +666,10 @@ fn run() -> Result<(), diagnostics::Failure> {
         .map(|prepared| &prepared.project)
         .or(plain_project.as_ref())
         .unwrap();
+    let adapters = component_bindings
+        .as_ref()
+        .map(|bindings| wit_bindings::export_adapters(bindings, &program, project))
+        .transpose()?;
     let emit_phase = metrics::phase("emit_c");
     let generated = c::emit(
         &program,
@@ -710,6 +719,7 @@ fn run() -> Result<(), diagnostics::Failure> {
             project.settings.world.as_deref().unwrap(),
             &cache,
             &regenerate,
+            component_bindings.as_ref().zip(adapters.as_deref()),
         )?;
         cache.explain_summary(output);
         return Ok(());

@@ -405,13 +405,13 @@ world = "wasi:cli/command@0.3.0"
 
 `zeo check` applies 32-bit pointer and no-shared-atomics target semantics.
 Run `zeo setup wasm` once to download the pinned WASI SDK 34.0, Wasmtime
-49.0.1, and wasm-tools 1.259.0 releases. The installer checks each archive's
+49.0.1, wasm-tools 1.259.0, and wit-bindgen 0.62.0 releases. The installer checks each archive's
 size and SHA-256 before extraction and records the installed compiler, component
-linker, runtime, validator, and Preview 3 sysroot files. `zeo doctor wasm`
+linker, runtime, validator, binding generator, and Preview 3 sysroot files. `zeo doctor wasm`
 checks the receipt and installed files locally. Set `ZEO_WASM_TOOLCHAIN_DIR`
 to choose a shared cache directory. For a preinstalled copy of the tested
-releases, run `zeo setup wasm --sdk-dir DIR --runtime FILE --validator FILE`;
-all three paths are required and their hashes are recorded. Build and run
+releases, run `zeo setup wasm --sdk-dir DIR --runtime FILE --validator FILE --bindgen FILE`;
+all four paths are required and their hashes are recorded. Build and run
 commands never download tools implicitly.
 
 `zeo build --platform wasm32-wasip3` compiles a `wasi:cli/command@0.3.0`
@@ -421,8 +421,9 @@ publishing the artifact. The current backend accepts a synchronous
 `fn main() -> i32` without native assets. Its guest conformance tests cover
 f32/f64 edge cases, wide integers, ownership and Result values, and checked
 panics on Windows and WSL. Shared atomics, native threads, and raw C
-imports/exports are unavailable on this target. Other WIT worlds and the
-0.3.1 feature set remain separate implementation steps.
+imports/exports are unavailable in user source on this target. Generated WIT
+bindings use a checked private compiler boundary. The 0.3.1 feature set remains
+an implementation step.
 
 Project-owned WIT lives in `wit/*.wit`; dependent WIT packages can be placed
 in `wit/deps/*.wit`, `wit/deps/NAME/*.wit`, or the `wit/` tree of a locked Zeo
@@ -433,6 +434,22 @@ The compiler carries the official [WASI 0.3.0 WIT release](https://github.com/We
 archive at SHA-256 `596182ecd79311c8d010389b78b0253d54bee596254002df504ea5cf0124b894`;
 this allows offline resolution of standard WASI worlds. A 0.3.1 world needs
 the matching WIT package and still awaits its conformance gate.
+
+Custom worlds currently support synchronous top-level functions with scalar
+parameters and results. For `world hello { import add: func(a: s32, b: s32) ->
+s32; export run: func(value: s32) -> s32; }`, write:
+
+```zeo
+use wit;
+pub fn run(value: i32) -> i32 { return wit.add(value, 1); }
+```
+
+Zeo generates the `wit` module under `build/.zeo-wit/`, and editor navigation
+opens its generated Zeo declarations. The selected WIT files determine those
+declarations and the generated C adapter; neither is checked into the project.
+`zeo check` reports malformed WIT and mismatched export signatures with source
+locations. Interface functions, strings, lists, records, variants, options,
+results, resources, and async WIT functions are still pending.
 
 All profiles run the same compile-time semantic checks. Optimizations alone do
 not disable runtime safety checks. Set `runtime-checks = false` in any profile,

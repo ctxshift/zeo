@@ -109,6 +109,8 @@ pub struct Function {
     pub symbol: String,
     pub file: usize,
     pub private: bool,
+    #[serde(default)]
+    pub public: bool,
     pub specialization: bool,
     #[serde(default)]
     pub generated: bool,
@@ -464,6 +466,7 @@ fn check_expanded_collect(
         let result = (|| -> Result<Signature> {
             if project.settings.platform == crate::config::Platform::Wasm32Wasip3
                 && function.boundary.is_some()
+                && !source.wit_generated
             {
                 return Err(Diagnostic::new(
                     function.name.offset,
@@ -651,6 +654,7 @@ fn check_expanded_collect(
                     },
                     file,
                     private: function.visibility == Visibility::Private,
+                    public: function.visibility == Visibility::Public,
                     specialization: function.name.text.starts_with("$specialize_")
                         || function.generator.is_some(),
                     generated: function.generator.is_some(),
@@ -807,6 +811,7 @@ fn check_expanded_collect(
                 },
                 file,
                 private: function.visibility == Visibility::Private,
+                public: function.visibility == Visibility::Public,
                 specialization: function.name.text.starts_with("$specialize_")
                     || function.generator.is_some(),
                 generated: function.generator.is_some(),

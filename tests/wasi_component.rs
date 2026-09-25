@@ -266,6 +266,7 @@ fn wasm_target_rejects_host_ffi_and_shared_atomics_before_linking() {
 #[test]
 fn custom_wit_world_is_resolved_before_component_linking() {
     let trial = Trial::new();
+    trial.source("pub fn answer() -> i32 { return 42; }");
     let manifest = trial.0.join("package.toml");
     let text = std::fs::read_to_string(&manifest).unwrap();
     std::fs::write(
@@ -300,4 +301,181 @@ fn custom_wit_world_is_resolved_before_component_linking() {
     assert!(
         String::from_utf8_lossy(&mismatch.stderr).contains("WIT package demo:api@0.2.0 is missing")
     );
+}
+
+#[test]
+fn custom_wit_scalar_import_and_export_generate_a_valid_component() {
+    let Some((_, validator)) = installed_tools() else {
+        return;
+    };
+    let trial = Trial::new();
+    let manifest = trial.0.join("package.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        text.replace("wasi:cli/command@0.3.0", "demo:api/hello@0.1.0"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(trial.0.join("wit")).unwrap();
+    std::fs::write(
+        trial.0.join("wit/api.wit"),
+        "package demo:api@0.1.0; world hello { import add: func(a: s32, b: s32) -> s32; export run: func(value: s32) -> s32; }",
+    )
+    .unwrap();
+    trial.source("use wit; pub fn run(value: i32) -> i32 { return wit.add(value, 1); }");
+    let check = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&trial.0)
+        .args(["check", "package.toml", "--target", "app"])
+        .output()
+        .unwrap();
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    let artifact = trial.build("iteration");
+    let wit = Command::new(&validator)
+        .args(["component", "wit"])
+        .arg(&artifact)
+        .output()
+        .unwrap();
+    assert!(
+        wit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&wit.stderr)
+    );
+    let actual = String::from_utf8(wit.stdout).unwrap();
+    assert!(
+        actual.contains("import add: func(a: s32, b: s32) -> s32;"),
+        "{actual}"
+    );
+    assert!(
+        actual.contains("export run: func(value: s32) -> s32;"),
+        "{actual}"
+    );
+
+    trial.source("use wit; pub fn run(value: i64) -> i32 { return 0; }");
+    let mismatch = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&trial.0)
+        .args(["check", "package.toml", "--target", "app"])
+        .output()
+        .unwrap();
+    assert!(!mismatch.status.success());
+    let diagnostic = String::from_utf8_lossy(&mismatch.stderr);
+    assert!(
+        diagnostic.contains("WIT export `run` expects"),
+        "{diagnostic}"
+    );
+    assert!(
+        diagnostic.contains("WIT contract declared here"),
+        "{diagnostic}"
+    );
+}
+
+#[test]
+fn independent_c_component_exchanges_values_with_zeo() {
+    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+        eprintln!("set ZEO_WAC to the pinned wac 0.10.1 executable for component round-trip tests");
+        return;
+    };
+    let Some((runtime, _)) = installed_tools() else {
+        return;
+    };
+    let receipt_path = if let Some(directory) = std::env::var_os("ZEO_WASM_TOOLCHAIN_DIR") {
+        PathBuf::from(directory).join("selection.json")
+    } else if cfg!(windows) {
+        PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap())
+            .join("Zeo/toolchains/wasm32-wasip3/selection.json")
+    } else {
+        std::env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap()).join(".cache"))
+            .join("zeo/toolchains/wasm32-wasip3/selection.json")
+    };
+    let receipt: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(receipt_path).unwrap()).unwrap();
+    let sdk = receipt["sdk"]["path"].as_str().unwrap();
+    let bindgen = receipt["bindgen"]["path"].as_str().unwrap();
+    let trial = Trial::new();
+    let manifest = trial.0.join("package.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        text.replace("wasi:cli/command@0.3.0", "demo:api/hello@0.1.0"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(trial.0.join("wit")).unwrap();
+    std::fs::write(trial.0.join("wit/api.wit"), "package demo:api@0.1.0; world hello { import add: func(a: s32, b: s32) -> s32; export run: func(value: s32) -> s32; }").unwrap();
+    trial.source("use wit; pub fn run(value: i32) -> i32 { return wit.add(value, 1); }");
+    let guest = trial.build("iteration");
+
+    let provider = trial.0.join("provider");
+    let wit = provider.join("wit");
+    let generated = provider.join("generated");
+    std::fs::create_dir_all(&wit).unwrap();
+    std::fs::create_dir_all(&generated).unwrap();
+    std::fs::write(
+        wit.join("provider.wit"),
+        "package demo:provider@0.1.0; world provider { export add: func(a: s32, b: s32) -> s32; }",
+    )
+    .unwrap();
+    let generation = Command::new(bindgen)
+        .arg("c")
+        .arg(&wit)
+        .args(["--world", "demo:provider/provider@0.1.0", "--out-dir"])
+        .arg(&generated)
+        .output()
+        .unwrap();
+    assert!(
+        generation.status.success(),
+        "{}",
+        String::from_utf8_lossy(&generation.stderr)
+    );
+    let body = provider.join("provider.c");
+    std::fs::write(
+        &body,
+        "int exports_provider_add(int a, int b) { return a + b; }",
+    )
+    .unwrap();
+    let provider_component = provider.join("provider.wasm");
+    let compile = Command::new(sdk)
+        .args(["--target=wasm32-wasip3", "-mexec-model=reactor"])
+        .arg(&body)
+        .arg(generated.join("provider.c"))
+        .arg(generated.join("provider_component_type.o"))
+        .arg("-o")
+        .arg(&provider_component)
+        .output()
+        .unwrap();
+    assert!(
+        compile.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let composed = trial.0.join("composed.wasm");
+    let plug = Command::new(composer)
+        .arg("plug")
+        .arg(&guest)
+        .arg("--plug")
+        .arg(&provider_component)
+        .arg("-o")
+        .arg(&composed)
+        .output()
+        .unwrap();
+    assert!(
+        plug.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plug.stderr)
+    );
+    let run = Command::new(runtime)
+        .args(["run", "--invoke", "run(41)"])
+        .arg(&composed)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8(run.stdout).unwrap().trim(), "42");
 }

@@ -48,7 +48,7 @@ pub struct Package {
     pub namespace: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Target {
     pub kind: ArtifactKind,

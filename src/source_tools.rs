@@ -58,7 +58,7 @@ pub(crate) fn run(
         if !manifest.build_steps.is_empty() {
             return Err("source-only checking of host build steps is not supported yet".into());
         }
-        let graph = packages::Graph::load(source, &package_cache, false, locked)?;
+        let mut graph = packages::Graph::load(source, &package_cache, false, locked)?;
         let targets: Vec<_> = if let Some(name) = target.as_deref() {
             vec![manifest.target(Some(name))?]
         } else {
@@ -68,6 +68,11 @@ pub(crate) fn run(
             return Err("manifest has no targets to check; pass a source module instead".into());
         }
         for selected in targets {
+            let bindings = if selected.kind == config::ArtifactKind::Component {
+                crate::wit_bindings::prepare(&mut graph, selected.world.as_deref().unwrap())?
+            } else {
+                None
+            };
             let mut project = project::Project::target(&graph, &selected.root_module)?;
             project.kind = selected.kind;
             project.settings.select_target(selected, false, false)?;
@@ -76,7 +81,10 @@ pub(crate) fn run(
                     Some(wit::resolve(&graph, selected.world.as_deref().unwrap())?);
             }
             if !has_named_tests_without_main(&project) {
-                check::check(&project)?;
+                let program = check::check(&project)?;
+                if let Some(bindings) = &bindings {
+                    crate::wit_bindings::export_adapters(bindings, &program, &project)?;
+                }
             }
             let mut test_project = project::Project::test_target(&graph, &selected.root_module)?;
             test_project.kind = selected.kind;

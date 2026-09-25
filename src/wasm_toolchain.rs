@@ -12,6 +12,7 @@ use std::process::Command;
 const SDK_VERSION: &str = "34.0";
 const RUNTIME_VERSION: &str = "49.0.1";
 const VALIDATOR_VERSION: &str = "1.259.0";
+const BINDGEN_VERSION: &str = "0.62.0";
 
 #[derive(Clone, Copy)]
 struct Asset {
@@ -45,6 +46,13 @@ const ASSETS: &[Asset] = &[
         bytes: 4_625_989,
         executable: "wasm-tools.exe",
     },
+    Asset {
+        name: "wit-bindgen-0.62.0",
+        url: "https://github.com/bytecodealliance/wit-bindgen/releases/download/v0.62.0/wit-bindgen-0.62.0-x86_64-windows.zip",
+        sha256: "9c9ffe30e8043cf162df53c5d98818e157f9f985d8248a0c2596812b50f0f183",
+        bytes: 4_701_204,
+        executable: "wit-bindgen.exe",
+    },
 ];
 
 #[cfg(target_os = "linux")]
@@ -69,6 +77,13 @@ const ASSETS: &[Asset] = &[
         sha256: "3e9b374b4c7715b771b69bf0d65a337990ed4546ec5e97e01c0ff587dfc52160",
         bytes: 5_853_150,
         executable: "wasm-tools",
+    },
+    Asset {
+        name: "wit-bindgen-0.62.0",
+        url: "https://github.com/bytecodealliance/wit-bindgen/releases/download/v0.62.0/wit-bindgen-0.62.0-x86_64-linux.tar.gz",
+        sha256: "3e81cc6523729f7532b4aa7968648a04abf0c711b7d1677150e9121f4e6458fe",
+        bytes: 6_007_229,
+        executable: "wit-bindgen",
     },
 ];
 
@@ -97,6 +112,7 @@ pub(crate) struct Selection {
     pub(crate) linker: Tool,
     pub(crate) runtime: Tool,
     pub(crate) validator: Tool,
+    pub(crate) bindgen: Tool,
     pub(crate) sysroot: PathBuf,
     sysroot_files: Vec<FileIdentity>,
     source: String,
@@ -285,7 +301,7 @@ fn sdk_sysroot(clang: &Path) -> Result<PathBuf, String> {
 }
 
 fn validate(selection: &Selection) -> Result<(), String> {
-    if selection.schema != 2 || selection.platform != platform()? {
+    if selection.schema != 3 || selection.platform != platform()? {
         return Err(
             "WASI toolchain receipt has a different schema or host platform; run `zeo setup wasm`"
                 .into(),
@@ -296,6 +312,7 @@ fn validate(selection: &Selection) -> Result<(), String> {
         ("component linker", &selection.linker),
         ("Wasmtime", &selection.runtime),
         ("wasm-tools", &selection.validator),
+        ("wit-bindgen", &selection.bindgen),
     ] {
         if !item.path.is_file()
             || digest(&item.path)? != item.sha256
@@ -320,6 +337,7 @@ fn validate(selection: &Selection) -> Result<(), String> {
     }
     if !selection.runtime.version.contains(RUNTIME_VERSION)
         || !selection.validator.version.contains(VALIDATOR_VERSION)
+        || !selection.bindgen.version.contains(BINDGEN_VERSION)
     {
         return Err("WASI runtime or validator version differs from the tested releases".into());
     }
@@ -329,6 +347,7 @@ fn validate(selection: &Selection) -> Result<(), String> {
             ("component linker", &selection.linker, ASSETS[0]),
             ("Wasmtime", &selection.runtime, ASSETS[1]),
             ("wasm-tools", &selection.validator, ASSETS[2]),
+            ("wit-bindgen", &selection.bindgen, ASSETS[3]),
         ] {
             if item.archive_sha256.as_deref() != Some(asset.sha256) {
                 return Err(format!(
@@ -414,12 +433,13 @@ fn managed_setup() -> Result<Selection, String> {
     let linker = sdk_linker(&sdk.path, sdk.archive_sha256.clone())?;
     let sysroot_files = sdk_files(&sysroot)?;
     let selection = Selection {
-        schema: 2,
+        schema: 3,
         platform: platform()?.into(),
         sdk,
         linker,
         runtime: tools.remove(0),
         validator: tools.remove(0),
+        bindgen: tools.remove(0),
         sysroot,
         sysroot_files,
         source: "managed".into(),
@@ -433,18 +453,20 @@ fn system_setup(args: &[OsString]) -> Result<Selection, String> {
     let mut sdk = None;
     let mut runtime = None;
     let mut validator = None;
+    let mut bindgen = None;
     let mut index = 0;
     while index < args.len() {
-        let value = args
-            .get(index + 1)
-            .ok_or("system override needs --sdk-dir DIR --runtime FILE --validator FILE")?;
+        let value = args.get(index + 1).ok_or(
+            "system override needs --sdk-dir DIR --runtime FILE --validator FILE --bindgen FILE",
+        )?;
         match args[index].to_str() {
             Some("--sdk-dir") => sdk = Some(PathBuf::from(value)),
             Some("--runtime") => runtime = Some(PathBuf::from(value)),
             Some("--validator") => validator = Some(PathBuf::from(value)),
+            Some("--bindgen") => bindgen = Some(PathBuf::from(value)),
             _ => {
                 return Err(
-                    "usage: zeo setup wasm [--sdk-dir DIR --runtime FILE --validator FILE]".into(),
+                    "usage: zeo setup wasm [--sdk-dir DIR --runtime FILE --validator FILE --bindgen FILE]".into(),
                 );
             }
         }
@@ -458,19 +480,26 @@ fn system_setup(args: &[OsString]) -> Result<Selection, String> {
         validator.ok_or("system override needs --validator FILE")?,
         None,
     )?;
-    if !runtime.version.starts_with("wasmtime ") || !validator.version.starts_with("wasm-tools ") {
-        return Err("system override must use Wasmtime and wasm-tools executables".into());
+    let bindgen = tool(bindgen.ok_or("system override needs --bindgen FILE")?, None)?;
+    if !runtime.version.starts_with("wasmtime ")
+        || !validator.version.starts_with("wasm-tools ")
+        || !bindgen.version.starts_with("wit-bindgen-cli ")
+    {
+        return Err(
+            "system override must use Wasmtime, wasm-tools, and wit-bindgen executables".into(),
+        );
     }
     let sysroot = sdk_sysroot(&sdk.path)?;
     let linker = sdk_linker(&sdk.path, None)?;
     let sysroot_files = sdk_files(&sysroot)?;
     let selection = Selection {
-        schema: 2,
+        schema: 3,
         platform: platform()?.into(),
         sdk,
         linker,
         runtime,
         validator,
+        bindgen,
         sysroot,
         sysroot_files,
         source: "system override".into(),
@@ -505,6 +534,7 @@ pub(crate) fn run(command: &str, args: &[OsString]) -> Result<(), String> {
         ("linker", &selection.linker),
         ("runtime", &selection.runtime),
         ("validator", &selection.validator),
+        ("bindings", &selection.bindgen),
     ] {
         println!("  {name}: {} [{}]", tool.version, tool.path.display());
     }

@@ -5,6 +5,29 @@ use zeo::analysis::{Overlays, Session, Settings};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
+#[test]
+fn generated_wit_import_is_navigable_to_cached_zeo_source() {
+    let workspace = Workspace::new();
+    let manifest = workspace.0.join("package.toml");
+    let source_path = workspace.0.join("src/app/main.zeo");
+    std::fs::create_dir_all(source_path.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(workspace.0.join("wit")).unwrap();
+    support::write(&manifest, "manifest-version = 1\n[package]\nname = 'wit-nav'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'component'\nroot-module = 'app'\nworld = 'demo:api/hello@0.1.0'\n").unwrap();
+    support::write(workspace.0.join("wit/api.wit"), "package demo:api@0.1.0; world hello { import add: func(a: s32, b: s32) -> s32; export run: func(value: s32) -> s32; }").unwrap();
+    let source = "use wit; pub fn run(value: i32) -> i32 { return wit.add(value, 1); }";
+    support::write(&source_path, source).unwrap();
+    let result = Session::default()
+        .capture(&manifest, &Overlays::default())
+        .analyze();
+    assert!(result.is_complete(), "{}", result.diagnostics.render());
+    let symbol = result
+        .symbol_at(&source_path, source.find("add(value").unwrap())
+        .unwrap();
+    assert_eq!(symbol.name, "add");
+    assert!(symbol.location.path.ends_with("generated.zeo"));
+    assert!(result.document(&symbol.location.path).is_some());
+}
+
 struct Workspace(PathBuf);
 
 impl Workspace {

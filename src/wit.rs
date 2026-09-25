@@ -6,15 +6,25 @@ use flate2::read::GzDecoder;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use wit_parser::{Resolve, SourceMap, UnresolvedPackageGroup};
+use wit_parser::{Resolve, SourceMap, UnresolvedPackageGroup, WorldId};
 
 const WASI_WIT_ARCHIVE: &[u8] = include_bytes!("../assets/wasi-wit-0.3.0.tar.gz");
 const WASI_WIT_SHA256: &str = "596182ecd79311c8d010389b78b0253d54bee596254002df504ea5cf0124b894";
 
 struct Group {
     source: String,
+    source_files: Vec<(String, String)>,
     identity_files: Vec<(String, String)>,
     parsed: UnresolvedPackageGroup,
+}
+
+pub(crate) struct Resolved {
+    pub(crate) identity: String,
+    pub(crate) resolve: Resolve,
+    pub(crate) world_id: WorldId,
+    /// The exact selected package closure, with the main package first.
+    pub(crate) packages: Vec<(String, Vec<(String, String)>)>,
+    pub(crate) source_files: Vec<(String, String)>,
 }
 
 fn builtin_sources() -> Result<Vec<Vec<(String, String)>>, String> {
@@ -185,6 +195,7 @@ fn add_group(
         name,
         Group {
             source,
+            source_files: files,
             identity_files,
             parsed,
         },
@@ -212,6 +223,10 @@ fn closure(
 }
 
 pub(crate) fn resolve(graph: &packages::Graph, world: &str) -> Result<String, String> {
+    Ok(resolve_full(graph, world)?.identity)
+}
+
+pub(crate) fn resolve_full(graph: &packages::Graph, world: &str) -> Result<Resolved, String> {
     let (path, version) = world
         .rsplit_once('@')
         .ok_or("WIT world must pin an exact version")?;
@@ -241,6 +256,11 @@ pub(crate) fn resolve(graph: &packages::Graph, world: &str) -> Result<String, St
         )
         .map_err(|error| error.to_string())?,
     );
+    let packages = std::iter::once(&selected_package)
+        .chain(required.iter().filter(|name| *name != &selected_package))
+        .map(|name| (name.clone(), groups[name].identity_files.clone()))
+        .collect();
+    let source_files = groups[&selected_package].source_files.clone();
     let main = groups.remove(&selected_package).unwrap().parsed;
     let deps = required
         .iter()
@@ -250,10 +270,16 @@ pub(crate) fn resolve(graph: &packages::Graph, world: &str) -> Result<String, St
     let main_id = resolve
         .push_groups(main, deps)
         .map_err(|error| format!("cannot resolve {world}: {error:#}"))?;
-    resolve
+    let world_id = resolve
         .select_world(&[main_id], Some(world))
         .map_err(|error| format!("cannot select WIT world {world}: {error:#}"))?;
-    Ok(identity)
+    Ok(Resolved {
+        identity,
+        resolve,
+        world_id,
+        packages,
+        source_files,
+    })
 }
 
 #[cfg(test)]

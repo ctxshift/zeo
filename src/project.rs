@@ -83,6 +83,8 @@ pub(crate) struct Snapshot {
 #[serde(deny_unknown_fields)]
 struct SnapshotSource {
     editable: bool,
+    #[serde(default)]
+    wit_generated: bool,
     validation_path: PathBuf,
     logical: String,
     module: String,
@@ -103,6 +105,7 @@ struct ModuleProof {
 #[derive(Clone)]
 pub struct Source {
     pub editable: bool,
+    pub wit_generated: bool,
     pub path: PathBuf,
     pub logical: String,
     pub module: String,
@@ -266,6 +269,7 @@ impl Project {
                 .map(|source| {
                     Ok(SnapshotSource {
                         editable: source.editable,
+                        wit_generated: source.wit_generated,
                         validation_path: stable_path(&source.path)?,
                         logical: source.logical.clone(),
                         module: source.module.clone(),
@@ -366,6 +370,7 @@ impl Project {
                 }
                 Some(Source {
                     editable: source.editable,
+                    wit_generated: source.wit_generated,
                     path: display_path(input, &source.validation_path)?,
                     logical: source.logical.clone(),
                     module: source.module.clone(),
@@ -645,7 +650,8 @@ impl Project {
                 .ok_or("source filename must be UTF-8")?;
             let logical = format!("{key}/{filename}");
             self.sources.push(Source {
-                editable: published.is_none(),
+                editable: published.is_none() && generated.is_none(),
+                wit_generated: generated.is_some() && module == "wit",
                 path,
                 logical,
                 module: key.clone(),
