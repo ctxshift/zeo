@@ -1,8 +1,9 @@
+use std;
 pub enum ParseError { Empty, Syntax, Range }
 
 pub fn parse(input: Text) -> Result<i32, ParseError> {
-    const bytes = text.bytes(input);
-    const length = text.len(input);
+    const bytes = std.text.bytes(input);
+    const length = std.text.len(input);
     if length == 0 { return Result.Err(ParseError.Empty); }
     var index: usize = 0;
     var number: i32 = 0;
@@ -11,17 +12,17 @@ pub fn parse(input: Text) -> Result<i32, ParseError> {
     while index < length {
         const byte = bytes[index];
         if byte >= 48 && byte <= 57 {
-            number = number * 10 + num.assert_exact(i32, byte - 48);
+            number = number * 10 + std.num.assert_exact(i32, byte - 48);
             if number > 65535 { return Result.Err(ParseError.Range); }
             digits = true;
         } else {
             if byte != 44 || !digits { return Result.Err(ParseError.Syntax); }
-            total = num.wrapping_add(total, number);
+            total = std.num.wrapping_add(total, number);
             number = 0;
             digits = false;
         }
         index = index + 1;
     }
     if !digits { return Result.Err(ParseError.Syntax); }
-    return Result.Ok(num.wrapping_add(total, number));
+    return Result.Ok(std.num.wrapping_add(total, number));
 }

@@ -46,10 +46,25 @@ pub(crate) fn is_builtin_path(path: &str) -> bool {
 pub(crate) fn qualified<'a>(
     name: &'a str,
     imports: &std::collections::BTreeMap<String, String>,
-) -> Option<&'a str> {
-    let (package, operation) = name.split_once('.')?;
-    if !matches!(package, "core" | "std") || !imports.contains_key(package) {
-        return None;
+) -> std::borrow::Cow<'a, str> {
+    let Some((prefix, operation)) = name.split_once('.') else {
+        return name.into();
+    };
+    if matches!(prefix, "core" | "std")
+        && imports.get(prefix).is_some_and(|module| {
+            (prefix == "std" && module == "builtin:std")
+                || (prefix == "core" && module.starts_with("zeo-core@"))
+                || (prefix == "std" && module.starts_with("zeo-std@"))
+        })
+        && is_builtin_path(operation)
+    {
+        return operation.into();
     }
-    is_builtin_path(operation).then_some(operation)
+    if let Some(namespace) = imports
+        .get(prefix)
+        .and_then(|module| module.strip_prefix("builtin:"))
+    {
+        return format!("{namespace}.{operation}").into();
+    }
+    name.into()
 }

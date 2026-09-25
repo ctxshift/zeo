@@ -1,11 +1,12 @@
+use std;
 fn main()->i32 {
-    const counter=atomic.i32(40);
-    thread.require_sync(&counter);
+    const counter=std.atomic.i32(40);
+    std.thread.require_sync(&counter);
     const shared=&counter;
-    const previous=atomic.wrapping_fetch_add(shared,2);
+    const previous=std.atomic.wrapping_fetch_add(shared,2);
     if previous!=40 { return 1; }
-    const local=cell.i32(0);
-    thread.require_send(&local);
-    cell.set(&local,atomic.load(shared));
-    return cell.get(&local);
+    const local=std.cell.i32(0);
+    std.thread.require_send(&local);
+    std.cell.set(&local,std.atomic.load(shared));
+    return std.cell.get(&local);
 }

@@ -1,3 +1,4 @@
+mod support;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -15,7 +16,7 @@ impl Workspace {
             .unwrap()
             .trim_end_matches(';');
         let driver = self.0.join("manual.c");
-        std::fs::write(&driver, format!(r#"
+        support::write(&driver, format!(r#"
 #define main zeo_run
 #include "output.c"
 #undef main
@@ -74,7 +75,7 @@ int main(void) {{ int32_t first = 20, second = 19; ManualView a = {{ &first, &fi
     }
     fn command(&self, source: &str, build: bool) -> Output {
         let path = self.0.join("input.zeo");
-        std::fs::write(&path, source).unwrap();
+        support::write(&path, source).unwrap();
         Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg(if build { "build" } else { "emit-c" })
             .arg(path)
@@ -186,7 +187,7 @@ impl Counter for Number {
     fn add(value: &mut Self, amount: i32) -> void { (*value).value = (*value).value + amount; }
     fn read(value: &Self) -> i32 { return (*value).value; }
 }
-fn operate(view: ViewMut<Counter>) -> i32 { view.add(comptime.eval(1 + 1)); return view.read(); }
+fn operate(view: ViewMut<Counter>) -> i32 { view.add(std.comptime.eval(1 + 1)); return view.read(); }
 fn main() -> i32 {
     var number = new Number { value: 40 };
     const view = dyn Counter(&mut number);
@@ -259,7 +260,7 @@ fn rejects_view_escapes_conflicts_unbound_types_and_static_only_calls() {
 fn preserves_runtime_interfaces_across_module_boundaries() {
     let work = Workspace::new();
     std::fs::create_dir(work.0.join("api")).unwrap();
-    std::fs::write(
+    support::write(
         work.0.join("api/api.zeo"),
         r#"
 pub interface Read { fn read(value: &Self) -> i32; }
@@ -348,31 +349,31 @@ fn rejects_erased_owner_copies_drops_and_live_borrow_release() {
     let cases = [
         (
             original.replace(
-                "const one = view.borrow(&first);",
-                "const copied = first; const one = view.borrow(&first);",
+                "const one = std.view.borrow(&first);",
+                "const copied = first; const one = std.view.borrow(&first);",
             ),
             "move",
         ),
         (
-            original.replace("\n        view.release(move first);", ""),
+            original.replace("\n        std.view.release(move first);", ""),
             "resource",
         ),
         (
             original.replace(
                 "answer = one.read() + two.read();",
-                "view.release(move first); answer = one.read() + two.read();",
+                "std.view.release(move first); answer = one.read() + two.read();",
             ),
             "borrow",
         ),
         (
             original.replace(
-                "const one = view.borrow(&first);",
-                "region.reset(&mut a); const one = view.borrow(&first);",
+                "const one = std.view.borrow(&first);",
+                "std.region.reset(&mut a); const one = std.view.borrow(&first);",
             ),
             "borrow",
         ),
         (
-            original.replace("errdefer view.release(move owner);", ""),
+            original.replace("errdefer std.view.release(move owner);", ""),
             "resource",
         ),
         (
@@ -384,8 +385,8 @@ fn rejects_erased_owner_copies_drops_and_live_borrow_release() {
         ),
         (
             original.replace(
-                "const one = view.borrow(&first);",
-                "const invalid = dyn own Reader(&first); const one = view.borrow(&first);",
+                "const one = std.view.borrow(&first);",
+                "const invalid = dyn own Reader(&first); const one = std.view.borrow(&first);",
             ),
             "RegionOwner",
         ),

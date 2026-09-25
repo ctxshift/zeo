@@ -1355,7 +1355,14 @@ impl Parser {
         while self.at(".") {
             self.take();
             name.text.push('.');
-            let next = self.name()?;
+            let next = if matches!(
+                self.tokens[self.index].text.as_str(),
+                "comptime" | "test" | "closure"
+            ) {
+                self.take()
+            } else {
+                self.name()?
+            };
             name.text.push_str(&next.text);
             name.end = next.end;
         }
@@ -1625,7 +1632,7 @@ impl Parser {
     fn prefix(&mut self) -> Result<Expression> {
         let token = self.take();
         let mut expression = match token.text.as_str() {
-            "closure" if self.at(".") => Expression {
+            "closure" | "test" if self.at(".") => Expression {
                 token,
                 kind: ExpressionKind::Name,
             },
@@ -1841,7 +1848,10 @@ impl Parser {
                 let next = if self.tokens[self.index]
                     .text
                     .starts_with(|c: char| c.is_ascii_digit())
-                {
+                    || matches!(
+                        self.tokens[self.index].text.as_str(),
+                        "comptime" | "test" | "closure"
+                    ) {
                     self.take()
                 } else {
                     self.name()?

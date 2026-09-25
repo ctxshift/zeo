@@ -1,3 +1,4 @@
+mod support;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -21,7 +22,7 @@ fn fixture_write(
         // Append the import so existing source line and column expectations remain stable.
         contents.extend_from_slice(b"\nuse testing;\n");
     }
-    std::fs::write(path, contents)
+    support::write(path, contents)
 }
 
 struct Trial(PathBuf);
@@ -337,7 +338,7 @@ fn discovers_filters_and_reports_named_declarations() {
 #[test]
 fn legacy_test_expect_remains_a_compatibility_path() {
     let trial = Trial::new();
-    trial.add_test("legacy", "test \"legacy\" { test.expect(false); }\n");
+    trial.add_test("legacy", "test \"legacy\" { std.test.expect(false); }\n");
     let result = trial.run(&["test", "--target", "test_legacy"]);
     assert!(!result.status.success());
     let output = String::from_utf8_lossy(&result.stdout);
@@ -345,7 +346,7 @@ fn legacy_test_expect_remains_a_compatibility_path() {
         output.contains("FAIL test_legacy::legacy: assertion failed"),
         "{output}"
     );
-    assert!(output.contains("test.expect(false)"), "{output}");
+    assert!(output.contains("std.test.expect(false)"), "{output}");
 }
 
 #[test]

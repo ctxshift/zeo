@@ -200,9 +200,8 @@ a `main` function. Each declaration runs independently and has an implicit
 `return Result.Err(code)` or `try` on an error fails. Deferred cleanup runs
 before a propagated failure; the failing `try` site is reported. Test bodies
 are excluded from ordinary builds. Use `use std; try std.testing.expect(...)`
-in hosted projects. The earlier compiler builtin `test.expect(condition)`
-remains available for 0.x compatibility, but its immediate exit skips
-deferred cleanup. Migrate to the fallible helper. `zeo check` and editor
+in hosted projects. Bare `test.expect(condition)` is rejected; the fallible
+helper runs deferred cleanup. `zeo check` and editor
 diagnostics check named test bodies even when the target has no `main` function.
 Legacy test targets with `fn main() -> i32` continue to run.
 `zeo test package.toml --list` shows discovered cases; `--target NAME` selects
@@ -407,8 +406,8 @@ zeo build package.toml -o app --profile debug --runtime-checks off
 
 Checks default to **on**. With checks off, violating an implicit arithmetic
 precondition (overflow, zero divisor, or invalid shift count) is undefined
-behavior; neither wrapping nor a panic is guaranteed. Explicit `num.checked_*`,
-`num.wrapping_*`, and `num.saturating_*` operations keep their contracts and
+behavior; neither wrapping nor a panic is guaranteed. Explicit `std.num.checked_*`,
+`std.num.wrapping_*`, and `std.num.saturating_*` operations keep their contracts and
 failure behavior. Type checking and literal-range diagnostics remain enabled.
 The option does not change floating-point accuracy, error returns, or cleanup.
 Future implicit bounds and other dynamic safety guards will use the same
@@ -452,6 +451,14 @@ own public modules with `use core;`. This lets Core tests call
 `core.testing.expect(...)` without depending on hosted `std`. Hosted packages
 can likewise expose their own namespace, such as `use std;` and
 `std.testing.expect(...)`.
+Compiler operations also require a package namespace: write `use core;`
+with `core.mem.len(...)` in Core, or `use std;` with `std.mem.len(...)` in
+hosted code. This applies to `num`, `text`, storage, async, and other intrinsic
+families. A bare call such as `mem.len(...)` is a compile error. An explicit
+module alias is available: `use std.mem as mem; mem.len(...)`. The snippets
+below that call `std.*` assume `use std;` at the top of the file. A standalone
+source file can import the compiler's `std` intrinsic namespace; a manifest
+project declares the `std` dependency to use its Zeo library modules.
 
 Published packages live in a source store. Install payloads at
 `STORE/REGISTRY/PACKAGE/VERSION/package.toml`, with the manifest's source root
@@ -625,14 +632,14 @@ largest finite value. Typed numeric values do not convert implicitly.
 fn main() -> i32 {
     const a: f32 = 1.00000011920928955078125;
     const b: f32 = 0.99999988079071044921875;
-    if a * b - 1.0 == 0.0 && num.fma(a, b, -1.0) < 0.0 { return 42; }
+    if a * b - 1.0 == 0.0 && std.num.fma(a, b, -1.0) < 0.0 { return 42; }
     return 1;
 }
 ```
 
 Arithmetic preserves signed zeros, gradual underflow, infinities, and NaNs;
-NaN payload identity is not promised. `num.fma(a, b, c)` explicitly requests a
-single-rounding fused multiply-add. `num.is_nan`, `num.is_inf`, and `num.signbit`
+NaN payload identity is not promised. `std.num.fma(a, b, c)` explicitly requests a
+single-rounding fused multiply-add. `std.num.is_nan`, `std.num.is_inf`, and `std.num.signbit`
 classify values. Ordinary multiplication/addition does not implicitly fuse.
 
 The current float backend validates hosted x86-64 with IEEE binary32/binary64,
@@ -656,32 +663,32 @@ Conversions name the destination type and never silently narrow a typed value:
 
 ```text
 const n: i64 = 300;
-const checked = num.exact(u8, n);       // failed result
-const fallback: u8 = num.value_or(checked, 0);
-const low: u8 = num.truncate(u8, n);    // 44, low bits of the integer
-const whole = num.round(i32, 2.5, num.nearest_even); // success: 2
+const checked = std.num.exact(u8, n);       // failed result
+const fallback: u8 = std.num.value_or(checked, 0);
+const low: u8 = std.num.truncate(u8, n);    // 44, low bits of the integer
+const whole = std.num.round(i32, 2.5, std.num.nearest_even); // success: 2
 ```
 
 | Primitive | Contract |
 | --- | --- |
-| `num.exact(T, value)` | Checked result; requires an exactly representable value |
-| `num.assert_exact(T, value)` | Returns `T`; panics if exact conversion fails, even with runtime checks off |
-| `num.truncate(T, value)` | Integer-to-integer only; keeps destination-width low bits, with two's-complement interpretation |
-| `num.round(T, value, mode)` | Checked result after explicitly requested rounding; integer destinations still reject nonfinite or out-of-range results |
+| `std.num.exact(T, value)` | Checked result; requires an exactly representable value |
+| `std.num.assert_exact(T, value)` | Returns `T`; panics if exact conversion fails, even with runtime checks off |
+| `std.num.truncate(T, value)` | Integer-to-integer only; keeps destination-width low bits, with two's-complement interpretation |
+| `std.num.round(T, value, mode)` | Checked result after explicitly requested rounding; integer destinations still reject nonfinite or out-of-range results |
 
-Rounding modes are `num.nearest_even`, `num.toward_zero`, `num.toward_positive`,
-and `num.toward_negative`. Floating destinations permit directed overflow to
+Rounding modes are `std.num.nearest_even`, `std.num.toward_zero`, `std.num.toward_positive`,
+and `std.num.toward_negative`. Floating destinations permit directed overflow to
 infinity or the largest finite value, gradual underflow, and rounded NaNs without
 payload identity. Exact float conversions reject NaNs and inexact values;
 infinities are preserved between float types. Floating zero sign is preserved.
 
-`num.is_ok` and `num.value_or` work with both integer and float conversion results.
+`std.num.is_ok` and `std.num.value_or` work with both integer and float conversion results.
 The fallback is evaluated eagerly, as with other primitive arguments. General
 language `Result` construction and matching remain a later slice.
 
 Conversion of a literal examines its original exact spelling:
-`num.exact(f32, 0.1)` is a failed result, while `const x: f32 = 0.1;` constructs a
-rounded value and `num.exact(f64, x)` succeeds. Integer literals in conversions
+`std.num.exact(f32, 0.1)` is a failed result, while `const x: f32 = 0.1;` constructs a
+rounded value and `std.num.exact(f64, x)` succeeds. Integer literals in conversions
 can exceed the ordinary default `i32` range. Explicit rounding can produce
 infinity from a literal such as `1e100`; ordinary out-of-range `f32` initialization
 still fails during compilation. Runtime conversions use bits and unsigned
@@ -719,21 +726,21 @@ bound. Both still panic on zero divisors and invalid shift counts. Checked
 operations return an inferred copyable result, including for these errors:
 
 ```text
-const result = num.checked_add(value, 1);
-if num.is_ok(result) { return num.value_or(result, 0); }
+const result = std.num.checked_add(value, 1);
+if std.num.is_ok(result) { return std.num.value_or(result, 0); }
 return 0;
 ```
 
-`num.value_or(result, fallback)` returns the value on success and the fallback
+`std.num.value_or(result, fallback)` returns the value on success and the fallback
 on failure; both arguments evaluate left to right, eagerly, like ordinary calls.
 These inspection spellings are provisional until general variants and typed
 errors land. Checked-result types cannot yet be named in signatures or compared;
 bind them with an inferred local type. A local binding or imported alias named
-`num` takes precedence over this primitive namespace.
+`num` resolves only when explicitly imported as a module alias.
 
 ## Bounded compile-time execution
 
-`comptime.eval(expression)` executes checked integer/boolean code and substitutes
+`std.comptime.eval(expression)` executes checked integer/boolean code and substitutes
 its result before C emission. Eligible functions use scalar parameters, locals,
 assignments, branches, loops, and calls to other eligible functions. Logical
 integer widths, checked arithmetic, and short-circuit evaluation match runtime
@@ -742,13 +749,13 @@ Floats, aggregates, references, allocation, numeric library primitives, native
 calls, and other effects are outside the initial evaluator subset. A comptime
 expression cannot capture runtime locals.
 
-`comptime.pointer_bits()` exposes the selected pointer width. The
+`std.comptime.pointer_bits()` exposes the selected pointer width. The
 `--target-pointer-bits 16|32|64` option controls `usize`/`isize` checking and defaults
 to the bootstrap host width. Generated C using pointer-sized types asserts that
 the C target agrees; this option alone does not configure a cross C toolchain.
 
 Declare an integer or boolean input file with `--comptime-input NAME=FILE`, then
-read its value with `comptime.input.NAME()`. Each file is limited to 4096 bytes.
+read its value with `std.comptime.input.NAME()`. Each file is limited to 4096 bytes.
 The compiler snapshots declared file contents before checking; contents, target
 width, and evaluator limits participate in checked-cache keys. Ambient file,
 environment, and native-tool access are unavailable to evaluated code.
@@ -1095,9 +1102,9 @@ the returned owner's obligation.
 
 The bootstrap exposes two explicit ownership operations:
 
-- `ownership.leak(move value)` abandons cleanup intentionally. It performs no
+- `std.ownership.leak(move value)` abandons cleanup intentionally. It performs no
   reclamation and does not waive borrowing or lifetime validity.
-- `unsafe { ownership.assume_released(move value); }` is a trusted assertion for
+- `unsafe { std.ownership.assume_released(move value); }` is a trusted assertion for
   a release implementation, after it performs its actual resource-specific
   cleanup. The assertion itself performs no cleanup; auditing that contract is
   the unsafe block's responsibility. It is also useful for model resource tokens
@@ -1142,59 +1149,59 @@ requires a future explicit replacement operation.
 
 ## Explicit byte buffers
 
-`mem.fixed(&mut bytes)` creates a `FixedAllocator` retaining
+`std.mem.fixed(&mut bytes)` creates a `FixedAllocator` retaining
 the exclusive borrow of a `[u8; N]` array. This first allocator supports one
 outstanding allocation; release permits another allocation from its capacity.
 
 ```text
 var storage: [u8; 64] = [0; 64];
-var allocator = mem.fixed(&mut storage);
-defer mem.end(move allocator);
-var buffer = try mem.allocate(&mut allocator, 16, 0);
-const bytes = mem.slice_mut(&mut buffer);
+var allocator = std.mem.fixed(&mut storage);
+defer std.mem.end(move allocator);
+var buffer = try std.mem.allocate(&mut allocator, 16, 0);
+const bytes = std.mem.slice_mut(&mut buffer);
 bytes[0] = 42;
-mem.release(move buffer);
+std.mem.release(move buffer);
 ```
 
-`mem.allocate(allocator, length, fill)` returns `Result<Buffer, AllocError>`;
+`std.mem.allocate(allocator, length, fill)` returns `Result<Buffer, AllocError>`;
 `AllocError.OutOfMemory` represents unavailable capacity. The initialized bytes
-have the requested fill value. `mem.allocate_or_panic` explicitly chooses panic
+have the requested fill value. `std.mem.allocate_or_panic` explicitly chooses panic
 on failure, including when implicit runtime checks are off. Release consumes
 the buffer and uses its retained allocator pointer; callers do not supply an
-allocator again. `mem.end` consumes the allocator after dependent owners and
+allocator again. `std.mem.end` consumes the allocator after dependent owners and
 borrows end. Neither operation inserts resource destructors.
 
-`mem.resize(&mut buffer, new_length, fill)` returns `Result<void, AllocError>`.
+`std.mem.resize(&mut buffer, new_length, fill)` returns `Result<void, AllocError>`.
 Growth fills new bytes; shrinkage changes the visible length. A capacity failure
 leaves the buffer and its contents unchanged. A fixed allocator remains exclusive
 to that buffer, so its resize never moves storage. Live slices prevent resize.
 
-Hosted programs can opt into `mem.heap()` and `mem.allocate_heap(&heap, length,
+Hosted programs can opt into `std.mem.heap()` and `std.mem.allocate_heap(&heap, length,
 fill)`. The latter returns `Result<Buffer, AllocError>`; the
-`mem.allocate_heap_or_panic` variant chooses panic on failure. One heap
-capability supports multiple live buffers. `mem.resize` may move a heap buffer,
-so its slices must end first. `mem.release` frees its allocation; `mem.end`
+`std.mem.allocate_heap_or_panic` variant chooses panic on failure. One heap
+capability supports multiple live buffers. `std.mem.resize` may move a heap buffer,
+so its slices must end first. `std.mem.release` frees its allocation; `std.mem.end`
 consumes the heap capability after every dependent buffer is released. No
 allocation or cleanup occurs implicitly.
 
 Typed `VectorStorage<T>` gives a library implementation contiguous owner slots
-without byte casts. `storage.fixed(&mut slots)` borrows an array of
-`OwnerStorage<T>`; `storage.heap(T, &heap, capacity)` allocates slots and returns
+without byte casts. `std.storage.fixed(&mut slots)` borrows an array of
+`OwnerStorage<T>`; `std.storage.heap(T, &heap, capacity)` allocates slots and returns
 `Result<VectorStorage<T>, AllocError>`. Generic code can use
-`var slots: VectorStorage<T> = try storage.heap(&heap, capacity)` to infer the
+`var slots: VectorStorage<T> = try std.storage.heap(&heap, capacity)` to infer the
 element type from the annotation. The [Vec example](examples/vec_storage.zeo)
-keeps its growth policy in Zeo. `storage.push` transfers `T` into the
-next slot and returns it in `Result.Err` when full. `storage.pop` returns an
-`Option<T>`, and `storage.get`/`get_mut` lend a checked reference. A heap store
-can grow with `storage.grow`; a fixed store reports `AllocError.OutOfMemory`
-when its capacity is exceeded. `storage.end` consumes an empty store and frees
+keeps its growth policy in Zeo. `std.storage.push` transfers `T` into the
+next slot and returns it in `Result.Err` when full. `std.storage.pop` returns an
+`Option<T>`, and `std.storage.get`/`get_mut` lend a checked reference. A heap store
+can grow with `std.storage.grow`; a fixed store reports `AllocError.OutOfMemory`
+when its capacity is exceeded. `std.storage.end` consumes an empty store and frees
 heap slots. Stored values must be popped and released explicitly before end.
 The slots accept plain values and resource owners without borrowed fields or
 pending Results. A Zeo library can set its own growth policy around these
 operations.
 
-`mem.slice(&buffer)` produces a shared `Slice`; `mem.slice_mut(&mut buffer)`
-produces an exclusive, non-copy `SliceMut`. Index with `usize`; `mem.len(slice)`
+`std.mem.slice(&buffer)` produces a shared `Slice`; `std.mem.slice_mut(&mut buffer)`
+produces an exclusive, non-copy `SliceMut`. Index with `usize`; `std.mem.len(slice)`
 returns `usize`. Bounds checks follow `--runtime-checks`. An unchecked out-of-range
 access violates the programmer's preconditions. A slice keeps its buffer live,
 and a buffer keeps its allocator live even after its last ordinary read.
@@ -1206,16 +1213,16 @@ Helpers can express these relationships as `Buffer<'a>` and `Slice<'a>`:
 ```text
 fn allocate<'a>(allocator: &'a mut FixedAllocator)
     -> Result<Buffer<'a>, AllocError> {
-    return mem.allocate(&mut *allocator, 16, 0);
+    return std.mem.allocate(&mut *allocator, 16, 0);
 }
 ```
 
-`mem.allocate_uninit` and `mem.allocate_uninit_or_panic` return `UninitBuffer`
-owners. They provide no safe initialized slice. `mem.raw(&mut buffer)` exposes
-a `RawPointer`; `mem.raw_read(pointer, index)` and
-`mem.raw_write(pointer, index, byte)` require `unsafe`, valid live storage, and
+`std.mem.allocate_uninit` and `std.mem.allocate_uninit_or_panic` return `UninitBuffer`
+owners. They provide no safe initialized slice. `std.mem.raw(&mut buffer)` exposes
+a `RawPointer`; `std.mem.raw_read(pointer, index)` and
+`std.mem.raw_write(pointer, index, byte)` require `unsafe`, valid live storage, and
 an in-range address. Reads additionally require initialized bytes.
-`unsafe { mem.assume_init(move buffer) }` asserts that every byte is initialized
+`unsafe { std.mem.assume_init(move buffer) }` asserts that every byte is initialized
 and returns a `Buffer`. The assertion performs no initialization or validation.
 Raw pointers carry no checked lifetime; auditing raw accesses remains the
 caller's responsibility. These unsafe requirements remain with checks off.
@@ -1230,24 +1237,24 @@ miscompilation covered by the runtime-input tests. Other compilers may inline it
 
 ### Scoped byte arenas
 
-`arena.init(&mut backing)` borrows a caller-owned `[u8; N]` array. Start one
-session with `arena.begin(&mut arena)`, then allocate multiple disjoint views:
+`std.arena.init(&mut backing)` borrows a caller-owned `[u8; N]` array. Start one
+session with `std.arena.begin(&mut arena)`, then allocate multiple disjoint views:
 
 ```zeo
 var backing: [u8; 64] = [0; 64];
-var arena = arena.init(&mut backing);
-defer arena.end(move arena);
-var session = arena.begin(&mut arena);
-defer region.end(move session);
-const first = try region.allocate(&session, 16, 0);
-const second = try region.allocate(&session, 16, 0);
+var arena = std.arena.init(&mut backing);
+defer std.arena.end(move arena);
+var session = std.arena.begin(&mut arena);
+defer std.region.end(move session);
+const first = try std.region.allocate(&session, 16, 0);
+const second = try std.region.allocate(&session, 16, 0);
 first[0] = 40;
 second[0] = 2;
 const answer = first[0] + second[0];
-region.reset(&mut session); // Both views have reached their last use.
+std.region.reset(&mut session); // Both views have reached their last use.
 ```
 
-`region.allocate(&session, length, fill)` returns
+`std.region.allocate(&session, length, fill)` returns
 `Result<SliceMut, AllocError>`. Allocation advances a byte offset; exhaustion
 returns `AllocError.OutOfMemory` without changing it. Zero-length allocations
 are allowed. There is no heap allocation or per-allocation header. Each view
@@ -1257,8 +1264,8 @@ explicit moves. Such Results may cross function boundaries but cannot be
 embedded in user aggregates in this slice.
 
 Reset and end require all dependent views to have reached their last use.
-`region.end(move session)` consumes the session and resets its arena;
-`arena.end(move arena)` then releases the backing-array borrow. Both operations
+`std.region.end(move session)` consumes the session and resets its arena;
+`std.arena.end(move arena)` then releases the backing-array borrow. Both operations
 leave the byte contents alone. Reset does not perform resource cleanup.
 Allocation exhaustion remains a typed error with runtime checks disabled;
 only slice bounds checks follow the runtime-check setting.
@@ -1273,36 +1280,36 @@ part of the byte-allocation interface.
 
 Resource storage uses a separate typed slot array so generated C preserves
 object alignment and type rules. The slots contain no initialized resource
-until `region.place` transfers one into a successful reservation:
+until `std.region.place` transfers one into a successful reservation:
 
 ```zeo
-var backing = [region.storage(File); 4];
-var arena = arena.owners(&mut backing);
-defer arena.end(move arena);
-var session = arena.begin(&mut arena);
-defer region.end(move session);
-const slot = try region.reserve_owner(&session);
+var backing = [std.region.storage(File); 4];
+var arena = std.arena.owners(&mut backing);
+defer std.arena.end(move arena);
+var session = std.arena.begin(&mut arena);
+defer std.region.end(move session);
+const slot = try std.region.reserve_owner(&session);
 const file = new File { id: 42 };
-const stored = region.place(move slot, move file);
-const view = region.borrow(&stored);
+const stored = std.region.place(move slot, move file);
+const view = std.region.borrow(&stored);
 const id = (*view).id;
-close(region.take(move stored));
-region.reset(&mut session);
+close(std.region.take(move stored));
+std.region.reset(&mut session);
 ```
 
-`region.storage(T)` creates vacant `OwnerStorage<T>`. `arena.owners` borrows
-an array of these slots as `OwnerArena<T>`; `arena.begin` creates its exclusive
-`OwnerRegion<T>` session. `region.reserve_owner` returns
+`std.region.storage(T)` creates vacant `OwnerStorage<T>`. `std.arena.owners` borrows
+an array of these slots as `OwnerArena<T>`; `std.arena.begin` creates its exclusive
+`OwnerRegion<T>` session. `std.region.reserve_owner` returns
 `Result<VacantSlot<T>, AllocError>`. Reservation failure changes no slot.
-`region.place` consumes the reservation and resource, cannot fail, and returns
-`RegionOwner<T>`. `region.borrow` returns a shared checked reference. `region.take`
+`std.region.place` consumes the reservation and resource, cannot fail, and returns
+`RegionOwner<T>`. `std.region.borrow` returns a shared checked reference. `std.region.take`
 consumes the handle, vacates its slot, and transfers the resource back to the
-caller for explicit release. `region.cancel` consumes an unused reservation.
+caller for explicit release. `std.region.cancel` consumes an unused reservation.
 
 Both reservations and initialized owner handles must be resolved before reset
 or end, including when they have no further reads. Borrowing a stored resource
 prevents taking its handle until the borrow ends. Reset never releases external
-resources. Fallible construction should use `errdefer region.cancel(move slot)`
+resources. Fallible construction should use `errdefer std.region.cancel(move slot)`
 before acquiring the resource, as shown in
 [`examples/region_owners.zeo`](examples/region_owners.zeo).
 
@@ -1321,8 +1328,8 @@ dependencies or pending Results. Capability lifetime arguments, for example
 
 ## UTF-8 text and owned strings
 
-`text.validate` creates a borrowed `Text` view from bytes with a typed validation
-error. `text.copy` and `text.c_string` explicitly use caller-supplied allocator
+`std.text.validate` creates a borrowed `Text` view from bytes with a typed validation
+error. `std.text.copy` and `std.text.c_string` explicitly use caller-supplied allocator
 storage for `OwnedString` and zero-terminated `CString` owners. Owners require
 explicit release, and borrowed views keep their storage alive. Validation and
 allocation failures remain active with runtime checks off.

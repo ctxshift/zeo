@@ -305,7 +305,10 @@ impl Types {
 
     pub fn builtin_generic(project: &Project, file: usize, name: &str) -> bool {
         let source = &project.sources[file];
-        !source.imports.contains_key(name)
+        source
+            .imports
+            .get(name)
+            .is_none_or(|module| module.starts_with("builtin:"))
             && !project
                 .sources
                 .iter()

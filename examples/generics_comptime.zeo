@@ -1,3 +1,4 @@
+use std;
 struct Coordinates { x: i32, y: i32 }
 schema Payload = reflect.fields(Coordinates);
 comptime struct Packet = reflect.record(Payload);
@@ -28,6 +29,6 @@ fn add<T: Add>(left: T, right: T) -> T { return move left + move right; }
 fn seed() -> i32 { return 6 * 3; }
 
 fn main() -> i32 {
-    const packet = new Packet { x: comptime.eval(seed()), y: 22 };
+    const packet = new Packet { x: std.comptime.eval(seed()), y: 22 };
     return add::<i32>(score::<Packet, comptime 1>(&packet), 0);
 }

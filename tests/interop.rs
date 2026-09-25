@@ -1,3 +1,4 @@
+mod support;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -32,7 +33,7 @@ impl Workspace {
 
     fn emit(&self, source: &str) -> Output {
         let input = self.0.join("input.zeo");
-        std::fs::write(&input, source).unwrap();
+        support::write(&input, source).unwrap();
         Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("emit-c")
             .arg(input)
@@ -103,23 +104,23 @@ fn builds_transitive_native_c_sources_from_manifests() {
     let native = work.0.join("native");
     std::fs::create_dir_all(app.join("src/app")).unwrap();
     std::fs::create_dir_all(native.join("src/native")).unwrap();
-    std::fs::write(
+    support::write(
         app.join("package.toml"),
         "manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[dependencies]\nnative = { path = '../native' }\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n[targets.test_native]\nkind = 'executable'\nroot-module = 'tests.native'\n",
     ).unwrap();
-    std::fs::write(
+    support::write(
         native.join("package.toml"),
         "manifest-version = 1\nnative-sources = ['src/native/answer.c']\n[package]\nname = 'native'\nversion = '0.1.0'\nsource-root = 'src'\n",
     ).unwrap();
-    std::fs::write(
+    support::write(
         app.join("src/app/main.zeo"),
         "extern C fn answer() -> i32; fn main() -> i32 { unsafe { return answer(); } }",
     )
     .unwrap();
     std::fs::create_dir_all(app.join("src/tests/native")).unwrap();
-    std::fs::write(app.join("src/tests/native/main.zeo"), "extern C fn answer() -> i32; fn main() -> i32 { unsafe { if answer() == 42 { return 0; } return 1; } }").unwrap();
-    std::fs::write(native.join("src/native/answer.h"), "#define ANSWER 42\n").unwrap();
-    std::fs::write(
+    support::write(app.join("src/tests/native/main.zeo"), "extern C fn answer() -> i32; fn main() -> i32 { unsafe { if answer() == 42 { return 0; } return 1; } }").unwrap();
+    support::write(native.join("src/native/answer.h"), "#define ANSWER 42\n").unwrap();
+    support::write(
         native.join("src/native/answer.c"),
         "#include \"answer.h\"\nint answer(void) { return ANSWER; }\n",
     )
@@ -174,7 +175,7 @@ fn builds_transitive_native_c_sources_from_manifests() {
             .code(),
         Some(42)
     );
-    std::fs::write(native.join("src/native/answer.h"), "#define ANSWER 43\n").unwrap();
+    support::write(native.join("src/native/answer.h"), "#define ANSWER 43\n").unwrap();
     success(&build());
     assert_eq!(Command::new(&output).status().unwrap().code(), Some(43));
 }
@@ -195,7 +196,7 @@ fn selects_and_verifies_published_host_native_assets() {
     let extension = if cfg!(windows) { "obj" } else { "o" };
     let source = native.join("src/native/answer.c");
     let object = native.join(format!("src/native/answer.{extension}"));
-    std::fs::write(&source, "int answer(void) { return 42; }\n").unwrap();
+    support::write(&source, "int answer(void) { return 42; }\n").unwrap();
     let compiler =
         std::env::var_os("CC").unwrap_or_else(|| if cfg!(windows) { "cl" } else { "cc" }.into());
     let mut compile = Command::new(compiler);
@@ -212,15 +213,15 @@ fn selects_and_verifies_published_host_native_assets() {
             .arg(&object);
     }
     success(&compile.output().unwrap());
-    std::fs::write(
+    support::write(
         native.join("package.toml"),
         format!("manifest-version = 1\n[native-assets.{host}]\nlink-inputs = ['src/native/answer.{extension}']\n[package]\nname = 'native'\nversion = '0.1.0'\nsource-root = 'src'\n"),
     ).unwrap();
-    std::fs::write(
+    support::write(
         app.join("package.toml"),
         "manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[dependencies]\nnative = { registry = 'team', package = 'native', version = '0.1.0' }\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n",
     ).unwrap();
-    std::fs::write(
+    support::write(
         app.join("src/app/main.zeo"),
         "extern C fn answer() -> i32; fn main() -> i32 { unsafe { return answer(); } }",
     )
@@ -252,7 +253,7 @@ fn selects_and_verifies_published_host_native_assets() {
     };
     success(&build());
     assert_eq!(Command::new(&output).status().unwrap().code(), Some(42));
-    std::fs::write(&object, b"damaged").unwrap();
+    support::write(&object, b"damaged").unwrap();
     let invalid = build();
     assert!(!invalid.status.success());
     assert!(String::from_utf8_lossy(&invalid.stderr).contains("integrity"));
@@ -270,12 +271,12 @@ fn reuses_validated_msvc_image_and_relinks_changed_native_input() {
     }
     let work = Workspace::new();
     let source = work.0.join("main.zeo");
-    std::fs::write(&source, "fn main() -> i32 { return 42; }\n").unwrap();
+    support::write(&source, "fn main() -> i32 { return 42; }\n").unwrap();
     let c = work.0.join("extra.c");
     let object = work.0.join("extra.obj");
     let output = work.0.join("app.exe");
     let compile = |value| {
-        std::fs::write(&c, format!("int extra(void) {{ return {value}; }}\n")).unwrap();
+        support::write(&c, format!("int extra(void) {{ return {value}; }}\n")).unwrap();
         success(
             &Command::new(&compiler)
                 .args(["/nologo", "/c"])
@@ -313,10 +314,10 @@ fn relinks_when_an_implicit_msvc_library_changes() {
     }
     let work = Workspace::new();
     let source = work.0.join("main.zeo");
-    std::fs::write(&source, "fn main() -> i32 { return 42; }\n").unwrap();
+    support::write(&source, "fn main() -> i32 { return 42; }\n").unwrap();
     let caller = work.0.join("caller.c");
     let caller_object = work.0.join("caller.obj");
-    std::fs::write(
+    support::write(
         &caller,
         "#pragma comment(lib, \"external.lib\")\nextern int external(void); int call_external(void) { return external(); }\n",
     )
@@ -333,7 +334,7 @@ fn relinks_when_an_implicit_msvc_library_changes() {
     let library_object = work.0.join("external.obj");
     let library = work.0.join("external.lib");
     let write_library = |value| {
-        std::fs::write(
+        support::write(
             &library_source,
             format!("int external(void) {{ return {value}; }}\n"),
         )
@@ -391,7 +392,7 @@ fn relinks_when_an_implicit_msvc_library_changes() {
 fn builds_static_and_shared_libraries_with_explicit_exports() {
     let work = Workspace::new();
     let source = work.0.join("library.zeo");
-    std::fs::write(
+    support::write(
         &source,
         r#"
 fn identity<T>(value: T) -> T { return move value; }
@@ -401,7 +402,7 @@ export C fn answer_b() -> i32 { return identity::<i32>(22); }
     )
     .unwrap();
     let c = work.0.join("consumer.c");
-    std::fs::write(&c, "#include <stdint.h>\nint32_t answer_a(void); int32_t answer_b(void);\nint main(void) { return answer_a() + answer_b(); }\n").unwrap();
+    support::write(&c, "#include <stdint.h>\nint32_t answer_a(void); int32_t answer_b(void);\nint main(void) { return answer_a() + answer_b(); }\n").unwrap();
     for (kind, extension) in [
         ("static-library", if cfg!(windows) { "lib" } else { "a" }),
         ("shared-library", if cfg!(windows) { "dll" } else { "so" }),
@@ -441,17 +442,17 @@ export C fn answer_b() -> i32 { return identity::<i32>(22); }
         assert_eq!(Command::new(consumer).status().unwrap().code(), Some(42));
         if kind == "static-library" {
             let zeo = work.0.join("consumer.zeo");
-            std::fs::write(&zeo, "extern C fn answer_a() -> i32; extern C fn answer_b() -> i32; fn main() -> i32 { unsafe { return answer_a() + answer_b(); } }").unwrap();
+            support::write(&zeo, "extern C fn answer_a() -> i32; extern C fn answer_b() -> i32; fn main() -> i32 { unsafe { return answer_a() + answer_b(); } }").unwrap();
             let executable = work
                 .0
                 .join(format!("zeo-consumer{}", std::env::consts::EXE_SUFFIX));
             success(&work.build(&zeo, &executable, "executable", &[&library]));
             assert_eq!(Command::new(&executable).status().unwrap().code(), Some(42));
-            std::fs::write(&source, "export C fn answer_a() -> i32 { return 21; } export C fn answer_b() -> i32 { return 22; }").unwrap();
+            support::write(&source, "export C fn answer_a() -> i32 { return 21; } export C fn answer_b() -> i32 { return 22; }").unwrap();
             success(&work.build(&source, &library, kind, &[]));
             success(&work.build(&zeo, &executable, "executable", &[&library]));
             assert_eq!(Command::new(executable).status().unwrap().code(), Some(43));
-            std::fs::write(&source, "fn identity<T>(value: T) -> T { return move value; } export C fn answer_a() -> i32 { return identity::<i32>(20); } export C fn answer_b() -> i32 { return identity::<i32>(22); }").unwrap();
+            support::write(&source, "fn identity<T>(value: T) -> T { return move value; } export C fn answer_a() -> i32 { return identity::<i32>(20); } export C fn answer_b() -> i32 { return identity::<i32>(22); }").unwrap();
         }
     }
 }
@@ -460,7 +461,7 @@ export C fn answer_b() -> i32 { return identity::<i32>(22); }
 fn translates_cpp_exceptions_inside_a_native_wrapper() {
     let work = Workspace::new();
     let cpp = work.0.join("wrapper.cpp");
-    std::fs::write(
+    support::write(
         &cpp,
         r#"
 #include <stdint.h>
@@ -490,7 +491,7 @@ extern "C" Outcome cpp_calculate(int32_t value) noexcept {
     }
     success(&compile.arg(&cpp).output().unwrap());
     let source = work.0.join("wrapper.zeo");
-    std::fs::write(&source, r#"
+    support::write(&source, r#"
 repr(C) struct Outcome { pub ok: bool, pub value: i32 }
 extern C fn cpp_calculate(value: i32) -> Outcome;
 fn checked(value: i32) -> Result<i32, i32> {
@@ -508,7 +509,7 @@ export C fn translated(value: i32) -> i32 {
     });
     success(&work.build(&source, &library, "static-library", &[&object]));
     let driver = work.0.join("consumer.cpp");
-    std::fs::write(&driver, "#include <stdint.h>\nextern \"C\" int32_t translated(int32_t);\nint main() { return translated(-1) == -7 ? translated(42) : 1; }\n").unwrap();
+    support::write(&driver, "#include <stdint.h>\nextern \"C\" int32_t translated(int32_t);\nint main() { return translated(-1) == -7 ? translated(42) : 1; }\n").unwrap();
     let executable = work
         .0
         .join(format!("cpp-consumer{}", std::env::consts::EXE_SUFFIX));
@@ -528,13 +529,13 @@ export C fn translated(value: i32) -> i32 {
 fn validates_library_kind_and_link_inputs() {
     let work = Workspace::new();
     let source = work.0.join("input.zeo");
-    std::fs::write(&source, "fn helper() -> i32 { return 42; }").unwrap();
+    support::write(&source, "fn helper() -> i32 { return 42; }").unwrap();
     let library = work.0.join("empty.lib");
     let result = work.build(&source, &library, "static-library", &[]);
     assert!(!result.status.success());
     assert!(String::from_utf8_lossy(&result.stderr).contains("at least one export C"));
     assert!(!library.exists());
-    std::fs::write(&source, "export C fn answer() -> i32 { return 42; }").unwrap();
+    support::write(&source, "export C fn answer() -> i32 { return 42; }").unwrap();
     success(&work.build(&source, &library, "static-library", &[]));
     let result = work.build(&source, &library, "executable", &[]);
     assert!(!result.status.success());
@@ -548,7 +549,7 @@ fn validates_library_kind_and_link_inputs() {
 fn artifact_kind_changes_invalidate_native_artifacts() {
     let work = Workspace::new();
     let source = work.0.join("input.zeo");
-    std::fs::write(&source, "export C fn answer() -> i32 { return 42; }").unwrap();
+    support::write(&source, "export C fn answer() -> i32 { return 42; }").unwrap();
     let static_library = work.0.join("answer.lib");
     success(&work.build(&source, &static_library, "static-library", &[]));
     let shared_library = work.0.join(if cfg!(windows) {
@@ -575,7 +576,7 @@ fn restores_import_library_when_the_dll_is_locked() {
     let work = Workspace::new();
     let source = work.0.join("library.zeo");
     let library = work.0.join("api.dll");
-    std::fs::write(&source, "export C fn original() -> i32 { return 42; }").unwrap();
+    support::write(&source, "export C fn original() -> i32 { return 42; }").unwrap();
     success(&work.build(&source, &library, "shared-library", &[]));
     let previous_import = std::fs::read(library.with_extension("lib")).unwrap();
     let previous_dll = std::fs::read(&library).unwrap();
@@ -584,7 +585,7 @@ fn restores_import_library_when_the_dll_is_locked() {
         .share_mode(1)
         .open(&library)
         .unwrap();
-    std::fs::write(&source, "export C fn replacement() -> i32 { return 43; }").unwrap();
+    support::write(&source, "export C fn replacement() -> i32 { return 43; }").unwrap();
     let result = work.build(&source, &library, "shared-library", &[]);
     assert!(!result.status.success());
     assert_eq!(
@@ -599,13 +600,13 @@ fn restores_import_library_when_the_dll_is_locked() {
 fn emits_a_manifest_library_and_rejects_a_conflicting_cli_kind() {
     let work = Workspace::new();
     std::fs::create_dir(work.0.join("src")).unwrap();
-    std::fs::write(
+    support::write(
         work.0.join("src/api.zeo"),
         "export C fn answer() -> i32 { return 42; }",
     )
     .unwrap();
     let manifest = work.0.join("package.toml");
-    std::fs::write(&manifest, "manifest-version = 1\n[package]\nname = 'api'\nversion = '1.0.0'\nsource-root = 'src'\n[targets.api]\nkind = 'shared-library'\nroot-module = ''\n").unwrap();
+    support::write(&manifest, "manifest-version = 1\n[package]\nname = 'api'\nversion = '1.0.0'\nsource-root = 'src'\n[targets.api]\nkind = 'shared-library'\nroot-module = ''\n").unwrap();
     let output = work.0.join("generated");
     success(
         &Command::new(env!("CARGO_BIN_EXE_zeo"))
@@ -639,7 +640,7 @@ fn emits_a_manifest_library_and_rejects_a_conflicting_cli_kind() {
 fn builds_and_reuses_a_generic_wrapper_around_platform_c() {
     let work = Workspace::new();
     let source = work.0.join("input.zeo");
-    std::fs::write(
+    support::write(
         &source,
         r#"
 extern C fn abs(value: i32) -> i32;
@@ -687,19 +688,19 @@ export C fn layout_pair(value: Pair) -> Pair { return value; }
 export C fn layout_packet(value: Packet) -> Packet { return value; }
 export C fn layout_aligned(value: Aligned) -> Aligned { return value; }
 fn fill(buffer: &mut Buffer) -> void {
-    const view = mem.slice(&*buffer);
-    if mem.len(view) == 0 { return; }
+    const view = std.mem.slice(&*buffer);
+    if std.mem.len(view) == 0 { return; }
     // Contract: C writes exactly one live byte synchronously, without retention.
-    unsafe { foreign_write(mem.raw(&mut *buffer), 1); }
+    unsafe { foreign_write(std.mem.raw(&mut *buffer), 1); }
 }
 fn main() -> i32 {
     var storage: [u8; 16] = [0; 16];
-    var allocator = mem.fixed(&mut storage);
-    defer mem.end(move allocator);
-    var buffer = mem.allocate_or_panic(&mut allocator, 1, 0);
-    defer mem.release(move buffer);
+    var allocator = std.mem.fixed(&mut storage);
+    defer std.mem.end(move allocator);
+    var buffer = std.mem.allocate_or_panic(&mut allocator, 1, 0);
+    defer std.mem.release(move buffer);
     fill(&mut buffer);
-    const bytes = mem.slice(&buffer);
+    const bytes = std.mem.slice(&buffer);
     if bytes[0] != 42 { return 1; }
     unsafe {
         const pair = foreign_pair(new Pair { first: 2, second: 40 });
@@ -707,7 +708,7 @@ fn main() -> i32 {
         packets[1].value = 40;
         const packet = foreign_packet(packets[1]);
         if pair.second != 42 || packet.value != 41 { return 2; }
-        return foreign_callback(ffi.callback(callback_increment), packet.value);
+        return foreign_callback(std.ffi.callback(callback_increment), packet.value);
     }
 }
 "#,
@@ -741,9 +742,9 @@ fn main() -> i32 {
             ));
         }
     }
-    std::fs::write(&output, generated).unwrap();
+    support::write(&output, generated).unwrap();
     let foreign = work.0.join("foreign.c");
-    std::fs::write(
+    support::write(
         &foreign,
         r#"
 #include <stdint.h>
@@ -771,7 +772,7 @@ _Static_assert(sizeof(Packet) == 5 && offsetof(Packet, value) == 1, "C packet AB
 fn rejects_invalid_c_boundaries_and_packed_references() {
     for (source, message) in [
         (
-            "export C fn cb(x: i32) -> i32 { return x; } fn main() -> i32 { const cb = 1; const f = ffi.callback(cb); return 0; }",
+            "export C fn cb(x: i32) -> i32 { return x; } fn main() -> i32 { const cb = 1; const f = std.ffi.callback(cb); return 0; }",
             "unshadowed export C",
         ),
         (
@@ -811,7 +812,7 @@ fn rejects_invalid_c_boundaries_and_packed_references() {
             "cannot form aligned references",
         ),
         (
-            "fn ordinary(x: i32) -> i32 { return x; } fn main() -> i32 { const cb = ffi.callback(ordinary); return 0; }",
+            "fn ordinary(x: i32) -> i32 { return x; } fn main() -> i32 { const cb = std.ffi.callback(ordinary); return 0; }",
             "export C function",
         ),
         (
@@ -819,7 +820,7 @@ fn rejects_invalid_c_boundaries_and_packed_references() {
             "scalar parameters",
         ),
         (
-            "extern C fn foreign() -> i32; fn main() -> i32 { unsafe { return comptime.eval(foreign()); } }",
+            "extern C fn foreign() -> i32; fn main() -> i32 { unsafe { return std.comptime.eval(foreign()); } }",
             "foreign calls are unavailable",
         ),
         ("extern C fn main() -> i32;", "reserved"),

@@ -1,24 +1,25 @@
+use std;
 portable async fn job(value:i32, entered:&AtomicI32)->i32 {
-    atomic.wrapping_fetch_add(entered,1);
+    std.atomic.wrapping_fetch_add(entered,1);
     var spins=0;
-    while atomic.load(entered)<2 && spins<10000000 { spins=spins+1; }
-    if atomic.load(entered)<2 { return 0; }
+    while std.atomic.load(entered)<2 && spins<10000000 { spins=spins+1; }
+    if std.atomic.load(entered)<2 { return 0; }
     return value;
 }
 fn main()->i32 {
-    const entered=atomic.i32(0);
-    var left=cpu.storage(job);var right=cpu.storage(job);
-    match cpu.start(&mut left,job(20,&entered)) {
-        Result.Err(future)=>{task.discard(move future);return 1;}
+    const entered=std.atomic.i32(0);
+    var left=std.cpu.storage(job);var right=std.cpu.storage(job);
+    match std.cpu.start(&mut left,job(20,&entered)) {
+        Result.Err(future)=>{std.task.discard(move future);return 1;}
         Result.Ok(first)=>{
-            match cpu.start(&mut right,job(22,&entered)) {
+            match std.cpu.start(&mut right,job(22,&entered)) {
                 Result.Err(future)=>{
-                    atomic.store(&entered,2);
-                    task.discard(move future);cpu.run(move first);return 2;
+                    std.atomic.store(&entered,2);
+                    std.task.discard(move future);std.cpu.run(move first);return 2;
                 }
                 Result.Ok(second)=>{
-                    const a=cpu.run(move first);const b=cpu.run(move second);
-                    cpu.shutdown(&mut left);cpu.shutdown(&mut right);
+                    const a=std.cpu.run(move first);const b=std.cpu.run(move second);
+                    std.cpu.shutdown(&mut left);std.cpu.shutdown(&mut right);
                     return a+b;
                 }
             }

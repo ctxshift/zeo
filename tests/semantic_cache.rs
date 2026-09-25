@@ -1,3 +1,4 @@
+mod support;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -27,7 +28,7 @@ impl Workspace {
     fn write(&self, relative: &str, text: &str) {
         let path = self.0.join(relative);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
+        support::write(path, text).unwrap();
     }
 
     fn emit(&self, run: usize) -> Output {
@@ -148,7 +149,7 @@ fn write_state(path: &Path, schema: &[u8], state: &serde_json::Value) {
     encoded.extend_from_slice(digest.as_bytes());
     encoded.push(b'\n');
     encoded.extend_from_slice(&state);
-    std::fs::write(path, encoded).unwrap();
+    support::write(path, encoded).unwrap();
 }
 
 fn rewrite_edge_digest(state: &mut serde_json::Value) {
@@ -209,7 +210,7 @@ fn reuses_unchanged_c_units_without_reading_generated_c() {
         .unwrap()
         .unwrap()
         .path();
-    std::fs::write(codegen, "corrupt metadata").unwrap();
+    support::write(codegen, "corrupt metadata").unwrap();
     let repaired_metadata = workspace.build(6);
     assert!(
         repaired_metadata.status.success(),
@@ -228,7 +229,7 @@ fn reuses_unchanged_c_units_without_reading_generated_c() {
     assert_eq!(workspace.run(3), Some(43));
 
     for entry in std::fs::read_dir(workspace.0.join("cache/generated")).unwrap() {
-        std::fs::write(entry.unwrap().path(), "corrupt C").unwrap();
+        support::write(entry.unwrap().path(), "corrupt C").unwrap();
     }
     let intact_objects = workspace.build(4);
     assert!(
@@ -244,7 +245,7 @@ fn reuses_unchanged_c_units_without_reading_generated_c() {
     for entry in std::fs::read_dir(workspace.0.join("cache/objects")).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().is_some_and(|extension| extension == "obj") {
-            std::fs::write(path, "corrupt object").unwrap();
+            support::write(path, "corrupt object").unwrap();
         }
     }
     let repaired = workspace.build(5);
@@ -259,11 +260,11 @@ fn invalidates_codegen_for_global_contracts_and_external_frames() {
     manifest(&workspace);
     workspace.write(
         "app/main.zeo",
-        "fn main() -> i32 { const future = work(40); var storage = task.storage(work); const running = task.start(&mut storage, move future); return task.run(move running); }",
+        "fn main() -> i32 { const future = work(40); var storage = std.task.storage(work); const running = std.task.start(&mut storage, move future); return std.task.run(move running); }",
     );
     workspace.write(
         "app/worker.zeo",
-        "async fn work(value: i32) -> i32 { await task.suspend(); return value + 2; }",
+        "async fn work(value: i32) -> i32 { await std.task.suspend(); return value + 2; }",
     );
     let cold = workspace.build(0);
     assert!(cold.status.success(), "{}", diagnostic(&cold));
@@ -271,7 +272,7 @@ fn invalidates_codegen_for_global_contracts_and_external_frames() {
 
     workspace.write(
         "app/worker.zeo",
-        "async fn work(value: i32) -> i32 { await task.suspend(); const result = value + 2; return result; }",
+        "async fn work(value: i32) -> i32 { await std.task.suspend(); const result = value + 2; return result; }",
     );
     let frame = workspace.build(1);
     assert!(frame.status.success(), "{}", diagnostic(&frame));
@@ -280,7 +281,7 @@ fn invalidates_codegen_for_global_contracts_and_external_frames() {
 
     workspace.write(
         "app/worker.zeo",
-        "async fn work(value: i32) -> i32 { await task.suspend(); const result = value + 2; return result; } struct Extra { value: i32 } fn unused(value: i32) -> i32 { return value; }",
+        "async fn work(value: i32) -> i32 { await std.task.suspend(); const result = value + 2; return result; } struct Extra { value: i32 } fn unused(value: i32) -> i32 { return value; }",
     );
     let layout = workspace.build(2);
     assert!(layout.status.success(), "{}", diagnostic(&layout));
@@ -303,7 +304,7 @@ fn invalidates_codegen_for_global_contracts_and_external_frames() {
 
     workspace.write(
         "app/worker.zeo",
-        "async fn work(value: i32) -> i32 { await task.suspend(); const result = value + 2; return result; } struct Extra { value: i32 } fn unused(value: i64) -> i64 { return value; }",
+        "async fn work(value: i32) -> i32 { await std.task.suspend(); const result = value + 2; return result; } struct Extra { value: i32 } fn unused(value: i64) -> i64 { return value; }",
     );
     let signature = workspace.build(4);
     assert!(signature.status.success(), "{}", diagnostic(&signature));
@@ -317,7 +318,7 @@ fn invalidates_specialized_and_comptime_codegen() {
     manifest(&workspace);
     workspace.write(
         "app/main.zeo",
-        "fn main() -> i32 { return id::<i32>(20) + comptime.eval(base()); }",
+        "fn main() -> i32 { return id::<i32>(20) + std.comptime.eval(base()); }",
     );
     workspace.write(
         "app/helper.zeo",
@@ -375,7 +376,7 @@ fn private_edit_rechecks_real_function_units_and_reuses_unrelated_bodies() {
     let schema = std::str::from_utf8(fields.next().unwrap()).unwrap();
     let digest = std::str::from_utf8(fields.next().unwrap()).unwrap();
     let payload = std::str::from_utf8(fields.next().unwrap()).unwrap();
-    std::fs::write(
+    support::write(
         &checked,
         serde_json::to_vec(&serde_json::json!({
             "schema": schema,
@@ -480,7 +481,7 @@ fn contract_changes_and_incomplete_dependency_edges_fail_closed() {
     manifest(&workspace);
     workspace.write(
         "app/main.zeo",
-        "fn main() -> i32 { return comptime.eval(answer()) + unrelated(); }",
+        "fn main() -> i32 { return std.comptime.eval(answer()) + unrelated(); }",
     );
     workspace.write("app/answer.zeo", "fn answer() -> i32 { return 20; }");
     workspace.write("app/unrelated.zeo", "fn unrelated() -> i32 { return 22; }");
@@ -515,7 +516,7 @@ fn contract_changes_and_incomplete_dependency_edges_fail_closed() {
     );
     workspace.write(
         "app/main.zeo",
-        "fn main() -> i32 { return comptime.eval(answer(20)) + unrelated(); }",
+        "fn main() -> i32 { return std.comptime.eval(answer(20)) + unrelated(); }",
     );
     let contract = workspace.timing(3);
     assert_eq!(count(&contract, "semantic_units_rechecked"), 3);
@@ -596,7 +597,7 @@ fn malformed_and_stale_semantic_facts_fail_closed_across_semantic_categories() {
             Damage::Truncated => {
                 let mut bytes = std::fs::read(&path).unwrap();
                 bytes.truncate(bytes.len() / 2);
-                std::fs::write(&path, bytes).unwrap();
+                support::write(&path, bytes).unwrap();
             }
             Damage::MissingUnit => {
                 state["units"].as_array_mut().unwrap().pop();

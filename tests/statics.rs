@@ -1,3 +1,4 @@
+mod support;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -14,7 +15,7 @@ impl Workspace {
         Self(path)
     }
     fn command(&self, source: &str, build: bool) -> Output {
-        std::fs::write(self.0.join("input.zeo"), source).unwrap();
+        support::write(self.0.join("input.zeo"), source).unwrap();
         Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg(if build { "build" } else { "emit-c" })
             .arg(self.0.join("input.zeo"))
@@ -173,11 +174,11 @@ fn raw_mutable_static_access_still_checks_aliasing() {
             "cannot assign to a const",
         ),
         (
-            "static VALUE: AtomicI32 = atomic.i32(42); fn main() -> i32 { const copy = move VALUE; return atomic.load(&copy); }",
+            "static VALUE: AtomicI32 = std.atomic.i32(42); fn main() -> i32 { const copy = move VALUE; return std.atomic.load(&copy); }",
             "cannot move a non-copy value out of static",
         ),
         (
-            "static VALUE: CellI32 = cell.i32(42); fn main() -> i32 { return cell.get(&VALUE); }",
+            "static VALUE: CellI32 = std.cell.i32(42); fn main() -> i32 { return std.cell.get(&VALUE); }",
             "concurrent shared access",
         ),
         (
@@ -214,10 +215,10 @@ fn shares_one_static_across_modules_and_invalidates_initializer_changes() {
     let workspace = Workspace::new();
     std::fs::create_dir(workspace.0.join("state")).unwrap();
     let state = workspace.0.join("state/data.zeo");
-    std::fs::write(&state, "pub static VALUE: AtomicI32 = atomic.i32(20); pub fn read() -> i32 { return atomic.load(&VALUE); }").unwrap();
-    workspace.run("use state; fn main() -> i32 { _ = atomic.wrapping_fetch_add(&state.VALUE, 22); return state.read(); }");
-    std::fs::write(&state, "pub static VALUE: AtomicI32 = atomic.i32(21); pub fn read() -> i32 { return atomic.load(&VALUE); }").unwrap();
-    workspace.run("use state; fn main() -> i32 { _ = atomic.wrapping_fetch_add(&state.VALUE, 21); return state.read(); }");
+    support::write(&state, "pub static VALUE: AtomicI32 = std.atomic.i32(20); pub fn read() -> i32 { return std.atomic.load(&VALUE); }").unwrap();
+    workspace.run("use state; fn main() -> i32 { _ = std.atomic.wrapping_fetch_add(&state.VALUE, 22); return state.read(); }");
+    support::write(&state, "pub static VALUE: AtomicI32 = std.atomic.i32(21); pub fn read() -> i32 { return std.atomic.load(&VALUE); }").unwrap();
+    workspace.run("use state; fn main() -> i32 { _ = std.atomic.wrapping_fetch_add(&state.VALUE, 21); return state.read(); }");
 }
 
 #[test]
@@ -231,15 +232,15 @@ fn lends_static_origins_through_named_lifetimes_and_async_workers() {
     workspace.run("static VALUE: i32 = 42; fn choose<'a>(input: &'a i32) -> &'a i32 { const result: &'a i32 = &VALUE; return result; } fn main() -> i32 { const value = 1; return *choose(&value); }");
     workspace.run(r#"
         static VALUE: i32 = 20;
-        static TOTAL: AtomicI32 = atomic.i32(22);
-        portable async fn job(value: &i32) -> i32 { await task.suspend(); return *value + atomic.load(&TOTAL); }
+        static TOTAL: AtomicI32 = std.atomic.i32(22);
+        portable async fn job(value: &i32) -> i32 { await std.task.suspend(); return *value + std.atomic.load(&TOTAL); }
         async fn launch() -> i32 {
-            var executor = cpu.storage(job);
-            match cpu.start(&mut executor, job(&VALUE)) {
-                Result.Ok(worker) => { const result = await cpu.join(move worker); cpu.shutdown(&mut executor); return result; }
+            var executor = std.cpu.storage(job);
+            match std.cpu.start(&mut executor, job(&VALUE)) {
+                Result.Ok(worker) => { const result = await std.cpu.join(move worker); std.cpu.shutdown(&mut executor); return result; }
                 Result.Err(future) => { return await move future; }
             }
         }
-        fn main() -> i32 { var storage = task.storage(launch); const running = task.start(&mut storage, launch()); return task.run(move running); }
+        fn main() -> i32 { var storage = std.task.storage(launch); const running = std.task.start(&mut storage, launch()); return std.task.run(move running); }
     "#);
 }

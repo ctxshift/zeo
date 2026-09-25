@@ -731,11 +731,10 @@ fn check_expanded_collect(
                 result_offset: function.result.token.offset,
                 loops: Vec::new(),
                 loop_boundary: 0,
-                numeric_builtins: !source
-                    .unit
+                numeric_builtins: source
                     .imports
-                    .iter()
-                    .any(|import| import.alias.text == "num"),
+                    .get("num")
+                    .is_none_or(|module| module.starts_with("builtin:")),
                 test_entry: project.test_entry.is_some()
                     && source.module == project.entry
                     && function.name.text == "main",
@@ -828,8 +827,40 @@ fn check_expanded_collect(
 }
 
 impl Checker<'_> {
-    fn intrinsic_name<'a>(&self, name: &'a str) -> &'a str {
-        crate::intrinsics::qualified(name, &self.project.sources[self.file].imports).unwrap_or(name)
+    fn intrinsic_name<'a>(&self, name: &'a str) -> std::borrow::Cow<'a, str> {
+        crate::intrinsics::qualified(name, &self.project.sources[self.file].imports)
+    }
+    fn reject_bare_intrinsic(&self, token: &Token) -> Result<()> {
+        let Some((namespace, _)) = token.text.split_once('.') else {
+            return Ok(());
+        };
+        if !crate::intrinsics::is_namespace(namespace)
+            || self.project.sources[self.file]
+                .imports
+                .contains_key(namespace)
+            || self
+                .lookup(&Token {
+                    text: namespace.into(),
+                    ..token.clone()
+                })
+                .is_some()
+        {
+            return Ok(());
+        }
+        let package = if self.project.sources[self.file].imports.contains_key("core") {
+            "core"
+        } else {
+            "std"
+        };
+        Err(Diagnostic::new(
+            token.offset,
+            format!(
+                "unqualified intrinsic namespace '{namespace}'; write 'use {package};' and call '{package}.{}'",
+                token.text
+            ),
+        )
+        .end(token.end)
+        .code("E0302"))
     }
     fn require(&self, actual: Type, expected: Type, span: std::ops::Range<usize>) -> Result<()> {
         if actual == expected {
@@ -1632,6 +1663,11 @@ impl Checker<'_> {
     ) -> Result<Expression> {
         self.complete_expression(value);
         let offset = value.token.offset;
+        if let E::Call(callee, _) = &value.kind {
+            self.reject_bare_intrinsic(&callee.token)?;
+        } else if matches!(value.kind, E::Name) {
+            self.reject_bare_intrinsic(&value.token)?;
+        }
         if let E::Call(callee, arguments) = &value.kind {
             let intrinsic = self.intrinsic_name(&callee.token.text);
             if let Some(operation) = intrinsic.strip_prefix("text.")
@@ -1801,16 +1837,36 @@ impl Checker<'_> {
         }
         if let E::Call(callee, arguments) = &value.kind {
             let intrinsic = self.intrinsic_name(&callee.token.text);
-            if let Some(name) = intrinsic.strip_prefix("arena.") {
+            if let Some(name) = intrinsic.strip_prefix("arena.")
+                && self.project.sources[self.file]
+                    .imports
+                    .get("arena")
+                    .is_none_or(|module| module.starts_with("builtin:"))
+            {
                 return self.region_operation(true, name, arguments, &value.token);
             }
-            if let Some(name) = intrinsic.strip_prefix("region.") {
+            if let Some(name) = intrinsic.strip_prefix("region.")
+                && self.project.sources[self.file]
+                    .imports
+                    .get("region")
+                    .is_none_or(|module| module.starts_with("builtin:"))
+            {
                 return self.region_operation(false, name, arguments, &value.token);
             }
-            if let Some(name) = intrinsic.strip_prefix("mem.") {
+            if let Some(name) = intrinsic.strip_prefix("mem.")
+                && self.project.sources[self.file]
+                    .imports
+                    .get("mem")
+                    .is_none_or(|module| module.starts_with("builtin:"))
+            {
                 return self.memory_operation(name, arguments, &value.token);
             }
-            if let Some(name) = intrinsic.strip_prefix("storage.") {
+            if let Some(name) = intrinsic.strip_prefix("storage.")
+                && self.project.sources[self.file]
+                    .imports
+                    .get("storage")
+                    .is_none_or(|module| module.starts_with("builtin:"))
+            {
                 return self.vector_operation(name, arguments, &value.token, expected);
             }
         }
@@ -2446,8 +2502,9 @@ impl Checker<'_> {
                 if !matches!(args[2].kind, E::Name) {
                     return Err(invalid("explicit rounding mode required"));
                 }
+                self.reject_bare_intrinsic(&args[2].token)?;
                 mode = Mode::Round(
-                    Rounding::parse(&args[2].token.text)
+                    Rounding::parse(&self.intrinsic_name(&args[2].token.text))
                         .ok_or_else(|| invalid("unknown rounding mode"))?,
                 );
             }

@@ -1,3 +1,4 @@
+mod support;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -19,7 +20,7 @@ impl Workspace {
 
     fn compile(&self, source: &str, command: &str) -> Output {
         let input = self.0.join("main.zeo");
-        std::fs::write(&input, source).unwrap();
+        support::write(&input, source).unwrap();
         Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg(command)
             .arg(input)
@@ -243,7 +244,7 @@ interface Finish { fn finish(value: Self) -> i32; }
 impl Finish for Handle {
     fn finish(value: Self) -> i32 {
         const result = value.value;
-        unsafe { ownership.assume_released(move value); }
+        unsafe { std.ownership.assume_released(move value); }
         return result;
     }
 }
@@ -393,7 +394,7 @@ fn rejects_changed_capability_lifetimes_and_shadowed_comptime_parameters() {
 fn distinguishes_file_private_interface_identities() {
     let workspace = Workspace::new();
     for (file, name, number) in [("a.zeo", "one", 19), ("b.zeo", "two", 23)] {
-        std::fs::write(
+        support::write(
             workspace.0.join(file),
             format!(
                 r#"
@@ -406,7 +407,7 @@ fn {name}() -> i32 {{ const value = {number}; return get::<i32>(&value); }}
         )
         .unwrap();
     }
-    std::fs::write(
+    support::write(
         workspace.0.join("main.zeo"),
         "fn main() -> i32 { return one() + two(); }",
     )
@@ -484,7 +485,7 @@ fn keeps_default_lookup_and_coherence_across_packages() {
     let write = |path: &str, text: &str| {
         let path = workspace.0.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
+        support::write(path, text).unwrap();
     };
     let package = |name: &str| {
         format!(
@@ -824,7 +825,7 @@ fn shares_specialization_artifacts_across_processes_and_source_edits() {
     let workspace = Workspace::new();
     let source = workspace.0.join("main.zeo");
     let text = "fn identity<T>(value: T) -> T { return move value; }\nfn other() -> i32 { return 0; }\nfn main() -> i32 { return identity::<i32>(19) + identity::<i32>(23) + other(); }";
-    std::fs::write(&source, text).unwrap();
+    support::write(&source, text).unwrap();
     let command = |output: &str| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_zeo"));
         command
@@ -875,7 +876,7 @@ fn shares_specialization_artifacts_across_processes_and_source_edits() {
         1,
         "{reports}"
     );
-    std::fs::write(&source, text.replace("return 0;", "return 1;")).unwrap();
+    support::write(&source, text.replace("return 0;", "return 1;")).unwrap();
     let changed = command("changed.exe").output().unwrap();
     let report = String::from_utf8_lossy(&changed.stderr);
     assert!(
@@ -902,11 +903,11 @@ fn invalidates_generic_dependencies_and_erases_lifetime_names() {
     }
     let generic = "pub interface Read { fn read(value: &Self) -> i32; fn score(value: &Self) -> i32 { return Self.read(value) + 0; } }\nimpl Read for i32 { fn read(value: &Self) -> i32 { return *value; } }\npub fn score<T: Read>(value: &T) -> i32 { return T.score(value); }\npub fn retain<'a, T>(value: &'a T) -> &'a T { return value; }";
     let generic_path = workspace.0.join("g/lib.zeo");
-    std::fs::write(&generic_path, generic).unwrap();
+    support::write(&generic_path, generic).unwrap();
     for (module, value) in [("a", 19), ("b", 23)] {
-        std::fs::write(workspace.0.join(module).join("lib.zeo"), format!("use g; pub fn run() -> i32 {{ const value = {value}; return g.score::<i32>(g.retain::<i32>(&value)); }}")).unwrap();
+        support::write(workspace.0.join(module).join("lib.zeo"), format!("use g; pub fn run() -> i32 {{ const value = {value}; return g.score::<i32>(g.retain::<i32>(&value)); }}")).unwrap();
     }
-    std::fs::write(
+    support::write(
         workspace.0.join("main.zeo"),
         "use a; use b; fn main() -> i32 { return a.run() + b.run(); }",
     )
@@ -942,7 +943,7 @@ fn invalidates_generic_dependencies_and_erases_lifetime_names() {
             .code(),
         Some(42)
     );
-    std::fs::write(&generic_path, generic.replace("'a", "'life")).unwrap();
+    support::write(&generic_path, generic.replace("'a", "'life")).unwrap();
     let erased = build();
     if !erased.contains("reuse disabled") {
         assert_eq!(
@@ -962,7 +963,7 @@ fn invalidates_generic_dependencies_and_erases_lifetime_names() {
             48,
         ),
     ] {
-        std::fs::write(&generic_path, replacement).unwrap();
+        support::write(&generic_path, replacement).unwrap();
         build();
         assert_eq!(
             Command::new(workspace.0.join("out.exe"))
@@ -985,7 +986,7 @@ fn sum(n: i32) -> i32 {
     while i < n { total = total + i; i = i + 1; }
     return total;
 }
-fn main() -> i32 { return comptime.eval(sum(7)) + 21; }
+fn main() -> i32 { return std.comptime.eval(sum(7)) + 21; }
 "#,
         "build",
     );
@@ -1008,8 +1009,8 @@ fn tracks_comptime_inputs_targets_and_execution_limits() {
     let workspace = Workspace::new();
     let source = workspace.0.join("main.zeo");
     let input = workspace.0.join("answer.txt");
-    std::fs::write(&input, "10").unwrap();
-    std::fs::write(&source, "fn calculate() -> i32 { return comptime.input.answer() + comptime.pointer_bits(); } fn main() -> i32 { return comptime.eval(calculate()); }").unwrap();
+    support::write(&input, "10").unwrap();
+    support::write(&source, "fn calculate() -> i32 { return std.comptime.input.answer() + std.comptime.pointer_bits(); } fn main() -> i32 { return std.comptime.eval(calculate()); }").unwrap();
     let build = |bits: &str, options: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("build")
@@ -1023,7 +1024,7 @@ fn tracks_comptime_inputs_targets_and_execution_limits() {
             .unwrap()
     };
     for (bits, contents, expected) in [("32", "10", 42), ("64", "10", 74), ("64", "11", 75)] {
-        std::fs::write(&input, contents).unwrap();
+        support::write(&input, contents).unwrap();
         let output = build(bits, &[]);
         assert!(
             output.status.success(),
@@ -1064,31 +1065,31 @@ fn tracks_comptime_inputs_targets_and_execution_limits() {
 fn rejects_invalid_comptime_arithmetic_and_runtime_effects() {
     for (source, expected) in [
         (
-            "fn bad(x: u8) -> u8 { return x + 1; } fn main() -> i32 { const value = comptime.eval(bad(255)); return 0; }",
+            "fn bad(x: u8) -> u8 { return x + 1; } fn main() -> i32 { const value = std.comptime.eval(bad(255)); return 0; }",
             "overflow",
         ),
         (
-            "fn bad(x: i32) -> i32 { return 1 / x; } fn main() -> i32 { return comptime.eval(bad(0)); }",
+            "fn bad(x: i32) -> i32 { return 1 / x; } fn main() -> i32 { return std.comptime.eval(bad(0)); }",
             "division by zero",
         ),
         (
-            "fn bad() -> i32 { return bad(); } fn main() -> i32 { return comptime.eval(bad()); }",
+            "fn bad() -> i32 { return bad(); } fn main() -> i32 { return std.comptime.eval(bad()); }",
             "call depth limit",
         ),
         (
-            "fn bad() -> i32 { while true {} return 0; } fn main() -> i32 { return comptime.eval(bad()); }",
+            "fn bad() -> i32 { while true {} return 0; } fn main() -> i32 { return std.comptime.eval(bad()); }",
             "limit exceeded",
         ),
         (
-            "fn main() -> i32 { const x = 42; return comptime.eval(x); }",
+            "fn main() -> i32 { const x = 42; return std.comptime.eval(x); }",
             "runtime locals",
         ),
         (
-            "fn main() -> i32 { return comptime.input.secret(); }",
+            "fn main() -> i32 { return std.comptime.input.secret(); }",
             "undeclared comptime input",
         ),
         (
-            "fn native() -> i32 { return num.wrapping_add(41, 1); } fn main() -> i32 { return comptime.eval(native()); }",
+            "fn native() -> i32 { return std.num.wrapping_add(41, 1); } fn main() -> i32 { return std.comptime.eval(native()); }",
             "not eligible",
         ),
     ] {
@@ -1111,9 +1112,9 @@ fn inverse(x: u8) -> u8 { return ~x; }
 fn remainder(x: i8) -> i8 { return x % -1; }
 fn safe(x: i32) -> bool { return x == 0 || 1 / x == 1; }
 fn main() -> i32 {
-    if comptime.eval(inverse(0)) != 255 { return 1; }
-    if comptime.eval(remainder(-128)) != 0 { return 2; }
-    if !comptime.eval(safe(0)) { return 3; }
+    if std.comptime.eval(inverse(0)) != 255 { return 1; }
+    if std.comptime.eval(remainder(-128)) != 0 { return 2; }
+    if !std.comptime.eval(safe(0)) { return 3; }
     return 42;
 }
 "#,
@@ -1131,7 +1132,7 @@ fn main() -> i32 {
             .code(),
         Some(42)
     );
-    let bad = workspace.compile("fn shift(x: u8, n: i32) -> u8 { return x >> n; } fn main() -> i32 { const x = comptime.eval(shift(1, 8)); return 0; }", "emit-c");
+    let bad = workspace.compile("fn shift(x: u8, n: i32) -> u8 { return x >> n; } fn main() -> i32 { const x = std.comptime.eval(shift(1, 8)); return 0; }", "emit-c");
     assert!(
         !bad.status.success() && String::from_utf8_lossy(&bad.stderr).contains("shift count"),
         "{}",
@@ -1172,10 +1173,10 @@ fn main() -> i32 {
 fn keeps_reflection_at_the_defining_scope_and_checks_generated_fields() {
     let workspace = Workspace::new();
     std::fs::create_dir(workspace.0.join("model")).unwrap();
-    std::fs::write(workspace.0.join("model/lib.zeo"), "pub struct Secret { private value: i32, private other: bool } pub schema Public = reflect.select(reflect.fields(Secret), value);").unwrap();
+    support::write(workspace.0.join("model/lib.zeo"), "pub struct Secret { private value: i32, private other: bool } pub schema Public = reflect.select(reflect.fields(Secret), value);").unwrap();
     let source = workspace.0.join("main.zeo");
     let compile = |body: &str| {
-        std::fs::write(&source, body).unwrap();
+        support::write(&source, body).unwrap();
         Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("build")
             .arg(&workspace.0)
@@ -1306,7 +1307,7 @@ fn resolves_nested_generator_dependencies_and_bounds_schema_copies() {
     let baseline = format!(
         "struct Source {{ {fields} }} schema S = reflect.fields(Source); comptime struct A = reflect.record(S); comptime struct B = reflect.record(S); fn main() -> i32 {{ return 0; }}"
     );
-    std::fs::write(&source, &baseline).unwrap();
+    support::write(&source, &baseline).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_zeo"));
     command
         .arg("emit-c")
@@ -1320,7 +1321,7 @@ fn resolves_nested_generator_dependencies_and_bounds_schema_copies() {
         "{}",
         String::from_utf8_lossy(&allowed.stderr)
     );
-    std::fs::write(
+    support::write(
         &source,
         format!("{baseline}\ncomptime fn total(value: &A) -> i32 = reflect.sum(S);\n"),
     )
@@ -1347,7 +1348,7 @@ fn bounds_work_while_resolving_shared_type_dependencies() {
     }
     source.push_str("schema Shape = reflect.fields(T10); fn main() -> i32 { return 0; }");
     let input = workspace.0.join("main.zeo");
-    std::fs::write(&input, source).unwrap();
+    support::write(&input, source).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
         .arg("emit-c")
         .arg(input)
@@ -1453,7 +1454,7 @@ fn reuses_generated_functions_and_invalidates_schema_and_builder_changes() {
     let input = workspace.0.join("main.zeo");
     let source = "struct Data { x: i32, y: i32 }\nschema Shape = reflect.fields(Data);\ncomptime fn total(value: &Data) -> i32 = reflect.sum(Shape);\nfn main() -> i32 { const value = new Data { x: 19, y: 23 }; return total(&value); }";
     let build = |source: &str| {
-        std::fs::write(&input, source).unwrap();
+        support::write(&input, source).unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("build")
             .arg(&input)

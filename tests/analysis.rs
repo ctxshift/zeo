@@ -1,3 +1,4 @@
+mod support;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use zeo::analysis::{Overlays, Session, Settings};
@@ -31,7 +32,7 @@ fn captured_document_lookup_survives_directory_alias_removal() {
     let directory = workspace.0.join("source");
     std::fs::create_dir(&directory).unwrap();
     let text = "fn main() -> i32 { return 42; }";
-    std::fs::write(directory.join("main.zeo"), text).unwrap();
+    support::write(directory.join("main.zeo"), text).unwrap();
     let alias = workspace.0.join("alias");
     #[cfg(unix)]
     std::os::unix::fs::symlink(&directory, &alias).unwrap();
@@ -64,7 +65,7 @@ fn captured_document_lookup_survives_directory_alias_removal() {
 fn analyzes_a_saved_file_without_native_tools_or_build_artifacts() {
     let workspace = Workspace::new();
     let path = workspace.0.join("main.zeo");
-    std::fs::write(&path, "fn main() -> i32 { return 42; }").unwrap();
+    support::write(&path, "fn main() -> i32 { return 42; }").unwrap();
     let result = Session::default()
         .capture(&path, &Overlays::default())
         .analyze();
@@ -82,13 +83,13 @@ fn analyzes_a_saved_file_without_native_tools_or_build_artifacts() {
 fn analyzes_named_test_bodies_without_a_main_function() {
     let workspace = Workspace::new();
     let path = workspace.0.join("main.zeo");
-    std::fs::write(&path, "test \"broken\" { if 1 {} }\n").unwrap();
+    support::write(&path, "test \"broken\" { if 1 {} }\n").unwrap();
     let result = Session::default()
         .capture(&path, &Overlays::default())
         .analyze();
     assert!(result.diagnostics.render().contains("expected bool"));
     assert!(result.declarations.iter().any(|item| item.name == "broken"));
-    std::fs::write(&path, "test \"good\" {  }\n").unwrap();
+    support::write(&path, "test \"good\" {  }\n").unwrap();
     let result = Session::default()
         .capture(&path, &Overlays::default())
         .analyze();
@@ -101,12 +102,12 @@ fn analyzes_named_tests_in_imported_modules() {
     let root = workspace.0.join("main.zeo");
     let helper = workspace.0.join("helper/value.zeo");
     std::fs::create_dir(helper.parent().unwrap()).unwrap();
-    std::fs::write(
+    support::write(
         &root,
         "use helper as h; fn main() -> i32 { return h.answer(); }",
     )
     .unwrap();
-    std::fs::write(
+    support::write(
         &helper,
         "pub fn answer() -> i32 { return 42; }\ntest \"broken\" { if 42 {} }",
     )
@@ -115,7 +116,7 @@ fn analyzes_named_tests_in_imported_modules() {
         .capture(&root, &Overlays::default())
         .analyze();
     assert!(result.diagnostics.render().contains("expected bool"));
-    std::fs::write(
+    support::write(
         &helper,
         "pub fn answer() -> i32 { return 42; }\ntest \"good\" {  }",
     )
@@ -130,7 +131,7 @@ fn analyzes_named_tests_in_imported_modules() {
 fn cancelled_snapshot_stops_analysis_without_affecting_another_session() {
     let workspace = Workspace::new();
     let path = workspace.0.join("main.zeo");
-    std::fs::write(&path, "fn main() -> i32 { return 42; }").unwrap();
+    support::write(&path, "fn main() -> i32 { return 42; }").unwrap();
     let session = Session::default();
     let snapshot = session.capture(&path, &Overlays::default());
     session.settings.cancellation.store(true, Ordering::Relaxed);
@@ -152,9 +153,9 @@ fn semantic_symbols_follow_imports_and_shadowed_local_bindings() {
     let helper = workspace.0.join("helper/lib.zeo");
     std::fs::create_dir(helper.parent().unwrap()).unwrap();
     let library = "pub fn answer() -> i32 { return 42; }";
-    std::fs::write(&helper, library).unwrap();
+    support::write(&helper, library).unwrap();
     let source = "use helper as h; fn main() -> i32 { const value = h.answer(); { const value = 1; const inner = value; } return value; }";
-    std::fs::write(&path, source).unwrap();
+    support::write(&path, source).unwrap();
     let result = Session::default()
         .capture(&path, &Overlays::default())
         .analyze();
@@ -173,7 +174,7 @@ fn semantic_symbols_follow_imports_and_shadowed_local_bindings() {
         .unwrap();
     assert_eq!(inner.location.byte_start, source.find("value = 1").unwrap());
     assert_eq!(outer.location.byte_start, source.find("value = h").unwrap());
-    assert_eq!(inner.detail, "i32");
+    assert_eq!(inner.detail, "value: i32");
 }
 
 #[test]
@@ -181,7 +182,7 @@ fn semantic_record_and_field_references_use_the_resolved_owner() {
     let workspace = Workspace::new();
     let path = workspace.0.join("main.zeo");
     let source = "struct First { value: i32 } struct Second { value: i32 } fn main() -> i32 { const item = new Second { value: 42 }; return item.value; }";
-    std::fs::write(&path, source).unwrap();
+    support::write(&path, source).unwrap();
     let result = Session::default()
         .capture(&path, &Overlays::default())
         .analyze();
@@ -205,7 +206,7 @@ fn semantic_generics_associated_items_and_generated_records_keep_source_origins(
     let workspace = Workspace::new();
     let path = workspace.0.join("main.zeo");
     let source = include_str!("../examples/generics_comptime.zeo");
-    std::fs::write(&path, source).unwrap();
+    support::write(&path, source).unwrap();
     let result = Session::default()
         .capture(&path, &Overlays::default())
         .analyze();
@@ -246,7 +247,7 @@ fn generated_fields_navigate_to_the_builder_in_the_correct_file() {
     let workspace = Workspace::new();
     let path = workspace.0.join("main.zeo");
     let source = "struct Original { x: i32 } schema Fields = reflect.fields(Original); comptime struct Made = reflect.record(Fields); fn main() -> i32 { const value = new Made { x: 42 }; return value.x; }";
-    std::fs::write(&path, source).unwrap();
+    support::write(&path, source).unwrap();
     let result = Session::default()
         .capture(&path, &Overlays::default())
         .analyze();
@@ -264,9 +265,9 @@ fn semantic_trivia_compound_fields_and_cross_file_generation() {
     let helper = workspace.0.join("helper/lib.zeo");
     std::fs::create_dir(helper.parent().unwrap()).unwrap();
     let library = "pub fn value() -> i32 { return 42; } struct Original { x: i32 } pub schema Fields = reflect.fields(Original);";
-    std::fs::write(&helper, library).unwrap();
+    support::write(&helper, library).unwrap();
     let source = "use helper as h; struct Array { values: [i32; 2] } comptime struct Made = reflect.record(h.Fields); fn main() -> i32 { const a = new Array { values: [1, 2] }; const item = new Made { x: h /* π */ . value() }; return item /* π */ . x + a . values[0]; }";
-    std::fs::write(&path, source).unwrap();
+    support::write(&path, source).unwrap();
     let result = Session::default()
         .capture(&path, &Overlays::default())
         .analyze();
@@ -296,12 +297,12 @@ fn saved_diagnostics_match_cli_and_unsaved_sibling_modules_use_frozen_text() {
     let main = workspace.0.join("main.zeo");
     let sibling = workspace.0.join("helper/value.zeo");
     std::fs::create_dir(sibling.parent().unwrap()).unwrap();
-    std::fs::write(
+    support::write(
         &main,
         "use helper; fn main() -> i32 { return helper.value(); }",
     )
     .unwrap();
-    std::fs::write(&sibling, "pub fn value() -> i32 { return true; }").unwrap();
+    support::write(&sibling, "pub fn value() -> i32 { return true; }").unwrap();
     let session = Session::default();
     let saved = session.capture(&main, &Overlays::default()).analyze();
     let cli = std::process::Command::new(env!("CARGO_BIN_EXE_zeo"))
@@ -326,7 +327,7 @@ fn saved_diagnostics_match_cli_and_unsaved_sibling_modules_use_frozen_text() {
     overlays
         .set(&sibling, 8, "pub fn value() -> i32 { return false; }")
         .unwrap();
-    std::fs::write(&sibling, "pub fn value() -> bool { return true; }").unwrap();
+    support::write(&sibling, "pub fn value() -> bool { return true; }").unwrap();
     let analyzed = snapshot.analyze();
     assert!(analyzed.is_complete(), "{}", analyzed.diagnostics.render());
     let document = analyzed.document(&sibling).unwrap();
@@ -340,7 +341,7 @@ fn saved_diagnostics_match_cli_and_unsaved_sibling_modules_use_frozen_text() {
 fn sessions_isolate_target_width_inputs_and_comptime_limits() {
     let workspace = Workspace::new();
     let path = workspace.0.join("main.zeo");
-    std::fs::write(&path, "fn choose() -> i32 { if comptime.pointer_bits() != comptime.input.expected() { while true {} } return 42; } fn main() -> i32 { return comptime.eval(choose()); }").unwrap();
+    support::write(&path, "fn choose() -> i32 { if std.comptime.pointer_bits() != std.comptime.input.expected() { while true {} } return 42; } fn main() -> i32 { return std.comptime.eval(choose()); }").unwrap();
     let session = |bits, expected| Session {
         settings: Settings {
             pointer_bits: bits,
@@ -370,7 +371,7 @@ fn sessions_isolate_target_width_inputs_and_comptime_limits() {
             });
         }
     });
-    std::fs::write(
+    support::write(
         &path,
         "fn main() -> i32 { const big: usize = 70000; return 42; }",
     )
@@ -429,7 +430,7 @@ fn preserves_declarations_and_unsaved_membership_when_a_file_is_incomplete() {
 fn retains_resolved_signatures_when_a_function_body_has_errors() {
     let workspace = Workspace::new();
     let path = workspace.0.join("main.zeo");
-    std::fs::write(&path, "struct Item { value: i32 } fn valid(value: &Item) -> i32 { return value.value; } fn main() -> i32 { return true; }").unwrap();
+    support::write(&path, "struct Item { value: i32 } fn valid(value: &Item) -> i32 { return value.value; } fn main() -> i32 { return true; }").unwrap();
     let result = Session::default()
         .capture(&path, &Overlays::default())
         .analyze();
@@ -452,14 +453,14 @@ fn integration_target_editor_reports_private_imports() {
     let tests = workspace.0.join("src/tests/api");
     std::fs::create_dir_all(&app).unwrap();
     std::fs::create_dir_all(&tests).unwrap();
-    std::fs::write(
+    support::write(
         &manifest,
         "manifest-version = 1\n[package]\nname = 'editor'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n[targets.verify_api]\nkind = 'executable'\nroot-module = 'tests.api'\nintegration-test = true\n",
     )
     .unwrap();
-    std::fs::write(app.join("main.zeo"), "pub fn open() -> i32 { return 42; }\nprivate fn hidden() -> i32 { return 7; }\nfn main() -> i32 { return 0; }\n").unwrap();
+    support::write(app.join("main.zeo"), "pub fn open() -> i32 { return 42; }\nprivate fn hidden() -> i32 { return 7; }\nfn main() -> i32 { return 0; }\n").unwrap();
     let test_file = tests.join("main.zeo");
-    std::fs::write(
+    support::write(
         &test_file,
         "use app;\ntest \"API\" { if !(app.hidden() == 7) { return Result.Err(1); } }\n",
     )
@@ -475,7 +476,7 @@ fn integration_target_editor_reports_private_imports() {
         result.diagnostics.render()
     );
     assert!(result.document(&test_file).is_some());
-    std::fs::write(
+    support::write(
         &test_file,
         "use app;\ntest \"API\" { if !(app.open() == 42) { return Result.Err(1); } }\n",
     )
@@ -490,14 +491,14 @@ fn manifest_editor_checks_paired_test_files() {
     let manifest = workspace.0.join("package.toml");
     let app_dir = workspace.0.join("src/app");
     std::fs::create_dir_all(&app_dir).unwrap();
-    std::fs::write(
+    support::write(
         &manifest,
         "manifest-version = 1\n[package]\nname = 'editor'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n",
     )
     .unwrap();
-    std::fs::write(app_dir.join("main.zeo"), "fn main() -> i32 { return 0; }").unwrap();
+    support::write(app_dir.join("main.zeo"), "fn main() -> i32 { return 0; }").unwrap();
     let sidecar = app_dir.join("main_test.zeo");
-    std::fs::write(&sidecar, "test \"invalid expectation\" { if 42 {} }").unwrap();
+    support::write(&sidecar, "test \"invalid expectation\" { if 42 {} }").unwrap();
     let session = Session {
         target: Some("app".into()),
         ..Session::default()
@@ -517,18 +518,18 @@ fn manifest_targets_are_explicit_and_analysis_does_not_run_build_steps() {
     let manifest = workspace.0.join("package.toml");
     std::fs::create_dir_all(workspace.0.join("src/app")).unwrap();
     std::fs::create_dir_all(workspace.0.join("src/lib")).unwrap();
-    std::fs::write(
+    support::write(
         workspace.0.join("src/app/main.zeo"),
         "fn main() -> i32 { return true; }",
     )
     .unwrap();
-    std::fs::write(
+    support::write(
         workspace.0.join("src/lib/api.zeo"),
         "export C fn answer() -> i32 { return 42; }",
     )
     .unwrap();
     let text = "manifest-version = 1\n[package]\nname = 'editor'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n[targets.lib]\nkind = 'static-library'\nroot-module = 'lib'\n";
-    std::fs::write(&manifest, text).unwrap();
+    support::write(&manifest, text).unwrap();
     let library = Session {
         target: Some("lib".into()),
         ..Session::default()
@@ -563,7 +564,7 @@ fn manifest_targets_are_explicit_and_analysis_does_not_run_build_steps() {
             .analyze()
             .is_complete()
     );
-    std::fs::write(&manifest, format!("{text}[build-steps.generate]\ntool = 'must-not-execute'\ncache = false\noutputs.generated = 'output.zeo'\n")).unwrap();
+    support::write(&manifest, format!("{text}[build-steps.generate]\ntool = 'must-not-execute'\ncache = false\noutputs.generated = 'output.zeo'\n")).unwrap();
     let result = library.capture(&manifest, &Overlays::default()).analyze();
     assert!(
         result.diagnostics.render().contains("build steps"),
@@ -581,15 +582,15 @@ fn resolves_locked_dependencies_read_only_and_reports_missing_sources() {
     let dependency = workspace.0.join("dependency");
     std::fs::create_dir_all(&dependency).unwrap();
     let manifest = workspace.0.join("package.toml");
-    std::fs::write(&manifest, "manifest-version = 1\n[package]\nname = 'root'\nversion = '0.1.0'\nsource-root = '.'\n[targets.app]\nkind = 'executable'\nroot-module = ''\n[dependencies.dep]\npath = 'dependency'\n").unwrap();
-    std::fs::write(dependency.join("package.toml"), "manifest-version = 1\n[package]\nname = 'dependency'\nversion = '0.1.0'\nsource-root = '.'\n").unwrap();
-    std::fs::write(
+    support::write(&manifest, "manifest-version = 1\n[package]\nname = 'root'\nversion = '0.1.0'\nsource-root = '.'\n[targets.app]\nkind = 'executable'\nroot-module = ''\n[dependencies.dep]\npath = 'dependency'\n").unwrap();
+    support::write(dependency.join("package.toml"), "manifest-version = 1\n[package]\nname = 'dependency'\nversion = '0.1.0'\nsource-root = '.'\n").unwrap();
+    support::write(
         workspace.0.join("main.zeo"),
         "use dep; fn main() -> i32 { return dep.value(); }",
     )
     .unwrap();
     let value = dependency.join("value.zeo");
-    std::fs::write(&value, "pub fn value() -> i32 { return 42; }").unwrap();
+    support::write(&value, "pub fn value() -> i32 { return 42; }").unwrap();
     let session = Session::default();
     let missing = session.capture(&manifest, &Overlays::default()).analyze();
     assert!(missing.diagnostics.render().contains("missing lockfile"));
@@ -644,7 +645,7 @@ fn syntax_and_ownership_diagnostics_keep_cli_ranges_and_related_locations() {
         "resource struct Thing { value: i32 } fn main() -> i32 { const value = new Thing { value: 1 }; return 0; }",
         "fn bad() -> i32 { return false; } fn also_bad() -> bool { return 42; } fn main() -> i32 { return 0; }",
     ] {
-        std::fs::write(&path, text).unwrap();
+        support::write(&path, text).unwrap();
         let result = Session::default()
             .capture(&path, &Overlays::default())
             .analyze();

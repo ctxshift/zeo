@@ -669,25 +669,53 @@ impl Project {
                 let (first, rest) = name.split_once('.').unwrap_or((&name, ""));
                 let dependency =
                     graph.and_then(|graph| graph.packages[package].dependencies.get(first));
-                let (import_package, import_module) = if let Some(dependency) = dependency {
-                    (dependency.as_str(), rest)
-                } else if graph.is_none() && name == "std" {
-                    self.sources[file]
-                        .imports
-                        .insert(alias, "builtin:std".into());
-                    continue;
-                } else if graph.is_some_and(|graph| {
+                let self_namespace = graph.is_some_and(|graph| {
                     graph.packages[package]
                         .manifest
                         .package
                         .namespace
                         .as_deref()
                         == Some(first)
-                }) {
+                });
+                let builtin_std = first == "std" && dependency.is_none() && !self_namespace;
+                let (import_package, import_module) = if let Some(dependency) = dependency {
+                    (dependency.as_str(), rest)
+                } else if builtin_std && rest.is_empty() {
+                    self.sources[file]
+                        .imports
+                        .insert(alias, "builtin:std".into());
+                    continue;
+                } else if builtin_std || self_namespace {
                     (package, rest)
                 } else {
                     (package, name.as_str())
                 };
+                let intrinsic_package = builtin_std
+                    || graph.is_some_and(|graph| {
+                        let name = &graph.packages[import_package].manifest.package.name;
+                        (first == "core" && name == "zeo-core")
+                            || (first == "std" && name == "zeo-std")
+                    });
+                if intrinsic_package
+                    && crate::intrinsics::is_namespace(import_module)
+                    && (graph.is_none()
+                        || graph.is_some_and(|graph| {
+                            let imported = &graph.packages[import_package];
+                            let directory = imported
+                                .directory
+                                .join(&imported.manifest.package.source_root)
+                                .join(import_module);
+                            !loader
+                                .provider
+                                .files(&directory)
+                                .is_ok_and(|files| !files.is_empty())
+                        }))
+                {
+                    self.sources[file]
+                        .imports
+                        .insert(alias, format!("builtin:{import_module}"));
+                    continue;
+                }
                 self.sources[file]
                     .imports
                     .insert(alias, module_key(import_package, import_module));
@@ -769,10 +797,16 @@ fn package_namespace_imports(
             if components.len() < 2 {
                 continue;
             }
-            if crate::intrinsics::is_builtin_path(&format!(
-                "{}.{}",
-                components[0].text, components[1].text
-            )) {
+            if matches!(namespace.path.text.as_str(), "core" | "std")
+                && ((namespace.path.text == "core"
+                    && dependency.manifest.package.name == "zeo-core")
+                    || (namespace.path.text == "std"
+                        && dependency.manifest.package.name == "zeo-std"))
+                && crate::intrinsics::is_builtin_path(&format!(
+                    "{}.{}",
+                    components[0].text, components[1].text
+                ))
+            {
                 continue;
             }
             let module_length = (1..components.len())

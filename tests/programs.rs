@@ -1,3 +1,4 @@
+mod support;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -15,7 +16,7 @@ fn shorten<'a, 'b>(value: &'a mut i32) -> &'b mut i32 where 'a: 'b {
     return move value;
 }
 resource struct Handle { id: i32 }
-fn release(handle: Handle) -> void { unsafe { ownership.assume_released(move handle); } }
+fn release(handle: Handle) -> void { unsafe { std.ownership.assume_released(move handle); } }
 fn main() -> i32 {
     var values = [19, 20];
     const left = &mut values[0];
@@ -96,7 +97,7 @@ fn rejects_conflicting_borrows_and_unjustified_lifetimes() {
             "live borrow",
         ),
         (
-            "resource struct H { id: i32 } fn bad() -> void { const h = new H { id: 1 }; const p = &h; defer { const y = (*p).id; } defer { ownership.leak(move h); } }",
+            "resource struct H { id: i32 } fn bad() -> void { const h = new H { id: 1 }; const p = &h; defer { const y = (*p).id; } defer { std.ownership.leak(move h); } }",
             "live borrow",
         ),
         (
@@ -287,14 +288,14 @@ fn executes_resource_transfer_with_runtime_c_inputs() {
 resource struct Handle { id: i32 }
 fn release(handle: Handle) -> i32 {
     const id = handle.id;
-    unsafe { ownership.assume_released(move handle); }
+    unsafe { std.ownership.assume_released(move handle); }
     return id;
 }
 fn work(fail: bool) -> Result<Handle, i32> {
     var released = 0;
     defer {
-        if fail { if released != 42 { num.assert_exact(i8, 1000); } }
-        else { if released != 0 { num.assert_exact(i8, 1000); } }
+        if fail { if released != 42 { std.num.assert_exact(i8, 1000); } }
+        else { if released != 0 { std.num.assert_exact(i8, 1000); } }
     }
     const handle = new Handle { id: 42 };
     errdefer { released = release(move handle); }
@@ -367,7 +368,7 @@ struct Pair { first: Handle, second: Handle }
 fn acquire(id: i32) -> Handle { return new Handle { id: id }; }
 fn release(handle: Handle) -> i32 {
     const id = handle.id;
-    unsafe { ownership.assume_released(move handle); }
+    unsafe { std.ownership.assume_released(move handle); }
     return id;
 }
 
@@ -386,7 +387,7 @@ fn main() -> i32 {
         if pair.first.id != 1 || pair.second.id != 2 { return 1; }
     }
     const intentionally_leaked = acquire(3);
-    ownership.leak(move intentionally_leaked);
+    std.ownership.leak(move intentionally_leaked);
     var initialized: Handle;
     initialized.id = 8;
     initialized.id = 9;
@@ -427,14 +428,14 @@ fn acquire(id: i32, fail: bool) -> Result<Handle, i32> {
 }
 fn release(handle: Handle) -> i32 {
     const id = handle.id;
-    unsafe { ownership.assume_released(move handle); }
+    unsafe { std.ownership.assume_released(move handle); }
     return id;
 }
 fn prepare(fail_second: bool) -> Result<Pair, i32> {
     var order = 0;
     defer {
-        if fail_second { if order != 1 { num.assert_exact(i8, 1000); } }
-        else { if order != 0 { num.assert_exact(i8, 1000); } }
+        if fail_second { if order != 1 { std.num.assert_exact(i8, 1000); } }
+        else { if order != 0 { std.num.assert_exact(i8, 1000); } }
     }
     var pair: Pair;
     pair.first = try acquire(1, false);
@@ -487,7 +488,7 @@ fn main() -> i32 {
 
 #[test]
 fn rejects_lost_copied_reserved_and_moved_resources() {
-    let prefix = "resource struct Handle { id: i32 } struct Pair { a: Handle, b: Handle } fn acquire() -> Handle { return new Handle { id: 1 }; } fn release(handle: Handle) -> void { unsafe { ownership.assume_released(move handle); } } fn fail() -> Result<void,i32> { return Result.Err(7); } ";
+    let prefix = "resource struct Handle { id: i32 } struct Pair { a: Handle, b: Handle } fn acquire() -> Handle { return new Handle { id: 1 }; } fn release(handle: Handle) -> void { unsafe { std.ownership.assume_released(move handle); } } fn fail() -> Result<void,i32> { return Result.Err(7); } ";
     for (body, expected) in [
         (
             "fn main() -> i32 { var h = acquire(); var i = 0; while i < 2 { release(move h); i = i + 1; } h.id = 1; release(move h); return 0; }",
@@ -550,11 +551,11 @@ fn rejects_lost_copied_reserved_and_moved_resources() {
             "live borrow",
         ),
         (
-            "fn main() -> i32 { const h = acquire(); ownership.assume_released(move h); return 0; }",
+            "fn main() -> i32 { const h = acquire(); std.ownership.assume_released(move h); return 0; }",
             "requires an unsafe block",
         ),
         (
-            "fn main() -> i32 { const h = acquire(); const copies = [move h; 2]; ownership.leak(move copies); return 0; }",
+            "fn main() -> i32 { const h = acquire(); const copies = [move h; 2]; std.ownership.leak(move copies); return 0; }",
             "cannot be copied",
         ),
     ] {
@@ -582,7 +583,7 @@ fn runs_result_cleanup_on_every_structured_exit() {
 fn fail() -> Result<void, i32> { return Result.Err(7); }
 fn work(propagate: bool) -> Result<i32, i32> {
     var order = 0;
-    defer { if order != 321 { num.assert_exact(i8, 1000); } }
+    defer { if order != 321 { std.num.assert_exact(i8, 1000); } }
     errdefer { order = order * 10 + 1; }
     defer { order = order * 10 + 2; }
     {
@@ -592,7 +593,7 @@ fn work(propagate: bool) -> Result<i32, i32> {
     }
 }
 fn success() -> Result<void, i32> {
-    errdefer { num.assert_exact(i8, 1000); }
+    errdefer { std.num.assert_exact(i8, 1000); }
     return Result.Ok();
 }
 struct Both { operation: i32, cleanup: i32 }
@@ -737,7 +738,7 @@ fn panic_terminates_without_running_deferred_cleanup() {
     let source = workspace.source(
         r#"
 fn main() -> i32 {
-    defer { num.assert_exact(i8, 1000); }
+    defer { std.num.assert_exact(i8, 1000); }
     var zero = 0;
     return 1 / zero;
 }
@@ -1246,7 +1247,7 @@ fn main() -> i32 {
     const copied = empty;
     const repeated: [i7; 3] = [2; 3];
     const tuple: ((i32,), bool) = ((6,), true);
-    return p.y + p.x + matrix[1][1] + num.assert_exact(i32, repeated[2]) + tuple.0.0 - 1;
+    return p.y + p.x + matrix[1][1] + std.num.assert_exact(i32, repeated[2]) + tuple.0.0 - 1;
 }
 "#,
     );
@@ -1847,7 +1848,7 @@ fn resolves_locked_package_namespaces_without_root_sources() {
         ("dep.tools.missing.make()", "module has no .zeo files"),
         ("dep.tools.math.absent()", "unknown function"),
     ] {
-        std::fs::write(
+        support::write(
             &app,
             format!("use dep; fn main() -> i32 {{ return {call}; }}"),
         )
@@ -1909,6 +1910,125 @@ fn source_files_can_import_qualified_std_intrinsics() {
         "use std; fn main() -> i32 { const data = b\"X\"; if std.mem.len(data) == 1 { return 42; } return 0; }",
     );
     let build = workspace.build(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run().code(), Some(42));
+}
+
+#[test]
+fn intrinsic_namespaces_require_an_explicit_import() {
+    let workspace = Workspace::new();
+    let source = workspace.0.join("input.zeo");
+    std::fs::write(
+        &source,
+        "fn main() -> i32 { const data = b\"X\"; if mem.len(data) == 1 { return 42; } return 0; }",
+    )
+    .unwrap();
+    let build = workspace.build(&source);
+    assert!(!build.status.success());
+    assert!(
+        String::from_utf8_lossy(&build.stderr).contains("unqualified intrinsic namespace 'mem'"),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    std::fs::write(
+        &source,
+        "use std; fn main() -> i32 { const rounded = std.num.round(i32, 2.5, num.nearest_even); return 0; }",
+    )
+    .unwrap();
+    let build = workspace.build(&source);
+    assert!(!build.status.success());
+    assert!(
+        String::from_utf8_lossy(&build.stderr).contains("unqualified intrinsic namespace 'num'"),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let source = workspace.source(
+        "use std.mem as memory; fn main() -> i32 { const data = b\"X\"; if memory.len(data) == 1 { return 42; } return 0; }",
+    );
+    let build = workspace.build(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run().code(), Some(42));
+}
+
+#[test]
+fn rejects_every_unqualified_intrinsic_namespace() {
+    let workspace = Workspace::new();
+    let source = workspace.0.join("input.zeo");
+    for namespace in [
+        "mem",
+        "num",
+        "arena",
+        "region",
+        "storage",
+        "text",
+        "atomic",
+        "cell",
+        "cpu",
+        "thread",
+        "cancel",
+        "task",
+        "view",
+        "ffi",
+        "ownership",
+        "closure",
+        "comptime",
+        "test",
+    ] {
+        std::fs::write(
+            &source,
+            format!("fn main() -> i32 {{ {namespace}.invalid(); return 0; }}"),
+        )
+        .unwrap();
+        let build = workspace.build(&source);
+        let error = String::from_utf8_lossy(&build.stderr);
+        assert!(!build.status.success(), "{namespace}: {error}");
+        assert!(
+            error.contains(&format!("unqualified intrinsic namespace '{namespace}'")),
+            "{namespace}: {error}"
+        );
+    }
+}
+
+#[test]
+fn package_aliases_named_std_do_not_claim_intrinsics() {
+    let workspace = Workspace::new();
+    let manifest = workspace.write(
+        "app/package.toml",
+        "manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[dependencies]\nstd = { path = '../fake' }\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n",
+    );
+    workspace.write(
+        "fake/package.toml",
+        "manifest-version = 1\n[package]\nname = 'fake-std'\nversion = '0.1.0'\nsource-root = 'src'\n",
+    );
+    workspace.write(
+        "fake/src/mem/mem.zeo",
+        "pub fn len(value: i32) -> i32 { return value + 1; }",
+    );
+    workspace.write(
+        "app/src/app/main.zeo",
+        "use std; fn main() -> i32 { return std.mem.len(41); }",
+    );
+    let lock = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .arg("lock")
+        .arg(&manifest)
+        .output()
+        .unwrap();
+    assert!(
+        lock.status.success(),
+        "{}",
+        String::from_utf8_lossy(&lock.stderr)
+    );
+    let build = workspace.build(&manifest);
     assert!(
         build.status.success(),
         "{}",
@@ -2192,35 +2312,35 @@ fn executes_explicit_integer_alternatives_across_profiles() {
     let workspace = Workspace::new();
     let source = workspace.source(
         "fn edges(a: i64, b: u64, minimum: i64) -> bool {
-        const overflow = num.checked_add(a, 1);
-        const valid = num.checked_sub(a, 1);
-        return !num.is_ok(overflow) && num.value_or(overflow, 42) == 42
-            && num.is_ok(valid) && num.value_or(valid, 0) == 9223372036854775806
-            && num.wrapping_add(a, 1) == minimum
-            && num.saturating_add(a, 1) == a
-            && num.wrapping_add(b, 1) == 0 && num.saturating_add(b, 1) == b
-            && num.wrapping_sub(b, b) == 0 && num.saturating_sub(0, 1) == -1
-            && num.wrapping_mul(a, 2) == -2 && num.saturating_mul(a, 2) == a
-            && num.wrapping_neg(minimum) == minimum && num.saturating_neg(minimum) == a
-            && num.wrapping_div(minimum, -1) == minimum && num.saturating_div(minimum, -1) == a
-            && num.is_ok(num.checked_rem(minimum, -1))
+        const overflow = std.num.checked_add(a, 1);
+        const valid = std.num.checked_sub(a, 1);
+        return !std.num.is_ok(overflow) && std.num.value_or(overflow, 42) == 42
+            && std.num.is_ok(valid) && std.num.value_or(valid, 0) == 9223372036854775806
+            && std.num.wrapping_add(a, 1) == minimum
+            && std.num.saturating_add(a, 1) == a
+            && std.num.wrapping_add(b, 1) == 0 && std.num.saturating_add(b, 1) == b
+            && std.num.wrapping_sub(b, b) == 0 && std.num.saturating_sub(0, 1) == -1
+            && std.num.wrapping_mul(a, 2) == -2 && std.num.saturating_mul(a, 2) == a
+            && std.num.wrapping_neg(minimum) == minimum && std.num.saturating_neg(minimum) == a
+            && std.num.wrapping_div(minimum, -1) == minimum && std.num.saturating_div(minimum, -1) == a
+            && std.num.is_ok(std.num.checked_rem(minimum, -1))
             && minimum % -1 == 0 && minimum >> 63 == -1
-            && num.wrapping_shl(b, 1) == 18446744073709551614
-            && num.saturating_shl(a, 1) == a;
+            && std.num.wrapping_shl(b, 1) == 18446744073709551614
+            && std.num.saturating_shl(a, 1) == a;
     }
     fn signed(a: i8, count: u64) -> bool {
         return a < 0 && 0 > a && a <= 0 && 0 >= a && a != 0
             && a << 1 == -128 && a >> count == -1 && -a == 64 && ~a == 63
             && -7 / 2 == -3 && -7 % 2 == -1 && -3 >> 1 == -2
-            && !num.is_ok(num.checked_shl(a, -1))
-            && !num.is_ok(num.checked_shr(a, 8))
-            && !num.is_ok(num.checked_div(a, 0))
-            && num.saturating_sub(a, 100) == -128
-            && num.saturating_mul(a, 3) == -128;
+            && !std.num.is_ok(std.num.checked_shl(a, -1))
+            && !std.num.is_ok(std.num.checked_shr(a, 8))
+            && !std.num.is_ok(std.num.checked_div(a, 0))
+            && std.num.saturating_sub(a, 100) == -128
+            && std.num.saturating_mul(a, 3) == -128;
     }
     fn unsigned(a: u64) -> bool {
         return a / 3 == 6148914691236517205 && a >> 63 == 1
-            && ~a == 0 && num.wrapping_mul(a, a) == 1;
+            && ~a == 0 && std.num.wrapping_mul(a, a) == 1;
     }
     fn main() -> i32 { if edges(9223372036854775807, 18446744073709551615, -9223372036854775808)
         && signed(-64, 7) && unsigned(18446744073709551615) { return 42; } return 1; }",
@@ -2279,14 +2399,14 @@ fn guards_invalid_integer_operations_in_every_profile() {
         ("u64", "a << b", "0", "64", "invalid shift count"),
         (
             "u8",
-            "num.wrapping_shl(a, b)",
+            "std.num.wrapping_shl(a, b)",
             "1",
             "8",
             "invalid shift count",
         ),
         (
             "i32",
-            "num.saturating_div(a, b)",
+            "std.num.saturating_div(a, b)",
             "1",
             "0",
             "division by zero",
@@ -2324,11 +2444,11 @@ fn infers_integer_values_independently_of_shift_counts() {
         "fn main() -> i32 {
         const count: u64 = 1;
         const x: u8 = 1 + (1 << count);
-        const y: u8 = 1 + num.wrapping_shl(1, count);
-        var result = num.checked_add(x, 1);
-        result = num.checked_add(1, 1);
-        const z: u8 = num.value_or(num.checked_add(1, 1), 0);
-        if x == 3 && y == 3 && z == 2 && num.value_or(result, 0) == 2 { return 42; } return 1;
+        const y: u8 = 1 + std.num.wrapping_shl(1, count);
+        var result = std.num.checked_add(x, 1);
+        result = std.num.checked_add(1, 1);
+        const z: u8 = std.num.value_or(std.num.checked_add(1, 1), 0);
+        if x == 3 && y == 3 && z == 2 && std.num.value_or(result, 0) == 2 { return 42; } return 1;
     }",
     );
     let build = workspace.build(&source);
@@ -2475,13 +2595,13 @@ fn executes_every_logical_integer_width() {
         let sign = 1_u128 << (bits - 1);
         source.push_str(&format!(
             "fn unsigned_{bits}(a: u{bits}) -> bool {{
-            return num.wrapping_add(a, 1) == 0 && !num.is_ok(num.checked_add(a, 1))
-                && num.saturating_add(a, 1) == a && a >> {} == 1;
+            return std.num.wrapping_add(a, 1) == 0 && !std.num.is_ok(std.num.checked_add(a, 1))
+                && std.num.saturating_add(a, 1) == a && a >> {} == 1;
         }}
         fn signed_{bits}(a: i{bits}, b: i{bits}) -> bool {{
-            return a < 0 && a >> {} == -1 && num.wrapping_sub(b, -1) == a
-                && !num.is_ok(num.checked_sub(b, -1)) && num.saturating_sub(b, -1) == b
-                && num.wrapping_neg(a) == a;
+            return a < 0 && a >> {} == -1 && std.num.wrapping_sub(b, -1) == a
+                && !std.num.is_ok(std.num.checked_sub(b, -1)) && std.num.saturating_sub(b, -1) == b
+                && std.num.wrapping_neg(a) == a;
         }}\n",
             bits - 1,
             bits - 1
@@ -2520,7 +2640,7 @@ fn executes_host_index_types_with_target_layout_validation() {
     let workspace = Workspace::new();
     let source = workspace.source(&format!(
         "fn indices(a: usize, b: isize) -> bool {{
-        return num.wrapping_add(a, 1) == 0 && b < 0 && b >> {} == -1;
+        return std.num.wrapping_add(a, 1) == 0 && b < 0 && b >> {} == -1;
     }} fn main() -> i32 {{ if indices({}, {}) {{ return 42; }} return 1; }}",
         usize::BITS - 1,
         usize::MAX,
@@ -2580,20 +2700,20 @@ fn executes_wide_products_division_and_cross_limb_shifts() {
         return a / 3 == 113427455640312821154458202477256070485 && a % 3 == 0
             && a / half == 1 && a % half == 170141183460469231731687303715884105726
             && limb * limb == 340282366920938463426481119284349108225
-            && num.wrapping_mul(limb + 2, limb + 2) == 36893488147419103233
-            && num.saturating_mul(a, 2) == a && !num.is_ok(num.checked_mul(a, 2))
+            && std.num.wrapping_mul(limb + 2, limb + 2) == 36893488147419103233
+            && std.num.saturating_mul(a, 2) == a && !std.num.is_ok(std.num.checked_mul(a, 2))
             && (limb + 2) >> 64 == 1 && (limb + 2) >> 63 == 2
-            && num.wrapping_shl(limb + 2, 64) == 18446744073709551616
+            && std.num.wrapping_shl(limb + 2, 64) == 18446744073709551616
             && (limb >> 63) << 64 == 18446744073709551616;
     }
     fn signed(a: i128, maximum: i128) -> bool {
-        return a % -1 == 0 && !num.is_ok(num.checked_div(a, -1))
-            && num.wrapping_div(a, -1) == a && num.saturating_div(a, -1) == maximum
-            && num.saturating_mul(a, 2) == a && a / 2 == -85070591730234615865843651857942052864
+        return a % -1 == 0 && !std.num.is_ok(std.num.checked_div(a, -1))
+            && std.num.wrapping_div(a, -1) == a && std.num.saturating_div(a, -1) == maximum
+            && std.num.saturating_mul(a, 2) == a && a / 2 == -85070591730234615865843651857942052864
             && -7 / 2 == -3 && -7 % 2 == -1 && a >> 127 == -1
-            && !num.is_ok(num.checked_shl(a, 128)) && !num.is_ok(num.checked_shr(a, -1));
+            && !std.num.is_ok(std.num.checked_shl(a, 128)) && !std.num.is_ok(std.num.checked_shr(a, -1));
     }
-    fn narrow(a: u7, count: u128) -> bool { return !num.is_ok(num.checked_shl(a, count)); }
+    fn narrow(a: u7, count: u128) -> bool { return !std.num.is_ok(std.num.checked_shl(a, count)); }
     fn main() -> i32 {
         if unsigned(340282366920938463463374607431768211455, 18446744073709551615, 170141183460469231731687303715884105729)
             && signed(-170141183460469231731687303715884105728, 170141183460469231731687303715884105727)
@@ -2716,7 +2836,7 @@ fn emits_direct_unsigned_constant_shifts_and_truncations() {
         var count: u32 = 8;
         const fixed = value >> 8;
         const dynamic = value >> count;
-        const low = num.truncate(u8, value);
+        const low = std.num.truncate(u8, value);
         if fixed != 0x123456 || dynamic != fixed || low != 0x78 { return 1; }
         return 42;
     }",
@@ -2751,9 +2871,9 @@ fn preserves_explicit_numeric_contracts_in_unchecked_builds() {
         const b: i128 = -170141183460469231731687303715884105728;
         if a % -1 != 0 || b % -1 != 0 { return 1; }
         if a >> 63 != -1 || b >> 127 != -1 { return 2; }
-        if num.is_ok(num.checked_div(a, 0)) || num.is_ok(num.checked_div(b, 0)) { return 3; }
-        if num.is_ok(num.checked_shl(a, -1)) || num.is_ok(num.checked_shl(b, 128)) { return 4; }
-        if num.wrapping_neg(a) != a || num.saturating_neg(b) != 170141183460469231731687303715884105727 { return 5; }
+        if std.num.is_ok(std.num.checked_div(a, 0)) || std.num.is_ok(std.num.checked_div(b, 0)) { return 3; }
+        if std.num.is_ok(std.num.checked_shl(a, -1)) || std.num.is_ok(std.num.checked_shl(b, 128)) { return 4; }
+        if std.num.wrapping_neg(a) != a || std.num.saturating_neg(b) != 170141183460469231731687303715884105727 { return 5; }
         const c: u128 = 18446744073709551616;
         if c * 2 != 36893488147419103232 || c / 2 != 9223372036854775808 { return 6; }
         return 42;
@@ -2770,7 +2890,7 @@ fn preserves_explicit_numeric_contracts_in_unchecked_builds() {
         assert!(output.status.success(), "{output:?}");
         assert_eq!(workspace.run().code(), Some(42));
     }
-    for expression in ["num.wrapping_div(7, 0)", "num.wrapping_shl(1, 32)"] {
+    for expression in ["std.num.wrapping_div(7, 0)", "std.num.wrapping_shl(1, 32)"] {
         let source = workspace.source(&format!("fn main() -> i32 {{ return {expression}; }}"));
         let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("build")
@@ -2897,17 +3017,17 @@ fn preserves_float_rounding_special_values_and_explicit_fma() {
         const nan = zero / zero;
         return n + 1.0 == n && (n + 1.0) - n == 0.0 && n + 3.0 == 16777220.0
             && tiny > zero && tiny * 0.5 == zero && tiny * 1.5 == tiny + tiny
-            && num.signbit(-zero) && !num.signbit(zero) && num.signbit(-tiny * 0.5)
-            && num.is_nan(nan) && nan != nan && !(nan < zero) && !(nan >= zero)
-            && num.is_inf(maximum * 2.0) && num.is_inf(1.0 / zero) && num.signbit(-1.0 / zero)
-            && a * b - 1.0 == zero && num.fma(a, b, -1.0) == -1.4210854715202004e-14;
+            && std.num.signbit(-zero) && !std.num.signbit(zero) && std.num.signbit(-tiny * 0.5)
+            && std.num.is_nan(nan) && nan != nan && !(nan < zero) && !(nan >= zero)
+            && std.num.is_inf(maximum * 2.0) && std.num.is_inf(1.0 / zero) && std.num.signbit(-1.0 / zero)
+            && a * b - 1.0 == zero && std.num.fma(a, b, -1.0) == -1.4210854715202004e-14;
     }
     fn double(n: f64, tiny: f64, maximum: f64, a: f64, b: f64) -> bool {
         const zero: f64 = 0.0;
         return n + 1.0 == n && n + 3.0 == 9007199254740996.0
-            && tiny > zero && tiny * 0.5 == zero && num.signbit(-zero)
-            && num.is_inf(maximum * 2.0) && num.is_nan(zero / zero)
-            && a * b - 1.0 == zero && num.fma(a, b, -1.0) == -4.930380657631324e-32;
+            && tiny > zero && tiny * 0.5 == zero && std.num.signbit(-zero)
+            && std.num.is_inf(maximum * 2.0) && std.num.is_nan(zero / zero)
+            && a * b - 1.0 == zero && std.num.fma(a, b, -1.0) == -4.930380657631324e-32;
     }
     fn main() -> i32 {
         if single(16777216.0, 1.401298464324817e-45, 340282346638528859811704183484516925440.0, 1.00000011920928955078125, 0.99999988079071044921875)
@@ -3135,16 +3255,16 @@ fn converts_integer_values_explicitly_across_logical_widths() {
     let workspace = Workspace::new();
     let source = workspace.source(
         "fn convert(a: i128, b: u128) -> bool {
-        const small = num.exact(i7, a);
+        const small = std.num.exact(i7, a);
         var positive: i32 = 42;
-        return num.is_ok(small) && num.value_or(small, 0) == -64
-            && !num.is_ok(num.exact(u7, a))
-            && !num.is_ok(num.exact(i64, b))
-            && num.assert_exact(i128, num.assert_exact(i8, a)) == a
-            && num.truncate(u8, a) == 192
-            && num.truncate(i8, b) == -1
-            && num.assert_exact(u32, positive) == 42
-            && num.assert_exact(u128, num.assert_exact(u64, b)) == b;
+        return std.num.is_ok(small) && std.num.value_or(small, 0) == -64
+            && !std.num.is_ok(std.num.exact(u7, a))
+            && !std.num.is_ok(std.num.exact(i64, b))
+            && std.num.assert_exact(i128, std.num.assert_exact(i8, a)) == a
+            && std.num.truncate(u8, a) == 192
+            && std.num.truncate(i8, b) == -1
+            && std.num.assert_exact(u32, positive) == 42
+            && std.num.assert_exact(u128, std.num.assert_exact(u64, b)) == b;
     } fn main() -> i32 { if convert(-64, 18446744073709551615) { return 42; } return 1; }",
     );
     for checks in ["on", "off"] {
@@ -3166,26 +3286,26 @@ fn converts_floats_with_explicit_rounding_and_range_errors() {
     let workspace = Workspace::new();
     let source = workspace.source(
         "fn convert(x: f64, large: u128) -> bool {
-        const narrowed = num.exact(f32, x);
-        const rounded = num.round(f32, x, num.nearest_even);
+        const narrowed = std.num.exact(f32, x);
+        const rounded = std.num.round(f32, x, std.num.nearest_even);
         const nan: f64 = 0.0 / 0.0;
         const infinity: f64 = 1.0 / 0.0;
         const negative_zero: f64 = -0.0;
-        return !num.is_ok(narrowed) && num.is_ok(rounded)
-            && num.value_or(rounded, 0.0) == 0.1
-            && num.value_or(num.round(i8, -1.5, num.nearest_even), 0) == -2
-            && num.value_or(num.round(i8, 2.5, num.nearest_even), 0) == 2
-            && num.value_or(num.round(i8, -1.5, num.toward_zero), 0) == -1
-            && num.value_or(num.round(i8, -1.5, num.toward_positive), 0) == -1
-            && num.value_or(num.round(i8, -1.5, num.toward_negative), 0) == -2
-            && !num.is_ok(num.round(u8, -1.0, num.nearest_even))
-            && !num.is_ok(num.round(i128, infinity, num.nearest_even))
-            && !num.is_ok(num.exact(f64, nan))
-            && !num.is_ok(num.round(i8, nan, num.toward_zero))
-            && !num.is_ok(num.round(i8, 127.5, num.nearest_even))
-            && num.signbit(num.assert_exact(f32, negative_zero))
-            && num.is_ok(num.exact(f64, large))
-            && num.assert_exact(u128, num.assert_exact(f64, large)) == large;
+        return !std.num.is_ok(narrowed) && std.num.is_ok(rounded)
+            && std.num.value_or(rounded, 0.0) == 0.1
+            && std.num.value_or(std.num.round(i8, -1.5, std.num.nearest_even), 0) == -2
+            && std.num.value_or(std.num.round(i8, 2.5, std.num.nearest_even), 0) == 2
+            && std.num.value_or(std.num.round(i8, -1.5, std.num.toward_zero), 0) == -1
+            && std.num.value_or(std.num.round(i8, -1.5, std.num.toward_positive), 0) == -1
+            && std.num.value_or(std.num.round(i8, -1.5, std.num.toward_negative), 0) == -2
+            && !std.num.is_ok(std.num.round(u8, -1.0, std.num.nearest_even))
+            && !std.num.is_ok(std.num.round(i128, infinity, std.num.nearest_even))
+            && !std.num.is_ok(std.num.exact(f64, nan))
+            && !std.num.is_ok(std.num.round(i8, nan, std.num.toward_zero))
+            && !std.num.is_ok(std.num.round(i8, 127.5, std.num.nearest_even))
+            && std.num.signbit(std.num.assert_exact(f32, negative_zero))
+            && std.num.is_ok(std.num.exact(f64, large))
+            && std.num.assert_exact(u128, std.num.assert_exact(f64, large)) == large;
     } fn main() -> i32 { if convert(0.1, 18446744073709551616) { return 42; } return 1; }",
     );
     for profile in ["debug", "shipping"] {
@@ -3207,16 +3327,16 @@ fn converts_original_exact_literals_before_contextual_rounding() {
     let workspace = Workspace::new();
     let source = workspace.source("fn main() -> i32 {
         const rounded: f32 = 0.1;
-        if num.is_ok(num.exact(f32, 0.1)) || num.is_ok(num.exact(f64, 0.1)) || num.is_ok(num.exact(f64, -(0.1))) { return 1; }
-        if !num.is_ok(num.exact(f64, rounded)) { return 2; }
-        if num.is_ok(num.exact(f64, 9007199254740993)) { return 3; }
-        if num.assert_exact(u128, 340282366920938463463374607431768211455) != 340282366920938463463374607431768211455 { return 4; }
-        if num.truncate(u8, 0x100000000000000000000000000000000ff) != 255 { return 5; }
-        if num.is_ok(num.exact(i8, 127.000000000000000000000000000001)) { return 6; }
-        if num.value_or(num.round(i8, 2.500000000000000000000000000001, num.nearest_even), 0) != 3 { return 7; }
-        if !num.is_inf(num.value_or(num.round(f32, 1e100, num.nearest_even), 0.0)) { return 8; }
-        if num.value_or(num.round(f64, 1e-99999999999999999999, num.toward_positive), 0.0) != 4.9406564584124654e-324 { return 9; }
-        if !num.signbit(num.assert_exact(f32, -0.0)) { return 10; }
+        if std.num.is_ok(std.num.exact(f32, 0.1)) || std.num.is_ok(std.num.exact(f64, 0.1)) || std.num.is_ok(std.num.exact(f64, -(0.1))) { return 1; }
+        if !std.num.is_ok(std.num.exact(f64, rounded)) { return 2; }
+        if std.num.is_ok(std.num.exact(f64, 9007199254740993)) { return 3; }
+        if std.num.assert_exact(u128, 340282366920938463463374607431768211455) != 340282366920938463463374607431768211455 { return 4; }
+        if std.num.truncate(u8, 0x100000000000000000000000000000000ff) != 255 { return 5; }
+        if std.num.is_ok(std.num.exact(i8, 127.000000000000000000000000000001)) { return 6; }
+        if std.num.value_or(std.num.round(i8, 2.500000000000000000000000000001, std.num.nearest_even), 0) != 3 { return 7; }
+        if !std.num.is_inf(std.num.value_or(std.num.round(f32, 1e100, std.num.nearest_even), 0.0)) { return 8; }
+        if std.num.value_or(std.num.round(f64, 1e-99999999999999999999, std.num.toward_positive), 0.0) != 4.9406564584124654e-324 { return 9; }
+        if !std.num.signbit(std.num.assert_exact(f32, -0.0)) { return 10; }
         return 42;
     }");
     let build = workspace.build(&source);
@@ -3227,7 +3347,7 @@ fn converts_original_exact_literals_before_contextual_rounding() {
 #[test]
 fn executes_numeric_conversions_with_runtime_inputs() {
     let workspace = Workspace::new();
-    let source = workspace.source("pub fn wide(x: u128, floor: bool) -> f32 { if floor { return num.value_or(num.round(f32, x, num.toward_zero), 0.0); } return num.value_or(num.round(f32, x, num.nearest_even), 0.0); } pub fn narrow(x: f64) -> i32 { return num.value_or(num.round(i32, x, num.nearest_even), -1); } fn main() -> i32 { return 0; }");
+    let source = workspace.source("pub fn wide(x: u128, floor: bool) -> f32 { if floor { return std.num.value_or(std.num.round(f32, x, std.num.toward_zero), 0.0); } return std.num.value_or(std.num.round(f32, x, std.num.nearest_even), 0.0); } pub fn narrow(x: f64) -> i32 { return std.num.value_or(std.num.round(i32, x, std.num.nearest_even), -1); } fn main() -> i32 { return 0; }");
     let generated = workspace.0.join("generated.c");
     let emit = Command::new(env!("CARGO_BIN_EXE_zeo"))
         .arg("emit-c")
@@ -3310,13 +3430,13 @@ fn converts_all_integer_widths_without_losing_sign_or_range() {
         let sign = 1_u128 << (bits - 1);
         source.push_str(&format!(
             "fn width_{bits}(a: u128, b: i128) -> bool {{
-            const u = num.exact(u{bits}, a); const s = num.exact(i{bits}, b);
-            return num.is_ok(u) && num.is_ok(s)
-                && num.assert_exact(u128, num.value_or(u, 0)) == a
-                && num.assert_exact(i128, num.value_or(s, 0)) == b
-                && !num.is_ok(num.exact(u{bits}, b))
-                && !num.is_ok(num.exact(i{bits}, {sign}))
-                && num.truncate(i{bits}, a) == -1;
+            const u = std.num.exact(u{bits}, a); const s = std.num.exact(i{bits}, b);
+            return std.num.is_ok(u) && std.num.is_ok(s)
+                && std.num.assert_exact(u128, std.num.value_or(u, 0)) == a
+                && std.num.assert_exact(i128, std.num.value_or(s, 0)) == b
+                && !std.num.is_ok(std.num.exact(u{bits}, b))
+                && !std.num.is_ok(std.num.exact(i{bits}, {sign}))
+                && std.num.truncate(i{bits}, a) == -1;
         }}\n"
         ));
         calls.push(format!(
@@ -3336,9 +3456,9 @@ fn converts_all_integer_widths_without_losing_sign_or_range() {
 fn preserves_asserted_conversion_failures_and_rejects_invalid_conversion_requests() {
     let workspace = Workspace::new();
     for body in [
-        "const n: i128 = 256; const x = num.assert_exact(u8, n);",
-        "var n: i32 = -1; const x = num.assert_exact(u32, n);",
-        "const x = num.assert_exact(f32, 0.1);",
+        "const n: i128 = 256; const x = std.num.assert_exact(u8, n);",
+        "var n: i32 = -1; const x = std.num.assert_exact(u32, n);",
+        "const x = std.num.assert_exact(f32, 0.1);",
     ] {
         let source = workspace.source(&format!("fn main() -> i32 {{ {body} return 0; }}"));
         let build = Command::new(env!("CARGO_BIN_EXE_zeo"))
@@ -3354,23 +3474,26 @@ fn preserves_asserted_conversion_failures_and_rejects_invalid_conversion_request
     }
     for (body, expected) in [
         (
-            "const x = num.exact(bool, 1);",
+            "const x = std.num.exact(bool, 1);",
             "numeric conversion destination",
         ),
         (
-            "const x = num.truncate(i32, 1.0);",
+            "const x = std.num.truncate(i32, 1.0);",
             "truncate requires integer",
         ),
-        ("const x = num.round(i32, 1.0);", "explicit mode"),
+        ("const x = std.num.round(i32, 1.0);", "explicit mode"),
         (
-            "const x = num.round(i32, 1.0, num.unknown);",
+            "const x = std.num.round(i32, 1.0, std.num.unknown);",
             "unknown rounding mode",
         ),
         (
-            "const x = num.exact(u8, 1__0);",
+            "const x = std.num.exact(u8, 1__0);",
             "malformed numeric literal",
         ),
-        ("const x = num.exact(u8, 1e+);", "malformed numeric literal"),
+        (
+            "const x = std.num.exact(u8, 1e+);",
+            "malformed numeric literal",
+        ),
         (
             "const x: i64 = 1; const y: i8 = x;",
             "expected i8, found i64",
@@ -3422,14 +3545,14 @@ impl Workspace {
 
     fn source(&self, text: &str) -> PathBuf {
         let path = self.0.join("input.zeo");
-        std::fs::write(&path, text).unwrap();
+        support::write(&path, text).unwrap();
         path
     }
 
     fn write(&self, relative: &str, text: &str) -> PathBuf {
         let path = self.0.join(relative);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, text).unwrap();
+        support::write(&path, text).unwrap();
         path
     }
 
@@ -3484,7 +3607,7 @@ fn imported_constant_lengths_invalidate_cached_builds() {
         String::from_utf8_lossy(&build.stderr)
     );
     assert_eq!(workspace.run().code(), Some(42));
-    std::fs::write(&constant, "pub const SIZE: usize = 3;").unwrap();
+    support::write(&constant, "pub const SIZE: usize = 3;").unwrap();
     let build = workspace.build(&workspace.0.join("app"));
     assert!(
         build.status.success(),
@@ -3492,7 +3615,7 @@ fn imported_constant_lengths_invalidate_cached_builds() {
         String::from_utf8_lossy(&build.stderr)
     );
     assert_eq!(workspace.run().code(), Some(43));
-    std::fs::write(constant, "private const SIZE: usize = 3;").unwrap();
+    support::write(constant, "private const SIZE: usize = 3;").unwrap();
     let build = workspace.build(&workspace.0.join("app"));
     assert!(!build.status.success());
     assert!(String::from_utf8_lossy(&build.stderr).contains("compile-time constant"));
@@ -3761,7 +3884,7 @@ fn reuses_objects_across_restart_and_rejects_stale_artifacts() {
     assert_eq!(workspace.run().code(), Some(43));
     for invalid in ["{", "{\"digest\":\"incorrect\",\"program\":\"{}\"}"] {
         for entry in std::fs::read_dir(cache.join("checked")).unwrap() {
-            std::fs::write(entry.unwrap().path(), invalid).unwrap();
+            support::write(entry.unwrap().path(), invalid).unwrap();
         }
         let repaired = build(&cache);
         assert!(repaired.contains("check: checked"), "{repaired}");
@@ -3775,7 +3898,7 @@ fn reuses_objects_across_restart_and_rejects_stale_artifacts() {
                 if missing {
                     std::fs::remove_file(path).unwrap();
                 } else {
-                    std::fs::write(path, "incorrect").unwrap();
+                    support::write(path, "incorrect").unwrap();
                 }
             }
         }
@@ -3789,7 +3912,7 @@ fn reuses_objects_across_restart_and_rejects_stale_artifacts() {
     for entry in std::fs::read_dir(cache.join("objects")).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().is_some_and(|e| e == "obj") {
-            std::fs::write(path, "corrupt").unwrap();
+            support::write(path, "corrupt").unwrap();
         }
     }
     let repaired = build(&cache);
@@ -3940,7 +4063,7 @@ fn source_manifest_skips_parsing_and_invalidates_exact_inputs() {
         String::from("{\"schema\":\"unknown\",\"digest\":\"x\",\"payload\":\"{}\"}"),
         String::from("{\"schema\":\"zeo-source-manifest-v1\"}"),
     ] {
-        std::fs::write(&app_manifest, invalid).unwrap();
+        support::write(&app_manifest, invalid).unwrap();
         let rebuilt = emit("app", &[]);
         assert_eq!(count(&rebuilt, "source_manifest_misses"), 1);
         assert_eq!(count(&rebuilt, "checker_invocations"), 1);
@@ -3952,7 +4075,7 @@ fn source_manifest_skips_parsing_and_invalidates_exact_inputs() {
     assert_eq!(count(&artifact, "source_manifest_misses"), 1);
 
     for entry in std::fs::read_dir(cache.join("checked")).unwrap() {
-        std::fs::write(
+        support::write(
             entry.unwrap().path(),
             "{\"schema\":\"zeo-checked-artifact-v1\"}",
         )
@@ -4385,7 +4508,7 @@ fn invalidates_objects_when_an_observed_c_header_changes() {
     build();
     assert_eq!(workspace.run().code(), Some(42));
     // A same-size header edit with its timestamp restored must invalidate objects.
-    std::fs::write(&header, header_text.replace("? 42 :", "? 41 :")).unwrap();
+    support::write(&header, header_text.replace("? 42 :", "? 41 :")).unwrap();
     std::fs::File::options()
         .write(true)
         .open(&header)
@@ -4642,7 +4765,7 @@ fn preserves_scopes_literals_and_recursive_calls() {
 fn build_failure_preserves_existing_output() {
     let workspace = Workspace::new();
     let source = workspace.source("fn main() -> i32 { return 0; }");
-    std::fs::write(workspace.executable(), "existing output").unwrap();
+    support::write(workspace.executable(), "existing output").unwrap();
     let build = Command::new(env!("CARGO_BIN_EXE_zeo"))
         .arg("build")
         .arg(source)
@@ -4801,7 +4924,7 @@ fn reports_both_compiler_output_streams_and_preserves_existing_output() {
     } else {
         "failing-cc"
     });
-    std::fs::write(&compiler, if cfg!(windows) {
+    support::write(&compiler, if cfg!(windows) {
         "@echo off\r\necho compiler stdout diagnostic\r\necho compiler stderr diagnostic 1>&2\r\nexit /b 17\r\n"
     } else {
         "#!/bin/sh\necho compiler stdout diagnostic\necho compiler stderr diagnostic >&2\nexit 17\n"
@@ -4812,7 +4935,7 @@ fn reports_both_compiler_output_streams_and_preserves_existing_output() {
         std::fs::set_permissions(&compiler, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
     let source = workspace.source("fn main() -> i32 { return 0; }");
-    std::fs::write(workspace.executable(), "existing output").unwrap();
+    support::write(workspace.executable(), "existing output").unwrap();
     let build = Command::new(env!("CARGO_BIN_EXE_zeo"))
         .arg("build")
         .arg(source)

@@ -1,3 +1,4 @@
+mod support;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, Command, Stdio};
@@ -219,6 +220,33 @@ fn core_module_same_file_navigation_and_call_help() {
             .contains("is_digit(byte: u8) -> bool"),
         "{signature}"
     );
+    client.shutdown();
+}
+
+#[test]
+fn editor_rejects_bare_intrinsics_and_accepts_explicit_std() {
+    let project = Project::new();
+    let uri = project.uri("main.zeo");
+    let mut client = Client::new();
+    let bare =
+        "fn main() -> i32 { const data = b\"X\"; if mem.len(data) == 1 { return 42; } return 0; }";
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":bare}}),
+    );
+    let diagnostics = client.diagnostics(&uri, 1);
+    assert!(
+        diagnostics
+            .to_string()
+            .contains("unqualified intrinsic namespace 'mem'"),
+        "{diagnostics}"
+    );
+    let qualified = "use std; fn main() -> i32 { const data = b\"X\"; if std.mem.len(data) == 1 { return 42; } return 0; }";
+    client.notify(
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":qualified}]}),
+    );
+    assert_eq!(client.diagnostics(&uri, 2), json!([]));
     client.shutdown();
 }
 
@@ -589,7 +617,7 @@ fn rename_rejects_read_only_and_unreported_disk_changes() {
     );
     assert!(client.request("textDocument/rename", params.clone())["error"].is_object());
     std::fs::remove_file(project.0.join("another.zeo")).unwrap();
-    std::fs::write(&path, format!("// changed\n{library}")).unwrap();
+    support::write(&path, format!("// changed\n{library}")).unwrap();
     assert_eq!(
         client.request("textDocument/rename", params)["error"]["code"],
         -32801
@@ -751,7 +779,7 @@ impl Project {
     fn write(&self, path: &str, text: &str) {
         let path = self.0.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
+        support::write(path, text).unwrap();
     }
 }
 impl Drop for Project {
@@ -1075,7 +1103,7 @@ fn watched_inputs_reload_and_project_errors_do_not_write_files() {
     let mut client = Client::initialize(
         json!({"capabilities":{},"rootUri":root,"initializationOptions":{"comptimeInputs":{"choice":"choice.txt"}}}),
     );
-    client.notify("textDocument/didOpen",json!({"textDocument":{"uri":uri,"version":1,"text":"fn main() -> i32 { return comptime.input.choice(); }"}}));
+    client.notify("textDocument/didOpen",json!({"textDocument":{"uri":uri,"version":1,"text":"use std; fn main() -> i32 { return std.comptime.input.choice(); }"}}));
     assert!(!client.diagnostics(&uri, 1).as_array().unwrap().is_empty());
     project.write("choice.txt", "42");
     client.notify(
@@ -1100,7 +1128,7 @@ fn watched_inputs_reload_and_project_errors_do_not_write_files() {
 fn ownership_related_locations_and_close_clearing_use_editor_uri() {
     let mut client = Client::new();
     let uri = "untitled:ownership.zeo";
-    client.notify("textDocument/didOpen",json!({"textDocument":{"uri":uri,"version":1,"text":"resource struct Thing { value: i32 }\r\nfn main() -> i32 { const value = new Thing { value: 1 }; ownership.leak(move value); return value.value; }"}}));
+    client.notify("textDocument/didOpen",json!({"textDocument":{"uri":uri,"version":1,"text":"use std; resource struct Thing { value: i32 }\r\nfn main() -> i32 { const value = new Thing { value: 1 }; std.ownership.leak(move value); return value.value; }"}}));
     let diagnostics = client.diagnostics(uri, 1);
     let related: Vec<_> = diagnostics
         .as_array()
@@ -1127,7 +1155,7 @@ fn comptime_is_bounded_and_server_recovers_from_an_invalid_program() {
         json!({"capabilities":{},"initializationOptions":{"comptimeSteps":100}}),
     );
     let uri = "untitled:loop.zeo";
-    client.notify("textDocument/didOpen",json!({"textDocument":{"uri":uri,"version":1,"text":"fn loop_forever() -> i32 { while true {} return 0; } fn main() -> i32 { return comptime.eval(loop_forever()); }"}}));
+    client.notify("textDocument/didOpen",json!({"textDocument":{"uri":uri,"version":1,"text":"use std; fn loop_forever() -> i32 { while true {} return 0; } fn main() -> i32 { return std.comptime.eval(loop_forever()); }"}}));
     let diagnostics = client.diagnostics(uri, 1);
     assert!(diagnostics.to_string().contains("limit"), "{diagnostics}");
     client.notify("textDocument/didChange",json!({"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":"fn main() -> i32 { return 0; }"}]}));
