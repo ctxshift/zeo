@@ -830,6 +830,16 @@ impl Checker<'_> {
     fn intrinsic_name<'a>(&self, name: &'a str) -> std::borrow::Cow<'a, str> {
         crate::intrinsics::qualified(name, &self.project.sources[self.file].imports)
     }
+    fn intrinsic_shadowed(&self, namespace: &str, token: &Token) -> bool {
+        if self.intrinsic_name(&token.text) != token.text {
+            return false;
+        }
+        self.lookup(&Token {
+            text: namespace.into(),
+            ..token.clone()
+        })
+        .is_some()
+    }
     fn reject_bare_intrinsic(&self, token: &Token) -> Result<()> {
         let Some((namespace, _)) = token.text.split_once('.') else {
             return Ok(());
@@ -1676,12 +1686,7 @@ impl Checker<'_> {
             let intrinsic = self.intrinsic_name(&callee.token.text);
             if let Some(operation) = intrinsic.strip_prefix("text.")
                 && crate::aggregate::Types::builtin_generic(self.project, self.file, "text")
-                && self
-                    .lookup(&Token {
-                        text: "text".into(),
-                        ..callee.token.clone()
-                    })
-                    .is_none()
+                && !self.intrinsic_shadowed("text", &callee.token)
             {
                 return self.text_operation(operation, arguments, &callee.token);
             }
@@ -1689,12 +1694,7 @@ impl Checker<'_> {
             if let Some((namespace, operation)) = intrinsic.split_once('.')
                 && matches!(namespace, "atomic" | "cell")
                 && crate::aggregate::Types::builtin_generic(self.project, self.file, namespace)
-                && self
-                    .lookup(&Token {
-                        text: namespace.into(),
-                        ..callee.token.clone()
-                    })
-                    .is_none()
+                && !self.intrinsic_shadowed(namespace, &callee.token)
             {
                 return self.interior_operation(
                     if namespace == "atomic" {
@@ -1709,46 +1709,26 @@ impl Checker<'_> {
             }
             if let Some(operation) = intrinsic.strip_prefix("cpu.")
                 && crate::aggregate::Types::builtin_generic(self.project, self.file, "cpu")
-                && self
-                    .lookup(&Token {
-                        text: "cpu".into(),
-                        ..callee.token.clone()
-                    })
-                    .is_none()
+                && !self.intrinsic_shadowed("cpu", &callee.token)
             {
                 return self.cpu_operation(operation, arguments, &callee.token, false);
             }
             if let Some(operation) = intrinsic.strip_prefix("thread.")
                 && crate::aggregate::Types::builtin_generic(self.project, self.file, "thread")
-                && self
-                    .lookup(&Token {
-                        text: "thread".into(),
-                        ..callee.token.clone()
-                    })
-                    .is_none()
+                && !self.intrinsic_shadowed("thread", &callee.token)
             {
                 return self.permission(operation, arguments, &callee.token);
             }
             if let Some(operation) = intrinsic.strip_prefix("cancel.")
                 && crate::aggregate::Types::builtin_generic(self.project, self.file, "cancel")
-                && self
-                    .lookup(&Token {
-                        text: "cancel".into(),
-                        ..callee.token.clone()
-                    })
-                    .is_none()
+                && !self.intrinsic_shadowed("cancel", &callee.token)
             {
                 return self.cancellation_operation(operation, arguments, &callee.token);
             }
 
             if let Some(operation) = intrinsic.strip_prefix("task.")
                 && crate::aggregate::Types::builtin_generic(self.project, self.file, "task")
-                && self
-                    .lookup(&Token {
-                        text: "task".into(),
-                        ..callee.token.clone()
-                    })
-                    .is_none()
+                && !self.intrinsic_shadowed("task", &callee.token)
             {
                 return self.task_operation(operation, arguments, &callee.token);
             }
@@ -1777,12 +1757,7 @@ impl Checker<'_> {
             }
             if let Some(operation) = intrinsic.strip_prefix("view.")
                 && crate::aggregate::Types::builtin_generic(self.project, self.file, "view")
-                && self
-                    .lookup(&Token {
-                        text: "view".into(),
-                        ..callee.token.clone()
-                    })
-                    .is_none()
+                && !self.intrinsic_shadowed("view", &callee.token)
             {
                 return self.owned_view_operation(operation, arguments, &callee.token);
             }

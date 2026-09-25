@@ -1919,6 +1919,21 @@ fn source_files_can_import_qualified_std_intrinsics() {
 }
 
 #[test]
+fn qualified_intrinsics_ignore_local_namespace_names() {
+    let workspace = Workspace::new();
+    let source = workspace.source(
+        "use std; fn main() -> i32 { const text = \"abc\"; const view = std.text.bytes(text); if std.mem.len(view) == 3 { return 42; } return 1; }",
+    );
+    let build = workspace.build(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run().code(), Some(42));
+}
+
+#[test]
 fn intrinsic_namespaces_require_an_explicit_import() {
     let workspace = Workspace::new();
     let source = workspace.0.join("input.zeo");
