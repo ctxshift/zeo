@@ -764,6 +764,25 @@ fn generated_source(
             source.push_str(", ");
         }
         source.push_str("}\n");
+        if variant_owns_resource(variant, resources) {
+            source.push_str(&format!("enum {} {{ ", raw_variant_name(variant)));
+            for (name, payload) in &variant.cases {
+                source.push_str(&pascal(name).unwrap());
+                if let Some(ty) = payload {
+                    source.push_str(&format!(
+                        "({}), ",
+                        if resources.iter().any(|resource| resource.name == *ty) {
+                            "i32"
+                        } else {
+                            ty
+                        }
+                    ));
+                } else {
+                    source.push_str(", ");
+                }
+            }
+            source.push_str("}\n");
+        }
     }
     for resource in resources {
         if resource.exported {
@@ -802,6 +821,10 @@ fn generated_source(
                         record.name == *ty && record_owns_resource(record, resources)
                     }) {
                         return format!("p{index}: {}", raw_record_name(record));
+                    } else if let Some(variant) = variants.iter().find(|variant| {
+                        variant.name == *ty && variant_owns_resource(variant, resources)
+                    }) {
+                        return format!("p{index}: {}", raw_variant_name(variant));
                     } else if resources.iter().any(|resource| {
                         ty == &resource.name || ty == &format!("&{}", resource.name)
                     }) {
@@ -828,6 +851,10 @@ fn generated_source(
                 .any(|resource| resource.name == function.result)
             {
                 "i32".to_owned()
+            } else if let Some(variant) = variants.iter().find(|variant| {
+                variant.name == function.result && variant_owns_resource(variant, resources)
+            }) {
+                raw_variant_name(variant)
             } else {
                 function.result.clone()
             }
@@ -866,6 +893,35 @@ fn generated_source(
                 source.push_str(&format!(
                     "}}; std.ownership.assume_released(move p{index}); "
                 ));
+            } else if let Some(variant) = variants
+                .iter()
+                .find(|variant| variant.name == *ty && variant_owns_resource(variant, resources))
+            {
+                source.push_str(&format!(
+                    "var raw{index}: {}; match move p{index} {{ ",
+                    raw_variant_name(variant)
+                ));
+                for (case_name, payload) in &variant.cases {
+                    let case = pascal(case_name).unwrap();
+                    if let Some(payload) = payload {
+                        if resources.iter().any(|resource| resource.name == *payload) {
+                            source.push_str(&format!("{}.{case}(value) => {{ const handle = value.handle; std.ownership.assume_released(move value); raw{index} = {}.{case}(handle); }} ", variant.name, raw_variant_name(variant)));
+                        } else {
+                            source.push_str(&format!(
+                                "{}.{case}(value) => {{ raw{index} = {}.{case}(value); }} ",
+                                variant.name,
+                                raw_variant_name(variant)
+                            ));
+                        }
+                    } else {
+                        source.push_str(&format!(
+                            "{}.{case} => {{ raw{index} = {}.{case}; }} ",
+                            variant.name,
+                            raw_variant_name(variant)
+                        ));
+                    }
+                }
+                source.push_str("} ");
             }
         }
         let arguments = function
@@ -885,6 +941,9 @@ fn generated_source(
                 } else if records
                     .iter()
                     .any(|record| record.name == *ty && record_owns_resource(record, resources))
+                    || variants.iter().any(|variant| {
+                        variant.name == *ty && variant_owns_resource(variant, resources)
+                    })
                 {
                     format!("raw{index}")
                 } else if typed_list_inner(ty).is_some() {
@@ -910,6 +969,36 @@ fn generated_source(
                 "const raw = {}({arguments}); match raw {{ Result.Ok(handle) => {{ return Result.Ok(new {} {{ handle: handle }}); }} Result.Err(error) => {{ return Result.Err(error); }} }} }}\n}}\n",
                 function.c_name, resource.name
             ));
+            continue;
+        }
+        if let Some(variant) = variants.iter().find(|variant| {
+            variant.name == function.result && variant_owns_resource(variant, resources)
+        }) {
+            source.push_str(&format!(
+                "const raw = {}({arguments}); match move raw {{ ",
+                function.c_name
+            ));
+            for (case_name, payload) in &variant.cases {
+                let case = pascal(case_name).unwrap();
+                if let Some(payload) = payload {
+                    if resources.iter().any(|resource| resource.name == *payload) {
+                        source.push_str(&format!("{}.{case}(handle) => {{ return {}.{case}(new {payload} {{ handle: handle }}); }} ", raw_variant_name(variant), variant.name));
+                    } else {
+                        source.push_str(&format!(
+                            "{}.{case}(value) => {{ return {}.{case}(value); }} ",
+                            raw_variant_name(variant),
+                            variant.name
+                        ));
+                    }
+                } else {
+                    source.push_str(&format!(
+                        "{}.{case} => {{ return {}.{case}; }} ",
+                        raw_variant_name(variant),
+                        variant.name
+                    ));
+                }
+            }
+            source.push_str("} }\n}\n");
             continue;
         }
         if function.result != "void" {
@@ -1034,6 +1123,18 @@ fn record_exports_resource(record: &Record, resources: &[Resource]) -> bool {
 
 fn raw_record_name(record: &Record) -> String {
     format!("{}Raw", record.name)
+}
+
+fn variant_owns_resource(variant: &Variant, resources: &[Resource]) -> bool {
+    variant.cases.iter().any(|(_, payload)| {
+        resources
+            .iter()
+            .any(|resource| payload.as_deref() == Some(resource.name.as_str()))
+    })
+}
+
+fn raw_variant_name(variant: &Variant) -> String {
+    format!("{}Raw", variant.name)
 }
 
 fn owned_resource_result<'a>(
@@ -1229,6 +1330,16 @@ fn zeo_parameters(
                     })
                     .map(raw_record_name)
                     .or_else(|| {
+                        bindings
+                            .variants
+                            .iter()
+                            .find(|variant| {
+                                variant.name == *name
+                                    && variant_owns_resource(variant, &bindings.resources)
+                            })
+                            .map(raw_variant_name)
+                    })
+                    .or_else(|| {
                         owned_resource_result(&bindings.resources, name).map(|(_, raw)| raw)
                     })
                     .unwrap_or_else(|| name.clone())
@@ -1241,7 +1352,13 @@ fn zeo_parameters(
         .join(", ")
 }
 
-fn variant_to_c(variant: &Variant, zeo: &str, output: &str, export: bool) -> String {
+fn variant_to_c(
+    bindings: &Prepared,
+    variant: &Variant,
+    zeo: &str,
+    output: &str,
+    export: bool,
+) -> String {
     let c_ty = if export {
         &variant.export_c
     } else {
@@ -1253,7 +1370,9 @@ fn variant_to_c(variant: &Variant, zeo: &str, output: &str, export: bool) -> Str
     );
     for (index, (name, payload)) in variant.cases.iter().enumerate() {
         if let Some(payload) = payload {
-            if c_type(payload) == "void" {
+            if let Some((resource, _)) = resource(bindings, payload) {
+                source.push_str(&format!("  if ({zeo}.tag == {index}) {output}.val.{name} = ({}){{{zeo}.payload.v{index}.f0}};\n", resource.import_c));
+            } else if c_type(payload) == "void" {
                 source.push_str(&format!("  if ({zeo}.tag == {index}) memcpy(&{output}.val.{name}, &{zeo}.payload.v{index}.f0, sizeof({output}.val.{name}));\n"));
             } else {
                 source.push_str(&format!(
@@ -1265,14 +1384,22 @@ fn variant_to_c(variant: &Variant, zeo: &str, output: &str, export: bool) -> Str
     source
 }
 
-fn variant_from_c(variant: &Variant, zeo_ty: &str, input: &str, output: &str) -> String {
+fn variant_from_c(
+    bindings: &Prepared,
+    variant: &Variant,
+    zeo_ty: &str,
+    input: &str,
+    output: &str,
+) -> String {
     let mut source = format!(
         "  if ({input}.tag >= {}) abort();\n  {zeo_ty} {output} = {{0}}; {output}.tag = {input}.tag;\n",
         variant.cases.len()
     );
     for (index, (name, payload)) in variant.cases.iter().enumerate() {
         if let Some(payload) = payload {
-            if c_type(payload) == "void" {
+            if resource(bindings, payload).is_some() {
+                source.push_str(&format!("  if ({input}.tag == {index}) {output}.payload.v{index}.f0 = {input}.val.{name}.__handle;\n"));
+            } else if c_type(payload) == "void" {
                 source.push_str(&format!("  if ({input}.tag == {index}) memcpy(&{output}.payload.v{index}.f0, &{input}.val.{name}, sizeof({input}.val.{name}));\n"));
             } else {
                 source.push_str(&format!("  if ({input}.tag == {index}) {output}.payload.v{index}.f0 = {input}.val.{name};\n"));
@@ -1350,7 +1477,18 @@ fn import_bridge(
     function: &Function,
 ) -> String {
     let raw_result = owned_resource_result(&bindings.resources, &function.result)
-        .map_or_else(|| function.result.clone(), |(_, raw)| raw);
+        .map(|(_, raw)| raw)
+        .or_else(|| {
+            bindings
+                .variants
+                .iter()
+                .find(|variant| {
+                    variant.name == function.result
+                        && variant_owns_resource(variant, &bindings.resources)
+                })
+                .map(raw_variant_name)
+        })
+        .unwrap_or_else(|| function.result.clone());
     let mut source = format!(
         "{} {}({}) {{\n",
         zeo_c_type(bindings, types, &raw_result),
@@ -1413,6 +1551,7 @@ fn import_bridge(
             arguments.push(format!("&c{index}"));
         } else if let Some(variant) = variant(bindings, name) {
             source.push_str(&variant_to_c(
+                bindings,
                 variant,
                 &format!("p{index}"),
                 &format!("c{index}"),
@@ -1537,8 +1676,9 @@ fn import_bridge(
         ));
         source.push_str(&cleanup);
         source.push_str(&variant_from_c(
+            bindings,
             variant,
-            &types[&function.result],
+            &types[&raw_result],
             "c_ret",
             "result",
         ));
@@ -1677,6 +1817,7 @@ fn export_bridge(
             arguments.push(format!("z{index}"));
         } else if let Some(variant) = variant(bindings, name) {
             source.push_str(&variant_from_c(
+                bindings,
                 variant,
                 &types[name],
                 &format!("(*p{index})"),
@@ -1771,7 +1912,7 @@ fn export_bridge(
             "  {zeo_result} result = {symbol}({});\n",
             arguments.join(", ")
         ));
-        source.push_str(&variant_to_c(variant, "result", "c_ret", true));
+        source.push_str(&variant_to_c(bindings, variant, "result", "c_ret", true));
         source.push_str("  *ret = c_ret;\n");
     } else if let Some(record) = record(bindings, &function.result)
         .filter(|record| record_exports_resource(record, &bindings.resources))
@@ -1995,6 +2136,25 @@ pub(crate) fn export_adapters(
         };
         types.insert(variant.name.clone(), definition.key.c_name());
         zeo_values.push(check::Type::Aggregate(definition.key));
+        if variant_owns_resource(variant, &bindings.resources) {
+            let raw_name = raw_variant_name(variant);
+            let raw = program
+                .types
+                .definitions
+                .iter()
+                .find(|definition| {
+                    definition.name.rsplit("::").next() == Some(raw_name.as_str())
+                        && matches!(
+                            &definition.shape,
+                            crate::aggregate::Shape::Enumeration { .. }
+                        )
+                })
+                .ok_or_else(|| {
+                    diagnostics::Failure::from(format!("missing generated WIT variant {raw_name}"))
+                })?;
+            types.insert(raw_name, raw.key.c_name());
+            zeo_values.push(check::Type::Aggregate(raw.key));
+        }
     }
     for name in bindings
         .imports

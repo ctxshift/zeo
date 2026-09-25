@@ -974,10 +974,12 @@ fn imported_wit_resource_preserves_ownership_and_borrows() {
     let interface = r#"interface handles {
         resource file { constructor(id: u32); read: func() -> u32; }
         record holder { file: file, marker: u32 }
+        variant choice { file(file), empty }
         take: func(file: file) -> u32;
         open: func(id: u32) -> result<file, u32>;
         inspect: func(value: result<file, u32>) -> u32;
         hold: func(value: holder) -> u32;
+        choose: func(value: choice) -> choice;
         drops: func() -> u32;
     }"#;
     let package = format!("package demo:resourceprobe@0.1.0; {interface}");
@@ -988,7 +990,7 @@ fn imported_wit_resource_preserves_ownership_and_borrows() {
     )
     .unwrap();
     trial.source(
-        "use wit; pub fn run() -> u32 { const first = wit.handles_file_new(21); const read = wit.handles_file_read(&first); const taken = wit.handles_take(move first); const second = wit.handles_file_new(7); wit.handles_file_drop(move second); var opened: u32 = 0; match wit.handles_open(9) { Result.Ok(file) => { opened = wit.handles_file_read(&file); wit.handles_file_drop(move file); } Result.Err(error) => { return error; } } match wit.handles_open(0) { Result.Ok(file) => { wit.handles_file_drop(move file); return 900; } Result.Err(error) => { if error != 7 { return 901; } } } const inspected = wit.handles_inspect(Result.Ok(wit.handles_file_new(11))); const failed = wit.handles_inspect(Result.Err(7)); const held = wit.handles_hold(new wit.HandlesHolder { file: wit.handles_file_new(13), marker: 4 }); return read + taken + opened + inspected + failed + held + wit.handles_drops() * 100; }",
+        "use wit; pub fn run() -> u32 { const first = wit.handles_file_new(21); const read = wit.handles_file_read(&first); const taken = wit.handles_take(move first); const second = wit.handles_file_new(7); wit.handles_file_drop(move second); var opened: u32 = 0; match wit.handles_open(9) { Result.Ok(file) => { opened = wit.handles_file_read(&file); wit.handles_file_drop(move file); } Result.Err(error) => { return error; } } match wit.handles_open(0) { Result.Ok(file) => { wit.handles_file_drop(move file); return 900; } Result.Err(error) => { if error != 7 { return 901; } } } const inspected = wit.handles_inspect(Result.Ok(wit.handles_file_new(11))); const failed = wit.handles_inspect(Result.Err(7)); const held = wit.handles_hold(new wit.HandlesHolder { file: wit.handles_file_new(13), marker: 4 }); var chosen: u32 = 0; match wit.handles_choose(wit.HandlesChoice.File(wit.handles_file_new(15))) { wit.HandlesChoice.File(file) => { chosen = wit.handles_file_read(&file); wit.handles_file_drop(move file); } wit.HandlesChoice.Empty => { return 902; } } match wit.handles_choose(wit.HandlesChoice.Empty) { wit.HandlesChoice.Empty => {} wit.HandlesChoice.File(file) => { wit.handles_file_drop(move file); return 903; } } return read + taken + opened + inspected + failed + held + chosen + wit.handles_drops() * 100; }",
     );
     let guest = trial.build("iteration");
     let peer = trial.0.join("provider");
@@ -1048,6 +1050,7 @@ uint32_t exports_demo_resourceprobe_handles_hold(exports_demo_resourceprobe_hand
     exports_demo_resourceprobe_handles_file_drop_own(value->file);
     return id + value->marker;
 }
+void exports_demo_resourceprobe_handles_choose(exports_demo_resourceprobe_handles_choice_t *value, exports_demo_resourceprobe_handles_choice_t *ret) { *ret = *value; }
 uint32_t exports_demo_resourceprobe_handles_drops(void) { return drop_count; }
 void exports_demo_resourceprobe_handles_file_destructor(exports_demo_resourceprobe_handles_file_t *file) { ++drop_count; free(file); }
 "#,
@@ -1095,7 +1098,7 @@ void exports_demo_resourceprobe_handles_file_destructor(exports_demo_resourcepro
         "{}",
         String::from_utf8_lossy(&run.stderr)
     );
-    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "586");
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "701");
 
     trial.source("use wit; pub fn run() -> u32 { const file = new wit.HandlesFile { handle: 1 }; wit.handles_file_drop(move file); return 0; }");
     let forge = Command::new(env!("CARGO_BIN_EXE_zeo"))
@@ -1132,6 +1135,18 @@ void exports_demo_resourceprobe_handles_file_destructor(exports_demo_resourcepro
         String::from_utf8_lossy(&copied.stderr).contains("resource"),
         "{}",
         String::from_utf8_lossy(&copied.stderr)
+    );
+    trial.source("use wit; pub fn run() -> u32 { const choice = wit.HandlesChoice.File(wit.handles_file_new(15)); const copy = choice; match move choice { wit.HandlesChoice.File(file) => { wit.handles_file_drop(move file); } wit.HandlesChoice.Empty => {} } match move copy { wit.HandlesChoice.File(file) => { wit.handles_file_drop(move file); } wit.HandlesChoice.Empty => {} } return 0; }");
+    let copied_variant = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&trial.0)
+        .args(["check", "package.toml", "--target", "app"])
+        .output()
+        .unwrap();
+    assert!(!copied_variant.status.success());
+    assert!(
+        String::from_utf8_lossy(&copied_variant.stderr).contains("resource"),
+        "{}",
+        String::from_utf8_lossy(&copied_variant.stderr)
     );
 }
 
