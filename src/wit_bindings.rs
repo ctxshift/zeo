@@ -726,6 +726,9 @@ fn generated_source(
         source.push_str("use std;\n");
     }
     for record in records {
+        if record_exports_resource(record, resources) {
+            continue;
+        }
         let owns_resource = record_owns_resource(record, resources);
         source.push_str(&format!(
             "pub {}struct {} {{ ",
@@ -1019,6 +1022,14 @@ fn record_owns_resource(record: &Record, resources: &[Resource]) -> bool {
         .fields
         .iter()
         .any(|(_, field)| resources.iter().any(|resource| field == &resource.name))
+}
+
+fn record_exports_resource(record: &Record, resources: &[Resource]) -> bool {
+    record.fields.iter().any(|(_, field)| {
+        resources
+            .iter()
+            .any(|resource| field == &resource.name && resource.exported)
+    })
 }
 
 fn raw_record_name(record: &Record) -> String {
@@ -1672,6 +1683,19 @@ fn export_bridge(
                 &format!("z{index}"),
             ));
             arguments.push(format!("z{index}"));
+        } else if let Some(record) = record(bindings, name)
+            .filter(|record| record_exports_resource(record, &bindings.resources))
+        {
+            source.push_str(&format!("  {} z{index} = {{0}};\n", types[name]));
+            for (field_index, (field, ty)) in record.fields.iter().enumerate() {
+                if let Some((resource, _)) = resource(bindings, ty) {
+                    let stem = resource.drop_c.strip_suffix("_drop_own").unwrap();
+                    source.push_str(&format!("  {stem}_t* rep{index}_{field} = {stem}_rep(p{index}->{field}); if (!rep{index}_{field}) abort(); z{index}.f{field_index} = rep{index}_{field}->value; rep{index}_{field}->transferred = true; {}(p{index}->{field});\n", resource.drop_c));
+                } else {
+                    source.push_str(&format!("  z{index}.f{field_index} = p{index}->{field};\n"));
+                }
+            }
+            arguments.push(format!("z{index}"));
         } else if record(bindings, name).is_some() {
             source.push_str(&format!(
                 "  {} z{index}; memcpy(&z{index}, p{index}, sizeof(z{index}));\n",
@@ -1748,6 +1772,23 @@ fn export_bridge(
             arguments.join(", ")
         ));
         source.push_str(&variant_to_c(variant, "result", "c_ret", true));
+        source.push_str("  *ret = c_ret;\n");
+    } else if let Some(record) = record(bindings, &function.result)
+        .filter(|record| record_exports_resource(record, &bindings.resources))
+    {
+        source.push_str(&format!(
+            "  {zeo_result} result = {symbol}({});\n  {} c_ret = {{0}};\n",
+            arguments.join(", "),
+            record.export_c
+        ));
+        for (field_index, (field, ty)) in record.fields.iter().enumerate() {
+            if let Some((resource, _)) = resource(bindings, ty) {
+                let stem = resource.drop_c.strip_suffix("_drop_own").unwrap();
+                source.push_str(&format!("  {stem}_t* rep_{field} = malloc(sizeof(*rep_{field})); if (!rep_{field}) abort(); rep_{field}->value = result.f{field_index}; rep_{field}->transferred = false; c_ret.{field} = {stem}_new(rep_{field});\n"));
+            } else {
+                source.push_str(&format!("  c_ret.{field} = result.f{field_index};\n"));
+            }
+        }
         source.push_str("  *ret = c_ret;\n");
     } else if record(bindings, &function.result).is_some() {
         source.push_str(&format!(
@@ -1847,15 +1888,53 @@ pub(crate) fn export_adapters(
         zeo_values.push(check::Type::Aggregate(definition.key));
     }
     for record in &bindings.records {
+        let exported_resource = record_exports_resource(record, &bindings.resources);
         let Some(definition) = program.types.definitions.iter().find(|definition| {
             definition.name.rsplit("::").next() == Some(record.name.as_str())
-                && matches!(&definition.shape, crate::aggregate::Shape::Record { file, .. } if project.sources[*file].wit_generated)
-        }) else { continue; };
+                && matches!(&definition.shape, crate::aggregate::Shape::Record { file, resource: false, .. } if if exported_resource { project.sources[*file].module == project.entry } else { project.sources[*file].wit_generated })
+        }) else {
+            if exported_resource {
+                let (path, contents, offset) = bindings.wit_location(&record.wit_name);
+                return Err(diagnostics::Failure::source(
+                    syntax::Diagnostic::new(offset, format!("WIT record `{}` with an exported resource requires root-module `pub struct {}`", record.wit_name, record.name)),
+                    Path::new(path), contents,
+                ));
+            }
+            continue;
+        };
+        if exported_resource {
+            let crate::aggregate::Shape::Record { fields, .. } = &definition.shape else {
+                unreachable!()
+            };
+            let valid = fields.len() == record.fields.len()
+                && fields
+                    .iter()
+                    .zip(&record.fields)
+                    .all(|(actual, (name, ty))| {
+                        actual.name == *name
+                            && program.types.name(actual.ty).rsplit("::").next()
+                                == Some(ty.as_str())
+                    });
+            if !valid {
+                let (path, contents, offset) = bindings.wit_location(&record.wit_name);
+                return Err(diagnostics::Failure::source(
+                    syntax::Diagnostic::new(
+                        offset,
+                        format!(
+                            "root-module struct `{}` must match WIT record `{}` fields and types",
+                            record.name, record.wit_name
+                        ),
+                    ),
+                    Path::new(path),
+                    contents,
+                ));
+            }
+        }
         let c_name = definition.key.c_name();
         zeo_values.push(check::Type::Aggregate(definition.key));
         let owns_resource = record_owns_resource(record, &bindings.resources);
         let raw_name = raw_record_name(record);
-        let layout_name = if owns_resource {
+        let layout_name = if owns_resource && !exported_resource {
             let raw = program.types.definitions.iter().find(|definition| {
                 definition.name.rsplit("::").next() == Some(raw_name.as_str())
                     && matches!(&definition.shape, crate::aggregate::Shape::Record { file, .. } if project.sources[*file].wit_generated)
@@ -1892,6 +1971,9 @@ pub(crate) fn export_adapters(
                 .then_some(&record.export_c),
         ];
         for peer in peers.into_iter().flatten() {
+            if exported_resource {
+                continue;
+            }
             let layout = if owns_resource { &layout_name } else { &c_name };
             assertions.push_str(&format!("_Static_assert(sizeof({layout}) == sizeof({peer}), \"WIT record size mismatch\");\n"));
             assertions.push_str(&format!("_Static_assert(_Alignof({layout}) == _Alignof({peer}), \"WIT record alignment mismatch\");\n"));
