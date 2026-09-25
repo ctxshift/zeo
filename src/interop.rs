@@ -72,7 +72,9 @@ pub fn validate(
             continue;
         }
         if project.settings.platform.requires_package_c_backend()
-            && !project.sources[*file].package_c_backend
+            && !project.sources[*file]
+                .c_backends
+                .available(project.settings.platform)
         {
             return Err(project.sources[*file].diagnostic(
                 Diagnostic::new(

@@ -29,6 +29,7 @@ struct Resource {
     name: String,
     wit_name: String,
     drop_zeo: String,
+    exported: bool,
     wit_id: wit_parser::TypeId,
     import_c: String,
     borrow_c: String,
@@ -330,7 +331,12 @@ fn variants(resolved: &wit::Resolved) -> Result<Vec<Variant>, String> {
 fn resources(resolved: &wit::Resolved) -> Result<Vec<Resource>, String> {
     let world = &resolved.resolve.worlds[resolved.world_id];
     let mut result = Vec::new();
-    for item in world.imports.values() {
+    for (exported, item) in world
+        .imports
+        .values()
+        .map(|item| (false, item))
+        .chain(world.exports.values().map(|item| (true, item)))
+    {
         let types: Vec<_> = match item {
             WorldItem::Interface { id, .. } => resolved.resolve.interfaces[*id]
                 .types
@@ -350,11 +356,25 @@ fn resources(resolved: &wit::Resolved) -> Result<Vec<Resource>, String> {
                 .as_deref()
                 .ok_or("anonymous WIT resource needs a named binding")?;
             let (owner, prefix) = owner_names(resolved, id)?;
+            let prefix = if exported {
+                format!("exports_{prefix}")
+            } else {
+                prefix
+            };
             let stem = format!("{prefix}_{}", names(name)?.1);
+            if result
+                .iter()
+                .any(|resource: &Resource| resource.wit_id == id)
+            {
+                return Err(format!(
+                    "WIT resource {name} cannot be both imported and exported"
+                ));
+            }
             result.push(Resource {
                 name: format!("{}{}", pascal(&owner)?, pascal(name)?),
                 wit_name: name.to_owned(),
                 drop_zeo: format!("{}_{}_drop", names(&owner)?.0, names(name)?.0),
+                exported,
                 wit_id: id,
                 import_c: format!("{prefix}_own_{}_t", names(name)?.1),
                 borrow_c: format!("{prefix}_borrow_{}_t", names(name)?.1),
@@ -712,6 +732,9 @@ fn generated_source(
         source.push_str("}\n");
     }
     for resource in resources {
+        if resource.exported {
+            continue;
+        }
         source.push_str(&format!(
             "pub resource struct {} {{ handle: i32 }}\n",
             resource.name
@@ -936,7 +959,15 @@ fn zeo_c_type(
     types: &std::collections::BTreeMap<String, String>,
     name: &str,
 ) -> String {
-    if resource(bindings, name).is_some() {
+    if let Some((resource, borrowed)) = resource(bindings, name) {
+        if resource.exported {
+            let c_type = types[&resource.name].clone();
+            return if borrowed {
+                format!("{c_type}*")
+            } else {
+                c_type
+            };
+        }
         return "int32_t".into();
     }
     if matches!(name, "Text" | "Slice<'a>") {
@@ -954,9 +985,6 @@ fn zeo_c_type(
 
 fn binding_c_type(bindings: &Prepared, name: &str, export: bool) -> String {
     if let Some((resource, borrowed)) = resource(bindings, name) {
-        if export {
-            return "void".into();
-        }
         return if borrowed {
             resource.borrow_c.clone()
         } else {
@@ -1474,7 +1502,23 @@ fn export_bridge(
     ));
     let mut arguments = Vec::new();
     for (index, name) in function.parameters.iter().enumerate() {
-        if result_parts(name).is_some() {
+        if let Some((resource, borrowed)) = resource(bindings, name) {
+            if resource.exported {
+                if borrowed {
+                    source.push_str(&format!("  if (!p{index}) abort();\n"));
+                    arguments.push(format!("&p{index}->value"));
+                } else {
+                    let stem = resource.drop_c.strip_suffix("_drop_own").unwrap();
+                    source.push_str(&format!(
+                        "  {stem}_t* rep{index} = {stem}_rep(p{index}); if (!rep{index}) abort();\n  {} z{index} = rep{index}->value; rep{index}->transferred = true; {}(p{index});\n",
+                        types[&resource.name], resource.drop_c
+                    ));
+                    arguments.push(format!("z{index}"));
+                }
+            } else {
+                arguments.push(format!("p{index}.__handle"));
+            }
+        } else if result_parts(name).is_some() {
             source.push_str(&format!(
                 "  {} z{index} = {{0}}; z{index}.tag = p{index}->is_err ? 1 : 0;\n",
                 types[name]
@@ -1531,7 +1575,15 @@ fn export_bridge(
             arguments.push(format!("p{index}"));
         }
     }
-    if result_parts(&function.result).is_some() {
+    if let Some((resource, _)) = resource(bindings, &function.result)
+        && resource.exported
+    {
+        let stem = resource.drop_c.strip_suffix("_drop_own").unwrap();
+        source.push_str(&format!(
+            "  {} value = {symbol}({});\n  {stem}_t* rep = malloc(sizeof(*rep)); if (!rep) abort();\n  rep->value = value; rep->transferred = false;\n  return {stem}_new(rep);\n",
+            types[&resource.name], arguments.join(", ")
+        ));
+    } else if result_parts(&function.result).is_some() {
         source.push_str(&format!(
             "  {zeo_result} result = {symbol}({}); if (result.tag > 1) abort();\n",
             arguments.join(", ")
@@ -1646,6 +1698,9 @@ pub(crate) fn export_adapters(
     source.push_str(include_str!("runtime/buffer.c"));
     source.push_str(include_str!("runtime/utf8.c"));
     for resource in &bindings.resources {
+        if resource.exported {
+            continue;
+        }
         source.push_str(&format!(
             "void {}_zeo_drop(int32_t handle) {{ {}(({}){{handle}}); }}\n",
             resource.drop_c, resource.drop_c, resource.import_c
@@ -1654,6 +1709,31 @@ pub(crate) fn export_adapters(
     let mut types = std::collections::BTreeMap::new();
     let mut zeo_values = Vec::new();
     let mut assertions = String::new();
+    for resource in bindings
+        .resources
+        .iter()
+        .filter(|resource| resource.exported)
+    {
+        let Some(definition) = program.types.definitions.iter().find(|definition| {
+            definition.name.rsplit("::").next() == Some(resource.name.as_str())
+                && matches!(&definition.shape, crate::aggregate::Shape::Record { resource: true, file, .. } if project.sources[*file].module == project.entry)
+        }) else {
+            let (path, contents, offset) = bindings.wit_location(&resource.wit_name);
+            return Err(diagnostics::Failure::source(
+                syntax::Diagnostic::new(
+                    offset,
+                    format!(
+                        "exported WIT resource `{}` requires a root-module `resource struct {}`",
+                        resource.wit_name, resource.name
+                    ),
+                ),
+                Path::new(path),
+                contents,
+            ));
+        };
+        types.insert(resource.name.clone(), definition.key.c_name());
+        zeo_values.push(check::Type::Aggregate(definition.key));
+    }
     for record in &bindings.records {
         let Some(definition) = program.types.definitions.iter().find(|definition| {
             definition.name.rsplit("::").next() == Some(record.name.as_str())
@@ -1759,6 +1839,50 @@ pub(crate) fn export_adapters(
     }
     source.push_str(&c::emit_type_definitions(program, &zeo_values)?);
     source.push_str(&assertions);
+    for resource in bindings
+        .resources
+        .iter()
+        .filter(|resource| resource.exported)
+    {
+        let stem = resource.drop_c.strip_suffix("_drop_own").unwrap();
+        let opaque = format!("{stem}_t");
+        let destructor_name = format!("{}_destructor", resource.drop_zeo.trim_end_matches("_drop"));
+        let key = program
+            .types
+            .definitions
+            .iter()
+            .find(|definition| definition.key.c_name() == types[&resource.name])
+            .unwrap()
+            .key;
+        let destructor = program.functions.iter().find(|function| {
+            project.sources[function.file].module == project.entry
+                && function.public
+                && project.sources[function.file].text[function.offset..]
+                    .starts_with(&destructor_name)
+        });
+        let Some(destructor) = destructor.filter(|function| {
+            function.parameters.len() == 1
+                && function.parameters[0].1 == check::Type::Aggregate(key)
+                && function.result == check::Type::Void
+        }) else {
+            let (path, contents, offset) = bindings.wit_location(&resource.wit_name);
+            return Err(diagnostics::Failure::source(
+                syntax::Diagnostic::new(
+                    offset,
+                    format!(
+                        "exported WIT resource `{}` requires public fn {}(value: {}) -> void in the component root module",
+                        resource.wit_name, destructor_name, resource.name
+                    ),
+                ),
+                Path::new(path),
+                contents,
+            ));
+        };
+        source.push_str(&format!(
+            "struct {opaque} {{ {} value; bool transferred; }};\nextern void {}({});\nvoid {stem}_destructor({opaque}* rep) {{ if (!rep->transferred) {}(rep->value); free(rep); }}\n",
+            types[&resource.name], destructor.symbol, types[&resource.name], destructor.symbol
+        ));
+    }
     for import in &bindings.imports {
         if import.c_name != import.binder_name
             && import

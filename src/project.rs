@@ -86,7 +86,7 @@ struct SnapshotSource {
     #[serde(default)]
     wit_generated: bool,
     #[serde(default)]
-    package_c_backend: bool,
+    c_backends: CBackends,
     validation_path: PathBuf,
     logical: String,
     module: String,
@@ -108,13 +108,28 @@ struct ModuleProof {
 pub struct Source {
     pub editable: bool,
     pub wit_generated: bool,
-    pub package_c_backend: bool,
+    pub c_backends: CBackends,
     pub path: PathBuf,
     pub logical: String,
     pub module: String,
     pub text: String,
     pub unit: syntax::Unit,
     pub imports: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+pub struct CBackends {
+    host: bool,
+    component: bool,
+}
+
+impl CBackends {
+    pub fn available(self, platform: crate::config::Platform) -> bool {
+        match platform {
+            crate::config::Platform::Host => self.host,
+            crate::config::Platform::Wasm32Wasip3 => self.component,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -273,7 +288,7 @@ impl Project {
                     Ok(SnapshotSource {
                         editable: source.editable,
                         wit_generated: source.wit_generated,
-                        package_c_backend: source.package_c_backend,
+                        c_backends: source.c_backends,
                         validation_path: stable_path(&source.path)?,
                         logical: source.logical.clone(),
                         module: source.module.clone(),
@@ -375,7 +390,7 @@ impl Project {
                 Some(Source {
                     editable: source.editable,
                     wit_generated: source.wit_generated,
-                    package_c_backend: source.package_c_backend,
+                    c_backends: source.c_backends,
                     path: display_path(input, &source.validation_path)?,
                     logical: source.logical.clone(),
                     module: source.module.clone(),
@@ -661,10 +676,12 @@ impl Project {
                         graph.packages[package].wit_generated.as_ref() == Some(directory)
                     })
                 }),
-                package_c_backend: graph.is_some_and(|graph| {
-                    graph.packages[package]
-                        .manifest
-                        .has_c_backend(self.settings.platform)
+                c_backends: graph.map_or(CBackends::default(), |graph| {
+                    let manifest = &graph.packages[package].manifest;
+                    CBackends {
+                        host: manifest.has_c_backend(crate::config::Platform::Host),
+                        component: manifest.has_c_backend(crate::config::Platform::Wasm32Wasip3),
+                    }
                 }),
                 path,
                 logical,

@@ -1022,6 +1022,7 @@ exports_demo_resourceprobe_handles_own_file_t exports_demo_resourceprobe_handles
     file->id = id;
     return exports_demo_resourceprobe_handles_file_new(file);
 }
+
 bool exports_demo_resourceprobe_handles_open(uint32_t id, exports_demo_resourceprobe_handles_own_file_t *ret, uint32_t *err) {
     if (id == 0) { *err = 7; return false; }
     *ret = exports_demo_resourceprobe_handles_constructor_file(id);
@@ -1105,6 +1106,135 @@ void exports_demo_resourceprobe_handles_file_destructor(exports_demo_resourcepro
         String::from_utf8_lossy(&escape.stderr).contains("access conflicts with a live borrow"),
         "{}",
         String::from_utf8_lossy(&escape.stderr)
+    );
+}
+
+#[test]
+fn exports_owned_wit_resource_and_borrowed_method() {
+    let Some(tools) = installed_tools() else {
+        return;
+    };
+    let trial = Trial::new();
+    let manifest = trial.0.join("package.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        format!(
+            "wasi-sources = ['src/native/counter.c']\n{}",
+            text.replace("wasi:cli/command@0.3.0", "demo:resourceexport/app@0.1.0")
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(trial.0.join("src/native")).unwrap();
+    std::fs::write(
+        trial.0.join("src/native/counter.c"),
+        "#include <stdint.h>\n#include <stdlib.h>\nstatic uint32_t count;\nvoid resource_drop_record(uint32_t id) { if (id != 42) abort(); ++count; }\nuint32_t resource_drop_count(void) { return count; }\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(trial.0.join("wit")).unwrap();
+    std::fs::write(
+        trial.0.join("wit/app.wit"),
+        "package demo:resourceexport@0.1.0; interface handles { resource file { constructor(id: u32); read: func() -> u32; } take: func(file: file) -> u32; } world app { export handles; export drops: func() -> u32; }",
+    )
+    .unwrap();
+    trial.source("use std; extern C fn resource_drop_record(id: u32) -> void; extern C fn resource_drop_count() -> u32; pub resource struct HandlesFile { id: u32 } pub fn handles_file_new(id: u32) -> HandlesFile { return new HandlesFile { id: id }; } pub fn handles_file_read(file: &HandlesFile) -> u32 { return (*file).id; } pub fn handles_take(file: HandlesFile) -> u32 { const id = file.id; handles_file_destructor(move file); return id; } pub fn handles_file_destructor(file: HandlesFile) -> void { const id = file.id; unsafe { std.ownership.assume_released(move file); resource_drop_record(id); } } pub fn drops() -> u32 { unsafe { return resource_drop_count(); } }");
+    let artifact = trial.build("iteration");
+    let inspection = Command::new(&tools.validator)
+        .args(["component", "wit"])
+        .arg(&artifact)
+        .output()
+        .unwrap();
+    assert!(
+        inspection.status.success(),
+        "{}",
+        String::from_utf8_lossy(&inspection.stderr)
+    );
+    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+        return;
+    };
+    let peer = trial.0.join("consumer");
+    let peer_wit = peer.join("wit");
+    let generated = peer.join("generated");
+    std::fs::create_dir_all(&peer_wit).unwrap();
+    std::fs::create_dir_all(&generated).unwrap();
+    std::fs::write(
+        peer_wit.join("app.wit"),
+        "package demo:resourceexport@0.1.0; interface handles { resource file { constructor(id: u32); read: func() -> u32; } take: func(file: file) -> u32; } world consumer { import handles; import drops: func() -> u32; export run: func() -> u32; }",
+    )
+    .unwrap();
+    let binding = Command::new(&tools.bindgen)
+        .arg("c")
+        .arg(&peer_wit)
+        .args(["--world", "consumer", "--out-dir"])
+        .arg(&generated)
+        .output()
+        .unwrap();
+    assert!(
+        binding.status.success(),
+        "{}",
+        String::from_utf8_lossy(&binding.stderr)
+    );
+    std::fs::write(
+        peer.join("consumer.c"),
+        "#include \"consumer.h\"\nuint32_t exports_consumer_run(void) { demo_resourceexport_handles_own_file_t file = demo_resourceexport_handles_constructor_file(42); demo_resourceexport_handles_borrow_file_t borrow = demo_resourceexport_handles_borrow_file(file); uint32_t read = demo_resourceexport_handles_method_file_read(borrow); demo_resourceexport_handles_file_drop_own(file); demo_resourceexport_handles_own_file_t second = demo_resourceexport_handles_constructor_file(42); uint32_t taken = demo_resourceexport_handles_take(second); return read + taken + consumer_drops() * 100; }\n",
+    )
+    .unwrap();
+    let peer_component = peer.join("consumer.wasm");
+    let compiled = Command::new(&tools.sdk)
+        .args(["--target=wasm32-wasip3", "-mexec-model=reactor"])
+        .arg("-I")
+        .arg(&generated)
+        .arg(peer.join("consumer.c"))
+        .arg(generated.join("consumer.c"))
+        .arg(generated.join("consumer_component_type.o"))
+        .arg("-o")
+        .arg(&peer_component)
+        .output()
+        .unwrap();
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let composed = trial.0.join("composed.wasm");
+    let plug = Command::new(composer)
+        .arg("plug")
+        .arg(&peer_component)
+        .arg("--plug")
+        .arg(&artifact)
+        .arg("-o")
+        .arg(&composed)
+        .output()
+        .unwrap();
+    assert!(
+        plug.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plug.stderr)
+    );
+    let run = Command::new(&tools.runtime)
+        .args(["run", "--invoke", "run()"])
+        .arg(&composed)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "284");
+
+    trial.source("use std; pub resource struct HandlesFile { id: u32 } pub fn handles_file_new(id: u32) -> HandlesFile { return new HandlesFile { id: id }; } pub fn handles_file_read(file: &HandlesFile) -> u32 { return (*file).id; } pub fn handles_take(file: HandlesFile) -> u32 { const id = file.id; unsafe { std.ownership.assume_released(move file); } return id; } pub fn drops() -> u32 { return 0; }");
+    let missing_destructor = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&trial.0)
+        .args(["build", "package.toml", "--target", "app"])
+        .output()
+        .unwrap();
+    assert!(!missing_destructor.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing_destructor.stderr)
+            .contains("requires public fn handles_file_destructor"),
+        "{}",
+        String::from_utf8_lossy(&missing_destructor.stderr)
     );
 }
 
