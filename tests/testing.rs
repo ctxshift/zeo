@@ -47,7 +47,13 @@ impl Trial {
         );
         let manifest = directory.join("package.toml");
         let text = std::fs::read_to_string(&manifest).unwrap();
-        fixture_write(&manifest, text.replace("[dependencies]\nstd = { registry = \"zeo\", package = \"zeo-std\", version = \"0.1.0\" }\n\n", "")).unwrap();
+        fixture_write(&manifest, text.replace("[dependencies]\nstd = { registry = \"zeo\", package = \"zeo-std\", version = \"0.2.0\" }\n\n", "")).unwrap();
+        // Compiler-only fixtures remove the distribution dependency above.
+        fixture_write(
+            directory.join("src/tests/smoke/main.zeo"),
+            "fn main() -> i32 { return 0; }\n",
+        )
+        .unwrap();
         let testing = directory.join("src/testing");
         std::fs::create_dir_all(&testing).unwrap();
         // Keep compiler fixtures self-contained while exercising the same

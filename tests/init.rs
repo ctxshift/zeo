@@ -42,12 +42,12 @@ fn initializes_standalone_project_with_compatible_std() {
     assert!(manifest.contains("name = \"fresh-project\""));
     assert!(
         manifest
-            .contains("std = { registry = \"zeo\", package = \"zeo-std\", version = \"0.1.0\" }")
+            .contains("std = { registry = \"zeo\", package = \"zeo-std\", version = \"0.2.0\" }")
     );
     assert!(
         std::fs::read_to_string(package.join("src/app/main.zeo"))
             .unwrap()
-            .contains("use std.console;")
+            .contains("use std;")
     );
     assert!(
         std::fs::read_to_string(package.join(".gitignore"))

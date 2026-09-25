@@ -54,7 +54,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
     )?;
     write_new(
         &source.join("main.zeo"),
-        "use app.math as math;\nuse std.console;\n\nfn main() -> i32 {\n    if math.answer() != 42 { return 1; }\n    match console.println(\"Hello from Zeo!\") {\n        Result.Ok => { return 0; }\n        Result.Err(error) => { return 2; }\n    }\n}\n",
+        "use app.math as math;\nuse std;\n\nfn main() -> i32 {\n    if math.answer() != 42 { return 1; }\n    match std.console.println(\"Hello from Zeo!\") {\n        Result.Ok => { return 0; }\n        Result.Err(error) => { return 2; }\n    }\n}\n",
     )?;
     write_new(
         &math.join("answer.zeo"),
@@ -62,7 +62,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
     )?;
     write_new(
         &tests.join("main.zeo"),
-        "use app.math as math;\n\nfn main() -> i32 {\n    if math.answer() == 42 {\n        return 0;\n    }\n    return 1;\n}\n",
+        "use app.math as math;\nuse std;\n\ntest \"answer is 42\" {\n    try std.testing.expect(math.answer() == 42);\n}\n",
     )?;
     write_new(
         &directory.join(".gitignore"),
@@ -71,7 +71,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
     write_new(
         &directory.join("README.md"),
         &format!(
-            "# {name}\n\nThis Zeo package has an app, one test target, and a pinned standard library preview. Imports in a manifest build start at `src`, so `app.math` names `src/app/math`. Test targets begin with `test_`; each has a `main` that returns 0 for success.\n\nWith `zeo` installed:\n\n```sh\nzeo fetch package.toml\nzeo build --locked --explain\n./build/app\nzeo test --profile iteration --locked\nzeo build -o build/app-shipping --profile shipping --locked\n```\n\nCommit `package.lock` so subsequent builds use the exact source content. Add `zeo-http` explicitly if the application needs HTTP; plain console applications only fetch `zeo-std` and `zeo-core`. On Windows, Zeo discovers and caches the installed x64 MSVC setup automatically in an ordinary PowerShell shell; use `build/app.exe` and `build/app-shipping.exe` for the output paths. Generated C, objects, link records, and reusable images live in `build/.zeo-cache`; `--cache-dir DIR` moves that persistent cache without moving the executable. `zeo emit-c package.toml -o build/emitted-c` writes a separate C output directory. Test executables and cache are in `build/tests`. `--explain` summarizes reuse and shows artifact paths and detailed reasons. Runtime checks remain enabled in shipping unless explicitly changed.\n"
+            "# {name}\n\nThis Zeo package has an app, one named test target, and a pinned standard library preview. Imports in a manifest build start at `src`, so `app.math` names `src/app/math`. Test targets begin with `test_`; their named test declarations run through `zeo test`.\n\nWith `zeo` installed:\n\n```sh\nzeo fetch package.toml\nzeo check package.toml --locked\nzeo build --locked --explain\n./build/app\nzeo test --profile iteration --locked\nzeo build -o build/app-shipping --profile shipping --locked\n```\n\nCommit `package.lock` so subsequent builds use the exact source content. Add `zeo-http` explicitly if the application needs HTTP; plain console applications only fetch `zeo-std` and `zeo-core`. On Windows, Zeo discovers and caches the installed x64 MSVC setup automatically in an ordinary PowerShell shell; use `build/app.exe` and `build/app-shipping.exe` for the output paths. Generated C, objects, link records, and reusable images live in `build/.zeo-cache`; `--cache-dir DIR` moves that persistent cache without moving the executable. `zeo emit-c package.toml -o build/emitted-c` writes a separate C output directory. Test executables and cache are in `build/tests`. `--explain` summarizes reuse and shows artifact paths and detailed reasons. Runtime checks remain enabled in shipping unless explicitly changed.\n"
         ),
     )?;
     println!("Created Zeo package {}", directory.display());
@@ -80,7 +80,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
 
 fn default_std_version() -> Option<&'static str> {
     // New previews are added here with their minimum compiler version.
-    const PREVIEWS: &[(&str, &str)] = &[("0.1.0", "0.2.0")];
+    const PREVIEWS: &[(&str, &str)] = &[("0.1.0", "0.2.0"), ("0.2.0", "0.2.0")];
     let compiler = crate::config::version_numbers(env!("CARGO_PKG_VERSION"))?;
     PREVIEWS.iter().rev().find_map(|(version, minimum)| {
         (crate::config::version_numbers(minimum)? <= compiler).then_some(*version)
