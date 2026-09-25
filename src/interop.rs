@@ -71,6 +71,17 @@ pub fn validate(
         if project.sources[*file].wit_generated {
             continue;
         }
+        if project.settings.platform.requires_package_c_backend()
+            && !project.sources[*file].package_c_backend
+        {
+            return Err(project.sources[*file].diagnostic(
+                Diagnostic::new(
+                    function.name.offset,
+                    "C declarations on this target require package-local common-sources or wasi-sources; use WIT for component imports and exports",
+                )
+                .code("E0302"),
+            ));
+        }
         let invalid = if function.asynchronous {
             Some("C boundaries cannot be async")
         } else if function.name.text == "main"

@@ -464,16 +464,6 @@ fn check_expanded_collect(
     for (id, &(file, function)) in declarations.iter().enumerate() {
         let source = &project.sources[file];
         let result = (|| -> Result<Signature> {
-            if project.settings.platform == crate::config::Platform::Wasm32Wasip3
-                && function.boundary.is_some()
-                && !source.wit_generated
-                && !source.wasi_shim
-            {
-                return Err(Diagnostic::new(
-                    function.name.offset,
-                    "raw C declarations on wasm32-wasip3 require package-local wasi-sources; use a WIT interface for component imports and exports",
-                ));
-            }
             let previous = local.insert((file, function.name.text.clone()), (file, function.name.offset));
             let previous = previous.or_else(|| if function.visibility != Visibility::Private {
                 shared.insert((source.module.clone(), function.name.text.clone()), (file, function.name.offset))

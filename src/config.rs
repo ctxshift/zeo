@@ -87,6 +87,10 @@ pub enum Platform {
 }
 
 impl Platform {
+    pub fn requires_package_c_backend(self) -> bool {
+        matches!(self, Self::Wasm32Wasip3)
+    }
+
     pub fn parse(text: &str) -> Result<Self, String> {
         match text {
             "host" => Ok(Self::Host),
@@ -186,6 +190,18 @@ impl Profile {
 }
 
 impl Manifest {
+    pub fn target_c_sources(&self, platform: Platform) -> impl Iterator<Item = &PathBuf> {
+        let selected = match platform {
+            Platform::Host => &self.native_sources,
+            Platform::Wasm32Wasip3 => &self.wasi_sources,
+        };
+        self.common_sources.iter().chain(selected)
+    }
+
+    pub fn has_c_backend(&self, platform: Platform) -> bool {
+        self.target_c_sources(platform).next().is_some()
+    }
+
     pub fn load(path: &Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut manifest: Self = toml::from_str(&text).map_err(|e| {

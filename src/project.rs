@@ -86,7 +86,7 @@ struct SnapshotSource {
     #[serde(default)]
     wit_generated: bool,
     #[serde(default)]
-    wasi_shim: bool,
+    package_c_backend: bool,
     validation_path: PathBuf,
     logical: String,
     module: String,
@@ -108,7 +108,7 @@ struct ModuleProof {
 pub struct Source {
     pub editable: bool,
     pub wit_generated: bool,
-    pub wasi_shim: bool,
+    pub package_c_backend: bool,
     pub path: PathBuf,
     pub logical: String,
     pub module: String,
@@ -273,7 +273,7 @@ impl Project {
                     Ok(SnapshotSource {
                         editable: source.editable,
                         wit_generated: source.wit_generated,
-                        wasi_shim: source.wasi_shim,
+                        package_c_backend: source.package_c_backend,
                         validation_path: stable_path(&source.path)?,
                         logical: source.logical.clone(),
                         module: source.module.clone(),
@@ -375,7 +375,7 @@ impl Project {
                 Some(Source {
                     editable: source.editable,
                     wit_generated: source.wit_generated,
-                    wasi_shim: source.wasi_shim,
+                    package_c_backend: source.package_c_backend,
                     path: display_path(input, &source.validation_path)?,
                     logical: source.logical.clone(),
                     module: source.module.clone(),
@@ -661,9 +661,10 @@ impl Project {
                         graph.packages[package].wit_generated.as_ref() == Some(directory)
                     })
                 }),
-                wasi_shim: graph.is_some_and(|graph| {
-                    let manifest = &graph.packages[package].manifest;
-                    !manifest.common_sources.is_empty() || !manifest.wasi_sources.is_empty()
+                package_c_backend: graph.is_some_and(|graph| {
+                    graph.packages[package]
+                        .manifest
+                        .has_c_backend(self.settings.platform)
                 }),
                 path,
                 logical,

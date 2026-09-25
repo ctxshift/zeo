@@ -172,7 +172,7 @@ impl Graph {
                 content_payload(&package.directory, &package.manifest)?
             };
             let input_hash = identity::package_integrity(&payload);
-            for source in package.manifest.common_sources.iter().chain(selected) {
+            for source in package.manifest.target_c_sources(platform) {
                 let path = package
                     .directory
                     .join(source)

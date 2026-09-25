@@ -677,7 +677,7 @@ fn wasm_target_rejects_host_ffi_and_shared_atomics_before_linking() {
     for (source, expected) in [
         (
             "extern C fn answer() -> i32; fn main() -> i32 { return 0; }",
-            "raw C declarations on wasm32-wasip3 require package-local wasi-sources",
+            "C declarations on this target require package-local common-sources or wasi-sources",
         ),
         (
             "use std; static VALUE: AtomicI32 = std.atomic.i32(42); fn main() -> i32 { return std.atomic.load(&VALUE); }",
@@ -697,6 +697,59 @@ fn wasm_target_rejects_host_ffi_and_shared_atomics_before_linking() {
             String::from_utf8_lossy(&check.stderr)
         );
     }
+}
+
+#[test]
+fn dependency_c_backend_does_not_authorize_root_c_declarations() {
+    let trial = Trial::new();
+    let support = trial.0.join("support");
+    std::fs::create_dir_all(support.join("src/native")).unwrap();
+    std::fs::create_dir_all(support.join("src/api")).unwrap();
+    std::fs::write(
+        support.join("package.toml"),
+        "manifest-version = 1\nwasi-sources = ['src/native/support.c']\n[package]\nname = 'support'\nversion = '0.1.0'\nsource-root = 'src'\nnamespace = 'support'\n",
+    )
+    .unwrap();
+    std::fs::write(
+        support.join("src/native/support.c"),
+        "int support_answer(void) { return 42; }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        support.join("src/api/api.zeo"),
+        "extern C fn support_answer() -> i32;\npub fn answer() -> i32 { unsafe { return support_answer(); } }\n",
+    )
+    .unwrap();
+    let manifest = trial.0.join("package.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        format!("{text}\n[dependencies]\nsupport = {{ path = 'support' }}\n"),
+    )
+    .unwrap();
+    trial.source("use support.api as api;\nextern C fn unauthorized() -> i32;\nfn main() -> i32 { return api.answer(); }\n");
+    let lock = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&trial.0)
+        .args(["lock", "package.toml"])
+        .output()
+        .unwrap();
+    assert!(
+        lock.status.success(),
+        "{}",
+        String::from_utf8_lossy(&lock.stderr)
+    );
+    let check = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&trial.0)
+        .args(["check", "package.toml", "--target", "app"])
+        .output()
+        .unwrap();
+    assert!(!check.status.success());
+    let message = String::from_utf8_lossy(&check.stderr);
+    assert!(
+        message.contains("C declarations on this target require package-local"),
+        "{message}"
+    );
+    assert!(message.contains("unauthorized"), "{message}");
 }
 
 #[test]
