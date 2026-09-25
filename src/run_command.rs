@@ -165,6 +165,7 @@ pub(crate) fn default_output(source: &Path, name: &str, kind: config::ArtifactKi
         config::ArtifactKind::StaticLibrary => format!("lib{safe_name}.a"),
         config::ArtifactKind::SharedLibrary if cfg!(windows) => format!("{safe_name}.dll"),
         config::ArtifactKind::SharedLibrary => format!("lib{safe_name}.so"),
+        config::ArtifactKind::Component => format!("{safe_name}.wasm"),
     };
     source
         .parent()

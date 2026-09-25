@@ -263,8 +263,10 @@ impl Session {
             };
             let (mut project, diagnostics) =
                 Project::capture_target_with(&graph, module, provider, true);
+            project.settings = self.settings.clone();
             if let Some(selected) = selected {
                 project.kind = selected.kind;
+                project.settings.select_target(selected, false, false)?;
             } else {
                 project.kind = crate::config::ArtifactKind::StaticLibrary;
             }
@@ -273,7 +275,9 @@ impl Session {
             if self.target.is_some() || self.module.is_some() {
                 return Err("target or module selection requires a TOML manifest".into());
             }
-            Ok(Project::capture_with(input, provider))
+            let (mut project, diagnostics) = Project::capture_with(input, provider);
+            project.settings = self.settings.clone();
+            Ok((project, diagnostics))
         }
     }
 
@@ -284,10 +288,7 @@ impl Session {
             aliases: RefCell::new(overlays.aliases.clone()),
         };
         let (project, diagnostics) = match self.load(input, &provider) {
-            Ok((mut project, diagnostics)) => {
-                project.settings = self.settings.clone();
-                (Some(project), diagnostics)
-            }
+            Ok((project, diagnostics)) => (Some(project), diagnostics),
             Err(error) => (None, error),
         };
         Snapshot {

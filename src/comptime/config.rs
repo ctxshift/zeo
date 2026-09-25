@@ -6,6 +6,8 @@ pub struct Settings {
     pub cancellation: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub pointer_bits: u8,
     pub atomic32: bool,
+    pub platform: crate::config::Platform,
+    pub world: Option<String>,
     pub steps: u64,
     pub memory: u64,
     pub milliseconds: u64,
@@ -22,6 +24,8 @@ impl Default for Settings {
                 target_arch = "x86_64",
                 target_arch = "aarch64"
             )),
+            platform: crate::config::Platform::Host,
+            world: None,
             steps: 100_000,
             memory: 16 * 1024 * 1024,
             milliseconds: 1000,
@@ -31,6 +35,27 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn select_target(
+        &mut self,
+        target: &crate::config::Target,
+        explicit_pointer_bits: bool,
+        explicit_atomics: bool,
+    ) -> Result<(), String> {
+        self.platform = target.effective_platform();
+        self.world = target.world.clone();
+        if self.platform == crate::config::Platform::Wasm32Wasip3 {
+            if explicit_pointer_bits && self.pointer_bits != 32 {
+                return Err("wasm32-wasip3 requires 32-bit pointers".into());
+            }
+            if explicit_atomics && self.atomic32 {
+                return Err("wasm32-wasip3 does not offer shared 32-bit atomics".into());
+            }
+            self.pointer_bits = 32;
+            self.atomic32 = false;
+        }
+        self.validate()
+    }
+
     pub fn cancelled(&self) -> bool {
         self.cancellation.load(std::sync::atomic::Ordering::Relaxed)
     }

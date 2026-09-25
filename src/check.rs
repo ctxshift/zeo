@@ -569,7 +569,10 @@ fn check_expanded_collect(
         );
     }
     if validate_artifact
-        && !executable
+        && matches!(
+            project.kind,
+            crate::config::ArtifactKind::StaticLibrary | crate::config::ArtifactKind::SharedLibrary
+        )
         && !declarations
             .iter()
             .any(|(_, f)| f.boundary == Some(syntax::Boundary::Export))

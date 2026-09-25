@@ -70,11 +70,15 @@ pub(crate) fn run(
         for selected in targets {
             let mut project = project::Project::target(&graph, &selected.root_module)?;
             project.kind = selected.kind;
+            project.settings.select_target(selected, false, false)?;
             if !has_named_tests_without_main(&project) {
                 check::check(&project)?;
             }
             let mut test_project = project::Project::test_target(&graph, &selected.root_module)?;
             test_project.kind = selected.kind;
+            test_project
+                .settings
+                .select_target(selected, false, false)?;
             check_named_tests(&test_project)?;
             if command == "lint" {
                 collect_warnings(&project, &mut seen, &mut warnings);

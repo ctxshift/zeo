@@ -393,6 +393,21 @@ Unsupported keys, profile names, conflicting profile boundaries, non-executable
 targets, and unknown manifest versions fail explicitly. Build scripts and machine
 targets remain future work. `--profile` also works for direct source inputs.
 
+WASI component targets have a distinct `component` kind, an inferred
+`wasm32-wasip3` platform, and an exactly versioned WIT world. For example:
+
+```toml
+[targets.app]
+kind = "component"
+root-module = "app"
+world = "wasi:cli/command@0.3.0"
+```
+
+`zeo check` applies 32-bit pointer and no-shared-atomics target semantics.
+`zeo build --platform wasm32-wasip3` validates the selection and currently
+reports that component code generation is pending; a successful WebAssembly
+artifact is not yet available.
+
 All profiles run the same compile-time semantic checks. Optimizations alone do
 not disable runtime safety checks. Set `runtime-checks = false` in any profile,
 including debug, to explicitly omit implicit dynamic guards:

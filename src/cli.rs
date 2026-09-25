@@ -72,7 +72,7 @@ fn command_help(command: &str) -> &'static str {
             "zeo env powershell\n\nPrint a PowerShell command that loads the installed x64 MSVC toolchain into the current shell. Run it once with: Invoke-Expression (& zeo env powershell)"
         }
         "build" => {
-            "zeo build [SOURCE_OR_MANIFEST] [-o OUTPUT] [OPTIONS]\n\nWithout a source, use package.toml in the current directory. Select the sole ordinary target, or the sole executable when the package also has library targets. The default output is build/TARGET (with the platform suffix), and the default profile is iteration. Use --target when multiple apps exist. Generated C, native objects, link records, and reusable images live in .zeo-cache beside OUTPUT; --cache-dir overrides that location. --explain prints reuse and artifact details.\n\nOptions: --target NAME, --profile debug|iteration|shipping, --runtime-checks on|off, --cache-dir DIR, --package-cache DIR, --locked, --kind KIND, --link-input FILE, --explain, --timings, --diagnostic-format=json.\n\nExample: zeo build"
+            "zeo build [SOURCE_OR_MANIFEST] [-o OUTPUT] [OPTIONS]\n\nWithout a source, use package.toml in the current directory. Select the sole ordinary target, or the sole executable when the package also has library targets. The default output is build/TARGET (with the platform suffix), and the default profile is iteration. Use --target when multiple apps exist; --platform verifies the selected manifest platform. Generated C, native objects, link records, and reusable images live in .zeo-cache beside OUTPUT; --cache-dir overrides that location. --explain prints reuse and artifact details.\n\nOptions: --target NAME, --platform host|wasm32-wasip3, --profile debug|iteration|shipping, --runtime-checks on|off, --cache-dir DIR, --package-cache DIR, --locked, --kind KIND, --link-input FILE, --explain, --timings, --diagnostic-format=json.\n\nExample: zeo build"
         }
         "emit-c" => {
             "zeo emit-c SOURCE_OR_MANIFEST -o OUTPUT [OPTIONS]\n\nCheck source and write C without invoking a native C compiler. Directory modules and manifest targets write a new C output directory. Options include --target NAME, --profile NAME, --runtime-checks on|off, --package-cache DIR, and --diagnostic-format=json."
@@ -116,6 +116,7 @@ fn build_args(args: &[OsString]) -> Result<Vec<OsString>, diagnostics::Failure> 
                     | "--test-module"
                     | "--target-pointer-bits"
                     | "--target-atomics"
+                    | "--platform"
                     | "--comptime-steps"
                     | "--comptime-memory"
                     | "--comptime-ms"
@@ -359,6 +360,7 @@ fn run() -> Result<(), diagnostics::Failure> {
     let mut test_name = None;
     let mut test_module = None;
     let mut kind = None;
+    let mut platform = None;
     let mut link_inputs = Vec::new();
     let mut profile_name = String::from("debug");
     let mut runtime_checks = None;
@@ -383,6 +385,11 @@ fn run() -> Result<(), diagnostics::Failure> {
             index += 1;
             kind = Some(config::ArtifactKind::parse(
                 args[index].to_str().ok_or("artifact kind must be UTF-8")?,
+            )?);
+        } else if args[index] == "--platform" && index + 1 < args.len() {
+            index += 1;
+            platform = Some(config::Platform::parse(
+                args[index].to_str().ok_or("platform must be UTF-8")?,
             )?);
         } else if args[index] == "--link-input" && index + 1 < args.len() {
             index += 1;
@@ -511,6 +518,17 @@ fn run() -> Result<(), diagnostics::Failure> {
         if selected.is_some_and(|selected| kind.is_some_and(|kind| kind != selected.kind)) {
             return Err("--kind conflicts with the selected manifest target".into());
         }
+        if let Some(selected) = selected {
+            if platform.is_some_and(|platform| platform != selected.effective_platform()) {
+                return Err("--platform conflicts with the selected manifest target".into());
+            }
+            let explicit_pointer_bits = args.iter().any(|arg| arg == "--target-pointer-bits");
+            let explicit_atomics = args.iter().any(|arg| arg == "--target-atomics");
+            comptime.select_target(selected, explicit_pointer_bits, explicit_atomics)?;
+            if selected.kind == config::ArtifactKind::Component {
+                return Err("WASI component output is not implemented yet; the target and world were validated, but the wasm32-wasip3 backend is required".into());
+            }
+        }
         build_steps::prepare(&mut graph, cache.as_ref().unwrap())?;
         native_sources = graph.native_sources()?;
         native_assets = graph.native_assets()?;
@@ -534,6 +552,11 @@ fn run() -> Result<(), diagnostics::Failure> {
             return Err("--target requires a TOML manifest".into());
         }
         let resolved_kind = kind.unwrap_or_default();
+        if resolved_kind == config::ArtifactKind::Component
+            || platform == Some(config::Platform::Wasm32Wasip3)
+        {
+            return Err("WASI components require a manifest target with a pinned WIT world".into());
+        }
         if let Some(cache) = &cache {
             prepared = Some(cache.project(
                 project::Input::Source(source_path),

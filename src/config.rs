@@ -53,13 +53,44 @@ pub struct Package {
 pub struct Target {
     pub kind: ArtifactKind,
     pub root_module: String,
+    pub platform: Option<Platform>,
+    pub world: Option<String>,
     #[serde(default)]
     pub integration_test: bool,
 }
 
 impl Target {
+    pub fn effective_platform(&self) -> Platform {
+        self.platform
+            .unwrap_or(if self.kind == ArtifactKind::Component {
+                Platform::Wasm32Wasip3
+            } else {
+                Platform::Host
+            })
+    }
+
     pub fn is_integration_test(&self, name: &str) -> bool {
         self.integration_test || name.starts_with("test_")
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Platform {
+    #[default]
+    Host,
+    Wasm32Wasip3,
+}
+
+impl Platform {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        match text {
+            "host" => Ok(Self::Host),
+            "wasm32-wasip3" => Ok(Self::Wasm32Wasip3),
+            _ => Err(format!(
+                "unsupported platform '{text}'; expected host or wasm32-wasip3"
+            )),
+        }
     }
 }
 
@@ -70,6 +101,7 @@ pub enum ArtifactKind {
     Executable,
     StaticLibrary,
     SharedLibrary,
+    Component,
 }
 
 impl ArtifactKind {
@@ -78,8 +110,9 @@ impl ArtifactKind {
             "executable" => Ok(Self::Executable),
             "static-library" => Ok(Self::StaticLibrary),
             "shared-library" => Ok(Self::SharedLibrary),
+            "component" => Ok(Self::Component),
             _ => Err(format!(
-                "unsupported target kind '{text}'; expected executable, static-library, or shared-library"
+                "unsupported target kind '{text}'; expected executable, static-library, shared-library, or component"
             )),
         }
     }
@@ -107,6 +140,7 @@ impl ArtifactKind {
                     "so"
                 }
             }
+            Self::Component => "wasm",
         }
     }
 }
@@ -276,6 +310,33 @@ impl Manifest {
         }
         for (name, target) in &self.targets {
             module_path(&target.root_module)?;
+            match (
+                target.kind,
+                target.effective_platform(),
+                target.world.as_deref(),
+            ) {
+                (ArtifactKind::Component, Platform::Wasm32Wasip3, Some(world)) => {
+                    validate_component_world(world)
+                        .map_err(|error| format!("component target '{name}': {error}"))?;
+                }
+                (ArtifactKind::Component, Platform::Host, _) => {
+                    return Err(format!(
+                        "component target '{name}' requires platform = 'wasm32-wasip3'"
+                    ));
+                }
+                (ArtifactKind::Component, _, None) => {
+                    return Err(format!("component target '{name}' requires a WIT world"));
+                }
+                (_, Platform::Wasm32Wasip3, _) => {
+                    return Err(format!(
+                        "target '{name}' must use kind = 'component' for wasm32-wasip3"
+                    ));
+                }
+                (_, Platform::Host, Some(_)) => {
+                    return Err(format!("host target '{name}' cannot select a WIT world"));
+                }
+                (_, Platform::Host, None) => {}
+            }
             if target.is_integration_test(name) {
                 if target.kind != ArtifactKind::Executable {
                     return Err(format!(
@@ -367,6 +428,33 @@ impl Manifest {
     }
 }
 
+fn validate_component_world(world: &str) -> Result<(), String> {
+    let (path, version) = world
+        .rsplit_once('@')
+        .ok_or("WIT world must pin an exact version, such as wasi:cli/command@0.3.0")?;
+    if version_numbers(version).is_none() {
+        return Err("WIT world version must be exact major.minor.patch".into());
+    }
+    let Some((namespace, package_world)) = path.split_once(':') else {
+        return Err("WIT world must name namespace:package/world@version".into());
+    };
+    let Some((package, name)) = package_world.split_once('/') else {
+        return Err("WIT world must name namespace:package/world@version".into());
+    };
+    if [namespace, package, name].iter().any(|part| {
+        part.is_empty()
+            || !part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    }) {
+        return Err("WIT world must name namespace:package/world@version".into());
+    }
+    if namespace == "wasi" && !matches!(version, "0.3.0" | "0.3.1") {
+        return Err("this Zeo target supports WASI 0.3.0 and 0.3.1 only".into());
+    }
+    Ok(())
+}
+
 pub(crate) fn manifest_parser_id() -> String {
     crate::fingerprint::bytes(include_bytes!("config.rs"))[..12].to_owned()
 }
@@ -424,6 +512,49 @@ fn relative_path(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod compatibility_tests {
     use super::*;
+
+    #[test]
+    fn component_targets_pin_world_and_wasm_capabilities() {
+        let base = "manifest-version = 1\n[package]\nname = 'example'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'component'\nroot-module = 'app'\n";
+        let manifest: Manifest =
+            toml::from_str(&format!("{base}world = 'wasi:cli/command@0.3.0'\n")).unwrap();
+        manifest.validate().unwrap();
+        let target = manifest.target(Some("app")).unwrap();
+        assert_eq!(target.effective_platform(), Platform::Wasm32Wasip3);
+        assert_eq!(target.kind.extension(), "wasm");
+        let mut settings = crate::comptime::config::Settings::default();
+        settings.select_target(target, false, false).unwrap();
+        assert_eq!(settings.pointer_bits, 32);
+        assert!(!settings.atomic32);
+        assert_eq!(settings.world.as_deref(), Some("wasi:cli/command@0.3.0"));
+        assert!(settings.select_target(target, true, false).is_ok());
+        let mut wrong_pointer = crate::comptime::config::Settings::default();
+        assert!(wrong_pointer.select_target(target, true, false).is_err());
+        let mut wrong_atomics = crate::comptime::config::Settings::default();
+        assert!(wrong_atomics.select_target(target, false, true).is_err());
+        for (additional, expected) in [
+            ("", "requires a WIT world"),
+            (
+                "world = 'wasi:cli/command@0.3'\n",
+                "exact major.minor.patch",
+            ),
+            ("world = 'wasi:cli/command@0.2.0'\n", "WASI 0.3.0 and 0.3.1"),
+            (
+                "platform = 'host'\nworld = 'wasi:cli/command@0.3.1'\n",
+                "requires platform",
+            ),
+        ] {
+            let invalid: Manifest = toml::from_str(&format!("{base}{additional}")).unwrap();
+            let error = invalid.validate().unwrap_err();
+            assert!(error.contains(expected), "{error}");
+        }
+        let host: Manifest = toml::from_str(&base.replace("component", "executable")).unwrap();
+        host.validate().unwrap();
+        assert_eq!(
+            host.target(Some("app")).unwrap().effective_platform(),
+            Platform::Host
+        );
+    }
 
     #[test]
     fn checks_exact_minimum_compiler_versions() {
