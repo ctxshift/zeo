@@ -248,7 +248,9 @@ fn variant_binding(
         .map(|case| {
             Ok((
                 names(&case.name)?.0,
-                case.ty.map(scalar).transpose()?.map(str::to_owned),
+                case.ty
+                    .map(|ty| record_field_type(resolved, ty))
+                    .transpose()?,
             ))
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -345,16 +347,31 @@ fn value_type(
             return Ok(variant.name.clone());
         }
         if let TypeDefKind::Option(inner) = &resolved.resolve.types[id].kind {
-            return Ok(format!("Option<{}>", scalar(*inner)?));
+            let inner = value_type(resolved, *inner, records, variants, result)?;
+            if records.iter().any(|record| record.name == inner) || c_type(&inner) != "void" {
+                return Ok(format!("Option<{inner}>"));
+            }
+            return Err(format!(
+                "WIT option<{inner}> needs a generated value adapter"
+            ));
         }
-        if let TypeDefKind::Result(result) = &resolved.resolve.types[id].kind {
-            let ok = result
+        if let TypeDefKind::Result(result_def) = &resolved.resolve.types[id].kind {
+            let ok = result_def
                 .ok
                 .ok_or("WIT result without an ok value needs a unit binding")?;
-            let err = result
+            let err = result_def
                 .err
                 .ok_or("WIT result without an err value needs a unit binding")?;
-            return Ok(format!("Result<{}, {}>", scalar(ok)?, scalar(err)?));
+            let ok = value_type(resolved, ok, records, variants, result)?;
+            let err = value_type(resolved, err, records, variants, result)?;
+            if [ok.as_str(), err.as_str()].into_iter().all(|name| {
+                records.iter().any(|record| record.name == name) || c_type(name) != "void"
+            }) {
+                return Ok(format!("Result<{ok}, {err}>"));
+            }
+            return Err(format!(
+                "WIT result<{ok}, {err}> needs a generated value adapter"
+            ));
         }
         return Err(format!(
             "WIT type {ty:?} needs a generated aggregate binding"
@@ -745,18 +762,23 @@ fn binding_c_type(bindings: &Prepared, name: &str, export: bool) -> String {
     }
 }
 
-fn result_c_type(function: &Function, name: &str, export: bool) -> String {
+fn result_c_type(bindings: &Prepared, function: &Function, name: &str, export: bool) -> String {
     let (ok, err) = result_parts(name).unwrap();
     let prefix = if function.interface && export {
         "exports_"
     } else {
         ""
     };
+    let wit_name = |name: &str| {
+        record(bindings, name)
+            .map(|record| record.wit_name.clone())
+            .unwrap_or_else(|| name.to_owned())
+    };
     format!(
         "{prefix}{}_result_{}_{}_t",
         function.c_prefix,
-        wit_c_scalar(ok),
-        wit_c_scalar(err)
+        wit_c_scalar(&wit_name(ok)),
+        wit_c_scalar(&wit_name(err))
     )
 }
 
@@ -767,10 +789,13 @@ fn binder_parameters(bindings: &Prepared, function: &Function, export: bool) -> 
         .enumerate()
         .map(|(index, name)| {
             if result_parts(name).is_some() {
-                return format!("{}* p{index}", result_c_type(function, name, export));
+                return format!(
+                    "{}* p{index}",
+                    result_c_type(bindings, function, name, export)
+                );
             }
             if let Some(inner) = option_inner(name) {
-                return format!("{}* p{index}", c_type(inner));
+                return format!("{}* p{index}", binding_c_type(bindings, inner, export));
             }
             let ty = binding_c_type(bindings, name, export);
             format!(
@@ -788,10 +813,10 @@ fn binder_parameters(bindings: &Prepared, function: &Function, export: bool) -> 
         })
         .collect::<Vec<_>>();
     if let Some((ok, err)) = result_parts(&function.result) {
-        parameters.push(format!("{}* ret", c_type(ok)));
-        parameters.push(format!("{}* err", c_type(err)));
+        parameters.push(format!("{}* ret", binding_c_type(bindings, ok, export)));
+        parameters.push(format!("{}* err", binding_c_type(bindings, err, export)));
     } else if let Some(inner) = option_inner(&function.result) {
-        parameters.push(format!("{}* ret", c_type(inner)));
+        parameters.push(format!("{}* ret", binding_c_type(bindings, inner, export)));
     } else if typed_list_inner(&function.result).is_some()
         || byte_sequence(&function.result)
         || record(bindings, &function.result).is_some()
@@ -830,10 +855,14 @@ fn variant_to_c(variant: &Variant, zeo: &str, output: &str, export: bool) -> Str
         variant.cases.len()
     );
     for (index, (name, payload)) in variant.cases.iter().enumerate() {
-        if payload.is_some() {
-            source.push_str(&format!(
-                "  if ({zeo}.tag == {index}) {output}.val.{name} = {zeo}.payload.v{index}.f0;\n"
-            ));
+        if let Some(payload) = payload {
+            if c_type(payload) == "void" {
+                source.push_str(&format!("  if ({zeo}.tag == {index}) memcpy(&{output}.val.{name}, &{zeo}.payload.v{index}.f0, sizeof({output}.val.{name}));\n"));
+            } else {
+                source.push_str(&format!(
+                    "  if ({zeo}.tag == {index}) {output}.val.{name} = {zeo}.payload.v{index}.f0;\n"
+                ));
+            }
         }
     }
     source
@@ -845,10 +874,12 @@ fn variant_from_c(variant: &Variant, zeo_ty: &str, input: &str, output: &str) ->
         variant.cases.len()
     );
     for (index, (name, payload)) in variant.cases.iter().enumerate() {
-        if payload.is_some() {
-            source.push_str(&format!(
-                "  if ({input}.tag == {index}) {output}.payload.v{index}.f0 = {input}.val.{name};\n"
-            ));
+        if let Some(payload) = payload {
+            if c_type(payload) == "void" {
+                source.push_str(&format!("  if ({input}.tag == {index}) memcpy(&{output}.payload.v{index}.f0, &{input}.val.{name}, sizeof({input}.val.{name}));\n"));
+            } else {
+                source.push_str(&format!("  if ({input}.tag == {index}) {output}.payload.v{index}.f0 = {input}.val.{name};\n"));
+            }
         }
     }
     source
@@ -932,11 +963,27 @@ fn import_bridge(
     for (index, name) in function.parameters.iter().enumerate() {
         if result_parts(name).is_some() {
             source.push_str(&format!("  if (p{index}.tag > 1) abort();\n"));
-            source.push_str(&format!("  {} c{index} = {{0}}; c{index}.is_err = p{index}.tag == 1; if (c{index}.is_err) c{index}.val.err = p{index}.payload.v1.f0; else c{index}.val.ok = p{index}.payload.v0.f0;\n", result_c_type(function, name, false)));
+            source.push_str(&format!(
+                "  {} c{index} = {{0}}; c{index}.is_err = p{index}.tag == 1;\n",
+                result_c_type(bindings, function, name, false)
+            ));
+            let (ok, err) = result_parts(name).unwrap();
+            for (arm, field, tag) in [(ok, "ok", 0), (err, "err", 1)] {
+                if record(bindings, arm).is_some() {
+                    source.push_str(&format!("  if (p{index}.tag == {tag}) memcpy(&c{index}.val.{field}, &p{index}.payload.v{tag}.f0, sizeof(c{index}.val.{field}));\n"));
+                } else {
+                    source.push_str(&format!("  if (p{index}.tag == {tag}) c{index}.val.{field} = p{index}.payload.v{tag}.f0;\n"));
+                }
+            }
             arguments.push(format!("&c{index}"));
-        } else if option_inner(name).is_some() {
+        } else if let Some(inner) = option_inner(name) {
             source.push_str(&format!("  if (p{index}.tag > 1) abort();\n"));
-            arguments.push(format!("p{index}.tag ? &p{index}.payload.v1.f0 : NULL"));
+            if record(bindings, inner).is_some() {
+                source.push_str(&format!("  {} c{index}; if (p{index}.tag) memcpy(&c{index}, &p{index}.payload.v1.f0, sizeof(c{index}));\n", binding_c_type(bindings, inner, false)));
+                arguments.push(format!("p{index}.tag ? &c{index} : NULL"));
+            } else {
+                arguments.push(format!("p{index}.tag ? &p{index}.payload.v1.f0 : NULL"));
+            }
         } else if typed_list_inner(name).is_some() {
             source.push_str(&typed_list_to_c(
                 bindings,
@@ -974,7 +1021,11 @@ fn import_bridge(
         }
     }
     if let Some((ok, err)) = result_parts(&function.result) {
-        source.push_str(&format!("  {} c_ok; {} c_err;\n", c_type(ok), c_type(err)));
+        source.push_str(&format!(
+            "  {} c_ok; {} c_err;\n",
+            binding_c_type(bindings, ok, false),
+            binding_c_type(bindings, err, false)
+        ));
         arguments.push("&c_ok".into());
         arguments.push("&c_err".into());
         source.push_str(&format!(
@@ -983,9 +1034,25 @@ fn import_bridge(
             arguments.join(", ")
         ));
         source.push_str(&cleanup);
-        source.push_str(&format!("  {} result = {{0}}; result.tag = is_ok ? 0 : 1; if (is_ok) result.payload.v0.f0 = c_ok; else result.payload.v1.f0 = c_err; return result;\n", types[&function.result]));
+        source.push_str(&format!(
+            "  {} result = {{0}}; result.tag = is_ok ? 0 : 1;\n",
+            types[&function.result]
+        ));
+        for (arm, field, tag) in [(ok, "ok", 0), (err, "err", 1)] {
+            if record(bindings, arm).is_some() {
+                source.push_str(&format!("  if (result.tag == {tag}) memcpy(&result.payload.v{tag}.f0, &c_{field}, sizeof(c_{field}));\n"));
+            } else {
+                source.push_str(&format!(
+                    "  if (result.tag == {tag}) result.payload.v{tag}.f0 = c_{field};\n"
+                ));
+            }
+        }
+        source.push_str("  return result;\n");
     } else if let Some(inner) = option_inner(&function.result) {
-        source.push_str(&format!("  {} c_ret;\n", c_type(inner)));
+        source.push_str(&format!(
+            "  {} c_ret;\n",
+            binding_c_type(bindings, inner, false)
+        ));
         arguments.push("&c_ret".into());
         source.push_str(&format!(
             "  bool is_some = {}({});\n",
@@ -993,7 +1060,11 @@ fn import_bridge(
             arguments.join(", ")
         ));
         source.push_str(&cleanup);
-        source.push_str(&format!("  {} result = {{0}}; if (is_some) {{ result.tag = 1; result.payload.v1.f0 = c_ret; }} return result;\n", types[&function.result]));
+        if record(bindings, inner).is_some() {
+            source.push_str(&format!("  {} result = {{0}}; if (is_some) {{ result.tag = 1; memcpy(&result.payload.v1.f0, &c_ret, sizeof(c_ret)); }} return result;\n", types[&function.result]));
+        } else {
+            source.push_str(&format!("  {} result = {{0}}; if (is_some) {{ result.tag = 1; result.payload.v1.f0 = c_ret; }} return result;\n", types[&function.result]));
+        }
     } else if byte_sequence(&function.result) {
         source.push_str(&format!(
             "  {} c_ret;\n",
@@ -1121,10 +1192,25 @@ fn export_bridge(
     let mut arguments = Vec::new();
     for (index, name) in function.parameters.iter().enumerate() {
         if result_parts(name).is_some() {
-            source.push_str(&format!("  {} z{index} = {{0}}; z{index}.tag = p{index}->is_err ? 1 : 0; if (z{index}.tag) z{index}.payload.v1.f0 = p{index}->val.err; else z{index}.payload.v0.f0 = p{index}->val.ok;\n", types[name]));
+            source.push_str(&format!(
+                "  {} z{index} = {{0}}; z{index}.tag = p{index}->is_err ? 1 : 0;\n",
+                types[name]
+            ));
+            let (ok, err) = result_parts(name).unwrap();
+            for (arm, field, tag) in [(ok, "ok", 0), (err, "err", 1)] {
+                if record(bindings, arm).is_some() {
+                    source.push_str(&format!("  if (z{index}.tag == {tag}) memcpy(&z{index}.payload.v{tag}.f0, &p{index}->val.{field}, sizeof(p{index}->val.{field}));\n"));
+                } else {
+                    source.push_str(&format!("  if (z{index}.tag == {tag}) z{index}.payload.v{tag}.f0 = p{index}->val.{field};\n"));
+                }
+            }
             arguments.push(format!("z{index}"));
-        } else if option_inner(name).is_some() {
-            source.push_str(&format!("  {} z{index} = {{0}}; if (p{index}) {{ z{index}.tag = 1; z{index}.payload.v1.f0 = *p{index}; }}\n", types[name]));
+        } else if let Some(inner) = option_inner(name) {
+            if record(bindings, inner).is_some() {
+                source.push_str(&format!("  {} z{index} = {{0}}; if (p{index}) {{ z{index}.tag = 1; memcpy(&z{index}.payload.v1.f0, p{index}, sizeof(*p{index})); }}\n", types[name]));
+            } else {
+                source.push_str(&format!("  {} z{index} = {{0}}; if (p{index}) {{ z{index}.tag = 1; z{index}.payload.v1.f0 = *p{index}; }}\n", types[name]));
+            }
             arguments.push(format!("z{index}"));
         } else if typed_list_inner(name).is_some() {
             source.push_str(&typed_list_from_c(
@@ -1163,9 +1249,27 @@ fn export_bridge(
         }
     }
     if result_parts(&function.result).is_some() {
-        source.push_str(&format!("  {zeo_result} result = {symbol}({}); if (result.tag > 1) abort(); if (result.tag) *err = result.payload.v1.f0; else *ret = result.payload.v0.f0; return result.tag == 0;\n", arguments.join(", ")));
-    } else if option_inner(&function.result).is_some() {
-        source.push_str(&format!("  {zeo_result} result = {symbol}({}); if (result.tag > 1) abort(); if (result.tag) *ret = result.payload.v1.f0; return result.tag != 0;\n", arguments.join(", ")));
+        source.push_str(&format!(
+            "  {zeo_result} result = {symbol}({}); if (result.tag > 1) abort();\n",
+            arguments.join(", ")
+        ));
+        let (ok, err) = result_parts(&function.result).unwrap();
+        for (arm, output, tag) in [(ok, "ret", 0), (err, "err", 1)] {
+            if record(bindings, arm).is_some() {
+                source.push_str(&format!("  if (result.tag == {tag}) memcpy({output}, &result.payload.v{tag}.f0, sizeof(*{output}));\n"));
+            } else {
+                source.push_str(&format!(
+                    "  if (result.tag == {tag}) *{output} = result.payload.v{tag}.f0;\n"
+                ));
+            }
+        }
+        source.push_str("  return result.tag == 0;\n");
+    } else if let Some(inner) = option_inner(&function.result) {
+        if record(bindings, inner).is_some() {
+            source.push_str(&format!("  {zeo_result} result = {symbol}({}); if (result.tag > 1) abort(); if (result.tag) memcpy(ret, &result.payload.v1.f0, sizeof(*ret)); return result.tag != 0;\n", arguments.join(", ")));
+        } else {
+            source.push_str(&format!("  {zeo_result} result = {symbol}({}); if (result.tag > 1) abort(); if (result.tag) *ret = result.payload.v1.f0; return result.tag != 0;\n", arguments.join(", ")));
+        }
     } else if typed_list_inner(&function.result).is_some() {
         source.push_str(&format!(
             "  {zeo_result} result = {symbol}({});\n",
@@ -1216,6 +1320,26 @@ fn export_bridge(
     }
     source.push_str("}\n");
     source
+}
+
+fn binding_type_name(program: &check::Program, bindings: &Prepared, ty: check::Type) -> String {
+    let mut name = program.types.name(ty);
+    for binding in bindings
+        .records
+        .iter()
+        .map(|record| &record.name)
+        .chain(bindings.variants.iter().map(|variant| &variant.name))
+    {
+        if let Some(definition) = program
+            .types
+            .definitions
+            .iter()
+            .find(|definition| definition.name.ends_with(&format!("::{}", binding)))
+        {
+            name = name.replace(&definition.name, binding);
+        }
+    }
+    name
 }
 
 pub(crate) fn export_adapters(
@@ -1320,11 +1444,9 @@ pub(crate) fn export_adapters(
         if types.contains_key(name) {
             continue;
         }
-        let Some(definition) =
-            program.types.definitions.iter().find(|definition| {
-                program.types.name(check::Type::Aggregate(definition.key)) == *name
-            })
-        else {
+        let Some(definition) = program.types.definitions.iter().find(|definition| {
+            binding_type_name(program, bindings, check::Type::Aggregate(definition.key)) == *name
+        }) else {
             continue;
         };
         types.insert(name.clone(), definition.key.c_name());
@@ -1398,7 +1520,7 @@ pub(crate) fn export_adapters(
                 {
                     return name.clone();
                 }
-                ty.name()
+                binding_type_name(program, bindings, *ty)
             })
             .collect::<Vec<_>>();
         let result_name = if let check::Type::Aggregate(key) = function.result {
@@ -1412,16 +1534,16 @@ pub(crate) fn export_adapters(
                 match kind {
                     crate::memory::Kind::String => "OwnedString<'static>".into(),
                     crate::memory::Kind::Buffer => "Buffer<'static>".into(),
-                    _ => function.result.name(),
+                    _ => binding_type_name(program, bindings, function.result),
                 }
             } else {
-                types
-                    .iter()
-                    .find(|(_, c)| *c == &key.c_name())
-                    .map_or_else(|| function.result.name(), |(name, _)| name.clone())
+                types.iter().find(|(_, c)| *c == &key.c_name()).map_or_else(
+                    || binding_type_name(program, bindings, function.result),
+                    |(name, _)| name.clone(),
+                )
             }
         } else {
-            function.result.name()
+            binding_type_name(program, bindings, function.result)
         };
         if actual != export.parameters || result_name != export.result {
             let (path, contents, offset) = bindings.wit_location(&export.wit_name);
