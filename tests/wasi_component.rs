@@ -916,6 +916,7 @@ fn imported_wit_resource_preserves_ownership_and_borrows() {
     let interface = r#"interface handles {
         resource file { constructor(id: u32); read: func() -> u32; }
         take: func(file: file) -> u32;
+        open: func(id: u32) -> result<file, u32>;
         drops: func() -> u32;
     }"#;
     let package = format!("package demo:resourceprobe@0.1.0; {interface}");
@@ -926,7 +927,7 @@ fn imported_wit_resource_preserves_ownership_and_borrows() {
     )
     .unwrap();
     trial.source(
-        "use wit; pub fn run() -> u32 { const first = wit.handles_file_new(21); const read = wit.handles_file_read(&first); const taken = wit.handles_take(move first); const second = wit.handles_file_new(7); wit.handles_file_drop(move second); return read + taken + wit.handles_drops() * 100; }",
+        "use wit; pub fn run() -> u32 { const first = wit.handles_file_new(21); const read = wit.handles_file_read(&first); const taken = wit.handles_take(move first); const second = wit.handles_file_new(7); wit.handles_file_drop(move second); var opened: u32 = 0; match wit.handles_open(9) { Result.Ok(file) => { opened = wit.handles_file_read(&file); wit.handles_file_drop(move file); } Result.Err(error) => { return error; } } match wit.handles_open(0) { Result.Ok(file) => { wit.handles_file_drop(move file); return 900; } Result.Err(error) => { if error != 7 { return 901; } } } return read + taken + opened + wit.handles_drops() * 100; }",
     );
     let guest = trial.build("iteration");
     let peer = trial.0.join("provider");
@@ -962,6 +963,11 @@ exports_demo_resourceprobe_handles_own_file_t exports_demo_resourceprobe_handles
     if (!file) abort();
     file->id = id;
     return exports_demo_resourceprobe_handles_file_new(file);
+}
+bool exports_demo_resourceprobe_handles_open(uint32_t id, exports_demo_resourceprobe_handles_own_file_t *ret, uint32_t *err) {
+    if (id == 0) { *err = 7; return false; }
+    *ret = exports_demo_resourceprobe_handles_constructor_file(id);
+    return true;
 }
 uint32_t exports_demo_resourceprobe_handles_method_file_read(exports_demo_resourceprobe_handles_borrow_file_t file) { return file->id; }
 uint32_t exports_demo_resourceprobe_handles_take(exports_demo_resourceprobe_handles_own_file_t file) {
@@ -1016,7 +1022,7 @@ void exports_demo_resourceprobe_handles_file_destructor(exports_demo_resourcepro
         "{}",
         String::from_utf8_lossy(&run.stderr)
     );
-    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "242");
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "351");
 
     trial.source("use wit; pub fn run() -> u32 { const file = new wit.HandlesFile { handle: 1 }; wit.handles_file_drop(move file); return 0; }");
     let forge = Command::new(env!("CARGO_BIN_EXE_zeo"))

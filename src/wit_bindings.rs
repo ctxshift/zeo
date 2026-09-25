@@ -27,6 +27,7 @@ struct Variant {
 #[derive(Clone)]
 struct Resource {
     name: String,
+    wit_name: String,
     drop_zeo: String,
     wit_id: wit_parser::TypeId,
     import_c: String,
@@ -352,6 +353,7 @@ fn resources(resolved: &wit::Resolved) -> Result<Vec<Resource>, String> {
             let stem = format!("{prefix}_{}", names(name)?.1);
             result.push(Resource {
                 name: format!("{}{}", pascal(&owner)?, pascal(name)?),
+                wit_name: name.to_owned(),
                 drop_zeo: format!("{}_{}_drop", names(&owner)?.0, names(name)?.0),
                 wit_id: id,
                 import_c: format!("{prefix}_own_{}_t", names(name)?.1),
@@ -451,6 +453,9 @@ fn value_type(
                 .ok_or("WIT result without an err value needs a unit binding")?;
             let ok = value_type(resolved, ok, records, variants, resources, result)?;
             let err = value_type(resolved, err, records, variants, resources, result)?;
+            if resources.iter().any(|resource| resource.name == ok) && c_type(&err) != "void" {
+                return Ok(format!("Result<{ok}, {err}>"));
+            }
             if [ok.as_str(), err.as_str()].into_iter().all(|name| {
                 records.iter().any(|record| record.name == name) || c_type(name) != "void"
             }) {
@@ -577,6 +582,18 @@ fn functions(
                 .transpose()
                 .map_err(|error| wit_error(resolved, name, error))?
                 .unwrap_or("void".into());
+            if parameters.iter().any(|parameter| {
+                result_parts(parameter).is_some_and(|(ok, err)| {
+                    resources
+                        .iter()
+                        .any(|resource| resource.name == ok || resource.name == err)
+                })
+            }) {
+                return Err(
+                    "WIT resource-bearing result parameters need a generated ownership adapter"
+                        .into(),
+                );
+            }
             let binder_name = format!(
                 "{}{c_prefix}_{c_name}",
                 if imports { "" } else { "exports_" }
@@ -741,13 +758,15 @@ fn generated_source(
         source.push_str(&format!(
             "extern C fn {}{lifetime}({raw_parameters}) -> {};\n",
             function.c_name,
-            if resources
+            if let Some((_, raw)) = owned_resource_result(resources, &function.result) {
+                raw
+            } else if resources
                 .iter()
                 .any(|resource| resource.name == function.result)
             {
-                "i32"
+                "i32".to_owned()
             } else {
-                &function.result
+                function.result.clone()
             }
         ));
         source.push_str(&format!(
@@ -788,6 +807,13 @@ fn generated_source(
             source.push_str(&format!(
                 "return new {} {{ handle: {}({arguments}) }}; }}\n}}\n",
                 function.result, function.c_name
+            ));
+            continue;
+        }
+        if let Some((resource, _)) = owned_resource_result(resources, &function.result) {
+            source.push_str(&format!(
+                "const raw = {}({arguments}); match raw {{ Result.Ok(handle) => {{ return Result.Ok(new {} {{ handle: handle }}); }} Result.Err(error) => {{ return Result.Err(error); }} }} }}\n}}\n",
+                function.c_name, resource.name
             ));
             continue;
         }
@@ -896,6 +922,15 @@ fn resource<'a>(bindings: &'a Prepared, name: &str) -> Option<(&'a Resource, boo
     })
 }
 
+fn owned_resource_result<'a>(
+    resources: &'a [Resource],
+    name: &str,
+) -> Option<(&'a Resource, String)> {
+    let (ok, err) = result_parts(name)?;
+    let resource = resources.iter().find(|resource| resource.name == ok)?;
+    (c_type(err) != "void").then(|| (resource, format!("Result<i32, {err}>")))
+}
+
 fn zeo_c_type(
     bindings: &Prepared,
     types: &std::collections::BTreeMap<String, String>,
@@ -992,6 +1027,9 @@ fn result_c_type(bindings: &Prepared, function: &Function, name: &str, export: b
         ""
     };
     let wit_name = |name: &str| {
+        if let Some((resource, _)) = resource(bindings, name) {
+            return format!("own_{}", names(&resource.wit_name).unwrap().1);
+        }
         record(bindings, name)
             .map(|record| record.wit_name.clone())
             .unwrap_or_else(|| name.to_owned())
@@ -1174,9 +1212,11 @@ fn import_bridge(
     types: &std::collections::BTreeMap<String, String>,
     function: &Function,
 ) -> String {
+    let raw_result = owned_resource_result(&bindings.resources, &function.result)
+        .map_or_else(|| function.result.clone(), |(_, raw)| raw);
     let mut source = format!(
         "{} {}({}) {{\n",
-        zeo_c_type(bindings, types, &function.result),
+        zeo_c_type(bindings, types, &raw_result),
         function.c_name,
         zeo_parameters(bindings, types, function)
     );
@@ -1271,12 +1311,18 @@ fn import_bridge(
             arguments.join(", ")
         ));
         source.push_str(&cleanup);
+        let raw_result = owned_resource_result(&bindings.resources, &function.result)
+            .map_or_else(|| function.result.clone(), |(_, raw)| raw);
         source.push_str(&format!(
             "  {} result = {{0}}; result.tag = is_ok ? 0 : 1;\n",
-            types[&function.result]
+            types[&raw_result]
         ));
         for (arm, field, tag) in [(ok, "ok", 0), (err, "err", 1)] {
-            if record(bindings, arm).is_some() {
+            if resource(bindings, arm).is_some() {
+                source.push_str(&format!(
+                    "  if (result.tag == {tag}) result.payload.v{tag}.f0 = c_{field}.__handle;\n"
+                ));
+            } else if record(bindings, arm).is_some() {
                 source.push_str(&format!("  if (result.tag == {tag}) memcpy(&result.payload.v{tag}.f0, &c_{field}, sizeof(c_{field}));\n"));
             } else {
                 source.push_str(&format!(
@@ -1566,6 +1612,7 @@ fn binding_type_name(program: &check::Program, bindings: &Prepared, ty: check::T
         .iter()
         .map(|record| &record.name)
         .chain(bindings.variants.iter().map(|variant| &variant.name))
+        .chain(bindings.resources.iter().map(|resource| &resource.name))
     {
         if let Some(definition) = program
             .types
@@ -1676,6 +1723,21 @@ pub(crate) fn export_adapters(
         }) else { continue; };
         types.insert(name.clone(), definition.key.c_name());
         zeo_values.push(check::Type::Aggregate(definition.key));
+    }
+    for (_, raw) in bindings
+        .imports
+        .iter()
+        .filter_map(|function| owned_resource_result(&bindings.resources, &function.result))
+    {
+        if types.contains_key(&raw) {
+            continue;
+        }
+        if let Some(definition) = program.types.definitions.iter().find(|definition| {
+            binding_type_name(program, bindings, check::Type::Aggregate(definition.key)) == raw
+        }) {
+            types.insert(raw, definition.key.c_name());
+            zeo_values.push(check::Type::Aggregate(definition.key));
+        }
     }
     for name in bindings
         .imports
