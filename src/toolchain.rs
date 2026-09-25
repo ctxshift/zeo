@@ -615,6 +615,9 @@ impl Toolchain {
                     .arg(path_option("/PDB:", &executable.with_extension("pdb")))
                     .arg(path_option("/PDBALTPATH:", debug));
             }
+            if self.profile.name == "iteration" {
+                command.arg("/OPT:REF");
+            }
         } else if self.profile.lto {
             command.arg("-flto");
         }

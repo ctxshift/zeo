@@ -1,0 +1,148 @@
+{
+  "measured_utc": "2026-09-25T14:38:26.725845+00:00",
+  "notes": "Windows x64 MSVC; frozen services corpus, final REF-only linker, alternating binaries, editor idle",
+  "fixture": "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-corpus\\services",
+  "source_tree_sha256": "bf777152685d19861c3774c5250d11f550cfa8f1419bb6ba0e70eefe49f6a191",
+  "source_files": 201,
+  "binaries": {
+    "iteration": {
+      "path": "C:\\Users\\ozone\\source\\chalk\\build\\zeo104-services-final\\iteration\\app.exe",
+      "sha256": "af8091e7ea02825f7d3dbfe636fd16235ed5f9a201ede2cbe8ed6b532bd15037"
+    },
+    "shipping": {
+      "path": "C:\\Users\\ozone\\source\\chalk\\build\\zeo104-services-final\\shipping\\app.exe",
+      "sha256": "42e3077eb3beec4ba35f6d261ddca442dc7dc43fd7a3e003a5d7ccd26cea20fe"
+    }
+  },
+  "rounds": 20,
+  "variant": 0,
+  "seed": 7,
+  "expected_checksum": -1640677424,
+  "pairs": [
+    {
+      "order": [
+        "iteration",
+        "shipping"
+      ],
+      "iteration": 0.5693461,
+      "shipping": 0.595951
+    },
+    {
+      "order": [
+        "shipping",
+        "iteration"
+      ],
+      "shipping": 0.4673639,
+      "iteration": 0.4435297
+    },
+    {
+      "order": [
+        "iteration",
+        "shipping"
+      ],
+      "iteration": 0.4606241,
+      "shipping": 0.5082335
+    },
+    {
+      "order": [
+        "shipping",
+        "iteration"
+      ],
+      "shipping": 0.529897,
+      "iteration": 0.5071351
+    },
+    {
+      "order": [
+        "iteration",
+        "shipping"
+      ],
+      "iteration": 0.4919627,
+      "shipping": 0.4940593
+    },
+    {
+      "order": [
+        "shipping",
+        "iteration"
+      ],
+      "shipping": 0.4747373,
+      "iteration": 0.3357642
+    },
+    {
+      "order": [
+        "iteration",
+        "shipping"
+      ],
+      "iteration": 0.3326016,
+      "shipping": 0.3258396
+    },
+    {
+      "order": [
+        "shipping",
+        "iteration"
+      ],
+      "shipping": 0.3673482,
+      "iteration": 0.3630088
+    },
+    {
+      "order": [
+        "iteration",
+        "shipping"
+      ],
+      "iteration": 0.3528953,
+      "shipping": 0.3222486
+    },
+    {
+      "order": [
+        "shipping",
+        "iteration"
+      ],
+      "shipping": 0.3246896,
+      "iteration": 0.3431833
+    },
+    {
+      "order": [
+        "iteration",
+        "shipping"
+      ],
+      "iteration": 0.3833094,
+      "shipping": 0.405801
+    },
+    {
+      "order": [
+        "shipping",
+        "iteration"
+      ],
+      "shipping": 0.3790353,
+      "iteration": 0.3488348
+    },
+    {
+      "order": [
+        "iteration",
+        "shipping"
+      ],
+      "iteration": 0.3677683,
+      "shipping": 0.3308032
+    },
+    {
+      "order": [
+        "shipping",
+        "iteration"
+      ],
+      "shipping": 0.3311,
+      "iteration": 0.3290548
+    },
+    {
+      "order": [
+        "iteration",
+        "shipping"
+      ],
+      "iteration": 0.351705,
+      "shipping": 0.3640838
+    }
+  ],
+  "median_seconds": {
+    "iteration": 0.3630088,
+    "shipping": 0.3790353
+  },
+  "ratio": 0.9577176584872175
+}

@@ -223,6 +223,14 @@ Metric: `edit_to_launch_seconds`. Comparable series: `8e6568e344e9`.
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | 2026-09-23T19:39:10Z | [Checked-unit C emission reuse](reports/a508404e3a4d16e666d84fceb9c49c97b1fe6ef87f38edae706419efb2b19257.json) | unknown | 2 / 2 | 17.4982 | 17.4388–17.5576 | — |
 
+## build fixture (201 files) / iteration / private
+
+Metric: `edit_to_launch_seconds`. Comparable series: `c3f708ed6a0c`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-09-25T14:49:13Z | [REF-only VM follow-up: zeo104-services-final-edit](reports/d788b51e23db87025cb4bb200598a6474ef2a8e8ea3eb5d26b3991031e188805.json) | unknown | 1 / 1 | 29.0366 | 29.0366–29.0366 | — |
+
 ## build fixture (241 files) / iteration / cold
 
 Metric: `edit_to_launch_seconds`. Comparable series: `4869e2d02f34`.
@@ -286,6 +294,30 @@ Metric: `edit_to_launch_seconds`. Comparable series: `355c1d32ccbc`.
 | Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | 2026-09-23T18:13:48Z | [Simplified integer C emission](reports/2f21eea531a03944ade116fe57fc7a9f4cee8c07b745a772a10fe575f95b8c4d.json) | unknown | 1 / 1 | 12.3664 | 12.3664–12.3664 | — |
+
+## build fixture (241 files) / iteration / private
+
+Metric: `edit_to_launch_seconds`. Comparable series: `a6da99629195`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-09-25T14:53:01Z | [REF-only VM follow-up: zeo104-containers-final-edit](reports/12ada8ae17ba49f7720666a80245be06d1e683a04b01b480a1dad7e73e6b76c1.json) | unknown | 1 / 1 | 12.3810 | 12.3810–12.3810 | — |
+
+## build fixture (257 files) / iteration / private
+
+Metric: `edit_to_launch_seconds`. Comparable series: `dc0b47c6c286`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-09-25T14:47:29Z | [REF-only VM follow-up: zeo104-parser-final-edit](reports/200f5383c817e0b0dc56dbdda8e7b8d560730256caac7a341a181c0ca5a5c2b3.json) | unknown | 1 / 1 | 13.9391 | 13.9391–13.9391 | — |
+
+## build fixture (301 files) / iteration / private
+
+Metric: `edit_to_launch_seconds`. Comparable series: `66d949315075`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-09-25T14:45:18Z | [REF-only VM follow-up: zeo104-vm-final-edit](reports/3d5c9673755b5a81177ebc735b67820f28396620bed4998ad255a581ed88d43e.json) | unknown | 1 / 1 | 15.5926 | 15.5926–15.5926 | — |
 
 ## build fixture (5 files) / iteration / cold
 

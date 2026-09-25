@@ -163,5 +163,7 @@ aggregate corpus performance targets in [the benchmark plan](../docs/benchmark-p
 - [Scoped services](services.md): cancellation, borrowed I/O, explicit task
   storage, shutdown and parallel CPU workers.
 - [Bytecode VM](vm.md): bounded dispatch and explicit guest storage.
+- [VM iteration follow-up](vm-iteration.md): Windows linker reference elimination,
+  alternating runtime pairs, and frozen private-edit results.
 - [Frozen corpus evaluation](acceptance.md): source hashes, fixed weights,
   statistical treatment, acceptance criteria and reproducible results.
