@@ -18,6 +18,8 @@ pub struct Manifest {
     #[serde(default)]
     pub build_steps: BTreeMap<String, crate::build_steps::Step>,
     #[serde(default)]
+    pub common_sources: Vec<PathBuf>,
+    #[serde(default)]
     pub native_sources: Vec<PathBuf>,
     #[serde(default)]
     pub wasi_sources: Vec<PathBuf>,
@@ -235,6 +237,7 @@ impl Manifest {
             ));
         }
         for (label, sources) in [
+            ("common-sources", &self.common_sources),
             ("native-sources", &self.native_sources),
             ("wasi-sources", &self.wasi_sources),
         ] {
@@ -251,6 +254,20 @@ impl Manifest {
                 if !seen.insert(source) {
                     return Err(format!("duplicate {label} entry"));
                 }
+            }
+        }
+        for (label, sources) in [
+            ("native-sources", &self.native_sources),
+            ("wasi-sources", &self.wasi_sources),
+        ] {
+            if let Some(source) = sources
+                .iter()
+                .find(|source| self.common_sources.contains(source))
+            {
+                return Err(format!(
+                    "{} appears in both common-sources and {label}",
+                    source.display()
+                ));
             }
         }
         for (host, assets) in &self.native_assets {
@@ -523,6 +540,24 @@ fn relative_path(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod compatibility_tests {
     use super::*;
+
+    #[test]
+    fn validates_shared_c_sources_without_target_duplicates() {
+        let base = "manifest-version = 1\n[package]\nname = 'example'\nversion = '0.1.0'\nsource-root = 'src'\n";
+        let manifest: Manifest = toml::from_str(&format!(
+            "common-sources = ['src/native/shared.c']\nnative-sources = ['src/native/host.c']\nwasi-sources = ['src/native/guest.c']\n{base}"
+        ))
+        .unwrap();
+        manifest.validate().unwrap();
+        for field in ["native-sources", "wasi-sources"] {
+            let invalid: Manifest = toml::from_str(&format!(
+                "common-sources = ['src/native/shared.c']\n{field} = ['src/native/shared.c']\n{base}"
+            ))
+            .unwrap();
+            let error = invalid.validate().unwrap_err();
+            assert!(error.contains("appears in both"), "{error}");
+        }
+    }
 
     #[test]
     fn component_targets_pin_world_and_wasm_capabilities() {

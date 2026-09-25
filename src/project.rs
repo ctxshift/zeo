@@ -661,8 +661,10 @@ impl Project {
                         graph.packages[package].wit_generated.as_ref() == Some(directory)
                     })
                 }),
-                wasi_shim: graph
-                    .is_some_and(|graph| !graph.packages[package].manifest.wasi_sources.is_empty()),
+                wasi_shim: graph.is_some_and(|graph| {
+                    let manifest = &graph.packages[package].manifest;
+                    !manifest.common_sources.is_empty() || !manifest.wasi_sources.is_empty()
+                }),
                 path,
                 logical,
                 module: key.clone(),

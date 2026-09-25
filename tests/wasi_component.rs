@@ -331,16 +331,21 @@ fn component_packages_select_only_wasi_c_sources() {
         "int fixture_wasi_package_backend(void) { return 3; }\n",
     )
     .unwrap();
+    std::fs::write(
+        trial.0.join("src/native/common.c"),
+        "int fixture_common_package_helper(void) { return 4; }\n",
+    )
+    .unwrap();
     for (host, archive) in [("windows-x64", "fake.lib"), ("linux-x64", "fake.a")] {
         let directory = trial.0.join("src/native/assets").join(host);
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::write(directory.join(archive), b"not a real host archive").unwrap();
     }
-    trial.source("extern C fn fixture_wasi_package_backend() -> i32;\nfn main() -> i32 { unsafe { const value = fixture_wasi_package_backend(); if value != 3 { return 1; } } return 0; }\n");
+    trial.source("extern C fn fixture_wasi_package_backend() -> i32;\nextern C fn fixture_common_package_helper() -> i32;\nfn main() -> i32 { unsafe { const value = fixture_wasi_package_backend() + fixture_common_package_helper(); if value != 7 { return 1; } } return 0; }\n");
     let manifest = std::fs::read_to_string(trial.0.join("package.toml")).unwrap();
     std::fs::write(
         trial.0.join("package.toml"),
-        format!("native-sources = ['src/native/host.c']\nwasi-sources = ['src/native/guest.c']\n{manifest}\n[native-assets.windows-x64]\nlink-inputs = ['src/native/assets/windows-x64/fake.lib']\n[native-assets.linux-x64]\nlink-inputs = ['src/native/assets/linux-x64/fake.a']\n"),
+        format!("common-sources = ['src/native/common.c']\nnative-sources = ['src/native/host.c']\nwasi-sources = ['src/native/guest.c']\n{manifest}\n[native-assets.windows-x64]\nlink-inputs = ['src/native/assets/windows-x64/fake.lib']\n[native-assets.linux-x64]\nlink-inputs = ['src/native/assets/linux-x64/fake.a']\n"),
     ).unwrap();
     let artifact = trial.build("iteration");
     let ran = Command::new(&tools.runtime)

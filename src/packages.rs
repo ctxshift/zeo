@@ -153,16 +153,17 @@ impl Graph {
             } else {
                 &package.manifest.native_sources
             };
-            if selected.is_empty() {
-                if platform == crate::config::Platform::Wasm32Wasip3
-                    && (!package.manifest.native_sources.is_empty()
-                        || !package.manifest.native_assets.is_empty())
-                {
-                    return Err(format!(
-                        "package '{}' has host native code but no wasi-sources backend for wasm32-wasip3",
-                        package.manifest.package.name
-                    ));
-                }
+            if platform == crate::config::Platform::Wasm32Wasip3
+                && selected.is_empty()
+                && (!package.manifest.native_sources.is_empty()
+                    || !package.manifest.native_assets.is_empty())
+            {
+                return Err(format!(
+                    "package '{}' has host native code but no wasi-sources backend for wasm32-wasip3",
+                    package.manifest.package.name
+                ));
+            }
+            if selected.is_empty() && package.manifest.common_sources.is_empty() {
                 continue;
             }
             let payload = if let Some(payload) = &package.payload {
@@ -171,7 +172,7 @@ impl Graph {
                 content_payload(&package.directory, &package.manifest)?
             };
             let input_hash = identity::package_integrity(&payload);
-            for source in selected {
+            for source in package.manifest.common_sources.iter().chain(selected) {
                 let path = package
                     .directory
                     .join(source)

@@ -421,7 +421,8 @@ publishing the artifact. The current backend accepts a synchronous
 `fn main() -> i32`. Its guest conformance tests cover
 f32/f64 edge cases, wide integers, ownership and Result values, and checked
 panics on Windows and WSL. Shared atomics and native threads are unavailable.
-Raw C declarations require package-local `wasi-sources` for internal C shims;
+Raw C declarations require package-local `common-sources` or `wasi-sources`
+for internal C shims;
 component imports and exports use WIT bindings. The 0.3.1 feature set remains
 an implementation step.
 
@@ -619,13 +620,16 @@ editable paths. Dependency cycles are rejected even before loading imports.
 Packages can list C translation units under their source root:
 
 ```toml
+common-sources = ["src/native/portable.c"]
 native-sources = ["src/native/host-shim.c"]
 wasi-sources = ["src/native/wasi-shim.c"]
 ```
 
-Zeo compiles `native-sources` for host targets and `wasi-sources` with the pinned
-WASI SDK for components, excluding host native archives. A package with host
-native code must declare a WASI backend before a component can depend on it.
+Zeo compiles `common-sources` for either target with its selected C toolchain.
+It adds `native-sources` for hosts or `wasi-sources` for components, excluding
+host native archives from components. Sources cannot appear in both the common
+and target-specific lists. A package with host native code must declare a WASI
+backend before a component can depend on it.
 Each source retains its
 original directory for local C includes. The published payload hash covers its
 source-root tree, including C files and adjacent headers. When the native
