@@ -953,3 +953,152 @@ fn zeo_forwards_strings_and_byte_lists_between_independent_c_components() {
         }
     }
 }
+
+#[test]
+fn zeo_forwards_typed_lists_between_independent_c_components() {
+    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+        return;
+    };
+    let Some(tools) = installed_tools() else {
+        return;
+    };
+    for record in [false, true] {
+        let trial = Trial::new();
+        let manifest = trial.0.join("package.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(
+            &manifest,
+            text.replace("wasi:cli/command@0.3.0", "demo:arrays/app@0.1.0"),
+        )
+        .unwrap();
+        let declaration = if record {
+            "record pair { x: s32, y: s32 }"
+        } else {
+            ""
+        };
+        let element = if record { "pair" } else { "s32" };
+        let package = format!(
+            "package demo:arrays@0.1.0; interface shapes {{ {declaration} bounce: func(value: list<{element}>) -> list<{element}>; }}"
+        );
+        std::fs::create_dir_all(trial.0.join("wit")).unwrap();
+        std::fs::write(
+            trial.0.join("wit/api.wit"),
+            format!("{package} world app {{ import shapes; export shapes; }}"),
+        )
+        .unwrap();
+        trial.source(if record {
+            "use wit; pub fn shapes_bounce(value: VectorStorage<wit.ShapesPair>) -> VectorStorage<wit.ShapesPair> { return wit.shapes_bounce(move value); }"
+        } else {
+            "use wit; pub fn shapes_bounce(value: VectorStorage<i32>) -> VectorStorage<i32> { return wit.shapes_bounce(move value); }"
+        });
+        let guest = trial.build("iteration");
+        let mut peers = Vec::new();
+        for peer_name in ["provider", "consumer"] {
+            let peer = trial.0.join(peer_name);
+            let wit = peer.join("wit");
+            let generated = peer.join("generated");
+            std::fs::create_dir_all(&wit).unwrap();
+            std::fs::create_dir_all(&generated).unwrap();
+            let world = if peer_name == "provider" {
+                "export shapes;"
+            } else {
+                "import shapes; export check: func() -> s32;"
+            };
+            std::fs::write(
+                wit.join("api.wit"),
+                format!("{package} world {peer_name} {{ {world} }}"),
+            )
+            .unwrap();
+            let generation = Command::new(&tools.bindgen)
+                .arg("c")
+                .arg(&wit)
+                .arg("--world")
+                .arg(format!("demo:arrays/{peer_name}@0.1.0"))
+                .arg("--out-dir")
+                .arg(&generated)
+                .output()
+                .unwrap();
+            assert!(
+                generation.status.success(),
+                "{}",
+                String::from_utf8_lossy(&generation.stderr)
+            );
+            let body = match (peer_name, record) {
+                ("provider", false) => {
+                    "#include \"provider.h\"\n#include <stdlib.h>\nvoid exports_demo_arrays_shapes_bounce(provider_list_s32_t *value, provider_list_s32_t *ret) { ret->len=value->len; ret->ptr=value->len?malloc(value->len*sizeof(*ret->ptr)):NULL; for(size_t i=0;i<value->len;i++) ret->ptr[i]=value->ptr[i]+1; }"
+                }
+                ("provider", true) => {
+                    "#include \"provider.h\"\n#include <stdlib.h>\nvoid exports_demo_arrays_shapes_bounce(exports_demo_arrays_shapes_list_pair_t *value, exports_demo_arrays_shapes_list_pair_t *ret) { ret->len=value->len; ret->ptr=value->len?malloc(value->len*sizeof(*ret->ptr)):NULL; for(size_t i=0;i<value->len;i++){ret->ptr[i]=value->ptr[i];ret->ptr[i].x++;ret->ptr[i].y++;} }"
+                }
+                ("consumer", false) => {
+                    "#include \"consumer.h\"\nint32_t exports_consumer_check(void) { consumer_list_s32_t in={0}, out={0}; demo_arrays_shapes_bounce(&in,&out); if(out.len) return -1; int32_t data[2]={20,21}; in.ptr=data; in.len=2; demo_arrays_shapes_bounce(&in,&out); int ok=out.len==2 && out.ptr[0]==21 && out.ptr[1]==22; consumer_list_s32_free(&out); return ok?42:-2; }"
+                }
+                ("consumer", true) => {
+                    "#include \"consumer.h\"\nint32_t exports_consumer_check(void) { demo_arrays_shapes_list_pair_t in={0}, out={0}; demo_arrays_shapes_bounce(&in,&out); if(out.len) return -1; demo_arrays_shapes_pair_t pair[1]={{20,21}}; in.ptr=pair; in.len=1; demo_arrays_shapes_bounce(&in,&out); int ok=out.len==1 && out.ptr[0].x==21 && out.ptr[0].y==22; demo_arrays_shapes_list_pair_free(&out); return ok?42:-2; }"
+                }
+                _ => unreachable!(),
+            };
+            let implementation = peer.join("impl.c");
+            std::fs::write(&implementation, body).unwrap();
+            let component = peer.join("peer.wasm");
+            let compile = Command::new(&tools.sdk)
+                .args(["--target=wasm32-wasip3", "-mexec-model=reactor"])
+                .arg(&implementation)
+                .arg(generated.join(format!("{peer_name}.c")))
+                .arg(generated.join(format!("{peer_name}_component_type.o")))
+                .arg("-I")
+                .arg(&generated)
+                .arg("-o")
+                .arg(&component)
+                .output()
+                .unwrap();
+            assert!(
+                compile.status.success(),
+                "{}",
+                String::from_utf8_lossy(&compile.stderr)
+            );
+            peers.push(component);
+        }
+        let with_provider = trial.0.join("with-provider.wasm");
+        let plug = Command::new(&composer)
+            .arg("plug")
+            .arg(&guest)
+            .arg("--plug")
+            .arg(&peers[0])
+            .arg("-o")
+            .arg(&with_provider)
+            .output()
+            .unwrap();
+        assert!(
+            plug.status.success(),
+            "{}",
+            String::from_utf8_lossy(&plug.stderr)
+        );
+        let composed = trial.0.join("composed.wasm");
+        let plug = Command::new(&composer)
+            .arg("plug")
+            .arg(&peers[1])
+            .arg("--plug")
+            .arg(&with_provider)
+            .arg("-o")
+            .arg(&composed)
+            .output()
+            .unwrap();
+        assert!(
+            plug.status.success(),
+            "{}",
+            String::from_utf8_lossy(&plug.stderr)
+        );
+        let run = Command::new(&tools.runtime)
+            .args(["run", "--invoke", "check()"])
+            .arg(&composed)
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(String::from_utf8(run.stdout).unwrap().trim(), "42");
+    }
+}

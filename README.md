@@ -440,8 +440,9 @@ named interface functions with records of scalar fields, scalar-payload
 variants, `option<T>`, and `result<T, E>` where `T` and `E` are scalars. WIT
 `string` uses borrowed Zeo `Text` inputs and owned `OwnedString<'static>`
 outputs; `list<u8>` uses borrowed `Slice<'a>` inputs and owned
-`Buffer<'static>` outputs. For
-`world hello { import add: func(a: s32, b: s32) ->
+`Buffer<'static>` outputs. Other scalar and scalar-field record lists use
+`VectorStorage<T>` and explicitly copy elements at the component boundary.
+For `world hello { import add: func(a: s32, b: s32) ->
 s32; export run: func(value: s32) -> s32; }`, write:
 
 ```zeo
@@ -458,8 +459,8 @@ locations. An imported `math` interface with `record pair` generates
 implements an exported `math` interface function. Generated variants map to
 Zeo enums; options and results use Zeo's `Option` and `Result` types. The C
 adapters convert cases explicitly and trap on invalid Zeo discriminants.
-Lists with non-byte elements, resources, and async WIT functions are still
-pending.
+Nested lists, `list<char>`, lists of variants or resources, resources, and
+async WIT functions are still pending.
 
 All profiles run the same compile-time semantic checks. Optimizations alone do
 not disable runtime safety checks. Set `runtime-checks = false` in any profile,

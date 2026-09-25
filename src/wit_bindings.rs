@@ -8,6 +8,7 @@ use wit_parser::{FunctionKind, Type, TypeDefKind, WorldItem, WorldKey};
 #[derive(Clone)]
 struct Record {
     name: String,
+    wit_name: String,
     wit_id: wit_parser::TypeId,
     fields: Vec<(String, String)>,
     import_c: String,
@@ -134,14 +135,15 @@ fn records(resolved: &wit::Resolved) -> Result<Vec<Record>, String> {
                 .iter()
                 .map(|field| Ok((names(&field.name)?.0, scalar(field.ty)?.to_owned())))
                 .collect::<Result<Vec<_>, String>>()?;
-            let name = format!("{}{}", pascal(interface_name)?, pascal(name)?);
+            let zeo_name = format!("{}{}", pascal(interface_name)?, pascal(name)?);
             let c = format!(
                 "{c_prefix}_{}{}_t",
                 names(&definition.name.clone().unwrap_or_default())?.1,
                 ""
             );
             records.push(Record {
-                name,
+                name: zeo_name,
+                wit_name: name.to_owned(),
                 wit_id,
                 fields,
                 import_c: c.clone(),
@@ -231,6 +233,23 @@ fn value_type(
             }
             .into());
         }
+        if let TypeDefKind::List(inner) = &resolved.resolve.types[id].kind {
+            if *inner == Type::Char {
+                return Err("WIT list<char> needs a distinct scalar binding".into());
+            }
+            if let Type::Id(inner_id) = inner
+                && !records.iter().any(|record| record.wit_id == *inner_id)
+            {
+                return Err(
+                    "WIT lists currently require scalar or scalar-field record elements".into(),
+                );
+            }
+            let element = value_type(resolved, *inner, records, variants, false)?;
+            if element.contains('<') {
+                return Err("nested WIT lists need a resource binding".into());
+            }
+            return Ok(format!("VectorStorage<{element}>"));
+        }
         if let Some(record) = records.iter().find(|record| record.wit_id == id) {
             return Ok(record.name.clone());
         }
@@ -275,6 +294,10 @@ fn byte_sequence(name: &str) -> bool {
 
 fn sequence_is_text(name: &str) -> bool {
     matches!(name, "Text" | "OwnedString<'static>")
+}
+
+fn typed_list_inner(name: &str) -> Option<&str> {
+    name.strip_prefix("VectorStorage<")?.strip_suffix('>')
 }
 
 fn wit_c_scalar(name: &str) -> &str {
@@ -335,6 +358,7 @@ fn functions(
                     || option_inner(ty).is_some()
                     || result_parts(ty).is_some()
                     || byte_sequence(ty)
+                    || typed_list_inner(ty).is_some()
             });
             result.push(Function {
                 wit_name: format!("{zeo_prefix}{name}"),
@@ -440,8 +464,20 @@ fn generated_source(records: &[Record], variants: &[Variant], imports: &[Functio
             .map(|(index, ty)| format!("p{index}: {ty}"))
             .collect::<Vec<_>>()
             .join(", ");
-        let arguments = (0..function.parameters.len())
-            .map(|index| format!("p{index}"))
+        let arguments = function
+            .parameters
+            .iter()
+            .enumerate()
+            .map(|(index, ty)| {
+                format!(
+                    "{}p{index}",
+                    if typed_list_inner(ty).is_some() {
+                        "move "
+                    } else {
+                        ""
+                    }
+                )
+            })
             .collect::<Vec<_>>()
             .join(", ");
         let lifetime = if function.parameters.iter().any(|ty| ty == "Slice<'a>") {
@@ -567,6 +603,29 @@ fn zeo_c_type(
 }
 
 fn binding_c_type(bindings: &Prepared, name: &str, export: bool) -> String {
+    if let Some(inner) = typed_list_inner(name) {
+        if let Some(record) = record(bindings, inner) {
+            let peer = if export {
+                &record.export_c
+            } else {
+                &record.import_c
+            };
+            let stem = peer
+                .strip_suffix(&format!("_{}_t", names(&record.wit_name).unwrap().1))
+                .unwrap();
+            return format!("{stem}_list_{}_t", names(&record.wit_name).unwrap().1);
+        }
+        let world = bindings
+            .world
+            .split('/')
+            .next_back()
+            .unwrap()
+            .split('@')
+            .next()
+            .unwrap()
+            .replace('-', "_");
+        return format!("{world}_list_{}_t", wit_c_scalar(inner));
+    }
     if byte_sequence(name) {
         let world = bindings
             .world
@@ -630,7 +689,8 @@ fn binder_parameters(bindings: &Prepared, function: &Function, export: bool) -> 
             let ty = binding_c_type(bindings, name, export);
             format!(
                 "{ty}{} p{index}",
-                if record(bindings, name).is_some()
+                if typed_list_inner(name).is_some()
+                    || record(bindings, name).is_some()
                     || variant(bindings, name).is_some()
                     || byte_sequence(name)
                 {
@@ -646,7 +706,8 @@ fn binder_parameters(bindings: &Prepared, function: &Function, export: bool) -> 
         parameters.push(format!("{}* err", c_type(err)));
     } else if let Some(inner) = option_inner(&function.result) {
         parameters.push(format!("{}* ret", c_type(inner)));
-    } else if byte_sequence(&function.result)
+    } else if typed_list_inner(&function.result).is_some()
+        || byte_sequence(&function.result)
         || record(bindings, &function.result).is_some()
         || variant(bindings, &function.result).is_some()
     {
@@ -731,6 +792,44 @@ fn sequence_from_c(input: &str, output: &str, text: bool, owned: bool) -> String
     source
 }
 
+fn typed_list_from_c(
+    bindings: &Prepared,
+    name: &str,
+    input: &str,
+    output: &str,
+    zeo_type: &str,
+    release_input: bool,
+) -> String {
+    let inner = typed_list_inner(name).unwrap();
+    let c_element = binding_c_type(bindings, inner, !release_input);
+    let mut source = format!(
+        "  if ({input}.len && !{input}.ptr) abort();\n  {zeo_type} {output} = {{0}};\n  if ({input}.len > SIZE_MAX / sizeof(*{output}.data)) abort();\n  {output}.data = calloc({input}.len ? {input}.len : 1, sizeof(*{output}.data)); if (!{output}.data) abort();\n  {output}.capacity = {output}.length = {input}.len; {output}.heap = true;\n  _Static_assert(sizeof({c_element}) == sizeof({output}.data[0].payload.value), \"WIT list element size mismatch\");\n  for (size_t i = 0; i < {input}.len; ++i) {{ memcpy(&{output}.data[i].payload.value, &{input}.ptr[i], sizeof({c_element})); {output}.data[i].used = true; }}\n"
+    );
+    if release_input {
+        source.push_str(&format!("  if ({input}.len) free({input}.ptr);\n"));
+    }
+    source
+}
+
+fn typed_list_to_c(
+    bindings: &Prepared,
+    name: &str,
+    input: &str,
+    output: &str,
+    export: bool,
+) -> String {
+    let c_list = binding_c_type(bindings, name, export);
+    let mut source = format!(
+        "  {c_list} {output} = {{0}};\n  if ({input}.length > SIZE_MAX / sizeof(*{output}.ptr)) abort();\n  if ({input}.length && !{input}.data) abort();\n  {output}.len = {input}.length; if ({output}.len) {{ {output}.ptr = malloc({output}.len * sizeof(*{output}.ptr)); if (!{output}.ptr) abort(); }}\n  _Static_assert(sizeof(*{output}.ptr) == sizeof({input}.data[0].payload.value), \"WIT list element size mismatch\");\n  for (size_t i = 0; i < {output}.len; ++i) {{ if (!{input}.data[i].used) abort(); memcpy(&{output}.ptr[i], &{input}.data[i].payload.value, sizeof(*{output}.ptr)); {input}.data[i].used = false; }}\n  if ({input}.heap) free({input}.data);\n"
+    );
+    if !export {
+        source.push_str(&format!(
+            "  /* {output} is released after the imported call. */\n"
+        ));
+    }
+    source
+}
+
 fn import_bridge(
     bindings: &Prepared,
     types: &std::collections::BTreeMap<String, String>,
@@ -743,6 +842,7 @@ fn import_bridge(
         zeo_parameters(bindings, types, function)
     );
     let mut arguments = Vec::new();
+    let mut cleanup = String::new();
     for (index, name) in function.parameters.iter().enumerate() {
         if result_parts(name).is_some() {
             source.push_str(&format!("  if (p{index}.tag > 1) abort();\n"));
@@ -751,6 +851,16 @@ fn import_bridge(
         } else if option_inner(name).is_some() {
             source.push_str(&format!("  if (p{index}.tag > 1) abort();\n"));
             arguments.push(format!("p{index}.tag ? &p{index}.payload.v1.f0 : NULL"));
+        } else if typed_list_inner(name).is_some() {
+            source.push_str(&typed_list_to_c(
+                bindings,
+                name,
+                &format!("p{index}"),
+                &format!("c{index}"),
+                false,
+            ));
+            arguments.push(format!("&c{index}"));
+            cleanup.push_str(&format!("  free(c{index}.ptr);\n"));
         } else if byte_sequence(name) {
             source.push_str(&sequence_to_c(
                 bindings,
@@ -786,6 +896,7 @@ fn import_bridge(
             function.binder_name,
             arguments.join(", ")
         ));
+        source.push_str(&cleanup);
         source.push_str(&format!("  {} result = {{0}}; result.tag = is_ok ? 0 : 1; if (is_ok) result.payload.v0.f0 = c_ok; else result.payload.v1.f0 = c_err; return result;\n", types[&function.result]));
     } else if let Some(inner) = option_inner(&function.result) {
         source.push_str(&format!("  {} c_ret;\n", c_type(inner)));
@@ -795,6 +906,7 @@ fn import_bridge(
             function.binder_name,
             arguments.join(", ")
         ));
+        source.push_str(&cleanup);
         source.push_str(&format!("  {} result = {{0}}; if (is_some) {{ result.tag = 1; result.payload.v1.f0 = c_ret; }} return result;\n", types[&function.result]));
     } else if byte_sequence(&function.result) {
         source.push_str(&format!(
@@ -807,10 +919,32 @@ fn import_bridge(
             function.binder_name,
             arguments.join(", ")
         ));
+        source.push_str(&cleanup);
         source.push_str(&sequence_from_c(
             "c_ret",
             "result",
             sequence_is_text(&function.result),
+            true,
+        ));
+        source.push_str("  return result;\n");
+    } else if typed_list_inner(&function.result).is_some() {
+        source.push_str(&format!(
+            "  {} c_ret;\n",
+            binding_c_type(bindings, &function.result, false)
+        ));
+        arguments.push("&c_ret".into());
+        source.push_str(&format!(
+            "  {}({});\n",
+            function.binder_name,
+            arguments.join(", ")
+        ));
+        source.push_str(&cleanup);
+        source.push_str(&typed_list_from_c(
+            bindings,
+            &function.result,
+            "c_ret",
+            "result",
+            &types[&function.result],
             true,
         ));
         source.push_str("  return result;\n");
@@ -822,6 +956,7 @@ fn import_bridge(
             function.binder_name,
             arguments.join(", ")
         ));
+        source.push_str(&cleanup);
         source.push_str(&variant_from_c(
             variant,
             &types[&function.result],
@@ -837,21 +972,33 @@ fn import_bridge(
             function.binder_name,
             arguments.join(", ")
         ));
+        source.push_str(&cleanup);
         source.push_str(&format!(
             "  {} result; memcpy(&result, &c_ret, sizeof(result)); return result;\n",
             types[&function.result]
         ));
-    } else {
+    } else if function.result == "void" {
         source.push_str(&format!(
-            "  {}{}({});\n",
-            if function.result == "void" {
-                ""
-            } else {
-                "return "
-            },
+            "  {}({});\n",
             function.binder_name,
             arguments.join(", ")
         ));
+        source.push_str(&cleanup);
+    } else if cleanup.is_empty() {
+        source.push_str(&format!(
+            "  return {}({});\n",
+            function.binder_name,
+            arguments.join(", ")
+        ));
+    } else {
+        source.push_str(&format!(
+            "  {} result = {}({});\n",
+            c_type(&function.result),
+            function.binder_name,
+            arguments.join(", ")
+        ));
+        source.push_str(&cleanup);
+        source.push_str("  return result;\n");
     }
     source.push_str("}\n");
     source
@@ -871,7 +1018,8 @@ fn export_bridge(
     let binder_result =
         if result_parts(&function.result).is_some() || option_inner(&function.result).is_some() {
             "bool".into()
-        } else if byte_sequence(&function.result)
+        } else if typed_list_inner(&function.result).is_some()
+            || byte_sequence(&function.result)
             || record(bindings, &function.result).is_some()
             || variant(bindings, &function.result).is_some()
         {
@@ -891,6 +1039,16 @@ fn export_bridge(
             arguments.push(format!("z{index}"));
         } else if option_inner(name).is_some() {
             source.push_str(&format!("  {} z{index} = {{0}}; if (p{index}) {{ z{index}.tag = 1; z{index}.payload.v1.f0 = *p{index}; }}\n", types[name]));
+            arguments.push(format!("z{index}"));
+        } else if typed_list_inner(name).is_some() {
+            source.push_str(&typed_list_from_c(
+                bindings,
+                name,
+                &format!("(*p{index})"),
+                &format!("z{index}"),
+                &types[name],
+                false,
+            ));
             arguments.push(format!("z{index}"));
         } else if byte_sequence(name) {
             source.push_str(&sequence_from_c(
@@ -922,6 +1080,19 @@ fn export_bridge(
         source.push_str(&format!("  {zeo_result} result = {symbol}({}); if (result.tag > 1) abort(); if (result.tag) *err = result.payload.v1.f0; else *ret = result.payload.v0.f0; return result.tag == 0;\n", arguments.join(", ")));
     } else if option_inner(&function.result).is_some() {
         source.push_str(&format!("  {zeo_result} result = {symbol}({}); if (result.tag > 1) abort(); if (result.tag) *ret = result.payload.v1.f0; return result.tag != 0;\n", arguments.join(", ")));
+    } else if typed_list_inner(&function.result).is_some() {
+        source.push_str(&format!(
+            "  {zeo_result} result = {symbol}({});\n",
+            arguments.join(", ")
+        ));
+        source.push_str(&typed_list_to_c(
+            bindings,
+            &function.result,
+            "result",
+            "c_ret",
+            true,
+        ));
+        source.push_str("  *ret = c_ret;\n");
     } else if byte_sequence(&function.result) {
         source.push_str(&format!(
             "  {zeo_result} result = {symbol}({});\n",
@@ -999,7 +1170,7 @@ pub(crate) fn export_adapters(
                         .parameters
                         .iter()
                         .chain([&function.result])
-                        .any(|ty| ty == &record.name)
+                        .any(|ty| ty == &record.name || typed_list_inner(ty) == Some(&record.name))
                 })
                 .then_some(&record.import_c),
             bindings
@@ -1010,7 +1181,7 @@ pub(crate) fn export_adapters(
                         .parameters
                         .iter()
                         .chain([&function.result])
-                        .any(|ty| ty == &record.name)
+                        .any(|ty| ty == &record.name || typed_list_inner(ty) == Some(&record.name))
                 })
                 .then_some(&record.export_c),
         ];
@@ -1034,6 +1205,23 @@ pub(crate) fn export_adapters(
             continue;
         };
         types.insert(variant.name.clone(), definition.key.c_name());
+        zeo_values.push(check::Type::Aggregate(definition.key));
+    }
+    for name in bindings
+        .imports
+        .iter()
+        .chain(&bindings.exports)
+        .flat_map(|function| function.parameters.iter().chain([&function.result]))
+        .filter(|name| typed_list_inner(name).is_some())
+    {
+        if types.contains_key(name) {
+            continue;
+        }
+        let inner = typed_list_inner(name).unwrap();
+        let Some(definition) = program.types.definitions.iter().find(|definition| {
+            matches!(&definition.shape, crate::aggregate::Shape::Object { kind: crate::memory::objects::Kind::Vector, element } if program.types.name(*element).rsplit("::").next() == Some(inner))
+        }) else { continue; };
+        types.insert(name.clone(), definition.key.c_name());
         zeo_values.push(check::Type::Aggregate(definition.key));
     }
     for name in bindings
@@ -1065,7 +1253,8 @@ pub(crate) fn export_adapters(
                 .iter()
                 .chain([&import.result])
                 .filter(|name| {
-                    byte_sequence(name)
+                    typed_list_inner(name).is_some()
+                        || byte_sequence(name)
                         || record(bindings, name).is_some()
                         || variant(bindings, name).is_some()
                         || option_inner(name).is_some()
