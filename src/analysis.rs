@@ -267,6 +267,12 @@ impl Session {
             if let Some(selected) = selected {
                 project.kind = selected.kind;
                 project.settings.select_target(selected, false, false)?;
+                if selected.kind == crate::config::ArtifactKind::Component {
+                    project.settings.wit_identity = Some(crate::wit::resolve(
+                        &graph,
+                        selected.world.as_deref().unwrap(),
+                    )?);
+                }
             } else {
                 project.kind = crate::config::ArtifactKind::StaticLibrary;
             }

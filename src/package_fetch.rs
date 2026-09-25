@@ -243,9 +243,11 @@ fn install(archive: &[u8], destination: &Path, name: &str, version: &str) -> Res
         if path != Path::new("package.toml")
             && !path.starts_with(&manifest.package.source_root)
             && !manifest.package.source_root.starts_with(path)
+            && !path.starts_with("wit")
+            && !Path::new("wit").starts_with(path)
         {
             return Err(format!(
-                "package archive contains a file outside source-root: {}",
+                "package archive contains a file outside source-root or wit/: {}",
                 path.display()
             ));
         }
@@ -273,6 +275,10 @@ mod tests {
         for (path, bytes) in [
             ("package.toml", manifest.as_bytes()),
             ("src/lib.zeo", b"pub fn answer() -> i32 { 42 }".as_slice()),
+            (
+                "wit/world.wit",
+                b"package fixture:package@0.1.0; world api {}".as_slice(),
+            ),
         ] {
             let mut header = tar::Header::new_gnu();
             header.set_size(bytes.len() as u64);
@@ -340,8 +346,16 @@ mod tests {
         server.join().unwrap();
         assert!(directory.join("package.lock").exists());
         assert!(cache.join("zeo/data/0.1.0/src/lib.zeo").exists());
+        assert!(cache.join("zeo/data/0.1.0/wit/world.wit").exists());
         assert!(packages::Graph::load(&root, &cache, false, true).is_ok());
         std::fs::write(cache.join("zeo/data/0.1.0/src/lib.zeo"), "changed").unwrap();
+        assert!(packages::Graph::load(&root, &cache, false, true).is_err());
+        std::fs::write(
+            cache.join("zeo/data/0.1.0/src/lib.zeo"),
+            "pub fn answer() -> i32 { 42 }",
+        )
+        .unwrap();
+        std::fs::write(cache.join("zeo/data/0.1.0/wit/world.wit"), "changed").unwrap();
         assert!(packages::Graph::load(&root, &cache, false, true).is_err());
         assert!(run(&root, &cache, None, None).is_err());
         drop(cleanup);

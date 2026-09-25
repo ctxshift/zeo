@@ -95,6 +95,26 @@ fn builds_and_runs_a_preview_three_command_component() {
     for _ in 0..2 {
         trial.build("iteration");
     }
+    let lock = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&trial.0)
+        .args(["lock", "package.toml"])
+        .output()
+        .unwrap();
+    assert!(
+        lock.status.success(),
+        "{}",
+        String::from_utf8_lossy(&lock.stderr)
+    );
+    let locked = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&trial.0)
+        .args(["build", "--locked", "-o", "build/locked.wasm"])
+        .output()
+        .unwrap();
+    assert!(
+        locked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&locked.stderr)
+    );
     let artifact = trial.0.join("build/iteration.wasm");
     let binary = std::fs::read(&artifact).unwrap();
     assert!(binary.starts_with(b"\0asm\x0d\0\x01\0"));
@@ -241,4 +261,43 @@ fn wasm_target_rejects_host_ffi_and_shared_atomics_before_linking() {
             String::from_utf8_lossy(&check.stderr)
         );
     }
+}
+
+#[test]
+fn custom_wit_world_is_resolved_before_component_linking() {
+    let trial = Trial::new();
+    let manifest = trial.0.join("package.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        text.replace("wasi:cli/command@0.3.0", "demo:api/hello@0.1.0"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(trial.0.join("wit")).unwrap();
+    std::fs::write(
+        trial.0.join("wit/api.wit"),
+        "package demo:api@0.1.0; world hello { export answer: func() -> s32; }",
+    )
+    .unwrap();
+    let check = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&trial.0)
+        .args(["check", "package.toml", "--target", "app"])
+        .output()
+        .unwrap();
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(&manifest, text.replace("hello@0.1.0", "hello@0.2.0")).unwrap();
+    let mismatch = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&trial.0)
+        .args(["check", "package.toml", "--target", "app"])
+        .output()
+        .unwrap();
+    assert!(!mismatch.status.success());
+    assert!(
+        String::from_utf8_lossy(&mismatch.stderr).contains("WIT package demo:api@0.2.0 is missing")
+    );
 }

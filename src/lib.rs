@@ -42,6 +42,7 @@ mod toolchain;
 mod toolchain_env;
 mod wasm_backend;
 mod wasm_toolchain;
+mod wit;
 
 use std::path::PathBuf;
 

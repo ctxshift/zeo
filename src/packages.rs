@@ -398,7 +398,7 @@ fn relative(base: &Path, target: &Path) -> Result<String, String> {
         .replace('\\', "/"))
 }
 
-// The supported package payload is its manifest and complete source-root tree.
+// The supported package payload is its manifest, source-root tree, and WIT tree.
 // Relative names and byte digests make integrity independent of cache location.
 fn content_payload(
     directory: &Path,
@@ -411,6 +411,9 @@ fn content_payload(
         &directory.join(&manifest.package.source_root),
         &mut files,
     )?;
+    if directory.join("wit").exists() {
+        collect_content(directory, &directory.join("wit"), &mut files)?;
+    }
     if files.get("package.toml") != Some(&manifest.fingerprint) {
         return Err("package manifest changed during resolution; retry".into());
     }

@@ -1,4 +1,4 @@
-use crate::{check, config, diagnostics, packages, project};
+use crate::{check, config, diagnostics, packages, project, wit};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -71,6 +71,10 @@ pub(crate) fn run(
             let mut project = project::Project::target(&graph, &selected.root_module)?;
             project.kind = selected.kind;
             project.settings.select_target(selected, false, false)?;
+            if selected.kind == config::ArtifactKind::Component {
+                project.settings.wit_identity =
+                    Some(wit::resolve(&graph, selected.world.as_deref().unwrap())?);
+            }
             if !has_named_tests_without_main(&project) {
                 check::check(&project)?;
             }
@@ -79,6 +83,7 @@ pub(crate) fn run(
             test_project
                 .settings
                 .select_target(selected, false, false)?;
+            test_project.settings.wit_identity = project.settings.wit_identity.clone();
             check_named_tests(&test_project)?;
             if command == "lint" {
                 collect_warnings(&project, &mut seen, &mut warnings);

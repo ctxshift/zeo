@@ -424,6 +424,16 @@ panics on Windows and WSL. Shared atomics, native threads, and raw C
 imports/exports are unavailable on this target. Other WIT worlds and the
 0.3.1 feature set remain separate implementation steps.
 
+Project-owned WIT lives in `wit/*.wit`; dependent WIT packages can be placed
+in `wit/deps/*.wit`, `wit/deps/NAME/*.wit`, or the `wit/` tree of a locked Zeo
+dependency. `zeo check` and `zeo build` resolve the exact target world and its
+referenced WIT packages before linking. Only selected WIT sources contribute
+to the target identity, so an unrelated WIT package does not invalidate it.
+The compiler carries the official [WASI 0.3.0 WIT release](https://github.com/WebAssembly/WASI/releases/tag/v0.3.0)
+archive at SHA-256 `596182ecd79311c8d010389b78b0253d54bee596254002df504ea5cf0124b894`;
+this allows offline resolution of standard WASI worlds. A 0.3.1 world needs
+the matching WIT package and still awaits its conformance gate.
+
 All profiles run the same compile-time semantic checks. Optimizations alone do
 not disable runtime safety checks. Set `runtime-checks = false` in any profile,
 including debug, to explicitly omit implicit dynamic guards:
@@ -515,7 +525,7 @@ are not yet implemented. `zeo fetch` downloads missing `.tar.gz` source archives
 and writes the lockfile. First-party `zeo` packages come from `zeo-stdlib`
 GitHub Releases: the `PACKAGE-vVERSION` tag contains
 `PACKAGE-VERSION.tar.gz`. Archives have `package.toml` and the source root at
-their top level. If the release repository is private, install GitHub CLI,
+their top level, with an optional `wit/` tree. If the release repository is private, install GitHub CLI,
 run `gh auth login` with an account that has read access, then use `zeo fetch`.
 Zeo tries the public URL first and uses `gh release download` for a private
 asset. Use `--github-repo OWNER/REPO` when the library lives in another GitHub
@@ -548,7 +558,7 @@ published payload is an error. Every manifest with dependencies requires a lock;
 The TOML lock records package source/name/version, dependency-alias edges,
 editable path relationships relative to the root package, and published payload
 SHA-256 integrity. Integrity covers relative file/directory names and bytes in
-`package.toml` and the complete source-root tree; links and external payload paths
+`package.toml`, the complete source-root tree, and an optional `wit/` tree; links and external payload paths
 are rejected. Loaded published module membership and source bytes are checked
 against that snapshot before compilation. Published packages cannot depend on
 editable paths. Dependency cycles are rejected even before loading imports.

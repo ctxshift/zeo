@@ -21,6 +21,7 @@ url = "=2.5.8"
 ureq = "=3.4.2"
 tar = "=0.4.44"
 flate2 = "=1.1.5"
+wit-parser = "=0.259.0"
 
 [profile.dev.package.sha2]
 opt-level = 3

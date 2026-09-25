@@ -8,6 +8,7 @@ pub struct Settings {
     pub atomic32: bool,
     pub platform: crate::config::Platform,
     pub world: Option<String>,
+    pub wit_identity: Option<String>,
     pub steps: u64,
     pub memory: u64,
     pub milliseconds: u64,
@@ -26,6 +27,7 @@ impl Default for Settings {
             )),
             platform: crate::config::Platform::Host,
             world: None,
+            wit_identity: None,
             steps: 100_000,
             memory: 16 * 1024 * 1024,
             milliseconds: 1000,
@@ -43,6 +45,7 @@ impl Settings {
     ) -> Result<(), String> {
         self.platform = target.effective_platform();
         self.world = target.world.clone();
+        self.wit_identity = None;
         if self.platform == crate::config::Platform::Wasm32Wasip3 {
             if explicit_pointer_bits && self.pointer_bits != 32 {
                 return Err("wasm32-wasip3 requires 32-bit pointers".into());

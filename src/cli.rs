@@ -1,7 +1,7 @@
 use crate::{
     build_steps, c, cache, check, comptime, config, diagnostics, formatter, init, metrics,
     package_fetch, packages, project, run_command, source_tools, test_runner, toolchain_env,
-    wasm_backend, wasm_toolchain,
+    wasm_backend, wasm_toolchain, wit,
 };
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -540,6 +540,10 @@ fn run() -> Result<(), diagnostics::Failure> {
             let explicit_pointer_bits = args.iter().any(|arg| arg == "--target-pointer-bits");
             let explicit_atomics = args.iter().any(|arg| arg == "--target-atomics");
             comptime.select_target(selected, explicit_pointer_bits, explicit_atomics)?;
+            if selected.kind == config::ArtifactKind::Component {
+                comptime.wit_identity =
+                    Some(wit::resolve(&graph, selected.world.as_deref().unwrap())?);
+            }
         }
         build_steps::prepare(&mut graph, cache.as_ref().unwrap())?;
         native_sources = graph.native_sources()?;
