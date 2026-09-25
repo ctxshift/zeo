@@ -111,6 +111,11 @@ dynamic child counts, and fallible executor admission are separate capabilities.
 The bootstrap compiler
 lowers this helper directly; no generic async-library ABI is implied.
 
+On Windows x64, Zeo links executables with an 8 MiB stack reserve so a bounded
+server can keep dozens of caller-owned task frames live. This reserves virtual
+address space; committed stack pages still grow on demand. Large scopes still
+consume stack, so applications should bound their worker count deliberately.
+
 [The scoped-task example](../examples/scoped_tasks.zeo) preserves an owning child
 success despite a body error and reuses the borrowed buffer after completion.
 

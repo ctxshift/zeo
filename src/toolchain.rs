@@ -588,6 +588,12 @@ impl Toolchain {
         }
         if self.msvc {
             command.args(["/link", "/INCREMENTAL:NO"]);
+            // Async task frames are caller-owned and bounded, but a server can
+            // legitimately keep many frames live in one scope. Reserve virtual
+            // stack space comparable to the usual Linux x64 process limit.
+            if self.kind == crate::config::ArtifactKind::Executable {
+                command.arg("/STACK:8388608");
+            }
             if context.is_some() {
                 command.arg(path_option(
                     "/LINKREPROFULLPATHRSP:",

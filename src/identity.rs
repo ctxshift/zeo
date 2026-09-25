@@ -12,7 +12,8 @@ const CHECKED_SEMANTIC_SCHEMA: &str = "zeo-checked-semantic-v1";
 const SOURCE_REQUEST_SCHEMA: &str = "zeo-source-request-v2";
 const NATIVE_OBJECT_BASE_SCHEMA: &str = "zeo-native-object-base-v2";
 const NATIVE_OBJECT_SCHEMA: &str = "zeo-native-object-v4";
-const NATIVE_LINK_SCHEMA: &str = "zeo-native-link-v5";
+// v6 includes the Windows executable stack-reserve change in the link recipe.
+const NATIVE_LINK_SCHEMA: &str = "zeo-native-link-v6";
 const PACKAGE_INTEGRITY_SCHEMA: &str = "zeo-package-integrity-v1";
 const PACKAGE_LOGICAL_SCHEMA: &str = "zeo-package-logical-v1";
 const GENERATED_SYMBOL_SCHEMA: &str = "zeo-generated-symbol-v1";
