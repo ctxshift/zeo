@@ -169,9 +169,31 @@ fn owner_names(
     }
 }
 
-fn record_field_type(resolved: &wit::Resolved, ty: Type) -> Result<String, String> {
+fn record_field_type(
+    resolved: &wit::Resolved,
+    ty: Type,
+    resources: &[Resource],
+) -> Result<String, String> {
     if let Type::Id(id) = ty {
         let id = canonical_type(resolved, id)?;
+        if let Some(resource) = resources.iter().find(|resource| resource.wit_id == id) {
+            return Ok(resource.name.clone());
+        }
+        if let TypeDefKind::Handle(handle) = resolved.resolve.types[id].kind {
+            let resource_id = match handle {
+                Handle::Own(id) | Handle::Borrow(id) => canonical_type(resolved, id)?,
+            };
+            let resource = resources
+                .iter()
+                .find(|resource| resource.wit_id == resource_id)
+                .ok_or("WIT resource field needs a generated binding")?;
+            if matches!(handle, Handle::Borrow(_)) {
+                return Err(
+                    "borrowed WIT resource fields need an explicit lifetime binding".into(),
+                );
+            }
+            return Ok(resource.name.clone());
+        }
         if matches!(resolved.resolve.types[id].kind, TypeDefKind::Record(_)) {
             let name = resolved.resolve.types[id]
                 .name
@@ -190,6 +212,7 @@ fn record_field_type(resolved: &wit::Resolved, ty: Type) -> Result<String, Strin
 fn record_binding(
     resolved: &wit::Resolved,
     id: wit_parser::TypeId,
+    resources: &[Resource],
 ) -> Result<Option<Record>, String> {
     let id = canonical_type(resolved, id)?;
     let definition = &resolved.resolve.types[id];
@@ -207,7 +230,7 @@ fn record_binding(
         .map(|field| {
             Ok((
                 names(&field.name)?.0,
-                record_field_type(resolved, field.ty)?,
+                record_field_type(resolved, field.ty, resources)?,
             ))
         })
         .collect::<Result<Vec<_>, String>>()
@@ -223,7 +246,7 @@ fn record_binding(
     }))
 }
 
-fn records(resolved: &wit::Resolved) -> Result<Vec<Record>, String> {
+fn records(resolved: &wit::Resolved, resources: &[Resource]) -> Result<Vec<Record>, String> {
     let world = &resolved.resolve.worlds[resolved.world_id];
     let mut records = Vec::new();
     for item in world.imports.values().chain(world.exports.values()) {
@@ -237,7 +260,7 @@ fn records(resolved: &wit::Resolved) -> Result<Vec<Record>, String> {
             WorldItem::Function(_) => Vec::new(),
         };
         for id in types {
-            if let Some(mut record) = record_binding(resolved, id)? {
+            if let Some(mut record) = record_binding(resolved, id, resources)? {
                 if let Some(existing) = records
                     .iter_mut()
                     .find(|existing: &&mut Record| existing.wit_id == record.wit_id)
@@ -260,6 +283,7 @@ fn records(resolved: &wit::Resolved) -> Result<Vec<Record>, String> {
 fn variant_binding(
     resolved: &wit::Resolved,
     id: wit_parser::TypeId,
+    resources: &[Resource],
 ) -> Result<Option<Variant>, String> {
     let id = canonical_type(resolved, id)?;
     let definition = &resolved.resolve.types[id];
@@ -278,7 +302,7 @@ fn variant_binding(
             Ok((
                 names(&case.name)?.0,
                 case.ty
-                    .map(|ty| record_field_type(resolved, ty))
+                    .map(|ty| record_field_type(resolved, ty, resources))
                     .transpose()?,
             ))
         })
@@ -294,7 +318,7 @@ fn variant_binding(
     }))
 }
 
-fn variants(resolved: &wit::Resolved) -> Result<Vec<Variant>, String> {
+fn variants(resolved: &wit::Resolved, resources: &[Resource]) -> Result<Vec<Variant>, String> {
     let world = &resolved.resolve.worlds[resolved.world_id];
     let mut variants = Vec::new();
     for item in world.imports.values().chain(world.exports.values()) {
@@ -308,7 +332,7 @@ fn variants(resolved: &wit::Resolved) -> Result<Vec<Variant>, String> {
             WorldItem::Function(_) => Vec::new(),
         };
         for id in types {
-            if let Some(mut variant) = variant_binding(resolved, id)? {
+            if let Some(mut variant) = variant_binding(resolved, id, resources)? {
                 if let Some(existing) = variants
                     .iter_mut()
                     .find(|existing: &&mut Variant| existing.wit_id == variant.wit_id)
@@ -702,11 +726,30 @@ fn generated_source(
         source.push_str("use std;\n");
     }
     for record in records {
-        source.push_str(&format!("pub repr(C) struct {} {{ ", record.name));
+        let owns_resource = record_owns_resource(record, resources);
+        source.push_str(&format!(
+            "pub {}struct {} {{ ",
+            if owns_resource { "" } else { "repr(C) " },
+            record.name
+        ));
         for (name, ty) in &record.fields {
             source.push_str(&format!("pub {name}: {ty}, "));
         }
         source.push_str("}\n");
+        if owns_resource {
+            source.push_str(&format!("repr(C) struct {} {{ ", raw_record_name(record)));
+            for (name, ty) in &record.fields {
+                source.push_str(&format!(
+                    "{name}: {}, ",
+                    if resources.iter().any(|resource| resource.name == *ty) {
+                        "i32"
+                    } else {
+                        ty
+                    }
+                ));
+            }
+            source.push_str("}\n");
+        }
     }
     for variant in variants {
         source.push_str(&format!("pub enum {} {{ ", variant.name));
@@ -749,16 +792,20 @@ fn generated_source(
             .iter()
             .enumerate()
             .map(|(index, ty)| {
-                let raw = if let Some((_, raw)) = owned_resource_result(resources, ty) {
-                    return format!("p{index}: {raw}");
-                } else if resources
-                    .iter()
-                    .any(|resource| ty == &resource.name || ty == &format!("&{}", resource.name))
-                {
-                    "i32"
-                } else {
-                    ty
-                };
+                let raw =
+                    if let Some((_, raw)) = owned_resource_result(resources, ty) {
+                        return format!("p{index}: {raw}");
+                    } else if let Some(record) = records.iter().find(|record| {
+                        record.name == *ty && record_owns_resource(record, resources)
+                    }) {
+                        return format!("p{index}: {}", raw_record_name(record));
+                    } else if resources.iter().any(|resource| {
+                        ty == &resource.name || ty == &format!("&{}", resource.name)
+                    }) {
+                        "i32"
+                    } else {
+                        ty
+                    };
                 format!("p{index}: {raw}")
             })
             .collect::<Vec<_>>()
@@ -795,6 +842,27 @@ fn generated_source(
                 source.push_str(&format!(
                     "var raw{index}: {raw}; match move p{index} {{ Result.Ok(value) => {{ const handle = value.handle; std.ownership.assume_released(move value); raw{index} = Result.Ok(handle); }} Result.Err(error) => {{ raw{index} = Result.Err(error); }} }} "
                 ));
+            } else if let Some(record) = records
+                .iter()
+                .find(|record| record.name == *ty && record_owns_resource(record, resources))
+            {
+                source.push_str(&format!(
+                    "const raw{index} = new {} {{ ",
+                    raw_record_name(record)
+                ));
+                for (field, nested) in &record.fields {
+                    source.push_str(&format!(
+                        "{field}: p{index}.{field}{}, ",
+                        if resources.iter().any(|resource| resource.name == *nested) {
+                            ".handle"
+                        } else {
+                            ""
+                        }
+                    ));
+                }
+                source.push_str(&format!(
+                    "}}; std.ownership.assume_released(move p{index}); "
+                ));
             }
         }
         let arguments = function
@@ -811,6 +879,11 @@ fn generated_source(
                     .any(|resource| format!("&{}", resource.name) == *ty)
                 {
                     format!("(*p{index}).handle")
+                } else if records
+                    .iter()
+                    .any(|record| record.name == *ty && record_owns_resource(record, resources))
+                {
+                    format!("raw{index}")
                 } else if typed_list_inner(ty).is_some() {
                     format!("move p{index}")
                 } else {
@@ -856,9 +929,9 @@ pub(crate) fn prepare(
         return Ok(None);
     }
     let resolved = wit::resolve_full(graph, world)?;
-    let records = records(&resolved)?;
-    let variants = variants(&resolved)?;
     let resources = resources(&resolved)?;
+    let records = records(&resolved, &resources)?;
+    let variants = variants(&resolved, &resources)?;
     let imports = functions(&resolved, &records, &variants, &resources, true)?;
     let exports = functions(&resolved, &records, &variants, &resources, false)?;
     let root = &graph.packages[&graph.root];
@@ -939,6 +1012,17 @@ fn resource<'a>(bindings: &'a Prepared, name: &str) -> Option<(&'a Resource, boo
             None
         }
     })
+}
+
+fn record_owns_resource(record: &Record, resources: &[Resource]) -> bool {
+    record
+        .fields
+        .iter()
+        .any(|(_, field)| resources.iter().any(|resource| field == &resource.name))
+}
+
+fn raw_record_name(record: &Record) -> String {
+    format!("{}Raw", record.name)
 }
 
 fn owned_resource_result<'a>(
@@ -1126,8 +1210,16 @@ fn zeo_parameters(
         .enumerate()
         .map(|(index, name)| {
             let raw = if raw_resource_results {
-                owned_resource_result(&bindings.resources, name)
-                    .map(|(_, raw)| raw)
+                bindings
+                    .records
+                    .iter()
+                    .find(|record| {
+                        record.name == *name && record_owns_resource(record, &bindings.resources)
+                    })
+                    .map(raw_record_name)
+                    .or_else(|| {
+                        owned_resource_result(&bindings.resources, name).map(|(_, raw)| raw)
+                    })
                     .unwrap_or_else(|| name.clone())
             } else {
                 name.clone()
@@ -1761,6 +1853,20 @@ pub(crate) fn export_adapters(
         }) else { continue; };
         let c_name = definition.key.c_name();
         zeo_values.push(check::Type::Aggregate(definition.key));
+        let owns_resource = record_owns_resource(record, &bindings.resources);
+        let raw_name = raw_record_name(record);
+        let layout_name = if owns_resource {
+            let raw = program.types.definitions.iter().find(|definition| {
+                definition.name.rsplit("::").next() == Some(raw_name.as_str())
+                    && matches!(&definition.shape, crate::aggregate::Shape::Record { file, .. } if project.sources[*file].wit_generated)
+            }).ok_or_else(|| diagnostics::Failure::from(format!("missing generated WIT record {raw_name}")))?;
+            zeo_values.push(check::Type::Aggregate(raw.key));
+            let c_raw = raw.key.c_name();
+            types.insert(raw_name, c_raw.clone());
+            c_raw
+        } else {
+            c_name.clone()
+        };
         let peers = [
             bindings
                 .imports
@@ -1786,10 +1892,11 @@ pub(crate) fn export_adapters(
                 .then_some(&record.export_c),
         ];
         for peer in peers.into_iter().flatten() {
-            assertions.push_str(&format!("_Static_assert(sizeof({c_name}) == sizeof({peer}), \"WIT record size mismatch\");\n"));
-            assertions.push_str(&format!("_Static_assert(_Alignof({c_name}) == _Alignof({peer}), \"WIT record alignment mismatch\");\n"));
+            let layout = if owns_resource { &layout_name } else { &c_name };
+            assertions.push_str(&format!("_Static_assert(sizeof({layout}) == sizeof({peer}), \"WIT record size mismatch\");\n"));
+            assertions.push_str(&format!("_Static_assert(_Alignof({layout}) == _Alignof({peer}), \"WIT record alignment mismatch\");\n"));
             for (field, _) in &record.fields {
-                assertions.push_str(&format!("_Static_assert(offsetof({c_name}, {field}) == offsetof({peer}, {field}), \"WIT record field mismatch\");\n"));
+                assertions.push_str(&format!("_Static_assert(offsetof({layout}, {field}) == offsetof({peer}, {field}), \"WIT record field mismatch\");\n"));
             }
         }
         types.insert(record.name.clone(), c_name);
