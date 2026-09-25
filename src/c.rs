@@ -332,7 +332,7 @@ pub fn emit(
         if features.memory { emitter.output.push_str(include_str!("runtime/memory.c")); }
         if features.buffer_ops { emitter.output.push_str(include_str!("runtime/buffer.c")); }
         if features.heap { emitter.output.push_str(include_str!("runtime/heap.c")); }
-        if features.text { emitter.output.push_str(include_str!("runtime/text.c")); }
+        if features.text { emitter.output.push_str(include_str!("runtime/utf8.c")); emitter.output.push_str(include_str!("runtime/text.c")); }
         emitter.task_definitions(&features, &frames).map_err(|id| project.sources[program.functions[id].file].diagnostic(crate::syntax::Diagnostic::new(program.functions[id].offset,"recursive caller-owned async frames require an explicit indirection and are not supported")))?;
         emitter.statics(&features, &members);
         let shared = project.kind == crate::config::ArtifactKind::SharedLibrary;

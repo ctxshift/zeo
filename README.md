@@ -437,7 +437,10 @@ the matching WIT package and still awaits its conformance gate.
 
 Custom worlds currently support synchronous top-level scalar functions and
 named interface functions with records of scalar fields, scalar-payload
-variants, `option<T>`, and `result<T, E>` where `T` and `E` are scalars. For
+variants, `option<T>`, and `result<T, E>` where `T` and `E` are scalars. WIT
+`string` uses borrowed Zeo `Text` inputs and owned `OwnedString<'static>`
+outputs; `list<u8>` uses borrowed `Slice<'a>` inputs and owned
+`Buffer<'static>` outputs. For
 `world hello { import add: func(a: s32, b: s32) ->
 s32; export run: func(value: s32) -> s32; }`, write:
 
@@ -455,7 +458,8 @@ locations. An imported `math` interface with `record pair` generates
 implements an exported `math` interface function. Generated variants map to
 Zeo enums; options and results use Zeo's `Option` and `Result` types. The C
 adapters convert cases explicitly and trap on invalid Zeo discriminants.
-Strings, lists, resources, and async WIT functions are still pending.
+Lists with non-byte elements, resources, and async WIT functions are still
+pending.
 
 All profiles run the same compile-time semantic checks. Optimizations alone do
 not disable runtime safety checks. Set `runtime-checks = false` in any profile,

@@ -212,8 +212,25 @@ fn value_type(
     ty: Type,
     records: &[Record],
     variants: &[Variant],
+    result: bool,
 ) -> Result<String, String> {
+    if ty == Type::String {
+        return Ok(if result {
+            "OwnedString<'static>"
+        } else {
+            "Text"
+        }
+        .into());
+    }
     if let Type::Id(id) = ty {
+        if let TypeDefKind::List(Type::U8) = &resolved.resolve.types[id].kind {
+            return Ok(if result {
+                "Buffer<'static>"
+            } else {
+                "Slice<'a>"
+            }
+            .into());
+        }
         if let Some(record) = records.iter().find(|record| record.wit_id == id) {
             return Ok(record.name.clone());
         }
@@ -247,6 +264,17 @@ fn result_parts(name: &str) -> Option<(&str, &str)> {
     name.strip_prefix("Result<")?
         .strip_suffix('>')?
         .split_once(", ")
+}
+
+fn byte_sequence(name: &str) -> bool {
+    matches!(
+        name,
+        "Text" | "OwnedString<'static>" | "Slice<'a>" | "Buffer<'static>"
+    )
+}
+
+fn sequence_is_text(name: &str) -> bool {
+    matches!(name, "Text" | "OwnedString<'static>")
 }
 
 fn wit_c_scalar(name: &str) -> &str {
@@ -290,11 +318,11 @@ fn functions(
             let parameters = function
                 .params
                 .iter()
-                .map(|parameter| value_type(resolved, parameter.ty, records, variants))
+                .map(|parameter| value_type(resolved, parameter.ty, records, variants, false))
                 .collect::<Result<Vec<_>, _>>()?;
             let result_type = function
                 .result
-                .map(|ty| value_type(resolved, ty, records, variants))
+                .map(|ty| value_type(resolved, ty, records, variants, true))
                 .transpose()?
                 .unwrap_or("void".into());
             let binder_name = format!(
@@ -306,6 +334,7 @@ fn functions(
                     || variants.iter().any(|variant| &variant.name == ty)
                     || option_inner(ty).is_some()
                     || result_parts(ty).is_some()
+                    || byte_sequence(ty)
             });
             result.push(Function {
                 wit_name: format!("{zeo_prefix}{name}"),
@@ -415,12 +444,17 @@ fn generated_source(records: &[Record], variants: &[Variant], imports: &[Functio
             .map(|index| format!("p{index}"))
             .collect::<Vec<_>>()
             .join(", ");
+        let lifetime = if function.parameters.iter().any(|ty| ty == "Slice<'a>") {
+            "<'a>"
+        } else {
+            ""
+        };
         source.push_str(&format!(
-            "extern C fn {}({parameters}) -> {};\n",
+            "extern C fn {}{lifetime}({parameters}) -> {};\n",
             function.c_name, function.result
         ));
         source.push_str(&format!(
-            "pub fn {}({parameters}) -> {} {{\n    unsafe {{ ",
+            "pub fn {}{lifetime}({parameters}) -> {} {{\n    unsafe {{ ",
             function.zeo_name, function.result
         ));
         if function.result != "void" {
@@ -519,6 +553,12 @@ fn zeo_c_type(
     types: &std::collections::BTreeMap<String, String>,
     name: &str,
 ) -> String {
+    if matches!(name, "Text" | "Slice<'a>") {
+        return "zeo_slice".into();
+    }
+    if matches!(name, "OwnedString<'static>" | "Buffer<'static>") {
+        return "zeo_buffer".into();
+    }
     if types.contains_key(name) {
         types[name].clone()
     } else {
@@ -527,6 +567,25 @@ fn zeo_c_type(
 }
 
 fn binding_c_type(bindings: &Prepared, name: &str, export: bool) -> String {
+    if byte_sequence(name) {
+        let world = bindings
+            .world
+            .split('/')
+            .next_back()
+            .unwrap()
+            .split('@')
+            .next()
+            .unwrap()
+            .replace('-', "_");
+        return format!(
+            "{world}_{}",
+            if sequence_is_text(name) {
+                "string_t"
+            } else {
+                "list_u8_t"
+            }
+        );
+    }
     if let Some(variant) = variant(bindings, name) {
         return if export {
             variant.export_c.clone()
@@ -571,7 +630,10 @@ fn binder_parameters(bindings: &Prepared, function: &Function, export: bool) -> 
             let ty = binding_c_type(bindings, name, export);
             format!(
                 "{ty}{} p{index}",
-                if record(bindings, name).is_some() || variant(bindings, name).is_some() {
+                if record(bindings, name).is_some()
+                    || variant(bindings, name).is_some()
+                    || byte_sequence(name)
+                {
                     "*"
                 } else {
                     ""
@@ -584,7 +646,8 @@ fn binder_parameters(bindings: &Prepared, function: &Function, export: bool) -> 
         parameters.push(format!("{}* err", c_type(err)));
     } else if let Some(inner) = option_inner(&function.result) {
         parameters.push(format!("{}* ret", c_type(inner)));
-    } else if record(bindings, &function.result).is_some()
+    } else if byte_sequence(&function.result)
+        || record(bindings, &function.result).is_some()
         || variant(bindings, &function.result).is_some()
     {
         parameters.push(format!(
@@ -644,6 +707,30 @@ fn variant_from_c(variant: &Variant, zeo_ty: &str, input: &str, output: &str) ->
     source
 }
 
+fn sequence_to_c(bindings: &Prepared, name: &str, input: &str, output: &str) -> String {
+    format!(
+        "  {} {output} = {{ (uint8_t*){input}.data, {input}.length }};\n",
+        binding_c_type(bindings, name, false)
+    )
+}
+
+fn sequence_from_c(input: &str, output: &str, text: bool, owned: bool) -> String {
+    let mut source = format!("  if ({input}.len && !{input}.ptr) abort();\n");
+    if text {
+        source.push_str(&format!(
+            "  if (!zeo_text_valid((zeo_slice){{{input}.ptr, {input}.len}})) abort();\n"
+        ));
+    }
+    if owned {
+        source.push_str(&format!("  zeo_buffer {output} = {{0}}; {output}.length = {input}.len; {output}.data = {input}.len ? {input}.ptr : malloc(1); if (!{output}.data) abort();\n"));
+    } else {
+        source.push_str(&format!(
+            "  zeo_slice {output} = {{{input}.ptr, {input}.len}};\n"
+        ));
+    }
+    source
+}
+
 fn import_bridge(
     bindings: &Prepared,
     types: &std::collections::BTreeMap<String, String>,
@@ -664,6 +751,14 @@ fn import_bridge(
         } else if option_inner(name).is_some() {
             source.push_str(&format!("  if (p{index}.tag > 1) abort();\n"));
             arguments.push(format!("p{index}.tag ? &p{index}.payload.v1.f0 : NULL"));
+        } else if byte_sequence(name) {
+            source.push_str(&sequence_to_c(
+                bindings,
+                name,
+                &format!("p{index}"),
+                &format!("c{index}"),
+            ));
+            arguments.push(format!("&c{index}"));
         } else if let Some(variant) = variant(bindings, name) {
             source.push_str(&variant_to_c(
                 variant,
@@ -701,6 +796,24 @@ fn import_bridge(
             arguments.join(", ")
         ));
         source.push_str(&format!("  {} result = {{0}}; if (is_some) {{ result.tag = 1; result.payload.v1.f0 = c_ret; }} return result;\n", types[&function.result]));
+    } else if byte_sequence(&function.result) {
+        source.push_str(&format!(
+            "  {} c_ret;\n",
+            binding_c_type(bindings, &function.result, false)
+        ));
+        arguments.push("&c_ret".into());
+        source.push_str(&format!(
+            "  {}({});\n",
+            function.binder_name,
+            arguments.join(", ")
+        ));
+        source.push_str(&sequence_from_c(
+            "c_ret",
+            "result",
+            sequence_is_text(&function.result),
+            true,
+        ));
+        source.push_str("  return result;\n");
     } else if let Some(variant) = variant(bindings, &function.result) {
         source.push_str(&format!("  {} c_ret;\n", variant.import_c));
         arguments.push("&c_ret".into());
@@ -758,7 +871,8 @@ fn export_bridge(
     let binder_result =
         if result_parts(&function.result).is_some() || option_inner(&function.result).is_some() {
             "bool".into()
-        } else if record(bindings, &function.result).is_some()
+        } else if byte_sequence(&function.result)
+            || record(bindings, &function.result).is_some()
             || variant(bindings, &function.result).is_some()
         {
             "void".into()
@@ -777,6 +891,14 @@ fn export_bridge(
             arguments.push(format!("z{index}"));
         } else if option_inner(name).is_some() {
             source.push_str(&format!("  {} z{index} = {{0}}; if (p{index}) {{ z{index}.tag = 1; z{index}.payload.v1.f0 = *p{index}; }}\n", types[name]));
+            arguments.push(format!("z{index}"));
+        } else if byte_sequence(name) {
+            source.push_str(&sequence_from_c(
+                &format!("(*p{index})"),
+                &format!("z{index}"),
+                sequence_is_text(name),
+                false,
+            ));
             arguments.push(format!("z{index}"));
         } else if let Some(variant) = variant(bindings, name) {
             source.push_str(&variant_from_c(
@@ -800,6 +922,18 @@ fn export_bridge(
         source.push_str(&format!("  {zeo_result} result = {symbol}({}); if (result.tag > 1) abort(); if (result.tag) *err = result.payload.v1.f0; else *ret = result.payload.v0.f0; return result.tag == 0;\n", arguments.join(", ")));
     } else if option_inner(&function.result).is_some() {
         source.push_str(&format!("  {zeo_result} result = {symbol}({}); if (result.tag > 1) abort(); if (result.tag) *ret = result.payload.v1.f0; return result.tag != 0;\n", arguments.join(", ")));
+    } else if byte_sequence(&function.result) {
+        source.push_str(&format!(
+            "  {zeo_result} result = {symbol}({});\n",
+            arguments.join(", ")
+        ));
+        if sequence_is_text(&function.result) {
+            source.push_str(
+                "  if (!zeo_text_valid((zeo_slice){result.data, result.length})) abort();\n",
+            );
+        }
+        source.push_str("  if (result.length && !result.data) abort();\n");
+        source.push_str("  ret->len = result.length; if (!result.length) { ret->ptr = NULL; zeo_release(result); } else if (!result.allocator) { ret->ptr = result.data; } else { ret->ptr = malloc(result.length); if (!ret->ptr) abort(); memcpy(ret->ptr, result.data, result.length); zeo_release(result); }\n");
     } else if let Some(variant) = variant(bindings, &function.result) {
         source.push_str(&format!(
             "  {zeo_result} result = {symbol}({});\n",
@@ -843,6 +977,9 @@ pub(crate) fn export_adapters(
         .replace('-', "_");
     let mut source =
         format!("#include \"{world_c}.h\"\n#include <string.h>\n#include <stdlib.h>\n");
+    source.push_str("typedef struct { uint8_t reserved; } zeo_heap_allocator;\ntypedef struct { uint8_t *data; uintptr_t capacity; bool used; } zeo_fixed_allocator;\ntypedef struct { zeo_fixed_allocator *allocator; uint8_t *data; uintptr_t length; } zeo_buffer;\ntypedef struct { const uint8_t *data; uintptr_t length; } zeo_slice;\n");
+    source.push_str(include_str!("runtime/buffer.c"));
+    source.push_str(include_str!("runtime/utf8.c"));
     let mut types = std::collections::BTreeMap::new();
     let mut zeo_values = Vec::new();
     let mut assertions = String::new();
@@ -928,12 +1065,13 @@ pub(crate) fn export_adapters(
                 .iter()
                 .chain([&import.result])
                 .filter(|name| {
-                    record(bindings, name).is_some()
+                    byte_sequence(name)
+                        || record(bindings, name).is_some()
                         || variant(bindings, name).is_some()
                         || option_inner(name).is_some()
                         || result_parts(name).is_some()
                 })
-                .all(|name| types.contains_key(name))
+                .all(|name| byte_sequence(name) || types.contains_key(name))
         {
             source.push_str(&import_bridge(bindings, &types, import));
         }
@@ -967,6 +1105,20 @@ pub(crate) fn export_adapters(
             .iter()
             .map(|(_, ty)| {
                 if let check::Type::Aggregate(key) = ty
+                    && let Some(definition) = program
+                        .types
+                        .definitions
+                        .iter()
+                        .find(|definition| definition.key == *key)
+                    && let crate::aggregate::Shape::Memory(kind) = definition.shape
+                {
+                    match kind {
+                        crate::memory::Kind::Text => return "Text".into(),
+                        crate::memory::Kind::Slice => return "Slice<'a>".into(),
+                        _ => {}
+                    }
+                }
+                if let check::Type::Aggregate(key) = ty
                     && let Some((name, _)) = types.iter().find(|(_, c)| *c == &key.c_name())
                 {
                     return name.clone();
@@ -975,10 +1127,24 @@ pub(crate) fn export_adapters(
             })
             .collect::<Vec<_>>();
         let result_name = if let check::Type::Aggregate(key) = function.result {
-            types
+            if let Some(definition) = program
+                .types
+                .definitions
                 .iter()
-                .find(|(_, c)| *c == &key.c_name())
-                .map_or_else(|| function.result.name(), |(name, _)| name.clone())
+                .find(|definition| definition.key == key)
+                && let crate::aggregate::Shape::Memory(kind) = definition.shape
+            {
+                match kind {
+                    crate::memory::Kind::String => "OwnedString<'static>".into(),
+                    crate::memory::Kind::Buffer => "Buffer<'static>".into(),
+                    _ => function.result.name(),
+                }
+            } else {
+                types
+                    .iter()
+                    .find(|(_, c)| *c == &key.c_name())
+                    .map_or_else(|| function.result.name(), |(name, _)| name.clone())
+            }
         } else {
             function.result.name()
         };

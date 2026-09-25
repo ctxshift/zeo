@@ -794,3 +794,162 @@ fn zeo_exports_options_results_and_variants_to_c() {
         aggregate_round_trip(false, kind);
     }
 }
+
+#[test]
+fn zeo_forwards_strings_and_byte_lists_between_independent_c_components() {
+    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+        return;
+    };
+    let Some(tools) = installed_tools() else {
+        return;
+    };
+    for kind in ["string", "list<u8>"] {
+        let trial = Trial::new();
+        let manifest = trial.0.join("package.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(
+            &manifest,
+            text.replace("wasi:cli/command@0.3.0", "demo:relay/app@0.1.0"),
+        )
+        .unwrap();
+        let interface = format!("bounce: func(value: {kind}) -> {kind};");
+        let package = format!(
+            "package demo:relay@0.1.0; interface echo {{ {interface} }} interface ops {{ {interface} }}"
+        );
+        std::fs::create_dir_all(trial.0.join("wit")).unwrap();
+        std::fs::write(
+            trial.0.join("wit/api.wit"),
+            format!("{package} world app {{ import echo; export ops; }}"),
+        )
+        .unwrap();
+        trial.source(if kind == "string" {
+            "use wit; pub fn ops_bounce(value: Text) -> OwnedString<'static> { return wit.echo_bounce(value); }"
+        } else {
+            "use wit; pub fn ops_bounce<'a>(value: Slice<'a>) -> Buffer<'static> { return wit.echo_bounce(value); }"
+        });
+        let guest = trial.build("iteration");
+        let mut peers = Vec::new();
+        for peer_name in ["provider", "consumer"] {
+            let peer = trial.0.join(peer_name);
+            let wit = peer.join("wit");
+            let generated = peer.join("generated");
+            std::fs::create_dir_all(&wit).unwrap();
+            std::fs::create_dir_all(&generated).unwrap();
+            let world = if peer_name == "provider" {
+                "export echo;"
+            } else if kind == "string" {
+                "import ops; export run: func() -> s32; export run-bad-return: func() -> s32; export run-bad-input: func() -> s32;"
+            } else {
+                "import ops; export run: func() -> s32;"
+            };
+            std::fs::write(
+                wit.join("api.wit"),
+                format!("{package} world {peer_name} {{ {world} }}"),
+            )
+            .unwrap();
+            let generation = Command::new(&tools.bindgen)
+                .arg("c")
+                .arg(&wit)
+                .arg("--world")
+                .arg(format!("demo:relay/{peer_name}@0.1.0"))
+                .arg("--out-dir")
+                .arg(&generated)
+                .output()
+                .unwrap();
+            assert!(
+                generation.status.success(),
+                "{}",
+                String::from_utf8_lossy(&generation.stderr)
+            );
+            let body = match (peer_name, kind) {
+                ("provider", "string") => {
+                    "#include \"provider.h\"\n#include <string.h>\nvoid exports_demo_relay_echo_bounce(provider_string_t *value, provider_string_t *ret) { if (value->len == 3 && memcmp(value->ptr, \"bad\", 3) == 0) { provider_string_dup_n(ret, \"\\xff\", 1); return; } provider_string_dup_n(ret, (const char*)value->ptr, value->len); }"
+                }
+                ("provider", _) => {
+                    "#include \"provider.h\"\n#include <stdlib.h>\n#include <string.h>\nvoid exports_demo_relay_echo_bounce(provider_list_u8_t *value, provider_list_u8_t *ret) { ret->len=value->len; ret->ptr=value->len ? malloc(value->len) : NULL; if(value->len) memcpy(ret->ptr,value->ptr,value->len); }"
+                }
+                ("consumer", "string") => {
+                    "#include \"consumer.h\"\n#include <string.h>\nint32_t exports_consumer_run(void) { consumer_string_t in={0}, out={0}; consumer_string_set(&in, \"\"); demo_relay_ops_bounce(&in,&out); if(out.len) return -1; consumer_string_set(&in, \"A\\xc3\\xa9\"); demo_relay_ops_bounce(&in,&out); int ok=out.len==3 && memcmp(out.ptr,\"A\\xc3\\xa9\",3)==0; consumer_string_free(&out); return ok ? 42 : -2; }\nint32_t exports_consumer_run_bad_return(void) { consumer_string_t in={0}, out={0}; consumer_string_set(&in, \"bad\"); demo_relay_ops_bounce(&in,&out); return 0; }\nint32_t exports_consumer_run_bad_input(void) { consumer_string_t in={(uint8_t*)\"\\xff\",1}, out={0}; demo_relay_ops_bounce(&in,&out); return 0; }"
+                }
+                ("consumer", _) => {
+                    "#include \"consumer.h\"\n#include <string.h>\nint32_t exports_consumer_run(void) { consumer_list_u8_t in={0}, out={0}; demo_relay_ops_bounce(&in,&out); if(out.len) return -1; uint8_t bytes[3]={0,127,255}; in.ptr=bytes; in.len=3; demo_relay_ops_bounce(&in,&out); int ok=out.len==3 && memcmp(out.ptr,bytes,3)==0; consumer_list_u8_free(&out); return ok ? 42 : -2; }"
+                }
+                _ => unreachable!(),
+            };
+            let implementation = peer.join("impl.c");
+            std::fs::write(&implementation, body).unwrap();
+            let component = peer.join("peer.wasm");
+            let compile = Command::new(&tools.sdk)
+                .args(["--target=wasm32-wasip3", "-mexec-model=reactor"])
+                .arg(&implementation)
+                .arg(generated.join(format!("{peer_name}.c")))
+                .arg(generated.join(format!("{peer_name}_component_type.o")))
+                .arg("-I")
+                .arg(&generated)
+                .arg("-o")
+                .arg(&component)
+                .output()
+                .unwrap();
+            assert!(
+                compile.status.success(),
+                "{}",
+                String::from_utf8_lossy(&compile.stderr)
+            );
+            peers.push(component);
+        }
+        let with_provider = trial.0.join("with-provider.wasm");
+        let plug = Command::new(&composer)
+            .arg("plug")
+            .arg(&guest)
+            .arg("--plug")
+            .arg(&peers[0])
+            .arg("-o")
+            .arg(&with_provider)
+            .output()
+            .unwrap();
+        assert!(
+            plug.status.success(),
+            "{}",
+            String::from_utf8_lossy(&plug.stderr)
+        );
+        let composed = trial.0.join("composed.wasm");
+        let plug = Command::new(&composer)
+            .arg("plug")
+            .arg(&peers[1])
+            .arg("--plug")
+            .arg(&with_provider)
+            .arg("-o")
+            .arg(&composed)
+            .output()
+            .unwrap();
+        assert!(
+            plug.status.success(),
+            "{}",
+            String::from_utf8_lossy(&plug.stderr)
+        );
+        let run = Command::new(&tools.runtime)
+            .args(["run", "--invoke", "run()"])
+            .arg(&composed)
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(String::from_utf8(run.stdout).unwrap().trim(), "42");
+        if kind == "string" {
+            for name in ["run-bad-return()", "run-bad-input()"] {
+                let run = Command::new(&tools.runtime)
+                    .args(["run", "--invoke", name])
+                    .arg(&composed)
+                    .output()
+                    .unwrap();
+                assert!(
+                    !run.status.success(),
+                    "{name} unexpectedly accepted malformed UTF-8"
+                );
+            }
+        }
+    }
+}
