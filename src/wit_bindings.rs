@@ -3,7 +3,7 @@
 
 use crate::{c, check, diagnostics, fingerprint, packages, project, syntax, wit};
 use std::path::{Path, PathBuf};
-use wit_parser::{FunctionKind, Type, TypeDefKind, TypeOwner, WorldItem, WorldKey};
+use wit_parser::{FunctionKind, Handle, Type, TypeDefKind, TypeOwner, WorldItem, WorldKey};
 
 #[derive(Clone)]
 struct Record {
@@ -25,6 +25,16 @@ struct Variant {
 }
 
 #[derive(Clone)]
+struct Resource {
+    name: String,
+    drop_zeo: String,
+    wit_id: wit_parser::TypeId,
+    import_c: String,
+    borrow_c: String,
+    drop_c: String,
+}
+
+#[derive(Clone)]
 struct Function {
     wit_name: String,
     zeo_name: String,
@@ -43,6 +53,7 @@ pub(crate) struct Prepared {
     source_files: Vec<(String, String)>,
     records: Vec<Record>,
     variants: Vec<Variant>,
+    resources: Vec<Resource>,
     imports: Vec<Function>,
     exports: Vec<Function>,
 }
@@ -315,11 +326,49 @@ fn variants(resolved: &wit::Resolved) -> Result<Vec<Variant>, String> {
     Ok(variants)
 }
 
+fn resources(resolved: &wit::Resolved) -> Result<Vec<Resource>, String> {
+    let world = &resolved.resolve.worlds[resolved.world_id];
+    let mut result = Vec::new();
+    for item in world.imports.values() {
+        let types: Vec<_> = match item {
+            WorldItem::Interface { id, .. } => resolved.resolve.interfaces[*id]
+                .types
+                .values()
+                .copied()
+                .collect(),
+            WorldItem::Type { id, .. } => vec![*id],
+            WorldItem::Function(_) => Vec::new(),
+        };
+        for id in types {
+            let id = canonical_type(resolved, id)?;
+            if !matches!(resolved.resolve.types[id].kind, TypeDefKind::Resource) {
+                continue;
+            }
+            let name = resolved.resolve.types[id]
+                .name
+                .as_deref()
+                .ok_or("anonymous WIT resource needs a named binding")?;
+            let (owner, prefix) = owner_names(resolved, id)?;
+            let stem = format!("{prefix}_{}", names(name)?.1);
+            result.push(Resource {
+                name: format!("{}{}", pascal(&owner)?, pascal(name)?),
+                drop_zeo: format!("{}_{}_drop", names(&owner)?.0, names(name)?.0),
+                wit_id: id,
+                import_c: format!("{prefix}_own_{}_t", names(name)?.1),
+                borrow_c: format!("{prefix}_borrow_{}_t", names(name)?.1),
+                drop_c: format!("{stem}_drop_own"),
+            });
+        }
+    }
+    Ok(result)
+}
+
 fn value_type(
     resolved: &wit::Resolved,
     ty: Type,
     records: &[Record],
     variants: &[Variant],
+    resources: &[Resource],
     result: bool,
 ) -> Result<String, String> {
     if ty == Type::String {
@@ -332,6 +381,25 @@ fn value_type(
     }
     if let Type::Id(id) = ty {
         let id = canonical_type(resolved, id)?;
+        if let TypeDefKind::Handle(handle) = resolved.resolve.types[id].kind {
+            let (resource_id, borrowed) = match handle {
+                Handle::Own(id) => (id, false),
+                Handle::Borrow(id) => (id, true),
+            };
+            let resource_id = canonical_type(resolved, resource_id)?;
+            let resource = resources
+                .iter()
+                .find(|resource| resource.wit_id == resource_id)
+                .ok_or("WIT resource needs a generated binding")?;
+            return Ok(if borrowed {
+                format!("&{}", resource.name)
+            } else {
+                resource.name.clone()
+            });
+        }
+        if let Some(resource) = resources.iter().find(|resource| resource.wit_id == id) {
+            return Ok(resource.name.clone());
+        }
         if let TypeDefKind::List(Type::U8) = &resolved.resolve.types[id].kind {
             return Ok(if result {
                 "Buffer<'static>"
@@ -353,7 +421,7 @@ fn value_type(
                     "WIT lists currently require scalar or scalar-field record elements".into(),
                 );
             }
-            let element = value_type(resolved, *inner, records, variants, false)?;
+            let element = value_type(resolved, *inner, records, variants, resources, false)?;
             if element.contains('<') {
                 return Err("nested WIT lists need a resource binding".into());
             }
@@ -366,7 +434,7 @@ fn value_type(
             return Ok(variant.name.clone());
         }
         if let TypeDefKind::Option(inner) = &resolved.resolve.types[id].kind {
-            let inner = value_type(resolved, *inner, records, variants, result)?;
+            let inner = value_type(resolved, *inner, records, variants, resources, result)?;
             if records.iter().any(|record| record.name == inner) || c_type(&inner) != "void" {
                 return Ok(format!("Option<{inner}>"));
             }
@@ -381,8 +449,8 @@ fn value_type(
             let err = result_def
                 .err
                 .ok_or("WIT result without an err value needs a unit binding")?;
-            let ok = value_type(resolved, ok, records, variants, result)?;
-            let err = value_type(resolved, err, records, variants, result)?;
+            let ok = value_type(resolved, ok, records, variants, resources, result)?;
+            let err = value_type(resolved, err, records, variants, resources, result)?;
             if [ok.as_str(), err.as_str()].into_iter().all(|name| {
                 records.iter().any(|record| record.name == name) || c_type(name) != "void"
             }) {
@@ -438,6 +506,7 @@ fn functions(
     resolved: &wit::Resolved,
     records: &[Record],
     variants: &[Variant],
+    resources: &[Resource],
     imports: bool,
 ) -> Result<Vec<Function>, String> {
     let world = &resolved.resolve.worlds[resolved.world_id];
@@ -455,22 +524,56 @@ fn functions(
                           c_prefix: &str,
                           interface: bool|
          -> Result<(), String> {
-            if function.kind != FunctionKind::Freestanding {
+            if function.kind.is_async() {
                 return Err(format!(
-                    "WIT function {} is not synchronous and freestanding",
+                    "WIT function {} needs an async task binding",
                     function.name
                 ));
             }
-            let (zeo_name, c_name) = names(name)?;
+            let (zeo_name, c_name) = match function.kind {
+                FunctionKind::Freestanding => names(name)?,
+                FunctionKind::Method(id)
+                | FunctionKind::Static(id)
+                | FunctionKind::Constructor(id) => {
+                    let id = canonical_type(resolved, id)?;
+                    let resource_name = resolved.resolve.types[id]
+                        .name
+                        .as_deref()
+                        .ok_or("WIT resource method needs a named resource")?;
+                    let resource_name = names(resource_name)?.0;
+                    let item = if matches!(function.kind, FunctionKind::Constructor(_)) {
+                        "new".to_owned()
+                    } else {
+                        names(function.item_name())?.0
+                    };
+                    let kind = match function.kind {
+                        FunctionKind::Method(_) => "method",
+                        FunctionKind::Static(_) => "static",
+                        FunctionKind::Constructor(_) => "constructor",
+                        _ => unreachable!(),
+                    };
+                    (
+                        format!("{resource_name}_{item}"),
+                        if kind == "constructor" {
+                            format!("constructor_{resource_name}")
+                        } else {
+                            format!("{kind}_{resource_name}_{item}")
+                        },
+                    )
+                }
+                _ => unreachable!(),
+            };
             let parameters = function
                 .params
                 .iter()
-                .map(|parameter| value_type(resolved, parameter.ty, records, variants, false))
+                .map(|parameter| {
+                    value_type(resolved, parameter.ty, records, variants, resources, false)
+                })
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|error| wit_error(resolved, name, error))?;
             let result_type = function
                 .result
-                .map(|ty| value_type(resolved, ty, records, variants, true))
+                .map(|ty| value_type(resolved, ty, records, variants, resources, true))
                 .transpose()
                 .map_err(|error| wit_error(resolved, name, error))?
                 .unwrap_or("void".into());
@@ -481,6 +584,9 @@ fn functions(
             let bridged = parameters.iter().chain([&result_type]).any(|ty| {
                 records.iter().any(|record| &record.name == ty)
                     || variants.iter().any(|variant| &variant.name == ty)
+                    || resources.iter().any(|resource| {
+                        ty == &resource.name || ty == &format!("&{}", resource.name)
+                    })
                     || option_inner(ty).is_some()
                     || result_parts(ty).is_some()
                     || byte_sequence(ty)
@@ -560,8 +666,16 @@ fn materialize(resolved: &wit::Resolved, directory: &Path) -> Result<(), String>
     Ok(())
 }
 
-fn generated_source(records: &[Record], variants: &[Variant], imports: &[Function]) -> String {
+fn generated_source(
+    records: &[Record],
+    variants: &[Variant],
+    resources: &[Resource],
+    imports: &[Function],
+) -> String {
     let mut source = String::from("// Generated from the selected WIT world. Do not edit.\n");
+    if !resources.is_empty() {
+        source.push_str("use std;\n");
+    }
     for record in records {
         source.push_str(&format!("pub repr(C) struct {} {{ ", record.name));
         for (name, ty) in &record.fields {
@@ -580,6 +694,20 @@ fn generated_source(records: &[Record], variants: &[Variant], imports: &[Functio
         }
         source.push_str("}\n");
     }
+    for resource in resources {
+        source.push_str(&format!(
+            "pub resource struct {} {{ handle: i32 }}\n",
+            resource.name
+        ));
+        source.push_str(&format!(
+            "extern C fn {}_zeo_drop(handle: i32) -> void;\n",
+            resource.drop_c
+        ));
+        source.push_str(&format!(
+            "pub fn {}(value: {}) -> void {{\n    const handle = value.handle;\n    unsafe {{ std.ownership.assume_released(move value); }}\n    unsafe {{ {}_zeo_drop(handle); }}\n}}\n",
+            resource.drop_zeo, resource.name, resource.drop_c
+        ));
+    }
     for function in imports {
         let parameters = function
             .parameters
@@ -588,19 +716,20 @@ fn generated_source(records: &[Record], variants: &[Variant], imports: &[Functio
             .map(|(index, ty)| format!("p{index}: {ty}"))
             .collect::<Vec<_>>()
             .join(", ");
-        let arguments = function
+        let raw_parameters = function
             .parameters
             .iter()
             .enumerate()
             .map(|(index, ty)| {
-                format!(
-                    "{}p{index}",
-                    if typed_list_inner(ty).is_some() {
-                        "move "
-                    } else {
-                        ""
-                    }
-                )
+                let raw = if resources
+                    .iter()
+                    .any(|resource| ty == &resource.name || ty == &format!("&{}", resource.name))
+                {
+                    "i32"
+                } else {
+                    ty
+                };
+                format!("p{index}: {raw}")
             })
             .collect::<Vec<_>>()
             .join(", ");
@@ -610,13 +739,58 @@ fn generated_source(records: &[Record], variants: &[Variant], imports: &[Functio
             ""
         };
         source.push_str(&format!(
-            "extern C fn {}{lifetime}({parameters}) -> {};\n",
-            function.c_name, function.result
+            "extern C fn {}{lifetime}({raw_parameters}) -> {};\n",
+            function.c_name,
+            if resources
+                .iter()
+                .any(|resource| resource.name == function.result)
+            {
+                "i32"
+            } else {
+                &function.result
+            }
         ));
         source.push_str(&format!(
             "pub fn {}{lifetime}({parameters}) -> {} {{\n    unsafe {{ ",
             function.zeo_name, function.result
         ));
+        for (index, ty) in function.parameters.iter().enumerate() {
+            if resources.iter().any(|resource| resource.name == *ty) {
+                source.push_str(&format!(
+                    "const raw{index} = p{index}.handle; std.ownership.assume_released(move p{index}); "
+                ));
+            }
+        }
+        let arguments = function
+            .parameters
+            .iter()
+            .enumerate()
+            .map(|(index, ty)| {
+                if resources.iter().any(|resource| resource.name == *ty) {
+                    format!("raw{index}")
+                } else if resources
+                    .iter()
+                    .any(|resource| format!("&{}", resource.name) == *ty)
+                {
+                    format!("(*p{index}).handle")
+                } else if typed_list_inner(ty).is_some() {
+                    format!("move p{index}")
+                } else {
+                    format!("p{index}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        if resources
+            .iter()
+            .any(|resource| resource.name == function.result)
+        {
+            source.push_str(&format!(
+                "return new {} {{ handle: {}({arguments}) }}; }}\n}}\n",
+                function.result, function.c_name
+            ));
+            continue;
+        }
         if function.result != "void" {
             source.push_str("return ");
         }
@@ -639,8 +813,9 @@ pub(crate) fn prepare(
     let resolved = wit::resolve_full(graph, world)?;
     let records = records(&resolved)?;
     let variants = variants(&resolved)?;
-    let imports = functions(&resolved, &records, &variants, true)?;
-    let exports = functions(&resolved, &records, &variants, false)?;
+    let resources = resources(&resolved)?;
+    let imports = functions(&resolved, &records, &variants, &resources, true)?;
+    let exports = functions(&resolved, &records, &variants, &resources, false)?;
     let root = &graph.packages[&graph.root];
     let directory = root.directory.join("build/.zeo-wit").join(format!(
         "{}-{}",
@@ -653,7 +828,7 @@ pub(crate) fn prepare(
     std::fs::create_dir_all(&module).map_err(|error| error.to_string())?;
     write_if_changed(
         &module.join("generated.zeo"),
-        generated_source(&records, &variants, &imports).as_bytes(),
+        generated_source(&records, &variants, &resources, &imports).as_bytes(),
     )?;
     if graph.packages[&graph.root]
         .directory
@@ -675,6 +850,7 @@ pub(crate) fn prepare(
         source_files: resolved.source_files,
         records,
         variants,
+        resources,
         imports,
         exports,
     }))
@@ -708,11 +884,26 @@ fn variant<'a>(bindings: &'a Prepared, name: &str) -> Option<&'a Variant> {
         .find(|variant| variant.name == name)
 }
 
+fn resource<'a>(bindings: &'a Prepared, name: &str) -> Option<(&'a Resource, bool)> {
+    bindings.resources.iter().find_map(|resource| {
+        if name == resource.name {
+            Some((resource, false))
+        } else if name == format!("&{}", resource.name) {
+            Some((resource, true))
+        } else {
+            None
+        }
+    })
+}
+
 fn zeo_c_type(
-    _bindings: &Prepared,
+    bindings: &Prepared,
     types: &std::collections::BTreeMap<String, String>,
     name: &str,
 ) -> String {
+    if resource(bindings, name).is_some() {
+        return "int32_t".into();
+    }
     if matches!(name, "Text" | "Slice<'a>") {
         return "zeo_slice".into();
     }
@@ -727,6 +918,16 @@ fn zeo_c_type(
 }
 
 fn binding_c_type(bindings: &Prepared, name: &str, export: bool) -> String {
+    if let Some((resource, borrowed)) = resource(bindings, name) {
+        if export {
+            return "void".into();
+        }
+        return if borrowed {
+            resource.borrow_c.clone()
+        } else {
+            resource.import_c.clone()
+        };
+    }
     if let Some(inner) = typed_list_inner(name) {
         if let Some(record) = record(bindings, inner) {
             let peer = if export {
@@ -982,7 +1183,15 @@ fn import_bridge(
     let mut arguments = Vec::new();
     let mut cleanup = String::new();
     for (index, name) in function.parameters.iter().enumerate() {
-        if result_parts(name).is_some() {
+        if let Some((resource, borrowed)) = resource(bindings, name) {
+            let ty = if borrowed {
+                &resource.borrow_c
+            } else {
+                &resource.import_c
+            };
+            source.push_str(&format!("  {ty} c{index} = {{p{index}}};\n"));
+            arguments.push(format!("c{index}"));
+        } else if result_parts(name).is_some() {
             source.push_str(&format!("  if (p{index}.tag > 1) abort();\n"));
             source.push_str(&format!(
                 "  {} c{index} = {{0}}; c{index}.is_err = p{index}.tag == 1;\n",
@@ -1041,7 +1250,14 @@ fn import_bridge(
             arguments.push(format!("p{index}"));
         }
     }
-    if let Some((ok, err)) = result_parts(&function.result) {
+    if let Some((resource, _)) = resource(bindings, &function.result) {
+        source.push_str(&format!(
+            "  {} result = {}({});\n  return result.__handle;\n",
+            resource.import_c,
+            function.binder_name,
+            arguments.join(", ")
+        ));
+    } else if let Some((ok, err)) = result_parts(&function.result) {
         source.push_str(&format!(
             "  {} c_ok; {} c_err;\n",
             binding_c_type(bindings, ok, false),
@@ -1382,6 +1598,12 @@ pub(crate) fn export_adapters(
     source.push_str("typedef struct { uint8_t reserved; } zeo_heap_allocator;\ntypedef struct { uint8_t *data; uintptr_t capacity; bool used; } zeo_fixed_allocator;\ntypedef struct { zeo_fixed_allocator *allocator; uint8_t *data; uintptr_t length; } zeo_buffer;\ntypedef struct { const uint8_t *data; uintptr_t length; } zeo_slice;\n");
     source.push_str(include_str!("runtime/buffer.c"));
     source.push_str(include_str!("runtime/utf8.c"));
+    for resource in &bindings.resources {
+        source.push_str(&format!(
+            "void {}_zeo_drop(int32_t handle) {{ {}(({}){{handle}}); }}\n",
+            resource.drop_c, resource.drop_c, resource.import_c
+        ));
+    }
     let mut types = std::collections::BTreeMap::new();
     let mut zeo_values = Vec::new();
     let mut assertions = String::new();
@@ -1484,12 +1706,17 @@ pub(crate) fn export_adapters(
                 .filter(|name| {
                     typed_list_inner(name).is_some()
                         || byte_sequence(name)
+                        || resource(bindings, name).is_some()
                         || record(bindings, name).is_some()
                         || variant(bindings, name).is_some()
                         || option_inner(name).is_some()
                         || result_parts(name).is_some()
                 })
-                .all(|name| byte_sequence(name) || types.contains_key(name))
+                .all(|name| {
+                    byte_sequence(name)
+                        || resource(bindings, name).is_some()
+                        || types.contains_key(name)
+                })
         {
             source.push_str(&import_bridge(bindings, &types, import));
         }

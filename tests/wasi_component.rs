@@ -896,6 +896,154 @@ fn independent_c_component_exchanges_values_with_zeo() {
     assert_eq!(String::from_utf8(run.stdout).unwrap().trim(), "42");
 }
 
+#[test]
+fn imported_wit_resource_preserves_ownership_and_borrows() {
+    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+        eprintln!("set ZEO_WAC for cross-component resource tests");
+        return;
+    };
+    let Some(tools) = installed_tools() else {
+        return;
+    };
+    let trial = Trial::new();
+    let manifest = trial.0.join("package.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        text.replace("wasi:cli/command@0.3.0", "demo:resourceprobe/app@0.1.0"),
+    )
+    .unwrap();
+    let interface = r#"interface handles {
+        resource file { constructor(id: u32); read: func() -> u32; }
+        take: func(file: file) -> u32;
+        drops: func() -> u32;
+    }"#;
+    let package = format!("package demo:resourceprobe@0.1.0; {interface}");
+    std::fs::create_dir_all(trial.0.join("wit")).unwrap();
+    std::fs::write(
+        trial.0.join("wit/app.wit"),
+        format!("{package} world app {{ import handles; export run: func() -> u32; }}"),
+    )
+    .unwrap();
+    trial.source(
+        "use wit; pub fn run() -> u32 { const first = wit.handles_file_new(21); const read = wit.handles_file_read(&first); const taken = wit.handles_take(move first); const second = wit.handles_file_new(7); wit.handles_file_drop(move second); return read + taken + wit.handles_drops() * 100; }",
+    );
+    let guest = trial.build("iteration");
+    let peer = trial.0.join("provider");
+    let peer_wit = peer.join("wit");
+    let generated = peer.join("generated");
+    std::fs::create_dir_all(&peer_wit).unwrap();
+    std::fs::create_dir_all(&generated).unwrap();
+    std::fs::write(
+        peer_wit.join("provider.wit"),
+        format!("{package} world provider {{ export handles; }}"),
+    )
+    .unwrap();
+    let binding = Command::new(&tools.bindgen)
+        .arg("c")
+        .arg(&peer_wit)
+        .args(["--world", "provider", "--out-dir"])
+        .arg(&generated)
+        .output()
+        .unwrap();
+    assert!(
+        binding.status.success(),
+        "{}",
+        String::from_utf8_lossy(&binding.stderr)
+    );
+    std::fs::write(
+        peer.join("provider.c"),
+        r#"#include "provider.h"
+#include <stdlib.h>
+struct exports_demo_resourceprobe_handles_file_t { uint32_t id; };
+static uint32_t drop_count;
+exports_demo_resourceprobe_handles_own_file_t exports_demo_resourceprobe_handles_constructor_file(uint32_t id) {
+    exports_demo_resourceprobe_handles_file_t *file = malloc(sizeof(*file));
+    if (!file) abort();
+    file->id = id;
+    return exports_demo_resourceprobe_handles_file_new(file);
+}
+uint32_t exports_demo_resourceprobe_handles_method_file_read(exports_demo_resourceprobe_handles_borrow_file_t file) { return file->id; }
+uint32_t exports_demo_resourceprobe_handles_take(exports_demo_resourceprobe_handles_own_file_t file) {
+    uint32_t id = exports_demo_resourceprobe_handles_file_rep(file)->id;
+    exports_demo_resourceprobe_handles_file_drop_own(file);
+    return id;
+}
+uint32_t exports_demo_resourceprobe_handles_drops(void) { return drop_count; }
+void exports_demo_resourceprobe_handles_file_destructor(exports_demo_resourceprobe_handles_file_t *file) { ++drop_count; free(file); }
+"#,
+    )
+    .unwrap();
+    let provider = peer.join("provider.wasm");
+    let compiled = Command::new(&tools.sdk)
+        .args(["--target=wasm32-wasip3", "-mexec-model=reactor"])
+        .arg("-I")
+        .arg(&generated)
+        .arg(peer.join("provider.c"))
+        .arg(generated.join("provider.c"))
+        .arg(generated.join("provider_component_type.o"))
+        .arg("-o")
+        .arg(&provider)
+        .output()
+        .unwrap();
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let composed = trial.0.join("composed.wasm");
+    let plug = Command::new(composer)
+        .arg("plug")
+        .arg(&guest)
+        .arg("--plug")
+        .arg(&provider)
+        .arg("-o")
+        .arg(&composed)
+        .output()
+        .unwrap();
+    assert!(
+        plug.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plug.stderr)
+    );
+    let run = Command::new(&tools.runtime)
+        .args(["run", "--invoke", "run()"])
+        .arg(&composed)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "242");
+
+    trial.source("use wit; pub fn run() -> u32 { const file = new wit.HandlesFile { handle: 1 }; wit.handles_file_drop(move file); return 0; }");
+    let forge = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&trial.0)
+        .args(["check", "package.toml", "--target", "app"])
+        .output()
+        .unwrap();
+    assert!(!forge.status.success());
+    assert!(
+        String::from_utf8_lossy(&forge.stderr).contains("field is not visible"),
+        "{}",
+        String::from_utf8_lossy(&forge.stderr)
+    );
+    trial.source("use wit; pub fn run() -> u32 { const file = wit.handles_file_new(21); const borrowed = &file; wit.handles_file_drop(move file); return wit.handles_file_read(borrowed); }");
+    let escape = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&trial.0)
+        .args(["check", "package.toml", "--target", "app"])
+        .output()
+        .unwrap();
+    assert!(!escape.status.success());
+    assert!(
+        String::from_utf8_lossy(&escape.stderr).contains("access conflicts with a live borrow"),
+        "{}",
+        String::from_utf8_lossy(&escape.stderr)
+    );
+}
+
 fn record_round_trip(zeo_imports: bool) {
     let Some(composer) = std::env::var_os("ZEO_WAC") else {
         return;
