@@ -1,7 +1,7 @@
 use crate::{
     build_steps, c, cache, check, comptime, config, diagnostics, formatter, init, metrics,
     package_fetch, packages, project, run_command, source_tools, test_runner, toolchain_env,
-    wasm_toolchain,
+    wasm_backend, wasm_toolchain,
 };
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -540,9 +540,6 @@ fn run() -> Result<(), diagnostics::Failure> {
             let explicit_pointer_bits = args.iter().any(|arg| arg == "--target-pointer-bits");
             let explicit_atomics = args.iter().any(|arg| arg == "--target-atomics");
             comptime.select_target(selected, explicit_pointer_bits, explicit_atomics)?;
-            if selected.kind == config::ArtifactKind::Component {
-                return Err("WASI component output is not implemented yet; the target and world were validated, but the wasm32-wasip3 backend is required".into());
-            }
         }
         build_steps::prepare(&mut graph, cache.as_ref().unwrap())?;
         native_sources = graph.native_sources()?;
@@ -698,6 +695,21 @@ fn run() -> Result<(), diagnostics::Failure> {
             .ok_or_else(|| format!("missing checked C unit {identity}"))
     };
     let cache = cache.unwrap();
+    if project.kind == config::ArtifactKind::Component {
+        if !native_sources.is_empty() || !native_assets.is_empty() || !link_inputs.is_empty() {
+            return Err("WASI components cannot link native host C sources, libraries, or --link-input files; use a wasm32-wasip3 backend for each dependency".into());
+        }
+        wasm_backend::build(
+            &generated,
+            output,
+            &profile,
+            project.settings.world.as_deref().unwrap(),
+            &cache,
+            &regenerate,
+        )?;
+        cache.explain_summary(output);
+        return Ok(());
+    }
     let native_work = if native_sources.is_empty() {
         None
     } else {

@@ -40,6 +40,7 @@ mod test_runner;
 mod text;
 mod toolchain;
 mod toolchain_env;
+mod wasm_backend;
 mod wasm_toolchain;
 
 use std::path::PathBuf;
@@ -52,7 +53,7 @@ pub fn manifest_parser_id() -> String {
     config::manifest_parser_id()
 }
 
-struct Scratch(PathBuf);
+struct Scratch(pub(crate) PathBuf);
 
 impl Drop for Scratch {
     fn drop(&mut self) {

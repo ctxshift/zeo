@@ -414,9 +414,12 @@ releases, run `zeo setup wasm --sdk-dir DIR --runtime FILE --validator FILE`;
 all three paths are required and their hashes are recorded. Build and run
 commands never download tools implicitly.
 
-`zeo build --platform wasm32-wasip3` validates the selection and currently
-reports that component code generation is pending; a successful WebAssembly
-artifact is not yet available.
+`zeo build --platform wasm32-wasip3` compiles a `wasi:cli/command@0.3.0`
+target to `build/app.wasm` by default. Zeo checks the component encoding,
+validates it with wasm-tools, and verifies the Preview 3 command export before
+publishing the artifact. The current backend accepts a synchronous integer
+`fn main() -> i32` without native assets. Floating point, threads, other WIT
+worlds, and the 0.3.1 feature set remain separate implementation steps.
 
 All profiles run the same compile-time semantic checks. Optimizations alone do
 not disable runtime safety checks. Set `runtime-checks = false` in any profile,
