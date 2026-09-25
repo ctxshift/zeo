@@ -96,6 +96,107 @@ fn installed_tools() -> Option<InstalledTools> {
 }
 
 #[test]
+fn wasi_host_drives_async_export_callback() {
+    let Some(tools) = installed_tools() else {
+        return;
+    };
+    let trial = Trial::new();
+    let wit = trial.0.join("wit");
+    let generated = trial.0.join("generated");
+    std::fs::create_dir_all(&wit).unwrap();
+    std::fs::create_dir_all(&generated).unwrap();
+    std::fs::write(
+        wit.join("app.wit"),
+        "package demo:asynctest@0.1.0; world app { export run: async func() -> s32; }",
+    )
+    .unwrap();
+    let bindings = Command::new(&tools.bindgen)
+        .arg("c")
+        .arg(&wit)
+        .args(["--world", "app", "--out-dir"])
+        .arg(&generated)
+        .output()
+        .unwrap();
+    assert!(
+        bindings.status.success(),
+        "{}",
+        String::from_utf8_lossy(&bindings.stderr)
+    );
+    std::fs::write(
+        trial.0.join("async.c"),
+        r#"#include "app.h"
+#include <wasi/__generated_wasip3.h>
+#include <stdlib.h>
+
+static app_waitable_set_t set;
+static wasip3_subtask_t timer;
+
+app_callback_code_t exports_app_run(void) {
+    set = app_waitable_set_new();
+    wasip3_subtask_status_t status = monotonic_clock_wait_for(1000000);
+    if (WASIP3_SUBTASK_STATE(status) == WASIP3_SUBTASK_RETURNED) {
+        app_waitable_set_drop(set);
+        exports_app_run_return(42);
+        return APP_CALLBACK_CODE_EXIT;
+    }
+    if (WASIP3_SUBTASK_STATE(status) != WASIP3_SUBTASK_STARTED) abort();
+    timer = WASIP3_SUBTASK_HANDLE(status);
+    app_waitable_join(timer, set);
+    return APP_CALLBACK_CODE_WAIT(set);
+}
+
+app_callback_code_t exports_app_run_callback(app_event_t *event) {
+    if (event->event != APP_EVENT_SUBTASK || event->waitable != timer) abort();
+    app_subtask_drop(timer);
+    app_waitable_set_drop(set);
+    exports_app_run_return(42);
+    return APP_CALLBACK_CODE_EXIT;
+}
+"#,
+    )
+    .unwrap();
+    let artifact = trial.0.join("async.wasm");
+    let linked = Command::new(&tools.sdk)
+        .current_dir(&trial.0)
+        .args(["--target=wasm32-wasip3", "-std=c17", "-mexec-model=reactor"])
+        .arg("-I")
+        .arg(&generated)
+        .arg(trial.0.join("async.c"))
+        .arg(generated.join("app.c"))
+        .arg(generated.join("app_component_type.o"))
+        .arg("-o")
+        .arg(&artifact)
+        .output()
+        .unwrap();
+    assert!(
+        linked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&linked.stderr)
+    );
+    let validated = Command::new(&tools.validator)
+        .arg("validate")
+        .arg(&artifact)
+        .output()
+        .unwrap();
+    assert!(
+        validated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&validated.stderr)
+    );
+    let run = Command::new(&tools.runtime)
+        .args(["run", "--invoke", "run()"])
+        .arg(&artifact)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42");
+}
+
+#[test]
 fn named_wasi_tests_run_in_separate_components_with_source_diagnostics() {
     let Some(_) = installed_tools() else {
         return;
