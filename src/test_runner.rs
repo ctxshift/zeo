@@ -123,9 +123,13 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
             .iter()
             .filter(|(name, selected)| !selected.is_integration_test(name))
             .collect();
-        let unit_target = target
-            .as_deref()
-            .or_else(|| (ordinary.len() == 1).then_some(ordinary[0].0.as_str()));
+        let unit_target = target.as_deref().or_else(|| {
+            if ordinary.len() == 1 {
+                Some(ordinary[0].0.as_str())
+            } else {
+                None
+            }
+        });
         if unit_target.is_none()
             && ordinary
                 .iter()

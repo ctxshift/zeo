@@ -94,6 +94,34 @@ impl Drop for Trial {
 }
 
 #[test]
+fn packages_with_only_integration_targets_still_run_unit_tests() {
+    let trial = Trial::new();
+    let manifest = trial.0.join("package.toml");
+    let source = std::fs::read_to_string(&manifest).unwrap();
+    fixture_write(
+        &manifest,
+        source.replace(
+            "[targets.app]\nkind = \"executable\"\nroot-module = \"app\"\n\n",
+            "",
+        ),
+    )
+    .unwrap();
+    fixture_write(
+        trial.0.join("src/app/main.zeo"),
+        "test \"orphan unit\" { try testing.expect(true); }\n",
+    )
+    .unwrap();
+    let result = trial.run(&["test", "--filter", "orphan unit"]);
+    assert!(
+        result.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed; 0 failed"));
+}
+
+#[test]
 fn documented_layout_fixture_builds_and_runs() {
     let trial = Trial::new();
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/test_layout");
