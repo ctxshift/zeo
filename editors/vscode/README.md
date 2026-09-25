@@ -122,6 +122,12 @@ overrides are ignored. Its `--version` must match `zeoServerVersion` in this
 extension's manifest; missing or incompatible binaries produce an output-log
 message and leave highlighting available. Other platforms remain unsupported
 until their native package and editor tests pass.
+The version check does not distinguish two development builds that both report
+`0.2.0`. Compare `zeo-lsp --build-info` with `zeo --build-info`: matching
+manifest parser IDs confirm both binaries understand the same manifest fields.
+After compiler source changes, run `npm run package` here and reinstall the
+generated VSIX to refresh the bundled server. Restart the Zeo language server
+after installation.
 
 To preview changes without installing, run from the repository root:
 

@@ -165,7 +165,12 @@ See [benchmark instructions](benchmarks/README.md) for `mise run bench`.
 ## Build and run
 
 `zeo --help` lists the available commands; `zeo COMMAND --help` shows command
-options, and `zeo --version` identifies the compiler release.
+options, and `zeo --version` identifies the compiler release. If two local
+binaries report the same version but handle a manifest differently, run
+`zeo --build-info` (or `zeo-lsp --build-info`) to compare their manifest parser
+IDs and executable paths. Rebuild the local release binaries with
+`cargo build --locked --release --bin zeo --bin zeo-lsp`; rebuild and reinstall
+the VSIX for editor changes.
 
 `zeo check package.toml` typechecks every manifest target without a C compiler
 or an executable output. `--target NAME` checks one target. `zeo lint
@@ -471,6 +476,9 @@ omit targets. Source names and versions must match their requested coordinates.
 Packages can declare `minimum-compiler-version = "0.2.0"` under `[package]`.
 Zeo checks this version floor before loading package source, so the compiler
 and library can release independently.
+The version floor cannot distinguish two development builds with the same
+package version. An unknown manifest field may mean a misspelling or a stale
+binary; the diagnostic points to `--build-info` for that check.
 Versions currently require exact `major.minor.patch` values; version ranges
 are not yet implemented. `zeo fetch` downloads missing `.tar.gz` source archives
 and writes the lockfile. First-party `zeo` packages come from `zeo-stdlib`

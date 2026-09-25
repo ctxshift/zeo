@@ -152,7 +152,7 @@ fn semantic_navigation_uses_current_buffers_and_real_definitions() {
 #[test]
 fn core_module_same_file_navigation_and_call_help() {
     let project = Project::new();
-    project.write("package.toml", "manifest-version = 1\n[package]\nname = 'zeo-core'\nversion = '0.1.0'\nsource-root = 'src'\nnamespace = 'core'\n[targets.test_core]\nkind = 'executable'\nroot-module = 'tests.core'\nintegration-test = true\n");
+    project.write("package.toml", &format!("manifest-version = 1\n[package]\nname = 'zeo-core'\nversion = '0.1.0'\nsource-root = 'src'\nnamespace = 'core'\nminimum-compiler-version = '{}'\n[targets.test_core]\nkind = 'executable'\nroot-module = 'tests.core'\nintegration-test = true\n", env!("CARGO_PKG_VERSION")));
     project.write("src/testing/testing.zeo", "pub fn expect(value: bool) -> Result<void, i32> { if !value { return Result.Err(1); } return Result.Ok; }");
     let source = "use core;\npub fn is_digit(byte: u8) -> bool { return byte >= b'0' && byte <= b'9'; }\ntest \"digit\" { try core.testing.expect(is_digit(b'7')); }\n";
     project.write("src/ascii/ascii.zeo", source);

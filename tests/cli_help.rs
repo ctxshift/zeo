@@ -23,6 +23,27 @@ fn lists_current_commands_and_version() {
         String::from_utf8(version.stdout).unwrap().trim(),
         format!("zeo {}", env!("CARGO_PKG_VERSION"))
     );
+    let compiler = run(&["--build-info"]);
+    assert!(compiler.status.success());
+    let server = Command::new(env!("CARGO_BIN_EXE_zeo-lsp"))
+        .arg("--build-info")
+        .output()
+        .unwrap();
+    assert!(server.status.success());
+    let compiler = String::from_utf8(compiler.stdout).unwrap();
+    let server = String::from_utf8(server.stdout).unwrap();
+    let parser = compiler
+        .lines()
+        .find(|line| line.starts_with("manifest parser: "))
+        .unwrap();
+    assert_eq!(
+        server
+            .lines()
+            .find(|line| line.starts_with("manifest parser: ")),
+        Some(parser)
+    );
+    assert!(compiler.contains("executable: "));
+    assert!(server.contains("executable: "));
 }
 
 #[test]

@@ -46,7 +46,7 @@ Commands:
   lock MANIFEST         Resolve a package dependency lockfile
   fetch MANIFEST        Install source archives and write package.lock
 
-Use 'zeo COMMAND --help' for command options. 'zeo --version' prints the compiler version.";
+Use 'zeo COMMAND --help' for command options. 'zeo --version' prints the compiler version; 'zeo --build-info' identifies the binary and manifest parser.";
 
 fn command_help(command: &str) -> &'static str {
     match command {
@@ -232,6 +232,17 @@ fn run() -> Result<(), diagnostics::Failure> {
         }
         Some("--version" | "-V" | "version") if args.len() == 1 => {
             println!("zeo {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Some("--build-info") if args.len() == 1 => {
+            println!("zeo {}", env!("CARGO_PKG_VERSION"));
+            println!("manifest parser: {}", config::manifest_parser_id());
+            println!(
+                "executable: {}",
+                std::env::current_exe()
+                    .map_err(|error| error.to_string())?
+                    .display()
+            );
             return Ok(());
         }
         Some(

@@ -47,6 +47,10 @@ pub fn cli_main() {
     cli::main();
 }
 
+pub fn manifest_parser_id() -> String {
+    config::manifest_parser_id()
+}
+
 struct Scratch(PathBuf);
 
 impl Drop for Scratch {

@@ -151,8 +151,15 @@ impl Manifest {
     pub fn load(path: &Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut manifest: Self = toml::from_str(&text).map_err(|e| {
-            crate::syntax::Diagnostic::new(e.span().map_or(0, |s| s.start), e.message())
-                .render(path, &text)
+            let mut report = crate::syntax::Diagnostic::new(
+                e.span().map_or(0, |s| s.start),
+                e.message(),
+            )
+            .render(path, &text);
+            if e.message().contains("unknown field") {
+                report.push_str("\nCheck the field spelling. If this manifest uses a newer Zeo feature, this compiler binary may be stale even when its version matches. Run `zeo --build-info` to identify it, then rebuild or reinstall Zeo and the VS Code extension.");
+            }
+            report
         })?;
         manifest
             .validate()
@@ -174,7 +181,7 @@ impl Manifest {
             let actual = version_numbers(env!("CARGO_PKG_VERSION")).unwrap();
             if actual < minimum {
                 return Err(format!(
-                    "package '{}' requires Zeo compiler {required} or newer (current {})",
+                    "package '{}' requires Zeo compiler {required} or newer (current {}); run `zeo --build-info` to identify this binary, then update Zeo",
                     self.package.name,
                     env!("CARGO_PKG_VERSION")
                 ));
@@ -360,6 +367,10 @@ impl Manifest {
     }
 }
 
+pub(crate) fn manifest_parser_id() -> String {
+    crate::fingerprint::bytes(include_bytes!("config.rs"))[..12].to_owned()
+}
+
 pub(crate) fn version_numbers(version: &str) -> Option<[u64; 3]> {
     let parts: Vec<_> = version.split('.').collect();
     if parts.len() != 3
@@ -445,6 +456,12 @@ mod compatibility_tests {
                 .unwrap()
                 .contains("requires Zeo compiler 999.0.0")
         );
+        assert!(
+            Manifest::load(&path)
+                .err()
+                .unwrap()
+                .contains("--build-info")
+        );
         std::fs::write(
             &path,
             format!("{base}minimum-compiler-version = 'latest'\n"),
@@ -455,6 +472,13 @@ mod compatibility_tests {
                 .err()
                 .unwrap()
                 .contains("exact major.minor.patch")
+        );
+        std::fs::write(&path, format!("{base}future-field = true\n")).unwrap();
+        let error = Manifest::load(&path).err().unwrap();
+        assert!(error.contains("unknown field `future-field`"), "{error}");
+        assert!(
+            error.contains("may be stale even when its version matches"),
+            "{error}"
         );
         drop(cleanup);
     }
