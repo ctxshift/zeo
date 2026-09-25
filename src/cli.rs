@@ -548,8 +548,10 @@ fn run() -> Result<(), diagnostics::Failure> {
             }
         }
         build_steps::prepare(&mut graph, cache.as_ref().unwrap())?;
-        native_sources = graph.native_sources()?;
-        native_assets = graph.native_assets()?;
+        let selected_platform =
+            selected.map_or(config::Platform::Host, |target| target.effective_platform());
+        native_sources = graph.native_sources(selected_platform)?;
+        native_assets = graph.native_assets(selected_platform)?;
         prepared = Some(cache.as_ref().unwrap().project(
             match &test_module {
                 Some(module) => project::Input::TestModule(&graph, module),
@@ -706,11 +708,14 @@ fn run() -> Result<(), diagnostics::Failure> {
     };
     let cache = cache.unwrap();
     if project.kind == config::ArtifactKind::Component {
-        if !native_sources.is_empty() || !native_assets.is_empty() || !link_inputs.is_empty() {
-            return Err("WASI components cannot link native host C sources, libraries, or --link-input files; use a wasm32-wasip3 backend for each dependency".into());
+        if !native_assets.is_empty() || !link_inputs.is_empty() {
+            return Err("WASI components cannot link host libraries or --link-input files; use wasi-sources for target C shims".into());
         }
         wasm_backend::build(
-            &generated,
+            wasm_backend::Sources {
+                generated: &generated,
+                native: &native_sources,
+            },
             output,
             &profile,
             project.settings.world.as_deref().unwrap(),

@@ -81,7 +81,10 @@ impl Graph {
         ordered
     }
 
-    pub fn native_assets(&self) -> Result<Vec<PathBuf>, String> {
+    pub fn native_assets(&self, platform: crate::config::Platform) -> Result<Vec<PathBuf>, String> {
+        if platform == crate::config::Platform::Wasm32Wasip3 {
+            return Ok(Vec::new());
+        }
         let mut inputs = Vec::new();
         for package in self.link_order() {
             if package.manifest.native_assets.is_empty() {
@@ -139,10 +142,27 @@ impl Graph {
         Ok(inputs)
     }
 
-    pub fn native_sources(&self) -> Result<Vec<NativeSource>, String> {
+    pub fn native_sources(
+        &self,
+        platform: crate::config::Platform,
+    ) -> Result<Vec<NativeSource>, String> {
         let mut sources = Vec::new();
         for package in self.packages.values() {
-            if package.manifest.native_sources.is_empty() {
+            let selected = if platform == crate::config::Platform::Wasm32Wasip3 {
+                &package.manifest.wasi_sources
+            } else {
+                &package.manifest.native_sources
+            };
+            if selected.is_empty() {
+                if platform == crate::config::Platform::Wasm32Wasip3
+                    && (!package.manifest.native_sources.is_empty()
+                        || !package.manifest.native_assets.is_empty())
+                {
+                    return Err(format!(
+                        "package '{}' has host native code but no wasi-sources backend for wasm32-wasip3",
+                        package.manifest.package.name
+                    ));
+                }
                 continue;
             }
             let payload = if let Some(payload) = &package.payload {
@@ -151,7 +171,7 @@ impl Graph {
                 content_payload(&package.directory, &package.manifest)?
             };
             let input_hash = identity::package_integrity(&payload);
-            for source in &package.manifest.native_sources {
+            for source in selected {
                 let path = package
                     .directory
                     .join(source)

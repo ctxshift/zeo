@@ -1,4 +1,4 @@
-use crate::{Scratch, c, cache, config, wasm_toolchain, wit_bindings};
+use crate::{Scratch, c, cache, config, packages, wasm_toolchain, wit_bindings};
 use std::path::Path;
 use std::process::Command;
 
@@ -17,8 +17,13 @@ fn run(command: &mut Command, label: &str) -> Result<std::process::Output, Strin
     Ok(output)
 }
 
+pub(crate) struct Sources<'a> {
+    pub generated: &'a [c::Unit],
+    pub native: &'a [packages::NativeSource],
+}
+
 pub(crate) fn build(
-    units: &[c::Unit],
+    sources: Sources<'_>,
     output: &Path,
     profile: &config::Profile,
     world: &str,
@@ -31,7 +36,7 @@ pub(crate) fn build(
             "selected WIT world {world} has no generated bindings"
         ));
     }
-    if units.iter().any(|unit| unit.threads) {
+    if sources.generated.iter().any(|unit| unit.threads) {
         return Err(
             "WASI components do not support native threads; use target-aware task APIs".into(),
         );
@@ -54,7 +59,7 @@ pub(crate) fn build(
         _ => return Err("unsupported WASI build profile".into()),
     };
     let mut objects = Vec::new();
-    for (index, unit) in units.iter().enumerate() {
+    for (index, unit) in sources.generated.iter().enumerate() {
         let code = if unit.code.is_empty() {
             regenerate(&unit.identity)?
         } else {
@@ -78,6 +83,25 @@ pub(crate) fn build(
             command.arg("-g");
         }
         run(&mut command, "C compilation")?;
+        objects.push(object);
+    }
+    for (index, source) in sources.native.iter().enumerate() {
+        let object = directory.join(format!("native-{index}.o"));
+        let mut command = Command::new(&tools.sdk.path);
+        command
+            .arg("--target=wasm32-wasip3")
+            .arg("-std=c17")
+            .arg("-fno-fast-math")
+            .arg("-ffp-contract=off")
+            .arg(optimization)
+            .arg("-c")
+            .arg(&source.path)
+            .arg("-o")
+            .arg(&object);
+        if profile.debug_info {
+            command.arg("-g");
+        }
+        run(&mut command, "package C compilation")?;
         objects.push(object);
     }
     if let Some((bindings, adapters)) = bindings {

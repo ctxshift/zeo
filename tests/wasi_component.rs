@@ -214,6 +214,60 @@ fn named_wasi_tests_run_in_separate_components_with_source_diagnostics() {
 }
 
 #[test]
+fn component_packages_select_only_wasi_c_sources() {
+    let Some(tools) = installed_tools() else {
+        return;
+    };
+    let trial = Trial::new();
+    std::fs::create_dir_all(trial.0.join("src/native")).unwrap();
+    std::fs::write(
+        trial.0.join("src/native/host.c"),
+        "#error host source selected for WASI\n",
+    )
+    .unwrap();
+    std::fs::write(
+        trial.0.join("src/native/guest.c"),
+        "int fixture_wasi_package_backend(void) { return 3; }\n",
+    )
+    .unwrap();
+    for (host, archive) in [("windows-x64", "fake.lib"), ("linux-x64", "fake.a")] {
+        let directory = trial.0.join("src/native/assets").join(host);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join(archive), b"not a real host archive").unwrap();
+    }
+    trial.source("extern C fn fixture_wasi_package_backend() -> i32;\nfn main() -> i32 { unsafe { const value = fixture_wasi_package_backend(); if value != 3 { return 1; } } return 0; }\n");
+    let manifest = std::fs::read_to_string(trial.0.join("package.toml")).unwrap();
+    std::fs::write(
+        trial.0.join("package.toml"),
+        format!("native-sources = ['src/native/host.c']\nwasi-sources = ['src/native/guest.c']\n{manifest}\n[native-assets.windows-x64]\nlink-inputs = ['src/native/assets/windows-x64/fake.lib']\n[native-assets.linux-x64]\nlink-inputs = ['src/native/assets/linux-x64/fake.a']\n"),
+    ).unwrap();
+    let artifact = trial.build("iteration");
+    let ran = Command::new(&tools.runtime)
+        .arg(&artifact)
+        .output()
+        .unwrap();
+    assert!(
+        ran.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+
+    let manifest = std::fs::read_to_string(trial.0.join("package.toml")).unwrap();
+    std::fs::write(
+        trial.0.join("package.toml"),
+        manifest.replace("wasi-sources = ['src/native/guest.c']\n", ""),
+    )
+    .unwrap();
+    let missing = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&trial.0)
+        .args(["build", "--profile", "iteration"])
+        .output()
+        .unwrap();
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("no wasi-sources backend"));
+}
+
+#[test]
 fn builds_and_runs_a_preview_three_command_component() {
     let Some(tools) = installed_tools() else {
         return;
@@ -508,7 +562,7 @@ fn wasm_target_rejects_host_ffi_and_shared_atomics_before_linking() {
     for (source, expected) in [
         (
             "extern C fn answer() -> i32; fn main() -> i32 { return 0; }",
-            "raw C import/export declarations are unavailable",
+            "raw C declarations on wasm32-wasip3 require package-local wasi-sources",
         ),
         (
             "use std; static VALUE: AtomicI32 = std.atomic.i32(42); fn main() -> i32 { return std.atomic.load(&VALUE); }",

@@ -20,6 +20,8 @@ pub struct Manifest {
     #[serde(default)]
     pub native_sources: Vec<PathBuf>,
     #[serde(default)]
+    pub wasi_sources: Vec<PathBuf>,
+    #[serde(default)]
     pub native_assets: BTreeMap<String, NativeAssets>,
 }
 
@@ -232,17 +234,23 @@ impl Manifest {
                 "invalid or conflicting package namespace '{namespace}'"
             ));
         }
-        let mut native_sources = std::collections::BTreeSet::new();
-        for source in &self.native_sources {
-            relative_path(source).map_err(|_| "native sources must be relative package paths")?;
-            if source.extension().is_none_or(|extension| extension != "c") {
-                return Err("native sources must use .c filenames".into());
-            }
-            if !source.starts_with(&self.package.source_root) {
-                return Err("native sources must be within source-root".into());
-            }
-            if !native_sources.insert(source) {
-                return Err("duplicate native source".into());
+        for (label, sources) in [
+            ("native-sources", &self.native_sources),
+            ("wasi-sources", &self.wasi_sources),
+        ] {
+            let mut seen = std::collections::BTreeSet::new();
+            for source in sources {
+                relative_path(source)
+                    .map_err(|_| format!("{label} must be relative package paths"))?;
+                if source.extension().is_none_or(|extension| extension != "c") {
+                    return Err(format!("{label} must use .c filenames"));
+                }
+                if !source.starts_with(&self.package.source_root) {
+                    return Err(format!("{label} must be within source-root"));
+                }
+                if !seen.insert(source) {
+                    return Err(format!("duplicate {label} entry"));
+                }
             }
         }
         for (host, assets) in &self.native_assets {

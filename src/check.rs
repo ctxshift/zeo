@@ -467,10 +467,11 @@ fn check_expanded_collect(
             if project.settings.platform == crate::config::Platform::Wasm32Wasip3
                 && function.boundary.is_some()
                 && !source.wit_generated
+                && !source.wasi_shim
             {
                 return Err(Diagnostic::new(
                     function.name.offset,
-                    "raw C import/export declarations are unavailable on wasm32-wasip3; use a WIT interface",
+                    "raw C declarations on wasm32-wasip3 require package-local wasi-sources; use a WIT interface for component imports and exports",
                 ));
             }
             let previous = local.insert((file, function.name.text.clone()), (file, function.name.offset));
