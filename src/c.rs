@@ -318,7 +318,7 @@ pub fn emit(
         let frame_ids: Vec<_> = features.frames.iter().copied().collect();
         let input = unit_input(&frame_ids).expect("checked frame ids");
         crate::metrics::count("c_units_emitted", 1);
-        let mut emitter = Emitter { output: String::from("#include <stdbool.h>\n#include <stdint.h>\n#include <limits.h>\n_Static_assert(INT_MAX >= INT32_MAX, \"host requires at least 32-bit int\");\n"), next: 0, program, mapping: String::new(), runtime_checks, task_state: None };
+        let mut emitter = Emitter { output: String::from("#include <stdbool.h>\n#include <stdint.h>\n#include <limits.h>\n#include <string.h>\n_Static_assert(INT_MAX >= INT32_MAX, \"host requires at least 32-bit int\");\n"), next: 0, program, mapping: String::new(), runtime_checks, task_state: None };
         emitter.output.push_str(&crate::arithmetic::integer::helpers(runtime_checks));
         if features.indices {
             emitter.line(&format!("_Static_assert(sizeof(uintptr_t) * CHAR_BIT == {}, \"unsupported C target index width: selected Zeo and C target must agree\");", project.settings.pointer_bits));

@@ -28,6 +28,14 @@ borrow. To form a smaller `Text`, validate the resulting bytes with
 `text.validate`; a range that starts or ends inside a multibyte scalar fails
 UTF-8 validation rather than becoming malformed Text.
 
+`mem.subslice_mut(value, start, length)` forms a mutable checked slice with the
+same bounds rule. `mem.copy(destination, source)` copies all source bytes into
+a `SliceMut`, panicking if the destination is too small. It handles overlapping
+slices like `memmove` and performs the copy without a Zeo byte loop.
+`unsafe { mem.raw_slice(source) }` exposes an immutable slice's address to a C
+boundary. The caller must keep the slice's owner alive until native code stops
+using that address and must not write through the resulting pointer.
+
 `TextError` has `InvalidUtf8`, `EmbeddedZero`, and `OutOfMemory` variants.
 Validation can return `InvalidUtf8`. Copying can return `OutOfMemory`. C-string
 conversion first rejects embedded zero with `EmbeddedZero`, then checks capacity

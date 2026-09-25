@@ -54,11 +54,11 @@ impl Checker<'_> {
             | "allocate_heap_or_panic"
             | "resize"
             | "raw_write"
-            | "subslice" => 3,
-            "allocate_uninit" | "allocate_uninit_or_panic" | "raw_read" => 2,
-            "fixed" | "end" | "release" | "slice" | "slice_mut" | "len" | "raw" | "assume_init" => {
-                1
-            }
+            | "subslice"
+            | "subslice_mut" => 3,
+            "allocate_uninit" | "allocate_uninit_or_panic" | "raw_read" | "copy" => 2,
+            "fixed" | "end" | "release" | "slice" | "slice_mut" | "len" | "raw" | "raw_slice"
+            | "assume_init" => 1,
             "heap" => 0,
             _ => return Err(Diagnostic::new(token.offset, "unknown memory operation")),
         };
@@ -68,7 +68,9 @@ impl Checker<'_> {
                 "wrong number of memory operation arguments",
             ));
         }
-        if matches!(name, "raw_read" | "raw_write" | "assume_init") && self.unsafe_depth == 0 {
+        if matches!(name, "raw_read" | "raw_write" | "raw_slice" | "assume_init")
+            && self.unsafe_depth == 0
+        {
             return Err(Diagnostic::new(
                 token.offset,
                 "raw access and initialization assertions require an unsafe block and a valid storage contract",
@@ -162,18 +164,24 @@ impl Checker<'_> {
                         .memory(if mutable { Kind::SliceMut } else { Kind::Slice }),
                 )
             }
-            "subslice" => {
+            "subslice" | "subslice_mut" => {
                 let source = self.expression(&arguments[0])?;
-                if self.types.memory_kind(source.ty) != Some(Kind::Slice) {
+                let mutable = name == "subslice_mut";
+                let expected = if mutable { Kind::SliceMut } else { Kind::Slice };
+                if self.types.memory_kind(source.ty) != Some(expected) {
                     return Err(Diagnostic::new(
                         token.offset,
-                        "mem.subslice requires an immutable checked Slice",
+                        if mutable {
+                            "mem.subslice_mut requires SliceMut"
+                        } else {
+                            "mem.subslice requires an immutable checked Slice"
+                        },
                     ));
                 }
                 values.push(source);
                 values.push(self.memory_number(&arguments[1], "usize")?);
                 values.push(self.memory_number(&arguments[2], "usize")?);
-                (Op::Subslice, self.types.memory(Kind::Slice))
+                (Op::Subslice, self.types.memory(expected))
             }
             "len" => {
                 let place = self.read_place(&arguments[0], false)?;
@@ -188,6 +196,21 @@ impl Checker<'_> {
                 }
                 values.push(place);
                 (Op::Length, index_type(self.project.settings.pointer_bits))
+            }
+            "copy" => {
+                let destination = self.expression(&arguments[0])?;
+                let source = self.expression(&arguments[1])?;
+                if self.types.memory_kind(destination.ty) != Some(Kind::SliceMut)
+                    || self.types.memory_kind(source.ty) != Some(Kind::Slice)
+                {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        "mem.copy requires SliceMut and Slice",
+                    ));
+                }
+                values.push(destination);
+                values.push(source);
+                (Op::Copy, Type::Void)
             }
             "raw" => {
                 let value = self.expression(&arguments[0])?;
@@ -209,6 +232,17 @@ impl Checker<'_> {
                 }
                 values.push(value);
                 (Op::Raw, self.types.memory(Kind::RawPointer))
+            }
+            "raw_slice" => {
+                let value = self.expression(&arguments[0])?;
+                if self.types.memory_kind(value.ty) != Some(Kind::Slice) {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        "mem.raw_slice requires Slice",
+                    ));
+                }
+                values.push(value);
+                (Op::RawSlice, self.types.memory(Kind::RawPointer))
             }
             "raw_read" | "raw_write" => {
                 let value = self.expression(&arguments[0])?;

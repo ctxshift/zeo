@@ -82,6 +82,47 @@ impl Workspace {
 }
 
 #[test]
+fn copies_checked_slices_into_mutable_subslices() {
+    let workspace = Workspace::new();
+    let source = workspace.source(
+        r#"
+use std;
+fn main() -> i32 {
+    var allocator = std.mem.heap();
+    var input = std.mem.allocate_heap_or_panic(&allocator, 3, 0);
+    var output = std.mem.allocate_heap_or_panic(&allocator, 6, 0);
+    { const bytes = std.mem.slice_mut(&mut input); bytes[0] = 40; bytes[1] = 1; bytes[2] = 1; }
+    std.mem.copy(std.mem.subslice_mut(std.mem.slice_mut(&mut output), 2, 3), std.mem.slice(&input));
+    const view = std.mem.slice(&output);
+    const result = std.num.assert_exact(i32, view[2])
+        + std.num.assert_exact(i32, view[3])
+        + std.num.assert_exact(i32, view[4]);
+    std.mem.release(move output);
+    std.mem.release(move input);
+    std.mem.end(move allocator);
+    return result;
+}
+"#,
+    );
+    let executable = workspace
+        .0
+        .join(format!("program{}", std::env::consts::EXE_SUFFIX));
+    let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .arg("build")
+        .arg(source)
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(Command::new(executable).status().unwrap().code(), Some(42));
+}
+
+#[test]
 fn reborrows_exclusive_slices_for_sequential_helpers() {
     let workspace = Workspace::new();
     let source = workspace.source(
@@ -176,6 +217,10 @@ fn rejects_invalid_memory_lifetimes_and_raw_access() {
         ),
         (
             "const raw = std.mem.raw(&mut buffer); std.mem.raw_write(raw, 0, 42); std.mem.release(move buffer);",
+            "unsafe block",
+        ),
+        (
+            "const bytes = std.mem.slice(&buffer); const raw = std.mem.raw_slice(bytes); std.mem.release(move buffer);",
             "unsafe block",
         ),
         (

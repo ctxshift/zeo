@@ -117,7 +117,16 @@ impl Emitter<'_> {
                 )
             }
             Op::Length => self.temporary(ty, &format!("{first}.length")),
+            Op::Copy => {
+                self.line(&format!("if ({}.length > {first}.length) zeo_memory_panic(\"Zeo panic: copy destination too small\\n\");", values[1]));
+                self.line(&format!(
+                    "if ({}.length) memmove({first}.data, {}.data, {}.length);",
+                    values[1], values[1], values[1]
+                ));
+                String::new()
+            }
             Op::Raw => self.temporary(ty, &format!("{first}->data")),
+            Op::RawSlice => self.temporary(ty, &format!("(uint8_t *){first}.data")),
             Op::RawRead => self.temporary(ty, &format!("{first}[{}]", values[1])),
             Op::RawWrite => {
                 self.line(&format!("{first}[{}] = {};", values[1], values[2]));
