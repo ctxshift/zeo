@@ -99,6 +99,15 @@ name the selected world and the command or manifest field that fixes it.
   future carrying the final result. The API must surface read/write failure,
   cancellation, and resource release even after partial data transfer. The
   component is not allowed to drop a terminal outcome silently.
+- **The host parks async work.** An async WIT export returns a Component Model
+  `WAIT(waitable-set)` callback code when its Zeo task is pending. The host
+  invokes the generated callback when a joined waitable completes; Zeo then
+  resumes the affected task frames. Applications use `await` and structured
+  scopes without writing `task.poll`/`reactor.wait` loops. The guest needs a
+  small event-to-task adapter, but must not spin or run an application-owned
+  pump. A direct C fixture compiled with the pinned wasi-sdk 34 and
+  wit-bindgen 0.62.0, then invoked under Wasmtime 49.0.1, returned from a
+  one-shot clock using this `WAIT`/callback path on Windows.
 - **The portable library is genuinely portable.** Core algorithms should
   compile for wasm32 after validating their native C helpers. Hosted `std`
   and `http` need WASI-specific backends and availability checks. Their current
