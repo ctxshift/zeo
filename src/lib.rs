@@ -9,6 +9,7 @@ mod cancellation;
 mod check;
 mod cli;
 mod closures;
+mod component_inspect;
 mod comptime;
 mod config;
 mod constants;

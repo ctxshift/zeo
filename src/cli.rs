@@ -1,7 +1,7 @@
 use crate::{
-    build_steps, c, cache, check, comptime, config, diagnostics, formatter, init, metrics,
-    package_fetch, packages, project, run_command, source_tools, test_runner, toolchain_env,
-    wasm_backend, wasm_toolchain, wit, wit_bindings,
+    build_steps, c, cache, check, component_inspect, comptime, config, diagnostics, formatter,
+    init, metrics, package_fetch, packages, project, run_command, source_tools, test_runner,
+    toolchain_env, wasm_backend, wasm_toolchain, wit, wit_bindings,
 };
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -44,6 +44,7 @@ Commands:
   env powershell        Print a current-shell x64 MSVC setup command
   setup wasm            Install pinned WASI component tools once
   doctor wasm           Verify installed WASI component tools
+  component inspect     Show a built component's WIT imports, exports, and identity
   build [SOURCE]       Check, compile, and link a source or manifest target
   emit-c SOURCE -o OUT  Check and emit generated C without native compilation
   lock MANIFEST         Resolve a package dependency lockfile
@@ -79,6 +80,9 @@ fn command_help(command: &str) -> &'static str {
         }
         "doctor" => {
             "zeo doctor wasm\n\nVerify the installed WASI toolchain receipt, tool versions, hashes, and wasm32-wasip3 sysroot without network access."
+        }
+        "component" => {
+            "zeo component inspect [COMPONENT.wasm|MANIFEST] [--target NAME] [--world WIT_WORLD]\n\nValidate an existing component and show its SHA-256 identity, selected world, required host imports, and exports. With a manifest, inspect its default build artifact and check the selected target's WIT world and WASI package backends. Run `zeo build` first."
         }
         "build" => {
             "zeo build [SOURCE_OR_MANIFEST] [-o OUTPUT] [OPTIONS]\n\nWithout a source, use package.toml in the current directory. Select the sole ordinary target, or the sole executable when the package also has library targets. The default output is build/TARGET (with the platform suffix), and the default profile is iteration. Use --target when multiple apps exist; --platform verifies the selected manifest platform. Generated C, native objects, link records, and reusable images live in .zeo-cache beside OUTPUT; --cache-dir overrides that location. --explain prints reuse and artifact details.\n\nOptions: --target NAME, --platform host|wasm32-wasip3, --profile debug|iteration|shipping, --runtime-checks on|off, --cache-dir DIR, --package-cache DIR, --locked, --kind KIND, --link-input FILE, --explain, --timings, --diagnostic-format=json.\n\nExample: zeo build"
@@ -257,14 +261,14 @@ fn run() -> Result<(), diagnostics::Failure> {
         }
         Some(
             command @ ("init" | "lock" | "fetch" | "build" | "emit-c" | "check" | "lint" | "fmt"
-            | "test" | "run" | "env" | "setup" | "doctor"),
+            | "test" | "run" | "env" | "setup" | "doctor" | "component"),
         ) if args.len() == 2 && (args[1] == "--help" || args[1] == "-h") => {
             println!("{}", command_help(command));
             return Ok(());
         }
         Some(
             "init" | "lock" | "fetch" | "build" | "emit-c" | "check" | "lint" | "fmt" | "test"
-            | "run" | "env" | "setup" | "doctor",
+            | "run" | "env" | "setup" | "doctor" | "component",
         ) => {}
         Some(command) => {
             return Err(format!("unknown command '{command}'; run 'zeo --help'").into());
@@ -273,6 +277,9 @@ fn run() -> Result<(), diagnostics::Failure> {
     }
     if args.first().is_some_and(|arg| arg == "init") {
         return init::run(&args[1..]).map_err(Into::into);
+    }
+    if args.first().is_some_and(|arg| arg == "component") {
+        return component_inspect::run(&args[1..]).map_err(Into::into);
     }
     if args.first().is_some_and(|arg| arg == "fmt") {
         return formatter::run(&args[1..]);

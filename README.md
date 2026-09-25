@@ -441,6 +441,12 @@ inherited by default. The pinned Wasmtime CLI can inherit the whole network
 with `--allow-net all`; it cannot enforce a per-domain grant, so Zeo rejects
 domain values with an explanation. Build and check never grant host access.
 Run `zeo doctor wasm` if the pinned runtime is missing or its receipt changed.
+After building, `zeo component inspect` validates `build/app.wasm` against the
+manifest's selected WIT world and prints its SHA-256 identity, required host
+imports, and exports. `zeo component inspect path/to/app.wasm --world
+wasi:cli/command@0.3.0` inspects a standalone artifact. A mismatched world,
+prerelease WIT version, or package without a WASI backend gets an actionable
+error before deployment.
 
 Project-owned WIT lives in `wit/*.wit`; dependent WIT packages can be placed
 in `wit/deps/*.wit`, `wit/deps/NAME/*.wit`, or the `wit/` tree of a locked Zeo
@@ -452,13 +458,15 @@ archive at SHA-256 `596182ecd79311c8d010389b78b0253d54bee596254002df504ea5cf0124
 this allows offline resolution of standard WASI worlds. A 0.3.1 world needs
 the matching WIT package and still awaits its conformance gate.
 
-Custom worlds currently support synchronous top-level scalar functions and
-named interface functions with records of scalar fields, scalar-payload
-variants, `option<T>`, and `result<T, E>` where `T` and `E` are scalars. WIT
+Custom worlds currently support synchronous top-level and named interface
+functions with scalars, records, variants, options, and results. Records can
+contain records, and record values can appear in variant payloads and
+options/results. WIT
 `string` uses borrowed Zeo `Text` inputs and owned `OwnedString<'static>`
 outputs; `list<u8>` uses borrowed `Slice<'a>` inputs and owned
-`Buffer<'static>` outputs. Other scalar and scalar-field record lists use
-`VectorStorage<T>` and explicitly copy elements at the component boundary.
+`Buffer<'static>` outputs. Scalar and record lists, including records with
+nested record fields, use `VectorStorage<T>` and explicitly copy elements at
+the component boundary. Unsupported combinations report their WIT source.
 For `world hello { import add: func(a: s32, b: s32) ->
 s32; export run: func(value: s32) -> s32; }`, write:
 

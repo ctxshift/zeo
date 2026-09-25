@@ -265,6 +265,15 @@ fn component_packages_select_only_wasi_c_sources() {
         .unwrap();
     assert!(!missing.status.success());
     assert!(String::from_utf8_lossy(&missing.stderr).contains("no wasi-sources backend"));
+    let inspection = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&trial.0)
+        .args(["component", "inspect"])
+        .output()
+        .unwrap();
+    assert!(!inspection.status.success());
+    let message = String::from_utf8_lossy(&inspection.stderr);
+    assert!(message.contains("no wasi-sources backend"), "{message}");
+    assert!(message.contains("add a wasi-sources backend"), "{message}");
 }
 
 #[test]
@@ -1007,6 +1016,104 @@ fn world_type_aliases_round_trip_with_an_independent_c_component() {
         String::from_utf8_lossy(&invalid.stderr)
     );
     assert!(String::from_utf8_lossy(&invalid.stderr).contains("invalid variant discriminant"));
+}
+
+#[test]
+fn component_inspection_reports_host_imports_and_world_mismatches() {
+    let Some(_) = installed_tools() else {
+        return;
+    };
+    let trial = Trial::new();
+    let built = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&trial.0)
+        .arg("build")
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let inspected = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&trial.0)
+        .args(["component", "inspect"])
+        .output()
+        .unwrap();
+    assert!(
+        inspected.status.success(),
+        "{}",
+        String::from_utf8_lossy(&inspected.stderr)
+    );
+    let report = String::from_utf8(inspected.stdout).unwrap();
+    assert!(report.contains("world: wasi:cli/command@0.3.0"), "{report}");
+    assert!(report.contains("sha256: "), "{report}");
+    assert!(report.contains("imports (host requirements):"), "{report}");
+    assert!(report.contains("wasi:cli/run@0.3.0"), "{report}");
+    let artifact = trial.0.join("build/app.wasm");
+    let mismatch = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .args(["component", "inspect"])
+        .arg(&artifact)
+        .args(["--world", "wasi:cli/command@0.3.1"])
+        .output()
+        .unwrap();
+    assert!(!mismatch.status.success());
+    assert!(
+        String::from_utf8_lossy(&mismatch.stderr).contains("does not export wasi:cli/run@0.3.1")
+    );
+    let prerelease = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .args(["component", "inspect"])
+        .arg(&artifact)
+        .args(["--world", "wasi:cli/command@0.3.0-rc.1"])
+        .output()
+        .unwrap();
+    assert!(!prerelease.status.success());
+    assert!(String::from_utf8_lossy(&prerelease.stderr).contains("prerelease WIT version"));
+
+    let custom = Trial::new();
+    let manifest = custom.0.join("package.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        text.replace("wasi:cli/command@0.3.0", "demo:inspect/app@0.1.0"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(custom.0.join("wit")).unwrap();
+    std::fs::write(custom.0.join("wit/api.wit"), "package demo:inspect@0.1.0; world app { export answer: func() -> s32; } world other { export different: func() -> s32; }").unwrap();
+    custom.source("pub fn answer() -> i32 { return 42; }");
+    let built = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&custom.0)
+        .arg("build")
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let inspected = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&custom.0)
+        .args(["component", "inspect"])
+        .output()
+        .unwrap();
+    assert!(
+        inspected.status.success(),
+        "{}",
+        String::from_utf8_lossy(&inspected.stderr)
+    );
+    assert!(String::from_utf8_lossy(&inspected.stdout).contains("answer:"));
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        text.replace("demo:inspect/app@0.1.0", "demo:inspect/other@0.1.0"),
+    )
+    .unwrap();
+    let wrong_world = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&custom.0)
+        .args(["component", "inspect"])
+        .output()
+        .unwrap();
+    assert!(!wrong_world.status.success());
+    assert!(String::from_utf8_lossy(&wrong_world.stderr).contains("missing WIT export different:"));
 }
 
 #[test]
