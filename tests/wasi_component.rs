@@ -975,6 +975,7 @@ fn imported_wit_resource_preserves_ownership_and_borrows() {
         resource file { constructor(id: u32); read: func() -> u32; }
         take: func(file: file) -> u32;
         open: func(id: u32) -> result<file, u32>;
+        inspect: func(value: result<file, u32>) -> u32;
         drops: func() -> u32;
     }"#;
     let package = format!("package demo:resourceprobe@0.1.0; {interface}");
@@ -985,7 +986,7 @@ fn imported_wit_resource_preserves_ownership_and_borrows() {
     )
     .unwrap();
     trial.source(
-        "use wit; pub fn run() -> u32 { const first = wit.handles_file_new(21); const read = wit.handles_file_read(&first); const taken = wit.handles_take(move first); const second = wit.handles_file_new(7); wit.handles_file_drop(move second); var opened: u32 = 0; match wit.handles_open(9) { Result.Ok(file) => { opened = wit.handles_file_read(&file); wit.handles_file_drop(move file); } Result.Err(error) => { return error; } } match wit.handles_open(0) { Result.Ok(file) => { wit.handles_file_drop(move file); return 900; } Result.Err(error) => { if error != 7 { return 901; } } } return read + taken + opened + wit.handles_drops() * 100; }",
+        "use wit; pub fn run() -> u32 { const first = wit.handles_file_new(21); const read = wit.handles_file_read(&first); const taken = wit.handles_take(move first); const second = wit.handles_file_new(7); wit.handles_file_drop(move second); var opened: u32 = 0; match wit.handles_open(9) { Result.Ok(file) => { opened = wit.handles_file_read(&file); wit.handles_file_drop(move file); } Result.Err(error) => { return error; } } match wit.handles_open(0) { Result.Ok(file) => { wit.handles_file_drop(move file); return 900; } Result.Err(error) => { if error != 7 { return 901; } } } const inspected = wit.handles_inspect(Result.Ok(wit.handles_file_new(11))); const failed = wit.handles_inspect(Result.Err(7)); return read + taken + opened + inspected + failed + wit.handles_drops() * 100; }",
     );
     let guest = trial.build("iteration");
     let peer = trial.0.join("provider");
@@ -1032,6 +1033,12 @@ uint32_t exports_demo_resourceprobe_handles_method_file_read(exports_demo_resour
 uint32_t exports_demo_resourceprobe_handles_take(exports_demo_resourceprobe_handles_own_file_t file) {
     uint32_t id = exports_demo_resourceprobe_handles_file_rep(file)->id;
     exports_demo_resourceprobe_handles_file_drop_own(file);
+    return id;
+}
+uint32_t exports_demo_resourceprobe_handles_inspect(exports_demo_resourceprobe_handles_result_own_file_u32_t *value) {
+    if (value->is_err) return value->val.err;
+    uint32_t id = exports_demo_resourceprobe_handles_file_rep(value->val.ok)->id;
+    exports_demo_resourceprobe_handles_file_drop_own(value->val.ok);
     return id;
 }
 uint32_t exports_demo_resourceprobe_handles_drops(void) { return drop_count; }
@@ -1081,7 +1088,7 @@ void exports_demo_resourceprobe_handles_file_destructor(exports_demo_resourcepro
         "{}",
         String::from_utf8_lossy(&run.stderr)
     );
-    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "351");
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "469");
 
     trial.source("use wit; pub fn run() -> u32 { const file = new wit.HandlesFile { handle: 1 }; wit.handles_file_drop(move file); return 0; }");
     let forge = Command::new(env!("CARGO_BIN_EXE_zeo"))
@@ -1134,10 +1141,10 @@ fn exports_owned_wit_resource_and_borrowed_method() {
     std::fs::create_dir_all(trial.0.join("wit")).unwrap();
     std::fs::write(
         trial.0.join("wit/app.wit"),
-        "package demo:resourceexport@0.1.0; interface handles { resource file { constructor(id: u32); read: func() -> u32; } take: func(file: file) -> u32; } world app { export handles; export drops: func() -> u32; }",
+        "package demo:resourceexport@0.1.0; interface handles { resource file { constructor(id: u32); read: func() -> u32; } take: func(file: file) -> u32; open: func(id: u32) -> result<file, u32>; receive: func(value: result<file, u32>) -> u32; } world app { export handles; export drops: func() -> u32; }",
     )
     .unwrap();
-    trial.source("use std; extern C fn resource_drop_record(id: u32) -> void; extern C fn resource_drop_count() -> u32; pub resource struct HandlesFile { id: u32 } pub fn handles_file_new(id: u32) -> HandlesFile { return new HandlesFile { id: id }; } pub fn handles_file_read(file: &HandlesFile) -> u32 { return (*file).id; } pub fn handles_take(file: HandlesFile) -> u32 { const id = file.id; handles_file_destructor(move file); return id; } pub fn handles_file_destructor(file: HandlesFile) -> void { const id = file.id; unsafe { std.ownership.assume_released(move file); resource_drop_record(id); } } pub fn drops() -> u32 { unsafe { return resource_drop_count(); } }");
+    trial.source("use std; extern C fn resource_drop_record(id: u32) -> void; extern C fn resource_drop_count() -> u32; pub resource struct HandlesFile { id: u32 } pub fn handles_file_new(id: u32) -> HandlesFile { return new HandlesFile { id: id }; } pub fn handles_file_read(file: &HandlesFile) -> u32 { return (*file).id; } pub fn handles_take(file: HandlesFile) -> u32 { const id = file.id; handles_file_destructor(move file); return id; } pub fn handles_open(id: u32) -> Result<HandlesFile, u32> { if id == 0 { return Result.Err(7); } return Result.Ok(handles_file_new(id)); } pub fn handles_receive(value: Result<HandlesFile, u32>) -> u32 { match move value { Result.Ok(file) => { const id = file.id; handles_file_destructor(move file); return id; } Result.Err(error) => { return error; } } } pub fn handles_file_destructor(file: HandlesFile) -> void { const id = file.id; unsafe { std.ownership.assume_released(move file); resource_drop_record(id); } } pub fn drops() -> u32 { unsafe { return resource_drop_count(); } }");
     let artifact = trial.build("iteration");
     let inspection = Command::new(&tools.validator)
         .args(["component", "wit"])
@@ -1159,7 +1166,7 @@ fn exports_owned_wit_resource_and_borrowed_method() {
     std::fs::create_dir_all(&generated).unwrap();
     std::fs::write(
         peer_wit.join("app.wit"),
-        "package demo:resourceexport@0.1.0; interface handles { resource file { constructor(id: u32); read: func() -> u32; } take: func(file: file) -> u32; } world consumer { import handles; import drops: func() -> u32; export run: func() -> u32; }",
+        "package demo:resourceexport@0.1.0; interface handles { resource file { constructor(id: u32); read: func() -> u32; } take: func(file: file) -> u32; open: func(id: u32) -> result<file, u32>; receive: func(value: result<file, u32>) -> u32; } world consumer { import handles; import drops: func() -> u32; export run: func() -> u32; }",
     )
     .unwrap();
     let binding = Command::new(&tools.bindgen)
@@ -1176,7 +1183,7 @@ fn exports_owned_wit_resource_and_borrowed_method() {
     );
     std::fs::write(
         peer.join("consumer.c"),
-        "#include \"consumer.h\"\nuint32_t exports_consumer_run(void) { demo_resourceexport_handles_own_file_t file = demo_resourceexport_handles_constructor_file(42); demo_resourceexport_handles_borrow_file_t borrow = demo_resourceexport_handles_borrow_file(file); uint32_t read = demo_resourceexport_handles_method_file_read(borrow); demo_resourceexport_handles_file_drop_own(file); demo_resourceexport_handles_own_file_t second = demo_resourceexport_handles_constructor_file(42); uint32_t taken = demo_resourceexport_handles_take(second); return read + taken + consumer_drops() * 100; }\n",
+        "#include \"consumer.h\"\nuint32_t exports_consumer_run(void) { demo_resourceexport_handles_own_file_t file = demo_resourceexport_handles_constructor_file(42); demo_resourceexport_handles_borrow_file_t borrow = demo_resourceexport_handles_borrow_file(file); uint32_t read = demo_resourceexport_handles_method_file_read(borrow); demo_resourceexport_handles_file_drop_own(file); demo_resourceexport_handles_own_file_t second = demo_resourceexport_handles_constructor_file(42); uint32_t taken = demo_resourceexport_handles_take(second); demo_resourceexport_handles_own_file_t opened; uint32_t error = 0; if (!demo_resourceexport_handles_open(42, &opened, &error)) return 900; uint32_t opened_id = demo_resourceexport_handles_method_file_read(demo_resourceexport_handles_borrow_file(opened)); demo_resourceexport_handles_file_drop_own(opened); if (demo_resourceexport_handles_open(0, &opened, &error) || error != 7) return 901; demo_resourceexport_handles_result_own_file_u32_t accepted = { .is_err = false, .val.ok = demo_resourceexport_handles_constructor_file(42) }; uint32_t received = demo_resourceexport_handles_receive(&accepted); demo_resourceexport_handles_result_own_file_u32_t rejected = { .is_err = true, .val.err = 7 }; uint32_t rejected_code = demo_resourceexport_handles_receive(&rejected); return read + taken + opened_id + error + received + rejected_code + consumer_drops() * 100; }\n",
     )
     .unwrap();
     let peer_component = peer.join("consumer.wasm");
@@ -1221,9 +1228,9 @@ fn exports_owned_wit_resource_and_borrowed_method() {
         "{}",
         String::from_utf8_lossy(&run.stderr)
     );
-    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "284");
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "582");
 
-    trial.source("use std; pub resource struct HandlesFile { id: u32 } pub fn handles_file_new(id: u32) -> HandlesFile { return new HandlesFile { id: id }; } pub fn handles_file_read(file: &HandlesFile) -> u32 { return (*file).id; } pub fn handles_take(file: HandlesFile) -> u32 { const id = file.id; unsafe { std.ownership.assume_released(move file); } return id; } pub fn drops() -> u32 { return 0; }");
+    trial.source("use std; pub resource struct HandlesFile { id: u32 } pub fn handles_file_new(id: u32) -> HandlesFile { return new HandlesFile { id: id }; } pub fn handles_file_read(file: &HandlesFile) -> u32 { return (*file).id; } pub fn handles_take(file: HandlesFile) -> u32 { const id = file.id; unsafe { std.ownership.assume_released(move file); } return id; } pub fn handles_open(id: u32) -> Result<HandlesFile, u32> { return Result.Ok(handles_file_new(id)); } pub fn handles_receive(value: Result<HandlesFile, u32>) -> u32 { match move value { Result.Ok(file) => { const id = file.id; unsafe { std.ownership.assume_released(move file); } return id; } Result.Err(error) => { return error; } } } pub fn drops() -> u32 { return 0; }");
     let missing_destructor = Command::new(env!("CARGO_BIN_EXE_zeo"))
         .current_dir(&trial.0)
         .args(["build", "package.toml", "--target", "app"])

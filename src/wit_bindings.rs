@@ -602,18 +602,6 @@ fn functions(
                 .transpose()
                 .map_err(|error| wit_error(resolved, name, error))?
                 .unwrap_or("void".into());
-            if parameters.iter().any(|parameter| {
-                result_parts(parameter).is_some_and(|(ok, err)| {
-                    resources
-                        .iter()
-                        .any(|resource| resource.name == ok || resource.name == err)
-                })
-            }) {
-                return Err(
-                    "WIT resource-bearing result parameters need a generated ownership adapter"
-                        .into(),
-                );
-            }
             let binder_name = format!(
                 "{}{c_prefix}_{c_name}",
                 if imports { "" } else { "exports_" }
@@ -761,7 +749,9 @@ fn generated_source(
             .iter()
             .enumerate()
             .map(|(index, ty)| {
-                let raw = if resources
+                let raw = if let Some((_, raw)) = owned_resource_result(resources, ty) {
+                    return format!("p{index}: {raw}");
+                } else if resources
                     .iter()
                     .any(|resource| ty == &resource.name || ty == &format!("&{}", resource.name))
                 {
@@ -801,6 +791,10 @@ fn generated_source(
                 source.push_str(&format!(
                     "const raw{index} = p{index}.handle; std.ownership.assume_released(move p{index}); "
                 ));
+            } else if let Some((_, raw)) = owned_resource_result(resources, ty) {
+                source.push_str(&format!(
+                    "var raw{index}: {raw}; match move p{index} {{ Result.Ok(value) => {{ const handle = value.handle; std.ownership.assume_released(move value); raw{index} = Result.Ok(handle); }} Result.Err(error) => {{ raw{index} = Result.Err(error); }} }} "
+                ));
             }
         }
         let arguments = function
@@ -808,7 +802,9 @@ fn generated_source(
             .iter()
             .enumerate()
             .map(|(index, ty)| {
-                if resources.iter().any(|resource| resource.name == *ty) {
+                if resources.iter().any(|resource| resource.name == *ty)
+                    || owned_resource_result(resources, ty).is_some()
+                {
                     format!("raw{index}")
                 } else if resources
                     .iter()
@@ -1122,12 +1118,22 @@ fn zeo_parameters(
     bindings: &Prepared,
     types: &std::collections::BTreeMap<String, String>,
     function: &Function,
+    raw_resource_results: bool,
 ) -> String {
     function
         .parameters
         .iter()
         .enumerate()
-        .map(|(index, name)| format!("{} p{index}", zeo_c_type(bindings, types, name)))
+        .map(|(index, name)| {
+            let raw = if raw_resource_results {
+                owned_resource_result(&bindings.resources, name)
+                    .map(|(_, raw)| raw)
+                    .unwrap_or_else(|| name.clone())
+            } else {
+                name.clone()
+            };
+            format!("{} p{index}", zeo_c_type(bindings, types, &raw))
+        })
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -1246,7 +1252,7 @@ fn import_bridge(
         "{} {}({}) {{\n",
         zeo_c_type(bindings, types, &raw_result),
         function.c_name,
-        zeo_parameters(bindings, types, function)
+        zeo_parameters(bindings, types, function, true)
     );
     let mut arguments = Vec::new();
     let mut cleanup = String::new();
@@ -1267,7 +1273,9 @@ fn import_bridge(
             ));
             let (ok, err) = result_parts(name).unwrap();
             for (arm, field, tag) in [(ok, "ok", 0), (err, "err", 1)] {
-                if record(bindings, arm).is_some() {
+                if let Some((resource, _)) = resource(bindings, arm) {
+                    source.push_str(&format!("  if (p{index}.tag == {tag}) c{index}.val.{field} = ({}){{p{index}.payload.v{tag}.f0}};\n", resource.import_c));
+                } else if record(bindings, arm).is_some() {
                     source.push_str(&format!("  if (p{index}.tag == {tag}) memcpy(&c{index}.val.{field}, &p{index}.payload.v{tag}.f0, sizeof(c{index}.val.{field}));\n"));
                 } else {
                     source.push_str(&format!("  if (p{index}.tag == {tag}) c{index}.val.{field} = p{index}.payload.v{tag}.f0;\n"));
@@ -1481,7 +1489,7 @@ fn export_bridge(
     let zeo_result = zeo_c_type(bindings, types, &function.result);
     let mut source = format!(
         "extern {zeo_result} {symbol}({});\n",
-        zeo_parameters(bindings, types, function)
+        zeo_parameters(bindings, types, function, false)
     );
     let binder_result =
         if result_parts(&function.result).is_some() || option_inner(&function.result).is_some() {
@@ -1525,7 +1533,14 @@ fn export_bridge(
             ));
             let (ok, err) = result_parts(name).unwrap();
             for (arm, field, tag) in [(ok, "ok", 0), (err, "err", 1)] {
-                if record(bindings, arm).is_some() {
+                if let Some((resource, _)) = resource(bindings, arm) {
+                    if resource.exported {
+                        let stem = resource.drop_c.strip_suffix("_drop_own").unwrap();
+                        source.push_str(&format!("  if (z{index}.tag == {tag}) {{ {stem}_t* rep = {stem}_rep(p{index}->val.{field}); if (!rep) abort(); z{index}.payload.v{tag}.f0 = rep->value; rep->transferred = true; {}(p{index}->val.{field}); }}\n", resource.drop_c));
+                    } else {
+                        source.push_str(&format!("  if (z{index}.tag == {tag}) z{index}.payload.v{tag}.f0.handle = p{index}->val.{field}.__handle;\n"));
+                    }
+                } else if record(bindings, arm).is_some() {
                     source.push_str(&format!("  if (z{index}.tag == {tag}) memcpy(&z{index}.payload.v{tag}.f0, &p{index}->val.{field}, sizeof(p{index}->val.{field}));\n"));
                 } else {
                     source.push_str(&format!("  if (z{index}.tag == {tag}) z{index}.payload.v{tag}.f0 = p{index}->val.{field};\n"));
@@ -1590,7 +1605,12 @@ fn export_bridge(
         ));
         let (ok, err) = result_parts(&function.result).unwrap();
         for (arm, output, tag) in [(ok, "ret", 0), (err, "err", 1)] {
-            if record(bindings, arm).is_some() {
+            if let Some((resource, _)) =
+                resource(bindings, arm).filter(|(resource, _)| resource.exported)
+            {
+                let stem = resource.drop_c.strip_suffix("_drop_own").unwrap();
+                source.push_str(&format!("  if (result.tag == {tag}) {{ {stem}_t* rep = malloc(sizeof(*rep)); if (!rep) abort(); rep->value = result.payload.v{tag}.f0; rep->transferred = false; *{output} = {stem}_new(rep); }}\n"));
+            } else if record(bindings, arm).is_some() {
                 source.push_str(&format!("  if (result.tag == {tag}) memcpy({output}, &result.payload.v{tag}.f0, sizeof(*{output}));\n"));
             } else {
                 source.push_str(&format!(
@@ -1807,7 +1827,8 @@ pub(crate) fn export_adapters(
     for (_, raw) in bindings
         .imports
         .iter()
-        .filter_map(|function| owned_resource_result(&bindings.resources, &function.result))
+        .flat_map(|function| function.parameters.iter().chain([&function.result]))
+        .filter_map(|name| owned_resource_result(&bindings.resources, name))
     {
         if types.contains_key(&raw) {
             continue;
