@@ -622,3 +622,175 @@ fn record_export_signature_mismatch_points_to_wit_contract() {
     assert!(message.contains("MathPair"), "{message}");
     assert!(message.contains("WIT contract declared here"), "{message}");
 }
+
+fn aggregate_round_trip(zeo_imports: bool, kind: &str) {
+    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+        return;
+    };
+    let Some(tools) = installed_tools() else {
+        return;
+    };
+    let (declaration, signature, import_source, export_source, provider_body, consumer_body) =
+        match kind {
+            "option" => (
+                "",
+                "option<s32>",
+                "use wit; pub fn run(value: i32) -> i32 { match wit.ops_bounce(Option.None) { Option.None => {} _ => { return -1; } } match wit.ops_bounce(Option.Some(value)) { Option.Some(n) => { return n; } _ => { return -2; } } }",
+                "use wit; pub fn ops_bounce(value: Option<i32>) -> Option<i32> { match value { Option.None => { return Option.None; } Option.Some(n) => { return Option.Some(n + 1); } } }",
+                "#include \"provider.h\"\nbool exports_demo_sum_ops_bounce(int32_t *value, int32_t *ret) { if (!value) return false; *ret = *value + 1; return true; }",
+                "#include \"consumer.h\"\nint32_t exports_consumer_run(int32_t value) { int32_t out = 0; if (demo_sum_ops_bounce(NULL, &out)) return -1; if (!demo_sum_ops_bounce(&value, &out)) return -2; return out; }",
+            ),
+            "result" => (
+                "",
+                "result<s32, s32>",
+                "use wit; pub fn run(value: i32) -> i32 { match wit.ops_bounce(Result.Err(7)) { Result.Err(n) => { if n != 8 { return -1; } } _ => { return -2; } } match wit.ops_bounce(Result.Ok(value)) { Result.Ok(n) => { return n; } _ => { return -3; } } }",
+                "use wit; pub fn ops_bounce(value: Result<i32, i32>) -> Result<i32, i32> { match value { Result.Ok(n) => { return Result.Ok(n + 1); } Result.Err(n) => { return Result.Err(n + 1); } } }",
+                "#include \"provider.h\"\nbool exports_demo_sum_ops_bounce(exports_demo_sum_ops_result_s32_s32_t *value, int32_t *ret, int32_t *err) { if (value->is_err) { *err = value->val.err + 1; return false; } *ret = value->val.ok + 1; return true; }",
+                "#include \"consumer.h\"\nint32_t exports_consumer_run(int32_t value) { demo_sum_ops_result_s32_s32_t in = {0}; int32_t ok = 0, err = 0; in.is_err = true; in.val.err = 7; if (demo_sum_ops_bounce(&in, &ok, &err) || err != 8) return -1; in.is_err = false; in.val.ok = value; if (!demo_sum_ops_bounce(&in, &ok, &err)) return -2; return ok; }",
+            ),
+            "variant" => (
+                "variant pick { no, number(s32), flag(bool) }",
+                "pick",
+                "use wit; pub fn run(value: i32) -> i32 { match wit.ops_bounce(wit.OpsPick.No) { wit.OpsPick.No => {} _ => { return -1; } } match wit.ops_bounce(wit.OpsPick.Flag(true)) { wit.OpsPick.Flag(b) => { if !b { return -2; } } _ => { return -3; } } match wit.ops_bounce(wit.OpsPick.Number(value)) { wit.OpsPick.Number(n) => { return n; } _ => { return -4; } } }",
+                "use wit; pub fn ops_bounce(value: wit.OpsPick) -> wit.OpsPick { match value { wit.OpsPick.No => { return wit.OpsPick.No; } wit.OpsPick.Flag(b) => { return wit.OpsPick.Flag(b); } wit.OpsPick.Number(n) => { return wit.OpsPick.Number(n + 1); } } }",
+                "#include \"provider.h\"\nvoid exports_demo_sum_ops_bounce(exports_demo_sum_ops_pick_t *value, exports_demo_sum_ops_pick_t *ret) { *ret = *value; if (ret->tag == 1) ret->val.number += 1; }",
+                "#include \"consumer.h\"\nint32_t exports_consumer_run(int32_t value) { demo_sum_ops_pick_t in = {0}, out = {0}; demo_sum_ops_bounce(&in, &out); if (out.tag != 0) return -1; in.tag = 2; in.val.flag = true; demo_sum_ops_bounce(&in, &out); if (out.tag != 2 || !out.val.flag) return -2; in.tag = 1; in.val.number = value; demo_sum_ops_bounce(&in, &out); return out.tag == 1 ? out.val.number : -3; }",
+            ),
+            _ => unreachable!(),
+        };
+    let trial = Trial::new();
+    let manifest = trial.0.join("package.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        text.replace("wasi:cli/command@0.3.0", "demo:sum/app@0.1.0"),
+    )
+    .unwrap();
+    let interface = format!(
+        "interface ops {{ {declaration} bounce: func(value: {signature}) -> {signature}; }}"
+    );
+    let package = format!("package demo:sum@0.1.0; {interface}");
+    std::fs::create_dir_all(trial.0.join("wit")).unwrap();
+    std::fs::write(
+        trial.0.join("wit/api.wit"),
+        format!(
+            "{package} world app {{ {} }}",
+            if zeo_imports {
+                "import ops; export run: func(value: s32) -> s32;"
+            } else {
+                "export ops;"
+            }
+        ),
+    )
+    .unwrap();
+    trial.source(if zeo_imports {
+        import_source
+    } else {
+        export_source
+    });
+    let guest = trial.build("iteration");
+    let peer_name = if zeo_imports { "provider" } else { "consumer" };
+    let peer = trial.0.join("peer");
+    let wit = peer.join("wit");
+    let generated = peer.join("generated");
+    std::fs::create_dir_all(&wit).unwrap();
+    std::fs::create_dir_all(&generated).unwrap();
+    std::fs::write(
+        wit.join("peer.wit"),
+        format!(
+            "{package} world {peer_name} {{ {} }}",
+            if zeo_imports {
+                "export ops;"
+            } else {
+                "import ops; export run: func(value: s32) -> s32;"
+            }
+        ),
+    )
+    .unwrap();
+    let generation = Command::new(&tools.bindgen)
+        .arg("c")
+        .arg(&wit)
+        .arg("--world")
+        .arg(format!("demo:sum/{peer_name}@0.1.0"))
+        .arg("--out-dir")
+        .arg(&generated)
+        .output()
+        .unwrap();
+    assert!(
+        generation.status.success(),
+        "{}",
+        String::from_utf8_lossy(&generation.stderr)
+    );
+    let implementation = peer.join("impl.c");
+    std::fs::write(
+        &implementation,
+        if zeo_imports {
+            provider_body
+        } else {
+            consumer_body
+        },
+    )
+    .unwrap();
+    let peer_component = peer.join("peer.wasm");
+    let compile = Command::new(&tools.sdk)
+        .args(["--target=wasm32-wasip3", "-mexec-model=reactor"])
+        .arg(&implementation)
+        .arg(generated.join(format!("{peer_name}.c")))
+        .arg(generated.join(format!("{peer_name}_component_type.o")))
+        .arg("-I")
+        .arg(&generated)
+        .arg("-o")
+        .arg(&peer_component)
+        .output()
+        .unwrap();
+    assert!(
+        compile.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let composed = trial.0.join("composed.wasm");
+    let (root, plug) = if zeo_imports {
+        (&guest, &peer_component)
+    } else {
+        (&peer_component, &guest)
+    };
+    let composition = Command::new(composer)
+        .arg("plug")
+        .arg(root)
+        .arg("--plug")
+        .arg(plug)
+        .arg("-o")
+        .arg(&composed)
+        .output()
+        .unwrap();
+    assert!(
+        composition.status.success(),
+        "{}",
+        String::from_utf8_lossy(&composition.stderr)
+    );
+    let run = Command::new(&tools.runtime)
+        .args(["run", "--invoke", "run(41)"])
+        .arg(&composed)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8(run.stdout).unwrap().trim(), "42");
+}
+
+#[test]
+fn zeo_imports_options_results_and_variants_from_c() {
+    for kind in ["option", "result", "variant"] {
+        aggregate_round_trip(true, kind);
+    }
+}
+
+#[test]
+fn zeo_exports_options_results_and_variants_to_c() {
+    for kind in ["option", "result", "variant"] {
+        aggregate_round_trip(false, kind);
+    }
+}

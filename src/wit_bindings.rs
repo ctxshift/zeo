@@ -1,7 +1,7 @@
 //! Generated Zeo and C edges for the selected synchronous WIT world.
 //! The WIT package closure, not a checked-in adapter, determines the bindings.
 
-use crate::{check, diagnostics, fingerprint, packages, project, syntax, wit};
+use crate::{c, check, diagnostics, fingerprint, packages, project, syntax, wit};
 use std::path::{Path, PathBuf};
 use wit_parser::{FunctionKind, Type, TypeDefKind, WorldItem, WorldKey};
 
@@ -15,11 +15,22 @@ struct Record {
 }
 
 #[derive(Clone)]
+struct Variant {
+    name: String,
+    wit_id: wit_parser::TypeId,
+    cases: Vec<(String, Option<String>)>,
+    import_c: String,
+    export_c: String,
+}
+
+#[derive(Clone)]
 struct Function {
     wit_name: String,
     zeo_name: String,
     c_name: String,
     binder_name: String,
+    c_prefix: String,
+    interface: bool,
     parameters: Vec<String>,
     result: String,
 }
@@ -30,6 +41,7 @@ pub(crate) struct Prepared {
     pub(crate) wit_directory: PathBuf,
     source_files: Vec<(String, String)>,
     records: Vec<Record>,
+    variants: Vec<Variant>,
     imports: Vec<Function>,
     exports: Vec<Function>,
 }
@@ -115,9 +127,7 @@ fn records(resolved: &wit::Resolved) -> Result<Vec<Record>, String> {
             }
             let definition = &resolved.resolve.types[wit_id];
             let TypeDefKind::Record(record) = &definition.kind else {
-                return Err(format!(
-                    "WIT interface type {name} needs a non-record binding"
-                ));
+                continue;
             };
             let fields = record
                 .fields
@@ -142,20 +152,117 @@ fn records(resolved: &wit::Resolved) -> Result<Vec<Record>, String> {
     Ok(records)
 }
 
-fn value_type(ty: Type, records: &[Record]) -> Result<String, String> {
+fn variants(resolved: &wit::Resolved) -> Result<Vec<Variant>, String> {
+    let world = &resolved.resolve.worlds[resolved.world_id];
+    let mut variants = Vec::new();
+    for item in world.imports.values().chain(world.exports.values()) {
+        let WorldItem::Interface { id, .. } = item else {
+            continue;
+        };
+        let interface = &resolved.resolve.interfaces[*id];
+        let interface_name = interface
+            .name
+            .as_deref()
+            .ok_or("inline WIT interfaces are not supported yet")?;
+        let package = &resolved.resolve.packages
+            [interface.package.ok_or("WIT interface has no package")?]
+        .name;
+        let c_prefix = format!(
+            "{}_{}_{}",
+            names(&package.namespace)?.1,
+            names(&package.name)?.1,
+            names(interface_name)?.1
+        );
+        for (name, &wit_id) in &interface.types {
+            if variants
+                .iter()
+                .any(|variant: &Variant| variant.wit_id == wit_id)
+            {
+                continue;
+            }
+            let definition = &resolved.resolve.types[wit_id];
+            let TypeDefKind::Variant(variant) = &definition.kind else {
+                continue;
+            };
+            let cases = variant
+                .cases
+                .iter()
+                .map(|case| {
+                    Ok((
+                        names(&case.name)?.0,
+                        case.ty.map(scalar).transpose()?.map(str::to_owned),
+                    ))
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            let c = format!("{c_prefix}_{}_t", names(name)?.1);
+            variants.push(Variant {
+                name: format!("{}{}", pascal(interface_name)?, pascal(name)?),
+                wit_id,
+                cases,
+                import_c: c.clone(),
+                export_c: format!("exports_{c}"),
+            });
+        }
+    }
+    Ok(variants)
+}
+
+fn value_type(
+    resolved: &wit::Resolved,
+    ty: Type,
+    records: &[Record],
+    variants: &[Variant],
+) -> Result<String, String> {
     if let Type::Id(id) = ty {
-        return records
-            .iter()
-            .find(|record| record.wit_id == id)
-            .map(|record| record.name.clone())
-            .ok_or_else(|| format!("WIT type {ty:?} needs a generated aggregate binding"));
+        if let Some(record) = records.iter().find(|record| record.wit_id == id) {
+            return Ok(record.name.clone());
+        }
+        if let Some(variant) = variants.iter().find(|variant| variant.wit_id == id) {
+            return Ok(variant.name.clone());
+        }
+        if let TypeDefKind::Option(inner) = &resolved.resolve.types[id].kind {
+            return Ok(format!("Option<{}>", scalar(*inner)?));
+        }
+        if let TypeDefKind::Result(result) = &resolved.resolve.types[id].kind {
+            let ok = result
+                .ok
+                .ok_or("WIT result without an ok value needs a unit binding")?;
+            let err = result
+                .err
+                .ok_or("WIT result without an err value needs a unit binding")?;
+            return Ok(format!("Result<{}, {}>", scalar(ok)?, scalar(err)?));
+        }
+        return Err(format!(
+            "WIT type {ty:?} needs a generated aggregate binding"
+        ));
     }
     scalar(ty).map(str::to_owned)
+}
+
+fn option_inner(name: &str) -> Option<&str> {
+    name.strip_prefix("Option<")?.strip_suffix('>')
+}
+
+fn result_parts(name: &str) -> Option<(&str, &str)> {
+    name.strip_prefix("Result<")?
+        .strip_suffix('>')?
+        .split_once(", ")
+}
+
+fn wit_c_scalar(name: &str) -> &str {
+    match name {
+        "i8" => "s8",
+        "i16" => "s16",
+        "i32" => "s32",
+        "i64" => "s64",
+        _ => name,
+    }
 }
 
 fn functions(
     resolved: &wit::Resolved,
     records: &[Record],
+    variants: &[Variant],
     imports: bool,
 ) -> Result<Vec<Function>, String> {
     let world = &resolved.resolve.worlds[resolved.world_id];
@@ -170,7 +277,8 @@ fn functions(
         let mut append = |name: &str,
                           function: &wit_parser::Function,
                           zeo_prefix: &str,
-                          c_prefix: &str|
+                          c_prefix: &str,
+                          interface: bool|
          -> Result<(), String> {
             if function.kind != FunctionKind::Freestanding {
                 return Err(format!(
@@ -182,21 +290,23 @@ fn functions(
             let parameters = function
                 .params
                 .iter()
-                .map(|parameter| value_type(parameter.ty, records))
+                .map(|parameter| value_type(resolved, parameter.ty, records, variants))
                 .collect::<Result<Vec<_>, _>>()?;
             let result_type = function
                 .result
-                .map(|ty| value_type(ty, records))
+                .map(|ty| value_type(resolved, ty, records, variants))
                 .transpose()?
                 .unwrap_or("void".into());
             let binder_name = format!(
                 "{}{c_prefix}_{c_name}",
                 if imports { "" } else { "exports_" }
             );
-            let bridged = parameters
-                .iter()
-                .chain([&result_type])
-                .any(|ty| records.iter().any(|record| &record.name == ty));
+            let bridged = parameters.iter().chain([&result_type]).any(|ty| {
+                records.iter().any(|record| &record.name == ty)
+                    || variants.iter().any(|variant| &variant.name == ty)
+                    || option_inner(ty).is_some()
+                    || result_parts(ty).is_some()
+            });
             result.push(Function {
                 wit_name: format!("{zeo_prefix}{name}"),
                 zeo_name: format!("{zeo_prefix}{zeo_name}"),
@@ -206,6 +316,8 @@ fn functions(
                     binder_name.clone()
                 },
                 binder_name,
+                c_prefix: c_prefix.to_owned(),
+                interface,
                 parameters,
                 result: result_type,
             });
@@ -216,7 +328,7 @@ fn functions(
                 let WorldKey::Name(name) = key else {
                     return Err("anonymous WIT function binding is unsupported".into());
                 };
-                append(name, function, "", &world_c)?;
+                append(name, function, "", &world_c, false)?;
             }
             WorldItem::Interface { id, .. } => {
                 let interface = &resolved.resolve.interfaces[*id];
@@ -234,7 +346,7 @@ fn functions(
                     names(name)?.1
                 );
                 for (name, function) in &interface.functions {
-                    append(name, function, &zeo_prefix, &c_prefix)?;
+                    append(name, function, &zeo_prefix, &c_prefix, true)?;
                 }
             }
             WorldItem::Type { .. } => {
@@ -271,12 +383,23 @@ fn materialize(resolved: &wit::Resolved, directory: &Path) -> Result<(), String>
     Ok(())
 }
 
-fn generated_source(records: &[Record], imports: &[Function]) -> String {
+fn generated_source(records: &[Record], variants: &[Variant], imports: &[Function]) -> String {
     let mut source = String::from("// Generated from the selected WIT world. Do not edit.\n");
     for record in records {
         source.push_str(&format!("pub repr(C) struct {} {{ ", record.name));
         for (name, ty) in &record.fields {
             source.push_str(&format!("pub {name}: {ty}, "));
+        }
+        source.push_str("}\n");
+    }
+    for variant in variants {
+        source.push_str(&format!("pub enum {} {{ ", variant.name));
+        for (name, payload) in &variant.cases {
+            source.push_str(&pascal(name).unwrap());
+            if let Some(ty) = payload {
+                source.push_str(&format!("({ty})"));
+            }
+            source.push_str(", ");
         }
         source.push_str("}\n");
     }
@@ -321,8 +444,9 @@ pub(crate) fn prepare(
     }
     let resolved = wit::resolve_full(graph, world)?;
     let records = records(&resolved)?;
-    let imports = functions(&resolved, &records, true)?;
-    let exports = functions(&resolved, &records, false)?;
+    let variants = variants(&resolved)?;
+    let imports = functions(&resolved, &records, &variants, true)?;
+    let exports = functions(&resolved, &records, &variants, false)?;
     let root = &graph.packages[&graph.root];
     let directory = root.directory.join("build/.zeo-wit").join(format!(
         "{}-{}",
@@ -335,7 +459,7 @@ pub(crate) fn prepare(
     std::fs::create_dir_all(&module).map_err(|error| error.to_string())?;
     write_if_changed(
         &module.join("generated.zeo"),
-        generated_source(&records, &imports).as_bytes(),
+        generated_source(&records, &variants, &imports).as_bytes(),
     )?;
     if graph.packages[&graph.root]
         .directory
@@ -356,6 +480,7 @@ pub(crate) fn prepare(
         wit_directory,
         source_files: resolved.source_files,
         records,
+        variants,
         imports,
         exports,
     }))
@@ -382,12 +507,19 @@ fn record<'a>(bindings: &'a Prepared, name: &str) -> Option<&'a Record> {
     bindings.records.iter().find(|record| record.name == name)
 }
 
+fn variant<'a>(bindings: &'a Prepared, name: &str) -> Option<&'a Variant> {
+    bindings
+        .variants
+        .iter()
+        .find(|variant| variant.name == name)
+}
+
 fn zeo_c_type(
-    bindings: &Prepared,
+    _bindings: &Prepared,
     types: &std::collections::BTreeMap<String, String>,
     name: &str,
 ) -> String {
-    if record(bindings, name).is_some() {
+    if types.contains_key(name) {
         types[name].clone()
     } else {
         c_type(name).into()
@@ -395,11 +527,33 @@ fn zeo_c_type(
 }
 
 fn binding_c_type(bindings: &Prepared, name: &str, export: bool) -> String {
+    if let Some(variant) = variant(bindings, name) {
+        return if export {
+            variant.export_c.clone()
+        } else {
+            variant.import_c.clone()
+        };
+    }
     match record(bindings, name) {
         Some(record) if export => record.export_c.clone(),
         Some(record) => record.import_c.clone(),
         None => c_type(name).into(),
     }
+}
+
+fn result_c_type(function: &Function, name: &str, export: bool) -> String {
+    let (ok, err) = result_parts(name).unwrap();
+    let prefix = if function.interface && export {
+        "exports_"
+    } else {
+        ""
+    };
+    format!(
+        "{prefix}{}_result_{}_{}_t",
+        function.c_prefix,
+        wit_c_scalar(ok),
+        wit_c_scalar(err)
+    )
 }
 
 fn binder_parameters(bindings: &Prepared, function: &Function, export: bool) -> String {
@@ -408,10 +562,16 @@ fn binder_parameters(bindings: &Prepared, function: &Function, export: bool) -> 
         .iter()
         .enumerate()
         .map(|(index, name)| {
+            if result_parts(name).is_some() {
+                return format!("{}* p{index}", result_c_type(function, name, export));
+            }
+            if let Some(inner) = option_inner(name) {
+                return format!("{}* p{index}", c_type(inner));
+            }
             let ty = binding_c_type(bindings, name, export);
             format!(
                 "{ty}{} p{index}",
-                if record(bindings, name).is_some() {
+                if record(bindings, name).is_some() || variant(bindings, name).is_some() {
                     "*"
                 } else {
                     ""
@@ -419,7 +579,14 @@ fn binder_parameters(bindings: &Prepared, function: &Function, export: bool) -> 
             )
         })
         .collect::<Vec<_>>();
-    if record(bindings, &function.result).is_some() {
+    if let Some((ok, err)) = result_parts(&function.result) {
+        parameters.push(format!("{}* ret", c_type(ok)));
+        parameters.push(format!("{}* err", c_type(err)));
+    } else if let Some(inner) = option_inner(&function.result) {
+        parameters.push(format!("{}* ret", c_type(inner)));
+    } else if record(bindings, &function.result).is_some()
+        || variant(bindings, &function.result).is_some()
+    {
         parameters.push(format!(
             "{}* ret",
             binding_c_type(bindings, &function.result, export)
@@ -442,6 +609,41 @@ fn zeo_parameters(
         .join(", ")
 }
 
+fn variant_to_c(variant: &Variant, zeo: &str, output: &str, export: bool) -> String {
+    let c_ty = if export {
+        &variant.export_c
+    } else {
+        &variant.import_c
+    };
+    let mut source = format!(
+        "  if ({zeo}.tag >= {}) abort();\n  {c_ty} {output} = {{0}}; {output}.tag = (uint8_t){zeo}.tag;\n",
+        variant.cases.len()
+    );
+    for (index, (name, payload)) in variant.cases.iter().enumerate() {
+        if payload.is_some() {
+            source.push_str(&format!(
+                "  if ({zeo}.tag == {index}) {output}.val.{name} = {zeo}.payload.v{index}.f0;\n"
+            ));
+        }
+    }
+    source
+}
+
+fn variant_from_c(variant: &Variant, zeo_ty: &str, input: &str, output: &str) -> String {
+    let mut source = format!(
+        "  if ({input}.tag >= {}) abort();\n  {zeo_ty} {output} = {{0}}; {output}.tag = {input}.tag;\n",
+        variant.cases.len()
+    );
+    for (index, (name, payload)) in variant.cases.iter().enumerate() {
+        if payload.is_some() {
+            source.push_str(&format!(
+                "  if ({input}.tag == {index}) {output}.payload.v{index}.f0 = {input}.val.{name};\n"
+            ));
+        }
+    }
+    source
+}
+
 fn import_bridge(
     bindings: &Prepared,
     types: &std::collections::BTreeMap<String, String>,
@@ -455,7 +657,22 @@ fn import_bridge(
     );
     let mut arguments = Vec::new();
     for (index, name) in function.parameters.iter().enumerate() {
-        if let Some(record) = record(bindings, name) {
+        if result_parts(name).is_some() {
+            source.push_str(&format!("  if (p{index}.tag > 1) abort();\n"));
+            source.push_str(&format!("  {} c{index} = {{0}}; c{index}.is_err = p{index}.tag == 1; if (c{index}.is_err) c{index}.val.err = p{index}.payload.v1.f0; else c{index}.val.ok = p{index}.payload.v0.f0;\n", result_c_type(function, name, false)));
+            arguments.push(format!("&c{index}"));
+        } else if option_inner(name).is_some() {
+            source.push_str(&format!("  if (p{index}.tag > 1) abort();\n"));
+            arguments.push(format!("p{index}.tag ? &p{index}.payload.v1.f0 : NULL"));
+        } else if let Some(variant) = variant(bindings, name) {
+            source.push_str(&variant_to_c(
+                variant,
+                &format!("p{index}"),
+                &format!("c{index}"),
+                false,
+            ));
+            arguments.push(format!("&c{index}"));
+        } else if let Some(record) = record(bindings, name) {
             source.push_str(&format!(
                 "  {} c{index}; memcpy(&c{index}, &p{index}, sizeof(c{index}));\n",
                 record.import_c
@@ -465,7 +682,41 @@ fn import_bridge(
             arguments.push(format!("p{index}"));
         }
     }
-    if let Some(record) = record(bindings, &function.result) {
+    if let Some((ok, err)) = result_parts(&function.result) {
+        source.push_str(&format!("  {} c_ok; {} c_err;\n", c_type(ok), c_type(err)));
+        arguments.push("&c_ok".into());
+        arguments.push("&c_err".into());
+        source.push_str(&format!(
+            "  bool is_ok = {}({});\n",
+            function.binder_name,
+            arguments.join(", ")
+        ));
+        source.push_str(&format!("  {} result = {{0}}; result.tag = is_ok ? 0 : 1; if (is_ok) result.payload.v0.f0 = c_ok; else result.payload.v1.f0 = c_err; return result;\n", types[&function.result]));
+    } else if let Some(inner) = option_inner(&function.result) {
+        source.push_str(&format!("  {} c_ret;\n", c_type(inner)));
+        arguments.push("&c_ret".into());
+        source.push_str(&format!(
+            "  bool is_some = {}({});\n",
+            function.binder_name,
+            arguments.join(", ")
+        ));
+        source.push_str(&format!("  {} result = {{0}}; if (is_some) {{ result.tag = 1; result.payload.v1.f0 = c_ret; }} return result;\n", types[&function.result]));
+    } else if let Some(variant) = variant(bindings, &function.result) {
+        source.push_str(&format!("  {} c_ret;\n", variant.import_c));
+        arguments.push("&c_ret".into());
+        source.push_str(&format!(
+            "  {}({});\n",
+            function.binder_name,
+            arguments.join(", ")
+        ));
+        source.push_str(&variant_from_c(
+            variant,
+            &types[&function.result],
+            "c_ret",
+            "result",
+        ));
+        source.push_str("  return result;\n");
+    } else if let Some(record) = record(bindings, &function.result) {
         source.push_str(&format!("  {} c_ret;\n", record.import_c));
         arguments.push("&c_ret".into());
         source.push_str(&format!(
@@ -504,11 +755,16 @@ fn export_bridge(
         "extern {zeo_result} {symbol}({});\n",
         zeo_parameters(bindings, types, function)
     );
-    let binder_result = if record(bindings, &function.result).is_some() {
-        "void".into()
-    } else {
-        binding_c_type(bindings, &function.result, true)
-    };
+    let binder_result =
+        if result_parts(&function.result).is_some() || option_inner(&function.result).is_some() {
+            "bool".into()
+        } else if record(bindings, &function.result).is_some()
+            || variant(bindings, &function.result).is_some()
+        {
+            "void".into()
+        } else {
+            binding_c_type(bindings, &function.result, true)
+        };
     source.push_str(&format!(
         "{binder_result} {}({}) {{\n",
         function.binder_name,
@@ -516,7 +772,21 @@ fn export_bridge(
     ));
     let mut arguments = Vec::new();
     for (index, name) in function.parameters.iter().enumerate() {
-        if record(bindings, name).is_some() {
+        if result_parts(name).is_some() {
+            source.push_str(&format!("  {} z{index} = {{0}}; z{index}.tag = p{index}->is_err ? 1 : 0; if (z{index}.tag) z{index}.payload.v1.f0 = p{index}->val.err; else z{index}.payload.v0.f0 = p{index}->val.ok;\n", types[name]));
+            arguments.push(format!("z{index}"));
+        } else if option_inner(name).is_some() {
+            source.push_str(&format!("  {} z{index} = {{0}}; if (p{index}) {{ z{index}.tag = 1; z{index}.payload.v1.f0 = *p{index}; }}\n", types[name]));
+            arguments.push(format!("z{index}"));
+        } else if let Some(variant) = variant(bindings, name) {
+            source.push_str(&variant_from_c(
+                variant,
+                &types[name],
+                &format!("(*p{index})"),
+                &format!("z{index}"),
+            ));
+            arguments.push(format!("z{index}"));
+        } else if record(bindings, name).is_some() {
             source.push_str(&format!(
                 "  {} z{index}; memcpy(&z{index}, p{index}, sizeof(z{index}));\n",
                 types[name]
@@ -526,7 +796,18 @@ fn export_bridge(
             arguments.push(format!("p{index}"));
         }
     }
-    if record(bindings, &function.result).is_some() {
+    if result_parts(&function.result).is_some() {
+        source.push_str(&format!("  {zeo_result} result = {symbol}({}); if (result.tag > 1) abort(); if (result.tag) *err = result.payload.v1.f0; else *ret = result.payload.v0.f0; return result.tag == 0;\n", arguments.join(", ")));
+    } else if option_inner(&function.result).is_some() {
+        source.push_str(&format!("  {zeo_result} result = {symbol}({}); if (result.tag > 1) abort(); if (result.tag) *ret = result.payload.v1.f0; return result.tag != 0;\n", arguments.join(", ")));
+    } else if let Some(variant) = variant(bindings, &function.result) {
+        source.push_str(&format!(
+            "  {zeo_result} result = {symbol}({});\n",
+            arguments.join(", ")
+        ));
+        source.push_str(&variant_to_c(variant, "result", "c_ret", true));
+        source.push_str("  *ret = c_ret;\n");
+    } else if record(bindings, &function.result).is_some() {
         source.push_str(&format!(
             "  {zeo_result} result = {symbol}({}); memcpy(ret, &result, sizeof(result));\n",
             arguments.join(", ")
@@ -560,19 +841,18 @@ pub(crate) fn export_adapters(
         .next()
         .unwrap()
         .replace('-', "_");
-    let mut source = format!("#include \"{world_c}.h\"\n#include <string.h>\n");
+    let mut source =
+        format!("#include \"{world_c}.h\"\n#include <string.h>\n#include <stdlib.h>\n");
     let mut types = std::collections::BTreeMap::new();
+    let mut zeo_values = Vec::new();
+    let mut assertions = String::new();
     for record in &bindings.records {
         let Some(definition) = program.types.definitions.iter().find(|definition| {
             definition.name.rsplit("::").next() == Some(record.name.as_str())
                 && matches!(&definition.shape, crate::aggregate::Shape::Record { file, .. } if project.sources[*file].wit_generated)
         }) else { continue; };
         let c_name = definition.key.c_name();
-        source.push_str("typedef struct {\n");
-        for (name, ty) in &record.fields {
-            source.push_str(&format!("  {} {name};\n", c_type(ty)));
-        }
-        source.push_str(&format!("}} {c_name};\n"));
+        zeo_values.push(check::Type::Aggregate(definition.key));
         let peers = [
             bindings
                 .imports
@@ -598,21 +878,61 @@ pub(crate) fn export_adapters(
                 .then_some(&record.export_c),
         ];
         for peer in peers.into_iter().flatten() {
-            source.push_str(&format!("_Static_assert(sizeof({c_name}) == sizeof({peer}), \"WIT record size mismatch\");\n"));
-            source.push_str(&format!("_Static_assert(_Alignof({c_name}) == _Alignof({peer}), \"WIT record alignment mismatch\");\n"));
+            assertions.push_str(&format!("_Static_assert(sizeof({c_name}) == sizeof({peer}), \"WIT record size mismatch\");\n"));
+            assertions.push_str(&format!("_Static_assert(_Alignof({c_name}) == _Alignof({peer}), \"WIT record alignment mismatch\");\n"));
             for (field, _) in &record.fields {
-                source.push_str(&format!("_Static_assert(offsetof({c_name}, {field}) == offsetof({peer}, {field}), \"WIT record field mismatch\");\n"));
+                assertions.push_str(&format!("_Static_assert(offsetof({c_name}, {field}) == offsetof({peer}, {field}), \"WIT record field mismatch\");\n"));
             }
         }
         types.insert(record.name.clone(), c_name);
     }
+    for variant in &bindings.variants {
+        let Some(definition) = program.types.definitions.iter().find(|definition| {
+            definition.name.rsplit("::").next() == Some(variant.name.as_str())
+                && matches!(
+                    &definition.shape,
+                    crate::aggregate::Shape::Enumeration { .. }
+                )
+        }) else {
+            continue;
+        };
+        types.insert(variant.name.clone(), definition.key.c_name());
+        zeo_values.push(check::Type::Aggregate(definition.key));
+    }
+    for name in bindings
+        .imports
+        .iter()
+        .chain(&bindings.exports)
+        .flat_map(|function| function.parameters.iter().chain([&function.result]))
+        .filter(|name| option_inner(name).is_some() || result_parts(name).is_some())
+    {
+        if types.contains_key(name) {
+            continue;
+        }
+        let Some(definition) =
+            program.types.definitions.iter().find(|definition| {
+                program.types.name(check::Type::Aggregate(definition.key)) == *name
+            })
+        else {
+            continue;
+        };
+        types.insert(name.clone(), definition.key.c_name());
+        zeo_values.push(check::Type::Aggregate(definition.key));
+    }
+    source.push_str(&c::emit_type_definitions(program, &zeo_values)?);
+    source.push_str(&assertions);
     for import in &bindings.imports {
         if import.c_name != import.binder_name
             && import
                 .parameters
                 .iter()
                 .chain([&import.result])
-                .filter(|name| record(bindings, name).is_some())
+                .filter(|name| {
+                    record(bindings, name).is_some()
+                        || variant(bindings, name).is_some()
+                        || option_inner(name).is_some()
+                        || result_parts(name).is_some()
+                })
                 .all(|name| types.contains_key(name))
         {
             source.push_str(&import_bridge(bindings, &types, import));

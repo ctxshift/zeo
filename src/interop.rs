@@ -68,6 +68,9 @@ pub fn validate(
         if function.boundary.is_none() {
             continue;
         }
+        if project.sources[*file].wit_generated {
+            continue;
+        }
         let invalid = if function.asynchronous {
             Some("C boundaries cannot be async")
         } else if function.name.text == "main"

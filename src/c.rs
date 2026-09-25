@@ -380,6 +380,28 @@ pub fn emit(
     }).collect()
 }
 
+/// Reuse the exact C layout selected for Zeo aggregates in generated component
+/// adapters. The adapter still checks the peer WIT layout before converting.
+pub(crate) fn emit_type_definitions(program: &Program, values: &[Type]) -> Result<String, String> {
+    let mut features = Features::default();
+    for value in values {
+        features.observe(*value);
+    }
+    features.expand(&program.types);
+    let mut emitter = Emitter {
+        program,
+        output: String::new(),
+        next: 0,
+        mapping: String::new(),
+        runtime_checks: true,
+        task_state: None,
+    };
+    emitter
+        .task_definitions(&features, &std::collections::BTreeMap::new())
+        .map_err(|_| "WIT component values cannot contain task frames".to_owned())?;
+    Ok(emitter.output)
+}
+
 fn collect_statements(
     statements: &[S],
     calls: &mut std::collections::BTreeSet<usize>,

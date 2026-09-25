@@ -436,7 +436,8 @@ this allows offline resolution of standard WASI worlds. A 0.3.1 world needs
 the matching WIT package and still awaits its conformance gate.
 
 Custom worlds currently support synchronous top-level scalar functions and
-named interface functions with records of scalar fields. For
+named interface functions with records of scalar fields, scalar-payload
+variants, `option<T>`, and `result<T, E>` where `T` and `E` are scalars. For
 `world hello { import add: func(a: s32, b: s32) ->
 s32; export run: func(value: s32) -> s32; }`, write:
 
@@ -451,8 +452,10 @@ declarations and the generated C adapter; neither is checked into the project.
 `zeo check` reports malformed WIT and mismatched export signatures with source
 locations. An imported `math` interface with `record pair` generates
 `wit.MathPair` and `wit.math_add`; a public `math_add` in the root module
-implements an exported `math` interface function. Strings, lists, variants,
-options, results, resources, and async WIT functions are still pending.
+implements an exported `math` interface function. Generated variants map to
+Zeo enums; options and results use Zeo's `Option` and `Result` types. The C
+adapters convert cases explicitly and trap on invalid Zeo discriminants.
+Strings, lists, resources, and async WIT functions are still pending.
 
 All profiles run the same compile-time semantic checks. Optimizations alone do
 not disable runtime safety checks. Set `runtime-checks = false` in any profile,
