@@ -492,6 +492,15 @@ repository. Other registries require `--registry-url HTTPS_BASE`, which
 serves `REGISTRY/PACKAGE/VERSION.tar.gz`; an HTTP base is also accepted for
 local development.
 
+The private `ctxshift/zeo-stdlib` 0.2.0 Core, std, and HTTP previews were
+verified with fresh independent consumers on Windows x64 and WSL Linux x64.
+Each consumer fetched locked release archives and passed its named tests and
+iteration and shipping runs. The [preview release record](https://github.com/ctxshift/zeo-stdlib/blob/main/docs/releases/0.2.0-preview.md)
+lists the release tags and archive hashes; access requires membership in the
+private repository. With that access and `gh auth login`, repeat the proof
+from the `zeo-stdlib` checkout with
+`python scripts/smoke-preview.py --published` on each host.
+
 ```text
 zeo fetch package.toml --package-cache STORE
 zeo build package.toml -o build/app.exe --package-cache STORE --locked
