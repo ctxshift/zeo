@@ -425,6 +425,23 @@ imports/exports are unavailable in user source on this target. Generated WIT
 bindings use a checked private compiler boundary. The 0.3.1 feature set remains
 an implementation step.
 
+`zeo run` builds a command target and launches it with the pinned Wasmtime
+runtime. It also accepts an already built `.wasm` component. Host access is
+explicit at run time:
+
+```text
+zeo run --allow-dir ./data --allow-env APP_MODE=dev
+zeo run --allow-dir ./assets::/input --allow-net all -- arg1
+```
+
+`--allow-dir ./data` exposes that host directory as `/data` in the guest;
+`HOST::/GUEST` chooses another guest path. Repeat the flag for multiple
+directories. No host directories, environment variables, or network access are
+inherited by default. The pinned Wasmtime CLI can inherit the whole network
+with `--allow-net all`; it cannot enforce a per-domain grant, so Zeo rejects
+domain values with an explanation. Build and check never grant host access.
+Run `zeo doctor wasm` if the pinned runtime is missing or its receipt changed.
+
 Project-owned WIT lives in `wit/*.wit`; dependent WIT packages can be placed
 in `wit/deps/*.wit`, `wit/deps/NAME/*.wit`, or the `wit/` tree of a locked Zeo
 dependency. `zeo check` and `zeo build` resolve the exact target world and its

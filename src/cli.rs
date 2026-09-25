@@ -40,7 +40,7 @@ Commands:
   lint SOURCE          Check source and report style warnings
   fmt [SOURCE]          Normalize Zeo source whitespace
   test [MANIFEST]       Build and run named test declarations and targets
-  run [SOURCE]          Build and run an executable
+  run [SOURCE]          Build and run an executable or WASI component
   env powershell        Print a current-shell x64 MSVC setup command
   setup wasm            Install pinned WASI component tools once
   doctor wasm           Verify installed WASI component tools
@@ -69,7 +69,7 @@ fn command_help(command: &str) -> &'static str {
             "zeo test [MANIFEST] [--target NAME] [--filter TEXT] [--list] [--profile debug|iteration|shipping] [--locked] [--package-cache DIR]\n\nDiscover named unit tests and executable integration targets declared with integration-test = true (legacy test_* names also work). Each declaration runs independently. Named tests can propagate Result<void, i32> failures with try; deferred cleanup runs and the failing try site is reported. Legacy targets with a main function also run. --filter selects names containing TEXT; --list prints discovered tests without building. Builds run with runtime checks on by default and failed builds never launch old executables."
         }
         "run" => {
-            "zeo run [SOURCE_OR_MANIFEST] [--target NAME] [--profile debug|iteration|shipping] [--runtime-checks on|off] [--cache-dir DIR] [--locked] [-- PROGRAM_ARGS...]\n\nBuild and run one executable, preserving its exit status and output. In a package, the sole non-test executable is selected automatically. Output defaults to build/TARGET (or .exe on Windows), and the profile defaults to iteration. A failed build never launches stale output."
+            "zeo run [SOURCE_OR_MANIFEST|COMPONENT.wasm] [--target NAME] [--profile debug|iteration|shipping] [--runtime-checks on|off] [--cache-dir DIR] [--locked] [--allow-dir HOST[::/GUEST]] [--allow-env NAME[=VALUE]] [--allow-net all] [-- PROGRAM_ARGS...]\n\nBuild and run one executable or WASI component, preserving its exit status and output. In a package, the sole non-test runnable target is selected automatically. Output defaults to build/TARGET (or .exe/.wasm), and the profile defaults to iteration. A failed build never launches stale output. WASI components run with pinned Wasmtime and receive no directory, environment, or network grants by default. --allow-dir maps HOST to /BASENAME unless ::/GUEST is given. The current host supports full network inheritance with --allow-net all; address-scoped grants require another host. A prebuilt .wasm accepts run-time grants and program arguments only."
         }
         "env" => {
             "zeo env powershell\n\nPrint a PowerShell command that loads the installed x64 MSVC toolchain into the current shell. Run it once with: Invoke-Expression (& zeo env powershell)"

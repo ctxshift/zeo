@@ -1,7 +1,129 @@
-use crate::{config, diagnostics, project};
+use crate::{config, diagnostics, project, wasm_toolchain};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+#[derive(Default)]
+struct Grants {
+    directories: Vec<(PathBuf, String)>,
+    environment: Vec<OsString>,
+    network: bool,
+}
+
+impl Grants {
+    fn directory(&mut self, value: &std::ffi::OsStr) -> Result<(), diagnostics::Failure> {
+        let value = value.to_str().ok_or("--allow-dir path must be UTF-8")?;
+        let (host, guest) = if let Some((host, guest)) = value.split_once("::") {
+            (host, guest.to_owned())
+        } else {
+            let host = Path::new(value);
+            let name = host.file_name().and_then(|name| name.to_str()).ok_or(
+                "--allow-dir needs a named directory; use HOST::/GUEST for a root directory",
+            )?;
+            (value, format!("/{name}"))
+        };
+        if !guest.starts_with('/')
+            || guest.split('/').any(|part| part == ".." || part == ".")
+            || guest == "/"
+        {
+            return Err(
+                "--allow-dir guest path must be an absolute path without . or .. segments".into(),
+            );
+        }
+        let host =
+            std::fs::canonicalize(host).map_err(|error| format!("--allow-dir {host}: {error}"))?;
+        if !host.is_dir() {
+            return Err(format!("--allow-dir {} is not a directory", host.display()).into());
+        }
+        if self
+            .directories
+            .iter()
+            .any(|(_, existing)| existing == &guest)
+        {
+            return Err(format!(
+                "duplicate --allow-dir guest path {guest}; use HOST::/GUEST to disambiguate"
+            )
+            .into());
+        }
+        self.directories.push((host, guest));
+        Ok(())
+    }
+
+    fn environment(&mut self, value: &std::ffi::OsStr) -> Result<(), diagnostics::Failure> {
+        let text = value.to_str().ok_or("--allow-env must be UTF-8")?;
+        let name = text.split('=').next().unwrap();
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            || name.as_bytes()[0].is_ascii_digit()
+        {
+            return Err(
+                "--allow-env expects NAME or NAME=VALUE with an ASCII environment name".into(),
+            );
+        }
+        self.environment.push(value.to_os_string());
+        Ok(())
+    }
+}
+
+fn run_component(
+    component: &Path,
+    args: &[OsString],
+    grants: &Grants,
+) -> Result<(), diagnostics::Failure> {
+    let selected = wasm_toolchain::selected()?;
+    let mut host = Command::new(&selected.runtime.path);
+    host.args(["run", "-S", "p3=y", "-S", "inherit-env=n"]);
+    if grants.network {
+        host.args([
+            "-S",
+            "inherit-network=y",
+            "-S",
+            "http=y",
+            "-S",
+            "tcp=y",
+            "-S",
+            "udp=y",
+        ]);
+    } else {
+        host.args([
+            "-S",
+            "inherit-network=n",
+            "-S",
+            "http=n",
+            "-S",
+            "tcp=n",
+            "-S",
+            "udp=n",
+        ]);
+    }
+    for (directory, guest) in &grants.directories {
+        host.arg("--dir")
+            .arg(format!("{}::{guest}", directory.display()));
+    }
+    for variable in &grants.environment {
+        host.arg("--env").arg(variable);
+    }
+    let status = host
+        .arg(component)
+        .args(args)
+        .status()
+        .map_err(|error| format!("launch pinned Wasmtime: {error}; run `zeo doctor wasm`"))?;
+    if let Some(code) = status.code() {
+        if code != 0 {
+            if !grants.network || grants.directories.is_empty() {
+                eprintln!(
+                    "WASI host grants: use --allow-dir HOST[::/GUEST] for files or --allow-net all for network access; builds never grant host access."
+                );
+            }
+            std::process::exit(code);
+        }
+        Ok(())
+    } else {
+        Err("WASI component terminated without an exit code".into())
+    }
+}
 
 pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
     let mut source = None;
@@ -11,6 +133,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
     let mut package_cache = None;
     let mut cache_directory = None;
     let mut locked = false;
+    let mut grants = Grants::default();
     let mut program_args = Vec::new();
     let mut index = 0;
     while index < args.len() {
@@ -46,6 +169,18 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
             cache_directory = Some(PathBuf::from(&args[index]));
         } else if args[index] == "--locked" {
             locked = true;
+        } else if args[index] == "--allow-dir" && index + 1 < args.len() {
+            index += 1;
+            grants.directory(&args[index])?;
+        } else if args[index] == "--allow-env" && index + 1 < args.len() {
+            index += 1;
+            grants.environment(&args[index])?;
+        } else if args[index] == "--allow-net" && index + 1 < args.len() {
+            index += 1;
+            if args[index] != "all" {
+                return Err("the pinned Wasmtime CLI supports only full network inheritance; use --allow-net all or run in a host with address-scoped network policy".into());
+            }
+            grants.network = true;
         } else if source.is_none() && !args[index].to_string_lossy().starts_with('-') {
             source = Some(PathBuf::from(&args[index]));
         } else {
@@ -68,14 +203,39 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
     let manifest = source
         .extension()
         .is_some_and(|extension| extension == "toml");
+    if source
+        .extension()
+        .is_some_and(|extension| extension == "wasm")
+    {
+        if target.is_some()
+            || locked
+            || package_cache.is_some()
+            || cache_directory.is_some()
+            || runtime_checks.is_some()
+            || profile != "iteration"
+        {
+            return Err(
+                "prebuilt .wasm inputs accept runtime grants and program arguments only".into(),
+            );
+        }
+        if !source.is_file() {
+            return Err(format!("component {} does not exist", source.display()).into());
+        }
+        return run_component(&source, &program_args, &grants);
+    }
     let selected_target;
+    let artifact_kind;
     let output_name = if manifest {
         let package = config::Manifest::load(&source)?;
         selected_target = if let Some(name) = target.as_deref() {
             let selected = package.target(Some(name))?;
-            if selected.kind != config::ArtifactKind::Executable {
-                return Err(format!("target '{name}' is not executable").into());
+            if !matches!(
+                selected.kind,
+                config::ArtifactKind::Executable | config::ArtifactKind::Component
+            ) {
+                return Err(format!("target '{name}' is not runnable").into());
             }
+            artifact_kind = selected.kind;
             name.to_owned()
         } else {
             let apps: Vec<_> = package
@@ -83,12 +243,16 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
                 .iter()
                 .filter(|(name, target)| {
                     !target.is_integration_test(name)
-                        && target.kind == config::ArtifactKind::Executable
+                        && matches!(
+                            target.kind,
+                            config::ArtifactKind::Executable | config::ArtifactKind::Component
+                        )
                 })
                 .collect();
             if apps.len() != 1 {
-                return Err("select an executable manifest target with --target NAME".into());
+                return Err("select a runnable manifest target with --target NAME".into());
             }
+            artifact_kind = apps[0].1.kind;
             apps[0].0.clone()
         };
         let _ = package.profile(&profile)?;
@@ -99,13 +263,21 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
         }
         let _ = config::Profile::named(&profile)?;
         selected_target = String::new();
+        artifact_kind = config::ArtifactKind::Executable;
         source
             .file_stem()
             .and_then(|name| name.to_str())
             .unwrap_or("program")
             .to_owned()
     };
-    let executable = default_output(&source, &output_name, config::ArtifactKind::Executable);
+    if artifact_kind != config::ArtifactKind::Component
+        && (!grants.directories.is_empty() || !grants.environment.is_empty() || grants.network)
+    {
+        return Err(
+            "--allow-dir, --allow-env, and --allow-net require a WASI component target".into(),
+        );
+    }
+    let executable = default_output(&source, &output_name, artifact_kind);
     let build_directory = executable.parent().unwrap();
     std::fs::create_dir_all(build_directory)
         .map_err(|error| format!("{}: {error}", build_directory.display()))?;
@@ -133,6 +305,9 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
         .map_err(|error| format!("launch Zeo build: {error}"))?;
     if !build_status.success() {
         return Err("build failed; program was not run".into());
+    }
+    if artifact_kind == config::ArtifactKind::Component {
+        return run_component(&executable, &program_args, &grants);
     }
     let status = Command::new(&executable)
         .args(program_args)

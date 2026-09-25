@@ -151,6 +151,146 @@ fn builds_and_runs_a_preview_three_command_component() {
 }
 
 #[test]
+fn zeo_run_requires_explicit_filesystem_environment_and_network_grants() {
+    let Some(tools) = installed_tools() else {
+        return;
+    };
+    let trial = Trial::new();
+    let zeo = env!("CARGO_BIN_EXE_zeo");
+    let command = Command::new(zeo)
+        .current_dir(&trial.0)
+        .arg("run")
+        .output()
+        .unwrap();
+    assert!(
+        command.status.success(),
+        "{}",
+        String::from_utf8_lossy(&command.stderr)
+    );
+
+    let data = trial.0.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("hello.txt"), "hello").unwrap();
+    let filesystem = trial.0.join("filesystem.c");
+    std::fs::write(&filesystem, r#"#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+int main(void) {
+    FILE *file = fopen("/data/hello.txt", "rb");
+    if (!file) return 7;
+    char data[6] = {0};
+    size_t count = fread(data, 1, 5, file);
+    fclose(file);
+    const char *value = getenv("ZEO_PROBE");
+    return count == 5 && memcmp(data, "hello", 5) == 0 && value && strcmp(value, "yes") == 0 ? 0 : 8;
+}"#).unwrap();
+    let filesystem_component = trial.0.join("filesystem.wasm");
+    let compile = Command::new(&tools.sdk)
+        .arg("--target=wasm32-wasip3")
+        .arg(&filesystem)
+        .arg("-o")
+        .arg(&filesystem_component)
+        .output()
+        .unwrap();
+    assert!(
+        compile.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let allowed = Command::new(zeo)
+        .args(["run"])
+        .arg(&filesystem_component)
+        .arg("--allow-dir")
+        .arg(&data)
+        .args(["--allow-env", "ZEO_PROBE=yes"])
+        .output()
+        .unwrap();
+    assert!(
+        allowed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&allowed.stderr)
+    );
+    let denied = Command::new(zeo)
+        .args(["run"])
+        .arg(&filesystem_component)
+        .args(["--allow-env", "ZEO_PROBE=yes"])
+        .output()
+        .unwrap();
+    assert!(!denied.status.success());
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("--allow-dir"));
+    let denied = Command::new(zeo)
+        .args(["run"])
+        .arg(&filesystem_component)
+        .arg("--allow-dir")
+        .arg(&data)
+        .output()
+        .unwrap();
+    assert!(!denied.status.success());
+
+    let network = trial.0.join("network.c");
+    std::fs::write(
+        &network,
+        r#"#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <errno.h>
+#include <unistd.h>
+int main(void) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return 2;
+    struct sockaddr_in address = {0};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(1);
+    address.sin_addr.s_addr = htonl(0x7f000001);
+    int result = connect(fd, (struct sockaddr *)&address, sizeof(address));
+    int failure = errno;
+    close(fd);
+    return result == 0 || failure == ECONNREFUSED ? 0 : 3;
+}"#,
+    )
+    .unwrap();
+    let network_component = trial.0.join("network.wasm");
+    let compile = Command::new(&tools.sdk)
+        .arg("--target=wasm32-wasip3")
+        .arg(&network)
+        .arg("-o")
+        .arg(&network_component)
+        .output()
+        .unwrap();
+    assert!(
+        compile.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let denied = Command::new(zeo)
+        .arg("run")
+        .arg(&network_component)
+        .output()
+        .unwrap();
+    assert!(!denied.status.success());
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("--allow-net all"));
+    let allowed = Command::new(zeo)
+        .arg("run")
+        .arg(&network_component)
+        .args(["--allow-net", "all"])
+        .output()
+        .unwrap();
+    assert!(
+        allowed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&allowed.stderr)
+    );
+    let domain = Command::new(zeo)
+        .arg("run")
+        .arg(&network_component)
+        .args(["--allow-net", "example.com"])
+        .output()
+        .unwrap();
+    assert!(!domain.status.success());
+    assert!(String::from_utf8_lossy(&domain.stderr).contains("full network inheritance"));
+}
+
+#[test]
 fn wasm_guest_preserves_numeric_ownership_and_checked_failure_semantics() {
     let Some(tools) = installed_tools() else {
         return;
