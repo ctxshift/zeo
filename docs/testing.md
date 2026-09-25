@@ -35,4 +35,11 @@ An ordinary `zeo build` excludes named test bodies and sibling test files. `zeo 
 
 Bare `test.expect` is rejected like every unqualified intrinsic namespace. Use the fallible `std.testing.expect` helper with `try` so deferred cleanup runs on failure.
 
+Generic assertions can use an explicit interface with methods that compare
+`&Self` values and render a description into caller storage. An assertion that
+accepts `Result<T, E>` by value can `match move` the Result, compare the error
+through a shared borrow, then explicitly dispose whichever owned payload it
+received. This uses existing interface constraints and ownership checking;
+the library does not need a generic bytewise comparison or an implicit drop.
+
 Existing executable targets named `test_*` remain integration targets. They can keep their names and behavior. For a new name, add `integration-test = true`; move any fixture that calls private implementation declarations into its defining source file or exact paired sidecar. Keep integration imports limited to public API rather than making an internal helper public only for a test. The detailed visibility contract is in [Test source and visibility model](testing-model.md).
