@@ -6,7 +6,7 @@ use std::process::Command;
 pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
     let mut source = None;
     let mut target = None;
-    let mut profile = "debug".to_owned();
+    let mut profile = "iteration".to_owned();
     let mut runtime_checks = None;
     let mut package_cache = None;
     let mut cache_directory = None;
@@ -105,21 +105,10 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
             .unwrap_or("program")
             .to_owned()
     };
-    let safe_name = if !output_name.is_empty()
-        && output_name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
-    {
-        output_name
-    } else {
-        project::symbol(&output_name)
-    };
-    let output_root = source.parent().unwrap_or(Path::new("."));
-    let build_directory = output_root.join("build");
-    std::fs::create_dir_all(&build_directory)
+    let executable = default_output(&source, &output_name, config::ArtifactKind::Executable);
+    let build_directory = executable.parent().unwrap();
+    std::fs::create_dir_all(build_directory)
         .map_err(|error| format!("{}: {error}", build_directory.display()))?;
-    let suffix = if cfg!(windows) { ".exe" } else { "" };
-    let executable = build_directory.join(format!("{safe_name}{suffix}"));
     let compiler = std::env::current_exe().map_err(|error| error.to_string())?;
     let mut build = Command::new(compiler);
     build.arg("build").arg(&source).arg("-o").arg(&executable);
@@ -157,4 +146,29 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
     } else {
         Err("program terminated without an exit code".into())
     }
+}
+
+pub(crate) fn default_output(source: &Path, name: &str, kind: config::ArtifactKind) -> PathBuf {
+    let safe_name = if !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+    {
+        name.to_owned()
+    } else {
+        project::symbol(name)
+    };
+    let filename = match kind {
+        config::ArtifactKind::Executable if cfg!(windows) => format!("{safe_name}.exe"),
+        config::ArtifactKind::Executable => safe_name,
+        config::ArtifactKind::StaticLibrary if cfg!(windows) => format!("{safe_name}.lib"),
+        config::ArtifactKind::StaticLibrary => format!("lib{safe_name}.a"),
+        config::ArtifactKind::SharedLibrary if cfg!(windows) => format!("{safe_name}.dll"),
+        config::ArtifactKind::SharedLibrary => format!("lib{safe_name}.so"),
+    };
+    source
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join("build")
+        .join(filename)
 }

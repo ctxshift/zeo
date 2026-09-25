@@ -47,6 +47,81 @@ impl Drop for Trial {
 }
 
 #[test]
+fn build_uses_project_defaults_and_requires_a_choice_between_apps() {
+    let trial = Trial::new();
+    let built = trial.run(&["build", "--explain"]);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let report = format!(
+        "{}{}",
+        String::from_utf8_lossy(&built.stdout),
+        String::from_utf8_lossy(&built.stderr)
+    );
+    assert!(report.contains("profile: iteration"), "{report}");
+    let app = trial.0.join(if cfg!(windows) {
+        "build/app.exe"
+    } else {
+        "build/app"
+    });
+    assert_eq!(Command::new(&app).status().unwrap().code(), Some(0));
+
+    let manifest = trial.0.join("package.toml");
+    let mut text = std::fs::read_to_string(&manifest).unwrap();
+    text.push_str("\n[targets.other]\nkind = 'executable'\nroot-module = 'other'\n");
+    std::fs::write(&manifest, text).unwrap();
+    std::fs::create_dir_all(trial.0.join("src/other")).unwrap();
+    std::fs::write(
+        trial.0.join("src/other/main.zeo"),
+        "fn main() -> i32 { return 0; }",
+    )
+    .unwrap();
+    let ambiguous = trial.run(&["build"]);
+    assert!(!ambiguous.status.success());
+    assert!(String::from_utf8_lossy(&ambiguous.stderr).contains("--target NAME"));
+    let selected = trial.run(&["build", "--target", "other"]);
+    assert!(
+        selected.status.success(),
+        "{}",
+        String::from_utf8_lossy(&selected.stderr)
+    );
+    assert!(
+        trial
+            .0
+            .join(if cfg!(windows) {
+                "build/other.exe"
+            } else {
+                "build/other"
+            })
+            .is_file()
+    );
+
+    std::fs::write(
+        trial.0.join("standalone.zeo"),
+        "fn main() -> i32 { return 0; }",
+    )
+    .unwrap();
+    let standalone = trial.run(&["build", "standalone.zeo"]);
+    assert!(
+        standalone.status.success(),
+        "{}",
+        String::from_utf8_lossy(&standalone.stderr)
+    );
+    assert!(
+        trial
+            .0
+            .join(if cfg!(windows) {
+                "build/standalone.exe"
+            } else {
+                "build/standalone"
+            })
+            .is_file()
+    );
+}
+
+#[test]
 fn compiles_selected_named_tests_without_a_written_main() {
     let trial = Trial::new();
     std::fs::write(

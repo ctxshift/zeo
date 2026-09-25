@@ -2,6 +2,7 @@ use crate::{
     build_steps, c, cache, check, comptime, config, diagnostics, formatter, init, metrics,
     package_fetch, packages, project, run_command, source_tools, test_runner, toolchain_env,
 };
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 pub(crate) fn main() {
@@ -40,7 +41,7 @@ Commands:
   test [MANIFEST]       Build and run named test declarations and targets
   run [SOURCE]          Build and run an executable
   env powershell        Print a current-shell x64 MSVC setup command
-  build SOURCE -o FILE  Check, compile, and link a source or manifest target
+  build [SOURCE]       Check, compile, and link a source or manifest target
   emit-c SOURCE -o OUT  Check and emit generated C without native compilation
   lock MANIFEST         Resolve a package dependency lockfile
   fetch MANIFEST        Install source archives and write package.lock
@@ -65,13 +66,13 @@ fn command_help(command: &str) -> &'static str {
             "zeo test [MANIFEST] [--target NAME] [--filter TEXT] [--list] [--profile debug|iteration|shipping] [--locked] [--package-cache DIR]\n\nDiscover named unit tests and executable integration targets declared with integration-test = true (legacy test_* names also work). Each declaration runs independently. Named tests can propagate Result<void, i32> failures with try; deferred cleanup runs and the failing try site is reported. Legacy targets with a main function also run. --filter selects names containing TEXT; --list prints discovered tests without building. Builds run with runtime checks on by default and failed builds never launch old executables."
         }
         "run" => {
-            "zeo run [SOURCE_OR_MANIFEST] [--target NAME] [--profile debug|iteration|shipping] [--runtime-checks on|off] [--cache-dir DIR] [--locked] [-- PROGRAM_ARGS...]\n\nBuild and run one executable, preserving its exit status and output. In a package, the sole non-test executable is selected automatically. Output defaults to build/TARGET (or .exe on Windows) and shares the build cache. A failed build never launches stale output."
+            "zeo run [SOURCE_OR_MANIFEST] [--target NAME] [--profile debug|iteration|shipping] [--runtime-checks on|off] [--cache-dir DIR] [--locked] [-- PROGRAM_ARGS...]\n\nBuild and run one executable, preserving its exit status and output. In a package, the sole non-test executable is selected automatically. Output defaults to build/TARGET (or .exe on Windows), and the profile defaults to iteration. A failed build never launches stale output."
         }
         "env" => {
             "zeo env powershell\n\nPrint a PowerShell command that loads the installed x64 MSVC toolchain into the current shell. Run it once with: Invoke-Expression (& zeo env powershell)"
         }
         "build" => {
-            "zeo build SOURCE_OR_MANIFEST -o OUTPUT [OPTIONS]\n\nThe executable is written to OUTPUT. Generated C, native objects, link records, and reusable images live in .zeo-cache beside OUTPUT; --cache-dir DIR overrides that cache location. --explain prints a short reuse summary, artifact paths, and detailed reasons.\n\nOptions: --target NAME, --profile debug|iteration|shipping, --runtime-checks on|off, --cache-dir DIR, --package-cache DIR, --locked, --kind KIND, --link-input FILE, --explain, --timings, --diagnostic-format=json.\n\nExample: zeo build package.toml -o build/app --target app --profile iteration"
+            "zeo build [SOURCE_OR_MANIFEST] [-o OUTPUT] [OPTIONS]\n\nWithout a source, use package.toml in the current directory. Select the sole ordinary target, or the sole executable when the package also has library targets. The default output is build/TARGET (with the platform suffix), and the default profile is iteration. Use --target when multiple apps exist. Generated C, native objects, link records, and reusable images live in .zeo-cache beside OUTPUT; --cache-dir overrides that location. --explain prints reuse and artifact details.\n\nOptions: --target NAME, --profile debug|iteration|shipping, --runtime-checks on|off, --cache-dir DIR, --package-cache DIR, --locked, --kind KIND, --link-input FILE, --explain, --timings, --diagnostic-format=json.\n\nExample: zeo build"
         }
         "emit-c" => {
             "zeo emit-c SOURCE_OR_MANIFEST -o OUTPUT [OPTIONS]\n\nCheck source and write C without invoking a native C compiler. Directory modules and manifest targets write a new C output directory. Options include --target NAME, --profile NAME, --runtime-checks on|off, --package-cache DIR, and --diagnostic-format=json."
@@ -84,6 +85,142 @@ fn command_help(command: &str) -> &'static str {
         }
         _ => unreachable!("only supported commands have help"),
     }
+}
+
+fn build_args(args: &[OsString]) -> Result<Vec<OsString>, diagnostics::Failure> {
+    let mut source = None;
+    let mut output = None;
+    let mut target = None;
+    let mut kind = None;
+    let mut profile_set = false;
+    let mut options = Vec::new();
+    let mut index = 1;
+    while index < args.len() {
+        let option = args[index].to_str();
+        if option == Some("-o") {
+            index += 1;
+            output = Some(PathBuf::from(
+                args.get(index).ok_or("-o requires an output path")?,
+            ));
+        } else if matches!(
+            option,
+            Some(
+                "--target"
+                    | "--profile"
+                    | "--kind"
+                    | "--link-input"
+                    | "--package-cache"
+                    | "--cache-dir"
+                    | "--runtime-checks"
+                    | "--test-name"
+                    | "--test-module"
+                    | "--target-pointer-bits"
+                    | "--target-atomics"
+                    | "--comptime-steps"
+                    | "--comptime-memory"
+                    | "--comptime-ms"
+                    | "--comptime-input"
+            )
+        ) {
+            let flag = option.unwrap();
+            index += 1;
+            let value = args
+                .get(index)
+                .ok_or_else(|| format!("{flag} requires a value"))?;
+            match flag {
+                "--target" => {
+                    target = Some(value.to_str().ok_or("target must be UTF-8")?.to_owned())
+                }
+                "--profile" => profile_set = true,
+                "--kind" => {
+                    kind = Some(config::ArtifactKind::parse(
+                        value.to_str().ok_or("artifact kind must be UTF-8")?,
+                    )?)
+                }
+                _ => {}
+            }
+            options.push(args[index - 1].clone());
+            options.push(value.clone());
+        } else if args[index].to_string_lossy().starts_with('-') {
+            options.push(args[index].clone());
+        } else if source.is_none() {
+            source = Some(PathBuf::from(&args[index]));
+        } else {
+            return Err(format!("extra source path: {}", args[index].to_string_lossy()).into());
+        }
+        index += 1;
+    }
+    let source = source.unwrap_or_else(|| PathBuf::from("package.toml"));
+    let mut selected = None;
+    if source
+        .extension()
+        .is_some_and(|extension| extension == "toml")
+        && !options.iter().any(|option| option == "--test-module")
+    {
+        let manifest = config::Manifest::load(&source)?;
+        let name = match target {
+            Some(name) => name,
+            None => default_build_target(&manifest)?,
+        };
+        let target_kind = manifest.target(Some(&name))?.kind;
+        selected = Some((name, target_kind));
+    }
+    let output = output.unwrap_or_else(|| {
+        let name = selected.as_ref().map_or_else(
+            || {
+                source
+                    .file_stem()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("program")
+            },
+            |(name, _)| name.as_str(),
+        );
+        let artifact_kind = selected
+            .as_ref()
+            .map_or(kind.unwrap_or_default(), |(_, kind)| *kind);
+        run_command::default_output(&source, name, artifact_kind)
+    });
+    let mut normalized = vec![
+        OsString::from("build"),
+        source.into_os_string(),
+        OsString::from("-o"),
+        output.into_os_string(),
+    ];
+    if let Some((name, _)) = selected
+        && !options.iter().any(|option| option == "--target")
+    {
+        normalized.push("--target".into());
+        normalized.push(name.into());
+    }
+    normalized.extend(options);
+    if !profile_set {
+        normalized.extend([OsString::from("--profile"), OsString::from("iteration")]);
+    }
+    Ok(normalized)
+}
+
+fn default_build_target(manifest: &config::Manifest) -> Result<String, diagnostics::Failure> {
+    let ordinary: Vec<_> = manifest
+        .targets
+        .iter()
+        .filter(|(name, target)| !target.is_integration_test(name))
+        .collect();
+    if ordinary.len() == 1 {
+        return Ok(ordinary[0].0.clone());
+    }
+    let executables: Vec<_> = ordinary
+        .iter()
+        .filter(|(_, target)| target.kind == config::ArtifactKind::Executable)
+        .collect();
+    if executables.len() == 1 {
+        return Ok(executables[0].0.clone());
+    }
+    let names = ordinary
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(format!("select a build target with --target NAME (available: {names})").into())
 }
 
 fn run() -> Result<(), diagnostics::Failure> {
@@ -183,6 +320,11 @@ fn run() -> Result<(), diagnostics::Failure> {
         package_fetch::run(manifest, &package_cache, registry_url, github_repo)?;
         return Ok(());
     }
+    let args = if args.first().is_some_and(|arg| arg == "build") {
+        build_args(&args)?
+    } else {
+        args
+    };
     if args.len() < 4 || args[2] != "-o" || (args[0] != "build" && args[0] != "emit-c") {
         return Err(format!("usage: {}", command_help(args[0].to_str().unwrap())).into());
     }
