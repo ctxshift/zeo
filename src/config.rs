@@ -338,9 +338,12 @@ impl Manifest {
                 (_, Platform::Host, None) => {}
             }
             if target.is_integration_test(name) {
-                if target.kind != ArtifactKind::Executable {
+                if !matches!(
+                    target.kind,
+                    ArtifactKind::Executable | ArtifactKind::Component
+                ) {
                     return Err(format!(
-                        "integration test target '{name}' must be executable"
+                        "integration test target '{name}' must be executable or a WASI component"
                     ));
                 }
                 if let Some((implementation, _)) =

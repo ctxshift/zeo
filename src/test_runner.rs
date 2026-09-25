@@ -1,4 +1,4 @@
-use crate::{config, diagnostics, project, syntax};
+use crate::{config, diagnostics, project, run_command, syntax};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -22,6 +22,8 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
     let mut profile = "debug".to_owned();
     let mut locked = false;
     let mut package_cache = None;
+    let mut grants = run_command::Grants::default();
+    let mut has_grants = false;
     let mut index = 0;
     while index < args.len() {
         if args[index] == "--target" && index + 1 < args.len() {
@@ -53,6 +55,21 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
             package_cache = Some(PathBuf::from(&args[index]));
         } else if args[index] == "--locked" {
             locked = true;
+        } else if args[index] == "--allow-dir" && index + 1 < args.len() {
+            index += 1;
+            grants.directory(&args[index])?;
+            has_grants = true;
+        } else if args[index] == "--allow-env" && index + 1 < args.len() {
+            index += 1;
+            grants.environment(&args[index])?;
+            has_grants = true;
+        } else if args[index] == "--allow-net" && index + 1 < args.len() {
+            index += 1;
+            if args[index] != "all" {
+                return Err("the pinned Wasmtime CLI supports only --allow-net all".into());
+            }
+            grants.network = true;
+            has_grants = true;
         } else if manifest.is_none() && !args[index].to_string_lossy().starts_with('-') {
             manifest = Some(PathBuf::from(&args[index]));
         } else {
@@ -101,11 +118,36 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
             .filter(|(name, selected)| selected.is_integration_test(name))
             .map(|(_, selected)| selected.root_module.replace('.', "/"))
             .collect();
-        tests.extend(discover_units(
+        let ordinary: Vec<_> = package
+            .targets
+            .iter()
+            .filter(|(name, selected)| !selected.is_integration_test(name))
+            .collect();
+        let unit_target = target
+            .as_deref()
+            .or_else(|| (ordinary.len() == 1).then_some(ordinary[0].0.as_str()));
+        if unit_target.is_none()
+            && ordinary
+                .iter()
+                .any(|(_, selected)| selected.kind == config::ArtifactKind::Component)
+        {
+            return Err(
+                "select a manifest target with --target NAME to run WASI unit tests".into(),
+            );
+        }
+        let mut units = discover_units(
             &directory.join(&package.package.source_root),
             &package.package.name,
             &excluded,
-        )?);
+        )?;
+        if let Some(name) = unit_target
+            .filter(|name| package.targets[*name].kind == config::ArtifactKind::Component)
+        {
+            for case in &mut units {
+                case.target = name.to_owned();
+            }
+        }
+        tests.extend(units);
     }
     if tests.is_empty() {
         return Err(if let Some(target) = target {
@@ -133,6 +175,28 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
         }
         return Ok(());
     }
+    if has_grants
+        && tests.iter().any(|case| {
+            package
+                .targets
+                .get(&case.target)
+                .is_none_or(|target| target.kind != config::ArtifactKind::Component)
+        })
+    {
+        return Err("--allow-dir, --allow-env, and --allow-net require WASI component tests; select a component target with --target NAME".into());
+    }
+    for case in &tests {
+        if let Some(target) = package.targets.get(&case.target)
+            && target.kind == config::ArtifactKind::Component
+            && target.world.as_deref() != Some("wasi:cli/command@0.3.0")
+        {
+            return Err(format!(
+                "test '{}' requires the runnable wasi:cli/command@0.3.0 world",
+                case.label
+            )
+            .into());
+        }
+    }
     let output_directory = directory.join("build/tests");
     std::fs::create_dir_all(&output_directory)
         .map_err(|error| format!("{}: {error}", output_directory.display()))?;
@@ -140,13 +204,26 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
     let mut passed = 0;
     let mut failed = 0;
     for case in tests {
-        let extension = if cfg!(windows) { ".exe" } else { "" };
+        let component = package
+            .targets
+            .get(&case.target)
+            .is_some_and(|target| target.kind == config::ArtifactKind::Component);
+        let extension = if component {
+            ".wasm"
+        } else if cfg!(windows) {
+            ".exe"
+        } else {
+            ""
+        };
         let executable =
             output_directory.join(format!("{}{}", project::symbol(&case.label), extension));
         let mut build = Command::new(&compiler);
         build.arg("build").arg(&manifest).arg("-o").arg(&executable);
         if let Some(module) = &case.module {
             build.arg("--test-module").arg(module);
+            if !case.target.is_empty() {
+                build.arg("--target").arg(&case.target);
+            }
         } else {
             build.arg("--target").arg(&case.target);
         }
@@ -168,7 +245,12 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
             report_failure(&case, "compilation failed", &result);
             continue;
         }
-        let result = Command::new(&executable)
+        let mut command = if component {
+            run_command::component_command(&executable, &grants)?
+        } else {
+            Command::new(&executable)
+        };
+        let result = command
             .output()
             .map_err(|error| format!("launch test '{}': {error}", case.label))?;
         if result.status.success() {

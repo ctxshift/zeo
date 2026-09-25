@@ -96,6 +96,124 @@ fn installed_tools() -> Option<InstalledTools> {
 }
 
 #[test]
+fn named_wasi_tests_run_in_separate_components_with_source_diagnostics() {
+    let Some(_) = installed_tools() else {
+        return;
+    };
+    let trial = Trial::new();
+    std::fs::create_dir_all(trial.0.join("src/testing")).unwrap();
+    std::fs::write(
+        trial.0.join("src/testing/testing.zeo"),
+        "pub fn expect(value: bool) -> Result<void, i32> { if !value { return Result.Err(1); } return Result.Ok; }\n",
+    ).unwrap();
+    trial.source(
+        "use testing;\nfn secret() -> i32 { return 42; }\nfn zero() -> i32 { return 0; }\ntest \"passes\" { try testing.expect(secret() == 42); }\ntest \"fails\" { try testing.expect(false); }\ntest \"trap\" { const value = 1 / zero(); try testing.expect(value == 0); }\n",
+    );
+    let list = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&trial.0)
+        .args(["test", "--target", "app", "--list"])
+        .output()
+        .unwrap();
+    assert!(
+        list.status.success(),
+        "{}",
+        String::from_utf8_lossy(&list.stderr)
+    );
+    let listed = String::from_utf8_lossy(&list.stdout);
+    assert!(listed.contains("app::main::passes"), "{listed}");
+    assert!(listed.contains("app::main::fails"), "{listed}");
+
+    let pass = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&trial.0)
+        .args(["test", "--target", "app", "--filter", "passes"])
+        .output()
+        .unwrap();
+    assert!(
+        pass.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&pass.stdout),
+        String::from_utf8_lossy(&pass.stderr)
+    );
+    assert!(String::from_utf8_lossy(&pass.stdout).contains("1 passed; 0 failed"));
+    assert!(
+        std::fs::read_dir(trial.0.join("build/tests"))
+            .unwrap()
+            .any(|entry| entry
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|extension| extension == "wasm"))
+    );
+
+    let failure = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&trial.0)
+        .args(["test", "--target", "app", "--filter", "fails"])
+        .output()
+        .unwrap();
+    assert!(!failure.status.success());
+    let report = String::from_utf8_lossy(&failure.stdout);
+    assert!(
+        report.contains("FAIL app::main::fails: propagated Result error"),
+        "{report}"
+    );
+    assert!(report.contains("main.zeo:5:"), "{report}");
+    assert!(report.contains("try testing.expect(false)"), "{report}");
+
+    let trap = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&trial.0)
+        .args(["test", "--target", "app", "--filter", "trap"])
+        .output()
+        .unwrap();
+    assert!(!trap.status.success());
+    let report = String::from_utf8_lossy(&trap.stdout);
+    assert!(
+        report.contains("FAIL app::main::trap: runtime trap; exit"),
+        "{report}"
+    );
+    assert!(report.contains("main.zeo:6:"), "{report}");
+
+    let mut manifest = std::fs::read_to_string(trial.0.join("package.toml")).unwrap();
+    manifest.push_str("\n[targets.guest_checks]\nkind = 'component'\nroot-module = 'tests.guest'\nworld = 'wasi:cli/command@0.3.0'\nintegration-test = true\n");
+    std::fs::write(trial.0.join("package.toml"), manifest).unwrap();
+    std::fs::create_dir_all(trial.0.join("src/tests/guest")).unwrap();
+    std::fs::write(
+        trial.0.join("src/tests/guest/main.zeo"),
+        "use testing;\ntest \"integration\" { try testing.expect(true); }\n",
+    )
+    .unwrap();
+    let integration = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&trial.0)
+        .args(["test", "--target", "guest_checks", "--allow-dir"])
+        .arg(format!("{}::/fixture", trial.0.display()))
+        .args(["--allow-env", "GUEST_CHECK=1"])
+        .output()
+        .unwrap();
+    assert!(
+        integration.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&integration.stdout),
+        String::from_utf8_lossy(&integration.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&integration.stdout).contains("PASS guest_checks::integration")
+    );
+
+    let invalid_net = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&trial.0)
+        .args([
+            "test",
+            "--target",
+            "guest_checks",
+            "--allow-net",
+            "example.com",
+        ])
+        .output()
+        .unwrap();
+    assert!(!invalid_net.status.success());
+    assert!(String::from_utf8_lossy(&invalid_net.stderr).contains("--allow-net all"));
+}
+
+#[test]
 fn builds_and_runs_a_preview_three_command_component() {
     let Some(tools) = installed_tools() else {
         return;

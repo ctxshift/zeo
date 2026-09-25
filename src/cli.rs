@@ -66,7 +66,7 @@ fn command_help(command: &str) -> &'static str {
             "zeo fmt [SOURCE_OR_MANIFEST] [--check]\n\nFormat all .zeo files under the manifest source root, a source directory, or one source file. With no path, use package.toml in the current directory. --check lists files that would change and exits nonzero without writing."
         }
         "test" => {
-            "zeo test [MANIFEST] [--target NAME] [--filter TEXT] [--list] [--profile debug|iteration|shipping] [--locked] [--package-cache DIR]\n\nDiscover named unit tests and executable integration targets declared with integration-test = true (legacy test_* names also work). Each declaration runs independently. Named tests can propagate Result<void, i32> failures with try; deferred cleanup runs and the failing try site is reported. Legacy targets with a main function also run. --filter selects names containing TEXT; --list prints discovered tests without building. Builds run with runtime checks on by default and failed builds never launch old executables."
+            "zeo test [MANIFEST] [--target NAME] [--filter TEXT] [--list] [--profile debug|iteration|shipping] [--locked] [--package-cache DIR] [--allow-dir HOST[::/GUEST]] [--allow-env NAME[=VALUE]] [--allow-net all]\n\nDiscover named unit tests and executable or WASI command integration targets declared with integration-test = true (legacy test_* names also work). Each declaration runs in a separate process or Wasmtime guest. Named tests can propagate Result<void, i32> failures with try; deferred cleanup runs and the failing try site is reported. Legacy targets with a main function also run. --filter selects names containing TEXT; --list prints discovered tests without building. Builds run with runtime checks on by default and failed builds never launch old executables. WASI tests require the wasi:cli/command@0.3.0 world and have no host directory, environment, or network access unless granted explicitly."
         }
         "run" => {
             "zeo run [SOURCE_OR_MANIFEST|COMPONENT.wasm] [--target NAME] [--profile debug|iteration|shipping] [--runtime-checks on|off] [--cache-dir DIR] [--locked] [--allow-dir HOST[::/GUEST]] [--allow-env NAME[=VALUE]] [--allow-net all] [-- PROGRAM_ARGS...]\n\nBuild and run one executable or WASI component, preserving its exit status and output. In a package, the sole non-test runnable target is selected automatically. Output defaults to build/TARGET (or .exe/.wasm), and the profile defaults to iteration. A failed build never launches stale output. WASI components run with pinned Wasmtime and receive no directory, environment, or network grants by default. --allow-dir maps HOST to /BASENAME unless ::/GUEST is given. The current host supports full network inheritance with --allow-net all; address-scoped grants require another host. A prebuilt .wasm accepts run-time grants and program arguments only."
@@ -520,13 +520,10 @@ fn run() -> Result<(), diagnostics::Failure> {
         }) {
             return Err("output must differ from the package lockfile".into());
         }
-        if test_module.is_some() && (target.is_some() || test_name.is_none() || kind.is_some()) {
-            return Err(
-                "--test-module requires --test-name and cannot combine with --target or --kind"
-                    .into(),
-            );
+        if test_module.is_some() && (test_name.is_none() || kind.is_some()) {
+            return Err("--test-module requires --test-name and cannot combine with --kind".into());
         }
-        let selected = if test_module.is_none() {
+        let selected = if test_module.is_none() || target.is_some() {
             Some(manifest.target(target.as_deref())?)
         } else {
             None

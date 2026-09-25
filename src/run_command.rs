@@ -4,14 +4,17 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[derive(Default)]
-struct Grants {
+pub(crate) struct Grants {
     directories: Vec<(PathBuf, String)>,
     environment: Vec<OsString>,
-    network: bool,
+    pub(crate) network: bool,
 }
 
 impl Grants {
-    fn directory(&mut self, value: &std::ffi::OsStr) -> Result<(), diagnostics::Failure> {
+    pub(crate) fn directory(
+        &mut self,
+        value: &std::ffi::OsStr,
+    ) -> Result<(), diagnostics::Failure> {
         let value = value.to_str().ok_or("--allow-dir path must be UTF-8")?;
         let (host, guest) = if let Some((host, guest)) = value.split_once("::") {
             (host, guest.to_owned())
@@ -49,7 +52,10 @@ impl Grants {
         Ok(())
     }
 
-    fn environment(&mut self, value: &std::ffi::OsStr) -> Result<(), diagnostics::Failure> {
+    pub(crate) fn environment(
+        &mut self,
+        value: &std::ffi::OsStr,
+    ) -> Result<(), diagnostics::Failure> {
         let text = value.to_str().ok_or("--allow-env must be UTF-8")?;
         let name = text.split('=').next().unwrap();
         if name.is_empty()
@@ -67,11 +73,10 @@ impl Grants {
     }
 }
 
-fn run_component(
+pub(crate) fn component_command(
     component: &Path,
-    args: &[OsString],
     grants: &Grants,
-) -> Result<(), diagnostics::Failure> {
+) -> Result<Command, diagnostics::Failure> {
     let selected = wasm_toolchain::selected()?;
     let mut host = Command::new(&selected.runtime.path);
     host.args(["run", "-S", "p3=y", "-S", "inherit-env=n"]);
@@ -105,8 +110,16 @@ fn run_component(
     for variable in &grants.environment {
         host.arg("--env").arg(variable);
     }
-    let status = host
-        .arg(component)
+    host.arg(component);
+    Ok(host)
+}
+
+fn run_component(
+    component: &Path,
+    args: &[OsString],
+    grants: &Grants,
+) -> Result<(), diagnostics::Failure> {
+    let status = component_command(component, grants)?
         .args(args)
         .status()
         .map_err(|error| format!("launch pinned Wasmtime: {error}; run `zeo doctor wasm`"))?;

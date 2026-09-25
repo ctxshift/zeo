@@ -35,6 +35,10 @@ An ordinary `zeo build` excludes named test bodies and sibling test files. `zeo 
 
 Bare `test.expect` is rejected like every unqualified intrinsic namespace. Use the fallible `std.testing.expect` helper with `try` so deferred cleanup runs on failure.
 
+For a WASI package, set the implementation target to `kind = "component"` with `world = "wasi:cli/command@0.3.0"`. `zeo test --target app` compiles its named unit tests as separate `.wasm` components and runs each with the pinned Wasmtime. A WASI integration target can use the same kind and world with `integration-test = true`; it still needs a distinct root module and sees only public implementation APIs. `--filter` and `--list` work for both kinds. When a package has multiple ordinary targets, select the component target with `--target` so unit tests use the intended world.
+
+WASI tests start without directory, environment, or network access. Grant only what the fixture needs, for example `zeo test --target app --allow-dir ./fixtures::/fixture --allow-env MODE=test`. The pinned host currently supports only `--allow-net all` for network access. Each test has fresh guest memory and handles in its own process. Granted host directories are shared with the host and can retain writes across tests, so use separate directories when tests need filesystem isolation. Test artifacts remain under `build/tests/` with a `.wasm` suffix; runtime failures report the test label and source location.
+
 Generic assertions can use an explicit interface with methods that compare
 `&Self` values and render a description into caller storage. An assertion that
 accepts `Result<T, E>` by value can `match move` the Result, compare the error
