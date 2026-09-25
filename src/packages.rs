@@ -9,6 +9,7 @@ pub struct Package {
     pub dependencies: BTreeMap<String, String>,
     pub payload: Option<BTreeMap<String, String>>,
     pub generated: BTreeMap<String, PathBuf>,
+    pub wit_generated: Option<PathBuf>,
 }
 
 pub struct Graph {
@@ -367,6 +368,7 @@ impl Resolver<'_> {
                 dependencies,
                 payload,
                 generated: BTreeMap::new(),
+                wit_generated: None,
             },
         );
         self.visiting.remove(&directory);

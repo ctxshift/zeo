@@ -651,7 +651,11 @@ impl Project {
             let logical = format!("{key}/{filename}");
             self.sources.push(Source {
                 editable: published.is_none() && generated.is_none(),
-                wit_generated: generated.is_some() && module == "wit",
+                wit_generated: generated.is_some_and(|directory| {
+                    graph.is_some_and(|graph| {
+                        graph.packages[package].wit_generated.as_ref() == Some(directory)
+                    })
+                }),
                 path,
                 logical,
                 module: key.clone(),

@@ -28,6 +28,30 @@ fn generated_wit_import_is_navigable_to_cached_zeo_source() {
     assert!(result.document(&symbol.location.path).is_some());
 }
 
+#[test]
+fn generated_wit_record_and_interface_function_are_navigable() {
+    let workspace = Workspace::new();
+    let manifest = workspace.0.join("package.toml");
+    let source_path = workspace.0.join("src/app/main.zeo");
+    std::fs::create_dir_all(source_path.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(workspace.0.join("wit")).unwrap();
+    support::write(&manifest, "manifest-version = 1\n[package]\nname = 'wit-record-nav'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'component'\nroot-module = 'app'\nworld = 'demo:shapes/app@0.1.0'\n").unwrap();
+    support::write(workspace.0.join("wit/api.wit"), "package demo:shapes@0.1.0; interface math { record pair { x: s32, y: s32 } add: func(value: pair) -> pair; } world app { import math; export run: func(value: s32) -> s32; }").unwrap();
+    let source = "use wit; pub fn run(value: i32) -> i32 { const input = new wit.MathPair { x: value, y: 1 }; const answer = wit.math_add(input); return answer.x + answer.y; }";
+    support::write(&source_path, source).unwrap();
+    let result = Session::default()
+        .capture(&manifest, &Overlays::default())
+        .analyze();
+    assert!(result.is_complete(), "{}", result.diagnostics.render());
+    for (use_site, name) in [("MathPair {", "MathPair"), ("math_add(input)", "math_add")] {
+        let symbol = result
+            .symbol_at(&source_path, source.find(use_site).unwrap())
+            .unwrap();
+        assert_eq!(symbol.name, name);
+        assert!(symbol.location.path.ends_with("generated.zeo"));
+    }
+}
+
 struct Workspace(PathBuf);
 
 impl Workspace {

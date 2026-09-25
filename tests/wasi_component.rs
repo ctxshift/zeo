@@ -53,7 +53,14 @@ impl Drop for Trial {
     }
 }
 
-fn installed_tools() -> Option<(String, String)> {
+struct InstalledTools {
+    sdk: String,
+    runtime: String,
+    validator: String,
+    bindgen: String,
+}
+
+fn installed_tools() -> Option<InstalledTools> {
     let doctor = Command::new(env!("CARGO_BIN_EXE_zeo"))
         .args(["doctor", "wasm"])
         .output()
@@ -80,15 +87,17 @@ fn installed_tools() -> Option<(String, String)> {
     };
     let receipt: serde_json::Value =
         serde_json::from_slice(&std::fs::read(receipt_path).unwrap()).unwrap();
-    Some((
-        receipt["runtime"]["path"].as_str().unwrap().to_owned(),
-        receipt["validator"]["path"].as_str().unwrap().to_owned(),
-    ))
+    Some(InstalledTools {
+        sdk: receipt["sdk"]["path"].as_str().unwrap().to_owned(),
+        runtime: receipt["runtime"]["path"].as_str().unwrap().to_owned(),
+        validator: receipt["validator"]["path"].as_str().unwrap().to_owned(),
+        bindgen: receipt["bindgen"]["path"].as_str().unwrap().to_owned(),
+    })
 }
 
 #[test]
 fn builds_and_runs_a_preview_three_command_component() {
-    let Some((runtime, validator)) = installed_tools() else {
+    let Some(tools) = installed_tools() else {
         return;
     };
     let trial = Trial::new();
@@ -118,7 +127,7 @@ fn builds_and_runs_a_preview_three_command_component() {
     let artifact = trial.0.join("build/iteration.wasm");
     let binary = std::fs::read(&artifact).unwrap();
     assert!(binary.starts_with(b"\0asm\x0d\0\x01\0"));
-    let run = Command::new(&runtime)
+    let run = Command::new(&tools.runtime)
         .arg("run")
         .arg(&artifact)
         .output()
@@ -128,7 +137,7 @@ fn builds_and_runs_a_preview_three_command_component() {
         "{}",
         String::from_utf8_lossy(&run.stderr)
     );
-    let wit = Command::new(&validator)
+    let wit = Command::new(&tools.validator)
         .args(["component", "wit"])
         .arg(&artifact)
         .output()
@@ -143,7 +152,7 @@ fn builds_and_runs_a_preview_three_command_component() {
 
 #[test]
 fn wasm_guest_preserves_numeric_ownership_and_checked_failure_semantics() {
-    let Some((runtime, _)) = installed_tools() else {
+    let Some(tools) = installed_tools() else {
         return;
     };
     let trial = Trial::new();
@@ -172,7 +181,7 @@ fn main() -> i32 {
     );
     for profile in ["debug", "iteration", "shipping"] {
         let artifact = trial.build(profile);
-        let run = Command::new(&runtime)
+        let run = Command::new(&tools.runtime)
             .arg("run")
             .arg(&artifact)
             .output()
@@ -202,7 +211,7 @@ fn main() -> i32 {
 }"#,
     );
     let artifact = trial.build("iteration");
-    let run = Command::new(&runtime)
+    let run = Command::new(&tools.runtime)
         .arg("run")
         .arg(&artifact)
         .output()
@@ -216,7 +225,7 @@ fn main() -> i32 {
 
     trial.source("fn divide(a: i32, b: i32) -> i32 { return a / b; } fn main() -> i32 { return divide(1, 0); }");
     let artifact = trial.build("iteration");
-    let run = Command::new(&runtime)
+    let run = Command::new(&tools.runtime)
         .arg("run")
         .arg(&artifact)
         .output()
@@ -226,7 +235,7 @@ fn main() -> i32 {
 
     trial.source("fn at(index: usize) -> i32 { const values = [1, 2]; return values[index]; } fn main() -> i32 { return at(2); }");
     let artifact = trial.build("iteration");
-    let run = Command::new(&runtime)
+    let run = Command::new(&tools.runtime)
         .arg("run")
         .arg(&artifact)
         .output()
@@ -305,7 +314,7 @@ fn custom_wit_world_is_resolved_before_component_linking() {
 
 #[test]
 fn custom_wit_scalar_import_and_export_generate_a_valid_component() {
-    let Some((_, validator)) = installed_tools() else {
+    let Some(tools) = installed_tools() else {
         return;
     };
     let trial = Trial::new();
@@ -334,7 +343,7 @@ fn custom_wit_scalar_import_and_export_generate_a_valid_component() {
         String::from_utf8_lossy(&check.stderr)
     );
     let artifact = trial.build("iteration");
-    let wit = Command::new(&validator)
+    let wit = Command::new(&tools.validator)
         .args(["component", "wit"])
         .arg(&artifact)
         .output()
@@ -378,24 +387,9 @@ fn independent_c_component_exchanges_values_with_zeo() {
         eprintln!("set ZEO_WAC to the pinned wac 0.10.1 executable for component round-trip tests");
         return;
     };
-    let Some((runtime, _)) = installed_tools() else {
+    let Some(tools) = installed_tools() else {
         return;
     };
-    let receipt_path = if let Some(directory) = std::env::var_os("ZEO_WASM_TOOLCHAIN_DIR") {
-        PathBuf::from(directory).join("selection.json")
-    } else if cfg!(windows) {
-        PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap())
-            .join("Zeo/toolchains/wasm32-wasip3/selection.json")
-    } else {
-        std::env::var_os("XDG_CACHE_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap()).join(".cache"))
-            .join("zeo/toolchains/wasm32-wasip3/selection.json")
-    };
-    let receipt: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(receipt_path).unwrap()).unwrap();
-    let sdk = receipt["sdk"]["path"].as_str().unwrap();
-    let bindgen = receipt["bindgen"]["path"].as_str().unwrap();
     let trial = Trial::new();
     let manifest = trial.0.join("package.toml");
     let text = std::fs::read_to_string(&manifest).unwrap();
@@ -419,7 +413,7 @@ fn independent_c_component_exchanges_values_with_zeo() {
         "package demo:provider@0.1.0; world provider { export add: func(a: s32, b: s32) -> s32; }",
     )
     .unwrap();
-    let generation = Command::new(bindgen)
+    let generation = Command::new(&tools.bindgen)
         .arg("c")
         .arg(&wit)
         .args(["--world", "demo:provider/provider@0.1.0", "--out-dir"])
@@ -438,7 +432,7 @@ fn independent_c_component_exchanges_values_with_zeo() {
     )
     .unwrap();
     let provider_component = provider.join("provider.wasm");
-    let compile = Command::new(sdk)
+    let compile = Command::new(&tools.sdk)
         .args(["--target=wasm32-wasip3", "-mexec-model=reactor"])
         .arg(&body)
         .arg(generated.join("provider.c"))
@@ -467,7 +461,7 @@ fn independent_c_component_exchanges_values_with_zeo() {
         "{}",
         String::from_utf8_lossy(&plug.stderr)
     );
-    let run = Command::new(runtime)
+    let run = Command::new(&tools.runtime)
         .args(["run", "--invoke", "run(41)"])
         .arg(&composed)
         .output()
@@ -478,4 +472,153 @@ fn independent_c_component_exchanges_values_with_zeo() {
         String::from_utf8_lossy(&run.stderr)
     );
     assert_eq!(String::from_utf8(run.stdout).unwrap().trim(), "42");
+}
+
+fn record_round_trip(zeo_imports: bool) {
+    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+        return;
+    };
+    let Some(tools) = installed_tools() else {
+        return;
+    };
+    let trial = Trial::new();
+    let manifest = trial.0.join("package.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        text.replace("wasi:cli/command@0.3.0", "demo:shapes/app@0.1.0"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(trial.0.join("wit")).unwrap();
+    let interface =
+        "interface math { record pair { x: s32, y: s32 } add: func(value: pair) -> pair; }";
+    let package = format!("package demo:shapes@0.1.0; {interface} ");
+    let (guest_world, peer_world, guest_source, peer_body, peer_name) = if zeo_imports {
+        (
+            "world app { import math; export run: func(a: s32, b: s32) -> s32; }",
+            "world provider { export math; }",
+            "use wit; pub fn run(a: i32, b: i32) -> i32 { const pair = new wit.MathPair { x: a, y: b }; const answer = wit.math_add(pair); return answer.x + answer.y; }",
+            "#include \"provider.h\"\nvoid exports_demo_shapes_math_add(exports_demo_shapes_math_pair_t *value, exports_demo_shapes_math_pair_t *ret) { ret->x = value->x + 1; ret->y = value->y + 1; }",
+            "provider",
+        )
+    } else {
+        (
+            "world app { export math; }",
+            "world consumer { import math; export run: func(a: s32, b: s32) -> s32; }",
+            "use wit; pub fn math_add(value: wit.MathPair) -> wit.MathPair { return new wit.MathPair { x: value.x + 1, y: value.y + 1 }; }",
+            "#include \"consumer.h\"\nint32_t exports_consumer_run(int32_t a, int32_t b) { demo_shapes_math_pair_t input = { a, b }; demo_shapes_math_pair_t output; demo_shapes_math_add(&input, &output); return output.x + output.y; }",
+            "consumer",
+        )
+    };
+    std::fs::write(
+        trial.0.join("wit/api.wit"),
+        format!("{package}{guest_world}"),
+    )
+    .unwrap();
+    trial.source(guest_source);
+    let guest = trial.build("iteration");
+    let peer = trial.0.join("peer");
+    let wit = peer.join("wit");
+    let generated = peer.join("generated");
+    std::fs::create_dir_all(&wit).unwrap();
+    std::fs::create_dir_all(&generated).unwrap();
+    std::fs::write(wit.join("peer.wit"), format!("{package}{peer_world}")).unwrap();
+    let generation = Command::new(&tools.bindgen)
+        .arg("c")
+        .arg(&wit)
+        .arg("--world")
+        .arg(format!("demo:shapes/{peer_name}@0.1.0"))
+        .arg("--out-dir")
+        .arg(&generated)
+        .output()
+        .unwrap();
+    assert!(
+        generation.status.success(),
+        "{}",
+        String::from_utf8_lossy(&generation.stderr)
+    );
+    let implementation = peer.join("impl.c");
+    std::fs::write(&implementation, peer_body).unwrap();
+    let peer_component = peer.join("peer.wasm");
+    let compile = Command::new(&tools.sdk)
+        .args(["--target=wasm32-wasip3", "-mexec-model=reactor"])
+        .arg(&implementation)
+        .arg(generated.join(format!("{peer_name}.c")))
+        .arg(generated.join(format!("{peer_name}_component_type.o")))
+        .arg("-I")
+        .arg(&generated)
+        .arg("-o")
+        .arg(&peer_component)
+        .output()
+        .unwrap();
+    assert!(
+        compile.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let composed = trial.0.join("composed.wasm");
+    let (root, plug) = if zeo_imports {
+        (&guest, &peer_component)
+    } else {
+        (&peer_component, &guest)
+    };
+    let composition = Command::new(composer)
+        .arg("plug")
+        .arg(root)
+        .arg("--plug")
+        .arg(plug)
+        .arg("-o")
+        .arg(&composed)
+        .output()
+        .unwrap();
+    assert!(
+        composition.status.success(),
+        "{}",
+        String::from_utf8_lossy(&composition.stderr)
+    );
+    let run = Command::new(&tools.runtime)
+        .args(["run", "--invoke", "run(20,21)"])
+        .arg(&composed)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8(run.stdout).unwrap().trim(), "43");
+}
+
+#[test]
+fn zeo_imports_an_independent_c_record_interface() {
+    record_round_trip(true);
+}
+
+#[test]
+fn zeo_exports_a_record_interface_to_an_independent_c_component() {
+    record_round_trip(false);
+}
+
+#[test]
+fn record_export_signature_mismatch_points_to_wit_contract() {
+    let trial = Trial::new();
+    let manifest = trial.0.join("package.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        text.replace("wasi:cli/command@0.3.0", "demo:shapes/app@0.1.0"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(trial.0.join("wit")).unwrap();
+    std::fs::write(trial.0.join("wit/api.wit"), "package demo:shapes@0.1.0; interface math { record pair { x: s32, y: s32 } add: func(value: pair) -> pair; } world app { export math; }").unwrap();
+    trial.source("pub fn math_add(value: i32) -> i32 { return value; }");
+    let check = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&trial.0)
+        .args(["check", "package.toml", "--target", "app"])
+        .output()
+        .unwrap();
+    assert!(!check.status.success());
+    let message = String::from_utf8_lossy(&check.stderr);
+    assert!(message.contains("MathPair"), "{message}");
+    assert!(message.contains("WIT contract declared here"), "{message}");
 }

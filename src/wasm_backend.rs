@@ -117,6 +117,8 @@ pub(crate) fn build(
                     .arg("-fno-fast-math")
                     .arg("-ffp-contract=off")
                     .arg(optimization)
+                    .arg("-I")
+                    .arg(&generated)
                     .arg("-c")
                     .arg(source)
                     .arg("-o")
