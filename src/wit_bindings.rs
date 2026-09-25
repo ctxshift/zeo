@@ -77,6 +77,18 @@ fn names(name: &str) -> Result<(String, String), String> {
     Ok((zeo.clone(), zeo))
 }
 
+fn wit_error(resolved: &wit::Resolved, name: &str, error: String) -> String {
+    for (path, contents) in &resolved.source_files {
+        if let Some(offset) = contents.find(&format!("{name}:")) {
+            let before = &contents[..offset];
+            let line = before.bytes().filter(|byte| *byte == b'\n').count() + 1;
+            let column = before.rsplit('\n').next().unwrap().chars().count() + 1;
+            return format!("{path}:{line}:{column}: {error}");
+        }
+    }
+    error
+}
+
 fn scalar(ty: Type) -> Result<&'static str, String> {
     Ok(match ty {
         Type::Bool => "bool",
@@ -155,6 +167,9 @@ fn record_field_type(resolved: &wit::Resolved, ty: Type) -> Result<String, Strin
             let (owner, _) = owner_names(resolved, id)?;
             return Ok(format!("{}{}", pascal(&owner)?, pascal(name)?));
         }
+        if let TypeDefKind::Type(inner) = resolved.resolve.types[id].kind {
+            return scalar(inner).map(str::to_owned);
+        }
     }
     scalar(ty).map(str::to_owned)
 }
@@ -182,7 +197,8 @@ fn record_binding(
                 record_field_type(resolved, field.ty)?,
             ))
         })
-        .collect::<Result<Vec<_>, String>>()?;
+        .collect::<Result<Vec<_>, String>>()
+        .map_err(|error| wit_error(resolved, name, error))?;
     let c = format!("{prefix}_{}_t", names(name)?.1);
     Ok(Some(Record {
         name: format!("{}{}", pascal(&owner)?, pascal(name)?),
@@ -253,7 +269,8 @@ fn variant_binding(
                     .transpose()?,
             ))
         })
-        .collect::<Result<Vec<_>, String>>()?;
+        .collect::<Result<Vec<_>, String>>()
+        .map_err(|error| wit_error(resolved, name, error))?;
     let c = format!("{prefix}_{}_t", names(name)?.1);
     Ok(Some(Variant {
         name: format!("{}{}", pascal(&owner)?, pascal(name)?),
@@ -328,7 +345,9 @@ fn value_type(
                 return Err("WIT list<char> needs a distinct scalar binding".into());
             }
             if let Type::Id(inner_id) = inner
-                && !records.iter().any(|record| record.wit_id == *inner_id)
+                && !records
+                    .iter()
+                    .any(|record| canonical_type(resolved, *inner_id).ok() == Some(record.wit_id))
             {
                 return Err(
                     "WIT lists currently require scalar or scalar-field record elements".into(),
@@ -447,11 +466,13 @@ fn functions(
                 .params
                 .iter()
                 .map(|parameter| value_type(resolved, parameter.ty, records, variants, false))
-                .collect::<Result<Vec<_>, _>>()?;
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| wit_error(resolved, name, error))?;
             let result_type = function
                 .result
                 .map(|ty| value_type(resolved, ty, records, variants, true))
-                .transpose()?
+                .transpose()
+                .map_err(|error| wit_error(resolved, name, error))?
                 .unwrap_or("void".into());
             let binder_name = format!(
                 "{}{c_prefix}_{c_name}",

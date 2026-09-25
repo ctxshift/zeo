@@ -938,7 +938,7 @@ fn world_type_aliases_round_trip_with_an_independent_c_component() {
     let generated = peer.join("generated");
     std::fs::create_dir_all(&wit).unwrap();
     std::fs::create_dir_all(&generated).unwrap();
-    std::fs::write(wit.join("peer.wit"), format!("package demo:alias@0.1.0; {shapes} world consumer {{ use shapes.{{pair, box, choice}}; import inspect: func(value: pair) -> s32; import total: func(value: box) -> s32; import choose: func(value: choice) -> s32; import echo-choice: func(value: choice) -> choice; import bounce: func(value: option<pair>) -> option<pair>; import outcome: func(value: result<pair, s32>) -> result<pair, s32>; export run: func() -> s32; }}")).unwrap();
+    std::fs::write(wit.join("peer.wit"), format!("package demo:alias@0.1.0; {shapes} world consumer {{ use shapes.{{pair, box, choice}}; import inspect: func(value: pair) -> s32; import total: func(value: box) -> s32; import choose: func(value: choice) -> s32; import echo-choice: func(value: choice) -> choice; import bounce: func(value: option<pair>) -> option<pair>; import outcome: func(value: result<pair, s32>) -> result<pair, s32>; export run: func() -> s32; export invalid-tag: func() -> s32; }}")).unwrap();
     let generation = Command::new(&tools.bindgen)
         .arg("c")
         .arg(&wit)
@@ -951,7 +951,7 @@ fn world_type_aliases_round_trip_with_an_independent_c_component() {
         "{}",
         String::from_utf8_lossy(&generation.stderr)
     );
-    std::fs::write(peer.join("peer.c"), "#include \"consumer.h\"\nint32_t exports_consumer_run(void) { consumer_pair_t value = {2, 3}; consumer_pair_t bounced = {0}; consumer_pair_t out = {0}; int32_t error = 0; consumer_result_pair_s32_t good = {0}; good.val.ok = value; consumer_result_pair_s32_t bad = {0}; bad.is_err = true; bad.val.err = 7; consumer_box_t box = { .item = {2, 3}, .extra = 37 }; consumer_choice_t choice = {0}; choice.tag = 1; choice.val.number = 37; consumer_choice_t pair_choice = {0}; pair_choice.tag = 2; pair_choice.val.pair = value; consumer_choice_t echoed = {0}; if (consumer_bounce(NULL, &bounced)) return -1; if (!consumer_bounce(&value, &bounced)) return -2; if (!consumer_outcome(&good, &out, &error)) return -3; if (consumer_outcome(&bad, &out, &error)) return -4; consumer_echo_choice(&pair_choice, &echoed); if (echoed.tag != 2) return -5; return consumer_inspect(&value) + consumer_total(&box) + consumer_choose(&choice) + consumer_choose(&pair_choice) + echoed.val.pair.left + echoed.val.pair.right + bounced.left + bounced.right + out.left + out.right + error; }\n").unwrap();
+    std::fs::write(peer.join("peer.c"), "#include \"consumer.h\"\n__attribute__((__import_module__(\"$root\"), __import_name__(\"choose\"))) extern int32_t __wasm_import_consumer_choose(int32_t, int32_t, int32_t);\nint32_t exports_consumer_run(void) { consumer_pair_t value = {2, 3}; consumer_pair_t bounced = {0}; consumer_pair_t out = {0}; int32_t error = 0; consumer_result_pair_s32_t good = {0}; good.val.ok = value; consumer_result_pair_s32_t bad = {0}; bad.is_err = true; bad.val.err = 7; consumer_box_t box = { .item = {2, 3}, .extra = 37 }; consumer_choice_t choice = {0}; choice.tag = 1; choice.val.number = 37; consumer_choice_t pair_choice = {0}; pair_choice.tag = 2; pair_choice.val.pair = value; consumer_choice_t echoed = {0}; if (consumer_bounce(NULL, &bounced)) return -1; if (!consumer_bounce(&value, &bounced)) return -2; if (!consumer_outcome(&good, &out, &error)) return -3; if (consumer_outcome(&bad, &out, &error)) return -4; consumer_echo_choice(&pair_choice, &echoed); if (echoed.tag != 2) return -5; return consumer_inspect(&value) + consumer_total(&box) + consumer_choose(&choice) + consumer_choose(&pair_choice) + echoed.val.pair.left + echoed.val.pair.right + bounced.left + bounced.right + out.left + out.right + error; }\nint32_t exports_consumer_invalid_tag(void) { return __wasm_import_consumer_choose(3, 0, 0); }\n").unwrap();
     let component = peer.join("peer.wasm");
     let compile = Command::new(&tools.sdk)
         .args(["--target=wasm32-wasip3", "-mexec-model=reactor"])
@@ -995,6 +995,46 @@ fn world_type_aliases_round_trip_with_an_independent_c_component() {
         String::from_utf8_lossy(&run.stderr)
     );
     assert_eq!(String::from_utf8(run.stdout).unwrap().trim(), "111");
+    let invalid = Command::new(&tools.runtime)
+        .args(["run", "--invoke", "invalid-tag()"])
+        .arg(&composed)
+        .output()
+        .unwrap();
+    assert!(
+        !invalid.status.success(),
+        "invalid WIT tag was accepted: stdout={} stderr={}",
+        String::from_utf8_lossy(&invalid.stdout),
+        String::from_utf8_lossy(&invalid.stderr)
+    );
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("invalid variant discriminant"));
+}
+
+#[test]
+fn unsupported_nested_wit_shape_points_to_source() {
+    let trial = Trial::new();
+    let manifest = trial.0.join("package.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        text.replace("wasi:cli/command@0.3.0", "demo:nested/app@0.1.0"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(trial.0.join("wit")).unwrap();
+    std::fs::write(
+        trial.0.join("wit/api.wit"),
+        "package demo:nested@0.1.0; world app { export consume: func(values: list<option<s32>>) -> s32; }",
+    )
+    .unwrap();
+    trial.source("pub fn consume(values: i32) -> i32 { return values; }");
+    let check = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&trial.0)
+        .args(["check", "package.toml", "--target", "app"])
+        .output()
+        .unwrap();
+    assert!(!check.status.success());
+    let message = String::from_utf8_lossy(&check.stderr);
+    assert!(message.contains("api.wit:1:"), "{message}");
+    assert!(message.contains("WIT lists currently require"), "{message}");
 }
 
 #[test]
@@ -1370,7 +1410,7 @@ fn zeo_forwards_typed_lists_between_independent_c_components() {
         )
         .unwrap();
         let declaration = if record {
-            "record pair { x: s32, y: s32 }"
+            "record point { x: s32, y: s32 } record pair { point: point }"
         } else {
             ""
         };
@@ -1426,13 +1466,13 @@ fn zeo_forwards_typed_lists_between_independent_c_components() {
                     "#include \"provider.h\"\n#include <stdlib.h>\nvoid exports_demo_arrays_shapes_bounce(provider_list_s32_t *value, provider_list_s32_t *ret) { ret->len=value->len; ret->ptr=value->len?malloc(value->len*sizeof(*ret->ptr)):NULL; for(size_t i=0;i<value->len;i++) ret->ptr[i]=value->ptr[i]+1; }"
                 }
                 ("provider", true) => {
-                    "#include \"provider.h\"\n#include <stdlib.h>\nvoid exports_demo_arrays_shapes_bounce(exports_demo_arrays_shapes_list_pair_t *value, exports_demo_arrays_shapes_list_pair_t *ret) { ret->len=value->len; ret->ptr=value->len?malloc(value->len*sizeof(*ret->ptr)):NULL; for(size_t i=0;i<value->len;i++){ret->ptr[i]=value->ptr[i];ret->ptr[i].x++;ret->ptr[i].y++;} }"
+                    "#include \"provider.h\"\n#include <stdlib.h>\nvoid exports_demo_arrays_shapes_bounce(exports_demo_arrays_shapes_list_pair_t *value, exports_demo_arrays_shapes_list_pair_t *ret) { ret->len=value->len; ret->ptr=value->len?malloc(value->len*sizeof(*ret->ptr)):NULL; for(size_t i=0;i<value->len;i++){ret->ptr[i]=value->ptr[i];ret->ptr[i].point.x++;ret->ptr[i].point.y++;} }"
                 }
                 ("consumer", false) => {
                     "#include \"consumer.h\"\nint32_t exports_consumer_check(void) { consumer_list_s32_t in={0}, out={0}; demo_arrays_shapes_bounce(&in,&out); if(out.len) return -1; int32_t data[2]={20,21}; in.ptr=data; in.len=2; demo_arrays_shapes_bounce(&in,&out); int ok=out.len==2 && out.ptr[0]==21 && out.ptr[1]==22; consumer_list_s32_free(&out); return ok?42:-2; }"
                 }
                 ("consumer", true) => {
-                    "#include \"consumer.h\"\nint32_t exports_consumer_check(void) { demo_arrays_shapes_list_pair_t in={0}, out={0}; demo_arrays_shapes_bounce(&in,&out); if(out.len) return -1; demo_arrays_shapes_pair_t pair[1]={{20,21}}; in.ptr=pair; in.len=1; demo_arrays_shapes_bounce(&in,&out); int ok=out.len==1 && out.ptr[0].x==21 && out.ptr[0].y==22; demo_arrays_shapes_list_pair_free(&out); return ok?42:-2; }"
+                    "#include \"consumer.h\"\nint32_t exports_consumer_check(void) { demo_arrays_shapes_list_pair_t in={0}, out={0}; demo_arrays_shapes_bounce(&in,&out); if(out.len) return -1; demo_arrays_shapes_pair_t pair[1]={{{20,21}}}; in.ptr=pair; in.len=1; demo_arrays_shapes_bounce(&in,&out); int ok=out.len==1 && out.ptr[0].point.x==21 && out.ptr[0].point.y==22; demo_arrays_shapes_list_pair_free(&out); return ok?42:-2; }"
                 }
                 _ => unreachable!(),
             };
