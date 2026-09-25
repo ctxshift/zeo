@@ -1661,6 +1661,10 @@ impl Checker<'_> {
         value: &syntax::Expression,
         expected: Option<Type>,
     ) -> Result<Expression> {
+        if matches!(value.kind, E::Binary(_, _)) && matches!(value.token.text.as_str(), "&&" | "||")
+        {
+            return self.logical_chain(value);
+        }
         self.complete_expression(value);
         let offset = value.token.offset;
         if let E::Call(callee, _) = &value.kind {
@@ -2469,6 +2473,30 @@ impl Checker<'_> {
             }
         };
         Ok(Expression { ty, kind })
+    }
+
+    fn logical_chain(&mut self, value: &syntax::Expression) -> Result<Expression> {
+        let operator = value.token.text.as_str();
+        let mut tail = value;
+        let mut right_operands = Vec::new();
+        while let E::Binary(left, right) = &tail.kind {
+            if tail.token.text != operator {
+                break;
+            }
+            right_operands.push(right.as_ref());
+            tail = left;
+        }
+        let mut checked = self.condition(tail)?;
+        for right in right_operands.into_iter().rev() {
+            let before_right = self.flow.clone();
+            let next = self.condition(right)?;
+            self.flow = before_right.merge(&self.flow);
+            checked = Expression {
+                ty: Type::Bool,
+                kind: ExpressionKind::Binary(operator.into(), Box::new(checked), Box::new(next)),
+            };
+        }
+        Ok(checked)
     }
 
     fn numeric(

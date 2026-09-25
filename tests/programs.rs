@@ -2364,6 +2364,27 @@ fn executes_explicit_integer_alternatives_across_profiles() {
 }
 
 #[test]
+fn checks_long_logical_chains_without_exhausting_the_compiler_stack() {
+    let workspace = Workspace::new();
+    for operator in ["&&", "||"] {
+        let condition = vec!["true"; 100].join(&format!(" {operator} "));
+        let source = workspace.source(&format!(
+            "fn main() -> i32 {{ if {condition} {{ return 42; }} return 1; }}"
+        ));
+        let check = Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("check")
+            .arg(source)
+            .output()
+            .unwrap();
+        assert!(
+            check.status.success(),
+            "{operator}: {}",
+            String::from_utf8_lossy(&check.stderr)
+        );
+    }
+}
+
+#[test]
 fn guards_invalid_integer_operations_in_every_profile() {
     let workspace = Workspace::new();
     for (ty, expression, a, b, reason) in [
