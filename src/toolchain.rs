@@ -17,6 +17,8 @@ pub struct Toolchain {
     floating: bool,
     threads: bool,
     aggressive_inlining: bool,
+    #[cfg(windows)]
+    environment: Option<crate::toolchain_env::MsvcEnvironment>,
 }
 
 impl Toolchain {
@@ -26,13 +28,25 @@ impl Toolchain {
         threads: bool,
         kind: crate::config::ArtifactKind,
     ) -> Result<Self, String> {
-        let compiler = std::env::var_os("CC")
+        let explicit_compiler = std::env::var_os("CC");
+        let compiler = explicit_compiler
+            .clone()
             .unwrap_or_else(|| if cfg!(windows) { "cl" } else { "cc" }.into());
         if compiler.is_empty() {
             return Err(
                 "CC must name a C compiler executable; omit CC to use the platform default".into(),
             );
         }
+        #[cfg(windows)]
+        let environment = if explicit_compiler.is_none() && resolve(&compiler).is_none() {
+            Some(crate::toolchain_env::msvc()?)
+        } else {
+            None
+        };
+        #[cfg(windows)]
+        let compiler = environment
+            .as_ref()
+            .map_or(compiler, |env| env.compiler.as_os_str().to_owned());
         let compiler = resolve(&compiler)
             .map(|p| p.into_os_string())
             .unwrap_or(compiler);
@@ -50,7 +64,17 @@ impl Toolchain {
             floating,
             threads,
             aggressive_inlining: false,
+            #[cfg(windows)]
+            environment,
         })
+    }
+
+    pub(super) fn environment_value(&self, name: &str) -> OsString {
+        #[cfg(windows)]
+        if let Some(value) = self.environment.as_ref().and_then(|env| env.value(name)) {
+            return value;
+        }
+        std::env::var_os(name).unwrap_or_default()
     }
     pub fn with_aggressive_inlining(mut self, enabled: bool) -> Self {
         self.aggressive_inlining = enabled;
@@ -613,6 +637,10 @@ impl Toolchain {
         self.run_output(command).map(|_| ())
     }
     fn run_output(&self, mut command: Command) -> Result<std::process::Output, String> {
+        #[cfg(windows)]
+        if let Some(environment) = &self.environment {
+            environment.apply(&mut command);
+        }
         let program = command.get_program().to_string_lossy().into_owned();
         let role = if command.get_program() == self.compiler {
             "C compiler"

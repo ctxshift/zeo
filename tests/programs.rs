@@ -4590,6 +4590,74 @@ fn builds_and_runs_a_minimal_program() {
     assert_eq!(run.code(), Some(42));
 }
 
+#[cfg(windows)]
+#[test]
+fn discovers_and_reuses_msvc_from_an_ordinary_shell() {
+    let workspace = Workspace::new();
+    let source = workspace.source("fn main() -> i32 { return 42; }");
+    let system = std::env::var_os("SystemRoot").expect("SystemRoot");
+    let system = PathBuf::from(system);
+    let path = std::env::join_paths([
+        system.join("System32"),
+        system.join("System32/WindowsPowerShell/v1.0"),
+    ])
+    .unwrap();
+    let cache = workspace.0.join("toolchain-cache");
+    let build = || {
+        Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(workspace.executable())
+            .env("PATH", &path)
+            .env("ZEO_TOOLCHAIN_CACHE_DIR", &cache)
+            .env_remove("CC")
+            .env_remove("INCLUDE")
+            .env_remove("LIB")
+            .output()
+            .unwrap()
+    };
+    let first = build();
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    assert_eq!(workspace.run().code(), Some(42));
+    let cache_file = cache.join("msvc-x64.json");
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&cache_file).unwrap()).unwrap();
+    assert!(build().status.success(), "warm cached build failed");
+    saved["compiler"] = "C:\\missing\\cl.exe".into();
+    std::fs::write(&cache_file, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let recovered = build();
+    assert!(
+        recovered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&recovered.stderr)
+    );
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&cache_file).unwrap()).unwrap();
+    assert_ne!(saved["compiler"], "C:\\missing\\cl.exe");
+
+    let override_build = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .arg("build")
+        .arg(&source)
+        .arg("-o")
+        .arg(workspace.0.join("override.exe"))
+        .env("PATH", &path)
+        .env("ZEO_TOOLCHAIN_CACHE_DIR", &cache)
+        .env("CC", "missing-zeo-compiler")
+        .output()
+        .unwrap();
+    assert!(!override_build.status.success());
+    assert!(
+        String::from_utf8_lossy(&override_build.stderr).contains("missing-zeo-compiler"),
+        "{}",
+        String::from_utf8_lossy(&override_build.stderr)
+    );
+}
+
 #[test]
 fn runs_typed_calls_bindings_and_control_flow() {
     let workspace = Workspace::new();

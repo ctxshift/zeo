@@ -278,11 +278,11 @@ impl ToolchainContext {
 }
 
 pub(super) fn context(toolchain: &Toolchain, bin: &Path) -> Result<ToolchainContext, String> {
-    let include_roots = roots("INCLUDE")?;
-    let library_roots = roots("LIB")?;
+    let include_roots = roots(toolchain, "INCLUDE")?;
+    let library_roots = roots(toolchain, "LIB")?;
     let environment = ["INCLUDE", "LIB", "PATH", "TMP", "TEMP", "SystemRoot"]
         .into_iter()
-        .map(|name| (name.to_owned(), environment_value(name)))
+        .map(|name| (name.to_owned(), environment_value(toolchain, name)))
         .collect::<BTreeMap<_, _>>();
 
     // This is an explicit description of the components used by the supported
@@ -412,14 +412,13 @@ fn recipe(
 }
 
 pub(super) fn validate_context(
-    _toolchain: &Toolchain,
+    toolchain: &Toolchain,
     context: &ToolchainContext,
 ) -> Result<bool, String> {
     if context.schema != CONTEXT_SCHEMA
-        || context
-            .environment
-            .iter()
-            .any(|(name, expected)| environment_value(name).as_slice() != expected.as_slice())
+        || context.environment.iter().any(|(name, expected)| {
+            environment_value(toolchain, name).as_slice() != expected.as_slice()
+        })
     {
         return Ok(false);
     }
@@ -1097,10 +1096,11 @@ pub(super) fn add_context_component_for_test(
     Ok(())
 }
 
-fn roots(name: &str) -> Result<Vec<PathIdentity>, String> {
-    let Some(value) = std::env::var_os(name).filter(|value| !value.is_empty()) else {
+fn roots(toolchain: &Toolchain, name: &str) -> Result<Vec<PathIdentity>, String> {
+    let value = toolchain.environment_value(name);
+    if value.is_empty() {
         return Err(format!("{name} is required for validated MSVC reuse"));
-    };
+    }
     std::env::split_paths(&value)
         .map(|path| {
             if !path.is_dir() {
@@ -1115,8 +1115,8 @@ fn roots(name: &str) -> Result<Vec<PathIdentity>, String> {
         .collect()
 }
 
-fn environment_value(name: &str) -> Vec<u16> {
-    let value = std::env::var_os(name).unwrap_or_default();
+fn environment_value(toolchain: &Toolchain, name: &str) -> Vec<u16> {
+    let value = toolchain.environment_value(name);
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;

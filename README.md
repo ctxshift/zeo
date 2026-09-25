@@ -59,30 +59,33 @@ Rust version and components; update both files together when upgrading Rust.
 Use a C11-capable C toolchain. On Windows the Visual Studio C++ build
 tools and Windows SDK can provide both the Rust host linker and the C compiler.
 The `test`, `bench`, `run`, and `toolchain` mise tasks configure installed x64
-MSVC tools automatically. Direct commands need an **x64 Developer Command Prompt
-or Developer PowerShell**, or the current-shell setup below, so `cl`, the linker,
-headers, and libraries are available. A prebuilt Zeo compiler does
+MSVC tools automatically. Zeo also discovers installed x64 MSVC tools for native
+builds started from an ordinary Windows shell. A prebuilt Zeo compiler does
 not require a Rust installation to compile `.zeo` programs.
 
-From an ordinary PowerShell session with a packaged Zeo executable on `PATH`,
-configure installed x64 MSVC tools once for the current shell:
+From an ordinary PowerShell session with Zeo on `PATH`:
 
 ```powershell
-Invoke-Expression (& zeo env powershell)
 zeo run --profile iteration
 ```
 
-`zeo env powershell` locates Visual Studio C++ Build Tools and prints the shell
-command to load its compiler, linker, headers, and SDK libraries. The
-`Invoke-Expression` applies that command to the current shell. Subsequent Zeo
-invocations use the configured environment directly, without repository tasks.
+When `CC` is unset and `cl` is absent from `PATH`, the first native build locates
+Visual Studio C++ Build Tools and captures its compiler, linker, header, and SDK
+paths. Zeo caches that setup at
+`%LOCALAPPDATA%\Zeo\toolchains\msvc-x64.json`. Later invocations validate the
+cached paths and reuse them without starting the Visual Studio setup script;
+missing paths trigger rediscovery. Delete that file to select a newer installation
+while the older one still exists. `ZEO_TOOLCHAIN_CACHE_DIR` can relocate this
+cache; it is separate from a project's `--cache-dir` build artifacts. `zeo env
+powershell` remains available when other tools in the current shell also need
+the MSVC environment.
 If discovery fails, install the Desktop development with C++ workload and
 Windows SDK. On Unix, use the existing `CC` setting or `cc` on `PATH`.
 
 ### Selecting the C compiler
 
-Set `CC` to one executable name or path. When unset, it defaults to `cl` on
-Windows and `cc` on Unix. The driver uses MSVC options for executables named
+Set `CC` to one executable name or path. An explicit `CC` or a `cl` already on
+`PATH` bypasses automatic discovery. On Unix the default is `cc`. The driver uses MSVC options for executables named
 `cl` or `clang-cl` (including `.exe`); other names use GCC/Clang-style options.
 An explicit `CC` is always honored; an empty value is an error. Paths with
 spaces work without embedding quotes in the value. Shell command strings,
