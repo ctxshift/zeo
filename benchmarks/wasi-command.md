@@ -36,6 +36,23 @@ budget. Peak memory, custom WIT and HTTP service throughput, and exact 0.3.1
 consumers remain to be measured. An unchanged Windows shipping build took
 2.4 seconds, while `zeo --timings` attributed only about 0.06 seconds to its
 named phases. The backend compilation and link are outside those phases, and
-`--explain` misleadingly reports no C or link work. The next performance pass
-needs an actual WASM build cache and accurate timings before a warm-build
-budget can be set.
+`--explain` misleadingly reported no C or link work. That baseline prompted
+the cache and timing changes below; a full release budget still needs the
+remaining acceptance measurements.
+
+With an integrity-checked WASM component cache, the same three-sample protocol
+produced these Zeo build medians. Cold and edited builds still compile and link.
+An unchanged build now republishes the cached, validated component.
+
+| Host/profile | Cold | Unchanged | Edit |
+| --- | ---: | ---: | ---: |
+| Windows iteration | 3.097 s | 0.292 s | 2.851 s |
+| Windows shipping | 2.733 s | 0.274 s | 2.565 s |
+| WSL iteration | 4.710 s | 1.318 s | 4.844 s |
+| WSL shipping | 3.352 s | 1.309 s | 3.456 s |
+
+The cached [Windows](reports/9f093772619fda896498f015e94d9dd64884f3347d3321ee33a10bbdfc579d92.json)
+and [WSL](reports/97ea69d2eaed23fdd4dae5250b4edf5b9328d8285600ceba684349e6b45155c5.json)
+reports preserve the complete comparison. WSL's remaining unchanged-build cost
+is measured on `/mnt/c`; its cause and a numeric budget still need separate
+work.

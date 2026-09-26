@@ -2711,6 +2711,45 @@ fn builds_and_runs_a_preview_three_command_component() {
 }
 
 #[test]
+fn wasi_component_cache_reuses_valid_output_and_rebuilds_changed_or_damaged_inputs() {
+    if installed_tools().is_none() {
+        return;
+    }
+    let trial = Trial::new();
+    let build = |profile: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .current_dir(&trial.0)
+            .args(["build", "--profile", profile, "--explain", "--timings"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert!(build("iteration").contains("link: linked"));
+    let reused = build("iteration");
+    assert!(reused.contains("link: reused"), "{reused}");
+    assert!(reused.contains("\"wasm_backend\""), "{reused}");
+    assert!(
+        reused.contains("objects 0 reused, 0 compiled; link reused"),
+        "{reused}"
+    );
+
+    trial.source("fn main() -> i32 { return 7; }\n");
+    assert!(build("iteration").contains("link: linked"));
+    assert!(build("shipping").contains("link: linked"));
+
+    let directory = trial.0.join("build/.zeo-cache/wasm-components");
+    for entry in std::fs::read_dir(directory).unwrap() {
+        std::fs::write(entry.unwrap().path(), b"damaged cache entry").unwrap();
+    }
+    assert!(build("iteration").contains("link: linked"));
+}
+
+#[test]
 fn zeo_run_requires_explicit_filesystem_environment_and_network_grants() {
     let Some(tools) = installed_tools() else {
         return;

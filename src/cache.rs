@@ -69,6 +69,7 @@ const CHECKED_SCHEMA: &str = "zeo-checked-artifact-v1";
 const SOURCE_MANIFEST_SCHEMA: &str = "zeo-source-manifest-v2";
 const SEMANTIC_STATE_SCHEMA: &str = "zeo-semantic-state-v2";
 const CODEGEN_SCHEMA: &str = "zeo-codegen-unit-v1";
+const WASM_COMPONENT_SCHEMA: &str = "zeo-wasm-component-v1";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -158,6 +159,7 @@ impl Cache {
             "observed",
             "object-closures",
             "link-closures",
+            "wasm-components",
         ] {
             std::fs::create_dir_all(root.join(directory)).map_err(|e| e.to_string())?;
         }
@@ -231,6 +233,22 @@ impl Cache {
 
     pub(crate) fn compiler_id(&self) -> &str {
         &self.compiler
+    }
+
+    pub(crate) fn cached_component(&self, key: &str) -> Option<Vec<u8>> {
+        let bytes = std::fs::read(self.root.join("wasm-components").join(key)).ok()?;
+        let (schema, digest, payload) = decode_envelope(&bytes)?;
+        (schema == WASM_COMPONENT_SCHEMA
+            && fingerprint::bytes(payload) == digest
+            && payload.starts_with(b"\0asm\x0d\0\x01\0"))
+        .then(|| payload.to_vec())
+    }
+
+    pub(crate) fn record_component(&self, key: &str, bytes: &[u8]) -> Result<(), String> {
+        publish_cached(
+            &self.root.join("wasm-components").join(key),
+            &encode_envelope(WASM_COMPONENT_SCHEMA, bytes),
+        )
     }
 
     fn codegen_path(&self, identity: &str) -> PathBuf {

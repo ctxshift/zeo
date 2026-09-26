@@ -1,0 +1,408 @@
+{
+  "schema": 1,
+  "host": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.35",
+  "machine": "x86_64",
+  "notes": "WSL Linux x64, source and output on /mnt/c NTFS mount, no intentional background benchmark load, component cache enabled",
+  "compiler": {
+    "path": "/mnt/c/Users/ozone/source/chalk/target/release/zeo",
+    "sha256": "c5877f574e5e0017b72dcd6d18a37bdd5694bbbe2fa3333622a9e9cfacc9ce81"
+  },
+  "toolchain": {
+    "schema": 3,
+    "platform": "x86_64-linux",
+    "sdk": {
+      "path": "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wasi-sdk-34.0/wasi-sdk-34.0-x86_64-linux/bin/clang-23",
+      "sha256": "061f88b9f4c48f3742434c2513d5038ab7fa4dc27abff5cb13b5eaedcb51d6ea",
+      "version": "clang version 23.1.0-wasi-sdk (https://github.com/llvm/llvm-project 895aa2c896ada719451be2e3673c83da8ddf1141)",
+      "archive_sha256": "b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4"
+    },
+    "linker": {
+      "path": "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wasi-sdk-34.0/wasi-sdk-34.0-x86_64-linux/bin/wasm-component-ld",
+      "sha256": "bd61cedd0ee1aef1664e89a7be258b838ae1db8974f451f717149b1fd99ff508",
+      "version": "wasm-component-ld 0.5.30",
+      "archive_sha256": "b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4"
+    },
+    "runtime": {
+      "path": "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wasmtime-49.0.1/wasmtime-v49.0.1-x86_64-linux/wasmtime",
+      "sha256": "c36ef7e6548600b09bcb34cb3ee4c138f3e7b01893347ec7f48fdb8e6050aa94",
+      "version": "wasmtime 49.0.1 (46c23a87d 2026-09-24)",
+      "archive_sha256": "c71f7e0d30a92e418f0d17db7c6d8f6664c1ad764340a1278678f4209deab534"
+    },
+    "validator": {
+      "path": "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wasm-tools-1.259.0/wasm-tools-1.259.0-x86_64-linux/wasm-tools",
+      "sha256": "115d5986a8a1aeb112a5f2d98209c144f70c26188a5d41e266698a1e20de4ed1",
+      "version": "wasm-tools 1.259.0 (7fc33f279 2026-09-10)",
+      "archive_sha256": "3e9b374b4c7715b771b69bf0d65a337990ed4546ec5e97e01c0ff587dfc52160"
+    },
+    "bindgen": {
+      "path": "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wit-bindgen-0.62.0/wit-bindgen-0.62.0-x86_64-linux/wit-bindgen",
+      "sha256": "aefa50fcbbced25862d2b7c65c3b44b63e63302d8e2533f1aeeab6e8cff4ff72",
+      "version": "wit-bindgen-cli 0.62.0",
+      "archive_sha256": "3e81cc6523729f7532b4aa7968648a04abf0c711b7d1677150e9121f4e6458fe"
+    },
+    "sysroot": "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wasi-sdk-34.0/wasi-sdk-34.0-x86_64-linux/share/wasi-sysroot",
+    "sysroot_files": [
+      {
+        "path": "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wasi-sdk-34.0/wasi-sdk-34.0-x86_64-linux/share/wasi-sysroot/lib/wasm32-wasip3/crt1-command.o",
+        "sha256": "c04481eba27a3401d63e9d1bdbaeb00c08860ae01899688e148e6ce993501454"
+      },
+      {
+        "path": "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wasi-sdk-34.0/wasi-sdk-34.0-x86_64-linux/share/wasi-sysroot/lib/wasm32-wasip3/libc.a",
+        "sha256": "bd0f06be40a281f248fcc2718532e0529beefc010e80537f4d1a1da4816dc582"
+      }
+    ],
+    "source": "managed"
+  },
+  "fixture_sha256": {
+    "main.zeo": "38ff6f2ccdf6fa0b7c14b28ee90776d569cf653f9af45664b223ed9d3dba3bef",
+    "main.c": "2c65f0b14f172d89621eef3e7c10c3eb66d6d6af8ff8c1f8ded16ab47c7bbc53"
+  },
+  "method": "fetch before timing; independent cold project per sample; unchanged Zeo build reuses front-end cache but recompiles and links; C rebuild invokes clang again; startup includes a new Wasmtime process and excludes compilation",
+  "samples": [
+    {
+      "profile": "iteration",
+      "commands": {
+        "zeo_build": [
+          "/mnt/c/Users/ozone/source/chalk/target/release/zeo",
+          "build",
+          "--locked",
+          "--profile",
+          "iteration"
+        ],
+        "c_build": [
+          "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wasi-sdk-34.0/wasi-sdk-34.0-x86_64-linux/bin/clang-23",
+          "--target=wasm32-wasip3",
+          "-std=c17",
+          "-fno-fast-math",
+          "-ffp-contract=off",
+          "-O1",
+          "/mnt/c/Users/ozone/source/chalk/build/wasi-command-bench-cached-wsl-20260926/work/iteration/0/main.c",
+          "-o",
+          "/mnt/c/Users/ozone/source/chalk/build/wasi-command-bench-cached-wsl-20260926/work/iteration/0/c.wasm"
+        ]
+      },
+      "zeo_cold_seconds": 4.6888731930012,
+      "c_cold_seconds": 0.28031285099859815,
+      "zeo_unchanged_seconds": 1.3179985739989206,
+      "c_rebuild_seconds": 0.2961188090048381,
+      "zeo_edit_seconds": 4.843702751000819,
+      "c_edit_seconds": 0.2784459800022887,
+      "artifacts": {
+        "zeo": {
+          "bytes": 801590,
+          "sha256": "bad2f86768bca53fd816d82b3ebf53e66512d3922a2b6525423a9b94e5621143",
+          "startup_seconds": [
+            0.031298081994464155,
+            0.013104858000588138,
+            0.012261926000064705,
+            0.013274472999910358,
+            0.014204871004039887
+          ]
+        },
+        "c": {
+          "bytes": 277639,
+          "sha256": "1727d8028d4f94df99dbb0566fccc0faca6e2b9b08a2dc51c5122a360b36ef08",
+          "startup_seconds": [
+            0.008769753003434744,
+            0.008539602997188922,
+            0.008627272000012454,
+            0.008531541003321763,
+            0.00772897000570083
+          ]
+        }
+      }
+    },
+    {
+      "profile": "iteration",
+      "commands": {
+        "zeo_build": [
+          "/mnt/c/Users/ozone/source/chalk/target/release/zeo",
+          "build",
+          "--locked",
+          "--profile",
+          "iteration"
+        ],
+        "c_build": [
+          "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wasi-sdk-34.0/wasi-sdk-34.0-x86_64-linux/bin/clang-23",
+          "--target=wasm32-wasip3",
+          "-std=c17",
+          "-fno-fast-math",
+          "-ffp-contract=off",
+          "-O1",
+          "/mnt/c/Users/ozone/source/chalk/build/wasi-command-bench-cached-wsl-20260926/work/iteration/1/main.c",
+          "-o",
+          "/mnt/c/Users/ozone/source/chalk/build/wasi-command-bench-cached-wsl-20260926/work/iteration/1/c.wasm"
+        ]
+      },
+      "zeo_cold_seconds": 4.710339412005851,
+      "c_cold_seconds": 0.27551964500162285,
+      "zeo_unchanged_seconds": 1.3190589099976933,
+      "c_rebuild_seconds": 0.29050380499393214,
+      "zeo_edit_seconds": 4.988542651000898,
+      "c_edit_seconds": 0.2918617469986202,
+      "artifacts": {
+        "zeo": {
+          "bytes": 801590,
+          "sha256": "657e31bda6f19c537b6948d63068f4e6c56c3714d87590138870832d13f51aff",
+          "startup_seconds": [
+            0.031904108996968716,
+            0.013256408004963305,
+            0.012146624001616146,
+            0.012231565000547562,
+            0.012134828000853304
+          ]
+        },
+        "c": {
+          "bytes": 277639,
+          "sha256": "1727d8028d4f94df99dbb0566fccc0faca6e2b9b08a2dc51c5122a360b36ef08",
+          "startup_seconds": [
+            0.00860186800127849,
+            0.008440019999397919,
+            0.00804097799846204,
+            0.008835321001242846,
+            0.008284923998871818
+          ]
+        }
+      }
+    },
+    {
+      "profile": "iteration",
+      "commands": {
+        "zeo_build": [
+          "/mnt/c/Users/ozone/source/chalk/target/release/zeo",
+          "build",
+          "--locked",
+          "--profile",
+          "iteration"
+        ],
+        "c_build": [
+          "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wasi-sdk-34.0/wasi-sdk-34.0-x86_64-linux/bin/clang-23",
+          "--target=wasm32-wasip3",
+          "-std=c17",
+          "-fno-fast-math",
+          "-ffp-contract=off",
+          "-O1",
+          "/mnt/c/Users/ozone/source/chalk/build/wasi-command-bench-cached-wsl-20260926/work/iteration/2/main.c",
+          "-o",
+          "/mnt/c/Users/ozone/source/chalk/build/wasi-command-bench-cached-wsl-20260926/work/iteration/2/c.wasm"
+        ]
+      },
+      "zeo_cold_seconds": 4.800928222997754,
+      "c_cold_seconds": 0.2706150749945664,
+      "zeo_unchanged_seconds": 1.269467167003313,
+      "c_rebuild_seconds": 0.29157377799856476,
+      "zeo_edit_seconds": 4.80118524399586,
+      "c_edit_seconds": 0.2816839489969425,
+      "artifacts": {
+        "zeo": {
+          "bytes": 801590,
+          "sha256": "5dec51b12310622b52a5fefd1746a48b0efdc1ee0ee6c2409ac3f4339481fcca",
+          "startup_seconds": [
+            0.027987090004899073,
+            0.012949927004228812,
+            0.011783289002778474,
+            0.011287916000583209,
+            0.011394920999009628
+          ]
+        },
+        "c": {
+          "bytes": 277639,
+          "sha256": "1727d8028d4f94df99dbb0566fccc0faca6e2b9b08a2dc51c5122a360b36ef08",
+          "startup_seconds": [
+            0.008159333003277425,
+            0.009627726001781411,
+            0.00873544899513945,
+            0.008916186998249032,
+            0.009467500996834133
+          ]
+        }
+      }
+    },
+    {
+      "profile": "shipping",
+      "commands": {
+        "zeo_build": [
+          "/mnt/c/Users/ozone/source/chalk/target/release/zeo",
+          "build",
+          "--locked",
+          "--profile",
+          "shipping"
+        ],
+        "c_build": [
+          "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wasi-sdk-34.0/wasi-sdk-34.0-x86_64-linux/bin/clang-23",
+          "--target=wasm32-wasip3",
+          "-std=c17",
+          "-fno-fast-math",
+          "-ffp-contract=off",
+          "-Oz",
+          "/mnt/c/Users/ozone/source/chalk/build/wasi-command-bench-cached-wsl-20260926/work/shipping/0/main.c",
+          "-o",
+          "/mnt/c/Users/ozone/source/chalk/build/wasi-command-bench-cached-wsl-20260926/work/shipping/0/c.wasm"
+        ]
+      },
+      "zeo_cold_seconds": 3.3515118710056413,
+      "c_cold_seconds": 0.2842276640003547,
+      "zeo_unchanged_seconds": 1.308890710999549,
+      "c_rebuild_seconds": 0.2893349850055529,
+      "zeo_edit_seconds": 3.5265782620044774,
+      "c_edit_seconds": 0.2811997269964195,
+      "artifacts": {
+        "zeo": {
+          "bytes": 525124,
+          "sha256": "c30282473932f019c213512950ad4d4e7748ac3870440e6ed47b6ed9f7f3371e",
+          "startup_seconds": [
+            0.01009257699479349,
+            0.010326640003768262,
+            0.009396386994922068,
+            0.009611866997147445,
+            0.010335922001104336
+          ]
+        },
+        "c": {
+          "bytes": 277639,
+          "sha256": "1727d8028d4f94df99dbb0566fccc0faca6e2b9b08a2dc51c5122a360b36ef08",
+          "startup_seconds": [
+            0.008739188000618014,
+            0.008317913001519628,
+            0.007841051003197208,
+            0.008455976996629033,
+            0.00829371900181286
+          ]
+        }
+      }
+    },
+    {
+      "profile": "shipping",
+      "commands": {
+        "zeo_build": [
+          "/mnt/c/Users/ozone/source/chalk/target/release/zeo",
+          "build",
+          "--locked",
+          "--profile",
+          "shipping"
+        ],
+        "c_build": [
+          "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wasi-sdk-34.0/wasi-sdk-34.0-x86_64-linux/bin/clang-23",
+          "--target=wasm32-wasip3",
+          "-std=c17",
+          "-fno-fast-math",
+          "-ffp-contract=off",
+          "-Oz",
+          "/mnt/c/Users/ozone/source/chalk/build/wasi-command-bench-cached-wsl-20260926/work/shipping/1/main.c",
+          "-o",
+          "/mnt/c/Users/ozone/source/chalk/build/wasi-command-bench-cached-wsl-20260926/work/shipping/1/c.wasm"
+        ]
+      },
+      "zeo_cold_seconds": 3.3339416779999738,
+      "c_cold_seconds": 0.2758893229984096,
+      "zeo_unchanged_seconds": 1.3538816310028778,
+      "c_rebuild_seconds": 0.2880349390034098,
+      "zeo_edit_seconds": 3.455833141997573,
+      "c_edit_seconds": 0.29324095899937674,
+      "artifacts": {
+        "zeo": {
+          "bytes": 525124,
+          "sha256": "c30282473932f019c213512950ad4d4e7748ac3870440e6ed47b6ed9f7f3371e",
+          "startup_seconds": [
+            0.009345669001049828,
+            0.009869109002465848,
+            0.009860108999419026,
+            0.009806813999603037,
+            0.01055741200252669
+          ]
+        },
+        "c": {
+          "bytes": 277639,
+          "sha256": "1727d8028d4f94df99dbb0566fccc0faca6e2b9b08a2dc51c5122a360b36ef08",
+          "startup_seconds": [
+            0.008387057001527864,
+            0.008165052997355815,
+            0.008219562005251646,
+            0.007968516998516861,
+            0.009011349000502378
+          ]
+        }
+      }
+    },
+    {
+      "profile": "shipping",
+      "commands": {
+        "zeo_build": [
+          "/mnt/c/Users/ozone/source/chalk/target/release/zeo",
+          "build",
+          "--locked",
+          "--profile",
+          "shipping"
+        ],
+        "c_build": [
+          "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wasi-sdk-34.0/wasi-sdk-34.0-x86_64-linux/bin/clang-23",
+          "--target=wasm32-wasip3",
+          "-std=c17",
+          "-fno-fast-math",
+          "-ffp-contract=off",
+          "-Oz",
+          "/mnt/c/Users/ozone/source/chalk/build/wasi-command-bench-cached-wsl-20260926/work/shipping/2/main.c",
+          "-o",
+          "/mnt/c/Users/ozone/source/chalk/build/wasi-command-bench-cached-wsl-20260926/work/shipping/2/c.wasm"
+        ]
+      },
+      "zeo_cold_seconds": 3.3648469830004615,
+      "c_cold_seconds": 0.2781044099974679,
+      "zeo_unchanged_seconds": 1.3030845219982439,
+      "c_rebuild_seconds": 0.28705075399921043,
+      "zeo_edit_seconds": 3.428231482001138,
+      "c_edit_seconds": 0.28184561200032476,
+      "artifacts": {
+        "zeo": {
+          "bytes": 525124,
+          "sha256": "c30282473932f019c213512950ad4d4e7748ac3870440e6ed47b6ed9f7f3371e",
+          "startup_seconds": [
+            0.010080570995341986,
+            0.010484944999916479,
+            0.01078369600145379,
+            0.010849266000150237,
+            0.010946715003228746
+          ]
+        },
+        "c": {
+          "bytes": 277639,
+          "sha256": "1727d8028d4f94df99dbb0566fccc0faca6e2b9b08a2dc51c5122a360b36ef08",
+          "startup_seconds": [
+            0.00885836299858056,
+            0.008563433002564125,
+            0.008925034002459142,
+            0.0088959079948836,
+            0.008722120001039002
+          ]
+        }
+      }
+    }
+  ],
+  "lock_sha256": "942f4d7fee8ba12e5d4236d1f19a3a529b4f3c9d01544bbd4d38b7544595d84f",
+  "summary": {
+    "iteration": {
+      "zeo_cold_seconds": 4.710339412005851,
+      "c_cold_seconds": 0.27551964500162285,
+      "zeo_unchanged_seconds": 1.3179985739989206,
+      "c_rebuild_seconds": 0.29157377799856476,
+      "zeo_edit_seconds": 4.843702751000819,
+      "c_edit_seconds": 0.2816839489969425,
+      "zeo_bytes": 801590,
+      "zeo_startup_seconds": 0.012949927004228812,
+      "c_bytes": 277639,
+      "c_startup_seconds": 0.00860186800127849
+    },
+    "shipping": {
+      "zeo_cold_seconds": 3.3515118710056413,
+      "c_cold_seconds": 0.2781044099974679,
+      "zeo_unchanged_seconds": 1.308890710999549,
+      "c_rebuild_seconds": 0.2880349390034098,
+      "zeo_edit_seconds": 3.455833141997573,
+      "c_edit_seconds": 0.28184561200032476,
+      "zeo_bytes": 525124,
+      "zeo_startup_seconds": 0.01009257699479349,
+      "c_bytes": 277639,
+      "c_startup_seconds": 0.008455976996629033
+    }
+  }
+}

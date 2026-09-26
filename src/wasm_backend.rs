@@ -1,4 +1,6 @@
-use crate::{Scratch, c, cache, config, packages, wasm_toolchain, wit_bindings};
+use crate::{
+    Scratch, c, cache, config, fingerprint, metrics, packages, wasm_toolchain, wit_bindings,
+};
 use std::path::Path;
 use std::process::Command;
 
@@ -31,6 +33,7 @@ pub(crate) fn build(
     regenerate: &impl Fn(&str) -> Result<String, String>,
     bindings: Option<(&wit_bindings::Prepared, Option<&str>)>,
 ) -> Result<(), String> {
+    let _build_phase = metrics::phase("wasm_backend");
     if world != "wasi:cli/command@0.3.0" && bindings.is_none() {
         return Err(format!(
             "selected WIT world {world} has no generated bindings"
@@ -42,6 +45,49 @@ pub(crate) fn build(
         );
     }
     let tools = wasm_toolchain::selected()?;
+    let optimization = match profile.name.as_str() {
+        "debug" => "-O0",
+        "iteration" => "-O1",
+        "shipping" => "-Oz",
+        _ => return Err("unsupported WASI build profile".into()),
+    };
+    let unit_inputs = sources
+        .generated
+        .iter()
+        .map(|unit| (&unit.identity, unit.digest()))
+        .collect::<Vec<_>>();
+    let native_inputs = sources
+        .native
+        .iter()
+        .map(|source| (&source.path, &source.input_hash))
+        .collect::<Vec<_>>();
+    let binding_input = bindings
+        .map(|(prepared, adapters)| {
+            Ok::<_, String>((
+                prepared.input_identity()?,
+                adapters.map(|source| fingerprint::bytes(source.as_bytes())),
+            ))
+        })
+        .transpose()?;
+    let key = fingerprint::bytes(
+        &serde_json::to_vec(&(
+            cache.compiler_id(),
+            tools.build_identity()?,
+            profile,
+            world,
+            &unit_inputs,
+            &native_inputs,
+            binding_input,
+        ))
+        .map_err(|error| error.to_string())?,
+    );
+    if let Some(binary) = cache.cached_component(&key) {
+        cache.report("link: reused; WASI component inputs and artifact integrity match");
+        metrics::count("reused_wasm_components", 1);
+        cache::publish(output, &binary)?;
+        return Ok(());
+    }
+    cache.report("link: executable missing or failed integrity verification");
     let directory = cache.root.join(format!(
         "wasm-work-{}-{}",
         std::process::id(),
@@ -52,12 +98,6 @@ pub(crate) fn build(
     ));
     std::fs::create_dir(&directory).map_err(|error| error.to_string())?;
     let _scratch = Scratch(directory.clone());
-    let optimization = match profile.name.as_str() {
-        "debug" => "-O0",
-        "iteration" => "-O1",
-        "shipping" => "-Oz",
-        _ => return Err("unsupported WASI build profile".into()),
-    };
     let binding_dir = if let Some((bindings, _)) = bindings {
         let generated = directory.join("wit-bindgen");
         std::fs::create_dir(&generated).map_err(|error| error.to_string())?;
@@ -76,6 +116,7 @@ pub(crate) fn build(
         None
     };
     let mut objects = Vec::new();
+    let compile_phase = metrics::phase("wasm_compile");
     for (index, unit) in sources.generated.iter().enumerate() {
         let code = if unit.code.is_empty() {
             regenerate(&unit.identity)?
@@ -100,6 +141,10 @@ pub(crate) fn build(
             command.arg("-g");
         }
         run(&mut command, "C compilation")?;
+        cache.report(format!(
+            "object {}: compiled; WASI component cache miss",
+            unit.identity
+        ));
         objects.push(object);
     }
     for (index, source) in sources.native.iter().enumerate() {
@@ -122,6 +167,10 @@ pub(crate) fn build(
             command.arg("-I").arg(generated);
         }
         run(&mut command, "package C compilation")?;
+        cache.report(format!(
+            "object {}: compiled; WASI component cache miss",
+            source.path.display()
+        ));
         objects.push(object);
     }
     if let Some(generated) = &binding_dir {
@@ -160,11 +209,16 @@ pub(crate) fn build(
                     .arg(&object),
                 "WIT adapter compilation",
             )?;
+            cache.report(format!(
+                "object wit-{index}: compiled; WASI component cache miss"
+            ));
             objects.push(object);
         }
         objects.extend(metadata);
     }
+    drop(compile_phase);
     let staged = directory.join("component.wasm");
+    let link_phase = metrics::phase("wasm_link");
     let mut link = Command::new(&tools.sdk.path);
     link.arg("--target=wasm32-wasip3")
         .arg(optimization)
@@ -174,6 +228,8 @@ pub(crate) fn build(
         .arg("-o")
         .arg(&staged);
     run(&mut link, "component link")?;
+    drop(link_phase);
+    cache.report("link: linked; WASI component inputs changed or cached image missing/invalid");
     let binary = std::fs::read(&staged).map_err(|error| error.to_string())?;
     if !binary.starts_with(b"\0asm\x0d\0\x01\0") {
         return Err(
@@ -201,6 +257,7 @@ pub(crate) fn build(
             "component does not implement {world} with a Preview 3 command export; inspected WIT:\n{wit}"
         ));
     }
+    cache.record_component(&key, &binary)?;
     cache::publish(output, &binary)?;
     Ok(())
 }

@@ -118,6 +118,22 @@ pub(crate) struct Selection {
     source: String,
 }
 
+impl Selection {
+    pub(crate) fn build_identity(&self) -> Result<String, String> {
+        let inputs = (
+            &self.sdk,
+            &self.linker,
+            &self.bindgen,
+            &self.validator,
+            &self.sysroot,
+            &self.sysroot_files,
+        );
+        Ok(crate::fingerprint::bytes(
+            &serde_json::to_vec(&inputs).map_err(|e| e.to_string())?,
+        ))
+    }
+}
+
 fn platform() -> Result<&'static str, String> {
     if cfg!(all(target_arch = "x86_64", windows)) {
         Ok("x86_64-windows")

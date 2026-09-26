@@ -3331,6 +3331,12 @@ void zeo_wit_stream_u8_drop_writer(uint32_t handle) { hello_stream_u8_drop_writa
 }
 
 impl Prepared {
+    pub(crate) fn input_identity(&self) -> Result<String, String> {
+        Ok(crate::fingerprint::bytes(
+            &serde_json::to_vec(&(&self.world, &self.source_files)).map_err(|e| e.to_string())?,
+        ))
+    }
+
     fn wit_location(&self, name: &str) -> (&str, &str, usize) {
         for (path, contents) in &self.source_files {
             if let Some(offset) = contents.find(&format!("{}:", name.rsplit('.').next().unwrap())) {
