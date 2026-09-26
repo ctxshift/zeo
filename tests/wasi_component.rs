@@ -333,7 +333,7 @@ fn zeo_async_export_waits_for_registered_native_subtask() {
 #include <stdint.h>
 #include <stdlib.h>
 #include <wasi/__generated_wasip3.h>
-extern bool zeo_wit_register_waitable(uint32_t, uint32_t, void (*)(void *, uint32_t), void *);
+extern bool zeo_wit_register_waitable(uint32_t, uint32_t, void (*)(void *, uint32_t), void (*)(void *), void *);
 extern void zeo_wit_unregister_waitable(uint32_t);
 extern void zeo_wit_detach_waitable(uint32_t);
 extern void zeo_wit_rejoin_waitable(uint32_t);
@@ -349,7 +349,7 @@ void *native_wait_start(void) {
     wasip3_subtask_status_t status = monotonic_clock_wait_for(30000000);
     if (WASIP3_SUBTASK_STATE(status) != WASIP3_SUBTASK_STARTED) abort();
     wait->task = WASIP3_SUBTASK_HANDLE(status);
-    if (!zeo_wit_register_waitable(wait->task, WASIP3_EVENT_SUBTASK, completed, wait)) abort();
+    if (!zeo_wit_register_waitable(wait->task, WASIP3_EVENT_SUBTASK, completed, NULL, wait)) abort();
     return wait;
 }
 bool native_wait_done(void *raw) { return ((NativeWait *)raw)->callbacks != 0; }
@@ -429,23 +429,77 @@ fn concurrent_async_exports_cancel_independently() {
     std::fs::create_dir_all(trial.0.join("src/native")).unwrap();
     std::fs::write(
         trial.0.join("src/native/counter.c"),
-        "#include <stdint.h>\n#include <stdlib.h>\nstatic uint32_t drops[2];\nvoid record_drop(uint32_t id) { if (id == 40) ++drops[0]; else if (id == 50) ++drops[1]; else abort(); }\nuint32_t count_drops(uint32_t id) { if (id == 40) return drops[0]; if (id == 50) return drops[1]; abort(); }\n",
+        r#"#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <wasi/__generated_wasip3.h>
+extern bool zeo_wit_register_waitable(uint32_t, uint32_t, void (*)(void *, uint32_t), void (*)(void *), void *);
+extern void zeo_wit_unregister_waitable(uint32_t);
+extern void zeo_wit_detach_waitable(uint32_t);
+extern void zeo_wit_rejoin_waitable(uint32_t);
+typedef struct { wasip3_subtask_t task; bool registered; bool done; } NativeWait;
+static uint32_t drops[2], cancels;
+void record_drop(uint32_t id) { if (id == 40) ++drops[0]; else if (id == 50) ++drops[1]; else abort(); }
+uint32_t count_drops(uint32_t id) { if (id == 40) return drops[0]; if (id == 50) return drops[1]; abort(); }
+uint32_t count_cancels(void) { return cancels; }
+static void complete(void *raw, uint32_t code) {
+  NativeWait *wait = raw;
+  if (code != WASIP3_SUBTASK_RETURNED_CANCELLED) abort();
+  wait->done = true;
+}
+static void cancel(void *raw) {
+  NativeWait *wait = raw;
+  ++cancels;
+  zeo_wit_detach_waitable(wait->task);
+  wasip3_subtask_status_t status = wasip3_subtask_cancel(wait->task);
+  switch (WASIP3_SUBTASK_STATE(status)) {
+    case WASIP3_SUBTASK_RETURNED:
+    case WASIP3_SUBTASK_RETURNED_CANCELLED:
+      zeo_wit_unregister_waitable(wait->task);
+      wait->registered = false;
+      wait->done = true;
+      break;
+    case WASIP3_SUBTASK_STARTED_CANCELLED:
+      zeo_wit_rejoin_waitable(wait->task);
+      break;
+    default: abort();
+  }
+}
+void *native_wait_start(void) {
+  NativeWait *wait = calloc(1, sizeof(*wait));
+  if (!wait) abort();
+  wasip3_subtask_status_t status = monotonic_clock_wait_for(10000000000ULL);
+  if (WASIP3_SUBTASK_STATE(status) != WASIP3_SUBTASK_STARTED) abort();
+  wait->task = WASIP3_SUBTASK_HANDLE(status);
+  wait->registered = zeo_wit_register_waitable(wait->task, WASIP3_EVENT_SUBTASK, complete, cancel, wait);
+  if (!wait->registered) abort();
+  return wait;
+}
+bool native_wait_done(void *raw) { return ((NativeWait *)raw)->done; }
+void native_wait_release(void *raw) {
+  NativeWait *wait = raw;
+  if (!wait->done) abort();
+  if (wait->registered) zeo_wit_unregister_waitable(wait->task);
+  wasip3_subtask_drop(wait->task);
+  free(wait);
+}
+"#,
     )
     .unwrap();
     std::fs::create_dir_all(trial.0.join("wit")).unwrap();
     std::fs::write(
         trial.0.join("wit/app.wit"),
-        "package demo:asynctest@0.1.0; world hello { export run: async func(value: u32) -> u32; export drops: func(value: u32) -> u32; }",
+        "package demo:asynctest@0.1.0; world hello { export run: async func(value: u32) -> u32; export drops: func(value: u32) -> u32; export cancels: func() -> u32; }",
     )
     .unwrap();
-    trial.source("use std; extern C fn record_drop(id: u32) -> void; extern C fn count_drops(id: u32) -> u32; resource struct Owned { id: u32 } fn release(value: Owned) -> void { const id = value.id; unsafe { std.ownership.assume_released(move value); record_drop(id); } } pub async fn run(value: u32) -> u32 { const owned = new Owned { id: value }; defer release(move owned); await std.task.suspend(); return value + 2; } pub fn drops(value: u32) -> u32 { unsafe { return count_drops(value); } }");
+    trial.source("use std; extern C fn record_drop(id: u32) -> void; extern C fn count_drops(id: u32) -> u32; extern C fn count_cancels() -> u32; extern C fn native_wait_start() -> RawPointer; extern C fn native_wait_done(wait: RawPointer) -> bool; extern C fn native_wait_release(wait: RawPointer) -> void; fn start_wait() -> RawPointer { unsafe { return native_wait_start(); } } fn wait_done(wait: RawPointer) -> bool { unsafe { return native_wait_done(wait); } } fn release_wait(wait: RawPointer) -> void { unsafe { native_wait_release(wait); } } resource struct Owned { id: u32 } fn release(value: Owned) -> void { const id = value.id; unsafe { std.ownership.assume_released(move value); record_drop(id); } } pub async fn run(value: u32) -> u32 { const owned = new Owned { id: value }; defer release(move owned); if value == 40 { const wait = start_wait(); while !wait_done(wait) { await std.task.suspend(); } release_wait(wait); } else { await std.task.suspend(); } return value + 2; } pub fn drops(value: u32) -> u32 { unsafe { return count_drops(value); } } pub fn cancels() -> u32 { unsafe { return count_cancels(); } }");
     let guest = trial.build("iteration");
     let peer = trial.0.join("peer");
     let wit = peer.join("wit");
     let generated = peer.join("generated");
     std::fs::create_dir_all(&wit).unwrap();
     std::fs::create_dir_all(&generated).unwrap();
-    std::fs::write(wit.join("app.wit"), "package demo:asynctest@0.1.0; world consumer { import run: async func(value: u32) -> u32; import drops: func(value: u32) -> u32; export check: async func() -> u32; }").unwrap();
+    std::fs::write(wit.join("app.wit"), "package demo:asynctest@0.1.0; world consumer { import run: async func(value: u32) -> u32; import drops: func(value: u32) -> u32; import cancels: func() -> u32; export check: async func() -> u32; }").unwrap();
     let binding = Command::new(&tools.bindgen)
         .arg("c")
         .arg(&wit)
@@ -484,7 +538,7 @@ consumer_callback_code_t exports_consumer_check_callback(consumer_event_t *event
   else abort();
   if (!first_done || !second_done) return CONSUMER_CALLBACK_CODE_WAIT(set);
   consumer_waitable_set_drop(set);
-  exports_consumer_check_return(second_result == 52 && consumer_drops(40) == 1 && consumer_drops(50) == 1 ? 42 : 0);
+  exports_consumer_check_return(second_result == 52 && consumer_drops(40) == 1 && consumer_drops(50) == 1 && consumer_cancels() == 1 ? 42 : 0);
   return CONSUMER_CALLBACK_CODE_EXIT;
 }
 "#).unwrap();
@@ -520,11 +574,16 @@ consumer_callback_code_t exports_consumer_check_callback(consumer_event_t *event
         "{}",
         String::from_utf8_lossy(&plugged.stderr)
     );
+    let started = std::time::Instant::now();
     let checked = Command::new(&tools.runtime)
         .args(["run", "--invoke", "check()"])
         .arg(&composed)
         .output()
         .unwrap();
+    assert!(
+        started.elapsed().as_secs() < 5,
+        "cancel waited for native timer"
+    );
     assert!(
         checked.status.success(),
         "{}",
