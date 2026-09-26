@@ -19,7 +19,9 @@ This does **not** complete `zeo-176` or the WASI 0.3 release gate:
   WSL. The cancellation path detaches its timer waitable before cancelling it
   and calls Component Model `task.cancel` after draining the timer. This does
   not yet release owned values retained in a Zeo frame; cancellation must run
-  explicit frame teardown before confirming it.
+  explicit frame teardown before confirming it. The generated `_poll` function
+  has a completion path but no cancellation entry point; freeing its C frame
+  directly skips Zeo's deferred release code for values live at suspension.
 - Scalar async imports currently require an active Zeo async export scope.
   Future and stream bindings, partial transfer, terminal errors, stable
   borrowed buffers, and concurrent cancellation remain unimplemented.
