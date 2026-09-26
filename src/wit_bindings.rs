@@ -729,12 +729,12 @@ fn functions(
                                 | "f64"
                         );
                         let scalar_result = name == &result_type
-                            && !imports
                             && result_parts(name).is_some_and(|(ok, err)| {
                                 (c_type(ok) != "void"
-                                    || resources
-                                        .iter()
-                                        .any(|resource| resource.name == ok && resource.exported))
+                                    || (!imports
+                                        && resources.iter().any(|resource| {
+                                            resource.name == ok && resource.exported
+                                        })))
                                     && c_type(err) != "void"
                             });
                         let owned_export = !imports
@@ -2355,7 +2355,12 @@ fn async_scalar_export_bridge(
         .replace("APP_", &format!("{}_", world_c.to_ascii_uppercase()))
 }
 
-fn async_scalar_import_bridge(function: &Function, world_c: &str) -> String {
+fn async_scalar_import_bridge(
+    bindings: &Prepared,
+    types: &std::collections::BTreeMap<String, String>,
+    function: &Function,
+    world_c: &str,
+) -> String {
     let parameters = function
         .parameters
         .iter()
@@ -2374,12 +2379,18 @@ fn async_scalar_import_bridge(function: &Function, world_c: &str) -> String {
     } else {
         format!("{arguments}, (void *)&call->result")
     };
-    let result = c_type(&function.result);
+    let result = types
+        .get(&function.result)
+        .map(String::as_str)
+        .unwrap_or_else(|| c_type(&function.result));
     let mut source = format!(
         "void *{}({parameters}) {{ zeo_wit_async_call *call = calloc(1, sizeof(*call)); if (!call) abort(); wasip3_subtask_status_t status = {}({native_arguments}); switch (WASIP3_SUBTASK_STATE(status)) {{ case WASIP3_SUBTASK_RETURNED: call->ready = true; call->terminal = WASIP3_SUBTASK_RETURNED; break; case WASIP3_SUBTASK_STARTED: if (!zeo_wit_current_set) abort(); call->handle = WASIP3_SUBTASK_HANDLE(status); call->set = zeo_wit_current_set; app_waitable_join(call->handle, *call->set); call->next = zeo_wit_async_calls; zeo_wit_async_calls = call; break; default: abort(); }} return call; }}\nbool {}_ready(void *raw) {{ zeo_wit_async_call *call = raw; if (!call) abort(); return call->ready; }}\n{result} {}_release(void *raw) {{ zeo_wit_async_call *call = raw; if (!call || !call->ready || (call->terminal != WASIP3_SUBTASK_RETURNED && call->terminal != WASIP3_SUBTASK_RETURNED_CANCELLED)) abort(); zeo_wit_async_call **slot = &zeo_wit_async_calls; while (*slot && *slot != call) slot = &(*slot)->next; if (*slot) *slot = call->next; ",
         function.c_name, function.binder_name, function.c_name, function.c_name
     );
-    if function.result == "void" {
+    if let Some((_, _)) = result_parts(&function.result) {
+        let raw = result_c_type(bindings, function, &function.result, false);
+        source.push_str(&format!("_Static_assert(sizeof({raw}) <= sizeof(call->result), \"async WIT result storage\"); {raw} value; memcpy(&value, &call->result, sizeof(value)); {result} output = {{0}}; output.tag = value.is_err ? 1 : 0; if (value.is_err) output.payload.v1.f0 = value.val.err; else output.payload.v0.f0 = value.val.ok; free(call); return output; }}\n"));
+    } else if function.result == "void" {
         source.push_str("free(call); return; }\n");
     } else {
         source.push_str(&format!("{result} value; memcpy(&value, &call->result, sizeof(value)); free(call); return value; }}\n"));
@@ -2980,7 +2991,9 @@ void zeo_wit_stream_u8_drop_writer(uint32_t handle) { hello_stream_u8_drop_writa
     }
     for import in &bindings.imports {
         if import.asynchronous {
-            source.push_str(&async_scalar_import_bridge(import, &world_c));
+            source.push_str(&async_scalar_import_bridge(
+                bindings, &types, import, &world_c,
+            ));
             continue;
         }
         if import.c_name != import.binder_name

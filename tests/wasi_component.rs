@@ -1072,8 +1072,7 @@ fn zeo_async_named_interface_import_resumes_from_independent_component() {
     )
     .unwrap();
     std::fs::create_dir_all(trial.0.join("wit")).unwrap();
-    let package =
-        "package demo:asyncimport@0.1.0; interface math { add: async func(value: u32) -> u32; }";
+    let package = "package demo:asyncimport@0.1.0; interface math { add: async func(value: u32) -> u32; compute: async func(value: u32) -> result<u32, u32>; }";
     std::fs::write(
         trial.0.join("wit/app.wit"),
         format!(
@@ -1081,7 +1080,7 @@ fn zeo_async_named_interface_import_resumes_from_independent_component() {
         ),
     )
     .unwrap();
-    trial.source("use std; use wit; pub async fn run(value: u32) -> u32 { const sum = await wit.math_add(value); return sum + 1; }");
+    trial.source("use std; use wit; pub async fn run(value: u32) -> u32 { const sum = await wit.math_add(value); match await wit.math_compute(50) { Result.Err(code) => { if code != 7 { return 0; } } Result.Ok(_) => { return 0; } } match await wit.math_compute(value) { Result.Ok(answer) => { return sum + answer - value; } Result.Err(_) => { return 0; } } }");
     let artifact = trial.build("iteration");
     let peer = trial.0.join("peer");
     let generated = peer.join("generated");
@@ -1131,6 +1130,29 @@ provider_callback_code_t exports_demo_asyncimport_math_add_callback(provider_eve
   provider_subtask_drop(timer);
   provider_waitable_set_drop(set);
   exports_demo_asyncimport_math_add_return(answer);
+  return PROVIDER_CALLBACK_CODE_EXIT;
+}
+static exports_demo_asyncimport_math_result_u32_u32_t computed;
+provider_callback_code_t exports_demo_asyncimport_math_compute(uint32_t value) {
+  computed.is_err = value == 50;
+  if (computed.is_err) computed.val.err = 7; else computed.val.ok = value + 1;
+  set = provider_waitable_set_new();
+  wasip3_subtask_status_t status = monotonic_clock_wait_for(1000000);
+  if (WASIP3_SUBTASK_STATE(status) == WASIP3_SUBTASK_RETURNED) {
+    provider_waitable_set_drop(set);
+    exports_demo_asyncimport_math_compute_return(computed);
+    return PROVIDER_CALLBACK_CODE_EXIT;
+  }
+  if (WASIP3_SUBTASK_STATE(status) != WASIP3_SUBTASK_STARTED) abort();
+  timer = WASIP3_SUBTASK_HANDLE(status);
+  provider_waitable_join(timer, set);
+  return PROVIDER_CALLBACK_CODE_WAIT(set);
+}
+provider_callback_code_t exports_demo_asyncimport_math_compute_callback(provider_event_t *event) {
+  if (event->event != PROVIDER_EVENT_SUBTASK || event->waitable != timer) abort();
+  provider_subtask_drop(timer);
+  provider_waitable_set_drop(set);
+  exports_demo_asyncimport_math_compute_return(computed);
   return PROVIDER_CALLBACK_CODE_EXIT;
 }
 "#,
