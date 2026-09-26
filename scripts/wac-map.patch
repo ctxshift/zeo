@@ -1,0 +1,124 @@
+diff --git a/crates/wac-graph/src/encoding.rs b/crates/wac-graph/src/encoding.rs
+index 4a1c172..84d79db 100644
+--- a/crates/wac-graph/src/encoding.rs
++++ b/crates/wac-graph/src/encoding.rs
+@@ -310,6 +310,7 @@ impl<'a> TypeEncoder<'a> {
+         let index = match ty {
+             DefinedType::Tuple(types) => self.tuple(state, types),
+             DefinedType::List(ty) => self.list(state, *ty),
++            DefinedType::Map(key, value) => self.map(state, *key, *value),
+             DefinedType::FixedSizeList(ty, elements) => self.fixed_size_list(state, *ty, *elements),
+             DefinedType::Option(ty) => self.option(state, *ty),
+             DefinedType::Result { ok, err } => self.result(state, *ok, *err),
+@@ -640,6 +641,14 @@ impl<'a> TypeEncoder<'a> {
+         index
+     }
+ 
++    fn map(&self, state: &mut State, key: ValueType, value: ValueType) -> u32 {
++        let key = self.value_type(state, key);
++        let value = self.value_type(state, value);
++        let index = state.current.encodable.type_count();
++        state.current.encodable.ty().defined_type().map(key, value);
++        index
++    }
++
+     fn fixed_size_list(&self, state: &mut State, ty: ValueType, elements: u32) -> u32 {
+         let ty = self.value_type(state, ty);
+         let index = state.current.encodable.type_count();
+diff --git a/crates/wac-types/src/aggregator.rs b/crates/wac-types/src/aggregator.rs
+index 1b14421..3b87243 100644
+--- a/crates/wac-types/src/aggregator.rs
++++ b/crates/wac-types/src/aggregator.rs
+@@ -868,6 +868,10 @@ impl TypeAggregator {
+                     .collect::<Result<_>>()?,
+             ),
+             DefinedType::List(ty) => DefinedType::List(self.remap_value_type(types, *ty, checker)?),
++            DefinedType::Map(key, value) => DefinedType::Map(
++                self.remap_value_type(types, *key, checker)?,
++                self.remap_value_type(types, *value, checker)?,
++            ),
+             DefinedType::FixedSizeList(ty, elements) => {
+                 DefinedType::FixedSizeList(self.remap_value_type(types, *ty, checker)?, *elements)
+             }
+diff --git a/crates/wac-types/src/checker.rs b/crates/wac-types/src/checker.rs
+index 9ce5432..f4d753c 100644
+--- a/crates/wac-types/src/checker.rs
++++ b/crates/wac-types/src/checker.rs
+@@ -576,6 +576,12 @@ impl<'a> SubtypeChecker<'a> {
+             (DefinedType::List(a), DefinedType::List(b)) => self
+                 .value_type(*a, at, *b, bt)
+                 .context("mismatched type for list element"),
++            (DefinedType::Map(a_key, a_value), DefinedType::Map(b_key, b_value)) => {
++                self.value_type(*a_key, at, *b_key, bt)
++                    .context("mismatched type for map key")?;
++                self.value_type(*a_value, at, *b_value, bt)
++                    .context("mismatched type for map value")
++            }
+             (DefinedType::FixedSizeList(a, asize), DefinedType::FixedSizeList(b, bsize)) => {
+                 if asize != bsize {
+                     bail!("mismatched size for fixed size list element");
+@@ -615,6 +621,7 @@ impl<'a> SubtypeChecker<'a> {
+ 
+             (DefinedType::Tuple(_), _)
+             | (DefinedType::List(_), _)
++            | (DefinedType::Map(_, _), _)
+             | (DefinedType::FixedSizeList(_, _), _)
+             | (DefinedType::Option(_), _)
+             | (DefinedType::Result { .. }, _)
+diff --git a/crates/wac-types/src/component.rs b/crates/wac-types/src/component.rs
+index 126f29a..0d283c2 100644
+--- a/crates/wac-types/src/component.rs
++++ b/crates/wac-types/src/component.rs
+@@ -659,6 +659,8 @@ pub enum DefinedType {
+     Tuple(Vec<ValueType>),
+     /// A list type.
+     List(ValueType),
++    /// A map type.
++    Map(ValueType, ValueType),
+     /// A fixed size array
+     FixedSizeList(ValueType, u32),
+     /// An option type.
+@@ -692,6 +694,7 @@ impl DefinedType {
+         match self {
+             Self::Tuple(tys) => tys.iter().any(|ty| ty.contains_borrow(types)),
+             Self::List(ty) | Self::FixedSizeList(ty, _) => ty.contains_borrow(types),
++            Self::Map(key, value) => key.contains_borrow(types) || value.contains_borrow(types),
+             Self::Option(ty) => ty.contains_borrow(types),
+             Self::Result { ok, err } => {
+                 ok.map(|ty| ty.contains_borrow(types)).unwrap_or(false)
+@@ -726,6 +729,10 @@ impl DefinedType {
+             DefinedType::List(ty) | DefinedType::Option(ty) | DefinedType::FixedSizeList(ty, _) => {
+                 ty._visit_defined_types(types, visitor, false)
+             }
++            DefinedType::Map(key, value) => {
++                key._visit_defined_types(types, visitor, false)?;
++                value._visit_defined_types(types, visitor, false)
++            }
+             DefinedType::Result { ok, err } => {
+                 if let Some(ty) = ok.as_ref() {
+                     ty._visit_defined_types(types, visitor, false)?;
+@@ -767,6 +774,7 @@ impl DefinedType {
+         match self {
+             Self::Tuple(_) => "tuple",
+             Self::List(_) => "list",
++            Self::Map(_, _) => "map",
+             Self::FixedSizeList(_, _) => "list<,N>",
+             Self::Option(_) => "option",
+             Self::Result { .. } => "result",
+diff --git a/crates/wac-types/src/package.rs b/crates/wac-types/src/package.rs
+index f5590ea..bedf1ac 100644
+--- a/crates/wac-types/src/package.rs
++++ b/crates/wac-types/src/package.rs
+@@ -773,8 +773,10 @@ impl<'a> TypeConverter<'a> {
+                         .add_defined_type(DefinedType::FixedSizeList(ty, *length)),
+                 )
+             }
+-            wasm::ComponentDefinedType::Map { .. } => {
+-                bail!("ComponentDefinedType::Map is not yet supported");
++            wasm::ComponentDefinedType::Map { key, value, .. } => {
++                let key = self.component_val_type(*key)?;
++                let value = self.component_val_type(*value)?;
++                ValueType::Defined(self.types.add_defined_type(DefinedType::Map(key, value)))
+             }
+         };
+ 

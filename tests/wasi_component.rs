@@ -2499,7 +2499,7 @@ fn zeo_forwards_typed_lists_between_independent_c_components() {
 }
 
 #[test]
-fn zeo_and_c_components_validate_wit_scalar_maps() {
+fn zeo_and_c_components_interoperate_wit_scalar_maps() {
     let Some(tools) = installed_tools() else {
         return;
     };
@@ -2589,6 +2589,50 @@ fn zeo_and_c_components_validate_wit_scalar_maps() {
             String::from_utf8_lossy(&validation.stderr)
         );
     }
+    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+        return;
+    };
+    let with_provider = trial.0.join("with-provider.wasm");
+    let plug = Command::new(&composer)
+        .arg("plug")
+        .arg(&guest)
+        .arg("--plug")
+        .arg(&peers[0])
+        .arg("-o")
+        .arg(&with_provider)
+        .output()
+        .unwrap();
+    assert!(
+        plug.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plug.stderr)
+    );
+    let composed = trial.0.join("composed.wasm");
+    let plug = Command::new(&composer)
+        .arg("plug")
+        .arg(&peers[1])
+        .arg("--plug")
+        .arg(&with_provider)
+        .arg("-o")
+        .arg(&composed)
+        .output()
+        .unwrap();
+    assert!(
+        plug.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plug.stderr)
+    );
+    let run = Command::new(&tools.runtime)
+        .args(["run", "-W", "component-model-map=y", "--invoke", "check()"])
+        .arg(&composed)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8(run.stdout).unwrap().trim(), "42");
 }
 
 #[test]
