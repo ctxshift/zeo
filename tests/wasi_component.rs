@@ -2843,7 +2843,7 @@ int main(void) {
         .output()
         .unwrap();
     assert!(!denied.status.success());
-    assert!(String::from_utf8_lossy(&denied.stderr).contains("--allow-dir"));
+    assert!(!String::from_utf8_lossy(&denied.stderr).contains("WASI host grants"));
     let denied = Command::new(zeo)
         .args(["run"])
         .arg(&filesystem_component)
@@ -2852,6 +2852,38 @@ int main(void) {
         .output()
         .unwrap();
     assert!(!denied.status.success());
+
+    let application = trial.0.join("application_error.c");
+    std::fs::write(
+        &application,
+        "#include <stdio.h>\nint main(void) { fputs(\"ordinary app error\\n\", stderr); return 17; }\n",
+    )
+    .unwrap();
+    let application_component = trial.0.join("application_error.wasm");
+    let compile = Command::new(&tools.sdk)
+        .arg("--target=wasm32-wasip3")
+        .arg(&application)
+        .arg("-o")
+        .arg(&application_component)
+        .output()
+        .unwrap();
+    assert!(
+        compile.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let failed = Command::new(zeo)
+        .arg("run")
+        .arg(&application_component)
+        .arg("--allow-dir")
+        .arg(&data)
+        .output()
+        .unwrap();
+    assert!(!failed.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&failed.stderr),
+        "ordinary app error\n"
+    );
 
     let network = trial.0.join("network.c");
     std::fs::write(
@@ -2901,7 +2933,7 @@ int main(void) {
         .output()
         .unwrap();
     assert!(!denied.status.success());
-    assert!(String::from_utf8_lossy(&denied.stderr).contains("--allow-net all"));
+    assert!(!String::from_utf8_lossy(&denied.stderr).contains("WASI host grants"));
     let allowed = Command::new(zeo)
         .arg("run")
         .arg(&network_component)

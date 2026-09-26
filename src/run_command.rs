@@ -178,11 +178,6 @@ fn run_component(
         .map_err(|error| format!("launch pinned Wasmtime: {error}; run `zeo doctor wasm`"))?;
     if let Some(code) = status.code() {
         if code != 0 {
-            if !grants.network || grants.directories.is_empty() {
-                eprintln!(
-                    "WASI host grants: use --allow-dir HOST[::/GUEST] for files or --allow-net all for network access; builds never grant host access."
-                );
-            }
             std::process::exit(code);
         }
         Ok(())
