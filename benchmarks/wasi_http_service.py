@@ -36,10 +36,11 @@ def project_at(directory: Path) -> None:
         'wit-bindings = "native"\n', encoding="utf-8")
 
 
-def free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+def free_ports() -> tuple[int, int]:
+    with socket.socket() as service, socket.socket() as shutdown:
+        service.bind(("127.0.0.1", 0))
+        shutdown.bind(("127.0.0.1", 0))
+        return service.getsockname()[1], shutdown.getsockname()[1]
 
 
 def peak_kib(process: subprocess.Popen, stderr: str) -> int:
@@ -59,7 +60,7 @@ def peak_kib(process: subprocess.Popen, stderr: str) -> int:
 
 def exercise(runtime: str, component: Path, client: Path,
              duration: int) -> dict:
-    port, stop_port = free_port(), free_port()
+    port, stop_port = free_ports()
     host = [runtime, "serve", "--addr", f"127.0.0.1:{port}",
             "--shutdown-addr", f"127.0.0.1:{stop_port}", "-S", "p3=y",
             "-S", "inherit-env=n", "-S", "inherit-network=y",

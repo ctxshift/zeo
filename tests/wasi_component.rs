@@ -170,10 +170,11 @@ fn native_wit_adapter_serves_http(version: &str) {
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    drop(listener);
     let shutdown_listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let shutdown_address = shutdown_listener.local_addr().unwrap();
+    drop(listener);
     drop(shutdown_listener);
+    let stderr_path = trial.0.join("server-stderr.txt");
     let mut server = Command::new(env!("CARGO_BIN_EXE_zeo"))
         .current_dir(&trial.0)
         .args([
@@ -188,10 +189,10 @@ fn native_wit_adapter_serves_http(version: &str) {
             "all",
         ])
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::fs::File::create(&stderr_path).unwrap())
         .spawn()
         .unwrap();
-    let response = (0..50).find_map(|_| {
+    let response = (0..300).find_map(|_| {
         let Ok(mut stream) = TcpStream::connect_timeout(&address, Duration::from_millis(100))
         else {
             std::thread::sleep(Duration::from_millis(100));
@@ -207,8 +208,15 @@ fn native_wit_adapter_serves_http(version: &str) {
         stream.read_to_end(&mut bytes).unwrap();
         Some(bytes)
     });
-    if response.is_some() {
-        std::thread::scope(|scope| {
+    let response = response.unwrap_or_else(|| {
+        let _ = server.kill();
+        let _ = server.wait();
+        panic!(
+            "Wasmtime did not start HTTP service within 30 seconds: {}",
+            std::fs::read_to_string(&stderr_path).unwrap()
+        );
+    });
+    std::thread::scope(|scope| {
             for _ in 0..8 {
                 scope.spawn(|| {
                     let mut stream =
@@ -227,9 +235,8 @@ fn native_wit_adapter_serves_http(version: &str) {
                     assert!(bytes.split_once("\r\n\r\n").unwrap().1.contains("ok\n"));
                 });
             }
-        });
-        TcpStream::connect(shutdown_address).unwrap();
-    }
+    });
+    TcpStream::connect(shutdown_address).unwrap();
     let status = (0..50).find_map(|_| {
         let done = server.try_wait().unwrap();
         if done.is_none() {
@@ -240,13 +247,16 @@ fn native_wit_adapter_serves_http(version: &str) {
     if status.is_none() {
         let _ = server.kill();
         let _ = server.wait();
+        panic!(
+            "service did not stop cleanly within 5 seconds ({address}, {shutdown_address}): {}",
+            std::fs::read_to_string(stderr_path).unwrap()
+        );
     }
     assert!(
         status.is_some_and(|status| status.success()),
-        "service did not stop cleanly"
+        "service did not stop cleanly within 5 seconds: {status:?}"
     );
-    let response =
-        String::from_utf8(response.expect("Wasmtime did not start HTTP service")).unwrap();
+    let response = String::from_utf8(response).unwrap();
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     assert!(response.split_once("\r\n\r\n").unwrap().1.contains("ok\n"));
 }
