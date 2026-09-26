@@ -974,6 +974,144 @@ uint32_t exports_provider_finish(void) {
 }
 
 #[test]
+fn zeo_reads_partial_wit_byte_stream_from_an_independent_component() {
+    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+        return;
+    };
+    let Some(tools) = installed_tools() else {
+        return;
+    };
+    let trial = Trial::new();
+    let manifest = std::fs::read_to_string(trial.0.join("package.toml")).unwrap();
+    std::fs::write(
+        trial.0.join("package.toml"),
+        manifest.replace("wasi:cli/command@0.3.0", "demo:streams/hello@0.1.0"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(trial.0.join("wit")).unwrap();
+    std::fs::write(trial.0.join("wit/app.wit"), "package demo:streams@0.1.0; world hello { import source: func() -> stream<u8>; import trigger: func() -> u32; import finish: func() -> u32; export run: async func() -> u32; }").unwrap();
+    trial.source(
+        r#"use std;
+use wit;
+async fn trigger() -> Result<u32, u32> { return Result.Ok(wit.trigger()); }
+pub async fn run() -> u32 {
+    var storage: [u8; 8] = [0; 8];
+    var allocator = std.mem.fixed(&mut storage);
+    defer std.mem.end(move allocator);
+    var buffer = std.mem.allocate_or_panic(&mut allocator, 8, 0);
+    defer std.mem.release(move buffer);
+    const stream = wit.source();
+    defer wit.stream_u8_drop(move stream);
+    const cancel = std.cancel.source();
+    const outcomes = await std.task.scoped(wit.stream_u8_read(&stream, std.mem.slice_mut(&mut buffer)), trigger(), &cancel);
+    var valid = true;
+    match outcomes.0 {
+        Result.Ok(part) => { if part.count != 4 || part.eof { valid = false; } }
+        Result.Err(_) => { valid = false; }
+    }
+    match outcomes.1 { Result.Ok(sent) => { if sent != 1 { valid = false; } } Result.Err(_) => { valid = false; } }
+    if !valid { return 0; }
+    { const bytes = std.mem.slice(&buffer); if bytes[0] != 1 || bytes[1] != 2 || bytes[2] != 3 || bytes[3] != 4 { return 0; } }
+    if wit.finish() != 1 { return 0; }
+    match await wit.stream_u8_read(&stream, std.mem.slice_mut(&mut buffer)) {
+        Result.Ok(part) => { if part.eof && part.count == 0 { return 42; } return 0; }
+        Result.Err(_) => { return 0; }
+    }
+}
+"#,
+    );
+    let artifact = trial.build("iteration");
+    let peer = trial.0.join("peer");
+    let wit = peer.join("wit");
+    let generated = peer.join("generated");
+    std::fs::create_dir_all(&wit).unwrap();
+    std::fs::create_dir_all(&generated).unwrap();
+    std::fs::write(wit.join("app.wit"), "package demo:streams@0.1.0; world provider { export source: func() -> stream<u8>; export trigger: func() -> u32; export finish: func() -> u32; }").unwrap();
+    let binding = Command::new(&tools.bindgen)
+        .arg("c")
+        .arg(&wit)
+        .args(["--world", "provider", "--out-dir"])
+        .arg(&generated)
+        .output()
+        .unwrap();
+    assert!(
+        binding.status.success(),
+        "{}",
+        String::from_utf8_lossy(&binding.stderr)
+    );
+    std::fs::write(
+        peer.join("provider.c"),
+        r#"#include "provider.h"
+#include <stdlib.h>
+static provider_stream_u8_writer_t writer;
+static uint8_t bytes[4] = { 1, 2, 3, 4 };
+static bool writing;
+provider_stream_u8_t exports_provider_source(void) {
+  return provider_stream_u8_new(&writer);
+}
+uint32_t exports_provider_trigger(void) {
+  provider_waitable_status_t status = provider_stream_u8_write(writer, bytes, 4);
+  if (status == PROVIDER_WAITABLE_STATUS_BLOCKED ||
+      PROVIDER_WAITABLE_STATE(status) != PROVIDER_WAITABLE_COMPLETED ||
+      PROVIDER_WAITABLE_COUNT(status) != 4) abort();
+  writing = true;
+  return 1;
+}
+uint32_t exports_provider_finish(void) {
+  if (!writing) abort();
+  provider_stream_u8_drop_writable(writer);
+  writing = false;
+  return 1;
+}
+"#,
+    )
+    .unwrap();
+    let peer_component = peer.join("provider.wasm");
+    let compiled = Command::new(&tools.sdk)
+        .args(["--target=wasm32-wasip3", "-mexec-model=reactor"])
+        .arg("-I")
+        .arg(&generated)
+        .arg(peer.join("provider.c"))
+        .arg(generated.join("provider.c"))
+        .arg(generated.join("provider_component_type.o"))
+        .arg("-o")
+        .arg(&peer_component)
+        .output()
+        .unwrap();
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let composed = trial.0.join("composed.wasm");
+    let plugged = Command::new(composer)
+        .arg("plug")
+        .arg(&artifact)
+        .arg("--plug")
+        .arg(&peer_component)
+        .arg("-o")
+        .arg(&composed)
+        .output()
+        .unwrap();
+    assert!(
+        plugged.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plugged.stderr)
+    );
+    let run = Command::new(&tools.runtime)
+        .args(["run", "--invoke", "run()"])
+        .arg(&composed)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42");
+}
+
+#[test]
 fn named_wasi_tests_run_in_separate_components_with_source_diagnostics() {
     let Some(_) = installed_tools() else {
         return;
