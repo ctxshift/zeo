@@ -32,8 +32,10 @@ This does **not** complete the async bridge or the WASI 0.3 release gate:
   EOF, and release the borrow before returning. Zeo can also create a byte
   stream, transfer its reader through a freestanding import, and write from a
   borrowed slice; an independent C peer confirms the partial count and bytes.
-  More future value shapes, stream terminal error payloads, and concurrent
-  cancellation fixtures remain unfinished.
+  An independent C consumer also cancels an exported Zeo task while its byte
+  stream read is pending; the generated adapter cancels the read and runs Zeo
+  cleanup on both hosts. More future value shapes, stream terminal error
+  payloads, and concurrent stream fixtures remain unfinished.
 - The stdlib WASI reactor registers timers with the export's host waitable set
   and uses its own set for command components. The adapter can dispatch stream
   and future waitable events and forward host cancellation to a native backend;

@@ -1274,6 +1274,205 @@ uint32_t exports_provider_finish(void) {
 }
 
 #[test]
+fn host_cancels_a_pending_zeo_wit_byte_stream_read() {
+    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+        return;
+    };
+    let Some(tools) = installed_tools() else {
+        return;
+    };
+    let trial = Trial::new();
+    let manifest = std::fs::read_to_string(trial.0.join("package.toml")).unwrap();
+    std::fs::write(
+        trial.0.join("package.toml"),
+        manifest.replace("wasi:cli/command@0.3.0", "demo:streamcancel/hello@0.1.0"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(trial.0.join("wit")).unwrap();
+    std::fs::write(trial.0.join("wit/app.wit"), "package demo:streamcancel@0.1.0; world hello { import source: func() -> stream<u8>; import ack: func() -> u32; import count: func() -> u32; export run: async func() -> u32; export acks: func() -> u32; }").unwrap();
+    trial.source(
+        r#"use std;
+use wit;
+pub async fn run() -> u32 {
+    var storage: [u8; 8] = [0; 8];
+    var allocator = std.mem.fixed(&mut storage);
+    defer std.mem.end(move allocator);
+    var buffer = std.mem.allocate_or_panic(&mut allocator, 8, 0);
+    defer std.mem.release(move buffer);
+    const stream = wit.source();
+    defer wit.stream_u8_drop(move stream);
+    match await wit.stream_u8_read(&stream, std.mem.slice_mut(&mut buffer)) {
+        Result.Err(error) => { match error { wit.WitStreamError.Cancelled => { return wit.ack(); } } }
+        _ => { return 0; }
+    }
+}
+pub fn acks() -> u32 { return wit.count(); }
+"#,
+    );
+    let guest = trial.build("iteration");
+    let peer = trial.0.join("peer");
+    std::fs::create_dir_all(&peer).unwrap();
+
+    let provider = peer.join("provider");
+    let provider_wit = provider.join("wit");
+    let provider_generated = provider.join("generated");
+    std::fs::create_dir_all(&provider_wit).unwrap();
+    std::fs::create_dir_all(&provider_generated).unwrap();
+    std::fs::write(provider_wit.join("app.wit"), "package demo:streamcancel@0.1.0; world provider { export source: func() -> stream<u8>; export ack: func() -> u32; export count: func() -> u32; }").unwrap();
+    let binding = Command::new(&tools.bindgen)
+        .arg("c")
+        .arg(&provider_wit)
+        .args(["--world", "provider", "--out-dir"])
+        .arg(&provider_generated)
+        .output()
+        .unwrap();
+    assert!(
+        binding.status.success(),
+        "{}",
+        String::from_utf8_lossy(&binding.stderr)
+    );
+    std::fs::write(
+        provider.join("provider.c"),
+        r#"#include "provider.h"
+#include <stdlib.h>
+static provider_stream_u8_writer_t writer;
+static uint32_t acks;
+provider_stream_u8_t exports_provider_source(void) { return provider_stream_u8_new(&writer); }
+uint32_t exports_provider_ack(void) { provider_stream_u8_drop_writable(writer); return ++acks; }
+uint32_t exports_provider_count(void) { return acks; }
+"#,
+    )
+    .unwrap();
+    let provider_component = provider.join("provider.wasm");
+    let compiled = Command::new(&tools.sdk)
+        .args(["--target=wasm32-wasip3", "-mexec-model=reactor"])
+        .arg("-I")
+        .arg(&provider_generated)
+        .arg(provider.join("provider.c"))
+        .arg(provider_generated.join("provider.c"))
+        .arg(provider_generated.join("provider_component_type.o"))
+        .arg("-o")
+        .arg(&provider_component)
+        .output()
+        .unwrap();
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let guest_with_provider = trial.0.join("guest-with-provider.wasm");
+    let plugged = Command::new(&composer)
+        .arg("plug")
+        .arg(&guest)
+        .arg("--plug")
+        .arg(&provider_component)
+        .arg("-o")
+        .arg(&guest_with_provider)
+        .output()
+        .unwrap();
+    assert!(
+        plugged.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plugged.stderr)
+    );
+
+    let consumer = peer.join("consumer");
+    let consumer_wit = consumer.join("wit");
+    let consumer_generated = consumer.join("generated");
+    std::fs::create_dir_all(&consumer_wit).unwrap();
+    std::fs::create_dir_all(&consumer_generated).unwrap();
+    std::fs::write(consumer_wit.join("app.wit"), "package demo:streamcancel@0.1.0; world consumer { import run: async func() -> u32; import acks: func() -> u32; export check: async func() -> u32; }").unwrap();
+    let binding = Command::new(&tools.bindgen)
+        .arg("c")
+        .arg(&consumer_wit)
+        .args(["--world", "consumer", "--out-dir"])
+        .arg(&consumer_generated)
+        .output()
+        .unwrap();
+    assert!(
+        binding.status.success(),
+        "{}",
+        String::from_utf8_lossy(&binding.stderr)
+    );
+    std::fs::write(
+        consumer.join("consumer.c"),
+        r#"#include "consumer.h"
+#include <stdlib.h>
+static consumer_waitable_set_t set;
+static consumer_subtask_t task;
+static uint32_t result;
+consumer_callback_code_t exports_consumer_check(void) {
+  consumer_subtask_status_t status = consumer_run(&result);
+  if (CONSUMER_SUBTASK_STATE(status) != CONSUMER_SUBTASK_STARTED) abort();
+  task = CONSUMER_SUBTASK_HANDLE(status);
+  status = consumer_subtask_cancel(task);
+  if (CONSUMER_SUBTASK_STATE(status) == CONSUMER_SUBTASK_RETURNED_CANCELLED) {
+    consumer_subtask_drop(task);
+    exports_consumer_check_return(consumer_acks() == 1 ? 42 : 0);
+    return CONSUMER_CALLBACK_CODE_EXIT;
+  }
+  if (CONSUMER_SUBTASK_STATE(status) != CONSUMER_SUBTASK_STARTED_CANCELLED) abort();
+  set = consumer_waitable_set_new();
+  consumer_waitable_join(task, set);
+  return CONSUMER_CALLBACK_CODE_WAIT(set);
+}
+consumer_callback_code_t exports_consumer_check_callback(consumer_event_t *event) {
+  if (event->event != CONSUMER_EVENT_SUBTASK || event->waitable != task ||
+      CONSUMER_SUBTASK_STATE(event->code) != CONSUMER_SUBTASK_RETURNED_CANCELLED) abort();
+  consumer_subtask_drop(task);
+  consumer_waitable_set_drop(set);
+  exports_consumer_check_return(consumer_acks() == 1 ? 42 : 0);
+  return CONSUMER_CALLBACK_CODE_EXIT;
+}
+"#,
+    )
+    .unwrap();
+    let consumer_component = consumer.join("consumer.wasm");
+    let compiled = Command::new(&tools.sdk)
+        .args(["--target=wasm32-wasip3", "-mexec-model=reactor"])
+        .arg("-I")
+        .arg(&consumer_generated)
+        .arg(consumer.join("consumer.c"))
+        .arg(consumer_generated.join("consumer.c"))
+        .arg(consumer_generated.join("consumer_component_type.o"))
+        .arg("-o")
+        .arg(&consumer_component)
+        .output()
+        .unwrap();
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let composed = trial.0.join("composed.wasm");
+    let plugged = Command::new(composer)
+        .arg("plug")
+        .arg(&consumer_component)
+        .arg("--plug")
+        .arg(&guest_with_provider)
+        .arg("-o")
+        .arg(&composed)
+        .output()
+        .unwrap();
+    assert!(
+        plugged.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plugged.stderr)
+    );
+    let run = Command::new(&tools.runtime)
+        .args(["run", "--invoke", "check()"])
+        .arg(&composed)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42");
+}
+
+#[test]
 fn named_wasi_tests_run_in_separate_components_with_source_diagnostics() {
     let Some(_) = installed_tools() else {
         return;
