@@ -2395,7 +2395,7 @@ fn async_scalar_export_bridge(
         "  {state}_drop(entry); return APP_CALLBACK_CODE_EXIT;\n}}\n"
     ));
     source.push_str(&format!(
-        "app_callback_code_t {}_callback(app_event_t *event) {{\n  {state} *entry = {state}_current; if (!entry) abort();\n  if (event->event >= APP_EVENT_SUBTASK && event->event <= APP_EVENT_FUTURE_WRITE) {{\n    if (event->event == APP_EVENT_SUBTASK && entry->timer == event->waitable) {{ app_subtask_drop(entry->timer); entry->timer = 0; }}\n    else if (!zeo_wit_native_complete(event->waitable, &entry->set, event->event, event->code)) {{ if (event->event != APP_EVENT_SUBTASK) abort(); zeo_wit_async_call *call = zeo_wit_async_calls; while (call && call->handle != event->waitable) call = call->next; if (!call || call->set != &entry->set) abort(); call->terminal = event->code; call->ready = true; app_subtask_drop(call->handle); call->handle = 0; }}\n  }}\n  else if (event->event == APP_EVENT_CANCEL) {{ entry->cancelled = true; zeo_wit_cancel_native_waits(&entry->set); zeo_wit_cancel_imports(&entry->set); if (entry->timer || zeo_wit_pending(&entry->set)) return APP_CALLBACK_CODE_WAIT(entry->set); }}\n  else if (event->event == APP_EVENT_NONE) {{ if (entry->timer) abort(); }}\n  else abort();\n  {frame} *zeo_frame = &entry->frame;\n  zeo_wit_current_set = &entry->set; bool ready = {}_poll(zeo_frame); zeo_wit_current_set = NULL;\n  if (!ready) return {state}_wait(entry);\n  if (entry->cancelled) {{ {state}_drop(entry); app_task_cancel(); return APP_CALLBACK_CODE_EXIT; }}\n",
+        "app_callback_code_t {}_callback(app_event_t *event) {{\n  {state} *entry = {state}_current; if (!entry) abort();\n  if (event->event >= APP_EVENT_SUBTASK && event->event <= APP_EVENT_FUTURE_WRITE) {{\n    if (event->event == APP_EVENT_SUBTASK && entry->timer == event->waitable) {{ app_subtask_drop(entry->timer); entry->timer = 0; }}\n    else if (!zeo_wit_native_complete(event->waitable, &entry->set, event->event, event->code)) {{ if (event->event != APP_EVENT_SUBTASK) abort(); zeo_wit_async_call *call = zeo_wit_async_calls; while (call && call->handle != event->waitable) call = call->next; if (!call || call->set != &entry->set) abort(); if (event->code == WASIP3_SUBTASK_STARTED) call->starting = false; else {{ call->terminal = event->code; call->ready = true; app_subtask_drop(call->handle); call->handle = 0; }} }}\n  }}\n  else if (event->event == APP_EVENT_CANCEL) {{ entry->cancelled = true; zeo_wit_cancel_native_waits(&entry->set); zeo_wit_cancel_imports(&entry->set); if (entry->timer || zeo_wit_pending(&entry->set)) return APP_CALLBACK_CODE_WAIT(entry->set); }}\n  else if (event->event == APP_EVENT_NONE) {{ if (entry->timer) abort(); }}\n  else abort();\n  {frame} *zeo_frame = &entry->frame;\n  zeo_wit_current_set = &entry->set; bool ready = {}_poll(zeo_frame); zeo_wit_current_set = NULL;\n  if (!ready) return {state}_wait(entry);\n  if (entry->cancelled) {{ {state}_drop(entry); app_task_cancel(); return APP_CALLBACK_CODE_EXIT; }}\n",
         function.binder_name,
         implementation.symbol
     ));
@@ -2439,6 +2439,42 @@ fn async_scalar_import_bridge(
                 .map(|(resource, _)| format!("{} c{index} = {{p{index}}}; ", resource.import_c))
         })
         .collect::<String>();
+    let owned_parameters = function
+        .parameters
+        .iter()
+        .enumerate()
+        .filter_map(|(index, ty)| resource(bindings, ty).map(|(resource, _)| (index, resource)))
+        .collect::<Vec<_>>();
+    let captured = if owned_parameters.is_empty() {
+        String::new()
+    } else {
+        let values = owned_parameters
+            .iter()
+            .enumerate()
+            .map(|(slot, (index, _))| format!("call->owned[{slot}] = p{index}; "))
+            .collect::<String>();
+        format!(
+            "call->owned = calloc({}, sizeof(*call->owned)); if (!call->owned) abort(); {values}",
+            owned_parameters.len()
+        )
+    };
+    let cleanup = if owned_parameters.is_empty() {
+        String::new()
+    } else {
+        let drops = owned_parameters
+            .iter()
+            .enumerate()
+            .map(|(slot, (_, resource))| {
+                format!(
+                    "{}(({}){{call->owned[{slot}]}}); ",
+                    resource.drop_c, resource.import_c
+                )
+            })
+            .collect::<String>();
+        format!(
+            "if (call->starting && call->terminal == WASIP3_SUBTASK_RETURNED_CANCELLED) {{ {drops} }} free(call->owned); "
+        )
+    };
     let arguments = function
         .parameters
         .iter()
@@ -2469,7 +2505,7 @@ fn async_scalar_import_bridge(
             .unwrap_or_else(|| c_type(&function.result))
     };
     let mut source = format!(
-        "void *{}({parameters}) {{ zeo_wit_async_call *call = calloc(1, sizeof(*call)); if (!call) abort(); {native_parameters}wasip3_subtask_status_t status = {}({native_arguments}); switch (WASIP3_SUBTASK_STATE(status)) {{ case WASIP3_SUBTASK_RETURNED: call->ready = true; call->terminal = WASIP3_SUBTASK_RETURNED; break; case WASIP3_SUBTASK_STARTED: if (!zeo_wit_current_set) abort(); call->handle = WASIP3_SUBTASK_HANDLE(status); call->set = zeo_wit_current_set; app_waitable_join(call->handle, *call->set); call->next = zeo_wit_async_calls; zeo_wit_async_calls = call; break; default: abort(); }} return call; }}\nbool {}_ready(void *raw) {{ zeo_wit_async_call *call = raw; if (!call) abort(); return call->ready; }}\n{result} {}_release(void *raw) {{ zeo_wit_async_call *call = raw; if (!call || !call->ready || (call->terminal != WASIP3_SUBTASK_RETURNED && call->terminal != WASIP3_SUBTASK_RETURNED_CANCELLED)) abort(); zeo_wit_async_call **slot = &zeo_wit_async_calls; while (*slot && *slot != call) slot = &(*slot)->next; if (*slot) *slot = call->next; ",
+        "void *{}({parameters}) {{ zeo_wit_async_call *call = calloc(1, sizeof(*call)); if (!call) abort(); {captured}{native_parameters}wasip3_subtask_status_t status = {}({native_arguments}); switch (WASIP3_SUBTASK_STATE(status)) {{ case WASIP3_SUBTASK_RETURNED: call->ready = true; call->terminal = WASIP3_SUBTASK_RETURNED; break; case WASIP3_SUBTASK_STARTING: call->starting = true; __attribute__((fallthrough)); case WASIP3_SUBTASK_STARTED: if (!zeo_wit_current_set) abort(); call->handle = WASIP3_SUBTASK_HANDLE(status); call->set = zeo_wit_current_set; app_waitable_join(call->handle, *call->set); call->next = zeo_wit_async_calls; zeo_wit_async_calls = call; break; default: abort(); }} return call; }}\nbool {}_ready(void *raw) {{ zeo_wit_async_call *call = raw; if (!call) abort(); return call->ready; }}\n{result} {}_release(void *raw) {{ zeo_wit_async_call *call = raw; if (!call || !call->ready || (call->terminal != WASIP3_SUBTASK_RETURNED && call->terminal != WASIP3_SUBTASK_RETURNED_CANCELLED)) abort(); zeo_wit_async_call **slot = &zeo_wit_async_calls; while (*slot && *slot != call) slot = &(*slot)->next; if (*slot) *slot = call->next; {cleanup}",
         function.c_name, function.binder_name, function.c_name, function.c_name
     );
     if let Some((resource, _)) = resource(bindings, &function.result) {
@@ -2734,7 +2770,7 @@ void zeo_wit_stream_u8_drop_writer(uint32_t handle) { hello_stream_u8_drop_writa
             .iter()
             .any(|function| function.asynchronous)
     {
-        source.push_str("typedef struct zeo_wit_async_call { struct zeo_wit_async_call *next; uint64_t result; uint32_t handle; uint32_t *set; uint32_t terminal; bool ready; bool cancelling; } zeo_wit_async_call;\nstatic zeo_wit_async_call *zeo_wit_async_calls;\nstatic bool zeo_wit_pending(uint32_t *set) { if (zeo_wit_native_pending(set)) return true; for (zeo_wit_async_call *call = zeo_wit_async_calls; call; call = call->next) if (call->set == set && !call->ready) return true; return false; }\nstatic void zeo_wit_cancel_imports(uint32_t *set) { for (zeo_wit_async_call *call = zeo_wit_async_calls; call; call = call->next) { if (call->set != set || call->ready || call->cancelling) continue; call->cancelling = true; wasip3_waitable_join(call->handle, 0); wasip3_subtask_status_t status = wasip3_subtask_cancel(call->handle); switch (WASIP3_SUBTASK_STATE(status)) { case WASIP3_SUBTASK_RETURNED: case WASIP3_SUBTASK_RETURNED_CANCELLED: call->terminal = WASIP3_SUBTASK_STATE(status); call->ready = true; wasip3_subtask_drop(call->handle); call->handle = 0; break; case WASIP3_SUBTASK_STARTED_CANCELLED: wasip3_waitable_join(call->handle, *set); break; default: abort(); } } }\n");
+        source.push_str("typedef struct zeo_wit_async_call { struct zeo_wit_async_call *next; uint64_t result; uint32_t handle; uint32_t *set; uint32_t terminal; uint32_t *owned; bool ready; bool cancelling; bool starting; } zeo_wit_async_call;\nstatic zeo_wit_async_call *zeo_wit_async_calls;\nstatic bool zeo_wit_pending(uint32_t *set) { if (zeo_wit_native_pending(set)) return true; for (zeo_wit_async_call *call = zeo_wit_async_calls; call; call = call->next) if (call->set == set && !call->ready) return true; return false; }\nstatic void zeo_wit_cancel_imports(uint32_t *set) { for (zeo_wit_async_call *call = zeo_wit_async_calls; call; call = call->next) { if (call->set != set || call->ready || call->cancelling) continue; call->cancelling = true; wasip3_waitable_join(call->handle, 0); wasip3_subtask_status_t status = wasip3_subtask_cancel(call->handle); switch (WASIP3_SUBTASK_STATE(status)) { case WASIP3_SUBTASK_RETURNED: case WASIP3_SUBTASK_RETURNED_CANCELLED: call->terminal = WASIP3_SUBTASK_STATE(status); call->ready = true; wasip3_subtask_drop(call->handle); call->handle = 0; break; case WASIP3_SUBTASK_STARTED_CANCELLED: if (call->starting) { call->terminal = WASIP3_SUBTASK_RETURNED_CANCELLED; call->ready = true; wasip3_subtask_drop(call->handle); call->handle = 0; } else wasip3_waitable_join(call->handle, *set); break; default: abort(); } } }\n");
     }
     source.push_str(include_str!("runtime/buffer.c"));
     source.push_str(include_str!("runtime/utf8.c"));
