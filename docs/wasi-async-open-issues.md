@@ -23,13 +23,17 @@ This does **not** complete the async bridge or the WASI 0.3 release gate:
 - Scalar async imports currently require an active Zeo async export scope.
   A freestanding `future<u32>` import now yields an owned Zeo future; its read
   waits on a host future event and releases the reader after completion.
+  An imported `future<result<u32, u32>>` also preserves both success and error
+  values after an asynchronous read. An unfulfilled future writer cannot be
+  dropped under the current component runtime; failures need an explicit
+  result payload.
   A freestanding `stream<u8>` import has an owned reader; reads retain the
   caller's mutable slice through a host callback, report partial counts and
   EOF, and release the borrow before returning. Zeo can also create a byte
   stream, transfer its reader through a freestanding import, and write from a
   borrowed slice; an independent C peer confirms the partial count and bytes.
-  Richer future values, terminal error futures, and concurrent cancellation
-  fixtures remain unfinished.
+  More future value shapes, stream terminal error payloads, and concurrent
+  cancellation fixtures remain unfinished.
 - The stdlib WASI reactor registers timers with the export's host waitable set
   and uses its own set for command components. The adapter can dispatch stream
   and future waitable events and forward host cancellation to a native backend;

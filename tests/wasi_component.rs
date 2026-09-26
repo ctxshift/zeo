@@ -862,10 +862,11 @@ fn zeo_reads_a_wit_future_from_an_independent_component() {
     )
     .unwrap();
     std::fs::create_dir_all(trial.0.join("wit")).unwrap();
-    std::fs::write(trial.0.join("wit/app.wit"), "package demo:futures@0.1.0; world hello { import source: func() -> future<u32>; import trigger: func() -> u32; import finish: func() -> u32; export run: async func() -> u32; }").unwrap();
+    std::fs::write(trial.0.join("wit/app.wit"), "package demo:futures@0.1.0; world hello { import source: func() -> future<u32>; import trigger: func() -> u32; import finish: func() -> u32; import source-result: func(kind: u32) -> future<result<u32, u32>>; import trigger-result: func(kind: u32) -> u32; export run: async func() -> u32; }").unwrap();
     trial.source(r#"use std;
 use wit;
 async fn trigger() -> Result<u32, u32> { return Result.Ok(wit.trigger()); }
+async fn trigger_result(kind: u32) -> Result<u32, u32> { return Result.Ok(wit.trigger_result(kind)); }
 pub async fn run() -> u32 {
     const pending = wit.source();
     const cancel = std.cancel.source();
@@ -879,6 +880,23 @@ pub async fn run() -> u32 {
     match outcomes.1 { Result.Ok(sent) => { if sent != 1 { ok = false; } } Result.Err(_) => { ok = false; } }
     if !ok { return 0; }
     if wit.finish() != 1 { return 0; }
+    const answer = wit.source_result(0);
+    const answer_cancel = std.cancel.source();
+    const answer_outcomes = await std.task.scoped(wit.future_result_u32_read(move answer), trigger_result(0), &answer_cancel);
+    match answer_outcomes.0 {
+        Result.Ok(payload) => { match payload { Result.Ok(number) => { if number != 40 { ok = false; } } Result.Err(_) => { ok = false; } } }
+        Result.Err(_) => { ok = false; }
+    }
+    match answer_outcomes.1 { Result.Ok(sent) => { if sent != 1 { ok = false; } } Result.Err(_) => { ok = false; } }
+    const error = wit.source_result(1);
+    const error_cancel = std.cancel.source();
+    const error_outcomes = await std.task.scoped(wit.future_result_u32_read(move error), trigger_result(1), &error_cancel);
+    match error_outcomes.0 {
+        Result.Ok(payload) => { match payload { Result.Err(code) => { if code != 7 { ok = false; } } Result.Ok(_) => { ok = false; } } }
+        Result.Err(_) => { ok = false; }
+    }
+    match error_outcomes.1 { Result.Ok(sent) => { if sent != 1 { ok = false; } } Result.Err(_) => { ok = false; } }
+    if !ok { return 0; }
     return value + 1;
 }
 "#);
@@ -888,7 +906,7 @@ pub async fn run() -> u32 {
     let generated = peer.join("generated");
     std::fs::create_dir_all(&wit).unwrap();
     std::fs::create_dir_all(&generated).unwrap();
-    std::fs::write(wit.join("app.wit"), "package demo:futures@0.1.0; world provider { export source: func() -> future<u32>; export trigger: func() -> u32; export finish: func() -> u32; }").unwrap();
+    std::fs::write(wit.join("app.wit"), "package demo:futures@0.1.0; world provider { export source: func() -> future<u32>; export trigger: func() -> u32; export finish: func() -> u32; export source-result: func(kind: u32) -> future<result<u32, u32>>; export trigger-result: func(kind: u32) -> u32; }").unwrap();
     let binding = Command::new(&tools.bindgen)
         .arg("c")
         .arg(&wit)
@@ -906,6 +924,7 @@ pub async fn run() -> u32 {
         r#"#include "provider.h"
 #include <stdlib.h>
 static provider_future_u32_writer_t writer;
+static provider_future_result_u32_u32_writer_t result_writer;
 static uint32_t value = 41;
 static bool writing;
 provider_future_u32_t exports_provider_source(void) {
@@ -923,6 +942,20 @@ uint32_t exports_provider_finish(void) {
   if (!writing) abort();
   provider_future_u32_drop_writable(writer);
   writing = false;
+  return 1;
+}
+provider_future_result_u32_u32_t exports_provider_source_result(uint32_t kind) {
+  if (kind > 1) abort();
+  return provider_future_result_u32_u32_new(&result_writer);
+}
+uint32_t exports_provider_trigger_result(uint32_t kind) {
+  provider_result_u32_u32_t result = {0};
+  result.is_err = kind != 0;
+  if (result.is_err) result.val.err = 7; else result.val.ok = 40;
+  provider_waitable_status_t status = provider_future_result_u32_u32_write(result_writer, &result);
+  if (status == PROVIDER_WAITABLE_STATUS_BLOCKED ||
+      PROVIDER_WAITABLE_STATE(status) != PROVIDER_WAITABLE_COMPLETED) abort();
+  provider_future_result_u32_u32_drop_writable(result_writer);
   return 1;
 }
 "#,
