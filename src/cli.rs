@@ -98,7 +98,7 @@ fn command_help(command: &str) -> &'static str {
             "zeo lock MANIFEST [--package-cache DIR]\n\nResolve installed source dependencies and write package.lock. Resolution is offline; published sources must already be in the package cache."
         }
         "fetch" => {
-            "zeo fetch MANIFEST [--package-cache DIR] [--registry-url URL] [--github-repo OWNER/REPO]\n\nFetch missing published source archives into the package cache and write package.lock. The first-party zeo registry uses zeo-stdlib GitHub Releases. For private releases, install GitHub CLI and run gh auth login; Zeo uses that credential on HTTP 404. --github-repo selects a first-party release repository; --registry-url selects an alternate HTTP(S) archive base."
+            "zeo fetch MANIFEST [--package-cache DIR] [--registry-url URL] [--github-repo OWNER/REPO]\n\nFetch missing published source archives into the package cache and refresh package.lock after dependency edits. Existing locked published content is still verified. The first-party zeo registry uses zeo-stdlib GitHub Releases. For private releases, install GitHub CLI and run gh auth login; Zeo uses that credential on HTTP 404. --github-repo selects a first-party release repository; --registry-url selects an alternate HTTP(S) archive base."
         }
         _ => unreachable!("only supported commands have help"),
     }

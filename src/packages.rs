@@ -218,7 +218,7 @@ impl Graph {
         let manifest = manifest.canonicalize().map_err(|e| e.to_string())?;
         let workspace = manifest.parent().unwrap().to_owned();
         let lock_path = workspace.join("package.lock");
-        let saved = if !update && lock_path.exists() {
+        let saved = if (!update || require_lock) && lock_path.exists() {
             let text = std::fs::read_to_string(&lock_path).map_err(|e| e.to_string())?;
             let saved: Lock =
                 toml::from_str(&text).map_err(|e| format!("{}: {e}", lock_path.display()))?;
@@ -255,6 +255,19 @@ impl Graph {
             packages: resolver.records.into_values().collect(),
         };
         if update {
+            if let Some(saved) = &saved {
+                for record in &actual.packages {
+                    if record.source.starts_with("registry:")
+                        && let Some(previous) = saved.packages.iter().find(|p| p.id == record.id)
+                        && previous.content_hash != record.content_hash
+                    {
+                        return Err(format!(
+                            "locked package {} {} from {} failed content integrity verification; restore its locked source",
+                            record.name, record.version, record.source
+                        ));
+                    }
+                }
+            }
             let text = toml::to_string_pretty(&actual).map_err(|e| e.to_string())?;
             crate::cache::publish(&lock_path, text.as_bytes())?;
         } else if let Some(saved) = saved {

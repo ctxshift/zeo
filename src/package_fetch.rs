@@ -25,7 +25,7 @@ pub fn run(
         .exists();
     let mut seen = BTreeSet::new();
     fetch_dependencies(manifest, cache, registry_url, github_repo, &mut seen)?;
-    packages::Graph::load(manifest, cache, !lock_exists, lock_exists)?;
+    packages::Graph::load(manifest, cache, true, lock_exists)?;
     Ok(())
 }
 
@@ -290,7 +290,7 @@ mod tests {
     }
 
     #[test]
-    fn fetches_transitive_packages_and_verifies_locked_bytes() {
+    fn fetches_transitive_packages_refreshes_lock_and_verifies_locked_bytes() {
         let directory = std::env::temp_dir().join(format!(
             "zeo-fetch-test-{}-{}",
             std::process::id(),
@@ -348,8 +348,26 @@ mod tests {
         assert!(cache.join("zeo/data/0.1.0/src/lib.zeo").exists());
         assert!(cache.join("zeo/data/0.1.0/wit/world.wit").exists());
         assert!(packages::Graph::load(&root, &cache, false, true).is_ok());
+        let first_lock = std::fs::read(directory.join("package.lock")).unwrap();
+        std::fs::create_dir_all(directory.join("extra/src")).unwrap();
+        std::fs::write(directory.join("extra/package.toml"), "manifest-version = 1\n[package]\nname = 'extra'\nversion = '0.1.0'\nsource-root = 'src'\n").unwrap();
+        std::fs::write(
+            directory.join("extra/src/lib.zeo"),
+            "pub fn value() -> i32 { return 1; }",
+        )
+        .unwrap();
+        std::fs::write(&root, "manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[dependencies]\ncore = { registry = 'zeo', package = 'core', version = '0.1.0' }\nextra = { path = 'extra' }\n").unwrap();
+        run(&root, &cache, None, None).unwrap();
+        let refreshed_lock = std::fs::read(directory.join("package.lock")).unwrap();
+        assert_ne!(first_lock, refreshed_lock);
+        assert!(packages::Graph::load(&root, &cache, false, true).is_ok());
         std::fs::write(cache.join("zeo/data/0.1.0/src/lib.zeo"), "changed").unwrap();
         assert!(packages::Graph::load(&root, &cache, false, true).is_err());
+        assert!(run(&root, &cache, None, None).is_err());
+        assert_eq!(
+            refreshed_lock,
+            std::fs::read(directory.join("package.lock")).unwrap()
+        );
         std::fs::write(
             cache.join("zeo/data/0.1.0/src/lib.zeo"),
             "pub fn answer() -> i32 { 42 }",
