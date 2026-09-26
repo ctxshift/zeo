@@ -4166,8 +4166,8 @@ fn component_inspection_reports_host_imports_and_world_mismatches() {
 }
 
 #[test]
-fn wasi_031_command_reaches_sdk_and_reports_export_mismatch() {
-    let Some(_) = installed_tools() else {
+fn wasi_031_command_builds_with_patched_startup() {
+    let Some(tools) = installed_tools() else {
         return;
     };
     let trial = Trial::new();
@@ -4185,18 +4185,30 @@ fn wasi_031_command_reaches_sdk_and_reports_export_mismatch() {
         "{}",
         String::from_utf8_lossy(&checked.stderr)
     );
-    let built = Command::new(env!("CARGO_BIN_EXE_zeo"))
-        .current_dir(&trial.0)
-        .arg("build")
+    let artifact = trial.build("iteration");
+    let wit = Command::new(&tools.validator)
+        .args(["component", "wit"])
+        .arg(&artifact)
         .output()
         .unwrap();
-    assert!(!built.status.success());
-    let error = String::from_utf8_lossy(&built.stderr);
     assert!(
-        error.contains("expected export wasi:cli/run@0.3.1"),
-        "{error}"
+        wit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&wit.stderr)
     );
-    assert!(error.contains("export wasi:cli/run@0.3.0"), "{error}");
+    let wit = String::from_utf8(wit.stdout).unwrap();
+    assert!(wit.contains("export wasi:cli/run@0.3.1;"), "{wit}");
+    assert!(!wit.contains("export wasi:cli/run@0.3.0;"), "{wit}");
+    let run = Command::new(&tools.runtime)
+        .arg("run")
+        .arg(&artifact)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
 }
 
 #[test]

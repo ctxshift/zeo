@@ -220,6 +220,12 @@ pub(crate) fn build(
     let staged = directory.join("component.wasm");
     let link_phase = metrics::phase("wasm_link");
     let mut link = Command::new(&tools.sdk.path);
+    if config::command_world_version(world) == Some("0.3.1") {
+        let startup = directory.join("crt1-command-0.3.1.o");
+        tools.command_031_startup(&startup)?;
+        objects.insert(0, startup);
+        link.arg("-nostartfiles");
+    }
     link.arg("--target=wasm32-wasip3")
         .arg(optimization)
         .args(bindings.is_some().then_some("-mexec-model=reactor"))

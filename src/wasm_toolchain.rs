@@ -119,6 +119,42 @@ pub(crate) struct Selection {
 }
 
 impl Selection {
+    pub(crate) fn command_031_startup(&self, destination: &Path) -> Result<(), String> {
+        let source = self.sysroot.join("lib/wasm32-wasip3/crt1-command.o");
+        let mut bytes = fs::read(&source).map_err(|error| error.to_string())?;
+        // SDK 34 encodes both the command export and its component type metadata here.
+        // Exact input/output hashes keep this local version-only patch tied to that SDK.
+        let (original, patched) = if cfg!(windows) {
+            (
+                "8a19f6bf568481e2d7a91caa3b80da7d912a36649db870176f12881f1dd5f420",
+                "bec7be94f51e1a72cb3932ccb708c5eaeb4b2a1f9a1bf0043b3dacefed5e4011",
+            )
+        } else {
+            (
+                "c04481eba27a3401d63e9d1bdbaeb00c08860ae01899688e148e6ce993501454",
+                "e9ed6a43ad9653368c61afce18ebf3904cf785cc37cbe073a16283a4e0f904a4",
+            )
+        };
+        if crate::fingerprint::bytes(&bytes) != original {
+            return Err(
+                "WASI SDK command startup differs from the tested 0.3.1 patch input".into(),
+            );
+        }
+        for index in 0..=bytes.len() - 5 {
+            if &bytes[index..index + 5] == b"0.3.0" {
+                bytes[index + 4] = b'1';
+            }
+        }
+        if crate::fingerprint::bytes(&bytes) != patched {
+            return Err(
+                "WASI SDK 0.3.1 command startup patch did not match its pinned output".into(),
+            );
+        }
+        fs::write(destination, bytes).map_err(|error| error.to_string())
+    }
+}
+
+impl Selection {
     pub(crate) fn build_identity(&self) -> Result<String, String> {
         let inputs = (
             &self.sdk,

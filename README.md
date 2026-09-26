@@ -420,6 +420,9 @@ to choose a shared cache directory. For a preinstalled copy of the tested
 releases, run `zeo setup wasm --sdk-dir DIR --runtime FILE --validator FILE --bindgen FILE`;
 all four paths are required and their hashes are recorded. Build and run
 commands never download tools implicitly.
+Installing Zeo itself does not download these tools. The compiler embeds only
+the two pinned WIT source archives (about 52 KiB total) so world resolution
+works offline; it does not embed the SDK or runtime.
 
 `zeo build --platform wasm32-wasip3` compiles a `wasi:cli/command@0.3.0`
 target to `build/app.wasm` by default. Zeo checks the component encoding,
@@ -431,8 +434,10 @@ panics on Windows and WSL. Shared atomics and native threads are unavailable.
 Raw C declarations in components require a C backend selected from the same
 package's `common-sources` or `wasi-sources`. A dependency's C backend does not
 authorize declarations in the application;
-component imports and exports use WIT bindings. The 0.3.1 feature set remains
-an implementation step.
+component imports and exports use WIT bindings. For 0.3.1 commands, Zeo uses a
+verified, build-local patch to SDK 34's command startup object; see
+[the patch record](docs/wasi-sdk-command-patch.md). The installed SDK is
+unchanged, and 0.3.0 remains selectable.
 
 For a component world whose types are not yet supported by Zeo's generated
 bindings, set `wit-bindings = "native"` on its target and supply the WIT adapter
@@ -479,11 +484,8 @@ The compiler carries the official [WASI 0.3.0 WIT release](https://github.com/We
 archive at SHA-256 `596182ecd79311c8d010389b78b0253d54bee596254002df504ea5cf0124b894`
 and the [0.3.1 release](https://github.com/WebAssembly/WASI/releases/tag/v0.3.1)
 archive at SHA-256 `319d0eacc2d7abb8d5ccc44ac0e5c0d1ea0ebd8098ec83569aced46dbf9eb3e8`.
-Both versions resolve offline. A 0.3.1 hosted command still needs a matching
-sysroot and runtime conformance gate before it becomes the template default.
-The currently pinned wasi-sdk 34 command startup object exports
-`wasi:cli/run@0.3.0`, so selecting a 0.3.1 WIT world alone cannot produce an
-exact 0.3.1 command.
+Both versions resolve offline. The SDK 34 startup patch supplies the exact
+0.3.1 command export while retaining the original 0.3.0 path.
 
 Custom worlds currently support synchronous top-level and named interface
 functions with scalars, records, variants, options, and results. Records can
