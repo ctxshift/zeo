@@ -1,0 +1,8 @@
+use std;
+
+fn main() -> i32 {
+    match std.console.println("Hello from Zeo WASI!") {
+        Result.Ok => { return 0; }
+        Result.Err(_) => { return 1; }
+    }
+}

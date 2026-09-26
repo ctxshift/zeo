@@ -3,6 +3,9 @@
 For language-server startup, diagnostics, cancellation and memory, use the
 separate [editor benchmark](lsp.md); it requires no native C toolchain.
 
+For WASI component command build, size, and startup comparisons with equivalent
+C, use the [WASI command benchmark](wasi-command.md).
+
 For matched Zeo, Rust, and Go compiler-latency measurements, use the separate
 [build-equivalence corpus](build-equivalence.md). It generates the same package
 graph and edit scenarios for all three languages and does not mix those results
