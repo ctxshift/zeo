@@ -259,7 +259,11 @@ impl Session {
             if let Some(selected) = selected.as_ref()
                 && selected.kind == crate::config::ArtifactKind::Component
             {
-                crate::wit_bindings::prepare(&mut graph, selected.world.as_deref().unwrap())?;
+                crate::wit_bindings::prepare(
+                    &mut graph,
+                    selected.world.as_deref().unwrap(),
+                    selected.wit_bindings == crate::config::WitBindings::Native,
+                )?;
             }
             let module = match (self.module.as_deref(), selected.as_ref()) {
                 (Some(module), _) => module,

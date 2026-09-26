@@ -60,7 +60,17 @@ pub struct Target {
     pub platform: Option<Platform>,
     pub world: Option<String>,
     #[serde(default)]
+    pub wit_bindings: WitBindings,
+    #[serde(default)]
     pub integration_test: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum WitBindings {
+    #[default]
+    Zeo,
+    Native,
 }
 
 impl Target {
@@ -377,6 +387,19 @@ impl Manifest {
                     return Err(format!("host target '{name}' cannot select a WIT world"));
                 }
                 (_, Platform::Host, None) => {}
+            }
+            if target.wit_bindings == WitBindings::Native && target.kind != ArtifactKind::Component
+            {
+                return Err(format!(
+                    "target '{name}' uses native WIT bindings without a component world"
+                ));
+            }
+            if target.wit_bindings == WitBindings::Native
+                && target.world.as_deref() == Some("wasi:cli/command@0.3.0")
+            {
+                return Err(format!(
+                    "target '{name}' uses native WIT bindings for the built-in command world"
+                ));
             }
             if target.is_integration_test(name) {
                 if !matches!(

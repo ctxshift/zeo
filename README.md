@@ -433,6 +433,13 @@ authorize declarations in the application;
 component imports and exports use WIT bindings. The 0.3.1 feature set remains
 an implementation step.
 
+For a component world whose types are not yet supported by Zeo's generated
+bindings, set `wit-bindings = "native"` on its target and supply the WIT adapter
+through `wasi-sources`. Zeo resolves the selected world, runs the pinned
+`wit-bindgen c`, adds its generated header to the C include path, and links its
+component metadata. The adapter can call Zeo `export C fn` entry points. This
+mode leaves the WIT resource and async callback rules to the adapter author.
+
 `zeo run` builds a command target and launches it with the pinned Wasmtime
 runtime. It also accepts an already built `.wasm` component. Host access is
 explicit at run time:

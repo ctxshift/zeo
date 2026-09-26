@@ -69,7 +69,11 @@ pub(crate) fn run(
         }
         for selected in targets {
             let bindings = if selected.kind == config::ArtifactKind::Component {
-                crate::wit_bindings::prepare(&mut graph, selected.world.as_deref().unwrap())?
+                crate::wit_bindings::prepare(
+                    &mut graph,
+                    selected.world.as_deref().unwrap(),
+                    selected.wit_bindings == config::WitBindings::Native,
+                )?
             } else {
                 None
             };

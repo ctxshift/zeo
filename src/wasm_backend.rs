@@ -29,7 +29,7 @@ pub(crate) fn build(
     world: &str,
     cache: &cache::Cache,
     regenerate: &impl Fn(&str) -> Result<String, String>,
-    bindings: Option<(&wit_bindings::Prepared, &str)>,
+    bindings: Option<(&wit_bindings::Prepared, Option<&str>)>,
 ) -> Result<(), String> {
     if world != "wasi:cli/command@0.3.0" && bindings.is_none() {
         return Err(format!(
@@ -57,6 +57,23 @@ pub(crate) fn build(
         "iteration" => "-O1",
         "shipping" => "-Oz",
         _ => return Err("unsupported WASI build profile".into()),
+    };
+    let binding_dir = if let Some((bindings, _)) = bindings {
+        let generated = directory.join("wit-bindgen");
+        std::fs::create_dir(&generated).map_err(|error| error.to_string())?;
+        run(
+            Command::new(&tools.bindgen.path)
+                .arg("c")
+                .arg(&bindings.wit_directory)
+                .arg("--world")
+                .arg(&bindings.world)
+                .arg("--out-dir")
+                .arg(&generated),
+            "WIT C binding generation",
+        )?;
+        Some(generated)
+    } else {
+        None
     };
     let mut objects = Vec::new();
     for (index, unit) in sources.generated.iter().enumerate() {
@@ -101,27 +118,21 @@ pub(crate) fn build(
         if profile.debug_info {
             command.arg("-g");
         }
+        if let Some(generated) = &binding_dir {
+            command.arg("-I").arg(generated);
+        }
         run(&mut command, "package C compilation")?;
         objects.push(object);
     }
-    if let Some((bindings, adapters)) = bindings {
-        let generated = directory.join("wit-bindgen");
-        std::fs::create_dir(&generated).map_err(|error| error.to_string())?;
-        run(
-            Command::new(&tools.bindgen.path)
-                .arg("c")
-                .arg(&bindings.wit_directory)
-                .arg("--world")
-                .arg(&bindings.world)
-                .arg("--out-dir")
-                .arg(&generated),
-            "WIT C binding generation",
-        )?;
-        let adapter_source = directory.join("zeo-wit-exports.c");
-        std::fs::write(&adapter_source, adapters).map_err(|error| error.to_string())?;
-        let mut sources = vec![adapter_source];
+    if let Some(generated) = &binding_dir {
+        let mut sources = Vec::new();
+        if let Some((_, Some(adapters))) = bindings {
+            let adapter_source = directory.join("zeo-wit-exports.c");
+            std::fs::write(&adapter_source, adapters).map_err(|error| error.to_string())?;
+            sources.push(adapter_source);
+        }
         let mut metadata = Vec::new();
-        for item in std::fs::read_dir(&generated).map_err(|error| error.to_string())? {
+        for item in std::fs::read_dir(generated).map_err(|error| error.to_string())? {
             let path = item.map_err(|error| error.to_string())?.path();
             match path.extension().and_then(|extension| extension.to_str()) {
                 Some("c") => sources.push(path),
@@ -129,7 +140,7 @@ pub(crate) fn build(
                 _ => {}
             }
         }
-        if sources.len() < 2 || metadata.len() != 1 {
+        if sources.is_empty() || metadata.len() != 1 {
             return Err("wit-bindgen did not produce a C adapter and component type object".into());
         }
         for (index, source) in sources.iter().enumerate() {
@@ -142,7 +153,7 @@ pub(crate) fn build(
                     .arg("-ffp-contract=off")
                     .arg(optimization)
                     .arg("-I")
-                    .arg(&generated)
+                    .arg(generated)
                     .arg("-c")
                     .arg(source)
                     .arg("-o")

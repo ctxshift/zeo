@@ -506,6 +506,7 @@ fn run() -> Result<(), diagnostics::Failure> {
     let load_phase = metrics::phase("load");
     let mut prepared = None;
     let mut component_bindings = None;
+    let mut native_wit_bindings = false;
     let mut plain_project = None;
     let mut native_sources = Vec::new();
     let mut native_assets = Vec::new();
@@ -547,7 +548,8 @@ fn run() -> Result<(), diagnostics::Failure> {
             comptime.select_target(selected, explicit_pointer_bits, explicit_atomics)?;
             if selected.kind == config::ArtifactKind::Component {
                 let world = selected.world.as_deref().unwrap();
-                component_bindings = wit_bindings::prepare(&mut graph, world)?;
+                native_wit_bindings = selected.wit_bindings == config::WitBindings::Native;
+                component_bindings = wit_bindings::prepare(&mut graph, world, native_wit_bindings)?;
                 comptime.wit_identity = Some(match &component_bindings {
                     Some(bindings) => bindings.identity.clone(),
                     None => wit::resolve(&graph, world)?,
@@ -674,6 +676,7 @@ fn run() -> Result<(), diagnostics::Failure> {
         .unwrap();
     let adapters = component_bindings
         .as_ref()
+        .filter(|_| !native_wit_bindings)
         .map(|bindings| wit_bindings::export_adapters(bindings, &program, project))
         .transpose()?;
     let emit_phase = metrics::phase("emit_c");
@@ -728,7 +731,9 @@ fn run() -> Result<(), diagnostics::Failure> {
             project.settings.world.as_deref().unwrap(),
             &cache,
             &regenerate,
-            component_bindings.as_ref().zip(adapters.as_deref()),
+            component_bindings
+                .as_ref()
+                .map(|bindings| (bindings, adapters.as_deref())),
         )?;
         cache.explain_summary(output);
         return Ok(());

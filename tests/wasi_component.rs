@@ -96,6 +96,74 @@ fn installed_tools() -> Option<InstalledTools> {
 }
 
 #[test]
+fn native_wit_adapter_serves_http_with_zeo_export() {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::time::Duration;
+
+    let Some(tools) = installed_tools() else {
+        return;
+    };
+    let trial = Trial::new();
+    let manifest = std::fs::read_to_string(trial.0.join("package.toml")).unwrap();
+    std::fs::write(
+        trial.0.join("package.toml"),
+        format!(
+            "wasi-sources = ['src/native/http.c']\n{}wit-bindings = 'native'\n",
+            manifest.replace("wasi:cli/command@0.3.0", "wasi:http/service@0.3.0")
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(trial.0.join("src/native")).unwrap();
+    std::fs::write(
+        trial.0.join("src/native/http.c"),
+        include_str!("fixtures/http_native_service.c"),
+    )
+    .unwrap();
+    trial.source("export C fn http_probe_status() -> u16 { return 200; }");
+    let artifact = trial.build("iteration");
+    let inspected = Command::new(&tools.validator)
+        .args(["component", "wit"])
+        .arg(&artifact)
+        .output()
+        .unwrap();
+    assert!(inspected.status.success());
+    assert!(String::from_utf8_lossy(&inspected.stdout).contains("export wasi:http/handler@0.3.0;"));
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let mut server = Command::new(&tools.runtime)
+        .args(["serve", "--addr", &address.to_string()])
+        .arg(&artifact)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let response = (0..50).find_map(|_| {
+        let Ok(mut stream) = TcpStream::connect_timeout(&address, Duration::from_millis(100))
+        else {
+            std::thread::sleep(Duration::from_millis(100));
+            return None;
+        };
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        stream
+            .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).unwrap();
+        Some(bytes)
+    });
+    let _ = server.kill();
+    let _ = server.wait();
+    let response =
+        String::from_utf8(response.expect("Wasmtime did not start HTTP service")).unwrap();
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+}
+
+#[test]
 fn wasi_host_drives_async_export_callback() {
     let Some(tools) = installed_tools() else {
         return;

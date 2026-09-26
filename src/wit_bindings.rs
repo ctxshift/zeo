@@ -1369,11 +1369,36 @@ fn generated_source(
 pub(crate) fn prepare(
     graph: &mut packages::Graph,
     world: &str,
+    native: bool,
 ) -> Result<Option<Prepared>, String> {
     if world == "wasi:cli/command@0.3.0" {
         return Ok(None);
     }
     let resolved = wit::resolve_full(graph, world)?;
+    if native {
+        let root = &graph.packages[&graph.root];
+        let wit_directory = root
+            .directory
+            .join("build/.zeo-wit")
+            .join(format!(
+                "{}-{}",
+                fingerprint::bytes(world.as_bytes()),
+                resolved.identity
+            ))
+            .join("wit");
+        materialize(&resolved, &wit_directory)?;
+        return Ok(Some(Prepared {
+            identity: resolved.identity,
+            world: world.to_owned(),
+            wit_directory,
+            source_files: resolved.source_files,
+            records: Vec::new(),
+            variants: Vec::new(),
+            resources: Vec::new(),
+            imports: Vec::new(),
+            exports: Vec::new(),
+        }));
+    }
     let resources = resources(&resolved)?;
     let records = records(&resolved, &resources)?;
     let variants = variants(&resolved, &resources)?;
