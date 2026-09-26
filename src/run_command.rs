@@ -85,6 +85,8 @@ pub(crate) fn component_command(
             "-S",
             "inherit-network=y",
             "-S",
+            "allow-ip-name-lookup=y",
+            "-S",
             "http=y",
             "-S",
             "tcp=y",
@@ -95,6 +97,8 @@ pub(crate) fn component_command(
         host.args([
             "-S",
             "inherit-network=n",
+            "-S",
+            "allow-ip-name-lookup=n",
             "-S",
             "http=n",
             "-S",

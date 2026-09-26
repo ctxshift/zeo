@@ -2653,12 +2653,19 @@ int main(void) {
     let network = trial.0.join("network.c");
     std::fs::write(
         &network,
-        r#"#include <sys/socket.h>
+        r#"#include <wasi/__generated_wasip3.h>
+#include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <errno.h>
 #include <unistd.h>
 int main(void) {
+    wasip3_string_t name = {(uint8_t *)"localhost", 9};
+    ip_name_lookup_list_ip_address_t addresses = {0};
+    ip_name_lookup_error_code_t lookup_error = {0};
+    if (!ip_name_lookup_resolve_addresses(&name, &addresses, &lookup_error)) return 4;
+    if (!addresses.len) return 5;
+    ip_name_lookup_list_ip_address_free(&addresses);
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return 2;
     struct sockaddr_in address = {0};
