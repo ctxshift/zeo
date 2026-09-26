@@ -24,8 +24,9 @@ This does **not** complete the async bridge or the WASI 0.3 release gate:
   Future and stream bindings, partial transfer, terminal errors, stable
   borrowed buffers, and concurrent cancellation remain unimplemented.
 - The stdlib WASI reactor registers timers with the export's host waitable set
-  and uses its own set for command components. Socket and file stream events
-  still need direct host registration. Repeated one-shot timers are only
+  and uses its own set for command components. The adapter can dispatch stream
+  and future waitable events to native backends; socket and file streams still
+  need to register them. Repeated one-shot timers are only
   suitable for cooperative suspension, not as an I/O readiness strategy.
 
 Next, expose a cooperative cancellation request to Zeo code and add
