@@ -1,5 +1,5 @@
 //! Resolve a component's WIT world from exact project/package sources and the
-//! pinned upstream WASI 0.3.0 WIT release. No network access occurs here.
+//! pinned upstream WASI 0.3 WIT releases. No network access occurs here.
 
 use crate::{fingerprint, packages};
 use flate2::read::GzDecoder;
@@ -8,8 +8,18 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use wit_parser::{Resolve, SourceMap, UnresolvedPackageGroup, WorldId};
 
-const WASI_WIT_ARCHIVE: &[u8] = include_bytes!("../assets/wasi-wit-0.3.0.tar.gz");
-const WASI_WIT_SHA256: &str = "596182ecd79311c8d010389b78b0253d54bee596254002df504ea5cf0124b894";
+const WASI_WIT_ARCHIVES: &[(&str, &[u8], &str)] = &[
+    (
+        "0.3.0",
+        include_bytes!("../assets/wasi-wit-0.3.0.tar.gz"),
+        "596182ecd79311c8d010389b78b0253d54bee596254002df504ea5cf0124b894",
+    ),
+    (
+        "0.3.1",
+        include_bytes!("../assets/wasi-wit-0.3.1.tar.gz"),
+        "319d0eacc2d7abb8d5ccc44ac0e5c0d1ea0ebd8098ec83569aced46dbf9eb3e8",
+    ),
+];
 
 struct Group {
     source: String,
@@ -28,37 +38,42 @@ pub(crate) struct Resolved {
 }
 
 fn builtin_sources() -> Result<Vec<Vec<(String, String)>>, String> {
-    if fingerprint::bytes(WASI_WIT_ARCHIVE) != WASI_WIT_SHA256 {
-        return Err("bundled WASI 0.3.0 WIT archive failed its pinned SHA-256 check".into());
-    }
-    let mut archive = tar::Archive::new(GzDecoder::new(WASI_WIT_ARCHIVE));
     let mut packages: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
-    for entry in archive.entries().map_err(|error| error.to_string())? {
-        let mut entry = entry.map_err(|error| error.to_string())?;
-        if !entry.header().entry_type().is_file() {
-            continue;
+    for &(version, bytes, checksum) in WASI_WIT_ARCHIVES {
+        if fingerprint::bytes(bytes) != checksum {
+            return Err(format!(
+                "bundled WASI {version} WIT archive failed its pinned SHA-256 check"
+            ));
         }
-        let path = entry.path().map_err(|error| error.to_string())?;
-        let parts: Vec<_> = path.components().collect();
-        if parts.len() != 3 || parts[0].as_os_str() != "wasi-wit-0.3.0" {
-            continue;
+        let mut archive = tar::Archive::new(GzDecoder::new(bytes));
+        let prefix = format!("wasi-wit-{version}");
+        for entry in archive.entries().map_err(|error| error.to_string())? {
+            let mut entry = entry.map_err(|error| error.to_string())?;
+            if !entry.header().entry_type().is_file() {
+                continue;
+            }
+            let path = entry.path().map_err(|error| error.to_string())?;
+            let parts: Vec<_> = path.components().collect();
+            if parts.len() != 3 || parts[0].as_os_str() != prefix.as_str() {
+                continue;
+            }
+            let package = parts[1].as_os_str().to_string_lossy().into_owned();
+            let file = parts[2].as_os_str().to_string_lossy().into_owned();
+            if !file.ends_with(".wit") {
+                continue;
+            }
+            if entry.size() > 1_000_000 {
+                return Err(format!("bundled WIT file {file} is unexpectedly large"));
+            }
+            let mut contents = String::new();
+            entry
+                .read_to_string(&mut contents)
+                .map_err(|error| error.to_string())?;
+            packages
+                .entry(format!("{package}@{version}"))
+                .or_default()
+                .push((format!("{prefix}/{package}/{file}"), contents));
         }
-        let package = parts[1].as_os_str().to_string_lossy().into_owned();
-        let file = parts[2].as_os_str().to_string_lossy().into_owned();
-        if !file.ends_with(".wit") {
-            continue;
-        }
-        if entry.size() > 1_000_000 {
-            return Err(format!("bundled WIT file {file} is unexpectedly large"));
-        }
-        let mut contents = String::new();
-        entry
-            .read_to_string(&mut contents)
-            .map_err(|error| error.to_string())?;
-        packages
-            .entry(package.clone())
-            .or_default()
-            .push((format!("wasi-wit-0.3.0/{package}/{file}"), contents));
     }
     Ok(packages.into_values().collect())
 }
@@ -237,7 +252,7 @@ pub(crate) fn resolve_full(graph: &packages::Graph, world: &str) -> Result<Resol
     let mut resolve = Resolve::default();
     let mut groups = BTreeMap::new();
     for sources in builtin_sources()? {
-        add_group(&mut groups, "WASI 0.3.0 release".into(), sources)?;
+        add_group(&mut groups, "pinned WASI release".into(), sources)?;
     }
     for package in graph.packages.values() {
         let wit = package.directory.join("wit");
@@ -329,6 +344,9 @@ mod tests {
         let manifest = root.join("package.toml");
         let cache = directory.join("cache");
         let graph = packages::Graph::load(&manifest, &cache, true, false).unwrap();
+        let wasi_030 = resolve_full(&graph, "wasi:cli/command@0.3.0").unwrap();
+        let wasi_031 = resolve_full(&graph, "wasi:cli/command@0.3.1").unwrap();
+        assert_ne!(wasi_030.identity, wasi_031.identity);
         let first = resolve(&graph, "demo:api/hello@0.1.0").unwrap();
         assert!(
             resolve(&graph, "demo:api/hello@0.2.0")

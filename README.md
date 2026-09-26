@@ -476,9 +476,11 @@ dependency. `zeo check` and `zeo build` resolve the exact target world and its
 referenced WIT packages before linking. Only selected WIT sources contribute
 to the target identity, so an unrelated WIT package does not invalidate it.
 The compiler carries the official [WASI 0.3.0 WIT release](https://github.com/WebAssembly/WASI/releases/tag/v0.3.0)
-archive at SHA-256 `596182ecd79311c8d010389b78b0253d54bee596254002df504ea5cf0124b894`;
-this allows offline resolution of standard WASI worlds. A 0.3.1 world needs
-the matching WIT package and still awaits its conformance gate.
+archive at SHA-256 `596182ecd79311c8d010389b78b0253d54bee596254002df504ea5cf0124b894`
+and the [0.3.1 release](https://github.com/WebAssembly/WASI/releases/tag/v0.3.1)
+archive at SHA-256 `319d0eacc2d7abb8d5ccc44ac0e5c0d1ea0ebd8098ec83569aced46dbf9eb3e8`.
+Both versions resolve offline. A 0.3.1 hosted command still needs a matching
+sysroot and runtime conformance gate before it becomes the template default.
 
 Custom worlds currently support synchronous top-level and named interface
 functions with scalars, records, variants, options, and results. Records can
