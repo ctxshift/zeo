@@ -534,6 +534,129 @@ consumer_callback_code_t exports_consumer_check_callback(consumer_event_t *event
 }
 
 #[test]
+fn async_wit_export_releases_owned_resource_after_success_and_cancellation() {
+    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+        return;
+    };
+    let Some(tools) = installed_tools() else {
+        return;
+    };
+    let trial = Trial::new();
+    let manifest = std::fs::read_to_string(trial.0.join("package.toml")).unwrap();
+    std::fs::write(
+        trial.0.join("package.toml"),
+        format!(
+            "wasi-sources = ['src/native/counter.c']\n{}",
+            manifest.replace("wasi:cli/command@0.3.0", "demo:resourceasync/hello@0.1.0")
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(trial.0.join("src/native")).unwrap();
+    std::fs::write(trial.0.join("src/native/counter.c"), "#include <stdint.h>\nstatic uint32_t drops;\nvoid resource_drop_record(uint32_t id) { if (id == 40 || id == 50) ++drops; }\nuint32_t resource_drop_count(void) { return drops; }\n").unwrap();
+    std::fs::create_dir_all(trial.0.join("wit")).unwrap();
+    std::fs::write(trial.0.join("wit/app.wit"), "package demo:resourceasync@0.1.0; interface handles { resource file { constructor(id: u32); } accept: async func(value: file) -> u32; drops: func() -> u32; } world hello { export handles; }").unwrap();
+    trial.source("use std; extern C fn resource_drop_record(id: u32) -> void; extern C fn resource_drop_count() -> u32; pub resource struct HandlesFile { id: u32 } pub fn handles_file_new(id: u32) -> HandlesFile { return new HandlesFile { id: id }; } pub fn handles_file_destructor(value: HandlesFile) -> void { const id = value.id; unsafe { std.ownership.assume_released(move value); resource_drop_record(id); } } pub async fn handles_accept(value: HandlesFile) -> u32 { const id = value.id; defer handles_file_destructor(move value); await std.task.suspend(); return id + 2; } pub fn handles_drops() -> u32 { unsafe { return resource_drop_count(); } }");
+    let guest = trial.build("iteration");
+    let peer = trial.0.join("peer");
+    let wit = peer.join("wit");
+    let generated = peer.join("generated");
+    std::fs::create_dir_all(&wit).unwrap();
+    std::fs::create_dir_all(&generated).unwrap();
+    std::fs::write(wit.join("app.wit"), "package demo:resourceasync@0.1.0; interface handles { resource file { constructor(id: u32); } accept: async func(value: file) -> u32; drops: func() -> u32; } world consumer { import handles; export check: async func() -> u32; }").unwrap();
+    let binding = Command::new(&tools.bindgen)
+        .arg("c")
+        .arg(&wit)
+        .args(["--world", "consumer", "--out-dir"])
+        .arg(&generated)
+        .output()
+        .unwrap();
+    assert!(
+        binding.status.success(),
+        "{}",
+        String::from_utf8_lossy(&binding.stderr)
+    );
+    std::fs::write(peer.join("consumer.c"), r#"#include "consumer.h"
+#include <stdlib.h>
+static consumer_waitable_set_t set;
+static consumer_subtask_t first, second;
+static uint32_t first_result, second_result;
+static bool first_done, second_done;
+consumer_callback_code_t exports_consumer_check(void) {
+  demo_resourceasync_handles_own_file_t a = demo_resourceasync_handles_constructor_file(40);
+  demo_resourceasync_handles_own_file_t b = demo_resourceasync_handles_constructor_file(50);
+  consumer_subtask_status_t x = demo_resourceasync_handles_accept(a, &first_result);
+  consumer_subtask_status_t y = demo_resourceasync_handles_accept(b, &second_result);
+  if (CONSUMER_SUBTASK_STATE(x) != CONSUMER_SUBTASK_STARTED ||
+      CONSUMER_SUBTASK_STATE(y) != CONSUMER_SUBTASK_STARTED) abort();
+  first = CONSUMER_SUBTASK_HANDLE(x);
+  second = CONSUMER_SUBTASK_HANDLE(y);
+  set = consumer_waitable_set_new();
+  consumer_waitable_join(first, set);
+  y = consumer_subtask_cancel(second);
+  if (CONSUMER_SUBTASK_STATE(y) == CONSUMER_SUBTASK_RETURNED_CANCELLED) {
+    consumer_subtask_drop(second); second_done = true;
+  } else if (CONSUMER_SUBTASK_STATE(y) == CONSUMER_SUBTASK_STARTED_CANCELLED) {
+    consumer_waitable_join(second, set);
+  } else abort();
+  return CONSUMER_CALLBACK_CODE_WAIT(set);
+}
+consumer_callback_code_t exports_consumer_check_callback(consumer_event_t *event) {
+  if (event->event != CONSUMER_EVENT_SUBTASK) abort();
+  if (event->waitable == first) { if (first_done) abort(); first_done = true; consumer_subtask_drop(first); }
+  else if (event->waitable == second) { if (second_done) abort(); second_done = true; consumer_subtask_drop(second); }
+  else abort();
+  if (!first_done || !second_done) return CONSUMER_CALLBACK_CODE_WAIT(set);
+  consumer_waitable_set_drop(set);
+  exports_consumer_check_return(first_result == 42 && demo_resourceasync_handles_drops() == 2 ? 42 : 0);
+  return CONSUMER_CALLBACK_CODE_EXIT;
+}
+"#).unwrap();
+    let peer_component = peer.join("consumer.wasm");
+    let compiled = Command::new(&tools.sdk)
+        .args(["--target=wasm32-wasip3", "-mexec-model=reactor"])
+        .arg("-I")
+        .arg(&generated)
+        .arg(peer.join("consumer.c"))
+        .arg(generated.join("consumer.c"))
+        .arg(generated.join("consumer_component_type.o"))
+        .arg("-o")
+        .arg(&peer_component)
+        .output()
+        .unwrap();
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let composed = trial.0.join("composed.wasm");
+    let plugged = Command::new(composer)
+        .arg("plug")
+        .arg(&peer_component)
+        .arg("--plug")
+        .arg(&guest)
+        .arg("-o")
+        .arg(&composed)
+        .output()
+        .unwrap();
+    assert!(
+        plugged.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plugged.stderr)
+    );
+    let run = Command::new(&tools.runtime)
+        .args(["run", "--invoke", "check()"])
+        .arg(&composed)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42");
+}
+
+#[test]
 fn zeo_async_export_waits_for_registered_native_subtask() {
     let Some(tools) = installed_tools() else {
         return;

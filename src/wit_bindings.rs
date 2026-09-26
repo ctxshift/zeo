@@ -734,7 +734,13 @@ fn functions(
                             && result_parts(name).is_some_and(|(ok, err)| {
                                 c_type(ok) != "void" && c_type(err) != "void"
                             });
-                        !(scalar || scalar_result)
+                        let owned_export = !imports
+                            && name != &result_type
+                            && resources
+                                .iter()
+                                .find(|resource| resource.name == name.as_str())
+                                .is_some_and(|resource| resource.exported);
+                        !(scalar || scalar_result || owned_export)
                     }))
             {
                 return Err(wit_error(
@@ -2295,10 +2301,24 @@ fn async_scalar_export_bridge(
     source.push_str(&format!(
         "app_callback_code_t {}({}) {{\n  if ({state}_current) abort();\n  {state} *entry = calloc(1, sizeof(*entry)); if (!entry) abort();\n  entry->set = app_waitable_set_new();\n  {state}_current = entry;\n  {frame} *zeo_frame = &entry->frame;\n",
         function.binder_name,
-        function.parameters.iter().enumerate().map(|(index, ty)| format!("{} p{index}", c_type(ty))).collect::<Vec<_>>().join(", ")
+        function
+            .parameters
+            .iter()
+            .enumerate()
+            .map(|(index, ty)| format!("{} p{index}", binding_c_type(bindings, ty, true)))
+            .collect::<Vec<_>>()
+            .join(", ")
     ));
     for (index, (id, _)) in implementation.parameters.iter().enumerate() {
-        source.push_str(&format!("  zeo_frame->zeo_v{id} = p{index};\n"));
+        if let Some((resource, _)) = resource(bindings, &function.parameters[index]) {
+            let stem = resource.drop_c.strip_suffix("_drop_own").unwrap();
+            source.push_str(&format!(
+                "  {stem}_t* rep{index} = {stem}_rep(p{index}); if (!rep{index}) abort(); zeo_frame->zeo_v{id} = rep{index}->value; rep{index}->transferred = true; {}(p{index});\n",
+                resource.drop_c
+            ));
+        } else {
+            source.push_str(&format!("  zeo_frame->zeo_v{id} = p{index};\n"));
+        }
     }
     source.push_str(&format!(
         "  zeo_wit_current_set = &entry->set; bool ready = {}_poll(zeo_frame); zeo_wit_current_set = NULL;\n  if (!ready) return {state}_wait(entry);\n",

@@ -8,6 +8,8 @@ the Zeo frame when that subtask reports a terminal event. A cooperative Zeo
 `std.task.suspend()` without a registered subtask uses a one-shot clock wakeup.
 Scalar async exports also work through named WIT interfaces, including
 concurrent calls returning scalar `result` success and error values.
+Owned WIT resource parameters survive suspension and release once after either
+normal completion or a host cancellation request.
 
 This does **not** complete the async bridge or the WASI 0.3 release gate:
 
