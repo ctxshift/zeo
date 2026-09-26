@@ -406,8 +406,9 @@ world = "wasi:cli/command@0.3.0"
 `zeo init hello --template wasi-command` creates this target with a pinned
 `zeo-std` 0.2.1 dependency, a console command, a named test, and a README for
 setup, fetch, run, test, and shipping builds. The 0.2.1 Core and std archives
-currently pass a local-registry smoke on Windows and WSL; their private releases
-are still pending, so default `zeo fetch` for this template is not yet ready.
+are published as immutable private releases in `ctxshift/zeo-stdlib`.
+Authenticate with `gh auth login` for that repository, then `zeo fetch`
+downloads them without a registry override.
 
 `zeo check` applies 32-bit pointer and no-shared-atomics target semantics.
 Run `zeo setup wasm` once to download the pinned WASI SDK 34.0, Wasmtime
