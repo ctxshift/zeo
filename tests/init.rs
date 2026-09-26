@@ -78,3 +78,30 @@ fn does_not_overwrite_an_existing_project() {
     assert!(String::from_utf8_lossy(&init.stderr).contains("not empty"));
     assert_eq!(std::fs::read_to_string(manifest).unwrap(), "keep this file");
 }
+
+#[test]
+fn initializes_wasi_command_with_pinned_std_and_named_test() {
+    let trial = Trial::new();
+    let project = trial.0.join("wasi-command");
+    let init = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&trial.0)
+        .args(["init", "wasi-command", "--template", "wasi-command"])
+        .output()
+        .unwrap();
+    assert!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let manifest = std::fs::read_to_string(project.join("package.toml")).unwrap();
+    assert!(manifest.contains("kind = \"component\""));
+    assert!(manifest.contains("world = \"wasi:cli/command@0.3.0\""));
+    assert!(manifest.contains("package = \"zeo-std\", version = \"0.2.1\""));
+    let app = std::fs::read_to_string(project.join("src/app/main.zeo")).unwrap();
+    assert!(app.contains("std.console.println"));
+    assert!(app.contains("test \"command smoke\""));
+    assert!(!project.join("src/app/math").exists());
+    let readme = std::fs::read_to_string(project.join("README.md")).unwrap();
+    assert!(readme.contains("zeo setup wasm"));
+    assert!(readme.contains("--allow-dir PATH"));
+}

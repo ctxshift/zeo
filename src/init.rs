@@ -4,12 +4,26 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
-    if args.len() > 1 || args.first().is_some_and(|arg| arg == "--help") {
-        return Err("usage: zeo init [DIRECTORY]".into());
+    const USAGE: &str = "usage: zeo init [DIRECTORY] [--template wasi-command]";
+    if args.first().is_some_and(|arg| arg == "--help") {
+        return Err(USAGE.into());
     }
-    let directory = args
-        .first()
-        .map_or_else(|| PathBuf::from("."), PathBuf::from);
+    let mut directory_arg = None;
+    let mut template = None;
+    let mut index = 0;
+    while index < args.len() {
+        if args[index] == "--template" {
+            index += 1;
+            if template.is_some() || args.get(index).is_none_or(|arg| arg != "wasi-command") {
+                return Err(USAGE.into());
+            }
+            template = Some("wasi-command");
+        } else if directory_arg.replace(&args[index]).is_some() {
+            return Err(USAGE.into());
+        }
+        index += 1;
+    }
+    let directory = directory_arg.map_or_else(|| PathBuf::from("."), PathBuf::from);
     let name = directory
         .file_name()
         .filter(|name| !name.is_empty() && *name != ".")
@@ -34,6 +48,11 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
             "{} is not empty; choose an empty directory",
             directory.display()
         ));
+    }
+    if template.is_some() {
+        write_wasi_command(&directory, &name)?;
+        println!("Created Zeo package {}", directory.display());
+        return Ok(());
     }
     let std_version = default_std_version().ok_or(format!(
         "no published std preview supports Zeo {}; update the compiler",
@@ -75,6 +94,32 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
         ),
     )?;
     println!("Created Zeo package {}", directory.display());
+    Ok(())
+}
+
+fn write_wasi_command(directory: &Path, name: &str) -> Result<(), String> {
+    let source = directory.join("src/app");
+    fs::create_dir_all(&source).map_err(|error| format!("{}: {error}", source.display()))?;
+    write_new(
+        &directory.join("package.toml"),
+        &format!(
+            "manifest-version = 1\n\n[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nsource-root = \"src\"\n\n[dependencies]\nstd = {{ registry = \"zeo\", package = \"zeo-std\", version = \"0.2.1\" }}\n\n[targets.app]\nkind = \"component\"\nroot-module = \"app\"\nworld = \"wasi:cli/command@0.3.0\"\n"
+        ),
+    )?;
+    write_new(
+        &source.join("main.zeo"),
+        "use std;\n\nfn main() -> i32 {\n    match std.console.println(\"Hello from Zeo WASI!\") {\n        Result.Ok => { return 0; }\n        Result.Err(_) => { return 1; }\n    }\n}\n\ntest \"command smoke\" {\n    try std.testing.expect(true);\n}\n",
+    )?;
+    write_new(
+        &directory.join(".gitignore"),
+        "/build/\n/.zeo-cache/\n/.zeo-packages/\n",
+    )?;
+    write_new(
+        &directory.join("README.md"),
+        &format!(
+            "# {name}\n\nThis component targets `wasi:cli/command@0.3.0` and pins the Zeo std 0.2.1 preview. Install Zeo and run:\n\n```sh\nzeo setup wasm\nzeo fetch package.toml\nzeo run --locked\nzeo test --locked\nzeo build --profile shipping --locked\nzeo component inspect\n```\n\nThe component is written to `build/app.wasm`. Commit `package.lock` to keep package content fixed. The host grants no directories, environment values, or network access by default; add `--allow-dir PATH`, `--allow-env NAME=VALUE`, or `--allow-net all` to `zeo run` or `zeo test` when the program needs them. The first-party packages live in a private GitHub repository during preview; `gh auth login` needs read access to `ctxshift/zeo-stdlib`, or pass `--github-repo OWNER/REPO` to `zeo fetch` for a mirror.\n"
+        ),
+    )?;
     Ok(())
 }
 
