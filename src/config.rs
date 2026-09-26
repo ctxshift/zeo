@@ -395,7 +395,11 @@ impl Manifest {
                 ));
             }
             if target.wit_bindings == WitBindings::Native
-                && target.world.as_deref() == Some("wasi:cli/command@0.3.0")
+                && target
+                    .world
+                    .as_deref()
+                    .and_then(command_world_version)
+                    .is_some()
             {
                 return Err(format!(
                     "target '{name}' uses native WIT bindings for the built-in command world"
@@ -492,6 +496,14 @@ impl Manifest {
         } else {
             Err("select a manifest target with --target NAME".into())
         }
+    }
+}
+
+pub(crate) fn command_world_version(world: &str) -> Option<&str> {
+    match world {
+        "wasi:cli/command@0.3.0" => Some("0.3.0"),
+        "wasi:cli/command@0.3.1" => Some("0.3.1"),
+        _ => None,
     }
 }
 

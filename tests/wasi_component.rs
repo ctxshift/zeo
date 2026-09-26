@@ -4166,6 +4166,40 @@ fn component_inspection_reports_host_imports_and_world_mismatches() {
 }
 
 #[test]
+fn wasi_031_command_reaches_sdk_and_reports_export_mismatch() {
+    let Some(_) = installed_tools() else {
+        return;
+    };
+    let trial = Trial::new();
+    let manifest = trial.0.join("package.toml");
+    let source = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(&manifest, source.replace("command@0.3.0", "command@0.3.1")).unwrap();
+    let checked = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&trial.0)
+        .arg("check")
+        .arg(&manifest)
+        .output()
+        .unwrap();
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    let built = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&trial.0)
+        .arg("build")
+        .output()
+        .unwrap();
+    assert!(!built.status.success());
+    let error = String::from_utf8_lossy(&built.stderr);
+    assert!(
+        error.contains("expected export wasi:cli/run@0.3.1"),
+        "{error}"
+    );
+    assert!(error.contains("export wasi:cli/run@0.3.0"), "{error}");
+}
+
+#[test]
 fn unsupported_nested_wit_shape_points_to_source() {
     let trial = Trial::new();
     let manifest = trial.0.join("package.toml");

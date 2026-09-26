@@ -34,7 +34,7 @@ pub(crate) fn build(
     bindings: Option<(&wit_bindings::Prepared, Option<&str>)>,
 ) -> Result<(), String> {
     let _build_phase = metrics::phase("wasm_backend");
-    if world != "wasi:cli/command@0.3.0" && bindings.is_none() {
+    if config::command_world_version(world).is_none() && bindings.is_none() {
         return Err(format!(
             "selected WIT world {world} has no generated bindings"
         ));
@@ -250,12 +250,13 @@ pub(crate) fn build(
         "WIT inspection",
     )?;
     let wit = String::from_utf8_lossy(&wit.stdout);
-    if world == "wasi:cli/command@0.3.0"
-        && (!wit.contains("export wasi:cli/run@0.3.0;") || wit.contains("wasi:cli/run@0.2"))
-    {
-        return Err(format!(
-            "component does not implement {world} with a Preview 3 command export; inspected WIT:\n{wit}"
-        ));
+    if let Some(version) = config::command_world_version(world) {
+        let expected = format!("export wasi:cli/run@{version};");
+        if !wit.contains(&expected) {
+            return Err(format!(
+                "component does not implement {world}: expected {expected} the pinned WASI SDK may export a different version; inspected WIT:\n{wit}"
+            ));
+        }
     }
     cache.record_component(&key, &binary)?;
     cache::publish(output, &binary)?;

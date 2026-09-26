@@ -1371,7 +1371,7 @@ pub(crate) fn prepare(
     world: &str,
     native: bool,
 ) -> Result<Option<Prepared>, String> {
-    if world == "wasi:cli/command@0.3.0" {
+    if crate::config::command_world_version(world).is_some() {
         return Ok(None);
     }
     let resolved = wit::resolve_full(graph, world)?;

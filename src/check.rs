@@ -541,7 +541,12 @@ fn check_expanded_collect(
         .collect();
     let executable = project.kind == crate::config::ArtifactKind::Executable
         || (project.kind == crate::config::ArtifactKind::Component
-            && project.settings.world.as_deref() == Some("wasi:cli/command@0.3.0"));
+            && project
+                .settings
+                .world
+                .as_deref()
+                .and_then(crate::config::command_world_version)
+                .is_some());
     if validate_artifact && executable && entries.len() != 1 {
         return Err(project.sources[0].diagnostic(Diagnostic::new(
             0,

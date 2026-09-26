@@ -192,10 +192,14 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
     for case in &tests {
         if let Some(target) = package.targets.get(&case.target)
             && target.kind == config::ArtifactKind::Component
-            && target.world.as_deref() != Some("wasi:cli/command@0.3.0")
+            && target
+                .world
+                .as_deref()
+                .and_then(config::command_world_version)
+                .is_none()
         {
             return Err(format!(
-                "test '{}' requires the runnable wasi:cli/command@0.3.0 world",
+                "test '{}' requires a runnable wasi:cli/command@0.3.0 or @0.3.1 world",
                 case.label
             )
             .into());
