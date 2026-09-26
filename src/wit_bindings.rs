@@ -732,7 +732,11 @@ fn functions(
                         let scalar_result = name == &result_type
                             && !imports
                             && result_parts(name).is_some_and(|(ok, err)| {
-                                c_type(ok) != "void" && c_type(err) != "void"
+                                (c_type(ok) != "void"
+                                    || resources
+                                        .iter()
+                                        .any(|resource| resource.name == ok && resource.exported))
+                                    && c_type(err) != "void"
                             });
                         let owned_export = !imports
                             && name != &result_type
@@ -2282,12 +2286,22 @@ fn async_scalar_export_bridge(
         implementation.symbol
     );
     let state = format!("{}_state", function.binder_name);
-    let returned = if result_parts(&function.result).is_some() {
+    let returned = if let Some((ok, _)) = result_parts(&function.result) {
         let result = result_c_type(bindings, function, &function.result, true);
-        format!(
-            "  if (zeo_frame->result.tag > 1) abort();\n  {result} value = {{0}}; value.is_err = zeo_frame->result.tag == 1; if (value.is_err) value.val.err = zeo_frame->result.payload.v1.f0; else value.val.ok = zeo_frame->result.payload.v0.f0;\n  {}_return(value);\n",
-            function.binder_name
-        )
+        if let Some((resource, _)) =
+            resource(bindings, ok).filter(|(resource, _)| resource.exported)
+        {
+            let stem = resource.drop_c.strip_suffix("_drop_own").unwrap();
+            format!(
+                "  if (zeo_frame->result.tag > 1) abort();\n  {result} value = {{0}}; value.is_err = zeo_frame->result.tag == 1; if (value.is_err) value.val.err = zeo_frame->result.payload.v1.f0; else {{ {stem}_t* rep = malloc(sizeof(*rep)); if (!rep) abort(); rep->value = zeo_frame->result.payload.v0.f0; rep->transferred = false; value.val.ok = {stem}_new(rep); }}\n  {}_return(value);\n",
+                function.binder_name
+            )
+        } else {
+            format!(
+                "  if (zeo_frame->result.tag > 1) abort();\n  {result} value = {{0}}; value.is_err = zeo_frame->result.tag == 1; if (value.is_err) value.val.err = zeo_frame->result.payload.v1.f0; else value.val.ok = zeo_frame->result.payload.v0.f0;\n  {}_return(value);\n",
+                function.binder_name
+            )
+        }
     } else if function.result == "void" {
         format!("  {}_return();\n", function.binder_name)
     } else {

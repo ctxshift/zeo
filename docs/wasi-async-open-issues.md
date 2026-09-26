@@ -10,6 +10,9 @@ Scalar async exports also work through named WIT interfaces, including
 concurrent calls returning scalar `result` success and error values.
 Owned WIT resource parameters survive suspension and release once after either
 normal completion or a host cancellation request.
+An async interface export can also return `result<owned-resource, u32>`;
+the successful handle transfers to an independent C component, while the
+error arm preserves its code.
 
 This does **not** complete the async bridge or the WASI 0.3 release gate:
 
