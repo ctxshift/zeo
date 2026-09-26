@@ -1022,11 +1022,12 @@ fn zeo_reads_partial_wit_byte_stream_from_an_independent_component() {
     )
     .unwrap();
     std::fs::create_dir_all(trial.0.join("wit")).unwrap();
-    std::fs::write(trial.0.join("wit/app.wit"), "package demo:streams@0.1.0; world hello { import source: func() -> stream<u8>; import trigger: func() -> u32; import finish: func() -> u32; export run: async func() -> u32; }").unwrap();
+    std::fs::write(trial.0.join("wit/app.wit"), "package demo:streams@0.1.0; world hello { import source: func() -> stream<u8>; import trigger: func() -> u32; import finish: func() -> u32; import terminal: func() -> future<result<u32, u32>>; import trigger-terminal: func() -> u32; export run: async func() -> u32; }").unwrap();
     trial.source(
         r#"use std;
 use wit;
 async fn trigger() -> Result<u32, u32> { return Result.Ok(wit.trigger()); }
+async fn trigger_terminal() -> Result<u32, u32> { return Result.Ok(wit.trigger_terminal()); }
 pub async fn run() -> u32 {
     var storage: [u8; 8] = [0; 8];
     var allocator = std.mem.fixed(&mut storage);
@@ -1047,9 +1048,20 @@ pub async fn run() -> u32 {
     { const bytes = std.mem.slice(&buffer); if bytes[0] != 1 || bytes[1] != 2 || bytes[2] != 3 || bytes[3] != 4 { return 0; } }
     if wit.finish() != 1 { return 0; }
     match await wit.stream_u8_read(&stream, std.mem.slice_mut(&mut buffer)) {
-        Result.Ok(part) => { if part.eof && part.count == 0 { return 42; } return 0; }
+        Result.Ok(part) => { if !part.eof || part.count != 0 { return 0; } }
         Result.Err(_) => { return 0; }
     }
+    const terminal = wit.terminal();
+    const terminal_cancel = std.cancel.source();
+    const outcome = await std.task.scoped(wit.future_result_u32_read(move terminal), trigger_terminal(), &terminal_cancel);
+    var terminal_error = false;
+    match outcome.0 {
+        Result.Ok(result) => { match result { Result.Err(code) => { terminal_error = code == 7; } Result.Ok(_) => {} } }
+        Result.Err(_) => {}
+    }
+    match outcome.1 { Result.Ok(sent) => { if sent != 1 { terminal_error = false; } } Result.Err(_) => { terminal_error = false; } }
+    if terminal_error { return 42; }
+    return 0;
 }
 "#,
     );
@@ -1059,7 +1071,7 @@ pub async fn run() -> u32 {
     let generated = peer.join("generated");
     std::fs::create_dir_all(&wit).unwrap();
     std::fs::create_dir_all(&generated).unwrap();
-    std::fs::write(wit.join("app.wit"), "package demo:streams@0.1.0; world provider { export source: func() -> stream<u8>; export trigger: func() -> u32; export finish: func() -> u32; }").unwrap();
+    std::fs::write(wit.join("app.wit"), "package demo:streams@0.1.0; world provider { export source: func() -> stream<u8>; export trigger: func() -> u32; export finish: func() -> u32; export terminal: func() -> future<result<u32, u32>>; export trigger-terminal: func() -> u32; }").unwrap();
     let binding = Command::new(&tools.bindgen)
         .arg("c")
         .arg(&wit)
@@ -1077,6 +1089,7 @@ pub async fn run() -> u32 {
         r#"#include "provider.h"
 #include <stdlib.h>
 static provider_stream_u8_writer_t writer;
+static provider_future_result_u32_u32_writer_t terminal_writer;
 static uint8_t bytes[4] = { 1, 2, 3, 4 };
 static bool writing;
 provider_stream_u8_t exports_provider_source(void) {
@@ -1094,6 +1107,19 @@ uint32_t exports_provider_finish(void) {
   if (!writing) abort();
   provider_stream_u8_drop_writable(writer);
   writing = false;
+  return 1;
+}
+provider_future_result_u32_u32_t exports_provider_terminal(void) {
+  return provider_future_result_u32_u32_new(&terminal_writer);
+}
+uint32_t exports_provider_trigger_terminal(void) {
+  provider_result_u32_u32_t result = {0};
+  result.is_err = true;
+  result.val.err = 7;
+  provider_waitable_status_t status = provider_future_result_u32_u32_write(terminal_writer, &result);
+  if (status == PROVIDER_WAITABLE_STATUS_BLOCKED ||
+      PROVIDER_WAITABLE_STATE(status) != PROVIDER_WAITABLE_COMPLETED) abort();
+  provider_future_result_u32_u32_drop_writable(terminal_writer);
   return 1;
 }
 "#,
