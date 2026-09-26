@@ -400,7 +400,7 @@ WASI component targets have a distinct `component` kind, an inferred
 [targets.app]
 kind = "component"
 root-module = "app"
-world = "wasi:cli/command@0.3.0"
+world = "wasi:cli/command@0.3.1"
 ```
 
 `zeo init hello --template wasi-command` creates this target with a pinned
@@ -424,7 +424,7 @@ Installing Zeo itself does not download these tools. The compiler embeds only
 the two pinned WIT source archives (about 52 KiB total) so world resolution
 works offline; it does not embed the SDK or runtime.
 
-`zeo build --platform wasm32-wasip3` compiles a `wasi:cli/command@0.3.0`
+`zeo build --platform wasm32-wasip3` compiles a `wasi:cli/command@0.3.1`
 target to `build/app.wasm` by default. Zeo checks the component encoding,
 validates it with wasm-tools, and verifies the Preview 3 command export before
 publishing the artifact. The current backend accepts a synchronous
@@ -471,7 +471,7 @@ without an outbound grant; unused WIT imports are absent from the linked compone
 After building, `zeo component inspect` validates `build/app.wasm` against the
 manifest's selected WIT world and prints its SHA-256 identity, required host
 imports, and exports. `zeo component inspect path/to/app.wasm --world
-wasi:cli/command@0.3.0` inspects a standalone artifact. A mismatched world,
+wasi:cli/command@0.3.1` inspects a standalone artifact. A mismatched world,
 prerelease WIT version, or package without a WASI backend gets an actionable
 error before deployment.
 
