@@ -162,6 +162,11 @@ fn run_component(
                     .into(),
             );
         }
+        if !grants.network
+            && String::from_utf8_lossy(&inspected.stdout).contains("import wasi:http/client@0.3.0;")
+        {
+            return Err("this HTTP service imports wasi:http/client; pass --allow-net all to grant outbound HTTP, or select a service world without that import".into());
+        }
     }
     let status = component_command_for(component, grants, serve_address, shutdown_address)?
         .args(args)

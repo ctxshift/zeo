@@ -2,8 +2,14 @@
 #include <stdlib.h>
 
 extern uint16_t http_probe_status(void);
+extern int32_t http_probe_outbound_enabled(void);
 
 service_callback_code_t exports_wasi_http_handler_handle(exports_wasi_http_handler_own_request_t request) {
+  if (http_probe_outbound_enabled()) {
+    wasi_http_client_result_own_response_error_code_t ignored = {0};
+    wasi_http_client_send(request, &ignored);
+    abort();
+  }
   wasi_http_types_request_drop_own(request);
   if (http_probe_status() != 200) abort();
   wasi_http_types_future_result_option_own_trailers_error_code_writer_t writer;

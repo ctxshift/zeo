@@ -459,8 +459,9 @@ Run `zeo doctor wasm` if the pinned runtime is missing or its receipt changed.
 For an HTTP service target selecting `wasi:http/service@0.3.0`, run `zeo serve`
 to build and start it on `127.0.0.1:8080`. Use `--addr IP:PORT` to bind another
 address; `--shutdown-addr IP:PORT` adds a graceful stop socket for tests and
-local automation. The host listener works without `--allow-net all`; outbound
-guest network access still requires that flag.
+local automation. If the built component imports `wasi:http/client`, `zeo serve`
+requires `--allow-net all`. Components that do not use the client can serve
+without an outbound grant; unused WIT imports are absent from the linked component.
 After building, `zeo component inspect` validates `build/app.wasm` against the
 manifest's selected WIT world and prints its SHA-256 identity, required host
 imports, and exports. `zeo component inspect path/to/app.wasm --world

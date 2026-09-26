@@ -120,7 +120,7 @@ fn native_wit_adapter_serves_http_with_zeo_export() {
         include_str!("fixtures/http_native_service.c"),
     )
     .unwrap();
-    trial.source("export C fn http_probe_status() -> u16 { return 200; }");
+    trial.source("export C fn http_probe_status() -> u16 { return 200; } export C fn http_probe_outbound_enabled() -> i32 { return 0; }");
     let artifact = trial.build("iteration");
     let inspected = Command::new(&tools.validator)
         .args(["component", "wit"])
@@ -129,6 +129,25 @@ fn native_wit_adapter_serves_http_with_zeo_export() {
         .unwrap();
     assert!(inspected.status.success());
     assert!(String::from_utf8_lossy(&inspected.stdout).contains("export wasi:http/handler@0.3.0;"));
+    assert!(String::from_utf8_lossy(&inspected.stdout).contains("import wasi:http/client@0.3.0;"));
+    let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
+    let denied = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&trial.0)
+        .args([
+            "serve",
+            "--target",
+            "app",
+            "--addr",
+            &occupied.local_addr().unwrap().to_string(),
+        ])
+        .output()
+        .unwrap();
+    drop(occupied);
+    assert!(!denied.status.success());
+    assert!(
+        String::from_utf8_lossy(&denied.stderr)
+            .contains("pass --allow-net all to grant outbound HTTP")
+    );
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -146,6 +165,8 @@ fn native_wit_adapter_serves_http_with_zeo_export() {
             &address.to_string(),
             "--shutdown-addr",
             &shutdown_address.to_string(),
+            "--allow-net",
+            "all",
         ])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
