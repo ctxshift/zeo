@@ -9,19 +9,18 @@ the Zeo frame when that subtask reports a terminal event. A cooperative Zeo
 
 This does **not** complete `zeo-176` or the WASI 0.3 release gate:
 
-- Cancellation of an export with an outstanding imported subtask is not yet
-  handled. The current adapter fails explicitly instead of returning a value
-  from incomplete storage. It also needs to release owned Zeo values exactly
-  once before confirming cancellation, which is the remaining `zeo-175` gate.
-- The WASI SDK's C thread-local storage now identifies each exported frame
-  across callbacks. An independent C consumer starts two overlapping Zeo
-  exports, cancels one, and receives the other's scalar result on Windows and
-  WSL. The cancellation path detaches its timer waitable before cancelling it
-  and calls Component Model `task.cancel` after draining the timer. This does
-  not yet release owned values retained in a Zeo frame; cancellation must run
-  explicit frame teardown before confirming it. The generated `_poll` function
-  has a completion path but no cancellation entry point; freeing its C frame
-  directly skips Zeo's deferred release code for values live at suspension.
+- The WASI SDK's C thread-local storage identifies each exported frame across
+  callbacks. After a host cancellation request, the adapter keeps the Zeo
+  frame alive until normal completion runs its deferred releases, then calls
+  Component Model `task.cancel` without returning the result. An independent C
+  consumer cancels one of two overlapping exports and verifies that each owned
+  value is released exactly once on Windows and WSL. This follows Zeo's native
+  cooperative cancellation behavior: a task that never finishes can delay
+  cancellation indefinitely.
+- A pending async import currently completes on its own after its enclosing
+  export is cancelled. The adapter then resumes the Zeo frame and releases
+  import state. Prompt cancellation needs to propagate the request to the
+  imported subtask and handle its cancelled terminal outcome.
 - Scalar async imports currently require an active Zeo async export scope.
   Future and stream bindings, partial transfer, terminal errors, stable
   borrowed buffers, and concurrent cancellation remain unimplemented.
@@ -30,8 +29,9 @@ This does **not** complete `zeo-176` or the WASI 0.3 release gate:
   task scope. Repeated one-shot timers are only suitable for cooperative
   suspension, not as an I/O readiness strategy.
 
-Next, add explicit frame teardown and cancellation of outstanding imported
-subtasks, followed by future/stream bindings and two-host concurrent fixtures.
+Next, propagate cancellation to outstanding imported subtasks, expose a
+cooperative cancellation request to Zeo code, and add future/stream bindings
+and two-host concurrent fixtures.
 Keep the command template and HTTP service acceptance gates open until those
 fixtures pass.
 

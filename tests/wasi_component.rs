@@ -323,23 +323,32 @@ fn concurrent_async_exports_cancel_independently() {
     let manifest = std::fs::read_to_string(trial.0.join("package.toml")).unwrap();
     std::fs::write(
         trial.0.join("package.toml"),
-        manifest.replace("wasi:cli/command@0.3.0", "demo:asynctest/hello@0.1.0"),
+        format!(
+            "wasi-sources = ['src/native/counter.c']\n{}",
+            manifest.replace("wasi:cli/command@0.3.0", "demo:asynctest/hello@0.1.0")
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(trial.0.join("src/native")).unwrap();
+    std::fs::write(
+        trial.0.join("src/native/counter.c"),
+        "#include <stdint.h>\n#include <stdlib.h>\nstatic uint32_t drops[2];\nvoid record_drop(uint32_t id) { if (id == 40) ++drops[0]; else if (id == 50) ++drops[1]; else abort(); }\nuint32_t count_drops(uint32_t id) { if (id == 40) return drops[0]; if (id == 50) return drops[1]; abort(); }\n",
     )
     .unwrap();
     std::fs::create_dir_all(trial.0.join("wit")).unwrap();
     std::fs::write(
         trial.0.join("wit/app.wit"),
-        "package demo:asynctest@0.1.0; world hello { export run: async func(value: u32) -> u32; }",
+        "package demo:asynctest@0.1.0; world hello { export run: async func(value: u32) -> u32; export drops: func(value: u32) -> u32; }",
     )
     .unwrap();
-    trial.source("use std; pub async fn run(value: u32) -> u32 { await std.task.suspend(); return value + 2; }");
+    trial.source("use std; extern C fn record_drop(id: u32) -> void; extern C fn count_drops(id: u32) -> u32; resource struct Owned { id: u32 } fn release(value: Owned) -> void { const id = value.id; unsafe { std.ownership.assume_released(move value); record_drop(id); } } pub async fn run(value: u32) -> u32 { const owned = new Owned { id: value }; defer release(move owned); await std.task.suspend(); return value + 2; } pub fn drops(value: u32) -> u32 { unsafe { return count_drops(value); } }");
     let guest = trial.build("iteration");
     let peer = trial.0.join("peer");
     let wit = peer.join("wit");
     let generated = peer.join("generated");
     std::fs::create_dir_all(&wit).unwrap();
     std::fs::create_dir_all(&generated).unwrap();
-    std::fs::write(wit.join("app.wit"), "package demo:asynctest@0.1.0; world consumer { import run: async func(value: u32) -> u32; export check: async func() -> u32; }").unwrap();
+    std::fs::write(wit.join("app.wit"), "package demo:asynctest@0.1.0; world consumer { import run: async func(value: u32) -> u32; import drops: func(value: u32) -> u32; export check: async func() -> u32; }").unwrap();
     let binding = Command::new(&tools.bindgen)
         .arg("c")
         .arg(&wit)
@@ -378,7 +387,7 @@ consumer_callback_code_t exports_consumer_check_callback(consumer_event_t *event
   else abort();
   if (!first_done || !second_done) return CONSUMER_CALLBACK_CODE_WAIT(set);
   consumer_waitable_set_drop(set);
-  exports_consumer_check_return(second_result == 52 ? 42 : 0);
+  exports_consumer_check_return(second_result == 52 && consumer_drops(40) == 1 && consumer_drops(50) == 1 ? 42 : 0);
   return CONSUMER_CALLBACK_CODE_EXIT;
 }
 "#).unwrap();
