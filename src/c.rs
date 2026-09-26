@@ -382,12 +382,19 @@ pub fn emit(
 
 /// Reuse the exact C layout selected for Zeo aggregates in generated component
 /// adapters. The adapter still checks the peer WIT layout before converting.
-pub(crate) fn emit_type_definitions(program: &Program, values: &[Type]) -> Result<String, String> {
+pub(crate) fn emit_type_definitions(
+    program: &Program,
+    values: &[Type],
+    frames: &[usize],
+) -> Result<String, String> {
     let mut features = Features::default();
     for value in values {
         features.observe(*value);
     }
     features.expand(&program.types);
+    features.frames.extend(frames.iter().copied());
+    let task_frames = tasks::frames(program, true);
+    tasks::expand_frames(&mut features, program, &task_frames);
     let mut emitter = Emitter {
         program,
         output: String::new(),
@@ -397,8 +404,10 @@ pub(crate) fn emit_type_definitions(program: &Program, values: &[Type]) -> Resul
         task_state: None,
     };
     emitter
-        .task_definitions(&features, &std::collections::BTreeMap::new())
-        .map_err(|_| "WIT component values cannot contain task frames".to_owned())?;
+        .task_definitions(&features, &task_frames)
+        .map_err(|_| {
+            "recursive WIT component task frames need an explicit indirection".to_owned()
+        })?;
     Ok(emitter.output)
 }
 

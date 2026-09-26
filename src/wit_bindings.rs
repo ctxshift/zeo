@@ -47,6 +47,7 @@ struct Function {
     interface: bool,
     parameters: Vec<String>,
     result: String,
+    asynchronous: bool,
 }
 
 pub(crate) struct Prepared {
@@ -614,14 +615,14 @@ fn functions(
                           c_prefix: &str,
                           interface: bool|
          -> Result<(), String> {
-            if function.kind.is_async() {
+            if function.kind.is_async() && imports {
                 return Err(format!(
                     "WIT function {} needs an async task binding",
                     function.name
                 ));
             }
             let (zeo_name, c_name) = match function.kind {
-                FunctionKind::Freestanding => names(name)?,
+                FunctionKind::Freestanding | FunctionKind::AsyncFreestanding => names(name)?,
                 FunctionKind::Method(id)
                 | FunctionKind::Static(id)
                 | FunctionKind::Constructor(id) => {
@@ -667,6 +668,36 @@ fn functions(
                 .transpose()
                 .map_err(|error| wit_error(resolved, name, error))?
                 .unwrap_or("void".into());
+            if function.kind.is_async()
+                && (interface
+                    || !matches!(function.kind, FunctionKind::AsyncFreestanding)
+                    || parameters.iter().chain([&result_type]).any(|name| {
+                        !matches!(
+                            name.as_str(),
+                            "void"
+                                | "bool"
+                                | "u8"
+                                | "u16"
+                                | "u32"
+                                | "u64"
+                                | "i8"
+                                | "i16"
+                                | "i32"
+                                | "i64"
+                                | "f32"
+                                | "f64"
+                        )
+                    }))
+            {
+                return Err(wit_error(
+                    resolved,
+                    name,
+                    format!(
+                        "async WIT function {} currently requires a freestanding scalar signature",
+                        function.name
+                    ),
+                ));
+            }
             let binder_name = format!(
                 "{}{c_prefix}_{c_name}",
                 if imports { "" } else { "exports_" }
@@ -695,6 +726,7 @@ fn functions(
                 interface,
                 parameters,
                 result: result_type,
+                asynchronous: function.kind.is_async(),
             });
             Ok(())
         };
@@ -2016,6 +2048,63 @@ fn export_bridge(
     source
 }
 
+fn async_scalar_export_bridge(function: &Function, implementation: &check::Function) -> String {
+    let frame = format!("{}_frame", implementation.symbol);
+    let mut source = format!(
+        "extern bool {}_poll({frame} *zeo_frame);\n",
+        implementation.symbol
+    );
+    let state = format!("{}_state", function.binder_name);
+    source.push_str(&format!(
+        "typedef struct {state} {{ struct {state} *next; app_waitable_set_t set; wasip3_subtask_t timer; bool cancelled; {frame} frame; }} {state};\nstatic {state} *{state}_active;\nstatic void {state}_drop({state} *entry) {{ {state} **slot = &{state}_active; while (*slot && *slot != entry) slot = &(*slot)->next; if (!*slot) abort(); *slot = entry->next; free(entry); }}\nstatic app_callback_code_t {state}_wait({state} *entry) {{ entry->set = app_waitable_set_new(); wasip3_subtask_status_t status = monotonic_clock_wait_for(1000000); if (WASIP3_SUBTASK_STATE(status) == WASIP3_SUBTASK_RETURNED) {{ app_waitable_set_drop(entry->set); entry->set = 0; return APP_CALLBACK_CODE_YIELD; }} if (WASIP3_SUBTASK_STATE(status) != WASIP3_SUBTASK_STARTED) abort(); entry->timer = WASIP3_SUBTASK_HANDLE(status); app_waitable_join(entry->timer, entry->set); return APP_CALLBACK_CODE_WAIT(entry->set); }}\n"
+    ));
+    source.push_str(&format!(
+        "app_callback_code_t {}({}) {{\n  {state} *entry = calloc(1, sizeof(*entry)); if (!entry) abort();\n  entry->next = {state}_active; {state}_active = entry;\n  {frame} *zeo_frame = &entry->frame;\n",
+        function.binder_name,
+        function.parameters.iter().enumerate().map(|(index, ty)| format!("{} p{index}", c_type(ty))).collect::<Vec<_>>().join(", ")
+    ));
+    for (index, (id, _)) in implementation.parameters.iter().enumerate() {
+        source.push_str(&format!("  zeo_frame->zeo_v{id} = p{index};\n"));
+    }
+    source.push_str(&format!(
+        "  if (!{}_poll(zeo_frame)) return {state}_wait(entry);\n",
+        implementation.symbol
+    ));
+    if function.result == "void" {
+        source.push_str(&format!("  {}_return();\n", function.binder_name));
+    } else {
+        source.push_str(&format!(
+            "  {}_return(zeo_frame->result);\n",
+            function.binder_name
+        ));
+    }
+    source.push_str(&format!(
+        "  {state}_drop(entry); return APP_CALLBACK_CODE_EXIT;\n}}\n"
+    ));
+    source.push_str(&format!(
+        "app_callback_code_t {}_callback(app_event_t *event) {{\n  {state} *entry = {state}_active;\n  if (event->event == APP_EVENT_SUBTASK) {{ while (entry && entry->timer != event->waitable) entry = entry->next; if (!entry) abort(); app_subtask_drop(entry->timer); app_waitable_set_drop(entry->set); entry->timer = 0; entry->set = 0; if (entry->cancelled) {{ {state}_drop(entry); return APP_CALLBACK_CODE_EXIT; }} }}\n  else if (event->event == APP_EVENT_CANCEL) {{ if (event->waitable) {{ while (entry && entry->timer != event->waitable) entry = entry->next; }} else if (entry && entry->next) abort(); if (!entry) abort(); if (entry->timer) {{ wasip3_subtask_status_t status = wasip3_subtask_cancel(entry->timer); if (WASIP3_SUBTASK_STATE(status) == WASIP3_SUBTASK_STARTED_CANCELLED) {{ entry->cancelled = true; return APP_CALLBACK_CODE_WAIT(entry->set); }} if (WASIP3_SUBTASK_STATE(status) != WASIP3_SUBTASK_RETURNED && WASIP3_SUBTASK_STATE(status) != WASIP3_SUBTASK_RETURNED_CANCELLED) abort(); app_subtask_drop(entry->timer); app_waitable_set_drop(entry->set); }} {state}_drop(entry); return APP_CALLBACK_CODE_EXIT; }}\n  else if (event->event == APP_EVENT_NONE) {{ if (!entry || entry->next || entry->timer) abort(); }}\n  else abort();\n  {frame} *zeo_frame = &entry->frame;\n  if (!{}_poll(zeo_frame)) return {state}_wait(entry);\n",
+        function.binder_name,
+        implementation.symbol
+    ));
+    if function.result == "void" {
+        source.push_str(&format!("  {}_return();\n", function.binder_name));
+    } else {
+        source.push_str(&format!(
+            "  {}_return(zeo_frame->result);\n",
+            function.binder_name
+        ));
+    }
+    source.push_str(&format!(
+        "  {state}_drop(entry); return APP_CALLBACK_CODE_EXIT;\n}}\n"
+    ));
+    source
+        .replace("app_", &format!("{}_", function.c_prefix))
+        .replace(
+            "APP_",
+            &format!("{}_", function.c_prefix.to_ascii_uppercase()),
+        )
+}
+
 fn binding_type_name(program: &check::Program, bindings: &Prepared, ty: check::Type) -> String {
     let mut name = program.types.name(ty);
     for binding in bindings
@@ -2053,6 +2142,13 @@ pub(crate) fn export_adapters(
         .replace('-', "_");
     let mut source =
         format!("#include \"{world_c}.h\"\n#include <string.h>\n#include <stdlib.h>\n");
+    if bindings
+        .exports
+        .iter()
+        .any(|function| function.asynchronous)
+    {
+        source.push_str("#include <wasi/__generated_wasip3.h>\n");
+    }
     source.push_str("typedef struct { uint8_t reserved; } zeo_heap_allocator;\ntypedef struct { uint8_t *data; uintptr_t capacity; bool used; } zeo_fixed_allocator;\ntypedef struct { zeo_fixed_allocator *allocator; uint8_t *data; uintptr_t length; } zeo_buffer;\ntypedef struct { const uint8_t *data; uintptr_t length; } zeo_slice;\n");
     source.push_str(include_str!("runtime/buffer.c"));
     source.push_str(include_str!("runtime/utf8.c"));
@@ -2336,7 +2432,22 @@ pub(crate) fn export_adapters(
         types.insert(name.clone(), definition.key.c_name());
         zeo_values.push(check::Type::Aggregate(definition.key));
     }
-    source.push_str(&c::emit_type_definitions(program, &zeo_values)?);
+    let async_frames = program
+        .functions
+        .iter()
+        .enumerate()
+        .filter_map(|(id, function)| {
+            (function.task.is_some()
+                && function.public
+                && project.sources[function.file].module == project.entry)
+                .then_some(id)
+        })
+        .collect::<Vec<_>>();
+    source.push_str(&c::emit_type_definitions(
+        program,
+        &zeo_values,
+        &async_frames,
+    )?);
     source.push_str(&assertions);
     for resource in bindings
         .resources
@@ -2430,6 +2541,27 @@ pub(crate) fn export_adapters(
             ));
         };
         let function = *function;
+        if export.asynchronous != function.task.is_some() {
+            let (path, contents, offset) = bindings.wit_location(&export.wit_name);
+            return Err(project.sources[function.file].diagnostic(
+                syntax::Diagnostic::new(
+                    function.offset,
+                    format!(
+                        "WIT export `{}` expects a public {}fn {}",
+                        export.wit_name,
+                        if export.asynchronous { "async " } else { "" },
+                        export.zeo_name
+                    ),
+                )
+                .related(diagnostics::Label::new(
+                    Path::new(path),
+                    contents,
+                    offset,
+                    None,
+                    "WIT contract declared here".into(),
+                )),
+            ));
+        }
         let actual = function
             .parameters
             .iter()
@@ -2502,7 +2634,11 @@ pub(crate) fn export_adapters(
                 )),
             ));
         }
-        source.push_str(&export_bridge(bindings, &types, export, &function.symbol));
+        if export.asynchronous {
+            source.push_str(&async_scalar_export_bridge(export, function));
+        } else {
+            source.push_str(&export_bridge(bindings, &types, export, &function.symbol));
+        }
     }
     Ok(source)
 }
