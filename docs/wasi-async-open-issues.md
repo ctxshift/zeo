@@ -8,7 +8,9 @@ the Zeo frame when that subtask reports a terminal event. A cooperative Zeo
 `std.task.suspend()` without a registered subtask uses a one-shot clock wakeup.
 Scalar async imports and exports also work through named WIT interfaces. An
 independent C provider supplies both success and error `result<u32, u32>`
-values after a host wait; concurrent async exports return scalar results too.
+values after a host wait, and receives then returns an owned resource with one
+destructor call after Zeo releases it. Concurrent async exports return scalar
+results too.
 Owned WIT resource parameters survive suspension and release once after either
 normal completion or a host cancellation request.
 An async interface export can also return `result<owned-resource, u32>`;
@@ -27,7 +29,9 @@ This does **not** complete the async bridge or the WASI 0.3 release gate:
   cancellation indefinitely.
 - A cancelled export now requests cancellation of each pending imported
   subtask, waits for its terminal event, then resumes Zeo cleanup. A provider
-  that ignores cancellation can still delay the enclosing task.
+  that ignores cancellation can still delay the enclosing task. A cancelled
+  resource-valued import still needs an explicit outcome instead of exposing
+  an uninitialized result handle (zeo-231).
 - Scalar async imports currently require an active Zeo async export scope.
   A freestanding `future<u32>` import now yields an owned Zeo future; its read
   waits on a host future event and releases the reader after completion.

@@ -743,7 +743,12 @@ fn functions(
                                 .iter()
                                 .find(|resource| resource.name == name.as_str())
                                 .is_some_and(|resource| resource.exported);
-                        !(scalar || scalar_result || owned_export)
+                        let owned_import = imports
+                            && resources
+                                .iter()
+                                .find(|resource| resource.name == name.as_str())
+                                .is_some_and(|resource| !resource.exported);
+                        !(scalar || scalar_result || owned_export || owned_import)
                     }))
             {
                 return Err(wit_error(
@@ -1037,15 +1042,55 @@ fn generated_source(
                 .parameters
                 .iter()
                 .enumerate()
-                .map(|(index, ty)| format!("p{index}: {ty}"))
+                .map(|(index, ty)| {
+                    format!(
+                        "p{index}: {}",
+                        if resources
+                            .iter()
+                            .any(|resource| resource.name == *ty && !resource.exported)
+                        {
+                            "i32"
+                        } else {
+                            ty
+                        }
+                    )
+                })
                 .collect::<Vec<_>>()
                 .join(", ");
+            let owned_parameter = |ty: &str| {
+                resources
+                    .iter()
+                    .any(|resource| resource.name == ty && !resource.exported)
+            };
+            let moved = function.parameters.iter().enumerate().filter(|(_, ty)| owned_parameter(ty)).map(|(index, _)| format!("const h{index} = p{index}.handle; std.ownership.assume_released(move p{index}); ")).collect::<String>();
+            let arguments = function
+                .parameters
+                .iter()
+                .enumerate()
+                .map(|(index, ty)| {
+                    if owned_parameter(ty) {
+                        format!("h{index}")
+                    } else {
+                        format!("p{index}")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let owned_result = owned_parameter(&function.result);
             source.push_str(&format!("extern C fn {}({raw_parameters}) -> RawPointer;\nextern C fn {}_ready(call: RawPointer) -> bool;\nextern C fn {}_release(call: RawPointer) -> {};\n",
-                function.c_name, function.c_name, function.c_name, function.result));
-            source.push_str(&format!("pub async fn {}({parameters}) -> {} {{\n  unsafe {{ const call = {}({}); while !{}_ready(call) {{ await std.task.suspend(); }} {} }}\n}}\n",
-                function.zeo_name, function.result, function.c_name,
-                (0..function.parameters.len()).map(|index| format!("p{index}")).collect::<Vec<_>>().join(", "),
-                function.c_name, if function.result == "void" { format!("{}_release(call); return;", function.c_name) } else { format!("return {}_release(call);", function.c_name) }));
+                function.c_name, function.c_name, function.c_name, if owned_result { "i32" } else { &function.result }));
+            let release = if function.result == "void" {
+                format!("{}_release(call); return;", function.c_name)
+            } else if owned_result {
+                format!(
+                    "const handle = {}_release(call); return new {} {{ handle: handle }};",
+                    function.c_name, function.result
+                )
+            } else {
+                format!("return {}_release(call);", function.c_name)
+            };
+            source.push_str(&format!("pub async fn {}({parameters}) -> {} {{\n  unsafe {{ {moved}const call = {}({arguments}); while !{}_ready(call) {{ await std.task.suspend(); }} {release} }}\n}}\n",
+                function.zeo_name, function.result, function.c_name, function.c_name));
             continue;
         }
         let raw_parameters = function
@@ -2365,11 +2410,38 @@ fn async_scalar_import_bridge(
         .parameters
         .iter()
         .enumerate()
-        .map(|(index, ty)| format!("{} p{index}", c_type(ty)))
+        .map(|(index, ty)| {
+            format!(
+                "{} p{index}",
+                if resource(bindings, ty).is_some() {
+                    "int32_t"
+                } else {
+                    c_type(ty)
+                }
+            )
+        })
         .collect::<Vec<_>>()
         .join(", ");
-    let arguments = (0..function.parameters.len())
-        .map(|index| format!("p{index}"))
+    let native_parameters = function
+        .parameters
+        .iter()
+        .enumerate()
+        .filter_map(|(index, ty)| {
+            resource(bindings, ty)
+                .map(|(resource, _)| format!("{} c{index} = {{p{index}}}; ", resource.import_c))
+        })
+        .collect::<String>();
+    let arguments = function
+        .parameters
+        .iter()
+        .enumerate()
+        .map(|(index, ty)| {
+            if resource(bindings, ty).is_some() {
+                format!("c{index}")
+            } else {
+                format!("p{index}")
+            }
+        })
         .collect::<Vec<_>>()
         .join(", ");
     let native_arguments = if function.result == "void" {
@@ -2379,15 +2451,22 @@ fn async_scalar_import_bridge(
     } else {
         format!("{arguments}, (void *)&call->result")
     };
-    let result = types
-        .get(&function.result)
-        .map(String::as_str)
-        .unwrap_or_else(|| c_type(&function.result));
+    let owned_result = resource(bindings, &function.result).is_some();
+    let result = if owned_result {
+        "int32_t"
+    } else {
+        types
+            .get(&function.result)
+            .map(String::as_str)
+            .unwrap_or_else(|| c_type(&function.result))
+    };
     let mut source = format!(
-        "void *{}({parameters}) {{ zeo_wit_async_call *call = calloc(1, sizeof(*call)); if (!call) abort(); wasip3_subtask_status_t status = {}({native_arguments}); switch (WASIP3_SUBTASK_STATE(status)) {{ case WASIP3_SUBTASK_RETURNED: call->ready = true; call->terminal = WASIP3_SUBTASK_RETURNED; break; case WASIP3_SUBTASK_STARTED: if (!zeo_wit_current_set) abort(); call->handle = WASIP3_SUBTASK_HANDLE(status); call->set = zeo_wit_current_set; app_waitable_join(call->handle, *call->set); call->next = zeo_wit_async_calls; zeo_wit_async_calls = call; break; default: abort(); }} return call; }}\nbool {}_ready(void *raw) {{ zeo_wit_async_call *call = raw; if (!call) abort(); return call->ready; }}\n{result} {}_release(void *raw) {{ zeo_wit_async_call *call = raw; if (!call || !call->ready || (call->terminal != WASIP3_SUBTASK_RETURNED && call->terminal != WASIP3_SUBTASK_RETURNED_CANCELLED)) abort(); zeo_wit_async_call **slot = &zeo_wit_async_calls; while (*slot && *slot != call) slot = &(*slot)->next; if (*slot) *slot = call->next; ",
+        "void *{}({parameters}) {{ zeo_wit_async_call *call = calloc(1, sizeof(*call)); if (!call) abort(); {native_parameters}wasip3_subtask_status_t status = {}({native_arguments}); switch (WASIP3_SUBTASK_STATE(status)) {{ case WASIP3_SUBTASK_RETURNED: call->ready = true; call->terminal = WASIP3_SUBTASK_RETURNED; break; case WASIP3_SUBTASK_STARTED: if (!zeo_wit_current_set) abort(); call->handle = WASIP3_SUBTASK_HANDLE(status); call->set = zeo_wit_current_set; app_waitable_join(call->handle, *call->set); call->next = zeo_wit_async_calls; zeo_wit_async_calls = call; break; default: abort(); }} return call; }}\nbool {}_ready(void *raw) {{ zeo_wit_async_call *call = raw; if (!call) abort(); return call->ready; }}\n{result} {}_release(void *raw) {{ zeo_wit_async_call *call = raw; if (!call || !call->ready || (call->terminal != WASIP3_SUBTASK_RETURNED && call->terminal != WASIP3_SUBTASK_RETURNED_CANCELLED)) abort(); zeo_wit_async_call **slot = &zeo_wit_async_calls; while (*slot && *slot != call) slot = &(*slot)->next; if (*slot) *slot = call->next; ",
         function.c_name, function.binder_name, function.c_name, function.c_name
     );
-    if let Some((_, _)) = result_parts(&function.result) {
+    if let Some((resource, _)) = resource(bindings, &function.result) {
+        source.push_str(&format!("{} value; memcpy(&value, &call->result, sizeof(value)); free(call); return value.__handle; }}\n", resource.import_c));
+    } else if let Some((_, _)) = result_parts(&function.result) {
         let raw = result_c_type(bindings, function, &function.result, false);
         source.push_str(&format!("_Static_assert(sizeof({raw}) <= sizeof(call->result), \"async WIT result storage\"); {raw} value; memcpy(&value, &call->result, sizeof(value)); {result} output = {{0}}; output.tag = value.is_err ? 1 : 0; if (value.is_err) output.payload.v1.f0 = value.val.err; else output.payload.v0.f0 = value.val.ok; free(call); return output; }}\n"));
     } else if function.result == "void" {

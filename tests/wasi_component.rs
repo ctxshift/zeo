@@ -1072,7 +1072,7 @@ fn zeo_async_named_interface_import_resumes_from_independent_component() {
     )
     .unwrap();
     std::fs::create_dir_all(trial.0.join("wit")).unwrap();
-    let package = "package demo:asyncimport@0.1.0; interface math { add: async func(value: u32) -> u32; compute: async func(value: u32) -> result<u32, u32>; }";
+    let package = "package demo:asyncimport@0.1.0; interface math { resource token { constructor(id: u32); read: func() -> u32; } add: async func(value: u32) -> u32; compute: async func(value: u32) -> result<u32, u32>; move-token: async func(token: token) -> token; drops: func() -> u32; }";
     std::fs::write(
         trial.0.join("wit/app.wit"),
         format!(
@@ -1080,7 +1080,7 @@ fn zeo_async_named_interface_import_resumes_from_independent_component() {
         ),
     )
     .unwrap();
-    trial.source("use std; use wit; pub async fn run(value: u32) -> u32 { const sum = await wit.math_add(value); match await wit.math_compute(50) { Result.Err(code) => { if code != 7 { return 0; } } Result.Ok(_) => { return 0; } } match await wit.math_compute(value) { Result.Ok(answer) => { return sum + answer - value; } Result.Err(_) => { return 0; } } }");
+    trial.source("use std; use wit; pub async fn run(value: u32) -> u32 { const sum = await wit.math_add(value); match await wit.math_compute(50) { Result.Err(code) => { if code != 7 { return 0; } } Result.Ok(_) => { return 0; } } const token = wit.math_token_new(11); const returned = await wit.math_move_token(move token); const correct = wit.math_token_read(&returned) == 11; wit.math_token_drop(move returned); if !correct || wit.math_drops() != 1 { return 0; } match await wit.math_compute(value) { Result.Ok(answer) => { return sum + answer - value; } Result.Err(_) => { return 0; } } }");
     let artifact = trial.build("iteration");
     let peer = trial.0.join("peer");
     let generated = peer.join("generated");
@@ -1153,6 +1153,40 @@ provider_callback_code_t exports_demo_asyncimport_math_compute_callback(provider
   provider_subtask_drop(timer);
   provider_waitable_set_drop(set);
   exports_demo_asyncimport_math_compute_return(computed);
+  return PROVIDER_CALLBACK_CODE_EXIT;
+}
+struct exports_demo_asyncimport_math_token_t { uint32_t id; };
+static uint32_t drop_count;
+static exports_demo_asyncimport_math_own_token_t pending_token;
+exports_demo_asyncimport_math_own_token_t exports_demo_asyncimport_math_constructor_token(uint32_t id) {
+  exports_demo_asyncimport_math_token_t *token = malloc(sizeof(*token));
+  if (!token) abort();
+  token->id = id;
+  return exports_demo_asyncimport_math_token_new(token);
+}
+uint32_t exports_demo_asyncimport_math_method_token_read(exports_demo_asyncimport_math_borrow_token_t token) { return token->id; }
+uint32_t exports_demo_asyncimport_math_drops(void) { return drop_count; }
+void exports_demo_asyncimport_math_token_destructor(exports_demo_asyncimport_math_token_t *token) { ++drop_count; free(token); }
+provider_callback_code_t exports_demo_asyncimport_math_move_token(exports_demo_asyncimport_math_own_token_t token) {
+  if (exports_demo_asyncimport_math_token_rep(token)->id != 11) abort();
+  pending_token = token;
+  set = provider_waitable_set_new();
+  wasip3_subtask_status_t status = monotonic_clock_wait_for(1000000);
+  if (WASIP3_SUBTASK_STATE(status) == WASIP3_SUBTASK_RETURNED) {
+    provider_waitable_set_drop(set);
+    exports_demo_asyncimport_math_move_token_return(pending_token);
+    return PROVIDER_CALLBACK_CODE_EXIT;
+  }
+  if (WASIP3_SUBTASK_STATE(status) != WASIP3_SUBTASK_STARTED) abort();
+  timer = WASIP3_SUBTASK_HANDLE(status);
+  provider_waitable_join(timer, set);
+  return PROVIDER_CALLBACK_CODE_WAIT(set);
+}
+provider_callback_code_t exports_demo_asyncimport_math_move_token_callback(provider_event_t *event) {
+  if (event->event != PROVIDER_EVENT_SUBTASK || event->waitable != timer) abort();
+  provider_subtask_drop(timer);
+  provider_waitable_set_drop(set);
+  exports_demo_asyncimport_math_move_token_return(pending_token);
   return PROVIDER_CALLBACK_CODE_EXIT;
 }
 "#,
