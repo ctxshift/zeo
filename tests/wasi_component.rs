@@ -1839,24 +1839,40 @@ async fn trigger() -> Result<u32, u32> { return Result.Ok(wit.trigger()); }
 async fn trigger_terminal() -> Result<u32, u32> { return Result.Ok(wit.trigger_terminal()); }
 pub async fn run() -> u32 {
     var storage: [u8; 8] = [0; 8];
+    var storage_b: [u8; 8] = [0; 8];
     var allocator = std.mem.fixed(&mut storage);
+    var allocator_b = std.mem.fixed(&mut storage_b);
     defer std.mem.end(move allocator);
+    defer std.mem.end(move allocator_b);
     var buffer = std.mem.allocate_or_panic(&mut allocator, 8, 0);
+    var buffer_b = std.mem.allocate_or_panic(&mut allocator_b, 8, 0);
     defer std.mem.release(move buffer);
+    defer std.mem.release(move buffer_b);
     const stream = wit.source();
+    const stream_b = wit.source();
     defer wit.stream_u8_drop(move stream);
+    defer wit.stream_u8_drop(move stream_b);
     const cancel = std.cancel.source();
-    const outcomes = await std.task.scoped(wit.stream_u8_read(&stream, std.mem.slice_mut(&mut buffer)), trigger(), &cancel);
+    const outcomes = await std.task.scoped(wit.stream_u8_read(&stream, std.mem.slice_mut(&mut buffer)), wit.stream_u8_read(&stream_b, std.mem.slice_mut(&mut buffer_b)), trigger(), &cancel);
     var valid = true;
     match outcomes.0 {
         Result.Ok(part) => { if part.count != 4 || part.eof { valid = false; } }
         Result.Err(_) => { valid = false; }
     }
-    match outcomes.1 { Result.Ok(sent) => { if sent != 1 { valid = false; } } Result.Err(_) => { valid = false; } }
+    match outcomes.1 {
+        Result.Ok(part) => { if part.count != 3 || part.eof { valid = false; } }
+        Result.Err(_) => { valid = false; }
+    }
+    match outcomes.2 { Result.Ok(sent) => { if sent != 1 { valid = false; } } Result.Err(_) => { valid = false; } }
     if !valid { return 0; }
     { const bytes = std.mem.slice(&buffer); if bytes[0] != 1 || bytes[1] != 2 || bytes[2] != 3 || bytes[3] != 4 { return 0; } }
+    { const bytes = std.mem.slice(&buffer_b); if bytes[0] != 5 || bytes[1] != 6 || bytes[2] != 7 { return 0; } }
     if wit.finish() != 1 { return 0; }
     match await wit.stream_u8_read(&stream, std.mem.slice_mut(&mut buffer)) {
+        Result.Ok(part) => { if !part.eof || part.count != 0 { return 0; } }
+        Result.Err(_) => { return 0; }
+    }
+    match await wit.stream_u8_read(&stream_b, std.mem.slice_mut(&mut buffer_b)) {
         Result.Ok(part) => { if !part.eof || part.count != 0 { return 0; } }
         Result.Err(_) => { return 0; }
     }
@@ -1897,24 +1913,33 @@ pub async fn run() -> u32 {
         peer.join("provider.c"),
         r#"#include "provider.h"
 #include <stdlib.h>
-static provider_stream_u8_writer_t writer;
+static provider_stream_u8_writer_t writer[2];
 static provider_future_result_u32_u32_writer_t terminal_writer;
 static uint8_t bytes[4] = { 1, 2, 3, 4 };
+static uint8_t bytes_b[3] = { 5, 6, 7 };
 static bool writing;
+static uint32_t sources;
 provider_stream_u8_t exports_provider_source(void) {
-  return provider_stream_u8_new(&writer);
+  if (sources >= 2) abort();
+  return provider_stream_u8_new(&writer[sources++]);
 }
 uint32_t exports_provider_trigger(void) {
-  provider_waitable_status_t status = provider_stream_u8_write(writer, bytes, 4);
+  if (sources != 2) abort();
+  provider_waitable_status_t status = provider_stream_u8_write(writer[0], bytes, 4);
   if (status == PROVIDER_WAITABLE_STATUS_BLOCKED ||
       PROVIDER_WAITABLE_STATE(status) != PROVIDER_WAITABLE_COMPLETED ||
       PROVIDER_WAITABLE_COUNT(status) != 4) abort();
+  status = provider_stream_u8_write(writer[1], bytes_b, 3);
+  if (status == PROVIDER_WAITABLE_STATUS_BLOCKED ||
+      PROVIDER_WAITABLE_STATE(status) != PROVIDER_WAITABLE_COMPLETED ||
+      PROVIDER_WAITABLE_COUNT(status) != 3) abort();
   writing = true;
   return 1;
 }
 uint32_t exports_provider_finish(void) {
   if (!writing) abort();
-  provider_stream_u8_drop_writable(writer);
+  provider_stream_u8_drop_writable(writer[0]);
+  provider_stream_u8_drop_writable(writer[1]);
   writing = false;
   return 1;
 }

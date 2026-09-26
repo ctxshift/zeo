@@ -52,7 +52,9 @@ This does **not** complete the async bridge or the WASI 0.3 release gate:
   stream read is pending; the generated adapter cancels the read and runs Zeo
   cleanup on both hosts. A separate `future<result<u32, u32>>` carries a
   terminal error after the byte stream reaches EOF in an independent C fixture.
-  More future value shapes and concurrent stream fixtures remain unfinished.
+  Two byte streams now read concurrently with separate borrowed buffers and
+  partial counts, then both reach EOF in the independent C fixture. More
+  future value shapes remain unfinished.
 - The stdlib WASI reactor registers timers with the export's host waitable set
   and uses its own set for command components. The adapter can dispatch stream
   and future waitable events and forward host cancellation to a native backend;
