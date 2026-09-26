@@ -448,12 +448,21 @@ fn zeo_async_import_resumes_from_independent_component_waitable() {
     let manifest = std::fs::read_to_string(trial.0.join("package.toml")).unwrap();
     std::fs::write(
         trial.0.join("package.toml"),
-        manifest.replace("wasi:cli/command@0.3.0", "demo:asyncimport/hello@0.1.0"),
+        format!(
+            "wasi-sources = ['src/native/counter.c']\n{}",
+            manifest.replace("wasi:cli/command@0.3.0", "demo:asyncimport/hello@0.1.0")
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(trial.0.join("src/native")).unwrap();
+    std::fs::write(
+        trial.0.join("src/native/counter.c"),
+        "#include <stdint.h>\n#include <stdlib.h>\nstatic uint32_t counts[2];\nvoid record_drop(uint32_t id) { if (id == 40) ++counts[0]; else if (id == 50) ++counts[1]; else abort(); }\nuint32_t count_drops(uint32_t id) { if (id == 40) return counts[0]; if (id == 50) return counts[1]; abort(); }\n",
     )
     .unwrap();
     std::fs::create_dir_all(trial.0.join("wit")).unwrap();
-    std::fs::write(trial.0.join("wit/app.wit"), "package demo:asyncimport@0.1.0; world hello { import add: async func(value: u32) -> u32; export run: async func(value: u32) -> u32; }").unwrap();
-    trial.source("use wit; pub async fn run(value: u32) -> u32 { const added = await wit.add(value); return added + 1; }");
+    std::fs::write(trial.0.join("wit/app.wit"), "package demo:asyncimport@0.1.0; world hello { import add: async func(value: u32) -> u32; export run: async func(value: u32) -> u32; export drops: func(value: u32) -> u32; }").unwrap();
+    trial.source("use std; use wit; extern C fn record_drop(id: u32) -> void; extern C fn count_drops(id: u32) -> u32; resource struct Owned { id: u32 } fn release(value: Owned) -> void { const id = value.id; unsafe { std.ownership.assume_released(move value); record_drop(id); } } pub async fn run(value: u32) -> u32 { const owned = new Owned { id: value }; defer release(move owned); const added = await wit.add(value); return added + 1; } pub fn drops(value: u32) -> u32 { unsafe { return count_drops(value); } }");
     let artifact = trial.build("iteration");
 
     let peer = trial.0.join("peer");
@@ -493,7 +502,7 @@ fn zeo_async_import_resumes_from_independent_component_waitable() {
         String::from_utf8_lossy(&compiled.stderr)
     );
     let composed = trial.0.join("composed.wasm");
-    let plugged = Command::new(composer)
+    let plugged = Command::new(&composer)
         .arg("plug")
         .arg(&artifact)
         .arg("--plug")
@@ -518,6 +527,115 @@ fn zeo_async_import_resumes_from_independent_component_waitable() {
         String::from_utf8_lossy(&run.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42");
+
+    let consumer = trial.0.join("consumer");
+    let consumer_wit = consumer.join("wit");
+    let consumer_generated = consumer.join("generated");
+    std::fs::create_dir_all(&consumer_wit).unwrap();
+    std::fs::create_dir_all(&consumer_generated).unwrap();
+    std::fs::write(consumer_wit.join("app.wit"), "package demo:asyncimport@0.1.0; world consumer { import run: async func(value: u32) -> u32; import drops: func(value: u32) -> u32; export check: async func() -> u32; }").unwrap();
+    let binding = Command::new(&tools.bindgen)
+        .arg("c")
+        .arg(&consumer_wit)
+        .args(["--world", "consumer", "--out-dir"])
+        .arg(&consumer_generated)
+        .output()
+        .unwrap();
+    assert!(
+        binding.status.success(),
+        "{}",
+        String::from_utf8_lossy(&binding.stderr)
+    );
+    std::fs::write(
+        consumer.join("consumer.c"),
+        r#"#include "consumer.h"
+#include <stdlib.h>
+static consumer_waitable_set_t set;
+static consumer_subtask_t task;
+static uint32_t result;
+consumer_callback_code_t exports_consumer_check(void) {
+  consumer_subtask_status_t status = consumer_run(50, &result);
+  if (CONSUMER_SUBTASK_STATE(status) != CONSUMER_SUBTASK_STARTED) abort();
+  task = CONSUMER_SUBTASK_HANDLE(status);
+  status = consumer_subtask_cancel(task);
+  if (CONSUMER_SUBTASK_STATE(status) == CONSUMER_SUBTASK_RETURNED_CANCELLED) {
+    consumer_subtask_drop(task);
+    exports_consumer_check_return(consumer_drops(40) == 0 && consumer_drops(50) == 1 ? 42 : 0);
+    return CONSUMER_CALLBACK_CODE_EXIT;
+  }
+  if (CONSUMER_SUBTASK_STATE(status) != CONSUMER_SUBTASK_STARTED_CANCELLED) abort();
+  set = consumer_waitable_set_new();
+  consumer_waitable_join(task, set);
+  return CONSUMER_CALLBACK_CODE_WAIT(set);
+}
+consumer_callback_code_t exports_consumer_check_callback(consumer_event_t *event) {
+  if (event->event != CONSUMER_EVENT_SUBTASK || event->waitable != task) abort();
+  consumer_subtask_drop(task);
+  consumer_waitable_set_drop(set);
+  exports_consumer_check_return(consumer_drops(40) == 0 && consumer_drops(50) == 1 ? 42 : 0);
+  return CONSUMER_CALLBACK_CODE_EXIT;
+}
+"#,
+    )
+    .unwrap();
+    let consumer_component = consumer.join("consumer.wasm");
+    let compiled = Command::new(&tools.sdk)
+        .args(["--target=wasm32-wasip3", "-mexec-model=reactor"])
+        .arg("-I")
+        .arg(&consumer_generated)
+        .arg(consumer.join("consumer.c"))
+        .arg(consumer_generated.join("consumer.c"))
+        .arg(consumer_generated.join("consumer_component_type.o"))
+        .arg("-o")
+        .arg(&consumer_component)
+        .output()
+        .unwrap();
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let with_consumer = trial.0.join("with-consumer.wasm");
+    let plugged = Command::new(&composer)
+        .arg("plug")
+        .arg(&consumer_component)
+        .arg("--plug")
+        .arg(&artifact)
+        .arg("-o")
+        .arg(&with_consumer)
+        .output()
+        .unwrap();
+    assert!(
+        plugged.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plugged.stderr)
+    );
+    let completed = trial.0.join("completed.wasm");
+    let plugged = Command::new(&composer)
+        .arg("plug")
+        .arg(&with_consumer)
+        .arg("--plug")
+        .arg(&peer_component)
+        .arg("-o")
+        .arg(&completed)
+        .output()
+        .unwrap();
+    assert!(
+        plugged.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plugged.stderr)
+    );
+    let checked = Command::new(&tools.runtime)
+        .args(["run", "--invoke", "check()"])
+        .arg(&completed)
+        .output()
+        .unwrap();
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&checked.stdout).trim(), "42");
 }
 
 #[test]
