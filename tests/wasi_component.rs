@@ -2929,6 +2929,40 @@ fn custom_wit_world_is_resolved_before_component_linking() {
 }
 
 #[test]
+fn custom_world_can_import_wasi_filesystem_without_zeo_bindings() {
+    let Some(tools) = installed_tools() else {
+        return;
+    };
+    let trial = Trial::new();
+    let manifest = trial.0.join("package.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        text.replace("wasi:cli/command@0.3.0", "demo:filesystem/hello@0.1.0"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(trial.0.join("wit")).unwrap();
+    std::fs::write(
+        trial.0.join("wit/api.wit"),
+        "package demo:filesystem@0.1.0; world hello { import wasi:filesystem/preopens@0.3.0; export run: async func() -> u32; }",
+    )
+    .unwrap();
+    trial.source("pub async fn run() -> u32 { return 42; }");
+    let artifact = trial.build("iteration");
+    let run = Command::new(&tools.runtime)
+        .args(["run", "--invoke", "run()"])
+        .arg(&artifact)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42");
+}
+
+#[test]
 fn custom_wit_scalar_import_and_export_generate_a_valid_component() {
     let Some(tools) = installed_tools() else {
         return;

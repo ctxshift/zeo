@@ -178,6 +178,20 @@ fn owner_names(
     }
 }
 
+fn wasi_import(resolved: &wit::Resolved, item: &WorldItem) -> bool {
+    let interface = match item {
+        WorldItem::Interface { id, .. } => Some(*id),
+        WorldItem::Type { id, .. } => match resolved.resolve.types[*id].owner {
+            TypeOwner::Interface(id) => Some(id),
+            _ => None,
+        },
+        WorldItem::Function(_) => None,
+    };
+    interface
+        .and_then(|id| resolved.resolve.interfaces[id].package)
+        .is_some_and(|id| resolved.resolve.packages[id].name.namespace == "wasi")
+}
+
 fn record_contains_resource(
     resolved: &wit::Resolved,
     id: wit_parser::TypeId,
@@ -290,7 +304,12 @@ fn record_binding(
 fn records(resolved: &wit::Resolved, resources: &[Resource]) -> Result<Vec<Record>, String> {
     let world = &resolved.resolve.worlds[resolved.world_id];
     let mut records = Vec::new();
-    for item in world.imports.values().chain(world.exports.values()) {
+    for item in world
+        .imports
+        .values()
+        .filter(|item| !wasi_import(resolved, item))
+        .chain(world.exports.values())
+    {
         let types: Vec<_> = match item {
             WorldItem::Interface { id, .. } => resolved.resolve.interfaces[*id]
                 .types
@@ -363,7 +382,12 @@ fn variant_binding(
 fn variants(resolved: &wit::Resolved, resources: &[Resource]) -> Result<Vec<Variant>, String> {
     let world = &resolved.resolve.worlds[resolved.world_id];
     let mut variants = Vec::new();
-    for item in world.imports.values().chain(world.exports.values()) {
+    for item in world
+        .imports
+        .values()
+        .filter(|item| !wasi_import(resolved, item))
+        .chain(world.exports.values())
+    {
         let types: Vec<_> = match item {
             WorldItem::Interface { id, .. } => resolved.resolve.interfaces[*id]
                 .types
@@ -400,6 +424,7 @@ fn resources(resolved: &wit::Resolved) -> Result<Vec<Resource>, String> {
     for (exported, item) in world
         .imports
         .values()
+        .filter(|item| !wasi_import(resolved, item))
         .map(|item| (false, item))
         .chain(world.exports.values().map(|item| (true, item)))
     {
@@ -428,13 +453,16 @@ fn resources(resolved: &wit::Resolved) -> Result<Vec<Resource>, String> {
                 prefix
             };
             let stem = format!("{prefix}_{}", names(name)?.1);
-            if result
+            if let Some(previous) = result
                 .iter()
-                .any(|resource: &Resource| resource.wit_id == id)
+                .find(|resource: &&Resource| resource.wit_id == id)
             {
-                return Err(format!(
-                    "WIT resource {name} cannot be both imported and exported"
-                ));
+                if previous.exported != exported {
+                    return Err(format!(
+                        "WIT resource {name} cannot be both imported and exported"
+                    ));
+                }
+                continue;
             }
             result.push(Resource {
                 name: format!("{}{}", pascal(&owner)?, pascal(name)?),
@@ -636,6 +664,9 @@ fn functions(
     };
     let mut result = Vec::new();
     for (key, item) in items {
+        if imports && wasi_import(resolved, item) {
+            continue;
+        }
         let mut append = |name: &str,
                           function: &wit_parser::Function,
                           zeo_prefix: &str,
