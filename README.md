@@ -471,15 +471,16 @@ nested record fields, use `VectorStorage<T>` and explicitly copy elements at
 the component boundary. The initial 0.3.1 map binding accepts
 `map<u32, u32>` as `VectorStorage<wit.WitMapU32U32Entry>` and rejects duplicate
 keys at the generated C boundary. Zeo and independent C components using this
-map compile and validate on Windows and WSL, but WAC 0.10.1 cannot yet compose
-map-bearing components. Other map key/value types and the full 0.3.1
-interoperability gate remain open. Unsupported combinations report their WIT
-source.
+map compose and run with independent C producer and consumer components on
+Windows and WSL using the [pinned WAC map patch](docs/wac-map-tooling.md) and
+Wasmtime's `component-model-map` feature. Other map key/value types and the
+default 0.3.1 project template remain open. Unsupported combinations report
+their WIT source.
 Plain-named interface imports and exports use their WIT labels as Zeo function
 prefixes, so `import one: store` exposes `wit.one_get(...)`. The generated
 component retains the interface's `implements` identity and any `@external-id`
-annotation. Two distinct labels for the same interface compile and validate
-on Windows and WSL.
+annotation. Two distinct labels for the same interface compose and run with
+independent C peers on Windows and WSL.
 For `world hello { import add: func(a: s32, b: s32) ->
 s32; export run: func(value: s32) -> s32; }`, write:
 
@@ -497,8 +498,10 @@ locations. An imported `math` interface with `record pair` generates
 implements an exported `math` interface function. Generated variants map to
 Zeo enums; options and results use Zeo's `Option` and `Result` types. The C
 adapters convert cases explicitly and trap on invalid Zeo discriminants.
-Nested lists, `list<char>`, lists of variants or resources, resources, and
-async WIT functions are still pending.
+Nested lists, `list<char>`, lists of variants or resources, and async
+future/stream values are still pending. Owned and borrowed WIT resource
+handles and scalar async WIT functions have independent C peer coverage;
+see [remaining async work](docs/wasi-async-open-issues.md).
 
 All profiles run the same compile-time semantic checks. Optimizations alone do
 not disable runtime safety checks. Set `runtime-checks = false` in any profile,
