@@ -7,7 +7,7 @@ round trips pass on Windows x64 and WSL Linux x64. An export returns
 the Zeo frame when that subtask reports a terminal event. A cooperative Zeo
 `std.task.suspend()` without a registered subtask uses a one-shot clock wakeup.
 
-This does **not** complete `zeo-176` or the WASI 0.3 release gate:
+This does **not** complete the async bridge or the WASI 0.3 release gate:
 
 - The WASI SDK's C thread-local storage identifies each exported frame across
   callbacks. After a host cancellation request, the adapter keeps the Zeo
@@ -17,22 +17,19 @@ This does **not** complete `zeo-176` or the WASI 0.3 release gate:
   value is released exactly once on Windows and WSL. This follows Zeo's native
   cooperative cancellation behavior: a task that never finishes can delay
   cancellation indefinitely.
-- A pending async import currently completes on its own after its enclosing
-  export is cancelled. The adapter then resumes the Zeo frame and releases
-  import state. Prompt cancellation needs to propagate the request to the
-  imported subtask and handle its cancelled terminal outcome.
+- A cancelled export now requests cancellation of each pending imported
+  subtask, waits for its terminal event, then resumes Zeo cleanup. A provider
+  that ignores cancellation can still delay the enclosing task.
 - Scalar async imports currently require an active Zeo async export scope.
   Future and stream bindings, partial transfer, terminal errors, stable
   borrowed buffers, and concurrent cancellation remain unimplemented.
-- The stdlib WASI reactor still owns a separate waitable set. Its timers and
-  sockets need to use the component adapter's native subtask registration hook
-  so host callbacks resume the exported task scope. A C subtask fixture proves
-  that hook on both hosts. Repeated one-shot timers are only suitable for
-  cooperative suspension, not as an I/O readiness strategy.
+- The stdlib WASI reactor registers timers with the export's host waitable set
+  and uses its own set for command components. Socket and file stream events
+  still need direct host registration. Repeated one-shot timers are only
+  suitable for cooperative suspension, not as an I/O readiness strategy.
 
-Next, propagate cancellation to outstanding imported subtasks, expose a
-cooperative cancellation request to Zeo code, and add future/stream bindings
-and two-host concurrent fixtures.
+Next, expose a cooperative cancellation request to Zeo code and add
+future/stream bindings and two-host concurrent fixtures.
 Keep the command template and HTTP service acceptance gates open until those
 fixtures pass.
 
