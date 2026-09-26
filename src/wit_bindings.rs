@@ -93,7 +93,14 @@ fn names(name: &str) -> Result<(String, String), String> {
 
 fn wit_error(resolved: &wit::Resolved, name: &str, error: String) -> String {
     for (path, contents) in &resolved.source_files {
-        if let Some(offset) = contents.find(&format!("{name}:")) {
+        if let Some(offset) = [
+            format!("{name}:"),
+            format!("record {name}"),
+            format!("variant {name}"),
+        ]
+        .iter()
+        .find_map(|needle| contents.find(needle))
+        {
             let before = &contents[..offset];
             let line = before.bytes().filter(|byte| *byte == b'\n').count() + 1;
             let column = before.rsplit('\n').next().unwrap().chars().count() + 1;
@@ -170,6 +177,33 @@ fn owner_names(
     }
 }
 
+fn record_contains_resource(
+    resolved: &wit::Resolved,
+    id: wit_parser::TypeId,
+    seen: &mut std::collections::BTreeSet<wit_parser::TypeId>,
+) -> Result<bool, String> {
+    let id = canonical_type(resolved, id)?;
+    if !seen.insert(id) {
+        return Ok(false);
+    }
+    let TypeDefKind::Record(record) = &resolved.resolve.types[id].kind else {
+        return Ok(false);
+    };
+    for field in &record.fields {
+        if let Type::Id(field_id) = field.ty {
+            let field_id = canonical_type(resolved, field_id)?;
+            if matches!(
+                resolved.resolve.types[field_id].kind,
+                TypeDefKind::Resource | TypeDefKind::Handle(_)
+            ) || record_contains_resource(resolved, field_id, seen)?
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 fn record_field_type(
     resolved: &wit::Resolved,
     ty: Type,
@@ -196,6 +230,11 @@ fn record_field_type(
             return Ok(resource.name.clone());
         }
         if matches!(resolved.resolve.types[id].kind, TypeDefKind::Record(_)) {
+            if record_contains_resource(resolved, id, &mut std::collections::BTreeSet::new())? {
+                return Err(
+                    "nested WIT resource records need a generated ownership adapter".into(),
+                );
+            }
             let name = resolved.resolve.types[id]
                 .name
                 .as_deref()

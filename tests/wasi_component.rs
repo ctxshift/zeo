@@ -1652,6 +1652,31 @@ fn unsupported_nested_wit_shape_points_to_source() {
     let message = String::from_utf8_lossy(&check.stderr);
     assert!(message.contains("api.wit:1:"), "{message}");
     assert!(message.contains("WIT lists currently require"), "{message}");
+
+    std::fs::write(trial.0.join("wit/api.wit"), "package demo:nested@0.1.0; interface shapes { resource file; record inner { file: file } record outer { inner: inner } consume: func(value: outer); } world app { import shapes; }").unwrap();
+    let nested_owner = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&trial.0)
+        .args(["check", "package.toml", "--target", "app"])
+        .output()
+        .unwrap();
+    assert!(!nested_owner.status.success());
+    let message = String::from_utf8_lossy(&nested_owner.stderr);
+    assert!(message.contains("api.wit:1:"), "{message}");
+    assert!(message.contains("nested WIT resource records"), "{message}");
+
+    std::fs::write(trial.0.join("wit/api.wit"), "package demo:nested@0.1.0; interface shapes { resource file; record holder { file: borrow<file> } consume: func(value: holder); } world app { import shapes; }").unwrap();
+    let borrowed_field = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&trial.0)
+        .args(["check", "package.toml", "--target", "app"])
+        .output()
+        .unwrap();
+    assert!(!borrowed_field.status.success());
+    let message = String::from_utf8_lossy(&borrowed_field.stderr);
+    assert!(message.contains("api.wit:1:"), "{message}");
+    assert!(
+        message.contains("borrowed WIT resource fields"),
+        "{message}"
+    );
 }
 
 #[test]
