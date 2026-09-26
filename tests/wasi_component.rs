@@ -312,6 +312,122 @@ fn zeo_async_scalar_export_uses_host_callback() {
 }
 
 #[test]
+fn concurrent_async_exports_cancel_independently() {
+    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+        return;
+    };
+    let Some(tools) = installed_tools() else {
+        return;
+    };
+    let trial = Trial::new();
+    let manifest = std::fs::read_to_string(trial.0.join("package.toml")).unwrap();
+    std::fs::write(
+        trial.0.join("package.toml"),
+        manifest.replace("wasi:cli/command@0.3.0", "demo:asynctest/hello@0.1.0"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(trial.0.join("wit")).unwrap();
+    std::fs::write(
+        trial.0.join("wit/app.wit"),
+        "package demo:asynctest@0.1.0; world hello { export run: async func(value: u32) -> u32; }",
+    )
+    .unwrap();
+    trial.source("use std; pub async fn run(value: u32) -> u32 { await std.task.suspend(); return value + 2; }");
+    let guest = trial.build("iteration");
+    let peer = trial.0.join("peer");
+    let wit = peer.join("wit");
+    let generated = peer.join("generated");
+    std::fs::create_dir_all(&wit).unwrap();
+    std::fs::create_dir_all(&generated).unwrap();
+    std::fs::write(wit.join("app.wit"), "package demo:asynctest@0.1.0; world consumer { import run: async func(value: u32) -> u32; export check: async func() -> u32; }").unwrap();
+    let binding = Command::new(&tools.bindgen)
+        .arg("c")
+        .arg(&wit)
+        .args(["--world", "consumer", "--out-dir"])
+        .arg(&generated)
+        .output()
+        .unwrap();
+    assert!(
+        binding.status.success(),
+        "{}",
+        String::from_utf8_lossy(&binding.stderr)
+    );
+    std::fs::write(peer.join("consumer.c"), r#"#include "consumer.h"
+#include <stdlib.h>
+static consumer_waitable_set_t set;
+static consumer_subtask_t first, second;
+static uint32_t first_result, second_result;
+static bool first_done, second_done;
+consumer_callback_code_t exports_consumer_check(void) {
+  consumer_subtask_status_t a = consumer_run(40, &first_result);
+  consumer_subtask_status_t b = consumer_run(50, &second_result);
+  if (CONSUMER_SUBTASK_STATE(a) != CONSUMER_SUBTASK_STARTED || CONSUMER_SUBTASK_STATE(b) != CONSUMER_SUBTASK_STARTED) abort();
+  first = CONSUMER_SUBTASK_HANDLE(a); second = CONSUMER_SUBTASK_HANDLE(b);
+  set = consumer_waitable_set_new();
+  a = consumer_subtask_cancel(first);
+  if (CONSUMER_SUBTASK_STATE(a) == CONSUMER_SUBTASK_RETURNED_CANCELLED) { consumer_subtask_drop(first); first_done = true; }
+  else if (CONSUMER_SUBTASK_STATE(a) == CONSUMER_SUBTASK_STARTED_CANCELLED) consumer_waitable_join(first, set);
+  else abort();
+  consumer_waitable_join(second, set);
+  return CONSUMER_CALLBACK_CODE_WAIT(set);
+}
+consumer_callback_code_t exports_consumer_check_callback(consumer_event_t *event) {
+  if (event->event != CONSUMER_EVENT_SUBTASK) abort();
+  if (event->waitable == first) { if (first_done) abort(); first_done = true; consumer_subtask_drop(first); }
+  else if (event->waitable == second) { if (second_done) abort(); second_done = true; consumer_subtask_drop(second); }
+  else abort();
+  if (!first_done || !second_done) return CONSUMER_CALLBACK_CODE_WAIT(set);
+  consumer_waitable_set_drop(set);
+  exports_consumer_check_return(second_result == 52 ? 42 : 0);
+  return CONSUMER_CALLBACK_CODE_EXIT;
+}
+"#).unwrap();
+    let peer_component = peer.join("consumer.wasm");
+    let compiled = Command::new(&tools.sdk)
+        .args(["--target=wasm32-wasip3", "-mexec-model=reactor"])
+        .arg("-I")
+        .arg(&generated)
+        .arg(peer.join("consumer.c"))
+        .arg(generated.join("consumer.c"))
+        .arg(generated.join("consumer_component_type.o"))
+        .arg("-o")
+        .arg(&peer_component)
+        .output()
+        .unwrap();
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let composed = trial.0.join("composed.wasm");
+    let plugged = Command::new(composer)
+        .arg("plug")
+        .arg(&peer_component)
+        .arg("--plug")
+        .arg(&guest)
+        .arg("-o")
+        .arg(&composed)
+        .output()
+        .unwrap();
+    assert!(
+        plugged.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plugged.stderr)
+    );
+    let checked = Command::new(&tools.runtime)
+        .args(["run", "--invoke", "check()"])
+        .arg(&composed)
+        .output()
+        .unwrap();
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&checked.stdout).trim(), "42");
+}
+
+#[test]
 fn zeo_async_import_resumes_from_independent_component_waitable() {
     let Some(composer) = std::env::var_os("ZEO_WAC") else {
         return;
