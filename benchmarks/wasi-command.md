@@ -1,4 +1,4 @@
-# WASI 0.3.0 command comparison
+# WASI command comparison
 
 Run `mise run bench -- --wasi-command --output NEW_DIRECTORY --notes DESCRIPTION`
 from an ordinary shell. The task builds the release Zeo compiler and configures
@@ -8,6 +8,33 @@ the same line, return an error on failed console output, validate as components,
 and export `wasi:cli/run@0.3.0`. The C source uses the same pinned wasi-sdk,
 `-O1` for iteration and `-Oz` for shipping. No package download, tool setup,
 or Rust compiler build is included in build timings.
+Add `--version 0.3.1` to compare exact 0.3.1 commands. For that version the
+harness applies the same hash-checked SDK 34 startup-object patch as Zeo to the
+C baseline; neither build modifies the installed SDK. Each report includes
+the selected world, exact compiler/tool/lock/fixture hashes, three independent
+build samples, five fresh startup processes per sample, and one peak-memory
+process per sample. Peak memory is Wasmtime's peak resident set on Linux and
+peak working set on Windows, including the runtime process.
+
+## 0.3.1 command results
+
+On 2026-09-26, release Zeo and the equivalent C program produced these medians
+on Windows x64 and WSL Linux x64 (`/mnt/c` NTFS). Times are seconds except
+startup (milliseconds); sizes are bytes and peak memory is KiB.
+
+| Host/profile | Zeo cold / unchanged / edit | C cold / rebuild / edit | Zeo / C size | Zeo / C startup | Zeo / C peak |
+| --- | --- | --- | ---: | ---: | ---: |
+| Windows iteration | 3.401 / 0.322 / 3.154 | 0.333 / 0.320 / 0.336 | 801,575 / 276,774 | 31.6 / 29.3 | 14,616 / 14,444 |
+| Windows shipping | 3.003 / 0.309 / 2.859 | 0.343 / 0.315 / 0.329 | 522,807 / 276,774 | 29.9 / 30.3 | 14,604 / 14,476 |
+| WSL iteration | 5.597 / 1.580 / 5.756 | 0.344 / 0.332 / 0.340 | 801,301 / 277,639 | 15.4 / 10.1 | 19,220 / 19,328 |
+| WSL shipping | 3.971 / 1.569 / 3.999 | 0.333 / 0.344 / 0.333 | 525,124 / 277,639 | 12.6 / 9.7 | 19,328 / 19,200 |
+
+Raw [Windows](reports/e140a884a778664685de064c6911bffe3e0c329e7ec7ab49f2a6a319744966fd.json)
+and [WSL](reports/914e0ff22303306493913a0920c3c9004b63087b207781212f2ad0a91e9835e1.json)
+reports preserve all samples and hashes. These are single-machine medians, not
+confidence intervals; host startup and memory include the Wasmtime runtime.
+
+## Earlier 0.3.0 command results
 
 The September 26, 2026 baseline used three independent build samples and five
 new Wasmtime processes per sample. Values below are medians. Windows used

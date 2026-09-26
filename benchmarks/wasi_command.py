@@ -1,4 +1,4 @@
-"""Measure equivalent Zeo and C WASI 0.3.0 commands on the current host."""
+"""Measure equivalent Zeo and C WASI 0.3 commands on the current host."""
 
 import argparse
 import hashlib
@@ -42,7 +42,7 @@ def receipt_path() -> Path:
     return Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "zeo/toolchains/wasm32-wasip3/selection.json"
 
 
-def source_project(directory: Path) -> None:
+def source_project(directory: Path, version: str) -> None:
     source = directory / "src/app"
     source.mkdir(parents=True)
     shutil.copyfile(FIXTURE / "main.zeo", source / "main.zeo")
@@ -51,11 +51,55 @@ def source_project(directory: Path) -> None:
         'version = "0.1.0"\nsource-root = "src"\n[dependencies]\n'
         'std = { registry = "zeo", package = "zeo-std", version = "0.2.2" }\n'
         '[targets.app]\nkind = "component"\nroot-module = "app"\n'
-        'world = "wasi:cli/command@0.3.0"\n', encoding="utf-8")
+        f'world = "wasi:cli/command@{version}"\n', encoding="utf-8")
+
+
+def patched_startup(tools: dict, destination: Path) -> str:
+    source = Path(tools["sysroot"]) / "lib/wasm32-wasip3/crt1-command.o"
+    original, patched = (
+        ("8a19f6bf568481e2d7a91caa3b80da7d912a36649db870176f12881f1dd5f420",
+         "bec7be94f51e1a72cb3932ccb708c5eaeb4b2a1f9a1bf0043b3dacefed5e4011")
+        if os.name == "nt" else
+        ("c04481eba27a3401d63e9d1bdbaeb00c08860ae01899688e148e6ce993501454",
+         "e9ed6a43ad9653368c61afce18ebf3904cf785cc37cbe073a16283a4e0f904a4")
+    )
+    if digest(source) != original:
+        raise RuntimeError("SDK 34 command startup differs from pinned patch input")
+    destination.write_bytes(source.read_bytes().replace(b"0.3.0", b"0.3.1"))
+    if digest(destination) != patched:
+        raise RuntimeError("SDK 34 command startup patch differs from pinned output")
+    return patched
+
+
+def peak_kib(command: list[str], cwd: Path, expected: str) -> int:
+    if os.name != "nt":
+        result = subprocess.run(["/usr/bin/time", "-f", "ZEO_PEAK_KIB=%M", *command],
+                                cwd=cwd, capture_output=True, text=True, timeout=300,
+                                check=False)
+        if result.returncode or result.stdout != expected:
+            raise RuntimeError(f"peak run failed: {result.returncode}: {result.stderr}")
+        return int(result.stderr.rsplit("ZEO_PEAK_KIB=", 1)[1].strip())
+    import ctypes
+    from ctypes import wintypes
+    class Counters(ctypes.Structure):
+        _fields_ = [("cb", wintypes.DWORD), ("faults", wintypes.DWORD),
+                    ("peak", ctypes.c_size_t)] + [
+                        (f"unused_{index}", ctypes.c_size_t) for index in range(7)]
+    process = subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, text=True)
+    stdout, stderr = process.communicate(timeout=300)
+    if process.returncode or stdout != expected:
+        raise RuntimeError(f"peak run failed: {process.returncode}: {stderr}")
+    counters = Counters()
+    counters.cb = ctypes.sizeof(counters)
+    if not ctypes.windll.psapi.GetProcessMemoryInfo(
+            wintypes.HANDLE(process._handle), ctypes.byref(counters), counters.cb):
+        raise OSError("GetProcessMemoryInfo failed")
+    return (counters.peak + 1023) // 1024
 
 
 def measure_sample(compiler: Path, tools: dict, seed: Path, work: Path,
-                   profile: str, launches: int) -> dict:
+                   profile: str, launches: int, version: str) -> dict:
     project = work / "zeo"
     shutil.copytree(seed, project)
     c_source = work / "main.c"
@@ -65,8 +109,12 @@ def measure_sample(compiler: Path, tools: dict, seed: Path, work: Path,
     optimization = "-O1" if profile == "iteration" else "-Oz"
     zeo_build = [str(compiler), "build", "--locked", "--profile", profile]
     c_build = [tools["sdk"]["path"], "--target=wasm32-wasip3", "-std=c17",
-               "-fno-fast-math", "-ffp-contract=off", optimization,
-               str(c_source), "-o", str(c_output)]
+               "-fno-fast-math", "-ffp-contract=off", optimization]
+    if version == "0.3.1":
+        startup = work / "crt1-command-0.3.1.o"
+        patched_startup(tools, startup)
+        c_build += ["-nostartfiles", str(startup)]
+    c_build += [str(c_source), "-o", str(c_output)]
     record = {"profile": profile, "commands": {"zeo_build": zeo_build,
               "c_build": c_build}}
     record["zeo_cold_seconds"] = run(zeo_build, project)
@@ -86,14 +134,15 @@ def measure_sample(compiler: Path, tools: dict, seed: Path, work: Path,
         inspected = subprocess.run(
             [tools["validator"]["path"], "component", "wit", str(artifact)],
             cwd=work, capture_output=True, text=True, check=True)
-        if "export wasi:cli/run@0.3.0;" not in inspected.stdout:
-            raise RuntimeError(f"{name} output is not a WASI 0.3.0 command")
+        if f"export wasi:cli/run@{version};" not in inspected.stdout:
+            raise RuntimeError(f"{name} output is not a WASI {version} command")
         runtime = [tools["runtime"]["path"], "run", "-S", "p3=y",
                    "-S", "inherit-env=n", str(artifact)]
         record["artifacts"][name] = {
             "bytes": artifact.stat().st_size, "sha256": digest(artifact),
             "startup_seconds": [run(runtime, work, EDITED + "\n")
-                                for _ in range(launches)]}
+                                for _ in range(launches)],
+            "peak_kib": peak_kib(runtime, work, EDITED + "\n")}
     return record
 
 
@@ -104,6 +153,7 @@ def main() -> int:
     parser.add_argument("--notes", required=True)
     parser.add_argument("--samples", type=int, default=3)
     parser.add_argument("--launches", type=int, default=5)
+    parser.add_argument("--version", choices=("0.3.0", "0.3.1"), default="0.3.0")
     args = parser.parse_args()
     if args.samples < 1 or args.launches < 1:
         parser.error("samples and launches must be positive")
@@ -113,7 +163,8 @@ def main() -> int:
     receipt = receipt_path()
     tools = json.loads(receipt.read_text(encoding="utf-8"))
     report = {"schema": 1, "host": platform.platform(), "machine": platform.machine(),
-              "notes": args.notes, "compiler": {"path": str(compiler),
+              "notes": args.notes, "world_version": args.version,
+              "compiler": {"path": str(compiler),
               "sha256": digest(compiler)}, "toolchain": tools,
               "fixture_sha256": {name: digest(FIXTURE / name)
                                  for name in ("main.zeo", "main.c")},
@@ -125,14 +176,15 @@ def main() -> int:
     try:
         run([str(compiler), "doctor", "wasm"], output)
         seed = output / "seed"
-        source_project(seed)
+        source_project(seed, args.version)
         run([str(compiler), "fetch", "package.toml"], seed)
         report["lock_sha256"] = digest(seed / "package.lock")
         for profile in ("iteration", "shipping"):
             for index in range(args.samples):
                 work = output / "work" / profile / str(index)
                 work.mkdir(parents=True)
-                sample = measure_sample(compiler, tools, seed, work, profile, args.launches)
+                sample = measure_sample(compiler, tools, seed, work, profile,
+                                        args.launches, args.version)
                 report["samples"].append(sample)
                 print(f"{profile} sample {index}: Zeo cold {sample['zeo_cold_seconds']:.3f}s, "
                       f"C cold {sample['c_cold_seconds']:.3f}s", flush=True)
@@ -150,6 +202,8 @@ def main() -> int:
                 report["summary"][profile][f"{name}_startup_seconds"] = statistics.median(
                     seconds for row in selected
                     for seconds in row["artifacts"][name]["startup_seconds"])
+                report["summary"][profile][f"{name}_peak_kib"] = statistics.median(
+                    row["artifacts"][name]["peak_kib"] for row in selected)
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         report["failure"] = str(error)
     (output / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")

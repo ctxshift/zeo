@@ -1,0 +1,437 @@
+{
+  "schema": 1,
+  "host": "Windows-11-10.0.26200-SP0",
+  "machine": "AMD64",
+  "notes": "Windows x64 NTFS, ordinary shell; background browser and editor open; no intentional load",
+  "world_version": "0.3.1",
+  "compiler": {
+    "path": "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+    "sha256": "ed58ed52d844578586ac15d56f792c2944a05929b7d8560d2c5746b77960a5c0"
+  },
+  "toolchain": {
+    "schema": 3,
+    "platform": "x86_64-windows",
+    "sdk": {
+      "path": "\\\\?\\C:\\Users\\ozone\\AppData\\Local\\Zeo\\toolchains\\wasm32-wasip3\\wasi-sdk-34.0\\wasi-sdk-34.0-x86_64-windows\\bin\\clang.exe",
+      "sha256": "945cba19ec5c002628bb7d226d21a443198e5da5d9e5430fd2f61b9f143d5309",
+      "version": "clang version 23.1.0-rc3 (https://github.com/llvm/llvm-project 895aa2c896ada719451be2e3673c83da8ddf1141)",
+      "archive_sha256": null
+    },
+    "linker": {
+      "path": "\\\\?\\C:\\Users\\ozone\\AppData\\Local\\Zeo\\toolchains\\wasm32-wasip3\\wasi-sdk-34.0\\wasi-sdk-34.0-x86_64-windows\\bin\\wasm-component-ld.exe",
+      "sha256": "e1a4cb2307e8ddca2d3788b1bbfc3fff7a59ffc6f1e609f428bd1af4c125cb9a",
+      "version": "wasm-component-ld 0.5.30",
+      "archive_sha256": null
+    },
+    "runtime": {
+      "path": "\\\\?\\C:\\Users\\ozone\\AppData\\Local\\Zeo\\toolchains\\wasm32-wasip3\\wasmtime-49.0.1\\wasmtime-v49.0.1-x86_64-windows\\wasmtime.exe",
+      "sha256": "ea76fcf3f3015b46020755fe76779f483240f8377a80bda767ee6e295c782aa8",
+      "version": "wasmtime 49.0.1 (46c23a87d 2026-09-24)",
+      "archive_sha256": null
+    },
+    "validator": {
+      "path": "\\\\?\\C:\\Users\\ozone\\AppData\\Local\\Zeo\\toolchains\\wasm32-wasip3\\wasm-tools-1.259.0\\wasm-tools-1.259.0-x86_64-windows\\wasm-tools.exe",
+      "sha256": "3c634f52a61b15e3b192a0ca4689741733cad2bbdb8615c6112e775b1b0b4ebe",
+      "version": "wasm-tools 1.259.0 (7fc33f279 2026-09-10)",
+      "archive_sha256": null
+    },
+    "bindgen": {
+      "path": "\\\\?\\C:\\Users\\ozone\\source\\chalk\\build\\wasi-target-probe\\wit-bindgen-0.62.0-x86_64-windows\\wit-bindgen.exe",
+      "sha256": "e08d6e38e23542ebcf733bf95c4dda6edeeb9ddaa6b481868c4702785f145252",
+      "version": "wit-bindgen-cli 0.62.0 (c604ee01c 2026-09-10)",
+      "archive_sha256": null
+    },
+    "sysroot": "\\\\?\\C:\\Users\\ozone\\AppData\\Local\\Zeo\\toolchains\\wasm32-wasip3\\wasi-sdk-34.0\\wasi-sdk-34.0-x86_64-windows\\share\\wasi-sysroot",
+    "sysroot_files": [
+      {
+        "path": "\\\\?\\C:\\Users\\ozone\\AppData\\Local\\Zeo\\toolchains\\wasm32-wasip3\\wasi-sdk-34.0\\wasi-sdk-34.0-x86_64-windows\\share\\wasi-sysroot\\lib\\wasm32-wasip3\\crt1-command.o",
+        "sha256": "8a19f6bf568481e2d7a91caa3b80da7d912a36649db870176f12881f1dd5f420"
+      },
+      {
+        "path": "\\\\?\\C:\\Users\\ozone\\AppData\\Local\\Zeo\\toolchains\\wasm32-wasip3\\wasi-sdk-34.0\\wasi-sdk-34.0-x86_64-windows\\share\\wasi-sysroot\\lib\\wasm32-wasip3\\libc.a",
+        "sha256": "1f36403cfaa88c900daeda1517c45a889c38a858ae60ab0601ae4ebba93b29a2"
+      }
+    ],
+    "source": "system override"
+  },
+  "fixture_sha256": {
+    "main.zeo": "38ff6f2ccdf6fa0b7c14b28ee90776d569cf653f9af45664b223ed9d3dba3bef",
+    "main.c": "2c65f0b14f172d89621eef3e7c10c3eb66d6d6af8ff8c1f8ded16ab47c7bbc53"
+  },
+  "method": "fetch before timing; independent cold project per sample; unchanged Zeo build reuses front-end cache but recompiles and links; C rebuild invokes clang again; startup includes a new Wasmtime process and excludes compilation",
+  "samples": [
+    {
+      "profile": "iteration",
+      "commands": {
+        "zeo_build": [
+          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "build",
+          "--locked",
+          "--profile",
+          "iteration"
+        ],
+        "c_build": [
+          "\\\\?\\C:\\Users\\ozone\\AppData\\Local\\Zeo\\toolchains\\wasm32-wasip3\\wasi-sdk-34.0\\wasi-sdk-34.0-x86_64-windows\\bin\\clang.exe",
+          "--target=wasm32-wasip3",
+          "-std=c17",
+          "-fno-fast-math",
+          "-ffp-contract=off",
+          "-O1",
+          "-nostartfiles",
+          "C:\\Users\\ozone\\source\\chalk\\build\\zeo183-command031-win\\work\\iteration\\0\\crt1-command-0.3.1.o",
+          "C:\\Users\\ozone\\source\\chalk\\build\\zeo183-command031-win\\work\\iteration\\0\\main.c",
+          "-o",
+          "C:\\Users\\ozone\\source\\chalk\\build\\zeo183-command031-win\\work\\iteration\\0\\c.wasm"
+        ]
+      },
+      "zeo_cold_seconds": 3.489620999986073,
+      "c_cold_seconds": 0.3328815000131726,
+      "zeo_unchanged_seconds": 0.3231641000020318,
+      "c_rebuild_seconds": 0.32034479998401366,
+      "zeo_edit_seconds": 3.1489007999771275,
+      "c_edit_seconds": 0.32734879999770783,
+      "artifacts": {
+        "zeo": {
+          "bytes": 801575,
+          "sha256": "42c7412dec3f49c2fa75b45952e323bd03692e9899982279df5d9189dd71332d",
+          "startup_seconds": [
+            0.05575020000105724,
+            0.031137899990426376,
+            0.03119060001336038,
+            0.029846100020222366,
+            0.03164669999387115
+          ],
+          "peak_kib": 14612
+        },
+        "c": {
+          "bytes": 276774,
+          "sha256": "98c281470cec0020883c975f29dc85b1413e533475fce5eaef3130b3ed448146",
+          "startup_seconds": [
+            0.031661100016208366,
+            0.02957730001071468,
+            0.042706399981398135,
+            0.02813700001570396,
+            0.02932989998953417
+          ],
+          "peak_kib": 14492
+        }
+      }
+    },
+    {
+      "profile": "iteration",
+      "commands": {
+        "zeo_build": [
+          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "build",
+          "--locked",
+          "--profile",
+          "iteration"
+        ],
+        "c_build": [
+          "\\\\?\\C:\\Users\\ozone\\AppData\\Local\\Zeo\\toolchains\\wasm32-wasip3\\wasi-sdk-34.0\\wasi-sdk-34.0-x86_64-windows\\bin\\clang.exe",
+          "--target=wasm32-wasip3",
+          "-std=c17",
+          "-fno-fast-math",
+          "-ffp-contract=off",
+          "-O1",
+          "-nostartfiles",
+          "C:\\Users\\ozone\\source\\chalk\\build\\zeo183-command031-win\\work\\iteration\\1\\crt1-command-0.3.1.o",
+          "C:\\Users\\ozone\\source\\chalk\\build\\zeo183-command031-win\\work\\iteration\\1\\main.c",
+          "-o",
+          "C:\\Users\\ozone\\source\\chalk\\build\\zeo183-command031-win\\work\\iteration\\1\\c.wasm"
+        ]
+      },
+      "zeo_cold_seconds": 3.4012830999854486,
+      "c_cold_seconds": 0.34157740001683123,
+      "zeo_unchanged_seconds": 0.31544079998275265,
+      "c_rebuild_seconds": 0.32495439998456277,
+      "zeo_edit_seconds": 3.180282899993472,
+      "c_edit_seconds": 0.3358701000106521,
+      "artifacts": {
+        "zeo": {
+          "bytes": 801575,
+          "sha256": "a76483054f157e2a46a7b30d6b24fe9a1212384cf30740f9499def13e8ffaddb",
+          "startup_seconds": [
+            0.05444050001096912,
+            0.04901389998849481,
+            0.02943490000325255,
+            0.028563300002133474,
+            0.027661000000080094
+          ],
+          "peak_kib": 14664
+        },
+        "c": {
+          "bytes": 276774,
+          "sha256": "98c281470cec0020883c975f29dc85b1413e533475fce5eaef3130b3ed448146",
+          "startup_seconds": [
+            0.0417334999947343,
+            0.029674100020201877,
+            0.028921599994646385,
+            0.03468620000057854,
+            0.04018310000537895
+          ],
+          "peak_kib": 14436
+        }
+      }
+    },
+    {
+      "profile": "iteration",
+      "commands": {
+        "zeo_build": [
+          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "build",
+          "--locked",
+          "--profile",
+          "iteration"
+        ],
+        "c_build": [
+          "\\\\?\\C:\\Users\\ozone\\AppData\\Local\\Zeo\\toolchains\\wasm32-wasip3\\wasi-sdk-34.0\\wasi-sdk-34.0-x86_64-windows\\bin\\clang.exe",
+          "--target=wasm32-wasip3",
+          "-std=c17",
+          "-fno-fast-math",
+          "-ffp-contract=off",
+          "-O1",
+          "-nostartfiles",
+          "C:\\Users\\ozone\\source\\chalk\\build\\zeo183-command031-win\\work\\iteration\\2\\crt1-command-0.3.1.o",
+          "C:\\Users\\ozone\\source\\chalk\\build\\zeo183-command031-win\\work\\iteration\\2\\main.c",
+          "-o",
+          "C:\\Users\\ozone\\source\\chalk\\build\\zeo183-command031-win\\work\\iteration\\2\\c.wasm"
+        ]
+      },
+      "zeo_cold_seconds": 3.367737299995497,
+      "c_cold_seconds": 0.32809359999373555,
+      "zeo_unchanged_seconds": 0.32186840000213124,
+      "c_rebuild_seconds": 0.3129745000042021,
+      "zeo_edit_seconds": 3.154147599998396,
+      "c_edit_seconds": 0.34074909999617375,
+      "artifacts": {
+        "zeo": {
+          "bytes": 801575,
+          "sha256": "9d0b9c63019e25c137e9d34ba75a222fde8ec444ef51b8e41ceae06a626a1b6e",
+          "startup_seconds": [
+            0.06548970000585541,
+            0.034098600008292124,
+            0.03234150001662783,
+            0.030220999993616715,
+            0.03219090000493452
+          ],
+          "peak_kib": 14616
+        },
+        "c": {
+          "bytes": 276774,
+          "sha256": "98c281470cec0020883c975f29dc85b1413e533475fce5eaef3130b3ed448146",
+          "startup_seconds": [
+            0.029299199988599867,
+            0.028988299978664145,
+            0.027247400023043156,
+            0.028519999992568046,
+            0.027888499986147508
+          ],
+          "peak_kib": 14444
+        }
+      }
+    },
+    {
+      "profile": "shipping",
+      "commands": {
+        "zeo_build": [
+          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "build",
+          "--locked",
+          "--profile",
+          "shipping"
+        ],
+        "c_build": [
+          "\\\\?\\C:\\Users\\ozone\\AppData\\Local\\Zeo\\toolchains\\wasm32-wasip3\\wasi-sdk-34.0\\wasi-sdk-34.0-x86_64-windows\\bin\\clang.exe",
+          "--target=wasm32-wasip3",
+          "-std=c17",
+          "-fno-fast-math",
+          "-ffp-contract=off",
+          "-Oz",
+          "-nostartfiles",
+          "C:\\Users\\ozone\\source\\chalk\\build\\zeo183-command031-win\\work\\shipping\\0\\crt1-command-0.3.1.o",
+          "C:\\Users\\ozone\\source\\chalk\\build\\zeo183-command031-win\\work\\shipping\\0\\main.c",
+          "-o",
+          "C:\\Users\\ozone\\source\\chalk\\build\\zeo183-command031-win\\work\\shipping\\0\\c.wasm"
+        ]
+      },
+      "zeo_cold_seconds": 3.0008803000091575,
+      "c_cold_seconds": 0.34335000001010485,
+      "zeo_unchanged_seconds": 0.3088166000088677,
+      "c_rebuild_seconds": 0.29719400001340546,
+      "zeo_edit_seconds": 2.8591464999772143,
+      "c_edit_seconds": 0.3294115000171587,
+      "artifacts": {
+        "zeo": {
+          "bytes": 522807,
+          "sha256": "92b27fc9978f4d537fcfa7a0494c9fa663e49d543bb7026e0fd4be371daa5ca1",
+          "startup_seconds": [
+            0.032372299989219755,
+            0.028157199994893745,
+            0.028339100012090057,
+            0.0299030999885872,
+            0.029549800005042925
+          ],
+          "peak_kib": 14692
+        },
+        "c": {
+          "bytes": 276774,
+          "sha256": "98c281470cec0020883c975f29dc85b1413e533475fce5eaef3130b3ed448146",
+          "startup_seconds": [
+            0.031021000002510846,
+            0.03047980001429096,
+            0.033277500013355166,
+            0.031260999996447936,
+            0.02918889999273233
+          ],
+          "peak_kib": 14476
+        }
+      }
+    },
+    {
+      "profile": "shipping",
+      "commands": {
+        "zeo_build": [
+          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "build",
+          "--locked",
+          "--profile",
+          "shipping"
+        ],
+        "c_build": [
+          "\\\\?\\C:\\Users\\ozone\\AppData\\Local\\Zeo\\toolchains\\wasm32-wasip3\\wasi-sdk-34.0\\wasi-sdk-34.0-x86_64-windows\\bin\\clang.exe",
+          "--target=wasm32-wasip3",
+          "-std=c17",
+          "-fno-fast-math",
+          "-ffp-contract=off",
+          "-Oz",
+          "-nostartfiles",
+          "C:\\Users\\ozone\\source\\chalk\\build\\zeo183-command031-win\\work\\shipping\\1\\crt1-command-0.3.1.o",
+          "C:\\Users\\ozone\\source\\chalk\\build\\zeo183-command031-win\\work\\shipping\\1\\main.c",
+          "-o",
+          "C:\\Users\\ozone\\source\\chalk\\build\\zeo183-command031-win\\work\\shipping\\1\\c.wasm"
+        ]
+      },
+      "zeo_cold_seconds": 3.0030661999771837,
+      "c_cold_seconds": 0.314469899982214,
+      "zeo_unchanged_seconds": 0.2941409999912139,
+      "c_rebuild_seconds": 0.3451750000240281,
+      "zeo_edit_seconds": 2.8442471000016667,
+      "c_edit_seconds": 0.3423553000029642,
+      "artifacts": {
+        "zeo": {
+          "bytes": 522807,
+          "sha256": "92b27fc9978f4d537fcfa7a0494c9fa663e49d543bb7026e0fd4be371daa5ca1",
+          "startup_seconds": [
+            0.03245319999405183,
+            0.030431599996518344,
+            0.03014469999470748,
+            0.03735269999015145,
+            0.033849500003270805
+          ],
+          "peak_kib": 14520
+        },
+        "c": {
+          "bytes": 276774,
+          "sha256": "98c281470cec0020883c975f29dc85b1413e533475fce5eaef3130b3ed448146",
+          "startup_seconds": [
+            0.0318799999949988,
+            0.030461499991361052,
+            0.027965700021013618,
+            0.028973500011488795,
+            0.028598599979886785
+          ],
+          "peak_kib": 14552
+        }
+      }
+    },
+    {
+      "profile": "shipping",
+      "commands": {
+        "zeo_build": [
+          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "build",
+          "--locked",
+          "--profile",
+          "shipping"
+        ],
+        "c_build": [
+          "\\\\?\\C:\\Users\\ozone\\AppData\\Local\\Zeo\\toolchains\\wasm32-wasip3\\wasi-sdk-34.0\\wasi-sdk-34.0-x86_64-windows\\bin\\clang.exe",
+          "--target=wasm32-wasip3",
+          "-std=c17",
+          "-fno-fast-math",
+          "-ffp-contract=off",
+          "-Oz",
+          "-nostartfiles",
+          "C:\\Users\\ozone\\source\\chalk\\build\\zeo183-command031-win\\work\\shipping\\2\\crt1-command-0.3.1.o",
+          "C:\\Users\\ozone\\source\\chalk\\build\\zeo183-command031-win\\work\\shipping\\2\\main.c",
+          "-o",
+          "C:\\Users\\ozone\\source\\chalk\\build\\zeo183-command031-win\\work\\shipping\\2\\c.wasm"
+        ]
+      },
+      "zeo_cold_seconds": 3.058842200000072,
+      "c_cold_seconds": 0.35950079999747686,
+      "zeo_unchanged_seconds": 0.33554659999208525,
+      "c_rebuild_seconds": 0.3150999000063166,
+      "zeo_edit_seconds": 3.0263997000001837,
+      "c_edit_seconds": 0.31454200000735,
+      "artifacts": {
+        "zeo": {
+          "bytes": 522807,
+          "sha256": "92b27fc9978f4d537fcfa7a0494c9fa663e49d543bb7026e0fd4be371daa5ca1",
+          "startup_seconds": [
+            0.03140829998301342,
+            0.029698500002268702,
+            0.028375099995173514,
+            0.029055300023173913,
+            0.029773299989756197
+          ],
+          "peak_kib": 14604
+        },
+        "c": {
+          "bytes": 276774,
+          "sha256": "98c281470cec0020883c975f29dc85b1413e533475fce5eaef3130b3ed448146",
+          "startup_seconds": [
+            0.03144160000374541,
+            0.028617900010431185,
+            0.02998039999511093,
+            0.030341100005898625,
+            0.028649299987591803
+          ],
+          "peak_kib": 14456
+        }
+      }
+    }
+  ],
+  "lock_sha256": "942f4d7fee8ba12e5d4236d1f19a3a529b4f3c9d01544bbd4d38b7544595d84f",
+  "summary": {
+    "iteration": {
+      "zeo_cold_seconds": 3.4012830999854486,
+      "c_cold_seconds": 0.3328815000131726,
+      "zeo_unchanged_seconds": 0.32186840000213124,
+      "c_rebuild_seconds": 0.32034479998401366,
+      "zeo_edit_seconds": 3.154147599998396,
+      "c_edit_seconds": 0.3358701000106521,
+      "zeo_bytes": 801575,
+      "zeo_startup_seconds": 0.03164669999387115,
+      "zeo_peak_kib": 14616,
+      "c_bytes": 276774,
+      "c_startup_seconds": 0.02932989998953417,
+      "c_peak_kib": 14444
+    },
+    "shipping": {
+      "zeo_cold_seconds": 3.0030661999771837,
+      "c_cold_seconds": 0.34335000001010485,
+      "zeo_unchanged_seconds": 0.3088166000088677,
+      "c_rebuild_seconds": 0.3150999000063166,
+      "zeo_edit_seconds": 2.8591464999772143,
+      "c_edit_seconds": 0.3294115000171587,
+      "zeo_bytes": 522807,
+      "zeo_startup_seconds": 0.0299030999885872,
+      "zeo_peak_kib": 14604,
+      "c_bytes": 276774,
+      "c_startup_seconds": 0.030341100005898625,
+      "c_peak_kib": 14476
+    }
+  }
+}
