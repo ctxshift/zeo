@@ -1,4 +1,4 @@
-use crate::{config, diagnostics, syntax};
+use crate::{config, diagnostics, format_layout, syntax};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -37,20 +37,12 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
     for path in files {
         let before = std::fs::read_to_string(&path)
             .map_err(|error| format!("{}: {error}", path.display()))?;
-        let after = format_source(&before);
         let old_tokens = syntax::lex(&before)
             .map_err(|error| diagnostics::Failure::source(error, &path, &before))?;
+        let after = format_layout::format_source(&before, &old_tokens);
         let new_tokens = syntax::lex(&after)
             .map_err(|error| diagnostics::Failure::source(error, &path, &after))?;
-        if old_tokens
-            .iter()
-            .map(|token| &token.text)
-            .collect::<Vec<_>>()
-            != new_tokens
-                .iter()
-                .map(|token| &token.text)
-                .collect::<Vec<_>>()
-        {
+        if !format_layout::tokens_preserved(&old_tokens, &new_tokens) {
             return Err(format!("{}: formatting would change Zeo tokens", path.display()).into());
         }
         if before != after {
@@ -90,45 +82,4 @@ fn collect(path: &Path, files: &mut Vec<PathBuf>) -> Result<(), diagnostics::Fai
         collect(&entry.path(), files)?;
     }
     Ok(())
-}
-
-fn format_source(source: &str) -> String {
-    if source.is_empty() {
-        return String::new();
-    }
-    let newline = if source.contains("\r\n") {
-        "\r\n"
-    } else {
-        "\n"
-    };
-    let mut output = String::with_capacity(source.len() + 1);
-    for line in source.split_inclusive('\n') {
-        let (body, ending) = if let Some(body) = line.strip_suffix("\r\n") {
-            (body, "\r\n")
-        } else if let Some(body) = line.strip_suffix('\n') {
-            (body, "\n")
-        } else {
-            (line, "")
-        };
-        let indent = body
-            .bytes()
-            .take_while(|byte| *byte == b' ' || *byte == b'\t')
-            .count();
-        let content = body[indent..].trim_end_matches([' ', '\t']);
-        if !content.is_empty() {
-            for byte in body[..indent].bytes() {
-                if byte == b'\t' {
-                    output.push_str("    ");
-                } else {
-                    output.push(' ');
-                }
-            }
-            output.push_str(content);
-        }
-        output.push_str(ending);
-    }
-    if !output.ends_with('\n') {
-        output.push_str(newline);
-    }
-    output
 }

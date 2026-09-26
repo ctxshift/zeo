@@ -180,9 +180,9 @@ package.toml` adds warnings for trailing whitespace and indentation tabs;
 build because their generated source must first be produced.
 
 `zeo fmt` formats the current package; `zeo fmt --check` is a read-only CI gate.
-The initial style normalizes leading tabs to four spaces, removes trailing
-spaces and tabs, removes whitespace on blank lines, and adds a final newline.
-It preserves Zeo tokens and comment text apart from surrounding whitespace.
+It applies the [Zeo formatting style](docs/formatting-style.md), including
+four-space indentation, block layout, and multiline lists. It preserves Zeo
+tokens except for safe trailing commas, and preserves comment and literal text.
 Pass a source file or directory to format only that path. The formatter does not
 follow symlinks.
 

@@ -120,7 +120,95 @@ fn formats_named_test_declarations() {
     );
     assert_eq!(
         std::fs::read_to_string(source).unwrap(),
-        "use testing;\ntest \"one\" {\n    try testing.expect(true);\n}\n"
+        "use testing;\n\ntest \"one\" {\n    try testing.expect(true);\n}\n"
+    );
+}
+
+#[test]
+fn formats_wrapped_lists_records_and_match_arms() {
+    let trial = Trial::new();
+    let source = trial.0.join("layout.zeo");
+    std::fs::write(
+        &source,
+        "struct Reply { code: i32, length: usize }\nfn choose(first: i32, second: i32, third: i32, fourth: i32, fifth: i32, sixth: i32, seventh: i32) -> i32 { match first { Result.Ok(value) => { return value; } Result.Err(error) => { const fallback = second; return fallback; } } }\n",
+    )
+    .unwrap();
+    let result = trial.zeo(&["fmt", "layout.zeo"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let formatted = std::fs::read_to_string(&source).unwrap();
+    assert!(
+        formatted.contains("struct Reply {\n    code: i32,\n    length: usize,\n}"),
+        "{formatted}"
+    );
+    assert!(formatted.contains("fn choose(\n    first: i32,\n"));
+    assert!(formatted.contains("    seventh: i32,\n) -> i32 {"));
+    assert!(formatted.contains("Result.Ok(value) => { return value; }"));
+    assert!(formatted.contains("Result.Err(error) => {\n"));
+    assert!(
+        trial
+            .zeo(&["fmt", "--check", "layout.zeo"])
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn keeps_comments_and_indents_code_after_them() {
+    let trial = Trial::new();
+    let source = trial.0.join("comments.zeo");
+    std::fs::write(&source, "fn main() -> i32 { // keep this\nreturn 0; }\n").unwrap();
+    let result = trial.zeo(&["fmt", "comments.zeo"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&source).unwrap(),
+        "fn main() -> i32 { // keep this\n    return 0;\n}\n"
+    );
+    assert!(
+        trial
+            .zeo(&["fmt", "comments.zeo", "--check"])
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn keeps_array_types_inline_and_wraps_long_record_values() {
+    let trial = Trial::new();
+    let source = trial.0.join("records.zeo");
+    std::fs::write(
+        &source,
+        "struct Wide { first: usize, second: usize, third: usize, fourth: usize }\nfn make() -> Wide { var slots: [u8; 256] = [0; 256]; return new Wide { first: 123456789, second: 123456789, third: 123456789, fourth: 123456789 }; }\n",
+    )
+    .unwrap();
+    let result = trial.zeo(&["fmt", "records.zeo"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let formatted = std::fs::read_to_string(&source).unwrap();
+    assert!(
+        formatted.contains("var slots: [u8; 256] = [0; 256];"),
+        "{formatted}"
+    );
+    assert!(formatted.contains("return new Wide {\n"), "{formatted}");
+    assert!(
+        formatted.contains("        fourth: 123456789,\n    };"),
+        "{formatted}"
+    );
+    assert!(
+        trial
+            .zeo(&["fmt", "records.zeo", "--check"])
+            .status
+            .success()
     );
 }
 
