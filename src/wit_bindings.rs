@@ -714,7 +714,7 @@ fn functions(
                 && ((interface && imports)
                     || !matches!(function.kind, FunctionKind::AsyncFreestanding)
                     || parameters.iter().chain([&result_type]).any(|name| {
-                        !matches!(
+                        let scalar = matches!(
                             name.as_str(),
                             "void"
                                 | "bool"
@@ -728,7 +728,13 @@ fn functions(
                                 | "i64"
                                 | "f32"
                                 | "f64"
-                        )
+                        );
+                        let scalar_result = name == &result_type
+                            && !imports
+                            && result_parts(name).is_some_and(|(ok, err)| {
+                                c_type(ok) != "void" && c_type(err) != "void"
+                            });
+                        !(scalar || scalar_result)
                     }))
             {
                 return Err(wit_error(
@@ -2259,6 +2265,7 @@ fn export_bridge(
 }
 
 fn async_scalar_export_bridge(
+    bindings: &Prepared,
     function: &Function,
     implementation: &check::Function,
     world_c: &str,
@@ -2269,6 +2276,17 @@ fn async_scalar_export_bridge(
         implementation.symbol
     );
     let state = format!("{}_state", function.binder_name);
+    let returned = if result_parts(&function.result).is_some() {
+        let result = result_c_type(bindings, function, &function.result, true);
+        format!(
+            "  if (zeo_frame->result.tag > 1) abort();\n  {result} value = {{0}}; value.is_err = zeo_frame->result.tag == 1; if (value.is_err) value.val.err = zeo_frame->result.payload.v1.f0; else value.val.ok = zeo_frame->result.payload.v0.f0;\n  {}_return(value);\n",
+            function.binder_name
+        )
+    } else if function.result == "void" {
+        format!("  {}_return();\n", function.binder_name)
+    } else {
+        format!("  {}_return(zeo_frame->result);\n", function.binder_name)
+    };
     // WASI SDK C TLS is scoped to the implicit component thread and survives
     // stackless callback turns, including cancellation events with no handle.
     source.push_str(&format!(
@@ -2286,14 +2304,7 @@ fn async_scalar_export_bridge(
         "  zeo_wit_current_set = &entry->set; bool ready = {}_poll(zeo_frame); zeo_wit_current_set = NULL;\n  if (!ready) return {state}_wait(entry);\n",
         implementation.symbol
     ));
-    if function.result == "void" {
-        source.push_str(&format!("  {}_return();\n", function.binder_name));
-    } else {
-        source.push_str(&format!(
-            "  {}_return(zeo_frame->result);\n",
-            function.binder_name
-        ));
-    }
+    source.push_str(&returned);
     source.push_str(&format!(
         "  {state}_drop(entry); return APP_CALLBACK_CODE_EXIT;\n}}\n"
     ));
@@ -2302,14 +2313,7 @@ fn async_scalar_export_bridge(
         function.binder_name,
         implementation.symbol
     ));
-    if function.result == "void" {
-        source.push_str(&format!("  {}_return();\n", function.binder_name));
-    } else {
-        source.push_str(&format!(
-            "  {}_return(zeo_frame->result);\n",
-            function.binder_name
-        ));
-    }
+    source.push_str(&returned);
     source.push_str(&format!(
         "  {state}_drop(entry); return APP_CALLBACK_CODE_EXIT;\n}}\n"
     ));
@@ -3087,7 +3091,9 @@ void zeo_wit_stream_u8_drop_writer(uint32_t handle) { hello_stream_u8_drop_writa
             ));
         }
         if export.asynchronous {
-            source.push_str(&async_scalar_export_bridge(export, function, &world_c));
+            source.push_str(&async_scalar_export_bridge(
+                bindings, export, function, &world_c,
+            ));
         } else {
             source.push_str(&export_bridge(bindings, &types, export, &function.symbol));
         }
