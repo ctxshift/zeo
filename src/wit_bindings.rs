@@ -65,6 +65,7 @@ pub(crate) struct Prepared {
 fn pascal(name: &str) -> Result<String, String> {
     names(name)?;
     Ok(name
+        .to_ascii_lowercase()
         .split('-')
         .map(|part| {
             let mut chars = part.chars();
@@ -76,14 +77,14 @@ fn pascal(name: &str) -> Result<String, String> {
 fn names(name: &str) -> Result<(String, String), String> {
     if !name
         .bytes()
-        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        .all(|byte| byte.is_ascii_alphabetic() || byte.is_ascii_digit() || byte == b'-')
         || name.is_empty()
     {
         return Err(format!(
             "WIT name {name:?} cannot be represented as a Zeo identifier"
         ));
     }
-    let zeo = name.replace('-', "_");
+    let zeo = name.to_ascii_lowercase().replace('-', "_");
     if zeo.starts_with('_') || zeo.ends_with('_') || zeo.contains("__") {
         return Err(format!(
             "WIT name {name:?} cannot be represented as a Zeo identifier"
@@ -3313,5 +3314,19 @@ impl Prepared {
         }
         let (path, contents) = &self.source_files[0];
         (path, contents, 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{names, pascal};
+
+    #[test]
+    fn mixed_case_wit_names_use_normalized_c_and_zeo_identifiers() {
+        assert_eq!(
+            names("DNS-timeout").unwrap(),
+            ("dns_timeout".into(), "dns_timeout".into())
+        );
+        assert_eq!(pascal("TLS-protocol-error").unwrap(), "TlsProtocolError");
     }
 }
