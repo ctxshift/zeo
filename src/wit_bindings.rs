@@ -496,6 +496,12 @@ fn value_type(
             }
             .into());
         }
+        if let TypeDefKind::Map(key, value) = &resolved.resolve.types[id].kind {
+            if *key == Type::U32 && *value == Type::U32 {
+                return Ok("VectorStorage<WitMapU32U32Entry>".into());
+            }
+            return Err("WIT maps currently require u32 keys and u32 values".into());
+        }
         if let TypeDefKind::List(inner) = &resolved.resolve.types[id].kind {
             if *inner == Type::Char {
                 return Err("WIT list<char> needs a distinct scalar binding".into());
@@ -789,8 +795,18 @@ fn generated_source(
     variants: &[Variant],
     resources: &[Resource],
     imports: &[Function],
+    exports: &[Function],
 ) -> String {
     let mut source = String::from("// Generated from the selected WIT world. Do not edit.\n");
+    if imports.iter().chain(exports).any(|function| {
+        function
+            .parameters
+            .iter()
+            .chain([&function.result])
+            .any(|ty| ty == "VectorStorage<WitMapU32U32Entry>")
+    }) {
+        source.push_str("pub repr(C) struct WitMapU32U32Entry { pub key: u32, pub value: u32 }\n");
+    }
     if !resources.is_empty() || imports.iter().any(|function| function.asynchronous) {
         source.push_str("use std;\n");
     }
@@ -1126,7 +1142,7 @@ pub(crate) fn prepare(
     std::fs::create_dir_all(&module).map_err(|error| error.to_string())?;
     write_if_changed(
         &module.join("generated.zeo"),
-        generated_source(&records, &variants, &resources, &imports).as_bytes(),
+        generated_source(&records, &variants, &resources, &imports, &exports).as_bytes(),
     )?;
     if graph.packages[&graph.root]
         .directory
@@ -1280,6 +1296,18 @@ fn binding_c_type(bindings: &Prepared, name: &str, export: bool) -> String {
         };
     }
     if let Some(inner) = typed_list_inner(name) {
+        if inner == "WitMapU32U32Entry" {
+            let world = bindings
+                .world
+                .split('/')
+                .next_back()
+                .unwrap()
+                .split('@')
+                .next()
+                .unwrap()
+                .replace('-', "_");
+            return format!("{world}_map_u32_u32_t");
+        }
         if let Some(record) = record(bindings, inner) {
             let peer = if export {
                 &record.export_c
@@ -1301,6 +1329,18 @@ fn binding_c_type(bindings: &Prepared, name: &str, export: bool) -> String {
             .unwrap()
             .replace('-', "_");
         return format!("{world}_list_{}_t", wit_c_scalar(inner));
+    }
+    if name == "WitMapU32U32Entry" {
+        let world = bindings
+            .world
+            .split('/')
+            .next_back()
+            .unwrap()
+            .split('@')
+            .next()
+            .unwrap()
+            .replace('-', "_");
+        return format!("{world}_map_u32_u32_entry_t");
     }
     if byte_sequence(name) {
         let world = bindings
@@ -1553,6 +1593,9 @@ fn typed_list_from_c(
     let mut source = format!(
         "  if ({input}.len && !{input}.ptr) abort();\n  {zeo_type} {output} = {{0}};\n  if ({input}.len > SIZE_MAX / sizeof(*{output}.data)) abort();\n  {output}.data = calloc({input}.len ? {input}.len : 1, sizeof(*{output}.data)); if (!{output}.data) abort();\n  {output}.capacity = {output}.length = {input}.len; {output}.heap = true;\n  _Static_assert(sizeof({c_element}) == sizeof({output}.data[0].payload.value), \"WIT list element size mismatch\");\n  for (size_t i = 0; i < {input}.len; ++i) {{ memcpy(&{output}.data[i].payload.value, &{input}.ptr[i], sizeof({c_element})); {output}.data[i].used = true; }}\n"
     );
+    if inner == "WitMapU32U32Entry" {
+        source.push_str(&format!("  for (size_t i = 0; i < {input}.len; ++i) for (size_t j = 0; j < i; ++j) if ({input}.ptr[i].key == {input}.ptr[j].key) abort();\n"));
+    }
     if release_input {
         source.push_str(&format!("  if ({input}.len) free({input}.ptr);\n"));
     }
@@ -1570,6 +1613,9 @@ fn typed_list_to_c(
     let mut source = format!(
         "  {c_list} {output} = {{0}};\n  if ({input}.length > SIZE_MAX / sizeof(*{output}.ptr)) abort();\n  if ({input}.length && !{input}.data) abort();\n  {output}.len = {input}.length; if ({output}.len) {{ {output}.ptr = malloc({output}.len * sizeof(*{output}.ptr)); if (!{output}.ptr) abort(); }}\n  _Static_assert(sizeof(*{output}.ptr) == sizeof({input}.data[0].payload.value), \"WIT list element size mismatch\");\n  for (size_t i = 0; i < {output}.len; ++i) {{ if (!{input}.data[i].used) abort(); memcpy(&{output}.ptr[i], &{input}.data[i].payload.value, sizeof(*{output}.ptr)); {input}.data[i].used = false; }}\n  if ({input}.heap) free({input}.data);\n"
     );
+    if typed_list_inner(name) == Some("WitMapU32U32Entry") {
+        source.push_str(&format!("  for (size_t i = 0; i < {output}.len; ++i) for (size_t j = 0; j < i; ++j) if ({output}.ptr[i].key == {output}.ptr[j].key) abort();\n"));
+    }
     if !export {
         source.push_str(&format!(
             "  /* {output} is released after the imported call. */\n"

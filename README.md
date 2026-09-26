@@ -468,7 +468,13 @@ options/results. WIT
 outputs; `list<u8>` uses borrowed `Slice<'a>` inputs and owned
 `Buffer<'static>` outputs. Scalar and record lists, including records with
 nested record fields, use `VectorStorage<T>` and explicitly copy elements at
-the component boundary. Unsupported combinations report their WIT source.
+the component boundary. The initial 0.3.1 map binding accepts
+`map<u32, u32>` as `VectorStorage<wit.WitMapU32U32Entry>` and rejects duplicate
+keys at the generated C boundary. Zeo and independent C components using this
+map compile and validate on Windows and WSL, but WAC 0.10.1 cannot yet compose
+map-bearing components. Other map key/value types and the full 0.3.1
+interoperability gate remain open. Unsupported combinations report their WIT
+source.
 For `world hello { import add: func(a: s32, b: s32) ->
 s32; export run: func(value: s32) -> s32; }`, write:
 

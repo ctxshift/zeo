@@ -2381,3 +2381,97 @@ fn zeo_forwards_typed_lists_between_independent_c_components() {
         assert_eq!(String::from_utf8(run.stdout).unwrap().trim(), "42");
     }
 }
+
+#[test]
+fn zeo_and_c_components_validate_wit_scalar_maps() {
+    let Some(tools) = installed_tools() else {
+        return;
+    };
+    let trial = Trial::new();
+    let manifest = trial.0.join("package.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        text.replace("wasi:cli/command@0.3.0", "demo:maps/app@0.3.1"),
+    )
+    .unwrap();
+    let package = "package demo:maps@0.3.1; interface values { bounce: func(value: map<u32,u32>) -> map<u32,u32>; }";
+    std::fs::create_dir_all(trial.0.join("wit")).unwrap();
+    std::fs::write(
+        trial.0.join("wit/api.wit"),
+        format!("{package} world app {{ import values; export values; }}"),
+    )
+    .unwrap();
+    trial.source("use wit; pub fn values_bounce(value: VectorStorage<wit.WitMapU32U32Entry>) -> VectorStorage<wit.WitMapU32U32Entry> { return wit.values_bounce(move value); }");
+    let guest = trial.build("iteration");
+    let mut peers = Vec::new();
+    for peer_name in ["provider", "consumer"] {
+        let peer = trial.0.join(peer_name);
+        let wit = peer.join("wit");
+        let generated = peer.join("generated");
+        std::fs::create_dir_all(&wit).unwrap();
+        std::fs::create_dir_all(&generated).unwrap();
+        let world = if peer_name == "provider" {
+            "export values;"
+        } else {
+            "import values; export check: func() -> s32;"
+        };
+        std::fs::write(
+            wit.join("api.wit"),
+            format!("{package} world {peer_name} {{ {world} }}"),
+        )
+        .unwrap();
+        let generation = Command::new(&tools.bindgen)
+            .arg("c")
+            .arg(&wit)
+            .arg("--world")
+            .arg(format!("demo:maps/{peer_name}@0.3.1"))
+            .arg("--out-dir")
+            .arg(&generated)
+            .output()
+            .unwrap();
+        assert!(
+            generation.status.success(),
+            "{}",
+            String::from_utf8_lossy(&generation.stderr)
+        );
+        let body = if peer_name == "provider" {
+            "#include \"provider.h\"\n#include <stdlib.h>\nvoid exports_demo_maps_values_bounce(provider_map_u32_u32_t *value, provider_map_u32_u32_t *ret) { ret->len=value->len; ret->ptr=value->len?malloc(value->len*sizeof(*ret->ptr)):NULL; for(size_t i=0;i<value->len;i++){ ret->ptr[i]=value->ptr[i]; ret->ptr[i].value++; } }"
+        } else {
+            "#include \"consumer.h\"\nint32_t exports_consumer_check(void) { consumer_map_u32_u32_t in={0}, out={0}; demo_maps_values_bounce(&in,&out); if(out.len) return -1; consumer_map_u32_u32_entry_t entries[2]={{3,20},{7,21}}; in.ptr=entries; in.len=2; demo_maps_values_bounce(&in,&out); int ok=out.len==2 && out.ptr[0].key==3 && out.ptr[0].value==21 && out.ptr[1].key==7 && out.ptr[1].value==22; consumer_map_u32_u32_free(&out); return ok?42:-2; }"
+        };
+        let implementation = peer.join("impl.c");
+        std::fs::write(&implementation, body).unwrap();
+        let component = peer.join("peer.wasm");
+        let compile = Command::new(&tools.sdk)
+            .args(["--target=wasm32-wasip3", "-mexec-model=reactor"])
+            .arg(&implementation)
+            .arg(generated.join(format!("{peer_name}.c")))
+            .arg(generated.join(format!("{peer_name}_component_type.o")))
+            .arg("-I")
+            .arg(&generated)
+            .arg("-o")
+            .arg(&component)
+            .output()
+            .unwrap();
+        assert!(
+            compile.status.success(),
+            "{}",
+            String::from_utf8_lossy(&compile.stderr)
+        );
+        peers.push(component);
+    }
+    for component in std::iter::once(&guest).chain(peers.iter()) {
+        let validation = Command::new(&tools.validator)
+            .arg("validate")
+            .arg(component)
+            .output()
+            .unwrap();
+        assert!(
+            validation.status.success(),
+            "{}",
+            String::from_utf8_lossy(&validation.stderr)
+        );
+    }
+}
+
