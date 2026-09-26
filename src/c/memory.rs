@@ -127,6 +127,7 @@ impl Emitter<'_> {
             }
             Op::Raw => self.temporary(ty, &format!("{first}->data")),
             Op::RawSlice => self.temporary(ty, &format!("(uint8_t *){first}.data")),
+            Op::RawSliceMut => self.temporary(ty, &format!("(uint8_t *){first}->data")),
             Op::RawRead => self.temporary(ty, &format!("{first}[{}]", values[1])),
             Op::RawWrite => {
                 self.line(&format!("{first}[{}] = {};", values[1], values[2]));

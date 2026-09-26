@@ -163,6 +163,45 @@ fn main() -> i32 {
 }
 
 #[test]
+fn borrowed_mutable_slice_exposes_raw_storage() {
+    let workspace = Workspace::new();
+    let source = workspace.source(
+        r#"use std;
+fn main() -> i32 {
+    var storage: [u8; 8] = [0; 8];
+    var allocator = std.mem.fixed(&mut storage);
+    var buffer = std.mem.allocate_or_panic(&mut allocator, 4, 0);
+    var result = 1;
+    {
+        const bytes = std.mem.slice_mut(&mut buffer);
+        unsafe { std.mem.raw_write(std.mem.raw_slice_mut(&bytes), 0, 42); }
+        if bytes[0] == 42 { result = 42; }
+    }
+    std.mem.release(move buffer);
+    std.mem.end(move allocator);
+    return result;
+}
+"#,
+    );
+    let executable = workspace
+        .0
+        .join(format!("program{}", std::env::consts::EXE_SUFFIX));
+    let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .arg("build")
+        .arg(source)
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(Command::new(executable).status().unwrap().code(), Some(42));
+}
+
+#[test]
 fn rejects_overlapping_and_shared_slice_reborrows() {
     let setup = "var storage: [u8; 8] = [0; 8]; var allocator = std.mem.fixed(&mut storage); var buffer = std.mem.allocate_or_panic(&mut allocator, 4, 0); const output = std.mem.slice_mut(&mut buffer);";
     for (body, expected) in [
@@ -221,6 +260,10 @@ fn rejects_invalid_memory_lifetimes_and_raw_access() {
         ),
         (
             "const bytes = std.mem.slice(&buffer); const raw = std.mem.raw_slice(bytes); std.mem.release(move buffer);",
+            "unsafe block",
+        ),
+        (
+            "const bytes = std.mem.slice_mut(&mut buffer); const raw = std.mem.raw_slice_mut(&bytes); std.mem.release(move buffer);",
             "unsafe block",
         ),
         (

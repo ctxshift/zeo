@@ -58,7 +58,7 @@ impl Checker<'_> {
             | "subslice_mut" => 3,
             "allocate_uninit" | "allocate_uninit_or_panic" | "raw_read" | "copy" => 2,
             "fixed" | "end" | "release" | "slice" | "slice_mut" | "len" | "raw" | "raw_slice"
-            | "assume_init" => 1,
+            | "raw_slice_mut" | "assume_init" => 1,
             "heap" => 0,
             _ => return Err(Diagnostic::new(token.offset, "unknown memory operation")),
         };
@@ -68,8 +68,10 @@ impl Checker<'_> {
                 "wrong number of memory operation arguments",
             ));
         }
-        if matches!(name, "raw_read" | "raw_write" | "raw_slice" | "assume_init")
-            && self.unsafe_depth == 0
+        if matches!(
+            name,
+            "raw_read" | "raw_write" | "raw_slice" | "raw_slice_mut" | "assume_init"
+        ) && self.unsafe_depth == 0
         {
             return Err(Diagnostic::new(
                 token.offset,
@@ -243,6 +245,10 @@ impl Checker<'_> {
                 }
                 values.push(value);
                 (Op::RawSlice, self.types.memory(Kind::RawPointer))
+            }
+            "raw_slice_mut" => {
+                values.push(self.memory_reference(&arguments[0], Kind::SliceMut, false)?);
+                (Op::RawSliceMut, self.types.memory(Kind::RawPointer))
             }
             "raw_read" | "raw_write" => {
                 let value = self.expression(&arguments[0])?;

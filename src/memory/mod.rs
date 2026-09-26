@@ -88,6 +88,7 @@ pub enum Operation {
     Copy,
     Raw,
     RawSlice,
+    RawSliceMut,
     RawRead,
     RawWrite,
     AssumeInit,
