@@ -256,15 +256,11 @@ impl Session {
             } else {
                 Some(manifest.target(self.target.as_deref())?.clone())
             };
-            if let Some(selected) = selected.as_ref()
-                && selected.kind == crate::config::ArtifactKind::Component
-            {
-                crate::wit_bindings::prepare(
-                    &mut graph,
-                    selected.world.as_deref().unwrap(),
-                    selected.wit_bindings == crate::config::WitBindings::Native,
-                )?;
-            }
+            let preparation = selected
+                .as_ref()
+                .map(|selected| crate::wit_bindings::prepare(&mut graph, selected))
+                .transpose()?
+                .flatten();
             let module = match (self.module.as_deref(), selected.as_ref()) {
                 (Some(module), _) => module,
                 (_, Some(selected)) => &selected.root_module,
@@ -276,12 +272,7 @@ impl Session {
             if let Some(selected) = selected.as_ref() {
                 project.kind = selected.kind;
                 project.settings.select_target(selected, false, false)?;
-                if selected.kind == crate::config::ArtifactKind::Component {
-                    project.settings.wit_identity = Some(crate::wit::resolve(
-                        &graph,
-                        selected.world.as_deref().unwrap(),
-                    )?);
-                }
+                project.settings.wit_identity = preparation.as_ref().map(|p| p.identity.clone());
             } else {
                 project.kind = crate::config::ArtifactKind::StaticLibrary;
             }

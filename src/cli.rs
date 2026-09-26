@@ -1,7 +1,7 @@
 use crate::{
     build_steps, c, cache, check, component_inspect, comptime, config, diagnostics, formatter,
     init, metrics, package_fetch, packages, project, run_command, source_tools, test_runner,
-    toolchain_env, wasm_backend, wasm_toolchain, wit, wit_bindings,
+    toolchain_env, wasm_backend, wasm_toolchain, wit_bindings,
 };
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -512,8 +512,7 @@ fn run() -> Result<(), diagnostics::Failure> {
     };
     let load_phase = metrics::phase("load");
     let mut prepared = None;
-    let mut component_bindings = None;
-    let mut native_wit_bindings = false;
+    let mut component_preparation = None;
     let mut plain_project = None;
     let mut native_sources = Vec::new();
     let mut native_assets = Vec::new();
@@ -553,15 +552,8 @@ fn run() -> Result<(), diagnostics::Failure> {
             let explicit_pointer_bits = args.iter().any(|arg| arg == "--target-pointer-bits");
             let explicit_atomics = args.iter().any(|arg| arg == "--target-atomics");
             comptime.select_target(selected, explicit_pointer_bits, explicit_atomics)?;
-            if selected.kind == config::ArtifactKind::Component {
-                let world = selected.world.as_deref().unwrap();
-                native_wit_bindings = selected.wit_bindings == config::WitBindings::Native;
-                component_bindings = wit_bindings::prepare(&mut graph, world, native_wit_bindings)?;
-                comptime.wit_identity = Some(match &component_bindings {
-                    Some(bindings) => bindings.identity.clone(),
-                    None => wit::resolve(&graph, world)?,
-                });
-            }
+            component_preparation = wit_bindings::prepare(&mut graph, selected)?;
+            comptime.wit_identity = component_preparation.as_ref().map(|p| p.identity.clone());
         }
         build_steps::prepare(&mut graph, cache.as_ref().unwrap())?;
         let selected_platform =
@@ -681,11 +673,11 @@ fn run() -> Result<(), diagnostics::Failure> {
         .map(|prepared| &prepared.project)
         .or(plain_project.as_ref())
         .unwrap();
-    let adapters = component_bindings
+    let adapters = component_preparation
         .as_ref()
-        .filter(|_| !native_wit_bindings)
-        .map(|bindings| wit_bindings::export_adapters(bindings, &program, project))
-        .transpose()?;
+        .map(|preparation| preparation.export_adapters(&program, project))
+        .transpose()?
+        .flatten();
     let emit_phase = metrics::phase("emit_c");
     let generated = c::emit(
         &program,
@@ -738,8 +730,9 @@ fn run() -> Result<(), diagnostics::Failure> {
             project.settings.world.as_deref().unwrap(),
             &cache,
             &regenerate,
-            component_bindings
+            component_preparation
                 .as_ref()
+                .and_then(|preparation| preparation.bindings())
                 .map(|bindings| (bindings, adapters.as_deref())),
         )?;
         cache.explain_summary(output);

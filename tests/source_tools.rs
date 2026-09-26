@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use zeo::analysis::{Overlays, Session};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
@@ -90,4 +91,106 @@ fn lint_reports_source_warnings_and_can_fail_ci() {
     assert_eq!(diagnostics["diagnostics"][0]["severity"], "warning");
     assert_eq!(diagnostics["diagnostics"][1]["severity"], "warning");
     assert!(!package.0.join("build").exists());
+}
+
+#[test]
+fn wit_preparation_agrees_across_emit_check_and_analysis() {
+    let package = Package::new();
+    let manifest = package.0.join("package.toml");
+    std::fs::write(
+        &manifest,
+        "manifest-version = 1\n[package]\nname = 'wit-preparation'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.a_zeo]\nkind = 'component'\nroot-module = 'app'\nworld = 'demo:api/hello@0.1.0'\n[targets.b_native]\nkind = 'component'\nroot-module = 'native'\nworld = 'demo:api/hello@0.1.0'\nwit-bindings = 'native'\n[targets.c_command]\nkind = 'component'\nroot-module = 'checks'\nworld = 'wasi:cli/command@0.3.0'\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(package.0.join("wit")).unwrap();
+    let wit = package.0.join("wit/api.wit");
+    std::fs::write(&wit, "package demo:api@0.1.0; world hello { import add: func(value: s32) -> s32; export run: func(value: s32) -> s32; }").unwrap();
+    let zeo = package.0.join("src/app/main.zeo");
+    std::fs::write(
+        &zeo,
+        "use wit; pub fn run(value: i32) -> i32 { return wit.add(value); }",
+    )
+    .unwrap();
+    std::fs::create_dir_all(package.0.join("src/native")).unwrap();
+    std::fs::write(
+        package.0.join("src/native/main.zeo"),
+        "pub fn run(value: i32) -> i32 { return value; }",
+    )
+    .unwrap();
+
+    let check = package.run(&["check", "package.toml"]);
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    for target in ["a_zeo", "b_native", "c_command"] {
+        let output = format!("{target}-c");
+        let emit = package.run(&["emit-c", "package.toml", "-o", &output, "--target", target]);
+        assert!(
+            emit.status.success(),
+            "{target}: {}",
+            String::from_utf8_lossy(&emit.stderr)
+        );
+        let result = Session {
+            target: Some(target.into()),
+            ..Session::default()
+        }
+        .capture(&manifest, &Overlays::default())
+        .analyze();
+        assert!(
+            result.is_complete(),
+            "{target}: {}",
+            result.diagnostics.render()
+        );
+    }
+
+    let command = package.0.join("src/checks/main.zeo");
+    std::fs::write(&command, "use wit; fn main() -> i32 { return 0; }").unwrap();
+    let check = package.run(&["check", "package.toml"]);
+    assert!(
+        !check.status.success(),
+        "generated WIT module leaked into command target"
+    );
+    assert!(String::from_utf8_lossy(&check.stderr).contains("wit"));
+    std::fs::write(&command, "fn main() -> i32 { return 0; }").unwrap();
+
+    std::fs::write(&wit, "package demo:api@0.1.0; world hello { import sum: func(value: s32) -> s32; export run: func(value: s32) -> s32; }").unwrap();
+    let check = package.run(&["check", "package.toml", "--target", "a_zeo"]);
+    assert!(
+        !check.status.success(),
+        "WIT edit must invalidate generated Zeo checks"
+    );
+    assert!(String::from_utf8_lossy(&check.stderr).contains("add"));
+    let emit = package.run(&[
+        "emit-c",
+        "package.toml",
+        "-o",
+        "a_zeo-after-c",
+        "--target",
+        "a_zeo",
+    ]);
+    assert!(
+        !emit.status.success(),
+        "WIT edit must invalidate cached C emission"
+    );
+    assert!(String::from_utf8_lossy(&emit.stderr).contains("add"));
+    let result = Session {
+        target: Some("a_zeo".into()),
+        ..Session::default()
+    }
+    .capture(&manifest, &Overlays::default())
+    .analyze();
+    assert!(result.diagnostics.render().contains("add"));
+    std::fs::write(
+        &zeo,
+        "use wit; pub fn run(value: i32) -> i32 { return wit.sum(value); }",
+    )
+    .unwrap();
+    let check = package.run(&["check", "package.toml"]);
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
 }

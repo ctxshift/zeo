@@ -1,4 +1,4 @@
-use crate::{check, config, diagnostics, packages, project, wit};
+use crate::{check, config, diagnostics, packages, project, wit_bindings};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -68,26 +68,15 @@ pub(crate) fn run(
             return Err("manifest has no targets to check; pass a source module instead".into());
         }
         for selected in targets {
-            let bindings = if selected.kind == config::ArtifactKind::Component {
-                crate::wit_bindings::prepare(
-                    &mut graph,
-                    selected.world.as_deref().unwrap(),
-                    selected.wit_bindings == config::WitBindings::Native,
-                )?
-            } else {
-                None
-            };
+            let preparation = wit_bindings::prepare(&mut graph, selected)?;
             let mut project = project::Project::target(&graph, &selected.root_module)?;
             project.kind = selected.kind;
             project.settings.select_target(selected, false, false)?;
-            if selected.kind == config::ArtifactKind::Component {
-                project.settings.wit_identity =
-                    Some(wit::resolve(&graph, selected.world.as_deref().unwrap())?);
-            }
+            project.settings.wit_identity = preparation.as_ref().map(|p| p.identity.clone());
             if !has_named_tests_without_main(&project) {
                 let program = check::check(&project)?;
-                if let Some(bindings) = &bindings {
-                    crate::wit_bindings::export_adapters(bindings, &program, &project)?;
+                if let Some(preparation) = &preparation {
+                    preparation.export_adapters(&program, &project)?;
                 }
             }
             let mut test_project = project::Project::test_target(&graph, &selected.root_module)?;

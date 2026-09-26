@@ -1,7 +1,7 @@
 //! Generated Zeo and C edges for the selected synchronous WIT world.
 //! The WIT package closure, not a checked-in adapter, determines the bindings.
 
-use crate::{c, check, diagnostics, fingerprint, packages, project, syntax, wit};
+use crate::{c, check, config, diagnostics, fingerprint, packages, project, syntax, wit};
 use std::path::{Path, PathBuf};
 use wit_parser::{FunctionKind, Handle, Type, TypeDefKind, TypeOwner, WorldItem, WorldKey};
 
@@ -51,7 +51,6 @@ struct Function {
 }
 
 pub(crate) struct Prepared {
-    pub(crate) identity: String,
     pub(crate) world: String,
     pub(crate) wit_directory: PathBuf,
     source_files: Vec<(String, String)>,
@@ -60,6 +59,37 @@ pub(crate) struct Prepared {
     resources: Vec<Resource>,
     imports: Vec<Function>,
     exports: Vec<Function>,
+}
+
+pub(crate) struct Preparation {
+    pub(crate) identity: String,
+    bindings: Bindings,
+}
+
+enum Bindings {
+    Command,
+    Native(Prepared),
+    Zeo(Prepared),
+}
+
+impl Preparation {
+    pub(crate) fn bindings(&self) -> Option<&Prepared> {
+        match &self.bindings {
+            Bindings::Command => None,
+            Bindings::Native(bindings) | Bindings::Zeo(bindings) => Some(bindings),
+        }
+    }
+
+    pub(crate) fn export_adapters(
+        &self,
+        program: &check::Program,
+        project: &project::Project,
+    ) -> Result<Option<String>, diagnostics::Failure> {
+        match &self.bindings {
+            Bindings::Zeo(bindings) => export_adapters(bindings, program, project).map(Some),
+            _ => Ok(None),
+        }
+    }
 }
 
 fn pascal(name: &str) -> Result<String, String> {
@@ -1368,14 +1398,25 @@ fn generated_source(
 
 pub(crate) fn prepare(
     graph: &mut packages::Graph,
-    world: &str,
-    native: bool,
-) -> Result<Option<Prepared>, String> {
-    if crate::config::command_world_version(world).is_some() {
+    target: &config::Target,
+) -> Result<Option<Preparation>, String> {
+    let root = graph.packages.get_mut(&graph.root).unwrap();
+    if root.wit_generated.take().is_some() {
+        root.generated.remove("wit");
+    }
+    if target.kind != config::ArtifactKind::Component {
         return Ok(None);
     }
+    let world = target.world.as_deref().unwrap();
+    if config::command_world_version(world).is_some() {
+        return Ok(Some(Preparation {
+            identity: wit::resolve(graph, world)?,
+            bindings: Bindings::Command,
+        }));
+    }
     let resolved = wit::resolve_full(graph, world)?;
-    if native {
+    let identity = resolved.identity.clone();
+    if target.wit_bindings == config::WitBindings::Native {
         let root = &graph.packages[&graph.root];
         let wit_directory = root
             .directory
@@ -1387,16 +1428,18 @@ pub(crate) fn prepare(
             ))
             .join("wit");
         materialize(&resolved, &wit_directory)?;
-        return Ok(Some(Prepared {
-            identity: resolved.identity,
-            world: world.to_owned(),
-            wit_directory,
-            source_files: resolved.source_files,
-            records: Vec::new(),
-            variants: Vec::new(),
-            resources: Vec::new(),
-            imports: Vec::new(),
-            exports: Vec::new(),
+        return Ok(Some(Preparation {
+            identity,
+            bindings: Bindings::Native(Prepared {
+                world: world.to_owned(),
+                wit_directory,
+                source_files: resolved.source_files,
+                records: Vec::new(),
+                variants: Vec::new(),
+                resources: Vec::new(),
+                imports: Vec::new(),
+                exports: Vec::new(),
+            }),
         }));
     }
     let resources = resources(&resolved)?;
@@ -1431,16 +1474,18 @@ pub(crate) fn prepare(
     let root = graph.packages.get_mut(&graph.root).unwrap();
     root.generated.insert("wit".into(), module.clone());
     root.wit_generated = Some(module);
-    Ok(Some(Prepared {
-        identity: resolved.identity,
-        world: world.to_owned(),
-        wit_directory,
-        source_files: resolved.source_files,
-        records,
-        variants,
-        resources,
-        imports,
-        exports,
+    Ok(Some(Preparation {
+        identity,
+        bindings: Bindings::Zeo(Prepared {
+            world: world.to_owned(),
+            wit_directory,
+            source_files: resolved.source_files,
+            records,
+            variants,
+            resources,
+            imports,
+            exports,
+        }),
     }))
 }
 
@@ -2599,7 +2644,7 @@ fn binding_type_name(program: &check::Program, bindings: &Prepared, ty: check::T
     name
 }
 
-pub(crate) fn export_adapters(
+fn export_adapters(
     bindings: &Prepared,
     program: &check::Program,
     project: &project::Project,
