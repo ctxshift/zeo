@@ -8,18 +8,12 @@ pub(crate) fn run(
     args: &[OsString],
     json: bool,
 ) -> Result<(), diagnostics::Failure> {
-    let Some(source) = args.first() else {
-        return Err(format!("usage: zeo {command} SOURCE_OR_MANIFEST [--target NAME] [--package-cache DIR] [--locked] [--diagnostic-format=json]{}", if command == "lint" { " [--deny-warnings]" } else { "" }).into());
-    };
-    let source = Path::new(source);
+    let mut source = None;
     let mut target = None;
     let mut locked = false;
     let mut deny_warnings = false;
-    let mut package_cache = source
-        .parent()
-        .unwrap_or(Path::new("."))
-        .join(".zeo-packages");
-    let mut index = 1;
+    let mut package_cache = None;
+    let mut index = 0;
     while index < args.len() {
         if args[index] == "--target" && index + 1 < args.len() {
             index += 1;
@@ -31,7 +25,7 @@ pub(crate) fn run(
             );
         } else if args[index] == "--package-cache" && index + 1 < args.len() {
             index += 1;
-            package_cache = PathBuf::from(&args[index]);
+            package_cache = Some(PathBuf::from(&args[index]));
         } else if args[index] == "--locked" {
             locked = true;
         } else if args[index] == "--deny-warnings" && command == "lint" {
@@ -39,6 +33,8 @@ pub(crate) fn run(
         } else if args[index] == "--diagnostic-format=json"
             || args[index] == "--diagnostic-format=human"
         {
+        } else if source.is_none() && !args[index].to_string_lossy().starts_with('-') {
+            source = Some(PathBuf::from(&args[index]));
         } else {
             return Err(format!(
                 "unknown or incomplete option: {}",
@@ -48,6 +44,14 @@ pub(crate) fn run(
         }
         index += 1;
     }
+    let source = source.unwrap_or_else(|| PathBuf::from("package.toml"));
+    let package_cache = package_cache.unwrap_or_else(|| {
+        source
+            .parent()
+            .unwrap_or(Path::new("."))
+            .join(".zeo-packages")
+    });
+    let source = source.as_path();
     let mut warnings = diagnostics::Failure::default();
     let mut seen = BTreeSet::new();
     if source

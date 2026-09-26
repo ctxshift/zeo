@@ -66,6 +66,34 @@ fn check_validates_all_targets_without_native_artifacts() {
 }
 
 #[test]
+fn check_and_lint_accept_options_before_the_default_manifest() {
+    let package = Package::new();
+    let locked = package.run(&["lock", "package.toml"]);
+    assert!(
+        locked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&locked.stderr)
+    );
+    for command in ["check", "lint"] {
+        let implicit = package.run(&[command, "--locked", "--target", "app"]);
+        assert!(
+            implicit.status.success(),
+            "{command}: {}",
+            String::from_utf8_lossy(&implicit.stderr)
+        );
+        let explicit = package.run(&[command, "--locked", "--target", "app", "package.toml"]);
+        assert!(
+            explicit.status.success(),
+            "{command}: {}",
+            String::from_utf8_lossy(&explicit.stderr)
+        );
+    }
+    let unknown = package.run(&["check", "--unknown"]);
+    assert!(!unknown.status.success());
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("unknown or incomplete option"));
+}
+
+#[test]
 fn lint_reports_source_warnings_and_can_fail_ci() {
     let package = Package::new();
     std::fs::write(

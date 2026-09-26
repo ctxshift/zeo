@@ -36,8 +36,8 @@ Usage: zeo COMMAND [OPTIONS]
 
 Commands:
   init DIRECTORY       Create a standalone package in a new or empty directory
-  check SOURCE         Typecheck source or package targets without native compilation
-  lint SOURCE          Check source and report style warnings
+  check [SOURCE]       Typecheck source or package targets without native compilation
+  lint [SOURCE]        Check source and report style warnings
   fmt [SOURCE]          Normalize Zeo source whitespace
   test [MANIFEST]       Build and run named test declarations and targets
   run [SOURCE]          Build and run an executable or WASI component
@@ -59,10 +59,10 @@ fn command_help(command: &str) -> &'static str {
             "zeo init [DIRECTORY] [--template wasi-command]\n\nCreate package.toml with a compatible pinned std preview, an app module, .gitignore, and a project README. The wasi-command template selects the WASI 0.3 command world and a component target. Run zeo fetch in the new project to install dependencies and write package.lock. The destination must be new or empty. Without DIRECTORY, use the current directory."
         }
         "check" => {
-            "zeo check SOURCE_OR_MANIFEST [--target NAME] [--package-cache DIR] [--locked] [--diagnostic-format=json]\n\nTypecheck without invoking the native C compiler or writing an executable. A manifest checks all targets unless --target selects one."
+            "zeo check [SOURCE_OR_MANIFEST] [--target NAME] [--package-cache DIR] [--locked] [--diagnostic-format=json]\n\nTypecheck without invoking the native C compiler or writing an executable. Without a source, use package.toml in the current directory. A manifest checks all targets unless --target selects one."
         }
         "lint" => {
-            "zeo lint SOURCE_OR_MANIFEST [--target NAME] [--deny-warnings] [--diagnostic-format=json]\n\nTypecheck and report trailing whitespace (W0001) and indentation tabs (W0002). Warnings normally leave exit status zero; --deny-warnings makes them fail CI."
+            "zeo lint [SOURCE_OR_MANIFEST] [--target NAME] [--package-cache DIR] [--locked] [--deny-warnings] [--diagnostic-format=json]\n\nTypecheck and report trailing whitespace (W0001) and indentation tabs (W0002). Without a source, use package.toml in the current directory. Warnings normally leave exit status zero; --deny-warnings makes them fail CI."
         }
         "fmt" => {
             "zeo fmt [SOURCE_OR_MANIFEST] [--check]\n\nFormat all .zeo files under the manifest source root, a source directory, or one source file. With no path, use package.toml in the current directory. --check lists files that would change and exits nonzero without writing."
