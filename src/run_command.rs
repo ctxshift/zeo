@@ -1,4 +1,4 @@
-use crate::{config, diagnostics, project, wasm_toolchain};
+use crate::{component_inspect, config, diagnostics, project, wasm_toolchain};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -157,23 +157,17 @@ fn run_component(
 ) -> Result<(), diagnostics::Failure> {
     if serve_address.is_some() {
         let selected = wasm_toolchain::selected()?;
-        let inspected = Command::new(&selected.validator.path)
-            .args(["component", "wit"])
-            .arg(component)
-            .output()
-            .map_err(|error| format!("inspect WASI service component: {error}"))?;
-        let wit = String::from_utf8_lossy(&inspected.stdout);
-        if !inspected.status.success()
-            || !HTTP_VERSIONS
-                .iter()
-                .any(|version| wit.contains(&format!("export wasi:http/handler@{version};")))
+        let artifact = component_inspect::Artifact::read(component, &selected.validator.path)?;
+        if !HTTP_VERSIONS
+            .iter()
+            .any(|version| artifact.exports(&format!("wasi:http/handler@{version}")))
         {
             return Err("zeo serve requires a wasi:http/service@0.3.0 or @0.3.1 component with a handler export".into());
         }
         if !grants.network
             && HTTP_VERSIONS
                 .iter()
-                .any(|version| wit.contains(&format!("import wasi:http/client@{version};")))
+                .any(|version| artifact.imports(&format!("wasi:http/client@{version}")))
         {
             return Err("this HTTP service imports wasi:http/client; pass --allow-net all to grant outbound HTTP, or select a service world without that import".into());
         }

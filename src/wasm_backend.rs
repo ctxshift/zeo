@@ -1,5 +1,6 @@
 use crate::{
-    Scratch, c, cache, config, fingerprint, metrics, packages, wasm_toolchain, wit_bindings,
+    Scratch, c, cache, component_inspect, config, fingerprint, metrics, packages, wasm_toolchain,
+    wit_bindings,
 };
 use std::path::Path;
 use std::process::Command;
@@ -249,18 +250,13 @@ pub(crate) fn build(
             .arg(&staged),
         "component validation",
     )?;
-    let wit = run(
-        Command::new(&tools.validator.path)
-            .args(["component", "wit"])
-            .arg(&staged),
-        "WIT inspection",
-    )?;
-    let wit = String::from_utf8_lossy(&wit.stdout);
+    let artifact = component_inspect::Artifact::read(&staged, &tools.validator.path)?;
     if let Some(version) = config::command_world_version(world) {
-        let expected = format!("export wasi:cli/run@{version};");
-        if !wit.contains(&expected) {
+        let expected = format!("wasi:cli/run@{version}");
+        if !artifact.exports(&expected) {
             return Err(format!(
-                "component does not implement {world}: expected {expected} the pinned WASI SDK may export a different version; inspected WIT:\n{wit}"
+                "component does not implement {world}: expected export {expected}; the pinned WASI SDK may export a different version; inspected WIT:\n{}",
+                artifact.wit
             ));
         }
     }
