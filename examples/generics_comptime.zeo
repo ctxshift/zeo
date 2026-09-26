@@ -1,7 +1,14 @@
 use std;
-struct Coordinates { x: i32, y: i32 }
+
+struct Coordinates {
+    x: i32,
+    y: i32,
+}
+
 schema Payload = reflect.fields(Coordinates);
+
 comptime struct Packet = reflect.record(Payload);
+
 comptime fn total(value: &Packet) -> i32 = reflect.sum(Payload);
 
 interface Score {
@@ -13,20 +20,37 @@ interface Score {
         return Self.normalize(Self.read(value)) + Self.BONUS;
     }
 }
+
 impl Score for Packet {
-    fn read(value: &Self) -> Self.Output { return total(value); }
-    fn normalize(value: Self.Output) -> i32 { return value; }
+    fn read(value: &Self) -> Self.Output {
+        return total(value);
+    }
+    fn normalize(value: Self.Output) -> i32 {
+        return value;
+    }
 }
+
 fn score<T: Score, comptime Adjustment: i32>(value: &T) -> i32 {
     return value.score() + Adjustment;
 }
 
-interface Add { fn add(left: Self, right: Self) -> Self; }
-impl Add for i32 {
-    fn add(left: Self, right: Self) -> Self { return left + right; }
+interface Add {
+    fn add(left: Self, right: Self) -> Self;
 }
-fn add<T: Add>(left: T, right: T) -> T { return move left + move right; }
-fn seed() -> i32 { return 6 * 3; }
+
+impl Add for i32 {
+    fn add(left: Self, right: Self) -> Self {
+        return left + right;
+    }
+}
+
+fn add<T: Add>(left: T, right: T) -> T {
+    return move left + move right;
+}
+
+fn seed() -> i32 {
+    return 6 * 3;
+}
 
 fn main() -> i32 {
     const packet = new Packet { x: std.comptime.eval(seed()), y: 22 };

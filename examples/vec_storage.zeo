@@ -1,6 +1,8 @@
 use std;
 // A growable Vec<T> policy in Zeo over compiler-owned typed slots.
-struct Vec<T> { storage: VectorStorage<T> }
+struct Vec<T> {
+    storage: VectorStorage<T>,
+}
 
 fn init<'a, T>(heap: &'a HeapAllocator) -> Result<Vec<T>, AllocError> {
     var slots: VectorStorage<T> = try std.storage.heap(heap, 0);
@@ -12,9 +14,14 @@ fn push<T>(vec: &mut Vec<T>, value: T) -> Result<void, T> {
     const capacity = std.storage.capacity(&(*vec).storage);
     if length == capacity {
         var next = capacity;
-        if capacity == 0 { next = 1; } else { next = capacity + capacity; }
+        if capacity == 0 {
+            next = 1;
+        } else {
+            next = capacity + capacity;
+        }
         match std.storage.grow(&mut (*vec).storage, next) {
-            Result.Ok => {}
+            Result.Ok => {
+            }
             Result.Err(error) => { return Result.Err(move value); }
         }
     }
@@ -35,13 +42,20 @@ fn work() -> Result<i32, AllocError> {
     var values = try init::<i32>(&heap);
     defer end::<i32>(move values);
     match push::<i32>(&mut values, 20) {
-        Result.Ok => {}
+        Result.Ok => {
+        }
         Result.Err(value) => { return Result.Ok(value); }
     }
     match push::<i32>(&mut values, 22) {
-        Result.Ok => {}
+        Result.Ok => {
+        }
         Result.Err(value) => {
-            match pop::<i32>(&mut values) { Option.Some(previous) => {} Option.None => {} }
+            match pop::<i32>(&mut values) {
+                Option.Some(previous) => {
+                }
+                Option.None => {
+                }
+            }
             return Result.Ok(value);
         }
     }

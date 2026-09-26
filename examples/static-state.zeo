@@ -1,20 +1,39 @@
 use std;
-static TABLE: [i32; 3] = [20, 21, answer()];
-static TOTAL: AtomicI32 = std.atomic.i32(0);
-fn answer() -> i32 { return 6 * 7; }
 
-resource struct Application { seed: i32 }
-fn initialize() -> Application { return new Application { seed: TABLE[0] }; }
+static TABLE: [i32; 3] = [20, 21, answer()];
+
+static TOTAL: AtomicI32 = std.atomic.i32(0);
+
+fn answer() -> i32 {
+    return 6 * 7;
+}
+
+resource struct Application {
+    seed: i32,
+}
+
+fn initialize() -> Application {
+    return new Application { seed: TABLE[0] };
+}
+
 fn use_application(app: &Application) -> i32 {
-    std.atomic.store(&TOTAL, (*app).seed);
+    std.atomic.store(&TOTAL,(*app).seed);
     _ = std.atomic.wrapping_fetch_add(&TOTAL, 22);
     return std.atomic.load(&TOTAL);
 }
-fn release(app: Application) -> void { unsafe { std.ownership.assume_released(move app); } }
+
+fn release(app: Application) -> void {
+    unsafe {
+        std.ownership.assume_released(move app);
+    }
+}
+
 fn main() -> i32 {
     const app = initialize();
     const result = use_application(&app);
     release(move app);
-    if TABLE[2] != 42 { return 1; }
+    if TABLE[2] != 42 {
+        return 1;
+    }
     return result;
 }

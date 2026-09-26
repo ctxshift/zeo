@@ -1,4 +1,5 @@
 use std;
+
 fn main() -> i32 {
     var storage: [u8; 8] = [0; 8];
     var allocator = std.mem.fixed(&mut storage);
@@ -11,31 +12,62 @@ fn main() -> i32 {
                     const bytes = std.text.bytes(view);
                     const valid = std.mem.len(bytes) == 3 && bytes[2] == 169;
                     std.text.release(move owner);
-                    if !valid { std.mem.end(move allocator); return 1; }
+                    if !valid {
+                        std.mem.end(move allocator);
+                        return 1;
+                    }
                 }
-                Result.Err(error) => { std.mem.end(move allocator); return 2; }
+                Result.Err(error) => {
+                    std.mem.end(move allocator);
+                    return 2;
+                }
             }
             match std.text.c_string(&mut allocator, value) {
                 Result.Ok(owner) => {
                     const bytes = std.text.c_bytes(&owner);
                     const valid = std.mem.len(bytes) == 4 && bytes[3] == 0;
                     std.text.release(move owner);
-                    if !valid { std.mem.end(move allocator); return 3; }
+                    if !valid {
+                        std.mem.end(move allocator);
+                        return 3;
+                    }
                 }
-                Result.Err(error) => { std.mem.end(move allocator); return 4; }
+                Result.Err(error) => {
+                    std.mem.end(move allocator);
+                    return 4;
+                }
             }
         }
-        Result.Err(error) => { std.mem.end(move allocator); return 5; }
+        Result.Err(error) => {
+            std.mem.end(move allocator);
+            return 5;
+        }
     }
     const nul: [u8; 1] = [0];
     match std.text.validate(&nul) {
         Result.Ok(value) => {
             match std.text.c_string(&mut allocator, value) {
-                Result.Ok(owner) => { std.text.release(move owner); std.mem.end(move allocator); return 6; }
-                Result.Err(error) => { match error { TextError.EmbeddedZero => {} _ => { std.mem.end(move allocator); return 7; } } }
+                Result.Ok(owner) => {
+                    std.text.release(move owner);
+                    std.mem.end(move allocator);
+                    return 6;
+                }
+                Result.Err(error) => {
+                    match error {
+                        TextError.EmbeddedZero => {
+                        }
+                        _ => {
+                            std.mem.end(move allocator);
+                            return 7;
+                        }
+                    }
+                }
             }
         }
-        Result.Err(error) => { std.mem.end(move allocator); return 8; }
+        Result.Err(error) => {
+            std.mem.end(move allocator);
+            return 8;
+        }
     }
     std.mem.end(move allocator);
     return 42;

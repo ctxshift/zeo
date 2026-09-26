@@ -1,12 +1,15 @@
 use std;
+
 fn main()->i32 {
     const counter=std.atomic.i32(40);
     std.thread.require_sync(&counter);
     const shared=&counter;
-    const previous=std.atomic.wrapping_fetch_add(shared,2);
-    if previous!=40 { return 1; }
+    const previous=std.atomic.wrapping_fetch_add(shared, 2);
+    if previous!=40 {
+        return 1;
+    }
     const local=std.cell.i32(0);
     std.thread.require_send(&local);
-    std.cell.set(&local,std.atomic.load(shared));
+    std.cell.set(&local, std.atomic.load(shared));
     return std.cell.get(&local);
 }

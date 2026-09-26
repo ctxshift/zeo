@@ -213,6 +213,57 @@ fn keeps_array_types_inline_and_wraps_long_record_values() {
 }
 
 #[test]
+fn wraps_a_signature_whose_result_was_on_the_next_line() {
+    let trial = Trial::new();
+    let source = trial.0.join("signature.zeo");
+    std::fs::write(
+        &source,
+        "fn compute(first: i32, second: i32, third: i32, fourth: i32, fifth: i32)\n    -> Result<(i32, i32, i32, i32, i32), i32> { return Result.Ok((first, second, third, fourth, fifth)); }\n",
+    )
+    .unwrap();
+    let result = trial.zeo(&["fmt", "signature.zeo"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let formatted = std::fs::read_to_string(&source).unwrap();
+    assert!(formatted.starts_with("fn compute(\n"), "{formatted}");
+    assert!(
+        trial
+            .zeo(&["fmt", "signature.zeo", "--check"])
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn keeps_specialization_and_keyword_parentheses_together() {
+    let trial = Trial::new();
+    let source = trial.0.join("spacing.zeo");
+    std::fs::write(
+        &source,
+        "fn value<'a>(ptr: &'a mut i32) -> i32 { const copy = core.num.assert_exact::<i32>(1); return (*ptr) + copy; }\n",
+    )
+    .unwrap();
+    let result = trial.zeo(&["fmt", "spacing.zeo"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let formatted = std::fs::read_to_string(&source).unwrap();
+    assert!(formatted.contains("assert_exact::<i32>(1)"), "{formatted}");
+    assert!(formatted.contains("return (*ptr) + copy;"), "{formatted}");
+    assert!(
+        trial
+            .zeo(&["fmt", "spacing.zeo", "--check"])
+            .status
+            .success()
+    );
+}
+
+#[test]
 fn preserves_byte_character_literals() {
     let trial = Trial::new();
     let source = trial.0.join("bytes.zeo");

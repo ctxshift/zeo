@@ -1,23 +1,48 @@
 use std;
+
 interface Reader {
     type Output;
     fn read(value: &Self) -> Self.Output;
     fn release(value: Self) -> void;
 }
-resource struct First { value: i32 }
-resource struct Second { value: i32 }
+
+resource struct First {
+    value: i32,
+}
+
+resource struct Second {
+    value: i32,
+}
+
 impl Reader for First {
     type Output = i32;
-    fn read(value: &Self) -> i32 { return (*value).value; }
-    fn release(value: Self) -> void { unsafe { std.ownership.assume_released(move value); } }
+    fn read(value: &Self) -> i32 {
+        return (*value).value;
+    }
+    fn release(value: Self) -> void {
+        unsafe {
+            std.ownership.assume_released(move value);
+        }
+    }
 }
+
 impl Reader for Second {
     type Output = i32;
-    fn read(value: &Self) -> i32 { return (*value).value + 1; }
-    fn release(value: Self) -> void { unsafe { std.ownership.assume_released(move value); } }
+    fn read(value: &Self) -> i32 {
+        return (*value).value + 1;
+    }
+    fn release(value: Self) -> void {
+        unsafe {
+            std.ownership.assume_released(move value);
+        }
+    }
 }
-fn prepare<'a>(first: bool, a: &'a OwnerRegion<First>, b: &'a OwnerRegion<Second>)
-    -> Result<OwnedView<'a, Reader, i32>, AllocError> {
+
+fn prepare<'a>(
+    first: bool,
+    a: &'a OwnerRegion<First>,
+    b: &'a OwnerRegion<Second>,
+) -> Result<OwnedView<'a, Reader, i32>, AllocError> {
     if first {
         const slot = try std.region.reserve_owner(a);
         return Result.Ok(dyn own Reader(std.region.place(move slot, new First { value: 20 })));
@@ -25,7 +50,11 @@ fn prepare<'a>(first: bool, a: &'a OwnerRegion<First>, b: &'a OwnerRegion<Second
     const slot = try std.region.reserve_owner(b);
     return Result.Ok(dyn own Reader(std.region.place(move slot, new Second { value: 21 })));
 }
-fn fail_after_owner<'a>(a: &'a OwnerRegion<First>, b: &'a OwnerRegion<Second>) -> Result<i32, AllocError> {
+
+fn fail_after_owner<'a>(
+    a: &'a OwnerRegion<First>,
+    b: &'a OwnerRegion<Second>,
+) -> Result<i32, AllocError> {
     const owner = try prepare(true, a, b);
     errdefer std.view.release(move owner);
     // A one-slot region is full. The failure must release the erased owner.
@@ -34,6 +63,7 @@ fn fail_after_owner<'a>(a: &'a OwnerRegion<First>, b: &'a OwnerRegion<Second>) -
     std.view.release(move owner);
     return Result.Ok(1);
 }
+
 fn scenario() -> Result<i32, AllocError> {
     var first_storage = [std.region.storage(First); 1];
     var second_storage = [std.region.storage(Second); 1];
@@ -49,7 +79,8 @@ fn scenario() -> Result<i32, AllocError> {
     const b_ref = &b;
     match fail_after_owner(a_ref, b_ref) {
         Result.Ok(unexpected) => { return Result.Ok(1); }
-        Result.Err(error) => {}
+        Result.Err(error) => {
+        }
     }
     var answer: i32;
     {
@@ -69,6 +100,10 @@ fn scenario() -> Result<i32, AllocError> {
     std.view.release(move other);
     return Result.Ok(answer);
 }
+
 fn main() -> i32 {
-    match scenario() { Result.Ok(value) => { return value; } Result.Err(error) => { return 2; } }
+    match scenario() {
+        Result.Ok(value) => { return value; }
+        Result.Err(error) => { return 2; }
+    }
 }

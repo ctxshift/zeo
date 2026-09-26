@@ -87,11 +87,12 @@ pub(crate) fn format_source(source: &str, tokens: &[Token]) -> String {
                 .get(*close + 1)
                 .is_some_and(|token| token.text == "->")
         {
-            source[tokens[*close].end..]
-                .split(['{', ';', '\n'])
+            let tail = source[tokens[*close].end..]
+                .split(['{', ';'])
                 .next()
-                .unwrap_or("")
-                .len()
+                .unwrap_or("");
+            tail.split_whitespace().map(str::len).sum::<usize>()
+                + tail.split_whitespace().count().saturating_sub(1)
         } else {
             0
         };
@@ -287,14 +288,34 @@ fn inline_space(
     if before == "{" && current == "}" {
         return false;
     }
-    if current == "(" && !matches!(before, "if" | "while" | "match") {
-        return false;
+    if current == "(" {
+        return matches!(
+            before,
+            "if" | "while"
+                | "match"
+                | "return"
+                | "mut"
+                | "try"
+                | "move"
+                | "await"
+                | "="
+                | "->"
+                | ":"
+        ) || (!before
+            .chars()
+            .last()
+            .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            && !matches!(before, ")" | "]" | ">")
+            && !gap.is_empty());
     }
     if current == "[" && !matches!(before, ":" | "=" | "return") {
         return false;
     }
     if before == "{" || current == "}" {
         return true;
+    }
+    if before == ":" && previous > 0 && tokens[previous - 1].text == ":" {
+        return false;
     }
     if current == "{" || before == "," || before == ":" || before == ";" {
         return true;
