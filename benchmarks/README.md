@@ -5,6 +5,8 @@ separate [editor benchmark](lsp.md); it requires no native C toolchain.
 
 For WASI component command build, size, and startup comparisons with equivalent
 C, use the [WASI command benchmark](wasi-command.md).
+For a custom WIT export and equivalent C binding comparison, use the
+[custom WIT benchmark](wasi-custom.md).
 
 For matched Zeo, Rust, and Go compiler-latency measurements, use the separate
 [build-equivalence corpus](build-equivalence.md). It generates the same package
