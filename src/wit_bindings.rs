@@ -711,8 +711,7 @@ fn functions(
                 ));
             }
             if function.kind.is_async()
-                && ((interface && imports)
-                    || !matches!(function.kind, FunctionKind::AsyncFreestanding)
+                && (!matches!(function.kind, FunctionKind::AsyncFreestanding)
                     || parameters.iter().chain([&result_type]).any(|name| {
                         let scalar = matches!(
                             name.as_str(),
@@ -2356,7 +2355,7 @@ fn async_scalar_export_bridge(
         .replace("APP_", &format!("{}_", world_c.to_ascii_uppercase()))
 }
 
-fn async_scalar_import_bridge(function: &Function) -> String {
+fn async_scalar_import_bridge(function: &Function, world_c: &str) -> String {
     let parameters = function
         .parameters
         .iter()
@@ -2385,7 +2384,7 @@ fn async_scalar_import_bridge(function: &Function) -> String {
     } else {
         source.push_str(&format!("{result} value; memcpy(&value, &call->result, sizeof(value)); free(call); return value; }}\n"));
     }
-    source.replace("app_", &format!("{}_", function.c_prefix))
+    source.replace("app_", &format!("{world_c}_"))
 }
 
 fn binding_type_name(program: &check::Program, bindings: &Prepared, ty: check::Type) -> String {
@@ -2981,7 +2980,7 @@ void zeo_wit_stream_u8_drop_writer(uint32_t handle) { hello_stream_u8_drop_writa
     }
     for import in &bindings.imports {
         if import.asynchronous {
-            source.push_str(&async_scalar_import_bridge(import));
+            source.push_str(&async_scalar_import_bridge(import, &world_c));
             continue;
         }
         if import.c_name != import.binder_name

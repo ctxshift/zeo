@@ -1056,6 +1056,132 @@ consumer_callback_code_t exports_consumer_check_callback(consumer_event_t *event
 }
 
 #[test]
+fn zeo_async_named_interface_import_resumes_from_independent_component() {
+    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+        return;
+    };
+    let Some(tools) = installed_tools() else {
+        return;
+    };
+    let trial = Trial::new();
+    let manifest = trial.0.join("package.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        text.replace("wasi:cli/command@0.3.0", "demo:asyncimport/hello@0.1.0"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(trial.0.join("wit")).unwrap();
+    let package =
+        "package demo:asyncimport@0.1.0; interface math { add: async func(value: u32) -> u32; }";
+    std::fs::write(
+        trial.0.join("wit/app.wit"),
+        format!(
+            "{package} world hello {{ import math; export run: async func(value: u32) -> u32; }}"
+        ),
+    )
+    .unwrap();
+    trial.source("use std; use wit; pub async fn run(value: u32) -> u32 { const sum = await wit.math_add(value); return sum + 1; }");
+    let artifact = trial.build("iteration");
+    let peer = trial.0.join("peer");
+    let generated = peer.join("generated");
+    std::fs::create_dir_all(peer.join("wit")).unwrap();
+    std::fs::create_dir_all(&generated).unwrap();
+    std::fs::write(
+        peer.join("wit/app.wit"),
+        format!("{package} world provider {{ export math; }}"),
+    )
+    .unwrap();
+    let bound = Command::new(&tools.bindgen)
+        .arg("c")
+        .arg(peer.join("wit"))
+        .args(["--world", "provider", "--out-dir"])
+        .arg(&generated)
+        .output()
+        .unwrap();
+    assert!(
+        bound.status.success(),
+        "{}",
+        String::from_utf8_lossy(&bound.stderr)
+    );
+    std::fs::write(
+        peer.join("provider.c"),
+        r#"#include "provider.h"
+#include <wasi/__generated_wasip3.h>
+#include <stdlib.h>
+static provider_waitable_set_t set;
+static wasip3_subtask_t timer;
+static uint32_t answer;
+provider_callback_code_t exports_demo_asyncimport_math_add(uint32_t value) {
+  answer = value + 1;
+  set = provider_waitable_set_new();
+  wasip3_subtask_status_t status = monotonic_clock_wait_for(1000000);
+  if (WASIP3_SUBTASK_STATE(status) == WASIP3_SUBTASK_RETURNED) {
+    provider_waitable_set_drop(set);
+    exports_demo_asyncimport_math_add_return(answer);
+    return PROVIDER_CALLBACK_CODE_EXIT;
+  }
+  if (WASIP3_SUBTASK_STATE(status) != WASIP3_SUBTASK_STARTED) abort();
+  timer = WASIP3_SUBTASK_HANDLE(status);
+  provider_waitable_join(timer, set);
+  return PROVIDER_CALLBACK_CODE_WAIT(set);
+}
+provider_callback_code_t exports_demo_asyncimport_math_add_callback(provider_event_t *event) {
+  if (event->event != PROVIDER_EVENT_SUBTASK || event->waitable != timer) abort();
+  provider_subtask_drop(timer);
+  provider_waitable_set_drop(set);
+  exports_demo_asyncimport_math_add_return(answer);
+  return PROVIDER_CALLBACK_CODE_EXIT;
+}
+"#,
+    )
+    .unwrap();
+    let peer_component = peer.join("provider.wasm");
+    let compiled = Command::new(&tools.sdk)
+        .args(["--target=wasm32-wasip3", "-mexec-model=reactor"])
+        .arg("-I")
+        .arg(&generated)
+        .arg(peer.join("provider.c"))
+        .arg(generated.join("provider.c"))
+        .arg(generated.join("provider_component_type.o"))
+        .arg("-o")
+        .arg(&peer_component)
+        .output()
+        .unwrap();
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let composed = trial.0.join("composed.wasm");
+    let plugged = Command::new(&composer)
+        .arg("plug")
+        .arg(&artifact)
+        .arg("--plug")
+        .arg(&peer_component)
+        .arg("-o")
+        .arg(&composed)
+        .output()
+        .unwrap();
+    assert!(
+        plugged.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plugged.stderr)
+    );
+    let run = Command::new(&tools.runtime)
+        .args(["run", "--invoke", "run(40)"])
+        .arg(&composed)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42");
+}
+
+#[test]
 fn zeo_async_import_resumes_from_independent_component_waitable() {
     let Some(composer) = std::env::var_os("ZEO_WAC") else {
         return;
