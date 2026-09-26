@@ -481,6 +481,9 @@ and the [0.3.1 release](https://github.com/WebAssembly/WASI/releases/tag/v0.3.1)
 archive at SHA-256 `319d0eacc2d7abb8d5ccc44ac0e5c0d1ea0ebd8098ec83569aced46dbf9eb3e8`.
 Both versions resolve offline. A 0.3.1 hosted command still needs a matching
 sysroot and runtime conformance gate before it becomes the template default.
+The currently pinned wasi-sdk 34 command startup object exports
+`wasi:cli/run@0.3.0`, so selecting a 0.3.1 WIT world alone cannot produce an
+exact 0.3.1 command.
 
 Custom worlds currently support synchronous top-level and named interface
 functions with scalars, records, variants, options, and results. Records can
