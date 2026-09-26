@@ -45,9 +45,119 @@ struct Function {
     binder_name: String,
     c_prefix: String,
     interface: bool,
-    parameters: Vec<String>,
-    result: String,
+    parameters: Vec<BindingType>,
+    result: BindingType,
     asynchronous: bool,
+}
+
+#[derive(Clone)]
+enum Shape {
+    Void,
+    Scalar,
+    Text {
+        owned: bool,
+    },
+    Bytes {
+        owned: bool,
+    },
+    List(Box<BindingType>),
+    Map,
+    Record(wit_parser::TypeId),
+    Variant(wit_parser::TypeId),
+    Resource {
+        id: wit_parser::TypeId,
+        borrowed: bool,
+    },
+    Option(Box<BindingType>),
+    Result(Box<BindingType>, Box<BindingType>),
+    FutureU32,
+    FutureResultU32,
+    ByteStream,
+}
+
+#[derive(Clone)]
+struct BindingType {
+    name: String,
+    shape: Shape,
+}
+
+impl std::fmt::Display for BindingType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.name.fmt(f)
+    }
+}
+
+impl Shape {
+    fn special(&self) -> bool {
+        match self {
+            Self::FutureU32 | Self::FutureResultU32 | Self::ByteStream => true,
+            Self::Option(inner) | Self::List(inner) => inner.shape.special(),
+            Self::Result(ok, err) => ok.shape.special() || err.shape.special(),
+            _ => false,
+        }
+    }
+
+    fn bridged(&self) -> bool {
+        matches!(
+            self,
+            Self::Text { .. }
+                | Self::Bytes { .. }
+                | Self::List(_)
+                | Self::Map
+                | Self::Record(_)
+                | Self::Variant(_)
+                | Self::Resource { .. }
+                | Self::Option(_)
+                | Self::Result(_, _)
+        )
+    }
+
+    fn resource(&self) -> Option<(wit_parser::TypeId, bool)> {
+        match self {
+            Self::Resource { id, borrowed } => Some((*id, *borrowed)),
+            _ => None,
+        }
+    }
+
+    fn option(&self) -> Option<&BindingType> {
+        match self {
+            Self::Option(inner) => Some(inner),
+            _ => None,
+        }
+    }
+
+    fn result(&self) -> Option<(&BindingType, &BindingType)> {
+        match self {
+            Self::Result(ok, err) => Some((ok, err)),
+            _ => None,
+        }
+    }
+
+    fn list_element(&self) -> Option<&str> {
+        match self {
+            Self::List(inner) => Some(&inner.name),
+            Self::Map => Some("WitMapU32U32Entry"),
+            _ => None,
+        }
+    }
+
+    fn byte_sequence(&self) -> bool {
+        matches!(self, Self::Text { .. } | Self::Bytes { .. })
+    }
+
+    fn record(&self) -> Option<wit_parser::TypeId> {
+        match self {
+            Self::Record(id) => Some(*id),
+            _ => None,
+        }
+    }
+
+    fn variant(&self) -> Option<wit_parser::TypeId> {
+        match self {
+            Self::Variant(id) => Some(*id),
+            _ => None,
+        }
+    }
 }
 
 pub(crate) struct Prepared {
@@ -517,14 +627,17 @@ fn value_type(
     variants: &[Variant],
     resources: &[Resource],
     result: bool,
-) -> Result<String, String> {
+) -> Result<BindingType, String> {
     if ty == Type::String {
-        return Ok(if result {
-            "OwnedString<'static>"
-        } else {
-            "Text"
-        }
-        .into());
+        return Ok(BindingType {
+            name: if result {
+                "OwnedString<'static>"
+            } else {
+                "Text"
+            }
+            .into(),
+            shape: Shape::Text { owned: result },
+        });
     }
     if let Type::Id(id) = ty {
         let id = canonical_type(resolved, id)?;
@@ -538,28 +651,46 @@ fn value_type(
                 .iter()
                 .find(|resource| resource.wit_id == resource_id)
                 .ok_or("WIT resource needs a generated binding")?;
-            return Ok(if borrowed {
-                format!("&{}", resource.name)
-            } else {
-                resource.name.clone()
+            return Ok(BindingType {
+                name: if borrowed {
+                    format!("&{}", resource.name)
+                } else {
+                    resource.name.clone()
+                },
+                shape: Shape::Resource {
+                    id: resource_id,
+                    borrowed,
+                },
             });
         }
         if let Some(resource) = resources.iter().find(|resource| resource.wit_id == id) {
-            return Ok(resource.name.clone());
+            return Ok(BindingType {
+                name: resource.name.clone(),
+                shape: Shape::Resource {
+                    id,
+                    borrowed: false,
+                },
+            });
         }
         if let TypeDefKind::List(Type::U8) = &resolved.resolve.types[id].kind {
-            return Ok(if result {
-                "Buffer<'static>"
-            } else {
-                "Slice<'a>"
-            }
-            .into());
+            return Ok(BindingType {
+                name: if result {
+                    "Buffer<'static>"
+                } else {
+                    "Slice<'a>"
+                }
+                .into(),
+                shape: Shape::Bytes { owned: result },
+            });
         }
         if matches!(
             resolved.resolve.types[id].kind,
             TypeDefKind::Future(Some(Type::U32))
         ) {
-            return Ok("WitFutureU32".into());
+            return Ok(BindingType {
+                name: "WitFutureU32".into(),
+                shape: Shape::FutureU32,
+            });
         }
         if let TypeDefKind::Future(Some(Type::Id(inner))) = resolved.resolve.types[id].kind {
             let inner = canonical_type(resolved, inner)?;
@@ -567,18 +698,27 @@ fn value_type(
                 && value.ok == Some(Type::U32)
                 && value.err == Some(Type::U32)
             {
-                return Ok("WitFutureResultU32".into());
+                return Ok(BindingType {
+                    name: "WitFutureResultU32".into(),
+                    shape: Shape::FutureResultU32,
+                });
             }
         }
         if matches!(
             resolved.resolve.types[id].kind,
             TypeDefKind::Stream(Some(Type::U8))
         ) {
-            return Ok("WitByteStream".into());
+            return Ok(BindingType {
+                name: "WitByteStream".into(),
+                shape: Shape::ByteStream,
+            });
         }
         if let TypeDefKind::Map(key, value) = &resolved.resolve.types[id].kind {
             if *key == Type::U32 && *value == Type::U32 {
-                return Ok("VectorStorage<WitMapU32U32Entry>".into());
+                return Ok(BindingType {
+                    name: "VectorStorage<WitMapU32U32Entry>".into(),
+                    shape: Shape::Map,
+                });
             }
             return Err("WIT maps currently require u32 keys and u32 values".into());
         }
@@ -596,21 +736,30 @@ fn value_type(
                 );
             }
             let element = value_type(resolved, *inner, records, variants, resources, false)?;
-            if element.contains('<') {
-                return Err("nested WIT lists need a resource binding".into());
-            }
-            return Ok(format!("VectorStorage<{element}>"));
+            return Ok(BindingType {
+                name: format!("VectorStorage<{element}>"),
+                shape: Shape::List(Box::new(element)),
+            });
         }
         if let Some(record) = records.iter().find(|record| record.wit_id == id) {
-            return Ok(record.name.clone());
+            return Ok(BindingType {
+                name: record.name.clone(),
+                shape: Shape::Record(id),
+            });
         }
         if let Some(variant) = variants.iter().find(|variant| variant.wit_id == id) {
-            return Ok(variant.name.clone());
+            return Ok(BindingType {
+                name: variant.name.clone(),
+                shape: Shape::Variant(id),
+            });
         }
         if let TypeDefKind::Option(inner) = &resolved.resolve.types[id].kind {
             let inner = value_type(resolved, *inner, records, variants, resources, result)?;
-            if records.iter().any(|record| record.name == inner) || c_type(&inner) != "void" {
-                return Ok(format!("Option<{inner}>"));
+            if matches!(inner.shape, Shape::Record(_) | Shape::Scalar) {
+                return Ok(BindingType {
+                    name: format!("Option<{inner}>"),
+                    shape: Shape::Option(Box::new(inner)),
+                });
             }
             return Err(format!(
                 "WIT option<{inner}> needs a generated value adapter"
@@ -625,13 +774,27 @@ fn value_type(
                 .ok_or("WIT result without an err value needs a unit binding")?;
             let ok = value_type(resolved, ok, records, variants, resources, result)?;
             let err = value_type(resolved, err, records, variants, resources, result)?;
-            if resources.iter().any(|resource| resource.name == ok) && c_type(&err) != "void" {
-                return Ok(format!("Result<{ok}, {err}>"));
+            if matches!(
+                ok.shape,
+                Shape::Resource {
+                    borrowed: false,
+                    ..
+                }
+            ) && matches!(err.shape, Shape::Scalar)
+            {
+                return Ok(BindingType {
+                    name: format!("Result<{ok}, {err}>"),
+                    shape: Shape::Result(Box::new(ok), Box::new(err)),
+                });
             }
-            if [ok.as_str(), err.as_str()].into_iter().all(|name| {
-                records.iter().any(|record| record.name == name) || c_type(name) != "void"
-            }) {
-                return Ok(format!("Result<{ok}, {err}>"));
+            if [&ok, &err]
+                .into_iter()
+                .all(|value| matches!(value.shape, Shape::Record(_) | Shape::Scalar))
+            {
+                return Ok(BindingType {
+                    name: format!("Result<{ok}, {err}>"),
+                    shape: Shape::Result(Box::new(ok), Box::new(err)),
+                });
             }
             return Err(format!(
                 "WIT result<{ok}, {err}> needs a generated value adapter"
@@ -641,32 +804,10 @@ fn value_type(
             "WIT type {ty:?} needs a generated aggregate binding"
         ));
     }
-    scalar(ty).map(str::to_owned)
-}
-
-fn option_inner(name: &str) -> Option<&str> {
-    name.strip_prefix("Option<")?.strip_suffix('>')
-}
-
-fn result_parts(name: &str) -> Option<(&str, &str)> {
-    name.strip_prefix("Result<")?
-        .strip_suffix('>')?
-        .split_once(", ")
-}
-
-fn byte_sequence(name: &str) -> bool {
-    matches!(
-        name,
-        "Text" | "OwnedString<'static>" | "Slice<'a>" | "Buffer<'static>"
-    )
-}
-
-fn sequence_is_text(name: &str) -> bool {
-    matches!(name, "Text" | "OwnedString<'static>")
-}
-
-fn typed_list_inner(name: &str) -> Option<&str> {
-    name.strip_prefix("VectorStorage<")?.strip_suffix('>')
+    scalar(ty).map(|name| BindingType {
+        name: name.into(),
+        shape: Shape::Scalar,
+    })
 }
 
 fn wit_c_scalar(name: &str) -> &str {
@@ -676,6 +817,31 @@ fn wit_c_scalar(name: &str) -> &str {
         "i32" => "s32",
         "i64" => "s64",
         _ => name,
+    }
+}
+
+fn async_shape(shape: &Shape, result: bool, imports: bool, resources: &[Resource]) -> bool {
+    match shape {
+        Shape::Void | Shape::Scalar => true,
+        Shape::Result(ok, err) if result => {
+            (matches!(ok.shape, Shape::Scalar)
+                || (!imports
+                    && ok.shape.resource().is_some_and(|(id, borrowed)| {
+                        !borrowed
+                            && resources
+                                .iter()
+                                .any(|resource| resource.wit_id == id && resource.exported)
+                    })))
+                && matches!(err.shape, Shape::Scalar)
+        }
+        Shape::Resource {
+            id,
+            borrowed: false,
+        } => resources.iter().any(|resource| {
+            resource.wit_id == *id
+                && ((imports && !resource.exported) || (!imports && !result && resource.exported))
+        }),
+        _ => false,
     }
 }
 
@@ -750,20 +916,23 @@ fn functions(
                 .map(|ty| value_type(resolved, ty, records, variants, resources, true))
                 .transpose()
                 .map_err(|error| wit_error(resolved, name, error))?
-                .unwrap_or("void".into());
-            if parameters.iter().any(|ty| {
-                ty.contains("WitFutureU32")
-                    || ty.contains("WitFutureResultU32")
-                    || (ty.contains("WitByteStream")
-                        && (ty != "WitByteStream" || !imports || interface))
-            }) || (["WitFutureU32", "WitFutureResultU32", "WitByteStream"]
+                .unwrap_or(BindingType {
+                    name: "void".into(),
+                    shape: Shape::Void,
+                });
+            if parameters
                 .iter()
-                .any(|ty| result_type.contains(ty))
-                && (!matches!(
-                    result_type.as_str(),
-                    "WitFutureU32" | "WitFutureResultU32" | "WitByteStream"
-                ) || !imports
-                    || interface))
+                .map(|ty: &BindingType| &ty.shape)
+                .any(|shape| {
+                    shape.special()
+                        && !(matches!(shape, Shape::ByteStream) && imports && !interface)
+                })
+                || (result_type.shape.special()
+                    && (!matches!(
+                        result_type.shape,
+                        Shape::FutureU32 | Shape::FutureResultU32 | Shape::ByteStream
+                    ) || !imports
+                        || interface))
             {
                 return Err(wit_error(
                     resolved,
@@ -774,44 +943,10 @@ fn functions(
             }
             if function.kind.is_async()
                 && (!matches!(function.kind, FunctionKind::AsyncFreestanding)
-                    || parameters.iter().chain([&result_type]).any(|name| {
-                        let scalar = matches!(
-                            name.as_str(),
-                            "void"
-                                | "bool"
-                                | "u8"
-                                | "u16"
-                                | "u32"
-                                | "u64"
-                                | "i8"
-                                | "i16"
-                                | "i32"
-                                | "i64"
-                                | "f32"
-                                | "f64"
-                        );
-                        let scalar_result = name == &result_type
-                            && result_parts(name).is_some_and(|(ok, err)| {
-                                (c_type(ok) != "void"
-                                    || (!imports
-                                        && resources.iter().any(|resource| {
-                                            resource.name == ok && resource.exported
-                                        })))
-                                    && c_type(err) != "void"
-                            });
-                        let owned_export = !imports
-                            && name != &result_type
-                            && resources
-                                .iter()
-                                .find(|resource| resource.name == name.as_str())
-                                .is_some_and(|resource| resource.exported);
-                        let owned_import = imports
-                            && resources
-                                .iter()
-                                .find(|resource| resource.name == name.as_str())
-                                .is_some_and(|resource| !resource.exported);
-                        !(scalar || scalar_result || owned_export || owned_import)
-                    }))
+                    || parameters
+                        .iter()
+                        .any(|ty| !async_shape(&ty.shape, false, imports, resources))
+                    || !async_shape(&result_type.shape, true, imports, resources))
             {
                 return Err(wit_error(
                     resolved,
@@ -831,17 +966,10 @@ fn functions(
                 }
             );
             let bridged = (interface && c_prefix == zeo_prefix.trim_end_matches('_'))
-                || parameters.iter().chain([&result_type]).any(|ty| {
-                    records.iter().any(|record| &record.name == ty)
-                        || variants.iter().any(|variant| &variant.name == ty)
-                        || resources.iter().any(|resource| {
-                            ty == &resource.name || ty == &format!("&{}", resource.name)
-                        })
-                        || option_inner(ty).is_some()
-                        || result_parts(ty).is_some()
-                        || byte_sequence(ty)
-                        || typed_list_inner(ty).is_some()
-                });
+                || parameters
+                    .iter()
+                    .chain([&result_type])
+                    .any(|ty| ty.shape.bridged());
             result.push(Function {
                 wit_name: format!("{zeo_prefix}{name}"),
                 zeo_name: format!("{zeo_prefix}{zeo_name}"),
@@ -936,15 +1064,20 @@ fn generated_source(
 ) -> String {
     let mut source = String::from("// Generated from the selected WIT world. Do not edit.\n");
     let has_byte_stream = imports.iter().any(|function| {
-        function.result == "WitByteStream"
-            || function.parameters.iter().any(|ty| ty == "WitByteStream")
+        matches!(function.result.shape, Shape::ByteStream)
+            || function
+                .parameters
+                .iter()
+                .map(|ty| &ty.shape)
+                .any(|shape| matches!(shape, Shape::ByteStream))
     });
     if imports.iter().chain(exports).any(|function| {
         function
             .parameters
             .iter()
-            .chain([&function.result])
-            .any(|ty| ty == "VectorStorage<WitMapU32U32Entry>")
+            .map(|ty| &ty.shape)
+            .chain([&function.result.shape])
+            .any(|shape| matches!(shape, Shape::Map))
     }) {
         source.push_str("pub repr(C) struct WitMapU32U32Entry { pub key: u32, pub value: u32 }\n");
     }
@@ -952,23 +1085,27 @@ fn generated_source(
         || imports.iter().any(|function| {
             function.asynchronous
                 || matches!(
-                    function.result.as_str(),
-                    "WitFutureU32" | "WitFutureResultU32" | "WitByteStream"
+                    function.result.shape,
+                    Shape::FutureU32 | Shape::FutureResultU32 | Shape::ByteStream
                 )
-                || function.parameters.iter().any(|ty| ty == "WitByteStream")
+                || function
+                    .parameters
+                    .iter()
+                    .map(|ty| &ty.shape)
+                    .any(|shape| matches!(shape, Shape::ByteStream))
         })
     {
         source.push_str("use std;\n");
     }
     if imports
         .iter()
-        .any(|function| function.result == "WitFutureU32")
+        .any(|function| matches!(function.result.shape, Shape::FutureU32))
     {
         source.push_str("pub resource struct WitFutureU32 { handle: u32 }\npub enum WitFutureError { Dropped, Cancelled }\nrepr(C) struct WitFutureOutcome { status: u32, value: u32 }\nconst FUTURE_COMPLETED: u32 = 0;\nconst FUTURE_DROPPED: u32 = 1;\nextern C fn zeo_wit_future_u32_drop(handle: u32) -> void;\nextern C fn zeo_wit_future_u32_start(handle: u32) -> RawPointer;\nextern C fn zeo_wit_future_u32_ready(call: RawPointer) -> bool;\nextern C fn zeo_wit_future_u32_release(call: RawPointer) -> WitFutureOutcome;\nfn future_start(handle: u32) -> RawPointer { unsafe { return zeo_wit_future_u32_start(handle); } }\nfn future_ready(call: RawPointer) -> bool { unsafe { return zeo_wit_future_u32_ready(call); } }\nfn future_release(call: RawPointer) -> WitFutureOutcome { unsafe { return zeo_wit_future_u32_release(call); } }\npub fn future_u32_drop(value: WitFutureU32) -> void { const handle = value.handle; unsafe { std.ownership.assume_released(move value); zeo_wit_future_u32_drop(handle); } }\npub async fn future_u32_read(value: WitFutureU32) -> Result<u32, WitFutureError> { const handle = value.handle; unsafe { std.ownership.assume_released(move value); } const call = future_start(handle); while !future_ready(call) { await std.task.suspend(); } const outcome = future_release(call); if outcome.status == FUTURE_COMPLETED { return Result.Ok(outcome.value); } if outcome.status == FUTURE_DROPPED { return Result.Err(WitFutureError.Dropped); } return Result.Err(WitFutureError.Cancelled); }\n");
     }
     if imports
         .iter()
-        .any(|function| function.result == "WitFutureResultU32")
+        .any(|function| matches!(function.result.shape, Shape::FutureResultU32))
     {
         source.push_str(concat!(
             "pub resource struct WitFutureResultU32 { handle: u32 }\n",
@@ -989,10 +1126,13 @@ fn generated_source(
     if has_byte_stream {
         source.push_str("pub resource struct WitByteStream { handle: u32 }\npub enum WitStreamError { Cancelled }\npub struct WitStreamRead { pub count: usize, pub eof: bool }\nrepr(C) struct WitStreamOutcome { status: u32, count: usize }\nconst STREAM_COMPLETED: u32 = 0;\nconst STREAM_DROPPED: u32 = 1;\nextern C fn zeo_wit_stream_u8_drop(handle: u32) -> void;\nextern C fn zeo_wit_stream_u8_start(handle: u32, output: RawPointer, capacity: usize) -> RawPointer;\nextern C fn zeo_wit_stream_u8_ready(call: RawPointer) -> bool;\nextern C fn zeo_wit_stream_u8_release(call: RawPointer) -> WitStreamOutcome;\nfn stream_start(handle: u32, output: &SliceMut) -> RawPointer { const capacity = std.mem.len(*output); unsafe { return zeo_wit_stream_u8_start(handle, std.mem.raw_slice_mut(output), capacity); } }\nfn stream_ready(call: RawPointer) -> bool { unsafe { return zeo_wit_stream_u8_ready(call); } }\nfn stream_release(call: RawPointer) -> WitStreamOutcome { unsafe { return zeo_wit_stream_u8_release(call); } }\npub fn stream_u8_drop(value: WitByteStream) -> void { const handle = value.handle; unsafe { std.ownership.assume_released(move value); zeo_wit_stream_u8_drop(handle); } }\npub async fn stream_u8_read(value: &WitByteStream, output: SliceMut) -> Result<WitStreamRead, WitStreamError> { const call = stream_start((*value).handle, &output); while !stream_ready(call) { await std.task.suspend(); } const outcome = stream_release(call); _ = std.mem.len(output); if outcome.status == STREAM_COMPLETED { return Result.Ok(new WitStreamRead { count: outcome.count, eof: false }); } if outcome.status == STREAM_DROPPED { return Result.Ok(new WitStreamRead { count: outcome.count, eof: true }); } return Result.Err(WitStreamError.Cancelled); }\n");
     }
-    if imports
-        .iter()
-        .any(|function| function.parameters.iter().any(|ty| ty == "WitByteStream"))
-    {
+    if imports.iter().any(|function| {
+        function
+            .parameters
+            .iter()
+            .map(|ty| &ty.shape)
+            .any(|shape| matches!(shape, Shape::ByteStream))
+    }) {
         source.push_str(concat!(
             "pub resource struct WitByteStreamWriter { handle: u32, reader: u32, reader_taken: bool }\n",
             "pub enum WitStreamWriteError { Closed, Cancelled, ReaderTaken }\n",
@@ -1093,9 +1233,10 @@ fn generated_source(
     }
     if imports.iter().any(|function| {
         function.asynchronous
-            && resources
-                .iter()
-                .any(|resource| !resource.exported && resource.name == function.result)
+            && resources.iter().any(|resource| {
+                !resource.exported
+                    && function.result.shape.resource() == Some((resource.wit_id, false))
+            })
     }) {
         source.push_str("pub enum WitAsyncError { Cancelled }\nrepr(C) struct WitAsyncResourceOutcome { status: u32, handle: i32 }\n");
     }
@@ -1115,22 +1256,21 @@ fn generated_source(
                 .map(|(index, ty)| {
                     format!(
                         "p{index}: {}",
-                        if resources
-                            .iter()
-                            .any(|resource| resource.name == *ty && !resource.exported)
+                        if resources.iter().any(|resource| !resource.exported
+                            && ty.shape.resource() == Some((resource.wit_id, false)))
                         {
                             "i32"
                         } else {
-                            ty
+                            &ty.name
                         }
                     )
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
-            let owned_parameter = |ty: &str| {
-                resources
-                    .iter()
-                    .any(|resource| resource.name == ty && !resource.exported)
+            let owned_parameter = |ty: &BindingType| {
+                resources.iter().any(|resource| {
+                    !resource.exported && ty.shape.resource() == Some((resource.wit_id, false))
+                })
             };
             let moved = function.parameters.iter().enumerate().filter(|(_, ty)| owned_parameter(ty)).map(|(index, _)| format!("const h{index} = p{index}.handle; std.ownership.assume_released(move p{index}); ")).collect::<String>();
             let arguments = function
@@ -1148,8 +1288,8 @@ fn generated_source(
                 .join(", ");
             let owned_result = owned_parameter(&function.result);
             source.push_str(&format!("extern C fn {}({raw_parameters}) -> RawPointer;\nextern C fn {}_ready(call: RawPointer) -> bool;\nextern C fn {}_release(call: RawPointer) -> {};\n",
-                function.c_name, function.c_name, function.c_name, if owned_result { "WitAsyncResourceOutcome" } else { &function.result }));
-            let release = if function.result == "void" {
+                function.c_name, function.c_name, function.c_name, if owned_result { "WitAsyncResourceOutcome" } else { &function.result.name }));
+            let release = if matches!(function.result.shape, Shape::Void) {
                 format!("{}_release(call); return;", function.c_name)
             } else if owned_result {
                 format!(
@@ -1160,7 +1300,7 @@ fn generated_source(
                 format!("return {}_release(call);", function.c_name)
             };
             source.push_str(&format!("pub async fn {}({parameters}) -> {} {{\n  unsafe {{ {moved}const call = {}({arguments}); while !{}_ready(call) {{ await std.task.suspend(); }} {release} }}\n}}\n",
-                function.zeo_name, if owned_result { format!("Result<{}, WitAsyncError>", function.result) } else { function.result.clone() }, function.c_name, function.c_name));
+                function.zeo_name, if owned_result { format!("Result<{}, WitAsyncError>", function.result) } else { function.result.name.clone() }, function.c_name, function.c_name));
             continue;
         }
         let raw_parameters = function
@@ -1168,31 +1308,34 @@ fn generated_source(
             .iter()
             .enumerate()
             .map(|(index, ty)| {
-                let raw =
-                    if ty == "WitByteStream" {
-                        return format!("p{index}: u32");
-                    } else if let Some((_, raw)) = owned_resource_result(resources, ty) {
-                        return format!("p{index}: {raw}");
-                    } else if let Some(record) = records.iter().find(|record| {
-                        record.name == *ty && record_owns_resource(record, resources)
-                    }) {
-                        return format!("p{index}: {}", raw_record_name(record));
-                    } else if let Some(variant) = variants.iter().find(|variant| {
-                        variant.name == *ty && variant_owns_resource(variant, resources)
-                    }) {
-                        return format!("p{index}: {}", raw_variant_name(variant));
-                    } else if resources.iter().any(|resource| {
-                        ty == &resource.name || ty == &format!("&{}", resource.name)
-                    }) {
-                        "i32"
-                    } else {
-                        ty
-                    };
+                let raw = if matches!(ty.shape, Shape::ByteStream) {
+                    return format!("p{index}: u32");
+                } else if let Some((_, raw)) = owned_resource_result(resources, ty) {
+                    return format!("p{index}: {raw}");
+                } else if let Some(record) = records.iter().find(|record| {
+                    ty.shape.record() == Some(record.wit_id)
+                        && record_owns_resource(record, resources)
+                }) {
+                    return format!("p{index}: {}", raw_record_name(record));
+                } else if let Some(variant) = variants.iter().find(|variant| {
+                    ty.shape.variant() == Some(variant.wit_id)
+                        && variant_owns_resource(variant, resources)
+                }) {
+                    return format!("p{index}: {}", raw_variant_name(variant));
+                } else if ty.shape.resource().is_some() {
+                    "i32"
+                } else {
+                    &ty.name
+                };
                 format!("p{index}: {raw}")
             })
             .collect::<Vec<_>>()
             .join(", ");
-        let lifetime = if function.parameters.iter().any(|ty| ty == "Slice<'a>") {
+        let lifetime = if function
+            .parameters
+            .iter()
+            .any(|ty| matches!(ty.shape, Shape::Bytes { .. }))
+        {
             "<'a>"
         } else {
             ""
@@ -1203,21 +1346,22 @@ fn generated_source(
             if let Some((_, raw)) = owned_resource_result(resources, &function.result) {
                 raw
             } else if matches!(
-                function.result.as_str(),
-                "WitFutureU32" | "WitFutureResultU32" | "WitByteStream"
+                function.result.shape,
+                Shape::FutureU32 | Shape::FutureResultU32 | Shape::ByteStream
             ) {
                 "u32".to_owned()
             } else if resources
                 .iter()
-                .any(|resource| resource.name == function.result)
+                .any(|resource| function.result.shape.resource() == Some((resource.wit_id, false)))
             {
                 "i32".to_owned()
             } else if let Some(variant) = variants.iter().find(|variant| {
-                variant.name == function.result && variant_owns_resource(variant, resources)
+                function.result.shape.variant() == Some(variant.wit_id)
+                    && variant_owns_resource(variant, resources)
             }) {
                 raw_variant_name(variant)
             } else {
-                function.result.clone()
+                function.result.name.clone()
             }
         ));
         source.push_str(&format!(
@@ -1225,7 +1369,9 @@ fn generated_source(
             function.zeo_name, function.result
         ));
         for (index, ty) in function.parameters.iter().enumerate() {
-            if ty == "WitByteStream" || resources.iter().any(|resource| resource.name == *ty) {
+            if matches!(ty.shape, Shape::ByteStream)
+                || ty.shape.resource().is_some_and(|(_, borrowed)| !borrowed)
+            {
                 source.push_str(&format!(
                     "const raw{index} = p{index}.handle; std.ownership.assume_released(move p{index}); "
                 ));
@@ -1233,10 +1379,9 @@ fn generated_source(
                 source.push_str(&format!(
                     "var raw{index}: {raw}; match move p{index} {{ Result.Ok(value) => {{ const handle = value.handle; std.ownership.assume_released(move value); raw{index} = Result.Ok(handle); }} Result.Err(error) => {{ raw{index} = Result.Err(error); }} }} "
                 ));
-            } else if let Some(record) = records
-                .iter()
-                .find(|record| record.name == *ty && record_owns_resource(record, resources))
-            {
+            } else if let Some(record) = records.iter().find(|record| {
+                ty.shape.record() == Some(record.wit_id) && record_owns_resource(record, resources)
+            }) {
                 source.push_str(&format!(
                     "const raw{index} = new {} {{ ",
                     raw_record_name(record)
@@ -1254,10 +1399,10 @@ fn generated_source(
                 source.push_str(&format!(
                     "}}; std.ownership.assume_released(move p{index}); "
                 ));
-            } else if let Some(variant) = variants
-                .iter()
-                .find(|variant| variant.name == *ty && variant_owns_resource(variant, resources))
-            {
+            } else if let Some(variant) = variants.iter().find(|variant| {
+                ty.shape.variant() == Some(variant.wit_id)
+                    && variant_owns_resource(variant, resources)
+            }) {
                 source.push_str(&format!(
                     "var raw{index}: {}; match move p{index} {{ ",
                     raw_variant_name(variant)
@@ -1290,25 +1435,22 @@ fn generated_source(
             .iter()
             .enumerate()
             .map(|(index, ty)| {
-                if ty == "WitByteStream"
-                    || resources.iter().any(|resource| resource.name == *ty)
+                if matches!(ty.shape, Shape::ByteStream)
+                    || ty.shape.resource().is_some_and(|(_, borrowed)| !borrowed)
                     || owned_resource_result(resources, ty).is_some()
                 {
                     format!("raw{index}")
-                } else if resources
-                    .iter()
-                    .any(|resource| format!("&{}", resource.name) == *ty)
-                {
+                } else if ty.shape.resource().is_some_and(|(_, borrowed)| borrowed) {
                     format!("(*p{index}).handle")
-                } else if records
-                    .iter()
-                    .any(|record| record.name == *ty && record_owns_resource(record, resources))
-                    || variants.iter().any(|variant| {
-                        variant.name == *ty && variant_owns_resource(variant, resources)
-                    })
-                {
+                } else if records.iter().any(|record| {
+                    ty.shape.record() == Some(record.wit_id)
+                        && record_owns_resource(record, resources)
+                }) || variants.iter().any(|variant| {
+                    ty.shape.variant() == Some(variant.wit_id)
+                        && variant_owns_resource(variant, resources)
+                }) {
                     format!("raw{index}")
-                } else if typed_list_inner(ty).is_some() {
+                } else if ty.shape.list_element().is_some() {
                     format!("move p{index}")
                 } else {
                     format!("p{index}")
@@ -1316,21 +1458,21 @@ fn generated_source(
             })
             .collect::<Vec<_>>()
             .join(", ");
-        if function.result == "WitFutureU32" {
+        if matches!(function.result.shape, Shape::FutureU32) {
             source.push_str(&format!(
                 "return new WitFutureU32 {{ handle: {}({arguments}) }}; }}\n}}\n",
                 function.c_name
             ));
             continue;
         }
-        if function.result == "WitFutureResultU32" {
+        if matches!(function.result.shape, Shape::FutureResultU32) {
             source.push_str(&format!(
                 "return new WitFutureResultU32 {{ handle: {}({arguments}) }}; }}\n}}\n",
                 function.c_name
             ));
             continue;
         }
-        if function.result == "WitByteStream" {
+        if matches!(function.result.shape, Shape::ByteStream) {
             source.push_str(&format!(
                 "return new WitByteStream {{ handle: {}({arguments}) }}; }}\n}}\n",
                 function.c_name
@@ -1339,7 +1481,7 @@ fn generated_source(
         }
         if resources
             .iter()
-            .any(|resource| resource.name == function.result)
+            .any(|resource| function.result.shape.resource() == Some((resource.wit_id, false)))
         {
             source.push_str(&format!(
                 "return new {} {{ handle: {}({arguments}) }}; }}\n}}\n",
@@ -1355,7 +1497,8 @@ fn generated_source(
             continue;
         }
         if let Some(variant) = variants.iter().find(|variant| {
-            variant.name == function.result && variant_owns_resource(variant, resources)
+            function.result.shape.variant() == Some(variant.wit_id)
+                && variant_owns_resource(variant, resources)
         }) {
             source.push_str(&format!(
                 "const raw = {}({arguments}); match move raw {{ ",
@@ -1384,11 +1527,11 @@ fn generated_source(
             source.push_str("} }\n}\n");
             continue;
         }
-        if function.result != "void" {
+        if !matches!(function.result.shape, Shape::Void) {
             source.push_str("return ");
         }
         source.push_str(&format!("{}({arguments}); }}\n", function.c_name));
-        if function.result == "void" {
+        if matches!(function.result.shape, Shape::Void) {
             source.push_str("    return;\n");
         }
         source.push_str("}\n");
@@ -1506,17 +1649,6 @@ fn c_type(name: &str) -> &'static str {
     }
 }
 
-fn record<'a>(bindings: &'a Prepared, name: &str) -> Option<&'a Record> {
-    bindings.records.iter().find(|record| record.name == name)
-}
-
-fn variant<'a>(bindings: &'a Prepared, name: &str) -> Option<&'a Variant> {
-    bindings
-        .variants
-        .iter()
-        .find(|variant| variant.name == name)
-}
-
 fn resource<'a>(bindings: &'a Prepared, name: &str) -> Option<(&'a Resource, bool)> {
     bindings.resources.iter().find_map(|resource| {
         if name == resource.name {
@@ -1527,6 +1659,28 @@ fn resource<'a>(bindings: &'a Prepared, name: &str) -> Option<(&'a Resource, boo
             None
         }
     })
+}
+
+fn resource_type<'a>(bindings: &'a Prepared, ty: &BindingType) -> Option<(&'a Resource, bool)> {
+    let (id, borrowed) = ty.shape.resource()?;
+    bindings
+        .resources
+        .iter()
+        .find(|resource| resource.wit_id == id)
+        .map(|resource| (resource, borrowed))
+}
+
+fn record_type<'a>(bindings: &'a Prepared, ty: &BindingType) -> Option<&'a Record> {
+    let id = ty.shape.record()?;
+    bindings.records.iter().find(|record| record.wit_id == id)
+}
+
+fn variant_type<'a>(bindings: &'a Prepared, ty: &BindingType) -> Option<&'a Variant> {
+    let id = ty.shape.variant()?;
+    bindings
+        .variants
+        .iter()
+        .find(|variant| variant.wit_id == id)
 }
 
 fn record_owns_resource(record: &Record, resources: &[Resource]) -> bool {
@@ -1570,22 +1724,32 @@ fn raw_variant_name(variant: &Variant) -> String {
 
 fn owned_resource_result<'a>(
     resources: &'a [Resource],
-    name: &str,
+    ty: &BindingType,
 ) -> Option<(&'a Resource, String)> {
-    let (ok, err) = result_parts(name)?;
-    let resource = resources.iter().find(|resource| resource.name == ok)?;
-    (c_type(err) != "void").then(|| (resource, format!("Result<i32, {err}>")))
+    let (ok, err) = ty.shape.result()?;
+    let (id, borrowed) = ok.shape.resource()?;
+    let resource = resources
+        .iter()
+        .find(|resource| resource.wit_id == id && !borrowed)?;
+    (matches!(err.shape, Shape::Scalar)).then(|| (resource, format!("Result<i32, {err}>")))
 }
 
 fn zeo_c_type(
     bindings: &Prepared,
     types: &std::collections::BTreeMap<String, String>,
-    name: &str,
+    ty: &BindingType,
+    raw: Option<&str>,
 ) -> String {
-    if name == "WitByteStream" {
+    if let Some(raw) = raw.filter(|raw| *raw != ty.name) {
+        return types
+            .get(raw)
+            .cloned()
+            .unwrap_or_else(|| c_type(raw).into());
+    }
+    if matches!(ty.shape, Shape::ByteStream) {
         return "uint32_t".into();
     }
-    if let Some((resource, borrowed)) = resource(bindings, name) {
+    if let Some((resource, borrowed)) = resource_type(bindings, ty) {
         if resource.exported {
             let c_type = types[&resource.name].clone();
             return if borrowed {
@@ -1596,29 +1760,35 @@ fn zeo_c_type(
         }
         return "int32_t".into();
     }
-    if matches!(name, "Text" | "Slice<'a>") {
+    if matches!(
+        ty.shape,
+        Shape::Text { owned: false } | Shape::Bytes { owned: false }
+    ) {
         return "zeo_slice".into();
     }
-    if matches!(name, "OwnedString<'static>" | "Buffer<'static>") {
+    if matches!(
+        ty.shape,
+        Shape::Text { owned: true } | Shape::Bytes { owned: true }
+    ) {
         return "zeo_buffer".into();
     }
-    if types.contains_key(name) {
-        types[name].clone()
+    if types.contains_key(&ty.name) {
+        types[&ty.name].clone()
     } else {
-        c_type(name).into()
+        c_type(&ty.name).into()
     }
 }
 
-fn binding_c_type(bindings: &Prepared, name: &str, export: bool) -> String {
-    if let Some((resource, borrowed)) = resource(bindings, name) {
+fn binding_c_type(bindings: &Prepared, ty: &BindingType, export: bool) -> String {
+    if let Some((resource, borrowed)) = resource_type(bindings, ty) {
         return if borrowed {
             resource.borrow_c.clone()
         } else {
             resource.import_c.clone()
         };
     }
-    if let Some(inner) = typed_list_inner(name) {
-        if inner == "WitMapU32U32Entry" {
+    if let Some(inner) = ty.shape.list_element() {
+        if matches!(ty.shape, Shape::Map) {
             let world = bindings
                 .world
                 .split('/')
@@ -1630,7 +1800,9 @@ fn binding_c_type(bindings: &Prepared, name: &str, export: bool) -> String {
                 .replace('-', "_");
             return format!("{world}_map_u32_u32_t");
         }
-        if let Some(record) = record(bindings, inner) {
+        if let Shape::List(element) = &ty.shape
+            && let Some(record) = record_type(bindings, element)
+        {
             let peer = if export {
                 &record.export_c
             } else {
@@ -1652,19 +1824,7 @@ fn binding_c_type(bindings: &Prepared, name: &str, export: bool) -> String {
             .replace('-', "_");
         return format!("{world}_list_{}_t", wit_c_scalar(inner));
     }
-    if name == "WitMapU32U32Entry" {
-        let world = bindings
-            .world
-            .split('/')
-            .next_back()
-            .unwrap()
-            .split('@')
-            .next()
-            .unwrap()
-            .replace('-', "_");
-        return format!("{world}_map_u32_u32_entry_t");
-    }
-    if byte_sequence(name) {
+    if ty.shape.byte_sequence() {
         let world = bindings
             .world
             .split('/')
@@ -1676,41 +1836,46 @@ fn binding_c_type(bindings: &Prepared, name: &str, export: bool) -> String {
             .replace('-', "_");
         return format!(
             "{world}_{}",
-            if sequence_is_text(name) {
+            if matches!(ty.shape, Shape::Text { .. }) {
                 "string_t"
             } else {
                 "list_u8_t"
             }
         );
     }
-    if let Some(variant) = variant(bindings, name) {
+    if let Some(variant) = variant_type(bindings, ty) {
         return if export {
             variant.export_c.clone()
         } else {
             variant.import_c.clone()
         };
     }
-    match record(bindings, name) {
+    match record_type(bindings, ty) {
         Some(record) if export => record.export_c.clone(),
         Some(record) => record.import_c.clone(),
-        None => c_type(name).into(),
+        None => c_type(&ty.name).into(),
     }
 }
 
-fn result_c_type(bindings: &Prepared, function: &Function, name: &str, export: bool) -> String {
-    let (ok, err) = result_parts(name).unwrap();
+fn result_c_type(
+    bindings: &Prepared,
+    function: &Function,
+    ty: &BindingType,
+    export: bool,
+) -> String {
+    let (ok, err) = ty.shape.result().unwrap();
     let prefix = if function.interface && export {
         "exports_"
     } else {
         ""
     };
-    let wit_name = |name: &str| {
-        if let Some((resource, _)) = resource(bindings, name) {
+    let wit_name = |ty: &BindingType| {
+        if let Some((resource, _)) = resource_type(bindings, ty) {
             return format!("own_{}", names(&resource.wit_name).unwrap().1);
         }
-        record(bindings, name)
+        record_type(bindings, ty)
             .map(|record| record.wit_name.clone())
-            .unwrap_or_else(|| name.to_owned())
+            .unwrap_or_else(|| ty.name.clone())
     };
     format!(
         "{prefix}{}_result_{}_{}_t",
@@ -1726,22 +1891,22 @@ fn binder_parameters(bindings: &Prepared, function: &Function, export: bool) -> 
         .iter()
         .enumerate()
         .map(|(index, name)| {
-            if result_parts(name).is_some() {
+            if name.shape.result().is_some() {
                 return format!(
                     "{}* p{index}",
                     result_c_type(bindings, function, name, export)
                 );
             }
-            if let Some(inner) = option_inner(name) {
+            if let Some(inner) = name.shape.option() {
                 return format!("{}* p{index}", binding_c_type(bindings, inner, export));
             }
             let ty = binding_c_type(bindings, name, export);
             format!(
                 "{ty}{} p{index}",
-                if typed_list_inner(name).is_some()
-                    || record(bindings, name).is_some()
-                    || variant(bindings, name).is_some()
-                    || byte_sequence(name)
+                if name.shape.list_element().is_some()
+                    || name.shape.record().is_some()
+                    || name.shape.variant().is_some()
+                    || name.shape.byte_sequence()
                 {
                     "*"
                 } else {
@@ -1750,15 +1915,15 @@ fn binder_parameters(bindings: &Prepared, function: &Function, export: bool) -> 
             )
         })
         .collect::<Vec<_>>();
-    if let Some((ok, err)) = result_parts(&function.result) {
+    if let Some((ok, err)) = function.result.shape.result() {
         parameters.push(format!("{}* ret", binding_c_type(bindings, ok, export)));
         parameters.push(format!("{}* err", binding_c_type(bindings, err, export)));
-    } else if let Some(inner) = option_inner(&function.result) {
+    } else if let Some(inner) = function.result.shape.option() {
         parameters.push(format!("{}* ret", binding_c_type(bindings, inner, export)));
-    } else if typed_list_inner(&function.result).is_some()
-        || byte_sequence(&function.result)
-        || record(bindings, &function.result).is_some()
-        || variant(bindings, &function.result).is_some()
+    } else if function.result.shape.list_element().is_some()
+        || function.result.shape.byte_sequence()
+        || function.result.shape.record().is_some()
+        || function.result.shape.variant().is_some()
     {
         parameters.push(format!(
             "{}* ret",
@@ -1784,7 +1949,8 @@ fn zeo_parameters(
                     .records
                     .iter()
                     .find(|record| {
-                        record.name == *name && record_owns_resource(record, &bindings.resources)
+                        name.shape.record() == Some(record.wit_id)
+                            && record_owns_resource(record, &bindings.resources)
                     })
                     .map(raw_record_name)
                     .or_else(|| {
@@ -1792,7 +1958,7 @@ fn zeo_parameters(
                             .variants
                             .iter()
                             .find(|variant| {
-                                variant.name == *name
+                                name.shape.variant() == Some(variant.wit_id)
                                     && variant_owns_resource(variant, &bindings.resources)
                             })
                             .map(raw_variant_name)
@@ -1800,11 +1966,11 @@ fn zeo_parameters(
                     .or_else(|| {
                         owned_resource_result(&bindings.resources, name).map(|(_, raw)| raw)
                     })
-                    .unwrap_or_else(|| name.clone())
+                    .unwrap_or_else(|| name.name.clone())
             } else {
-                name.clone()
+                name.name.clone()
             };
-            format!("{} p{index}", zeo_c_type(bindings, types, &raw))
+            format!("{} p{index}", zeo_c_type(bindings, types, name, Some(&raw)))
         })
         .collect::<Vec<_>>()
         .join(", ")
@@ -1878,7 +2044,7 @@ fn variant_from_c(
     source
 }
 
-fn sequence_to_c(bindings: &Prepared, name: &str, input: &str, output: &str) -> String {
+fn sequence_to_c(bindings: &Prepared, name: &BindingType, input: &str, output: &str) -> String {
     format!(
         "  {} {output} = {{ (uint8_t*){input}.data, {input}.length }};\n",
         binding_c_type(bindings, name, false)
@@ -1904,18 +2070,30 @@ fn sequence_from_c(input: &str, output: &str, text: bool, owned: bool) -> String
 
 fn typed_list_from_c(
     bindings: &Prepared,
-    name: &str,
+    name: &BindingType,
     input: &str,
     output: &str,
     zeo_type: &str,
     release_input: bool,
 ) -> String {
-    let inner = typed_list_inner(name).unwrap();
-    let c_element = binding_c_type(bindings, inner, !release_input);
+    let c_element = if let Shape::List(inner) = &name.shape {
+        binding_c_type(bindings, inner, !release_input)
+    } else {
+        let world = bindings
+            .world
+            .split('/')
+            .next_back()
+            .unwrap()
+            .split('@')
+            .next()
+            .unwrap()
+            .replace('-', "_");
+        format!("{world}_map_u32_u32_entry_t")
+    };
     let mut source = format!(
         "  if ({input}.len && !{input}.ptr) abort();\n  {zeo_type} {output} = {{0}};\n  if ({input}.len > SIZE_MAX / sizeof(*{output}.data)) abort();\n  {output}.data = calloc({input}.len ? {input}.len : 1, sizeof(*{output}.data)); if (!{output}.data) abort();\n  {output}.capacity = {output}.length = {input}.len; {output}.heap = true;\n  _Static_assert(sizeof({c_element}) == sizeof({output}.data[0].payload.value), \"WIT list element size mismatch\");\n  for (size_t i = 0; i < {input}.len; ++i) {{ memcpy(&{output}.data[i].payload.value, &{input}.ptr[i], sizeof({c_element})); {output}.data[i].used = true; }}\n"
     );
-    if inner == "WitMapU32U32Entry" {
+    if matches!(name.shape, Shape::Map) {
         source.push_str(&format!("  for (size_t i = 0; i < {input}.len; ++i) for (size_t j = 0; j < i; ++j) if ({input}.ptr[i].key == {input}.ptr[j].key) abort();\n"));
     }
     if release_input {
@@ -1926,7 +2104,7 @@ fn typed_list_from_c(
 
 fn typed_list_to_c(
     bindings: &Prepared,
-    name: &str,
+    name: &BindingType,
     input: &str,
     output: &str,
     export: bool,
@@ -1935,7 +2113,7 @@ fn typed_list_to_c(
     let mut source = format!(
         "  {c_list} {output} = {{0}};\n  if ({input}.length > SIZE_MAX / sizeof(*{output}.ptr)) abort();\n  if ({input}.length && !{input}.data) abort();\n  {output}.len = {input}.length; if ({output}.len) {{ {output}.ptr = malloc({output}.len * sizeof(*{output}.ptr)); if (!{output}.ptr) abort(); }}\n  _Static_assert(sizeof(*{output}.ptr) == sizeof({input}.data[0].payload.value), \"WIT list element size mismatch\");\n  for (size_t i = 0; i < {output}.len; ++i) {{ if (!{input}.data[i].used) abort(); memcpy(&{output}.ptr[i], &{input}.data[i].payload.value, sizeof(*{output}.ptr)); {input}.data[i].used = false; }}\n  if ({input}.heap) free({input}.data);\n"
     );
-    if typed_list_inner(name) == Some("WitMapU32U32Entry") {
+    if matches!(name.shape, Shape::Map) {
         source.push_str(&format!("  for (size_t i = 0; i < {output}.len; ++i) for (size_t j = 0; j < i; ++j) if ({output}.ptr[i].key == {output}.ptr[j].key) abort();\n"));
     }
     if !export {
@@ -1958,22 +2136,22 @@ fn import_bridge(
                 .variants
                 .iter()
                 .find(|variant| {
-                    variant.name == function.result
+                    function.result.shape.variant() == Some(variant.wit_id)
                         && variant_owns_resource(variant, &bindings.resources)
                 })
                 .map(raw_variant_name)
         })
-        .unwrap_or_else(|| function.result.clone());
+        .unwrap_or_else(|| function.result.name.clone());
     let mut source = format!(
         "{} {}({}) {{\n",
-        zeo_c_type(bindings, types, &raw_result),
+        zeo_c_type(bindings, types, &function.result, Some(&raw_result)),
         function.c_name,
         zeo_parameters(bindings, types, function, true)
     );
     let mut arguments = Vec::new();
     let mut cleanup = String::new();
     for (index, name) in function.parameters.iter().enumerate() {
-        if let Some((resource, borrowed)) = resource(bindings, name) {
+        if let Some((resource, borrowed)) = resource_type(bindings, name) {
             let ty = if borrowed {
                 &resource.borrow_c
             } else {
@@ -1981,32 +2159,32 @@ fn import_bridge(
             };
             source.push_str(&format!("  {ty} c{index} = {{p{index}}};\n"));
             arguments.push(format!("c{index}"));
-        } else if result_parts(name).is_some() {
+        } else if name.shape.result().is_some() {
             source.push_str(&format!("  if (p{index}.tag > 1) abort();\n"));
             source.push_str(&format!(
                 "  {} c{index} = {{0}}; c{index}.is_err = p{index}.tag == 1;\n",
                 result_c_type(bindings, function, name, false)
             ));
-            let (ok, err) = result_parts(name).unwrap();
+            let (ok, err) = name.shape.result().unwrap();
             for (arm, field, tag) in [(ok, "ok", 0), (err, "err", 1)] {
-                if let Some((resource, _)) = resource(bindings, arm) {
+                if let Some((resource, _)) = resource_type(bindings, arm) {
                     source.push_str(&format!("  if (p{index}.tag == {tag}) c{index}.val.{field} = ({}){{p{index}.payload.v{tag}.f0}};\n", resource.import_c));
-                } else if record(bindings, arm).is_some() {
+                } else if record_type(bindings, arm).is_some() {
                     source.push_str(&format!("  if (p{index}.tag == {tag}) memcpy(&c{index}.val.{field}, &p{index}.payload.v{tag}.f0, sizeof(c{index}.val.{field}));\n"));
                 } else {
                     source.push_str(&format!("  if (p{index}.tag == {tag}) c{index}.val.{field} = p{index}.payload.v{tag}.f0;\n"));
                 }
             }
             arguments.push(format!("&c{index}"));
-        } else if let Some(inner) = option_inner(name) {
+        } else if let Some(inner) = name.shape.option() {
             source.push_str(&format!("  if (p{index}.tag > 1) abort();\n"));
-            if record(bindings, inner).is_some() {
+            if record_type(bindings, inner).is_some() {
                 source.push_str(&format!("  {} c{index}; if (p{index}.tag) memcpy(&c{index}, &p{index}.payload.v1.f0, sizeof(c{index}));\n", binding_c_type(bindings, inner, false)));
                 arguments.push(format!("p{index}.tag ? &c{index} : NULL"));
             } else {
                 arguments.push(format!("p{index}.tag ? &p{index}.payload.v1.f0 : NULL"));
             }
-        } else if typed_list_inner(name).is_some() {
+        } else if name.shape.list_element().is_some() {
             source.push_str(&typed_list_to_c(
                 bindings,
                 name,
@@ -2016,7 +2194,7 @@ fn import_bridge(
             ));
             arguments.push(format!("&c{index}"));
             cleanup.push_str(&format!("  free(c{index}.ptr);\n"));
-        } else if byte_sequence(name) {
+        } else if name.shape.byte_sequence() {
             source.push_str(&sequence_to_c(
                 bindings,
                 name,
@@ -2024,7 +2202,7 @@ fn import_bridge(
                 &format!("c{index}"),
             ));
             arguments.push(format!("&c{index}"));
-        } else if let Some(variant) = variant(bindings, name) {
+        } else if let Some(variant) = variant_type(bindings, name) {
             source.push_str(&variant_to_c(
                 bindings,
                 variant,
@@ -2033,7 +2211,7 @@ fn import_bridge(
                 false,
             ));
             arguments.push(format!("&c{index}"));
-        } else if let Some(record) = record(bindings, name) {
+        } else if let Some(record) = record_type(bindings, name) {
             source.push_str(&format!(
                 "  {} c{index}; memcpy(&c{index}, &p{index}, sizeof(c{index}));\n",
                 record.import_c
@@ -2043,14 +2221,14 @@ fn import_bridge(
             arguments.push(format!("p{index}"));
         }
     }
-    if let Some((resource, _)) = resource(bindings, &function.result) {
+    if let Some((resource, _)) = resource_type(bindings, &function.result) {
         source.push_str(&format!(
             "  {} result = {}({});\n  return result.__handle;\n",
             resource.import_c,
             function.binder_name,
             arguments.join(", ")
         ));
-    } else if let Some((ok, err)) = result_parts(&function.result) {
+    } else if let Some((ok, err)) = function.result.shape.result() {
         source.push_str(&format!(
             "  {} c_ok; {} c_err;\n",
             binding_c_type(bindings, ok, false),
@@ -2065,17 +2243,17 @@ fn import_bridge(
         ));
         source.push_str(&cleanup);
         let raw_result = owned_resource_result(&bindings.resources, &function.result)
-            .map_or_else(|| function.result.clone(), |(_, raw)| raw);
+            .map_or_else(|| function.result.name.clone(), |(_, raw)| raw);
         source.push_str(&format!(
             "  {} result = {{0}}; result.tag = is_ok ? 0 : 1;\n",
             types[&raw_result]
         ));
         for (arm, field, tag) in [(ok, "ok", 0), (err, "err", 1)] {
-            if resource(bindings, arm).is_some() {
+            if resource_type(bindings, arm).is_some() {
                 source.push_str(&format!(
                     "  if (result.tag == {tag}) result.payload.v{tag}.f0 = c_{field}.__handle;\n"
                 ));
-            } else if record(bindings, arm).is_some() {
+            } else if record_type(bindings, arm).is_some() {
                 source.push_str(&format!("  if (result.tag == {tag}) memcpy(&result.payload.v{tag}.f0, &c_{field}, sizeof(c_{field}));\n"));
             } else {
                 source.push_str(&format!(
@@ -2084,7 +2262,7 @@ fn import_bridge(
             }
         }
         source.push_str("  return result;\n");
-    } else if let Some(inner) = option_inner(&function.result) {
+    } else if let Some(inner) = function.result.shape.option() {
         source.push_str(&format!(
             "  {} c_ret;\n",
             binding_c_type(bindings, inner, false)
@@ -2096,12 +2274,12 @@ fn import_bridge(
             arguments.join(", ")
         ));
         source.push_str(&cleanup);
-        if record(bindings, inner).is_some() {
-            source.push_str(&format!("  {} result = {{0}}; if (is_some) {{ result.tag = 1; memcpy(&result.payload.v1.f0, &c_ret, sizeof(c_ret)); }} return result;\n", types[&function.result]));
+        if record_type(bindings, inner).is_some() {
+            source.push_str(&format!("  {} result = {{0}}; if (is_some) {{ result.tag = 1; memcpy(&result.payload.v1.f0, &c_ret, sizeof(c_ret)); }} return result;\n", types[&function.result.name]));
         } else {
-            source.push_str(&format!("  {} result = {{0}}; if (is_some) {{ result.tag = 1; result.payload.v1.f0 = c_ret; }} return result;\n", types[&function.result]));
+            source.push_str(&format!("  {} result = {{0}}; if (is_some) {{ result.tag = 1; result.payload.v1.f0 = c_ret; }} return result;\n", types[&function.result.name]));
         }
-    } else if byte_sequence(&function.result) {
+    } else if function.result.shape.byte_sequence() {
         source.push_str(&format!(
             "  {} c_ret;\n",
             binding_c_type(bindings, &function.result, false)
@@ -2116,11 +2294,11 @@ fn import_bridge(
         source.push_str(&sequence_from_c(
             "c_ret",
             "result",
-            sequence_is_text(&function.result),
+            matches!(function.result.shape, Shape::Text { .. }),
             true,
         ));
         source.push_str("  return result;\n");
-    } else if typed_list_inner(&function.result).is_some() {
+    } else if function.result.shape.list_element().is_some() {
         source.push_str(&format!(
             "  {} c_ret;\n",
             binding_c_type(bindings, &function.result, false)
@@ -2137,11 +2315,11 @@ fn import_bridge(
             &function.result,
             "c_ret",
             "result",
-            &types[&function.result],
+            &types[&function.result.name],
             true,
         ));
         source.push_str("  return result;\n");
-    } else if let Some(variant) = variant(bindings, &function.result) {
+    } else if let Some(variant) = variant_type(bindings, &function.result) {
         source.push_str(&format!("  {} c_ret;\n", variant.import_c));
         arguments.push("&c_ret".into());
         source.push_str(&format!(
@@ -2159,7 +2337,7 @@ fn import_bridge(
             false,
         ));
         source.push_str("  return result;\n");
-    } else if let Some(record) = record(bindings, &function.result) {
+    } else if let Some(record) = record_type(bindings, &function.result) {
         source.push_str(&format!("  {} c_ret;\n", record.import_c));
         arguments.push("&c_ret".into());
         source.push_str(&format!(
@@ -2170,9 +2348,9 @@ fn import_bridge(
         source.push_str(&cleanup);
         source.push_str(&format!(
             "  {} result; memcpy(&result, &c_ret, sizeof(result)); return result;\n",
-            types[&function.result]
+            types[&function.result.name]
         ));
-    } else if function.result == "void" {
+    } else if matches!(function.result.shape, Shape::Void) {
         source.push_str(&format!(
             "  {}({});\n",
             function.binder_name,
@@ -2188,7 +2366,7 @@ fn import_bridge(
     } else {
         source.push_str(&format!(
             "  {} result = {}({});\n",
-            c_type(&function.result),
+            c_type(&function.result.name),
             function.binder_name,
             arguments.join(", ")
         ));
@@ -2205,18 +2383,18 @@ fn export_bridge(
     function: &Function,
     symbol: &str,
 ) -> String {
-    let zeo_result = zeo_c_type(bindings, types, &function.result);
+    let zeo_result = zeo_c_type(bindings, types, &function.result, None);
     let mut source = format!(
         "extern {zeo_result} {symbol}({});\n",
         zeo_parameters(bindings, types, function, false)
     );
     let binder_result =
-        if result_parts(&function.result).is_some() || option_inner(&function.result).is_some() {
+        if function.result.shape.result().is_some() || function.result.shape.option().is_some() {
             "bool".into()
-        } else if typed_list_inner(&function.result).is_some()
-            || byte_sequence(&function.result)
-            || record(bindings, &function.result).is_some()
-            || variant(bindings, &function.result).is_some()
+        } else if function.result.shape.list_element().is_some()
+            || function.result.shape.byte_sequence()
+            || function.result.shape.record().is_some()
+            || function.result.shape.variant().is_some()
         {
             "void".into()
         } else {
@@ -2229,7 +2407,7 @@ fn export_bridge(
     ));
     let mut arguments = Vec::new();
     for (index, name) in function.parameters.iter().enumerate() {
-        if let Some((resource, borrowed)) = resource(bindings, name) {
+        if let Some((resource, borrowed)) = resource_type(bindings, name) {
             if resource.exported {
                 if borrowed {
                     source.push_str(&format!("  if (!p{index}) abort();\n"));
@@ -2245,66 +2423,66 @@ fn export_bridge(
             } else {
                 arguments.push(format!("p{index}.__handle"));
             }
-        } else if result_parts(name).is_some() {
+        } else if name.shape.result().is_some() {
             source.push_str(&format!(
                 "  {} z{index} = {{0}}; z{index}.tag = p{index}->is_err ? 1 : 0;\n",
-                types[name]
+                types[&name.name]
             ));
-            let (ok, err) = result_parts(name).unwrap();
+            let (ok, err) = name.shape.result().unwrap();
             for (arm, field, tag) in [(ok, "ok", 0), (err, "err", 1)] {
-                if let Some((resource, _)) = resource(bindings, arm) {
+                if let Some((resource, _)) = resource_type(bindings, arm) {
                     if resource.exported {
                         let stem = resource.drop_c.strip_suffix("_drop_own").unwrap();
                         source.push_str(&format!("  if (z{index}.tag == {tag}) {{ {stem}_t* rep = {stem}_rep(p{index}->val.{field}); if (!rep) abort(); z{index}.payload.v{tag}.f0 = rep->value; rep->transferred = true; {}(p{index}->val.{field}); }}\n", resource.drop_c));
                     } else {
                         source.push_str(&format!("  if (z{index}.tag == {tag}) z{index}.payload.v{tag}.f0.handle = p{index}->val.{field}.__handle;\n"));
                     }
-                } else if record(bindings, arm).is_some() {
+                } else if record_type(bindings, arm).is_some() {
                     source.push_str(&format!("  if (z{index}.tag == {tag}) memcpy(&z{index}.payload.v{tag}.f0, &p{index}->val.{field}, sizeof(p{index}->val.{field}));\n"));
                 } else {
                     source.push_str(&format!("  if (z{index}.tag == {tag}) z{index}.payload.v{tag}.f0 = p{index}->val.{field};\n"));
                 }
             }
             arguments.push(format!("z{index}"));
-        } else if let Some(inner) = option_inner(name) {
-            if record(bindings, inner).is_some() {
-                source.push_str(&format!("  {} z{index} = {{0}}; if (p{index}) {{ z{index}.tag = 1; memcpy(&z{index}.payload.v1.f0, p{index}, sizeof(*p{index})); }}\n", types[name]));
+        } else if let Some(inner) = name.shape.option() {
+            if record_type(bindings, inner).is_some() {
+                source.push_str(&format!("  {} z{index} = {{0}}; if (p{index}) {{ z{index}.tag = 1; memcpy(&z{index}.payload.v1.f0, p{index}, sizeof(*p{index})); }}\n", types[&name.name]));
             } else {
-                source.push_str(&format!("  {} z{index} = {{0}}; if (p{index}) {{ z{index}.tag = 1; z{index}.payload.v1.f0 = *p{index}; }}\n", types[name]));
+                source.push_str(&format!("  {} z{index} = {{0}}; if (p{index}) {{ z{index}.tag = 1; z{index}.payload.v1.f0 = *p{index}; }}\n", types[&name.name]));
             }
             arguments.push(format!("z{index}"));
-        } else if typed_list_inner(name).is_some() {
+        } else if name.shape.list_element().is_some() {
             source.push_str(&typed_list_from_c(
                 bindings,
                 name,
                 &format!("(*p{index})"),
                 &format!("z{index}"),
-                &types[name],
+                &types[&name.name],
                 false,
             ));
             arguments.push(format!("z{index}"));
-        } else if byte_sequence(name) {
+        } else if name.shape.byte_sequence() {
             source.push_str(&sequence_from_c(
                 &format!("(*p{index})"),
                 &format!("z{index}"),
-                sequence_is_text(name),
+                matches!(name.shape, Shape::Text { .. }),
                 false,
             ));
             arguments.push(format!("z{index}"));
-        } else if let Some(variant) = variant(bindings, name) {
+        } else if let Some(variant) = variant_type(bindings, name) {
             source.push_str(&variant_from_c(
                 bindings,
                 variant,
-                &types[name],
+                &types[&name.name],
                 &format!("(*p{index})"),
                 &format!("z{index}"),
                 true,
             ));
             arguments.push(format!("z{index}"));
-        } else if let Some(record) = record(bindings, name)
+        } else if let Some(record) = record_type(bindings, name)
             .filter(|record| record_exports_resource(record, &bindings.resources))
         {
-            source.push_str(&format!("  {} z{index} = {{0}};\n", types[name]));
+            source.push_str(&format!("  {} z{index} = {{0}};\n", types[&name.name]));
             for (field_index, (field, ty)) in record.fields.iter().enumerate() {
                 if let Some((resource, _)) = resource(bindings, ty) {
                     let stem = resource.drop_c.strip_suffix("_drop_own").unwrap();
@@ -2314,17 +2492,17 @@ fn export_bridge(
                 }
             }
             arguments.push(format!("z{index}"));
-        } else if record(bindings, name).is_some() {
+        } else if record_type(bindings, name).is_some() {
             source.push_str(&format!(
                 "  {} z{index}; memcpy(&z{index}, p{index}, sizeof(z{index}));\n",
-                types[name]
+                types[&name.name]
             ));
             arguments.push(format!("z{index}"));
         } else {
             arguments.push(format!("p{index}"));
         }
     }
-    if let Some((resource, _)) = resource(bindings, &function.result)
+    if let Some((resource, _)) = resource_type(bindings, &function.result)
         && resource.exported
     {
         let stem = resource.drop_c.strip_suffix("_drop_own").unwrap();
@@ -2332,19 +2510,19 @@ fn export_bridge(
             "  {} value = {symbol}({});\n  {stem}_t* rep = malloc(sizeof(*rep)); if (!rep) abort();\n  rep->value = value; rep->transferred = false;\n  return {stem}_new(rep);\n",
             types[&resource.name], arguments.join(", ")
         ));
-    } else if result_parts(&function.result).is_some() {
+    } else if function.result.shape.result().is_some() {
         source.push_str(&format!(
             "  {zeo_result} result = {symbol}({}); if (result.tag > 1) abort();\n",
             arguments.join(", ")
         ));
-        let (ok, err) = result_parts(&function.result).unwrap();
+        let (ok, err) = function.result.shape.result().unwrap();
         for (arm, output, tag) in [(ok, "ret", 0), (err, "err", 1)] {
             if let Some((resource, _)) =
-                resource(bindings, arm).filter(|(resource, _)| resource.exported)
+                resource_type(bindings, arm).filter(|(resource, _)| resource.exported)
             {
                 let stem = resource.drop_c.strip_suffix("_drop_own").unwrap();
                 source.push_str(&format!("  if (result.tag == {tag}) {{ {stem}_t* rep = malloc(sizeof(*rep)); if (!rep) abort(); rep->value = result.payload.v{tag}.f0; rep->transferred = false; *{output} = {stem}_new(rep); }}\n"));
-            } else if record(bindings, arm).is_some() {
+            } else if record_type(bindings, arm).is_some() {
                 source.push_str(&format!("  if (result.tag == {tag}) memcpy({output}, &result.payload.v{tag}.f0, sizeof(*{output}));\n"));
             } else {
                 source.push_str(&format!(
@@ -2353,13 +2531,13 @@ fn export_bridge(
             }
         }
         source.push_str("  return result.tag == 0;\n");
-    } else if let Some(inner) = option_inner(&function.result) {
-        if record(bindings, inner).is_some() {
+    } else if let Some(inner) = function.result.shape.option() {
+        if record_type(bindings, inner).is_some() {
             source.push_str(&format!("  {zeo_result} result = {symbol}({}); if (result.tag > 1) abort(); if (result.tag) memcpy(ret, &result.payload.v1.f0, sizeof(*ret)); return result.tag != 0;\n", arguments.join(", ")));
         } else {
             source.push_str(&format!("  {zeo_result} result = {symbol}({}); if (result.tag > 1) abort(); if (result.tag) *ret = result.payload.v1.f0; return result.tag != 0;\n", arguments.join(", ")));
         }
-    } else if typed_list_inner(&function.result).is_some() {
+    } else if function.result.shape.list_element().is_some() {
         source.push_str(&format!(
             "  {zeo_result} result = {symbol}({});\n",
             arguments.join(", ")
@@ -2372,26 +2550,26 @@ fn export_bridge(
             true,
         ));
         source.push_str("  *ret = c_ret;\n");
-    } else if byte_sequence(&function.result) {
+    } else if function.result.shape.byte_sequence() {
         source.push_str(&format!(
             "  {zeo_result} result = {symbol}({});\n",
             arguments.join(", ")
         ));
-        if sequence_is_text(&function.result) {
+        if matches!(function.result.shape, Shape::Text { .. }) {
             source.push_str(
                 "  if (!zeo_text_valid((zeo_slice){result.data, result.length})) abort();\n",
             );
         }
         source.push_str("  if (result.length && !result.data) abort();\n");
         source.push_str("  ret->len = result.length; if (!result.length) { ret->ptr = NULL; zeo_release(result); } else if (!result.allocator) { ret->ptr = result.data; } else { ret->ptr = malloc(result.length); if (!ret->ptr) abort(); memcpy(ret->ptr, result.data, result.length); zeo_release(result); }\n");
-    } else if let Some(variant) = variant(bindings, &function.result) {
+    } else if let Some(variant) = variant_type(bindings, &function.result) {
         source.push_str(&format!(
             "  {zeo_result} result = {symbol}({});\n",
             arguments.join(", ")
         ));
         source.push_str(&variant_to_c(bindings, variant, "result", "c_ret", true));
         source.push_str("  *ret = c_ret;\n");
-    } else if let Some(record) = record(bindings, &function.result)
+    } else if let Some(record) = record_type(bindings, &function.result)
         .filter(|record| record_exports_resource(record, &bindings.resources))
     {
         source.push_str(&format!(
@@ -2408,7 +2586,7 @@ fn export_bridge(
             }
         }
         source.push_str("  *ret = c_ret;\n");
-    } else if record(bindings, &function.result).is_some() {
+    } else if record_type(bindings, &function.result).is_some() {
         source.push_str(&format!(
             "  {zeo_result} result = {symbol}({}); memcpy(ret, &result, sizeof(result));\n",
             arguments.join(", ")
@@ -2416,7 +2594,7 @@ fn export_bridge(
     } else {
         source.push_str(&format!(
             "  {}{symbol}({});\n",
-            if function.result == "void" {
+            if matches!(function.result.shape, Shape::Void) {
                 ""
             } else {
                 "return "
@@ -2440,10 +2618,10 @@ fn async_scalar_export_bridge(
         implementation.symbol
     );
     let state = format!("{}_state", function.binder_name);
-    let returned = if let Some((ok, _)) = result_parts(&function.result) {
+    let returned = if let Some((ok, _)) = function.result.shape.result() {
         let result = result_c_type(bindings, function, &function.result, true);
         if let Some((resource, _)) =
-            resource(bindings, ok).filter(|(resource, _)| resource.exported)
+            resource_type(bindings, ok).filter(|(resource, _)| resource.exported)
         {
             let stem = resource.drop_c.strip_suffix("_drop_own").unwrap();
             format!(
@@ -2456,7 +2634,7 @@ fn async_scalar_export_bridge(
                 function.binder_name
             )
         }
-    } else if function.result == "void" {
+    } else if matches!(function.result.shape, Shape::Void) {
         format!("  {}_return();\n", function.binder_name)
     } else {
         format!("  {}_return(zeo_frame->result);\n", function.binder_name)
@@ -2478,7 +2656,7 @@ fn async_scalar_export_bridge(
             .join(", ")
     ));
     for (index, (id, _)) in implementation.parameters.iter().enumerate() {
-        if let Some((resource, _)) = resource(bindings, &function.parameters[index]) {
+        if let Some((resource, _)) = resource_type(bindings, &function.parameters[index]) {
             let stem = resource.drop_c.strip_suffix("_drop_own").unwrap();
             source.push_str(&format!(
                 "  {stem}_t* rep{index} = {stem}_rep(p{index}); if (!rep{index}) abort(); zeo_frame->zeo_v{id} = rep{index}->value; rep{index}->transferred = true; {}(p{index});\n",
@@ -2523,10 +2701,10 @@ fn async_scalar_import_bridge(
         .map(|(index, ty)| {
             format!(
                 "{} p{index}",
-                if resource(bindings, ty).is_some() {
+                if resource_type(bindings, ty).is_some() {
                     "int32_t"
                 } else {
-                    c_type(ty)
+                    c_type(&ty.name)
                 }
             )
         })
@@ -2537,7 +2715,7 @@ fn async_scalar_import_bridge(
         .iter()
         .enumerate()
         .filter_map(|(index, ty)| {
-            resource(bindings, ty)
+            resource_type(bindings, ty)
                 .map(|(resource, _)| format!("{} c{index} = {{p{index}}}; ", resource.import_c))
         })
         .collect::<String>();
@@ -2545,7 +2723,9 @@ fn async_scalar_import_bridge(
         .parameters
         .iter()
         .enumerate()
-        .filter_map(|(index, ty)| resource(bindings, ty).map(|(resource, _)| (index, resource)))
+        .filter_map(|(index, ty)| {
+            resource_type(bindings, ty).map(|(resource, _)| (index, resource))
+        })
         .collect::<Vec<_>>();
     let captured = if owned_parameters.is_empty() {
         String::new()
@@ -2582,7 +2762,7 @@ fn async_scalar_import_bridge(
         .iter()
         .enumerate()
         .map(|(index, ty)| {
-            if resource(bindings, ty).is_some() {
+            if resource_type(bindings, ty).is_some() {
                 format!("c{index}")
             } else {
                 format!("p{index}")
@@ -2590,32 +2770,32 @@ fn async_scalar_import_bridge(
         })
         .collect::<Vec<_>>()
         .join(", ");
-    let native_arguments = if function.result == "void" {
+    let native_arguments = if matches!(function.result.shape, Shape::Void) {
         arguments
     } else if arguments.is_empty() {
         "(void *)&call->result".into()
     } else {
         format!("{arguments}, (void *)&call->result")
     };
-    let owned_result = resource(bindings, &function.result).is_some();
+    let owned_result = resource_type(bindings, &function.result).is_some();
     let result = if owned_result {
         "zeo_wit_async_resource_outcome"
     } else {
         types
-            .get(&function.result)
+            .get(&function.result.name)
             .map(String::as_str)
-            .unwrap_or_else(|| c_type(&function.result))
+            .unwrap_or_else(|| c_type(&function.result.name))
     };
     let mut source = format!(
         "void *{}({parameters}) {{ zeo_wit_async_call *call = calloc(1, sizeof(*call)); if (!call) abort(); {captured}{native_parameters}wasip3_subtask_status_t status = {}({native_arguments}); switch (WASIP3_SUBTASK_STATE(status)) {{ case WASIP3_SUBTASK_RETURNED: call->ready = true; call->terminal = WASIP3_SUBTASK_RETURNED; break; case WASIP3_SUBTASK_STARTING: call->starting = true; __attribute__((fallthrough)); case WASIP3_SUBTASK_STARTED: if (!zeo_wit_current_set) abort(); call->handle = WASIP3_SUBTASK_HANDLE(status); call->set = zeo_wit_current_set; app_waitable_join(call->handle, *call->set); call->next = zeo_wit_async_calls; zeo_wit_async_calls = call; break; default: abort(); }} return call; }}\nbool {}_ready(void *raw) {{ zeo_wit_async_call *call = raw; if (!call) abort(); return call->ready; }}\n{result} {}_release(void *raw) {{ zeo_wit_async_call *call = raw; if (!call || !call->ready || (call->terminal != WASIP3_SUBTASK_RETURNED && call->terminal != WASIP3_SUBTASK_RETURNED_CANCELLED)) abort(); zeo_wit_async_call **slot = &zeo_wit_async_calls; while (*slot && *slot != call) slot = &(*slot)->next; if (*slot) *slot = call->next; {cleanup}",
         function.c_name, function.binder_name, function.c_name, function.c_name
     );
-    if let Some((resource, _)) = resource(bindings, &function.result) {
+    if let Some((resource, _)) = resource_type(bindings, &function.result) {
         source.push_str(&format!("{result} outcome = {{0}}; outcome.status = call->terminal == WASIP3_SUBTASK_RETURNED ? 0 : 1; if (!outcome.status) {{ {} value; memcpy(&value, &call->result, sizeof(value)); outcome.handle = value.__handle; }} free(call); return outcome; }}\n", resource.import_c));
-    } else if let Some((_, _)) = result_parts(&function.result) {
+    } else if function.result.shape.result().is_some() {
         let raw = result_c_type(bindings, function, &function.result, false);
         source.push_str(&format!("_Static_assert(sizeof({raw}) <= sizeof(call->result), \"async WIT result storage\"); {raw} value; memcpy(&value, &call->result, sizeof(value)); {result} output = {{0}}; output.tag = value.is_err ? 1 : 0; if (value.is_err) output.payload.v1.f0 = value.val.err; else output.payload.v0.f0 = value.val.ok; free(call); return output; }}\n"));
-    } else if function.result == "void" {
+    } else if matches!(function.result.shape, Shape::Void) {
         source.push_str("free(call); return; }\n");
     } else {
         source.push_str(&format!("{result} value; memcpy(&value, &call->result, sizeof(value)); free(call); return value; }}\n"));
@@ -2671,7 +2851,7 @@ fn export_adapters(
     if bindings
         .imports
         .iter()
-        .any(|function| function.result == "WitFutureU32")
+        .any(|function| matches!(function.result.shape, Shape::FutureU32))
     {
         source.push_str(
             &r#"typedef struct { uint32_t status; uint32_t value; } zeo_wit_future_outcome;
@@ -2717,7 +2897,7 @@ void zeo_wit_future_u32_drop(uint32_t handle) { hello_future_u32_drop_readable(h
     if bindings
         .imports
         .iter()
-        .any(|function| function.result == "WitFutureResultU32")
+        .any(|function| matches!(function.result.shape, Shape::FutureResultU32))
     {
         source.push_str(
             &r#"typedef struct { uint32_t status; bool is_err; uint32_t value; } zeo_wit_future_result_outcome;
@@ -2766,8 +2946,11 @@ void zeo_wit_future_result_u32_drop(uint32_t handle) { hello_future_result_u32_u
         );
     }
     if bindings.imports.iter().any(|function| {
-        function.result == "WitByteStream"
-            || function.parameters.iter().any(|ty| ty == "WitByteStream")
+        matches!(function.result.shape, Shape::ByteStream)
+            || function
+                .parameters
+                .iter()
+                .any(|ty| matches!(ty.shape, Shape::ByteStream))
     }) {
         source.push_str(
             &r#"typedef struct { uint32_t status; uintptr_t count; } zeo_wit_stream_outcome;
@@ -2811,11 +2994,12 @@ void zeo_wit_stream_u8_drop(uint32_t handle) { hello_stream_u8_drop_readable(han
                 .replace("HELLO_", &format!("{}_", world_c.to_ascii_uppercase())),
         );
     }
-    if bindings
-        .imports
-        .iter()
-        .any(|function| function.parameters.iter().any(|ty| ty == "WitByteStream"))
-    {
+    if bindings.imports.iter().any(|function| {
+        function
+            .parameters
+            .iter()
+            .any(|ty| matches!(ty.shape, Shape::ByteStream))
+    }) {
         source.push_str(
             &r#"typedef struct { uint32_t reader; uint32_t writer; } zeo_wit_stream_handles;
 typedef struct { uint32_t handle; uintptr_t capacity; uint32_t code; bool ready; bool registered; } zeo_wit_stream_write;
@@ -2981,7 +3165,7 @@ void zeo_wit_stream_u8_drop_writer(uint32_t handle) { hello_stream_u8_drop_writa
                         .parameters
                         .iter()
                         .chain([&function.result])
-                        .any(|ty| ty == &record.name || typed_list_inner(ty) == Some(&record.name))
+                        .any(|ty| ty.shape.record() == Some(record.wit_id) || matches!(&ty.shape, Shape::List(inner) if inner.shape.record() == Some(record.wit_id)))
                 })
                 .then_some(&record.import_c),
             bindings
@@ -2992,7 +3176,7 @@ void zeo_wit_stream_u8_drop_writer(uint32_t handle) { hello_stream_u8_drop_writa
                         .parameters
                         .iter()
                         .chain([&function.result])
-                        .any(|ty| ty == &record.name || typed_list_inner(ty) == Some(&record.name))
+                        .any(|ty| ty.shape.record() == Some(record.wit_id) || matches!(&ty.shape, Shape::List(inner) if inner.shape.record() == Some(record.wit_id)))
                 })
                 .then_some(&record.export_c),
         ];
@@ -3110,16 +3294,16 @@ void zeo_wit_stream_u8_drop_writer(uint32_t handle) { hello_stream_u8_drop_writa
         .iter()
         .chain(&bindings.exports)
         .flat_map(|function| function.parameters.iter().chain([&function.result]))
-        .filter(|name| typed_list_inner(name).is_some())
+        .filter(|name| name.shape.list_element().is_some())
     {
-        if types.contains_key(name) {
+        if types.contains_key(&name.name) {
             continue;
         }
-        let inner = typed_list_inner(name).unwrap();
+        let inner = name.shape.list_element().unwrap();
         let Some(definition) = program.types.definitions.iter().find(|definition| {
             matches!(&definition.shape, crate::aggregate::Shape::Object { kind: crate::memory::objects::Kind::Vector, element } if program.types.name(*element).rsplit("::").next() == Some(inner))
         }) else { continue; };
-        types.insert(name.clone(), definition.key.c_name());
+        types.insert(name.name.clone(), definition.key.c_name());
         zeo_values.push(check::Type::Aggregate(definition.key));
     }
     for (_, raw) in bindings
@@ -3143,17 +3327,18 @@ void zeo_wit_stream_u8_drop_writer(uint32_t handle) { hello_stream_u8_drop_writa
         .iter()
         .chain(&bindings.exports)
         .flat_map(|function| function.parameters.iter().chain([&function.result]))
-        .filter(|name| option_inner(name).is_some() || result_parts(name).is_some())
+        .filter(|name| name.shape.option().is_some() || name.shape.result().is_some())
     {
-        if types.contains_key(name) {
+        if types.contains_key(&name.name) {
             continue;
         }
         let Some(definition) = program.types.definitions.iter().find(|definition| {
-            binding_type_name(program, bindings, check::Type::Aggregate(definition.key)) == *name
+            binding_type_name(program, bindings, check::Type::Aggregate(definition.key))
+                == name.name
         }) else {
             continue;
         };
-        types.insert(name.clone(), definition.key.c_name());
+        types.insert(name.name.clone(), definition.key.c_name());
         zeo_values.push(check::Type::Aggregate(definition.key));
     }
     let async_frames = program
@@ -3229,19 +3414,11 @@ void zeo_wit_stream_u8_drop_writer(uint32_t handle) { hello_stream_u8_drop_writa
                 .parameters
                 .iter()
                 .chain([&import.result])
-                .filter(|name| {
-                    typed_list_inner(name).is_some()
-                        || byte_sequence(name)
-                        || resource(bindings, name).is_some()
-                        || record(bindings, name).is_some()
-                        || variant(bindings, name).is_some()
-                        || option_inner(name).is_some()
-                        || result_parts(name).is_some()
-                })
+                .filter(|name| name.shape.bridged())
                 .all(|name| {
-                    byte_sequence(name)
-                        || resource(bindings, name).is_some()
-                        || types.contains_key(name)
+                    name.shape.byte_sequence()
+                        || name.shape.resource().is_some()
+                        || types.contains_key(&name.name)
                 })
         {
             source.push_str(&import_bridge(bindings, &types, import));
@@ -3340,7 +3517,14 @@ void zeo_wit_stream_u8_drop_writer(uint32_t handle) { hello_stream_u8_drop_writa
         } else {
             binding_type_name(program, bindings, function.result)
         };
-        if actual != export.parameters || result_name != export.result {
+        if actual
+            != export
+                .parameters
+                .iter()
+                .map(|ty| ty.name.clone())
+                .collect::<Vec<_>>()
+            || result_name != export.result.name
+        {
             let (path, contents, offset) = bindings.wit_location(&export.wit_name);
             return Err(project.sources[function.file].diagnostic(
                 syntax::Diagnostic::new(
@@ -3349,7 +3533,12 @@ void zeo_wit_stream_u8_drop_writer(uint32_t handle) { hello_stream_u8_drop_writa
                         "WIT export `{}` expects fn {}({}) -> {}; found ({}) -> {}",
                         export.wit_name,
                         export.zeo_name,
-                        export.parameters.join(", "),
+                        export
+                            .parameters
+                            .iter()
+                            .map(|ty| ty.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", "),
                         export.result,
                         actual.join(", "),
                         result_name

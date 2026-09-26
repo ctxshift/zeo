@@ -4289,6 +4289,20 @@ fn unsupported_nested_wit_shape_points_to_source() {
         message.contains("borrowed WIT resource fields"),
         "{message}"
     );
+
+    std::fs::write(trial.0.join("wit/api.wit"), "package demo:nested@0.1.0; world app { export consume: async func(value: result<s32, s32>) -> result<s32, s32>; }").unwrap();
+    let async_parameter = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&trial.0)
+        .args(["check", "package.toml", "--target", "app"])
+        .output()
+        .unwrap();
+    assert!(!async_parameter.status.success());
+    let message = String::from_utf8_lossy(&async_parameter.stderr);
+    assert!(message.contains("api.wit:1:"), "{message}");
+    assert!(
+        message.contains("freestanding scalar signature"),
+        "{message}"
+    );
 }
 
 #[test]
