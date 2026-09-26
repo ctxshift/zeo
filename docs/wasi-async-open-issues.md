@@ -25,9 +25,11 @@ This does **not** complete the async bridge or the WASI 0.3 release gate:
   waits on a host future event and releases the reader after completion.
   A freestanding `stream<u8>` import has an owned reader; reads retain the
   caller's mutable slice through a host callback, report partial counts and
-  EOF, and release the borrow before returning. Richer future values, stream
-  writes, terminal error futures, and concurrent cancellation fixtures remain
-  unfinished.
+  EOF, and release the borrow before returning. Zeo can also create a byte
+  stream, transfer its reader through a freestanding import, and write from a
+  borrowed slice; an independent C peer confirms the partial count and bytes.
+  Richer future values, terminal error futures, and concurrent cancellation
+  fixtures remain unfinished.
 - The stdlib WASI reactor registers timers with the export's host waitable set
   and uses its own set for command components. The adapter can dispatch stream
   and future waitable events and forward host cancellation to a native backend;
