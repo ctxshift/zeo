@@ -217,24 +217,22 @@ fn native_wit_adapter_serves_http(version: &str) {
         );
     });
     std::thread::scope(|scope| {
-            for _ in 0..8 {
-                scope.spawn(|| {
-                    let mut stream =
-                        TcpStream::connect_timeout(&address, Duration::from_secs(2)).unwrap();
-                    stream
-                        .set_read_timeout(Some(Duration::from_secs(5)))
-                        .unwrap();
-                    stream
-                        .write_all(
-                            b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-                        )
-                        .unwrap();
-                    let mut bytes = String::new();
-                    stream.read_to_string(&mut bytes).unwrap();
-                    assert!(bytes.starts_with("HTTP/1.1 200"), "{bytes}");
-                    assert!(bytes.split_once("\r\n\r\n").unwrap().1.contains("ok\n"));
-                });
-            }
+        for _ in 0..8 {
+            scope.spawn(|| {
+                let mut stream =
+                    TcpStream::connect_timeout(&address, Duration::from_secs(2)).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                stream
+                    .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                    .unwrap();
+                let mut bytes = String::new();
+                stream.read_to_string(&mut bytes).unwrap();
+                assert!(bytes.starts_with("HTTP/1.1 200"), "{bytes}");
+                assert!(bytes.split_once("\r\n\r\n").unwrap().1.contains("ok\n"));
+            });
+        }
     });
     TcpStream::connect(shutdown_address).unwrap();
     let status = (0..50).find_map(|_| {
