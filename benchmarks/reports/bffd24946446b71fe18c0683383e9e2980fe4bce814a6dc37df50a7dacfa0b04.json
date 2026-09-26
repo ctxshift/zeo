@@ -1,0 +1,822 @@
+{
+  "schema": 1,
+  "host": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.35",
+  "machine": "x86_64",
+  "notes": "WSL Linux x64 on /mnt/c NTFS; background browser and editor open; no intentional load",
+  "compiler": {
+    "path": "/mnt/c/Users/ozone/source/chalk/target/release/zeo",
+    "sha256": "d0da22455b53f095281fb5091304c866fbb025a7eedcd933e0f2ff9ff0c893a8"
+  },
+  "load_client": {
+    "path": "/mnt/c/Users/ozone/source/zeo-projects/async-web-server/build/go-wrk-linux",
+    "sha256": "deeca1b4323b6ca35ccdadce61d812e025ce288aea971dac4699bc7c58957cd1"
+  },
+  "toolchain": {
+    "schema": 3,
+    "platform": "x86_64-linux",
+    "sdk": {
+      "path": "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wasi-sdk-34.0/wasi-sdk-34.0-x86_64-linux/bin/clang-23",
+      "sha256": "061f88b9f4c48f3742434c2513d5038ab7fa4dc27abff5cb13b5eaedcb51d6ea",
+      "version": "clang version 23.1.0-wasi-sdk (https://github.com/llvm/llvm-project 895aa2c896ada719451be2e3673c83da8ddf1141)",
+      "archive_sha256": "b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4"
+    },
+    "linker": {
+      "path": "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wasi-sdk-34.0/wasi-sdk-34.0-x86_64-linux/bin/wasm-component-ld",
+      "sha256": "bd61cedd0ee1aef1664e89a7be258b838ae1db8974f451f717149b1fd99ff508",
+      "version": "wasm-component-ld 0.5.30",
+      "archive_sha256": "b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4"
+    },
+    "runtime": {
+      "path": "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wasmtime-49.0.1/wasmtime-v49.0.1-x86_64-linux/wasmtime",
+      "sha256": "c36ef7e6548600b09bcb34cb3ee4c138f3e7b01893347ec7f48fdb8e6050aa94",
+      "version": "wasmtime 49.0.1 (46c23a87d 2026-09-24)",
+      "archive_sha256": "c71f7e0d30a92e418f0d17db7c6d8f6664c1ad764340a1278678f4209deab534"
+    },
+    "validator": {
+      "path": "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wasm-tools-1.259.0/wasm-tools-1.259.0-x86_64-linux/wasm-tools",
+      "sha256": "115d5986a8a1aeb112a5f2d98209c144f70c26188a5d41e266698a1e20de4ed1",
+      "version": "wasm-tools 1.259.0 (7fc33f279 2026-09-10)",
+      "archive_sha256": "3e9b374b4c7715b771b69bf0d65a337990ed4546ec5e97e01c0ff587dfc52160"
+    },
+    "bindgen": {
+      "path": "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wit-bindgen-0.62.0/wit-bindgen-0.62.0-x86_64-linux/wit-bindgen",
+      "sha256": "aefa50fcbbced25862d2b7c65c3b44b63e63302d8e2533f1aeeab6e8cff4ff72",
+      "version": "wit-bindgen-cli 0.62.0",
+      "archive_sha256": "3e81cc6523729f7532b4aa7968648a04abf0c711b7d1677150e9121f4e6458fe"
+    },
+    "sysroot": "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wasi-sdk-34.0/wasi-sdk-34.0-x86_64-linux/share/wasi-sysroot",
+    "sysroot_files": [
+      {
+        "path": "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wasi-sdk-34.0/wasi-sdk-34.0-x86_64-linux/share/wasi-sysroot/lib/wasm32-wasip3/crt1-command.o",
+        "sha256": "c04481eba27a3401d63e9d1bdbaeb00c08860ae01899688e148e6ce993501454"
+      },
+      {
+        "path": "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wasi-sdk-34.0/wasi-sdk-34.0-x86_64-linux/share/wasi-sysroot/lib/wasm32-wasip3/libc.a",
+        "sha256": "bd0f06be40a281f248fcc2718532e0529beefc010e80537f4d1a1da4816dc582"
+      }
+    ],
+    "source": "managed"
+  },
+  "fixture_sha256": {
+    "main.zeo": "a19040a41d54707abd73b8c6b20637bb28743680274fbd483a908ea934dadeb7",
+    "main.c": "ed00664285a7b11d51e472109c711e5318777770be508736e67b2eb275205d91",
+    "http.c": "b9c3ccfd0bc67ce40c07a1976aba34739f332f341a23f82f78b7f72846dfe3e8"
+  },
+  "method": "same C HTTP adapter and Wasmtime host; 32 keepalive clients; Zeo build vs C including bindgen; rates exclude build; startup from process launch to listen",
+  "samples": [
+    {
+      "profile": "iteration",
+      "lock_sha256": "d49dd5a7838091fa9da69954f34226274e6b80805ca051fd3ad826271d682b27",
+      "zeo_build_command": [
+        "/mnt/c/Users/ozone/source/chalk/target/release/zeo",
+        "build",
+        "--locked",
+        "--profile",
+        "iteration"
+      ],
+      "zeo_build_seconds": 1.4993091030046344,
+      "c_generate_command": [
+        "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wit-bindgen-0.62.0/wit-bindgen-0.62.0-x86_64-linux/wit-bindgen",
+        "c",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/iteration/0/zeo/build/.zeo-wit/0fa0c12adab18ebd37c9ebda772d6c66337273b40da4d05f79d4529d03ec7a64-14b320e6cf4aebb7ff1696d4152f5d994a510e9d1a31562ab9881d02bdab5259/wit",
+        "--world",
+        "wasi:http/service@0.3.1",
+        "--out-dir",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/iteration/0/c/generated"
+      ],
+      "c_build_command": [
+        "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wasi-sdk-34.0/wasi-sdk-34.0-x86_64-linux/bin/clang-23",
+        "--target=wasm32-wasip3",
+        "-mexec-model=reactor",
+        "-O1",
+        "-I",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/iteration/0/c/generated",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/iteration/0/c/main.c",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/iteration/0/c/http.c",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/iteration/0/c/generated/service.c",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/iteration/0/c/generated/service_component_type.o",
+        "-o",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/iteration/0/c/app.wasm"
+      ],
+      "c_build_seconds": 0.6399845970008755,
+      "artifacts": {
+        "zeo": {
+          "startup_seconds": 0.05406339000182925,
+          "requests_per_second": 30825.62,
+          "errors": 0,
+          "load_command": [
+            "/mnt/c/Users/ozone/source/zeo-projects/async-web-server/build/go-wrk-linux",
+            "-c",
+            "32",
+            "-d",
+            "5",
+            "-T",
+            "5000",
+            "http://127.0.0.1:48321/"
+          ],
+          "host_command": [
+            "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wasmtime-49.0.1/wasmtime-v49.0.1-x86_64-linux/wasmtime",
+            "serve",
+            "--addr",
+            "127.0.0.1:48321",
+            "--shutdown-addr",
+            "127.0.0.1:47919",
+            "-S",
+            "p3=y",
+            "-S",
+            "inherit-env=n",
+            "-S",
+            "inherit-network=y",
+            "-S",
+            "allow-ip-name-lookup=y",
+            "-S",
+            "http=y",
+            "-S",
+            "tcp=y",
+            "-S",
+            "udp=y",
+            "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/iteration/0/zeo/build/app.wasm"
+          ],
+          "peak_kib": 35204,
+          "bytes": 93070,
+          "sha256": "8124a94868b93d31db69e8b8a89f103e8774852a70f230ff5d9ba6220dfa974c"
+        },
+        "c": {
+          "startup_seconds": 0.051688586005184334,
+          "requests_per_second": 30150.17,
+          "errors": 0,
+          "load_command": [
+            "/mnt/c/Users/ozone/source/zeo-projects/async-web-server/build/go-wrk-linux",
+            "-c",
+            "32",
+            "-d",
+            "5",
+            "-T",
+            "5000",
+            "http://127.0.0.1:47227/"
+          ],
+          "host_command": [
+            "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wasmtime-49.0.1/wasmtime-v49.0.1-x86_64-linux/wasmtime",
+            "serve",
+            "--addr",
+            "127.0.0.1:47227",
+            "--shutdown-addr",
+            "127.0.0.1:47009",
+            "-S",
+            "p3=y",
+            "-S",
+            "inherit-env=n",
+            "-S",
+            "inherit-network=y",
+            "-S",
+            "allow-ip-name-lookup=y",
+            "-S",
+            "http=y",
+            "-S",
+            "tcp=y",
+            "-S",
+            "udp=y",
+            "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/iteration/0/c/app.wasm"
+          ],
+          "peak_kib": 24064,
+          "bytes": 85131,
+          "sha256": "ad3009ea19ad6533f544b3772e6ff8524f25c30d55cb7f0bd910c929a3cb2a6b"
+        }
+      }
+    },
+    {
+      "profile": "iteration",
+      "lock_sha256": "d49dd5a7838091fa9da69954f34226274e6b80805ca051fd3ad826271d682b27",
+      "zeo_build_command": [
+        "/mnt/c/Users/ozone/source/chalk/target/release/zeo",
+        "build",
+        "--locked",
+        "--profile",
+        "iteration"
+      ],
+      "zeo_build_seconds": 1.3308084300006158,
+      "c_generate_command": [
+        "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wit-bindgen-0.62.0/wit-bindgen-0.62.0-x86_64-linux/wit-bindgen",
+        "c",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/iteration/1/zeo/build/.zeo-wit/0fa0c12adab18ebd37c9ebda772d6c66337273b40da4d05f79d4529d03ec7a64-14b320e6cf4aebb7ff1696d4152f5d994a510e9d1a31562ab9881d02bdab5259/wit",
+        "--world",
+        "wasi:http/service@0.3.1",
+        "--out-dir",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/iteration/1/c/generated"
+      ],
+      "c_build_command": [
+        "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wasi-sdk-34.0/wasi-sdk-34.0-x86_64-linux/bin/clang-23",
+        "--target=wasm32-wasip3",
+        "-mexec-model=reactor",
+        "-O1",
+        "-I",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/iteration/1/c/generated",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/iteration/1/c/main.c",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/iteration/1/c/http.c",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/iteration/1/c/generated/service.c",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/iteration/1/c/generated/service_component_type.o",
+        "-o",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/iteration/1/c/app.wasm"
+      ],
+      "c_build_seconds": 0.6696544250007719,
+      "artifacts": {
+        "zeo": {
+          "startup_seconds": 0.05166689700126881,
+          "requests_per_second": 31350.46,
+          "errors": 0,
+          "load_command": [
+            "/mnt/c/Users/ozone/source/zeo-projects/async-web-server/build/go-wrk-linux",
+            "-c",
+            "32",
+            "-d",
+            "5",
+            "-T",
+            "5000",
+            "http://127.0.0.1:48527/"
+          ],
+          "host_command": [
+            "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wasmtime-49.0.1/wasmtime-v49.0.1-x86_64-linux/wasmtime",
+            "serve",
+            "--addr",
+            "127.0.0.1:48527",
+            "--shutdown-addr",
+            "127.0.0.1:46609",
+            "-S",
+            "p3=y",
+            "-S",
+            "inherit-env=n",
+            "-S",
+            "inherit-network=y",
+            "-S",
+            "allow-ip-name-lookup=y",
+            "-S",
+            "http=y",
+            "-S",
+            "tcp=y",
+            "-S",
+            "udp=y",
+            "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/iteration/1/zeo/build/app.wasm"
+          ],
+          "peak_kib": 34332,
+          "bytes": 93070,
+          "sha256": "7b4b5a89d5e5bfae417fce21b9645d79cecbc6b88bd78c2ba124f945ef17833e"
+        },
+        "c": {
+          "startup_seconds": 0.051625275998958386,
+          "requests_per_second": 29849.89,
+          "errors": 0,
+          "load_command": [
+            "/mnt/c/Users/ozone/source/zeo-projects/async-web-server/build/go-wrk-linux",
+            "-c",
+            "32",
+            "-d",
+            "5",
+            "-T",
+            "5000",
+            "http://127.0.0.1:44823/"
+          ],
+          "host_command": [
+            "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wasmtime-49.0.1/wasmtime-v49.0.1-x86_64-linux/wasmtime",
+            "serve",
+            "--addr",
+            "127.0.0.1:44823",
+            "--shutdown-addr",
+            "127.0.0.1:46043",
+            "-S",
+            "p3=y",
+            "-S",
+            "inherit-env=n",
+            "-S",
+            "inherit-network=y",
+            "-S",
+            "allow-ip-name-lookup=y",
+            "-S",
+            "http=y",
+            "-S",
+            "tcp=y",
+            "-S",
+            "udp=y",
+            "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/iteration/1/c/app.wasm"
+          ],
+          "peak_kib": 24192,
+          "bytes": 85131,
+          "sha256": "ad3009ea19ad6533f544b3772e6ff8524f25c30d55cb7f0bd910c929a3cb2a6b"
+        }
+      }
+    },
+    {
+      "profile": "iteration",
+      "lock_sha256": "d49dd5a7838091fa9da69954f34226274e6b80805ca051fd3ad826271d682b27",
+      "zeo_build_command": [
+        "/mnt/c/Users/ozone/source/chalk/target/release/zeo",
+        "build",
+        "--locked",
+        "--profile",
+        "iteration"
+      ],
+      "zeo_build_seconds": 1.3681779309990816,
+      "c_generate_command": [
+        "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wit-bindgen-0.62.0/wit-bindgen-0.62.0-x86_64-linux/wit-bindgen",
+        "c",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/iteration/2/zeo/build/.zeo-wit/0fa0c12adab18ebd37c9ebda772d6c66337273b40da4d05f79d4529d03ec7a64-14b320e6cf4aebb7ff1696d4152f5d994a510e9d1a31562ab9881d02bdab5259/wit",
+        "--world",
+        "wasi:http/service@0.3.1",
+        "--out-dir",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/iteration/2/c/generated"
+      ],
+      "c_build_command": [
+        "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wasi-sdk-34.0/wasi-sdk-34.0-x86_64-linux/bin/clang-23",
+        "--target=wasm32-wasip3",
+        "-mexec-model=reactor",
+        "-O1",
+        "-I",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/iteration/2/c/generated",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/iteration/2/c/main.c",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/iteration/2/c/http.c",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/iteration/2/c/generated/service.c",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/iteration/2/c/generated/service_component_type.o",
+        "-o",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/iteration/2/c/app.wasm"
+      ],
+      "c_build_seconds": 0.6233257300045807,
+      "artifacts": {
+        "zeo": {
+          "startup_seconds": 0.05193080900062341,
+          "requests_per_second": 29664.72,
+          "errors": 0,
+          "load_command": [
+            "/mnt/c/Users/ozone/source/zeo-projects/async-web-server/build/go-wrk-linux",
+            "-c",
+            "32",
+            "-d",
+            "5",
+            "-T",
+            "5000",
+            "http://127.0.0.1:45449/"
+          ],
+          "host_command": [
+            "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wasmtime-49.0.1/wasmtime-v49.0.1-x86_64-linux/wasmtime",
+            "serve",
+            "--addr",
+            "127.0.0.1:45449",
+            "--shutdown-addr",
+            "127.0.0.1:45671",
+            "-S",
+            "p3=y",
+            "-S",
+            "inherit-env=n",
+            "-S",
+            "inherit-network=y",
+            "-S",
+            "allow-ip-name-lookup=y",
+            "-S",
+            "http=y",
+            "-S",
+            "tcp=y",
+            "-S",
+            "udp=y",
+            "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/iteration/2/zeo/build/app.wasm"
+          ],
+          "peak_kib": 34396,
+          "bytes": 93070,
+          "sha256": "c021ee4817b94104cd5e3a164da79077aaaf98165e984064e1d9fadc2f9662f8"
+        },
+        "c": {
+          "startup_seconds": 0.05167273800179828,
+          "requests_per_second": 29440.8,
+          "errors": 0,
+          "load_command": [
+            "/mnt/c/Users/ozone/source/zeo-projects/async-web-server/build/go-wrk-linux",
+            "-c",
+            "32",
+            "-d",
+            "5",
+            "-T",
+            "5000",
+            "http://127.0.0.1:44851/"
+          ],
+          "host_command": [
+            "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wasmtime-49.0.1/wasmtime-v49.0.1-x86_64-linux/wasmtime",
+            "serve",
+            "--addr",
+            "127.0.0.1:44851",
+            "--shutdown-addr",
+            "127.0.0.1:46551",
+            "-S",
+            "p3=y",
+            "-S",
+            "inherit-env=n",
+            "-S",
+            "inherit-network=y",
+            "-S",
+            "allow-ip-name-lookup=y",
+            "-S",
+            "http=y",
+            "-S",
+            "tcp=y",
+            "-S",
+            "udp=y",
+            "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/iteration/2/c/app.wasm"
+          ],
+          "peak_kib": 24192,
+          "bytes": 85131,
+          "sha256": "ad3009ea19ad6533f544b3772e6ff8524f25c30d55cb7f0bd910c929a3cb2a6b"
+        }
+      }
+    },
+    {
+      "profile": "shipping",
+      "lock_sha256": "d49dd5a7838091fa9da69954f34226274e6b80805ca051fd3ad826271d682b27",
+      "zeo_build_command": [
+        "/mnt/c/Users/ozone/source/chalk/target/release/zeo",
+        "build",
+        "--locked",
+        "--profile",
+        "shipping"
+      ],
+      "zeo_build_seconds": 1.2951691269990988,
+      "c_generate_command": [
+        "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wit-bindgen-0.62.0/wit-bindgen-0.62.0-x86_64-linux/wit-bindgen",
+        "c",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/shipping/0/zeo/build/.zeo-wit/0fa0c12adab18ebd37c9ebda772d6c66337273b40da4d05f79d4529d03ec7a64-14b320e6cf4aebb7ff1696d4152f5d994a510e9d1a31562ab9881d02bdab5259/wit",
+        "--world",
+        "wasi:http/service@0.3.1",
+        "--out-dir",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/shipping/0/c/generated"
+      ],
+      "c_build_command": [
+        "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wasi-sdk-34.0/wasi-sdk-34.0-x86_64-linux/bin/clang-23",
+        "--target=wasm32-wasip3",
+        "-mexec-model=reactor",
+        "-Oz",
+        "-I",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/shipping/0/c/generated",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/shipping/0/c/main.c",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/shipping/0/c/http.c",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/shipping/0/c/generated/service.c",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/shipping/0/c/generated/service_component_type.o",
+        "-o",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/shipping/0/c/app.wasm"
+      ],
+      "c_build_seconds": 0.6674264899993432,
+      "artifacts": {
+        "zeo": {
+          "startup_seconds": 0.05168608099484118,
+          "requests_per_second": 27195.18,
+          "errors": 0,
+          "load_command": [
+            "/mnt/c/Users/ozone/source/zeo-projects/async-web-server/build/go-wrk-linux",
+            "-c",
+            "32",
+            "-d",
+            "5",
+            "-T",
+            "5000",
+            "http://127.0.0.1:48309/"
+          ],
+          "host_command": [
+            "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wasmtime-49.0.1/wasmtime-v49.0.1-x86_64-linux/wasmtime",
+            "serve",
+            "--addr",
+            "127.0.0.1:48309",
+            "--shutdown-addr",
+            "127.0.0.1:45017",
+            "-S",
+            "p3=y",
+            "-S",
+            "inherit-env=n",
+            "-S",
+            "inherit-network=y",
+            "-S",
+            "allow-ip-name-lookup=y",
+            "-S",
+            "http=y",
+            "-S",
+            "tcp=y",
+            "-S",
+            "udp=y",
+            "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/shipping/0/zeo/build/app.wasm"
+          ],
+          "peak_kib": 24064,
+          "bytes": 84058,
+          "sha256": "a040708d330700318f9c35510acb088daad3c285d328d2afa2435685f428070b"
+        },
+        "c": {
+          "startup_seconds": 0.05154286300239619,
+          "requests_per_second": 29192.42,
+          "errors": 0,
+          "load_command": [
+            "/mnt/c/Users/ozone/source/zeo-projects/async-web-server/build/go-wrk-linux",
+            "-c",
+            "32",
+            "-d",
+            "5",
+            "-T",
+            "5000",
+            "http://127.0.0.1:48209/"
+          ],
+          "host_command": [
+            "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wasmtime-49.0.1/wasmtime-v49.0.1-x86_64-linux/wasmtime",
+            "serve",
+            "--addr",
+            "127.0.0.1:48209",
+            "--shutdown-addr",
+            "127.0.0.1:47903",
+            "-S",
+            "p3=y",
+            "-S",
+            "inherit-env=n",
+            "-S",
+            "inherit-network=y",
+            "-S",
+            "allow-ip-name-lookup=y",
+            "-S",
+            "http=y",
+            "-S",
+            "tcp=y",
+            "-S",
+            "udp=y",
+            "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/shipping/0/c/app.wasm"
+          ],
+          "peak_kib": 24320,
+          "bytes": 84052,
+          "sha256": "7b23f0f0b67c6b3bc271c9779822e0e9810e985f587dea510f1bd9cc19a1f7a2"
+        }
+      }
+    },
+    {
+      "profile": "shipping",
+      "lock_sha256": "d49dd5a7838091fa9da69954f34226274e6b80805ca051fd3ad826271d682b27",
+      "zeo_build_command": [
+        "/mnt/c/Users/ozone/source/chalk/target/release/zeo",
+        "build",
+        "--locked",
+        "--profile",
+        "shipping"
+      ],
+      "zeo_build_seconds": 1.2776575969983242,
+      "c_generate_command": [
+        "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wit-bindgen-0.62.0/wit-bindgen-0.62.0-x86_64-linux/wit-bindgen",
+        "c",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/shipping/1/zeo/build/.zeo-wit/0fa0c12adab18ebd37c9ebda772d6c66337273b40da4d05f79d4529d03ec7a64-14b320e6cf4aebb7ff1696d4152f5d994a510e9d1a31562ab9881d02bdab5259/wit",
+        "--world",
+        "wasi:http/service@0.3.1",
+        "--out-dir",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/shipping/1/c/generated"
+      ],
+      "c_build_command": [
+        "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wasi-sdk-34.0/wasi-sdk-34.0-x86_64-linux/bin/clang-23",
+        "--target=wasm32-wasip3",
+        "-mexec-model=reactor",
+        "-Oz",
+        "-I",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/shipping/1/c/generated",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/shipping/1/c/main.c",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/shipping/1/c/http.c",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/shipping/1/c/generated/service.c",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/shipping/1/c/generated/service_component_type.o",
+        "-o",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/shipping/1/c/app.wasm"
+      ],
+      "c_build_seconds": 0.6380454750033095,
+      "artifacts": {
+        "zeo": {
+          "startup_seconds": 0.05197699800191913,
+          "requests_per_second": 32151.91,
+          "errors": 0,
+          "load_command": [
+            "/mnt/c/Users/ozone/source/zeo-projects/async-web-server/build/go-wrk-linux",
+            "-c",
+            "32",
+            "-d",
+            "5",
+            "-T",
+            "5000",
+            "http://127.0.0.1:45937/"
+          ],
+          "host_command": [
+            "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wasmtime-49.0.1/wasmtime-v49.0.1-x86_64-linux/wasmtime",
+            "serve",
+            "--addr",
+            "127.0.0.1:45937",
+            "--shutdown-addr",
+            "127.0.0.1:47361",
+            "-S",
+            "p3=y",
+            "-S",
+            "inherit-env=n",
+            "-S",
+            "inherit-network=y",
+            "-S",
+            "allow-ip-name-lookup=y",
+            "-S",
+            "http=y",
+            "-S",
+            "tcp=y",
+            "-S",
+            "udp=y",
+            "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/shipping/1/zeo/build/app.wasm"
+          ],
+          "peak_kib": 24320,
+          "bytes": 84058,
+          "sha256": "a040708d330700318f9c35510acb088daad3c285d328d2afa2435685f428070b"
+        },
+        "c": {
+          "startup_seconds": 0.05157476999738719,
+          "requests_per_second": 33472.8,
+          "errors": 0,
+          "load_command": [
+            "/mnt/c/Users/ozone/source/zeo-projects/async-web-server/build/go-wrk-linux",
+            "-c",
+            "32",
+            "-d",
+            "5",
+            "-T",
+            "5000",
+            "http://127.0.0.1:45519/"
+          ],
+          "host_command": [
+            "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wasmtime-49.0.1/wasmtime-v49.0.1-x86_64-linux/wasmtime",
+            "serve",
+            "--addr",
+            "127.0.0.1:45519",
+            "--shutdown-addr",
+            "127.0.0.1:46155",
+            "-S",
+            "p3=y",
+            "-S",
+            "inherit-env=n",
+            "-S",
+            "inherit-network=y",
+            "-S",
+            "allow-ip-name-lookup=y",
+            "-S",
+            "http=y",
+            "-S",
+            "tcp=y",
+            "-S",
+            "udp=y",
+            "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/shipping/1/c/app.wasm"
+          ],
+          "peak_kib": 24576,
+          "bytes": 84052,
+          "sha256": "7b23f0f0b67c6b3bc271c9779822e0e9810e985f587dea510f1bd9cc19a1f7a2"
+        }
+      }
+    },
+    {
+      "profile": "shipping",
+      "lock_sha256": "d49dd5a7838091fa9da69954f34226274e6b80805ca051fd3ad826271d682b27",
+      "zeo_build_command": [
+        "/mnt/c/Users/ozone/source/chalk/target/release/zeo",
+        "build",
+        "--locked",
+        "--profile",
+        "shipping"
+      ],
+      "zeo_build_seconds": 1.2329833439944196,
+      "c_generate_command": [
+        "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wit-bindgen-0.62.0/wit-bindgen-0.62.0-x86_64-linux/wit-bindgen",
+        "c",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/shipping/2/zeo/build/.zeo-wit/0fa0c12adab18ebd37c9ebda772d6c66337273b40da4d05f79d4529d03ec7a64-14b320e6cf4aebb7ff1696d4152f5d994a510e9d1a31562ab9881d02bdab5259/wit",
+        "--world",
+        "wasi:http/service@0.3.1",
+        "--out-dir",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/shipping/2/c/generated"
+      ],
+      "c_build_command": [
+        "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wasi-sdk-34.0/wasi-sdk-34.0-x86_64-linux/bin/clang-23",
+        "--target=wasm32-wasip3",
+        "-mexec-model=reactor",
+        "-Oz",
+        "-I",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/shipping/2/c/generated",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/shipping/2/c/main.c",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/shipping/2/c/http.c",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/shipping/2/c/generated/service.c",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/shipping/2/c/generated/service_component_type.o",
+        "-o",
+        "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/shipping/2/c/app.wasm"
+      ],
+      "c_build_seconds": 0.6124554480047664,
+      "artifacts": {
+        "zeo": {
+          "startup_seconds": 0.0515697180017014,
+          "requests_per_second": 33116.6,
+          "errors": 0,
+          "load_command": [
+            "/mnt/c/Users/ozone/source/zeo-projects/async-web-server/build/go-wrk-linux",
+            "-c",
+            "32",
+            "-d",
+            "5",
+            "-T",
+            "5000",
+            "http://127.0.0.1:45011/"
+          ],
+          "host_command": [
+            "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wasmtime-49.0.1/wasmtime-v49.0.1-x86_64-linux/wasmtime",
+            "serve",
+            "--addr",
+            "127.0.0.1:45011",
+            "--shutdown-addr",
+            "127.0.0.1:45819",
+            "-S",
+            "p3=y",
+            "-S",
+            "inherit-env=n",
+            "-S",
+            "inherit-network=y",
+            "-S",
+            "allow-ip-name-lookup=y",
+            "-S",
+            "http=y",
+            "-S",
+            "tcp=y",
+            "-S",
+            "udp=y",
+            "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/shipping/2/zeo/build/app.wasm"
+          ],
+          "peak_kib": 24320,
+          "bytes": 84058,
+          "sha256": "a040708d330700318f9c35510acb088daad3c285d328d2afa2435685f428070b"
+        },
+        "c": {
+          "startup_seconds": 0.05167921900283545,
+          "requests_per_second": 33344.94,
+          "errors": 0,
+          "load_command": [
+            "/mnt/c/Users/ozone/source/zeo-projects/async-web-server/build/go-wrk-linux",
+            "-c",
+            "32",
+            "-d",
+            "5",
+            "-T",
+            "5000",
+            "http://127.0.0.1:47565/"
+          ],
+          "host_command": [
+            "/home/chase/.cache/zeo/toolchains/wasm32-wasip3/installation-3137-1790370635420821156/wasmtime-49.0.1/wasmtime-v49.0.1-x86_64-linux/wasmtime",
+            "serve",
+            "--addr",
+            "127.0.0.1:47565",
+            "--shutdown-addr",
+            "127.0.0.1:45621",
+            "-S",
+            "p3=y",
+            "-S",
+            "inherit-env=n",
+            "-S",
+            "inherit-network=y",
+            "-S",
+            "allow-ip-name-lookup=y",
+            "-S",
+            "http=y",
+            "-S",
+            "tcp=y",
+            "-S",
+            "udp=y",
+            "/mnt/c/Users/ozone/source/chalk/build/zeo183-http-wsl/work/shipping/2/c/app.wasm"
+          ],
+          "peak_kib": 24576,
+          "bytes": 84052,
+          "sha256": "7b23f0f0b67c6b3bc271c9779822e0e9810e985f587dea510f1bd9cc19a1f7a2"
+        }
+      }
+    }
+  ],
+  "summary": {
+    "iteration": {
+      "zeo": {
+        "bytes": 93070,
+        "startup_seconds": 0.05193080900062341,
+        "peak_kib": 34396,
+        "requests_per_second": 30825.62
+      },
+      "c": {
+        "bytes": 85131,
+        "startup_seconds": 0.05167273800179828,
+        "peak_kib": 24192,
+        "requests_per_second": 29849.89
+      },
+      "zeo_build_seconds": 1.3681779309990816,
+      "c_build_seconds": 0.6399845970008755
+    },
+    "shipping": {
+      "zeo": {
+        "bytes": 84058,
+        "startup_seconds": 0.05168608099484118,
+        "peak_kib": 24320,
+        "requests_per_second": 32151.91
+      },
+      "c": {
+        "bytes": 84052,
+        "startup_seconds": 0.05157476999738719,
+        "peak_kib": 24576,
+        "requests_per_second": 33344.94
+      },
+      "zeo_build_seconds": 1.2776575969983242,
+      "c_build_seconds": 0.6380454750033095
+    }
+  }
+}

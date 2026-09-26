@@ -29,6 +29,10 @@ def input_context(args):
 
 def main():
     args = sys.argv[1:]
+    if "--wasi-http-service" in args:
+        args.remove("--wasi-http-service")
+        runner = benchmark_history.ROOT / "benchmarks/wasi_http_service.py"
+        return subprocess.run([sys.executable, str(runner), *args]).returncode
     if "--wasi-custom" in args:
         args.remove("--wasi-custom")
         runner = benchmark_history.ROOT / "benchmarks/wasi_custom.py"

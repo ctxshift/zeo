@@ -1,0 +1,2 @@
+export C fn http_probe_status() -> u16 { return 200; }
+export C fn http_probe_outbound_enabled() -> i32 { return 0; }
