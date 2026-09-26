@@ -335,10 +335,12 @@ fn zeo_async_export_waits_for_registered_native_subtask() {
 #include <wasi/__generated_wasip3.h>
 extern bool zeo_wit_register_subtask(uint32_t, void (*)(void *, uint32_t), void *);
 extern void zeo_wit_unregister_subtask(uint32_t);
+extern void zeo_wit_detach_subtask(uint32_t);
+extern void zeo_wit_rejoin_subtask(uint32_t);
 typedef struct { wasip3_subtask_t task; uint32_t callbacks; } NativeWait;
 static void completed(void *context, uint32_t code) {
     NativeWait *wait = context;
-    if (code != WASIP3_SUBTASK_RETURNED) abort();
+    if (code != WASIP3_SUBTASK_RETURNED && code != WASIP3_SUBTASK_RETURNED_CANCELLED) abort();
     ++wait->callbacks;
 }
 void *native_wait_start(void) {
@@ -351,6 +353,18 @@ void *native_wait_start(void) {
     return wait;
 }
 bool native_wait_done(void *raw) { return ((NativeWait *)raw)->callbacks != 0; }
+void native_wait_cancel(void *raw) {
+    NativeWait *wait = raw;
+    zeo_wit_detach_subtask(wait->task);
+    wasip3_subtask_status_t status = wasip3_subtask_cancel(wait->task);
+    switch (WASIP3_SUBTASK_STATE(status)) {
+        case WASIP3_SUBTASK_RETURNED:
+        case WASIP3_SUBTASK_RETURNED_CANCELLED: ++wait->callbacks; break;
+        case WASIP3_SUBTASK_STARTED_CANCELLED:
+            zeo_wit_rejoin_subtask(wait->task); break;
+        default: abort();
+    }
+}
 uint32_t native_wait_release(void *raw) {
     NativeWait *wait = raw;
     zeo_wit_unregister_subtask(wait->task);
@@ -365,10 +379,10 @@ uint32_t native_wait_release(void *raw) {
     std::fs::create_dir_all(trial.0.join("wit")).unwrap();
     std::fs::write(
         trial.0.join("wit/app.wit"),
-        "package demo:wait@0.1.0; world hello { export run: async func() -> u32; }",
+        "package demo:wait@0.1.0; world hello { export run: async func() -> u32; export cancel: async func() -> u32; }",
     )
     .unwrap();
-    trial.source("use std; extern C fn native_wait_start() -> RawPointer; extern C fn native_wait_done(wait: RawPointer) -> bool; extern C fn native_wait_release(wait: RawPointer) -> u32; fn start() -> RawPointer { unsafe { return native_wait_start(); } } fn done(wait: RawPointer) -> bool { unsafe { return native_wait_done(wait); } } fn release(wait: RawPointer) -> u32 { unsafe { return native_wait_release(wait); } } pub async fn run() -> u32 { const wait = start(); while !done(wait) { await std.task.suspend(); } return release(wait) + 41; }");
+    trial.source("use std; extern C fn native_wait_start() -> RawPointer; extern C fn native_wait_done(wait: RawPointer) -> bool; extern C fn native_wait_cancel(wait: RawPointer) -> void; extern C fn native_wait_release(wait: RawPointer) -> u32; fn start() -> RawPointer { unsafe { return native_wait_start(); } } fn done(wait: RawPointer) -> bool { unsafe { return native_wait_done(wait); } } fn cancel_wait(wait: RawPointer) -> void { unsafe { native_wait_cancel(wait); } } fn release(wait: RawPointer) -> u32 { unsafe { return native_wait_release(wait); } } pub async fn run() -> u32 { const wait = start(); while !done(wait) { await std.task.suspend(); } return release(wait) + 41; } pub async fn cancel() -> u32 { const wait = start(); cancel_wait(wait); while !done(wait) { await std.task.suspend(); } return release(wait) + 41; }");
     let artifact = trial.build("iteration");
     let run = Command::new(&tools.runtime)
         .args(["run", "--invoke", "run()"])
@@ -381,6 +395,17 @@ uint32_t native_wait_release(void *raw) {
         String::from_utf8_lossy(&run.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42");
+    let cancelled = Command::new(&tools.runtime)
+        .args(["run", "--invoke", "cancel()"])
+        .arg(&artifact)
+        .output()
+        .unwrap();
+    assert!(
+        cancelled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cancelled.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&cancelled.stdout).trim(), "42");
 }
 
 #[test]
