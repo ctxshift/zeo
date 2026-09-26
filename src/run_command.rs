@@ -3,6 +3,15 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+const HTTP_VERSIONS: [&str; 2] = ["0.3.0", "0.3.1"];
+
+fn http_service_world(world: Option<&str>) -> bool {
+    matches!(
+        world,
+        Some("wasi:http/service@0.3.0" | "wasi:http/service@0.3.1")
+    )
+}
+
 #[derive(Default)]
 pub(crate) struct Grants {
     directories: Vec<(PathBuf, String)>,
@@ -153,17 +162,18 @@ fn run_component(
             .arg(component)
             .output()
             .map_err(|error| format!("inspect WASI service component: {error}"))?;
+        let wit = String::from_utf8_lossy(&inspected.stdout);
         if !inspected.status.success()
-            || !String::from_utf8_lossy(&inspected.stdout)
-                .contains("export wasi:http/handler@0.3.0;")
+            || !HTTP_VERSIONS
+                .iter()
+                .any(|version| wit.contains(&format!("export wasi:http/handler@{version};")))
         {
-            return Err(
-                "zeo serve requires a wasi:http/service@0.3.0 component with a handler export"
-                    .into(),
-            );
+            return Err("zeo serve requires a wasi:http/service@0.3.0 or @0.3.1 component with a handler export".into());
         }
         if !grants.network
-            && String::from_utf8_lossy(&inspected.stdout).contains("import wasi:http/client@0.3.0;")
+            && HTTP_VERSIONS
+                .iter()
+                .any(|version| wit.contains(&format!("import wasi:http/client@{version};")))
         {
             return Err("this HTTP service imports wasi:http/client; pass --allow-net all to grant outbound HTTP, or select a service world without that import".into());
         }
@@ -335,8 +345,8 @@ fn run_mode(args: &[OsString], serve: bool) -> Result<(), diagnostics::Failure> 
                 return Err(format!("target '{name}' is not runnable").into());
             }
             artifact_kind = selected.kind;
-            if serve && selected.world.as_deref() != Some("wasi:http/service@0.3.0") {
-                return Err("zeo serve requires a wasi:http/service@0.3.0 target".into());
+            if serve && !http_service_world(selected.world.as_deref()) {
+                return Err("zeo serve requires a wasi:http/service@0.3.0 or @0.3.1 target".into());
             }
             name.to_owned()
         } else {
@@ -355,8 +365,8 @@ fn run_mode(args: &[OsString], serve: bool) -> Result<(), diagnostics::Failure> 
                 return Err("select a runnable manifest target with --target NAME".into());
             }
             artifact_kind = apps[0].1.kind;
-            if serve && apps[0].1.world.as_deref() != Some("wasi:http/service@0.3.0") {
-                return Err("zeo serve requires a wasi:http/service@0.3.0 target".into());
+            if serve && !http_service_world(apps[0].1.world.as_deref()) {
+                return Err("zeo serve requires a wasi:http/service@0.3.0 or @0.3.1 target".into());
             }
             apps[0].0.clone()
         };

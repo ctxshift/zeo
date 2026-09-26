@@ -97,6 +97,15 @@ fn installed_tools() -> Option<InstalledTools> {
 
 #[test]
 fn native_wit_adapter_serves_http_with_zeo_export() {
+    native_wit_adapter_serves_http("0.3.0");
+}
+
+#[test]
+fn native_wit_adapter_serves_http_031_with_zeo_export() {
+    native_wit_adapter_serves_http("0.3.1");
+}
+
+fn native_wit_adapter_serves_http(version: &str) {
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
     use std::time::Duration;
@@ -110,7 +119,10 @@ fn native_wit_adapter_serves_http_with_zeo_export() {
         trial.0.join("package.toml"),
         format!(
             "wasi-sources = ['src/native/http.c']\n{}wit-bindings = 'native'\n",
-            manifest.replace("wasi:cli/command@0.3.0", "wasi:http/service@0.3.0")
+            manifest.replace(
+                "wasi:cli/command@0.3.0",
+                &format!("wasi:http/service@{version}")
+            )
         ),
     )
     .unwrap();
@@ -128,8 +140,15 @@ fn native_wit_adapter_serves_http_with_zeo_export() {
         .output()
         .unwrap();
     assert!(inspected.status.success());
-    assert!(String::from_utf8_lossy(&inspected.stdout).contains("export wasi:http/handler@0.3.0;"));
-    assert!(String::from_utf8_lossy(&inspected.stdout).contains("import wasi:http/client@0.3.0;"));
+    let wit = String::from_utf8_lossy(&inspected.stdout);
+    assert!(
+        wit.contains(&format!("export wasi:http/handler@{version};")),
+        "{wit}"
+    );
+    assert!(
+        wit.contains(&format!("import wasi:http/client@{version};")),
+        "{wit}"
+    );
     let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
     let denied = Command::new(env!("CARGO_BIN_EXE_zeo"))
         .current_dir(&trial.0)

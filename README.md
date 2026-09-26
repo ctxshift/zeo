@@ -462,7 +462,7 @@ inherited by default. The pinned Wasmtime CLI can inherit the whole network
 with `--allow-net all`; it cannot enforce a per-domain grant, so Zeo rejects
 domain values with an explanation. Build and check never grant host access.
 Run `zeo doctor wasm` if the pinned runtime is missing or its receipt changed.
-For an HTTP service target selecting `wasi:http/service@0.3.0`, run `zeo serve`
+For an HTTP service target selecting `wasi:http/service@0.3.0` or `@0.3.1`, run `zeo serve`
 to build and start it on `127.0.0.1:8080`. Use `--addr IP:PORT` to bind another
 address; `--shutdown-addr IP:PORT` adds a graceful stop socket for tests and
 local automation. If the built component imports `wasi:http/client`, `zeo serve`
