@@ -2764,6 +2764,9 @@ fn zeo_and_c_components_interoperate_wit_scalar_maps() {
 
 #[test]
 fn plain_named_wit_interfaces_keep_labels_and_external_ids() {
+    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+        return;
+    };
     let Some(tools) = installed_tools() else {
         return;
     };
@@ -2864,4 +2867,103 @@ fn plain_named_wit_interfaces_keep_labels_and_external_ids() {
         "{}",
         String::from_utf8_lossy(&validation.stderr)
     );
+    let mut peers = Vec::new();
+    for name in ["provider", "consumer"] {
+        let peer = trial.0.join(name);
+        let wit = peer.join("wit");
+        let generated = peer.join("generated");
+        std::fs::create_dir_all(&wit).unwrap();
+        std::fs::create_dir_all(&generated).unwrap();
+        let world = if name == "provider" {
+            "world provider { @external-id(\"//One\") export one: store; @external-id(\"//Two\") export two: store; }"
+        } else {
+            "world consumer { @external-id(\"//Three\") import three: store; import run: func(value: u32) -> u32; export check: func() -> u32; }"
+        };
+        std::fs::write(wit.join("api.wit"), format!("{package} {world}")).unwrap();
+        let binding = Command::new(&tools.bindgen)
+            .arg("c")
+            .arg(&wit)
+            .arg("--world")
+            .arg(format!("demo:labels/{name}@0.3.1"))
+            .arg("--out-dir")
+            .arg(&generated)
+            .output()
+            .unwrap();
+        assert!(
+            binding.status.success(),
+            "{}",
+            String::from_utf8_lossy(&binding.stderr)
+        );
+        let body = if name == "provider" {
+            "#include \"provider.h\"\nuint32_t one_get(uint32_t key) { return key + 1; }\nuint32_t two_get(uint32_t key) { return key + 2; }"
+        } else {
+            "#include \"consumer.h\"\nuint32_t exports_consumer_check(void) { return three_get(39) == 42 && consumer_run(20) == 43 ? 42 : 0; }"
+        };
+        std::fs::write(peer.join("impl.c"), body).unwrap();
+        let component = peer.join("peer.wasm");
+        let compiled = Command::new(&tools.sdk)
+            .args(["--target=wasm32-wasip3", "-mexec-model=reactor"])
+            .arg("-I")
+            .arg(&generated)
+            .arg(peer.join("impl.c"))
+            .arg(generated.join(format!("{name}.c")))
+            .arg(generated.join(format!("{name}_component_type.o")))
+            .arg("-o")
+            .arg(&component)
+            .output()
+            .unwrap();
+        assert!(
+            compiled.status.success(),
+            "{}",
+            String::from_utf8_lossy(&compiled.stderr)
+        );
+        peers.push(component);
+    }
+    let with_provider = trial.0.join("with-provider.wasm");
+    let plugged = Command::new(&composer)
+        .arg("plug")
+        .arg(&guest)
+        .arg("--plug")
+        .arg(&peers[0])
+        .arg("-o")
+        .arg(&with_provider)
+        .output()
+        .unwrap();
+    assert!(
+        plugged.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plugged.stderr)
+    );
+    let composed = trial.0.join("composed.wasm");
+    let plugged = Command::new(&composer)
+        .arg("plug")
+        .arg(&peers[1])
+        .arg("--plug")
+        .arg(&with_provider)
+        .arg("-o")
+        .arg(&composed)
+        .output()
+        .unwrap();
+    assert!(
+        plugged.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plugged.stderr)
+    );
+    let run = Command::new(&tools.runtime)
+        .args([
+            "run",
+            "-W",
+            "component-model-implements=y",
+            "--invoke",
+            "check()",
+        ])
+        .arg(&composed)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42");
 }
