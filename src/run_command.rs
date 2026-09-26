@@ -77,9 +77,26 @@ pub(crate) fn component_command(
     component: &Path,
     grants: &Grants,
 ) -> Result<Command, diagnostics::Failure> {
+    component_command_for(component, grants, None, None)
+}
+
+fn component_command_for(
+    component: &Path,
+    grants: &Grants,
+    serve_address: Option<&str>,
+    shutdown_address: Option<&str>,
+) -> Result<Command, diagnostics::Failure> {
     let selected = wasm_toolchain::selected()?;
     let mut host = Command::new(&selected.runtime.path);
-    host.args(["run", "-S", "p3=y", "-S", "inherit-env=n"]);
+    if let Some(address) = serve_address {
+        host.args(["serve", "--addr", address]);
+        if let Some(shutdown) = shutdown_address {
+            host.args(["--shutdown-addr", shutdown]);
+        }
+    } else {
+        host.arg("run");
+    }
+    host.args(["-S", "p3=y", "-S", "inherit-env=n"]);
     if grants.network {
         host.args([
             "-S",
@@ -100,7 +117,11 @@ pub(crate) fn component_command(
             "-S",
             "allow-ip-name-lookup=n",
             "-S",
-            "http=n",
+            if serve_address.is_some() {
+                "http=y"
+            } else {
+                "http=n"
+            },
             "-S",
             "tcp=n",
             "-S",
@@ -122,8 +143,27 @@ fn run_component(
     component: &Path,
     args: &[OsString],
     grants: &Grants,
+    serve_address: Option<&str>,
+    shutdown_address: Option<&str>,
 ) -> Result<(), diagnostics::Failure> {
-    let status = component_command(component, grants)?
+    if serve_address.is_some() {
+        let selected = wasm_toolchain::selected()?;
+        let inspected = Command::new(&selected.validator.path)
+            .args(["component", "wit"])
+            .arg(component)
+            .output()
+            .map_err(|error| format!("inspect WASI service component: {error}"))?;
+        if !inspected.status.success()
+            || !String::from_utf8_lossy(&inspected.stdout)
+                .contains("export wasi:http/handler@0.3.0;")
+        {
+            return Err(
+                "zeo serve requires a wasi:http/service@0.3.0 component with a handler export"
+                    .into(),
+            );
+        }
+    }
+    let status = component_command_for(component, grants, serve_address, shutdown_address)?
         .args(args)
         .status()
         .map_err(|error| format!("launch pinned Wasmtime: {error}; run `zeo doctor wasm`"))?;
@@ -143,6 +183,14 @@ fn run_component(
 }
 
 pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
+    run_mode(args, false)
+}
+
+pub(crate) fn serve(args: &[OsString]) -> Result<(), diagnostics::Failure> {
+    run_mode(args, true)
+}
+
+fn run_mode(args: &[OsString], serve: bool) -> Result<(), diagnostics::Failure> {
     let mut source = None;
     let mut target = None;
     let mut profile = "iteration".to_owned();
@@ -152,11 +200,34 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
     let mut locked = false;
     let mut grants = Grants::default();
     let mut program_args = Vec::new();
+    let mut address = "127.0.0.1:8080".to_owned();
+    let mut shutdown_address = None;
     let mut index = 0;
     while index < args.len() {
         if args[index] == "--" {
+            if serve {
+                return Err("zeo serve does not accept program arguments".into());
+            }
             program_args.extend_from_slice(&args[index + 1..]);
             break;
+        } else if serve && args[index] == "--addr" && index + 1 < args.len() {
+            index += 1;
+            address = args[index]
+                .to_str()
+                .ok_or("--addr must be UTF-8")?
+                .to_owned();
+            if address.parse::<std::net::SocketAddr>().is_err() {
+                return Err("--addr expects an IP:PORT socket address".into());
+            }
+        } else if serve && args[index] == "--shutdown-addr" && index + 1 < args.len() {
+            index += 1;
+            let value = args[index]
+                .to_str()
+                .ok_or("--shutdown-addr must be UTF-8")?;
+            if value.parse::<std::net::SocketAddr>().is_err() {
+                return Err("--shutdown-addr expects an IP:PORT socket address".into());
+            }
+            shutdown_address = Some(value.to_owned());
         } else if args[index] == "--target" && index + 1 < args.len() {
             index += 1;
             target = Some(
@@ -238,7 +309,13 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
         if !source.is_file() {
             return Err(format!("component {} does not exist", source.display()).into());
         }
-        return run_component(&source, &program_args, &grants);
+        return run_component(
+            &source,
+            &program_args,
+            &grants,
+            serve.then_some(address.as_str()),
+            shutdown_address.as_deref(),
+        );
     }
     let selected_target;
     let artifact_kind;
@@ -253,6 +330,9 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
                 return Err(format!("target '{name}' is not runnable").into());
             }
             artifact_kind = selected.kind;
+            if serve && selected.world.as_deref() != Some("wasi:http/service@0.3.0") {
+                return Err("zeo serve requires a wasi:http/service@0.3.0 target".into());
+            }
             name.to_owned()
         } else {
             let apps: Vec<_> = package
@@ -270,11 +350,17 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
                 return Err("select a runnable manifest target with --target NAME".into());
             }
             artifact_kind = apps[0].1.kind;
+            if serve && apps[0].1.world.as_deref() != Some("wasi:http/service@0.3.0") {
+                return Err("zeo serve requires a wasi:http/service@0.3.0 target".into());
+            }
             apps[0].0.clone()
         };
         let _ = package.profile(&profile)?;
         selected_target.clone()
     } else {
+        if serve {
+            return Err("zeo serve requires a component manifest or prebuilt .wasm".into());
+        }
         if target.is_some() || locked || package_cache.is_some() {
             return Err("--target, --locked and --package-cache require a TOML manifest".into());
         }
@@ -324,7 +410,13 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
         return Err("build failed; program was not run".into());
     }
     if artifact_kind == config::ArtifactKind::Component {
-        return run_component(&executable, &program_args, &grants);
+        return run_component(
+            &executable,
+            &program_args,
+            &grants,
+            serve.then_some(address.as_str()),
+            shutdown_address.as_deref(),
+        );
     }
     let status = Command::new(&executable)
         .args(program_args)

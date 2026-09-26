@@ -41,6 +41,7 @@ Commands:
   fmt [SOURCE]          Normalize Zeo source whitespace
   test [MANIFEST]       Build and run named test declarations and targets
   run [SOURCE]          Build and run an executable or WASI component
+  serve [MANIFEST]      Build and serve a WASI HTTP service component
   env powershell        Print a current-shell x64 MSVC setup command
   setup wasm            Install pinned WASI component tools once
   doctor wasm           Verify installed WASI component tools
@@ -71,6 +72,9 @@ fn command_help(command: &str) -> &'static str {
         }
         "run" => {
             "zeo run [SOURCE_OR_MANIFEST|COMPONENT.wasm] [--target NAME] [--profile debug|iteration|shipping] [--runtime-checks on|off] [--cache-dir DIR] [--locked] [--allow-dir HOST[::/GUEST]] [--allow-env NAME[=VALUE]] [--allow-net all] [-- PROGRAM_ARGS...]\n\nBuild and run one executable or WASI component, preserving its exit status and output. In a package, the sole non-test runnable target is selected automatically. Output defaults to build/TARGET (or .exe/.wasm), and the profile defaults to iteration. A failed build never launches stale output. WASI components run with pinned Wasmtime and receive no directory, environment, or network grants by default. --allow-dir maps HOST to /BASENAME unless ::/GUEST is given. The current host supports full network inheritance with --allow-net all; address-scoped grants require another host. A prebuilt .wasm accepts run-time grants and program arguments only."
+        }
+        "serve" => {
+            "zeo serve [MANIFEST|COMPONENT.wasm] [--target NAME] [--addr IP:PORT] [--shutdown-addr IP:PORT] [--profile debug|iteration|shipping] [--locked] [--allow-dir HOST[::/GUEST]] [--allow-env NAME[=VALUE]] [--allow-net all]\n\nBuild a wasi:http/service@0.3.0 target and serve it with the pinned Wasmtime host. The default address is 127.0.0.1:8080. --shutdown-addr provides a graceful local stop socket. Host directory, environment, and outbound network access require explicit grants."
         }
         "env" => {
             "zeo env powershell\n\nPrint a PowerShell command that loads the installed x64 MSVC toolchain into the current shell. Run it once with: Invoke-Expression (& zeo env powershell)"
@@ -261,14 +265,14 @@ fn run() -> Result<(), diagnostics::Failure> {
         }
         Some(
             command @ ("init" | "lock" | "fetch" | "build" | "emit-c" | "check" | "lint" | "fmt"
-            | "test" | "run" | "env" | "setup" | "doctor" | "component"),
+            | "test" | "run" | "serve" | "env" | "setup" | "doctor" | "component"),
         ) if args.len() == 2 && (args[1] == "--help" || args[1] == "-h") => {
             println!("{}", command_help(command));
             return Ok(());
         }
         Some(
             "init" | "lock" | "fetch" | "build" | "emit-c" | "check" | "lint" | "fmt" | "test"
-            | "run" | "env" | "setup" | "doctor" | "component",
+            | "run" | "serve" | "env" | "setup" | "doctor" | "component",
         ) => {}
         Some(command) => {
             return Err(format!("unknown command '{command}'; run 'zeo --help'").into());
@@ -289,6 +293,9 @@ fn run() -> Result<(), diagnostics::Failure> {
     }
     if args.first().is_some_and(|arg| arg == "run") {
         return run_command::run(&args[1..]);
+    }
+    if args.first().is_some_and(|arg| arg == "serve") {
+        return run_command::serve(&args[1..]);
     }
     if args.first().is_some_and(|arg| arg == "env") {
         return toolchain_env::run(&args[1..]).map_err(Into::into);

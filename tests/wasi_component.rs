@@ -133,9 +133,20 @@ fn native_wit_adapter_serves_http_with_zeo_export() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     drop(listener);
-    let mut server = Command::new(&tools.runtime)
-        .args(["serve", "--addr", &address.to_string()])
-        .arg(&artifact)
+    let shutdown_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let shutdown_address = shutdown_listener.local_addr().unwrap();
+    drop(shutdown_listener);
+    let mut server = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&trial.0)
+        .args([
+            "serve",
+            "--target",
+            "app",
+            "--addr",
+            &address.to_string(),
+            "--shutdown-addr",
+            &shutdown_address.to_string(),
+        ])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -156,8 +167,24 @@ fn native_wit_adapter_serves_http_with_zeo_export() {
         stream.read_to_end(&mut bytes).unwrap();
         Some(bytes)
     });
-    let _ = server.kill();
-    let _ = server.wait();
+    if response.is_some() {
+        TcpStream::connect(shutdown_address).unwrap();
+    }
+    let status = (0..50).find_map(|_| {
+        let done = server.try_wait().unwrap();
+        if done.is_none() {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        done
+    });
+    if status.is_none() {
+        let _ = server.kill();
+        let _ = server.wait();
+    }
+    assert!(
+        status.is_some_and(|status| status.success()),
+        "service did not stop cleanly"
+    );
     let response =
         String::from_utf8(response.expect("Wasmtime did not start HTTP service")).unwrap();
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
