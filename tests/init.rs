@@ -96,7 +96,7 @@ fn initializes_wasi_command_with_pinned_std_and_named_test() {
     let manifest = std::fs::read_to_string(project.join("package.toml")).unwrap();
     assert!(manifest.contains("kind = \"component\""));
     assert!(manifest.contains("world = \"wasi:cli/command@0.3.0\""));
-    assert!(manifest.contains("package = \"zeo-std\", version = \"0.2.1\""));
+    assert!(manifest.contains("package = \"zeo-std\", version = \"0.2.2\""));
     let app = std::fs::read_to_string(project.join("src/app/main.zeo")).unwrap();
     assert!(app.contains("std.console.println"));
     assert!(app.contains("test \"command smoke\""));

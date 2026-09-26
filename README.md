@@ -404,8 +404,8 @@ world = "wasi:cli/command@0.3.0"
 ```
 
 `zeo init hello --template wasi-command` creates this target with a pinned
-`zeo-std` 0.2.1 dependency, a console command, a named test, and a README for
-setup, fetch, run, test, and shipping builds. The 0.2.1 Core and std archives
+`zeo-std` 0.2.2 dependency, a console command, a named test, and a README for
+setup, fetch, run, test, and shipping builds. The 0.2.2 Core and std archives
 are published as immutable private releases in `ctxshift/zeo-stdlib`.
 Authenticate with `gh auth login` for that repository, then `zeo fetch`
 downloads them without a registry override.
