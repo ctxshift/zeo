@@ -30,8 +30,9 @@ This does **not** complete the async bridge or the WASI 0.3 release gate:
 - A cancelled export now requests cancellation of each pending imported
   subtask, waits for its terminal event, then resumes Zeo cleanup. A provider
   that ignores cancellation can still delay the enclosing task. A cancelled
-  resource-valued import still needs an explicit outcome instead of exposing
-  an uninitialized result handle (zeo-231).
+  resource-valued import yields an explicit `WitAsyncError.Cancelled` outcome
+  without reading its unset result handle; an independent C provider and
+  consumer verify one destructor call on both hosts.
 - Scalar async imports currently require an active Zeo async export scope.
   A freestanding `future<u32>` import now yields an owned Zeo future; its read
   waits on a host future event and releases the reader after completion.
@@ -48,7 +49,8 @@ This does **not** complete the async bridge or the WASI 0.3 release gate:
   stream read is pending; the generated adapter cancels the read and runs Zeo
   cleanup on both hosts. A separate `future<result<u32, u32>>` carries a
   terminal error after the byte stream reaches EOF in an independent C fixture.
-  More future value shapes and concurrent stream fixtures remain unfinished.
+  More future value shapes, concurrent stream fixtures, and subtask backpressure
+  (the `STARTING` state) remain unfinished.
 - The stdlib WASI reactor registers timers with the export's host waitable set
   and uses its own set for command components. The adapter can dispatch stream
   and future waitable events and forward host cancellation to a native backend;

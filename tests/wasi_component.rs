@@ -1076,11 +1076,11 @@ fn zeo_async_named_interface_import_resumes_from_independent_component() {
     std::fs::write(
         trial.0.join("wit/app.wit"),
         format!(
-            "{package} world hello {{ import math; export run: async func(value: u32) -> u32; }}"
+            "{package} world hello {{ import math; export run: async func(value: u32) -> u32; export cancel-run: async func() -> u32; export drops: func() -> u32; }}"
         ),
     )
     .unwrap();
-    trial.source("use std; use wit; pub async fn run(value: u32) -> u32 { const sum = await wit.math_add(value); match await wit.math_compute(50) { Result.Err(code) => { if code != 7 { return 0; } } Result.Ok(_) => { return 0; } } const token = wit.math_token_new(11); const returned = await wit.math_move_token(move token); const correct = wit.math_token_read(&returned) == 11; wit.math_token_drop(move returned); if !correct || wit.math_drops() != 1 { return 0; } match await wit.math_compute(value) { Result.Ok(answer) => { return sum + answer - value; } Result.Err(_) => { return 0; } } }");
+    trial.source("use std; use wit; pub async fn run(value: u32) -> u32 { const sum = await wit.math_add(value); match await wit.math_compute(50) { Result.Err(code) => { if code != 7 { return 0; } } Result.Ok(_) => { return 0; } } const token = wit.math_token_new(11); var valid = false; match await wit.math_move_token(move token) { Result.Ok(returned) => { valid = wit.math_token_read(&returned) == 11; wit.math_token_drop(move returned); } Result.Err(_) => { return 0; } } if !valid || wit.math_drops() != 1 { return 0; } match await wit.math_compute(value) { Result.Ok(answer) => { return sum + answer - value; } Result.Err(_) => { return 0; } } } pub async fn cancel_run() -> u32 { const token = wit.math_token_new(22); match await wit.math_move_token(move token) { Result.Ok(returned) => { wit.math_token_drop(move returned); return 0; } Result.Err(_) => { return 42; } } } pub fn drops() -> u32 { return wit.math_drops(); }");
     let artifact = trial.build("iteration");
     let peer = trial.0.join("peer");
     let generated = peer.join("generated");
@@ -1158,6 +1158,7 @@ provider_callback_code_t exports_demo_asyncimport_math_compute_callback(provider
 struct exports_demo_asyncimport_math_token_t { uint32_t id; };
 static uint32_t drop_count;
 static exports_demo_asyncimport_math_own_token_t pending_token;
+static bool token_cancelled;
 exports_demo_asyncimport_math_own_token_t exports_demo_asyncimport_math_constructor_token(uint32_t id) {
   exports_demo_asyncimport_math_token_t *token = malloc(sizeof(*token));
   if (!token) abort();
@@ -1168,10 +1169,12 @@ uint32_t exports_demo_asyncimport_math_method_token_read(exports_demo_asyncimpor
 uint32_t exports_demo_asyncimport_math_drops(void) { return drop_count; }
 void exports_demo_asyncimport_math_token_destructor(exports_demo_asyncimport_math_token_t *token) { ++drop_count; free(token); }
 provider_callback_code_t exports_demo_asyncimport_math_move_token(exports_demo_asyncimport_math_own_token_t token) {
-  if (exports_demo_asyncimport_math_token_rep(token)->id != 11) abort();
+  uint32_t id = exports_demo_asyncimport_math_token_rep(token)->id;
+  if (id != 11 && id != 22) abort();
   pending_token = token;
+  token_cancelled = false;
   set = provider_waitable_set_new();
-  wasip3_subtask_status_t status = monotonic_clock_wait_for(1000000);
+  wasip3_subtask_status_t status = monotonic_clock_wait_for(id == 22 ? 10000000000ULL : 1000000);
   if (WASIP3_SUBTASK_STATE(status) == WASIP3_SUBTASK_RETURNED) {
     provider_waitable_set_drop(set);
     exports_demo_asyncimport_math_move_token_return(pending_token);
@@ -1183,10 +1186,23 @@ provider_callback_code_t exports_demo_asyncimport_math_move_token(exports_demo_a
   return PROVIDER_CALLBACK_CODE_WAIT(set);
 }
 provider_callback_code_t exports_demo_asyncimport_math_move_token_callback(provider_event_t *event) {
-  if (event->event != PROVIDER_EVENT_SUBTASK || event->waitable != timer) abort();
+  if (event->event == PROVIDER_EVENT_CANCEL) {
+    token_cancelled = true;
+    provider_waitable_join(timer, 0);
+    wasip3_subtask_status_t status = wasip3_subtask_cancel(timer);
+    if (WASIP3_SUBTASK_STATE(status) == WASIP3_SUBTASK_STARTED_CANCELLED) {
+      provider_waitable_join(timer, set);
+      return PROVIDER_CALLBACK_CODE_WAIT(set);
+    }
+    if (WASIP3_SUBTASK_STATE(status) != WASIP3_SUBTASK_RETURNED_CANCELLED &&
+        WASIP3_SUBTASK_STATE(status) != WASIP3_SUBTASK_RETURNED) abort();
+  } else if (event->event != PROVIDER_EVENT_SUBTASK || event->waitable != timer) abort();
   provider_subtask_drop(timer);
   provider_waitable_set_drop(set);
-  exports_demo_asyncimport_math_move_token_return(pending_token);
+  if (token_cancelled) {
+    exports_demo_asyncimport_math_token_drop_own(pending_token);
+    provider_task_cancel();
+  } else exports_demo_asyncimport_math_move_token_return(pending_token);
   return PROVIDER_CALLBACK_CODE_EXIT;
 }
 "#,
@@ -1235,6 +1251,118 @@ provider_callback_code_t exports_demo_asyncimport_math_move_token_callback(provi
         String::from_utf8_lossy(&run.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42");
+    let consumer = trial.0.join("consumer");
+    let consumer_generated = consumer.join("generated");
+    std::fs::create_dir_all(consumer.join("wit")).unwrap();
+    std::fs::create_dir_all(&consumer_generated).unwrap();
+    std::fs::write(consumer.join("wit/app.wit"), "package demo:asyncimport@0.1.0; world consumer { import cancel-run: async func() -> u32; import drops: func() -> u32; export check: async func() -> u32; }").unwrap();
+    let bound = Command::new(&tools.bindgen)
+        .arg("c")
+        .arg(consumer.join("wit"))
+        .args(["--world", "consumer", "--out-dir"])
+        .arg(&consumer_generated)
+        .output()
+        .unwrap();
+    assert!(
+        bound.status.success(),
+        "{}",
+        String::from_utf8_lossy(&bound.stderr)
+    );
+    std::fs::write(
+        consumer.join("consumer.c"),
+        r#"#include "consumer.h"
+#include <stdlib.h>
+static consumer_subtask_t task;
+static consumer_waitable_set_t set;
+static uint32_t result;
+consumer_callback_code_t exports_consumer_check(void) {
+  consumer_subtask_status_t status = consumer_cancel_run(&result);
+  if (CONSUMER_SUBTASK_STATE(status) != CONSUMER_SUBTASK_STARTED) abort();
+  task = CONSUMER_SUBTASK_HANDLE(status);
+  status = consumer_subtask_cancel(task);
+  if (CONSUMER_SUBTASK_STATE(status) == CONSUMER_SUBTASK_RETURNED_CANCELLED) {
+    consumer_subtask_drop(task);
+    exports_consumer_check_return(consumer_drops() == 1 ? 42 : 0);
+    return CONSUMER_CALLBACK_CODE_EXIT;
+  }
+  if (CONSUMER_SUBTASK_STATE(status) != CONSUMER_SUBTASK_STARTED_CANCELLED) abort();
+  set = consumer_waitable_set_new();
+  consumer_waitable_join(task, set);
+  return CONSUMER_CALLBACK_CODE_WAIT(set);
+}
+consumer_callback_code_t exports_consumer_check_callback(consumer_event_t *event) {
+  if (event->event != CONSUMER_EVENT_SUBTASK || event->waitable != task) abort();
+  consumer_subtask_drop(task);
+  consumer_waitable_set_drop(set);
+  exports_consumer_check_return(consumer_drops() == 1 ? 42 : 0);
+  return CONSUMER_CALLBACK_CODE_EXIT;
+}
+"#,
+    )
+    .unwrap();
+    let consumer_component = consumer.join("consumer.wasm");
+    let compiled = Command::new(&tools.sdk)
+        .args(["--target=wasm32-wasip3", "-mexec-model=reactor"])
+        .arg("-I")
+        .arg(&consumer_generated)
+        .arg(consumer.join("consumer.c"))
+        .arg(consumer_generated.join("consumer.c"))
+        .arg(consumer_generated.join("consumer_component_type.o"))
+        .arg("-o")
+        .arg(&consumer_component)
+        .output()
+        .unwrap();
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let with_consumer = trial.0.join("with-consumer.wasm");
+    let plugged = Command::new(&composer)
+        .arg("plug")
+        .arg(&consumer_component)
+        .arg("--plug")
+        .arg(&artifact)
+        .arg("-o")
+        .arg(&with_consumer)
+        .output()
+        .unwrap();
+    assert!(
+        plugged.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plugged.stderr)
+    );
+    let completed = trial.0.join("completed.wasm");
+    let plugged = Command::new(&composer)
+        .arg("plug")
+        .arg(&with_consumer)
+        .arg("--plug")
+        .arg(&peer_component)
+        .arg("-o")
+        .arg(&completed)
+        .output()
+        .unwrap();
+    assert!(
+        plugged.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plugged.stderr)
+    );
+    let started = std::time::Instant::now();
+    let checked = Command::new(&tools.runtime)
+        .args(["run", "--invoke", "check()"])
+        .arg(&completed)
+        .output()
+        .unwrap();
+    assert!(
+        started.elapsed().as_secs() < 5,
+        "cancel waited for provider timer"
+    );
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&checked.stdout).trim(), "42");
 }
 
 #[test]
