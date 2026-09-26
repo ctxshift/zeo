@@ -1593,6 +1593,192 @@ void exports_demo_resourceprobe_handles_file_destructor(exports_demo_resourcepro
 }
 
 #[test]
+fn imported_wit_resource_releases_after_async_cancellation() {
+    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+        return;
+    };
+    let Some(tools) = installed_tools() else {
+        return;
+    };
+    let trial = Trial::new();
+    let manifest = std::fs::read_to_string(trial.0.join("package.toml")).unwrap();
+    std::fs::write(
+        trial.0.join("package.toml"),
+        manifest.replace("wasi:cli/command@0.3.0", "demo:resourcecancel/app@0.1.0"),
+    )
+    .unwrap();
+    let package = "package demo:resourcecancel@0.1.0; interface handles { resource file { constructor(id: u32); } drops: func() -> u32; }";
+    std::fs::create_dir_all(trial.0.join("wit")).unwrap();
+    std::fs::write(trial.0.join("wit/api.wit"), format!("{package} world app {{ import handles; export run: async func() -> u32; export drops: func() -> u32; }}")).unwrap();
+    trial.source("use std; use wit; fn fail() -> Result<u32, u32> { const file = wit.handles_file_new(41); defer wit.handles_file_drop(move file); return Result.Err(7); } pub async fn run() -> u32 { match fail() { Result.Err(code) => { if code != 7 { return 0; } } Result.Ok(value) => { return value; } } const file = wit.handles_file_new(42); defer wit.handles_file_drop(move file); await std.task.suspend(); return 42; } pub fn drops() -> u32 { return wit.handles_drops(); }");
+    let guest = trial.build("iteration");
+    let provider = trial.0.join("provider");
+    let provider_wit = provider.join("wit");
+    let provider_generated = provider.join("generated");
+    std::fs::create_dir_all(&provider_wit).unwrap();
+    std::fs::create_dir_all(&provider_generated).unwrap();
+    std::fs::write(
+        provider_wit.join("api.wit"),
+        format!("{package} world provider {{ export handles; }}"),
+    )
+    .unwrap();
+    let binding = Command::new(&tools.bindgen)
+        .arg("c")
+        .arg(&provider_wit)
+        .args(["--world", "provider", "--out-dir"])
+        .arg(&provider_generated)
+        .output()
+        .unwrap();
+    assert!(
+        binding.status.success(),
+        "{}",
+        String::from_utf8_lossy(&binding.stderr)
+    );
+    std::fs::write(provider.join("provider.c"), r#"#include "provider.h"
+#include <stdlib.h>
+struct exports_demo_resourcecancel_handles_file_t { uint32_t id; };
+static uint32_t drop_count[2];
+exports_demo_resourcecancel_handles_own_file_t exports_demo_resourcecancel_handles_constructor_file(uint32_t id) {
+  exports_demo_resourcecancel_handles_file_t *file = malloc(sizeof(*file));
+  if (!file) abort();
+  file->id = id;
+  return exports_demo_resourcecancel_handles_file_new(file);
+}
+uint32_t exports_demo_resourcecancel_handles_drops(void) { return drop_count[0] * 10 + drop_count[1]; }
+void exports_demo_resourcecancel_handles_file_destructor(exports_demo_resourcecancel_handles_file_t *file) {
+  if (file->id != 41 && file->id != 42) abort();
+  ++drop_count[file->id - 41];
+  free(file);
+}
+"#).unwrap();
+    let provider_component = provider.join("provider.wasm");
+    let compiled = Command::new(&tools.sdk)
+        .args(["--target=wasm32-wasip3", "-mexec-model=reactor"])
+        .arg("-I")
+        .arg(&provider_generated)
+        .arg(provider.join("provider.c"))
+        .arg(provider_generated.join("provider.c"))
+        .arg(provider_generated.join("provider_component_type.o"))
+        .arg("-o")
+        .arg(&provider_component)
+        .output()
+        .unwrap();
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let consumer = trial.0.join("consumer");
+    let consumer_wit = consumer.join("wit");
+    let consumer_generated = consumer.join("generated");
+    std::fs::create_dir_all(&consumer_wit).unwrap();
+    std::fs::create_dir_all(&consumer_generated).unwrap();
+    std::fs::write(consumer_wit.join("api.wit"), format!("{package} world consumer {{ import run: async func() -> u32; import drops: func() -> u32; export check: async func() -> u32; }}")).unwrap();
+    let binding = Command::new(&tools.bindgen)
+        .arg("c")
+        .arg(&consumer_wit)
+        .args(["--world", "consumer", "--out-dir"])
+        .arg(&consumer_generated)
+        .output()
+        .unwrap();
+    assert!(
+        binding.status.success(),
+        "{}",
+        String::from_utf8_lossy(&binding.stderr)
+    );
+    std::fs::write(
+        consumer.join("consumer.c"),
+        r#"#include "consumer.h"
+#include <stdlib.h>
+static consumer_subtask_t task;
+static consumer_waitable_set_t set;
+static uint32_t result;
+consumer_callback_code_t exports_consumer_check(void) {
+  consumer_subtask_status_t status = consumer_run(&result);
+  if (CONSUMER_SUBTASK_STATE(status) != CONSUMER_SUBTASK_STARTED) abort();
+  task = CONSUMER_SUBTASK_HANDLE(status);
+  status = consumer_subtask_cancel(task);
+  if (CONSUMER_SUBTASK_STATE(status) == CONSUMER_SUBTASK_RETURNED_CANCELLED) {
+    consumer_subtask_drop(task);
+    exports_consumer_check_return(consumer_drops() == 11 ? 42 : 0);
+    return CONSUMER_CALLBACK_CODE_EXIT;
+  }
+  if (CONSUMER_SUBTASK_STATE(status) != CONSUMER_SUBTASK_STARTED_CANCELLED) abort();
+  set = consumer_waitable_set_new();
+  consumer_waitable_join(task, set);
+  return CONSUMER_CALLBACK_CODE_WAIT(set);
+}
+consumer_callback_code_t exports_consumer_check_callback(consumer_event_t *event) {
+  if (event->event != CONSUMER_EVENT_SUBTASK || event->waitable != task) abort();
+  consumer_subtask_drop(task);
+  consumer_waitable_set_drop(set);
+  exports_consumer_check_return(consumer_drops() == 11 ? 42 : 0);
+  return CONSUMER_CALLBACK_CODE_EXIT;
+}
+"#,
+    )
+    .unwrap();
+    let consumer_component = consumer.join("consumer.wasm");
+    let compiled = Command::new(&tools.sdk)
+        .args(["--target=wasm32-wasip3", "-mexec-model=reactor"])
+        .arg("-I")
+        .arg(&consumer_generated)
+        .arg(consumer.join("consumer.c"))
+        .arg(consumer_generated.join("consumer.c"))
+        .arg(consumer_generated.join("consumer_component_type.o"))
+        .arg("-o")
+        .arg(&consumer_component)
+        .output()
+        .unwrap();
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let with_provider = trial.0.join("with-provider.wasm");
+    let plugged = Command::new(&composer)
+        .arg("plug")
+        .arg(&guest)
+        .arg("--plug")
+        .arg(&provider_component)
+        .arg("-o")
+        .arg(&with_provider)
+        .output()
+        .unwrap();
+    assert!(
+        plugged.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plugged.stderr)
+    );
+    let composed = trial.0.join("composed.wasm");
+    let plugged = Command::new(&composer)
+        .arg("plug")
+        .arg(&consumer_component)
+        .arg("--plug")
+        .arg(&with_provider)
+        .arg("-o")
+        .arg(&composed)
+        .output()
+        .unwrap();
+    assert!(
+        plugged.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plugged.stderr)
+    );
+    let run = Command::new(&tools.runtime)
+        .args(["run", "--invoke", "check()"])
+        .arg(&composed)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42");
+}
+
+#[test]
 fn exports_owned_wit_resource_and_borrowed_method() {
     let Some(tools) = installed_tools() else {
         return;
