@@ -9,6 +9,8 @@ For a custom WIT export and equivalent C binding comparison, use the
 [custom WIT benchmark](wasi-custom.md).
 For a matched WASI HTTP service and concurrent request comparison, use the
 [HTTP service benchmark](wasi-http-service.md).
+The [WASI preview release budget](wasi-release-budget.md) checks these three
+reports against measured two-host limits.
 
 For matched Zeo, Rust, and Go compiler-latency measurements, use the separate
 [build-equivalence corpus](build-equivalence.md). It generates the same package
