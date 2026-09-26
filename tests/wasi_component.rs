@@ -2475,3 +2475,106 @@ fn zeo_and_c_components_validate_wit_scalar_maps() {
     }
 }
 
+#[test]
+fn plain_named_wit_interfaces_keep_labels_and_external_ids() {
+    let Some(tools) = installed_tools() else {
+        return;
+    };
+    let trial = Trial::new();
+    let manifest = trial.0.join("package.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        text.replace("wasi:cli/command@0.3.0", "demo:labels/app@0.3.1"),
+    )
+    .unwrap();
+    let package = "package demo:labels@0.3.1; interface store { get: func(key: u32) -> u32; }";
+    let world = "world app { @external-id(\"//One\") import one: store; @external-id(\"//Two\") import two: store; @external-id(\"//Three\") export three: store; export run: func(value: u32) -> u32; }";
+    std::fs::create_dir_all(trial.0.join("wit")).unwrap();
+    std::fs::write(trial.0.join("wit/api.wit"), format!("{package} {world}")).unwrap();
+    trial.source("use wit; pub fn three_get(value: u32) -> u32 { return value + 3; } pub fn run(value: u32) -> u32 { return wit.one_get(value) + wit.two_get(value); }");
+    let guest = trial.build("iteration");
+    let validation = Command::new(&tools.validator)
+        .arg("validate")
+        .arg(&guest)
+        .output()
+        .unwrap();
+    assert!(
+        validation.status.success(),
+        "{}",
+        String::from_utf8_lossy(&validation.stderr)
+    );
+    let printed = Command::new(&tools.validator)
+        .arg("print")
+        .arg(&guest)
+        .output()
+        .unwrap();
+    assert!(
+        printed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&printed.stderr)
+    );
+    let wat = String::from_utf8(printed.stdout).unwrap();
+    for marker in [
+        "(import \"one\"",
+        "(import \"two\"",
+        "\"three\" (implements \"demo:labels/store@0.3.1\")",
+        "(external-id \"//One\")",
+        "(external-id \"//Two\")",
+        "(external-id \"//Three\")",
+    ] {
+        assert!(wat.contains(marker), "missing {marker} in component output");
+    }
+    let peer = trial.0.join("peer");
+    let peer_wit = peer.join("wit");
+    let generated = peer.join("generated");
+    std::fs::create_dir_all(&peer_wit).unwrap();
+    std::fs::create_dir_all(&generated).unwrap();
+    std::fs::write(peer_wit.join("api.wit"), format!("{package} {world}")).unwrap();
+    let generation = Command::new(&tools.bindgen)
+        .arg("c")
+        .arg(&peer_wit)
+        .arg("--world")
+        .arg("demo:labels/app@0.3.1")
+        .arg("--out-dir")
+        .arg(&generated)
+        .output()
+        .unwrap();
+    assert!(
+        generation.status.success(),
+        "{}",
+        String::from_utf8_lossy(&generation.stderr)
+    );
+    let header = std::fs::read_to_string(generated.join("app.h")).unwrap();
+    assert!(header.contains("one_get(uint32_t key)"));
+    assert!(header.contains("two_get(uint32_t key)"));
+    let implementation = peer.join("impl.c");
+    std::fs::write(&implementation, "#include \"app.h\"\nuint32_t exports_app_run(uint32_t value) { return one_get(value) + two_get(value); }\nuint32_t three_get(uint32_t key) { return key + 3; }").unwrap();
+    let component = peer.join("peer.wasm");
+    let compile = Command::new(&tools.sdk)
+        .args(["--target=wasm32-wasip3", "-mexec-model=reactor"])
+        .arg(&implementation)
+        .arg(generated.join("app.c"))
+        .arg(generated.join("app_component_type.o"))
+        .arg("-I")
+        .arg(&generated)
+        .arg("-o")
+        .arg(&component)
+        .output()
+        .unwrap();
+    assert!(
+        compile.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let validation = Command::new(&tools.validator)
+        .arg("validate")
+        .arg(&component)
+        .output()
+        .unwrap();
+    assert!(
+        validation.status.success(),
+        "{}",
+        String::from_utf8_lossy(&validation.stderr)
+    );
+}

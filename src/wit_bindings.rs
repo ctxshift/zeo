@@ -700,19 +700,24 @@ fn functions(
             }
             let binder_name = format!(
                 "{}{c_prefix}_{c_name}",
-                if imports { "" } else { "exports_" }
+                if imports || (interface && c_prefix == zeo_prefix.trim_end_matches('_')) {
+                    ""
+                } else {
+                    "exports_"
+                }
             );
-            let bridged = parameters.iter().chain([&result_type]).any(|ty| {
-                records.iter().any(|record| &record.name == ty)
-                    || variants.iter().any(|variant| &variant.name == ty)
-                    || resources.iter().any(|resource| {
-                        ty == &resource.name || ty == &format!("&{}", resource.name)
-                    })
-                    || option_inner(ty).is_some()
-                    || result_parts(ty).is_some()
-                    || byte_sequence(ty)
-                    || typed_list_inner(ty).is_some()
-            });
+            let bridged = (interface && c_prefix == zeo_prefix.trim_end_matches('_'))
+                || parameters.iter().chain([&result_type]).any(|ty| {
+                    records.iter().any(|record| &record.name == ty)
+                        || variants.iter().any(|variant| &variant.name == ty)
+                        || resources.iter().any(|resource| {
+                            ty == &resource.name || ty == &format!("&{}", resource.name)
+                        })
+                        || option_inner(ty).is_some()
+                        || result_parts(ty).is_some()
+                        || byte_sequence(ty)
+                        || typed_list_inner(ty).is_some()
+                });
             result.push(Function {
                 wit_name: format!("{zeo_prefix}{name}"),
                 zeo_name: format!("{zeo_prefix}{zeo_name}"),
@@ -747,13 +752,21 @@ fn functions(
                     .ok_or("inline WIT interfaces are not supported yet")?;
                 let package = interface.package.ok_or("WIT interface has no package")?;
                 let package = &resolved.resolve.packages[package].name;
-                let zeo_prefix = format!("{}_", names(name)?.0);
-                let c_prefix = format!(
-                    "{}_{}_{}",
-                    names(&package.namespace)?.1,
-                    names(&package.name)?.1,
-                    names(name)?.1
-                );
+                let label = match key {
+                    WorldKey::Name(label) => label.as_str(),
+                    WorldKey::Interface(_) => name,
+                };
+                let zeo_prefix = format!("{}_", names(label)?.0);
+                let c_prefix = if matches!(key, WorldKey::Name(_)) {
+                    names(label)?.1
+                } else {
+                    format!(
+                        "{}_{}_{}",
+                        names(&package.namespace)?.1,
+                        names(&package.name)?.1,
+                        names(name)?.1
+                    )
+                };
                 for (name, function) in &interface.functions {
                     append(name, function, &zeo_prefix, &c_prefix, true)?;
                 }

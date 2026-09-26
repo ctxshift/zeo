@@ -475,6 +475,11 @@ map compile and validate on Windows and WSL, but WAC 0.10.1 cannot yet compose
 map-bearing components. Other map key/value types and the full 0.3.1
 interoperability gate remain open. Unsupported combinations report their WIT
 source.
+Plain-named interface imports and exports use their WIT labels as Zeo function
+prefixes, so `import one: store` exposes `wit.one_get(...)`. The generated
+component retains the interface's `implements` identity and any `@external-id`
+annotation. Two distinct labels for the same interface compile and validate
+on Windows and WSL.
 For `world hello { import add: func(a: s32, b: s32) ->
 s32; export run: func(value: s32) -> s32; }`, write:
 
