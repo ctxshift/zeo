@@ -312,6 +312,90 @@ fn zeo_async_scalar_export_uses_host_callback() {
 }
 
 #[test]
+fn zeo_async_import_resumes_from_independent_component_waitable() {
+    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+        return;
+    };
+    let Some(tools) = installed_tools() else {
+        return;
+    };
+    let trial = Trial::new();
+    let manifest = std::fs::read_to_string(trial.0.join("package.toml")).unwrap();
+    std::fs::write(
+        trial.0.join("package.toml"),
+        manifest.replace("wasi:cli/command@0.3.0", "demo:asyncimport/hello@0.1.0"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(trial.0.join("wit")).unwrap();
+    std::fs::write(trial.0.join("wit/app.wit"), "package demo:asyncimport@0.1.0; world hello { import add: async func(value: u32) -> u32; export run: async func(value: u32) -> u32; }").unwrap();
+    trial.source("use wit; pub async fn run(value: u32) -> u32 { const added = await wit.add(value); return added + 1; }");
+    let artifact = trial.build("iteration");
+
+    let peer = trial.0.join("peer");
+    let peer_wit = peer.join("wit");
+    let generated = peer.join("generated");
+    std::fs::create_dir_all(&peer_wit).unwrap();
+    std::fs::create_dir_all(&generated).unwrap();
+    std::fs::write(peer_wit.join("app.wit"), "package demo:asyncimport@0.1.0; world provider { export add: async func(value: u32) -> u32; }").unwrap();
+    let binding = Command::new(&tools.bindgen)
+        .arg("c")
+        .arg(&peer_wit)
+        .args(["--world", "provider", "--out-dir"])
+        .arg(&generated)
+        .output()
+        .unwrap();
+    assert!(
+        binding.status.success(),
+        "{}",
+        String::from_utf8_lossy(&binding.stderr)
+    );
+    std::fs::write(peer.join("provider.c"), "#include \"provider.h\"\n#include <wasi/__generated_wasip3.h>\n#include <stdlib.h>\nstatic provider_waitable_set_t set; static wasip3_subtask_t timer; static uint32_t answer;\nprovider_callback_code_t exports_provider_add(uint32_t value) { answer = value + 1; set = provider_waitable_set_new(); wasip3_subtask_status_t status = monotonic_clock_wait_for(1000000); if (WASIP3_SUBTASK_STATE(status) == WASIP3_SUBTASK_RETURNED) { provider_waitable_set_drop(set); exports_provider_add_return(answer); return PROVIDER_CALLBACK_CODE_EXIT; } if (WASIP3_SUBTASK_STATE(status) != WASIP3_SUBTASK_STARTED) abort(); timer = WASIP3_SUBTASK_HANDLE(status); provider_waitable_join(timer, set); return PROVIDER_CALLBACK_CODE_WAIT(set); }\nprovider_callback_code_t exports_provider_add_callback(provider_event_t *event) { if (event->event != PROVIDER_EVENT_SUBTASK || event->waitable != timer) abort(); provider_subtask_drop(timer); provider_waitable_set_drop(set); exports_provider_add_return(answer); return PROVIDER_CALLBACK_CODE_EXIT; }\n").unwrap();
+    let peer_component = peer.join("provider.wasm");
+    let compiled = Command::new(&tools.sdk)
+        .args(["--target=wasm32-wasip3", "-mexec-model=reactor"])
+        .arg("-I")
+        .arg(&generated)
+        .arg(peer.join("provider.c"))
+        .arg(generated.join("provider.c"))
+        .arg(generated.join("provider_component_type.o"))
+        .arg("-o")
+        .arg(&peer_component)
+        .output()
+        .unwrap();
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let composed = trial.0.join("composed.wasm");
+    let plugged = Command::new(composer)
+        .arg("plug")
+        .arg(&artifact)
+        .arg("--plug")
+        .arg(&peer_component)
+        .arg("-o")
+        .arg(&composed)
+        .output()
+        .unwrap();
+    assert!(
+        plugged.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plugged.stderr)
+    );
+    let run = Command::new(&tools.runtime)
+        .args(["run", "--invoke", "run(40)"])
+        .arg(&composed)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42");
+}
+
+#[test]
 fn named_wasi_tests_run_in_separate_components_with_source_diagnostics() {
     let Some(_) = installed_tools() else {
         return;
