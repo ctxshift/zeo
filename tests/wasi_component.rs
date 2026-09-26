@@ -312,6 +312,117 @@ fn zeo_async_scalar_export_uses_host_callback() {
 }
 
 #[test]
+fn zeo_async_named_interface_export_uses_host_callback() {
+    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+        return;
+    };
+    let Some(tools) = installed_tools() else {
+        return;
+    };
+    let trial = Trial::new();
+    let manifest = std::fs::read_to_string(trial.0.join("package.toml")).unwrap();
+    std::fs::write(
+        trial.0.join("package.toml"),
+        manifest.replace("wasi:cli/command@0.3.0", "demo:service/hello@0.1.0"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(trial.0.join("wit")).unwrap();
+    std::fs::write(trial.0.join("wit/app.wit"), "package demo:service@0.1.0; interface handler { ping: async func(value: u32) -> u32; } world hello { export handler; }").unwrap();
+    trial.source("use std; pub async fn handler_ping(value: u32) -> u32 { await std.task.suspend(); return value + 2; }");
+    let guest = trial.build("iteration");
+    let peer = trial.0.join("peer");
+    let wit = peer.join("wit");
+    let generated = peer.join("generated");
+    std::fs::create_dir_all(&wit).unwrap();
+    std::fs::create_dir_all(&generated).unwrap();
+    std::fs::write(wit.join("app.wit"), "package demo:service@0.1.0; interface handler { ping: async func(value: u32) -> u32; } world consumer { import handler; export check: async func() -> u32; }").unwrap();
+    let binding = Command::new(&tools.bindgen)
+        .arg("c")
+        .arg(&wit)
+        .args(["--world", "consumer", "--out-dir"])
+        .arg(&generated)
+        .output()
+        .unwrap();
+    assert!(
+        binding.status.success(),
+        "{}",
+        String::from_utf8_lossy(&binding.stderr)
+    );
+    std::fs::write(
+        peer.join("consumer.c"),
+        r#"#include "consumer.h"
+#include <stdlib.h>
+static consumer_waitable_set_t set;
+static consumer_subtask_t task;
+static uint32_t result;
+consumer_callback_code_t exports_consumer_check(void) {
+  consumer_subtask_status_t status = demo_service_handler_ping(40, &result);
+  if (CONSUMER_SUBTASK_STATE(status) == CONSUMER_SUBTASK_RETURNED) {
+    exports_consumer_check_return(result);
+    return CONSUMER_CALLBACK_CODE_EXIT;
+  }
+  if (CONSUMER_SUBTASK_STATE(status) != CONSUMER_SUBTASK_STARTED) abort();
+  task = CONSUMER_SUBTASK_HANDLE(status);
+  set = consumer_waitable_set_new();
+  consumer_waitable_join(task, set);
+  return CONSUMER_CALLBACK_CODE_WAIT(set);
+}
+consumer_callback_code_t exports_consumer_check_callback(consumer_event_t *event) {
+  if (event->event != CONSUMER_EVENT_SUBTASK || event->waitable != task) abort();
+  consumer_subtask_drop(task);
+  consumer_waitable_set_drop(set);
+  exports_consumer_check_return(result);
+  return CONSUMER_CALLBACK_CODE_EXIT;
+}
+"#,
+    )
+    .unwrap();
+    let peer_component = peer.join("consumer.wasm");
+    let compiled = Command::new(&tools.sdk)
+        .args(["--target=wasm32-wasip3", "-mexec-model=reactor"])
+        .arg("-I")
+        .arg(&generated)
+        .arg(peer.join("consumer.c"))
+        .arg(generated.join("consumer.c"))
+        .arg(generated.join("consumer_component_type.o"))
+        .arg("-o")
+        .arg(&peer_component)
+        .output()
+        .unwrap();
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let composed = trial.0.join("composed.wasm");
+    let plugged = Command::new(composer)
+        .arg("plug")
+        .arg(&peer_component)
+        .arg("--plug")
+        .arg(&guest)
+        .arg("-o")
+        .arg(&composed)
+        .output()
+        .unwrap();
+    assert!(
+        plugged.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plugged.stderr)
+    );
+    let run = Command::new(&tools.runtime)
+        .args(["run", "--invoke", "check()"])
+        .arg(&composed)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42");
+}
+
+#[test]
 fn zeo_async_export_waits_for_registered_native_subtask() {
     let Some(tools) = installed_tools() else {
         return;

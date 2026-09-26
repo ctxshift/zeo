@@ -711,7 +711,7 @@ fn functions(
                 ));
             }
             if function.kind.is_async()
-                && (interface
+                && ((interface && imports)
                     || !matches!(function.kind, FunctionKind::AsyncFreestanding)
                     || parameters.iter().chain([&result_type]).any(|name| {
                         !matches!(
@@ -2258,7 +2258,11 @@ fn export_bridge(
     source
 }
 
-fn async_scalar_export_bridge(function: &Function, implementation: &check::Function) -> String {
+fn async_scalar_export_bridge(
+    function: &Function,
+    implementation: &check::Function,
+    world_c: &str,
+) -> String {
     let frame = format!("{}_frame", implementation.symbol);
     let mut source = format!(
         "extern bool {}_poll({frame} *zeo_frame);\n",
@@ -2310,11 +2314,8 @@ fn async_scalar_export_bridge(function: &Function, implementation: &check::Funct
         "  {state}_drop(entry); return APP_CALLBACK_CODE_EXIT;\n}}\n"
     ));
     source
-        .replace("app_", &format!("{}_", function.c_prefix))
-        .replace(
-            "APP_",
-            &format!("{}_", function.c_prefix.to_ascii_uppercase()),
-        )
+        .replace("app_", &format!("{world_c}_"))
+        .replace("APP_", &format!("{}_", world_c.to_ascii_uppercase()))
 }
 
 fn async_scalar_import_bridge(function: &Function) -> String {
@@ -3086,7 +3087,7 @@ void zeo_wit_stream_u8_drop_writer(uint32_t handle) { hello_stream_u8_drop_writa
             ));
         }
         if export.asynchronous {
-            source.push_str(&async_scalar_export_bridge(export, function));
+            source.push_str(&async_scalar_export_bridge(export, function, &world_c));
         } else {
             source.push_str(&export_bridge(bindings, &types, export, &function.symbol));
         }

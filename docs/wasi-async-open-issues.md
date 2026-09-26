@@ -6,6 +6,7 @@ round trips pass on Windows x64 and WSL Linux x64. An export returns
 `WAIT(waitable-set)` while an imported subtask is pending; its callback resumes
 the Zeo frame when that subtask reports a terminal event. A cooperative Zeo
 `std.task.suspend()` without a registered subtask uses a one-shot clock wakeup.
+Scalar async exports also work through named WIT interfaces.
 
 This does **not** complete the async bridge or the WASI 0.3 release gate:
 
