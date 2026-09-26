@@ -1845,7 +1845,10 @@ fn resolves_locked_package_namespaces_without_root_sources() {
     );
     for (call, expected) in [
         ("dep.tools.math.hidden()", "not visible"),
-        ("dep.tools.missing.make()", "module has no .zeo files"),
+        (
+            "dep.tools.missing.make()",
+            "module 'dep.tools.missing' has no .zeo files",
+        ),
         ("dep.tools.math.absent()", "unknown function"),
     ] {
         support::write(

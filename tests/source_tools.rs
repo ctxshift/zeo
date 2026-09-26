@@ -94,6 +94,61 @@ fn check_and_lint_accept_options_before_the_default_manifest() {
 }
 
 #[test]
+fn missing_imports_point_to_the_source_in_local_and_dependency_modules() {
+    let package = Package::new();
+    let app = package.0.join("src/app/main.zeo");
+    std::fs::write(&app, "use absent;\nfn main() -> i32 { return 0; }\n").unwrap();
+    let check = package.run(&["check", "--target", "app", "--diagnostic-format=json"]);
+    assert!(!check.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&check.stderr).unwrap();
+    let diagnostic = &report["diagnostics"][0];
+    assert_eq!(diagnostic["code"], "E0204");
+    assert_eq!(diagnostic["message"], "module 'absent' not found");
+    assert_eq!(diagnostic["primary"]["line"], 1);
+    assert!(
+        diagnostic["primary"]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("main.zeo")
+    );
+
+    std::fs::create_dir_all(package.0.join("fake-std/src")).unwrap();
+    std::fs::write(
+        package.0.join("fake-std/package.toml"),
+        "manifest-version = 1\n[package]\nname = 'zeo-std'\nversion = '0.1.0'\nsource-root = 'src'\n",
+    )
+    .unwrap();
+    let manifest = package.0.join("package.toml");
+    let mut contents = std::fs::read_to_string(&manifest).unwrap();
+    contents.push_str("[dependencies]\nstd = { path = 'fake-std' }\n");
+    std::fs::write(&manifest, contents).unwrap();
+    std::fs::write(
+        &app,
+        "use std.decimal as decimal;\nfn main() -> i32 { return 0; }\n",
+    )
+    .unwrap();
+    let lock = package.run(&["lock", "package.toml"]);
+    assert!(
+        lock.status.success(),
+        "{}",
+        String::from_utf8_lossy(&lock.stderr)
+    );
+    let check = package.run(&[
+        "check",
+        "--locked",
+        "--target",
+        "app",
+        "--diagnostic-format=json",
+    ]);
+    assert!(!check.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&check.stderr).unwrap();
+    let diagnostic = &report["diagnostics"][0];
+    assert_eq!(diagnostic["code"], "E0204");
+    assert_eq!(diagnostic["message"], "module 'std.decimal' not found");
+    assert_eq!(diagnostic["primary"]["line"], 1);
+}
+
+#[test]
 fn lint_reports_source_warnings_and_can_fail_ci() {
     let package = Package::new();
     std::fs::write(

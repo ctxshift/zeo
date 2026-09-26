@@ -458,6 +458,7 @@ impl Project {
             } else {
                 Some(input)
             },
+            None,
             &mut BTreeSet::new(),
         );
         (project, result.err().unwrap_or_default())
@@ -519,6 +520,7 @@ impl Project {
             &graph.root,
             module,
             None,
+            None,
             &mut BTreeSet::new(),
         );
         (project, result.err().unwrap_or_default())
@@ -530,6 +532,7 @@ impl Project {
         package: &str,
         module: &str,
         single: Option<&Path>,
+        import_site: Option<(usize, usize, &str)>,
         visiting: &mut BTreeSet<String>,
     ) -> Result<(), Failure> {
         let Loader {
@@ -561,9 +564,19 @@ impl Project {
         } else if generated.is_some() {
             vec![directory.join("generated.zeo")]
         } else {
-            provider
-                .files(&directory)
-                .map_err(|e| format!("{}: {e}", directory.display()))?
+            provider.files(&directory).map_err(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && let Some((file, offset, name)) = import_site
+                {
+                    let source = &self.sources[file];
+                    return Failure::source(
+                        Diagnostic::new(offset, format!("module '{name}' not found")).code("E0204"),
+                        &source.path,
+                        &source.text,
+                    );
+                }
+                format!("{}: {e}", directory.display()).into()
+            })?
         };
         paths.sort();
         let include_test_sources =
@@ -602,6 +615,15 @@ impl Project {
                         || graph.packages[package].manifest.package.namespace.is_some())
             })
         {
+            if let Some((file, offset, name)) = import_site {
+                let source = &self.sources[file];
+                return Err(Failure::source(
+                    Diagnostic::new(offset, format!("module '{name}' has no .zeo files"))
+                        .code("E0204"),
+                    &source.path,
+                    &source.text,
+                ));
+            }
             return Err(format!("{}: module has no .zeo files", directory.display()).into());
         }
         self.proofs.push(ModuleProof {
@@ -759,15 +781,27 @@ impl Project {
                 if import_package == package && import_module == module {
                     continue;
                 }
-                self.load_module(loader, import_package, import_module, None, visiting)
-                    .map_err(|mut failure| {
-                        for diagnostic in &mut failure.diagnostics {
+                self.load_module(
+                    loader,
+                    import_package,
+                    import_module,
+                    None,
+                    Some((file, offset, &name)),
+                    visiting,
+                )
+                .map_err(|mut failure| {
+                    for diagnostic in &mut failure.diagnostics {
+                        if !diagnostic.primary.as_ref().is_some_and(|primary| {
+                            primary.path == self.sources[file].path.to_string_lossy()
+                                && primary.byte_start == offset
+                        }) {
                             diagnostic
                                 .related
                                 .push(self.sources[file].label(offset, "imported here"));
                         }
-                        failure
-                    })?;
+                    }
+                    failure
+                })?;
             }
         }
         visiting.remove(&key);
