@@ -663,6 +663,7 @@ provider_callback_code_t exports_provider_add(uint32_t value) {
   provider_waitable_join(timer, set);
   return PROVIDER_CALLBACK_CODE_WAIT(set);
 }
+
 provider_callback_code_t exports_provider_add_callback(provider_event_t *event) {
   if (event->event == PROVIDER_EVENT_CANCEL) {
     cancelled = true;
@@ -843,6 +844,133 @@ consumer_callback_code_t exports_consumer_check_callback(consumer_event_t *event
         String::from_utf8_lossy(&checked.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&checked.stdout).trim(), "42");
+}
+
+#[test]
+fn zeo_reads_a_wit_future_from_an_independent_component() {
+    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+        return;
+    };
+    let Some(tools) = installed_tools() else {
+        return;
+    };
+    let trial = Trial::new();
+    let manifest = std::fs::read_to_string(trial.0.join("package.toml")).unwrap();
+    std::fs::write(
+        trial.0.join("package.toml"),
+        manifest.replace("wasi:cli/command@0.3.0", "demo:futures/hello@0.1.0"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(trial.0.join("wit")).unwrap();
+    std::fs::write(trial.0.join("wit/app.wit"), "package demo:futures@0.1.0; world hello { import source: func() -> future<u32>; import trigger: func() -> u32; import finish: func() -> u32; export run: async func() -> u32; }").unwrap();
+    trial.source(r#"use std;
+use wit;
+async fn trigger() -> Result<u32, u32> { return Result.Ok(wit.trigger()); }
+pub async fn run() -> u32 {
+    const pending = wit.source();
+    const cancel = std.cancel.source();
+    const outcomes = await std.task.scoped(wit.future_u32_read(move pending), trigger(), &cancel);
+    var value: u32 = 0;
+    var ok = true;
+    match outcomes.0 {
+        Result.Ok(answer) => { value = answer; }
+        Result.Err(_) => { ok = false; }
+    }
+    match outcomes.1 { Result.Ok(sent) => { if sent != 1 { ok = false; } } Result.Err(_) => { ok = false; } }
+    if !ok { return 0; }
+    if wit.finish() != 1 { return 0; }
+    return value + 1;
+}
+"#);
+    let artifact = trial.build("iteration");
+    let peer = trial.0.join("peer");
+    let wit = peer.join("wit");
+    let generated = peer.join("generated");
+    std::fs::create_dir_all(&wit).unwrap();
+    std::fs::create_dir_all(&generated).unwrap();
+    std::fs::write(wit.join("app.wit"), "package demo:futures@0.1.0; world provider { export source: func() -> future<u32>; export trigger: func() -> u32; export finish: func() -> u32; }").unwrap();
+    let binding = Command::new(&tools.bindgen)
+        .arg("c")
+        .arg(&wit)
+        .args(["--world", "provider", "--out-dir"])
+        .arg(&generated)
+        .output()
+        .unwrap();
+    assert!(
+        binding.status.success(),
+        "{}",
+        String::from_utf8_lossy(&binding.stderr)
+    );
+    std::fs::write(
+        peer.join("provider.c"),
+        r#"#include "provider.h"
+#include <stdlib.h>
+static provider_future_u32_writer_t writer;
+static uint32_t value = 41;
+static bool writing;
+provider_future_u32_t exports_provider_source(void) {
+  provider_future_u32_t reader = provider_future_u32_new(&writer);
+  return reader;
+}
+uint32_t exports_provider_trigger(void) {
+  provider_waitable_status_t status = provider_future_u32_write(writer, &value);
+  if (status == PROVIDER_WAITABLE_STATUS_BLOCKED ||
+      PROVIDER_WAITABLE_STATE(status) != PROVIDER_WAITABLE_COMPLETED) abort();
+  writing = true;
+  return 1;
+}
+uint32_t exports_provider_finish(void) {
+  if (!writing) abort();
+  provider_future_u32_drop_writable(writer);
+  writing = false;
+  return 1;
+}
+"#,
+    )
+    .unwrap();
+    let peer_component = peer.join("provider.wasm");
+    let compiled = Command::new(&tools.sdk)
+        .args(["--target=wasm32-wasip3", "-mexec-model=reactor"])
+        .arg("-I")
+        .arg(&generated)
+        .arg(peer.join("provider.c"))
+        .arg(generated.join("provider.c"))
+        .arg(generated.join("provider_component_type.o"))
+        .arg("-o")
+        .arg(&peer_component)
+        .output()
+        .unwrap();
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let composed = trial.0.join("composed.wasm");
+    let plugged = Command::new(composer)
+        .arg("plug")
+        .arg(&artifact)
+        .arg("--plug")
+        .arg(&peer_component)
+        .arg("-o")
+        .arg(&composed)
+        .output()
+        .unwrap();
+    assert!(
+        plugged.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plugged.stderr)
+    );
+    let run = Command::new(&tools.runtime)
+        .args(["run", "--invoke", "run()"])
+        .arg(&composed)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42");
 }
 
 #[test]

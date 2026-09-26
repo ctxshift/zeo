@@ -21,16 +21,18 @@ This does **not** complete the async bridge or the WASI 0.3 release gate:
   subtask, waits for its terminal event, then resumes Zeo cleanup. A provider
   that ignores cancellation can still delay the enclosing task.
 - Scalar async imports currently require an active Zeo async export scope.
-  Future and stream bindings, partial transfer, terminal errors, stable
-  borrowed buffers, and concurrent cancellation remain unimplemented.
+  A freestanding `future<u32>` import now yields an owned Zeo future; its read
+  waits on a host future event and releases the reader after completion.
+  Richer future values, byte streams, partial transfer, terminal errors,
+  stable borrowed buffers, and concurrent cancellation remain unfinished.
 - The stdlib WASI reactor registers timers with the export's host waitable set
   and uses its own set for command components. The adapter can dispatch stream
   and future waitable events and forward host cancellation to a native backend;
   socket and file streams still need to register them. Repeated one-shot timers are only
   suitable for cooperative suspension, not as an I/O readiness strategy.
 
-Next, expose a cooperative cancellation request to Zeo code and add
-future/stream bindings and two-host concurrent fixtures.
+Next, expose a cooperative cancellation request to Zeo code and add typed
+future/stream bindings with terminal outcomes and two-host concurrent fixtures.
 Keep the command template and HTTP service acceptance gates open until those
 fixtures pass.
 

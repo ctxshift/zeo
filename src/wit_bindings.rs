@@ -496,6 +496,12 @@ fn value_type(
             }
             .into());
         }
+        if matches!(
+            resolved.resolve.types[id].kind,
+            TypeDefKind::Future(Some(Type::U32))
+        ) {
+            return Ok("WitFutureU32".into());
+        }
         if let TypeDefKind::Map(key, value) = &resolved.resolve.types[id].kind {
             if *key == Type::U32 && *value == Type::U32 {
                 return Ok("VectorStorage<WitMapU32U32Entry>".into());
@@ -668,6 +674,16 @@ fn functions(
                 .transpose()
                 .map_err(|error| wit_error(resolved, name, error))?
                 .unwrap_or("void".into());
+            if parameters.iter().any(|ty| ty.contains("WitFutureU32"))
+                || (result_type.contains("WitFutureU32")
+                    && (result_type != "WitFutureU32" || !imports || interface))
+            {
+                return Err(wit_error(
+                    resolved,
+                    name,
+                    "future<u32> currently requires a freestanding import result".into(),
+                ));
+            }
             if function.kind.is_async()
                 && (interface
                     || !matches!(function.kind, FunctionKind::AsyncFreestanding)
@@ -820,8 +836,18 @@ fn generated_source(
     }) {
         source.push_str("pub repr(C) struct WitMapU32U32Entry { pub key: u32, pub value: u32 }\n");
     }
-    if !resources.is_empty() || imports.iter().any(|function| function.asynchronous) {
+    if !resources.is_empty()
+        || imports
+            .iter()
+            .any(|function| function.asynchronous || function.result == "WitFutureU32")
+    {
         source.push_str("use std;\n");
+    }
+    if imports
+        .iter()
+        .any(|function| function.result == "WitFutureU32")
+    {
+        source.push_str("pub resource struct WitFutureU32 { handle: u32 }\npub enum WitFutureError { Dropped, Cancelled }\nrepr(C) struct WitFutureOutcome { status: u32, value: u32 }\nconst FUTURE_COMPLETED: u32 = 0;\nconst FUTURE_DROPPED: u32 = 1;\nextern C fn zeo_wit_future_u32_drop(handle: u32) -> void;\nextern C fn zeo_wit_future_u32_start(handle: u32) -> RawPointer;\nextern C fn zeo_wit_future_u32_ready(call: RawPointer) -> bool;\nextern C fn zeo_wit_future_u32_release(call: RawPointer) -> WitFutureOutcome;\nfn future_start(handle: u32) -> RawPointer { unsafe { return zeo_wit_future_u32_start(handle); } }\nfn future_ready(call: RawPointer) -> bool { unsafe { return zeo_wit_future_u32_ready(call); } }\nfn future_release(call: RawPointer) -> WitFutureOutcome { unsafe { return zeo_wit_future_u32_release(call); } }\npub fn future_u32_drop(value: WitFutureU32) -> void { const handle = value.handle; unsafe { std.ownership.assume_released(move value); zeo_wit_future_u32_drop(handle); } }\npub async fn future_u32_read(value: WitFutureU32) -> Result<u32, WitFutureError> { const handle = value.handle; unsafe { std.ownership.assume_released(move value); } const call = future_start(handle); while !future_ready(call) { await std.task.suspend(); } const outcome = future_release(call); if outcome.status == FUTURE_COMPLETED { return Result.Ok(outcome.value); } if outcome.status == FUTURE_DROPPED { return Result.Err(WitFutureError.Dropped); } return Result.Err(WitFutureError.Cancelled); }\n");
     }
     for record in records {
         if record_exports_resource(record, resources) {
@@ -963,6 +989,8 @@ fn generated_source(
             function.c_name,
             if let Some((_, raw)) = owned_resource_result(resources, &function.result) {
                 raw
+            } else if function.result == "WitFutureU32" {
+                "u32".to_owned()
             } else if resources
                 .iter()
                 .any(|resource| resource.name == function.result)
@@ -1071,6 +1099,13 @@ fn generated_source(
             })
             .collect::<Vec<_>>()
             .join(", ");
+        if function.result == "WitFutureU32" {
+            source.push_str(&format!(
+                "return new WitFutureU32 {{ handle: {}({arguments}) }}; }}\n}}\n",
+                function.c_name
+            ));
+            continue;
+        }
         if resources
             .iter()
             .any(|resource| resource.name == function.result)
@@ -2251,6 +2286,52 @@ pub(crate) fn export_adapters(
     // wasi-sdk and wit-bindgen share the Component Model callback event codes.
     source.push_str("typedef struct zeo_wit_native_wait { struct zeo_wit_native_wait *next; uint32_t handle; uint32_t event; uint32_t *set; void (*complete)(void *, uint32_t); void (*cancel)(void *); void *context; bool pending; bool cancel_requested; } zeo_wit_native_wait;\nstatic zeo_wit_native_wait *zeo_wit_native_waits;\nstatic uint32_t *zeo_wit_current_set;\nbool zeo_wit_register_waitable(uint32_t handle, uint32_t event, void (*complete)(void *, uint32_t), void (*cancel)(void *), void *context) { if (!zeo_wit_current_set) return false; if (event < WASIP3_EVENT_SUBTASK || event > WASIP3_EVENT_FUTURE_WRITE) abort(); zeo_wit_native_wait *wait = calloc(1, sizeof(*wait)); if (!wait) abort(); wait->handle = handle; wait->event = event; wait->set = zeo_wit_current_set; wait->complete = complete; wait->cancel = cancel; wait->context = context; wait->pending = true; wait->next = zeo_wit_native_waits; zeo_wit_native_waits = wait; wasip3_waitable_join(handle, *wait->set); return true; }\nbool zeo_wit_register_subtask(uint32_t handle, void (*complete)(void *, uint32_t), void *context) { return zeo_wit_register_waitable(handle, WASIP3_EVENT_SUBTASK, complete, NULL, context); }\nvoid zeo_wit_unregister_waitable(uint32_t handle) { zeo_wit_native_wait **slot = &zeo_wit_native_waits; while (*slot && (*slot)->handle != handle) slot = &(*slot)->next; if (!*slot) abort(); zeo_wit_native_wait *wait = *slot; *slot = wait->next; free(wait); }\nvoid zeo_wit_unregister_subtask(uint32_t handle) { zeo_wit_unregister_waitable(handle); }\nstatic bool zeo_wit_native_pending(uint32_t *set) { for (zeo_wit_native_wait *wait = zeo_wit_native_waits; wait; wait = wait->next) if (wait->set == set && wait->pending) return true; return false; }\nstatic void zeo_wit_cancel_native_waits(uint32_t *set) { zeo_wit_native_wait *wait = zeo_wit_native_waits; while (wait) { zeo_wit_native_wait *next = wait->next; if (wait->set == set && wait->pending && wait->cancel && !wait->cancel_requested) { wait->cancel_requested = true; wait->cancel(wait->context); } wait = next; } }\nstatic bool zeo_wit_native_complete(uint32_t handle, uint32_t *set, uint32_t event, uint32_t code) { for (zeo_wit_native_wait *wait = zeo_wit_native_waits; wait; wait = wait->next) if (wait->handle == handle && wait->set == set && wait->pending) { if (wait->event != event) abort(); wait->pending = false; wait->complete(wait->context, code); return true; } return false; }\n");
     source.push_str("void zeo_wit_detach_waitable(uint32_t handle) { for (zeo_wit_native_wait *wait = zeo_wit_native_waits; wait; wait = wait->next) if (wait->handle == handle && wait->pending) { wasip3_waitable_join(handle, 0); return; } abort(); }\nvoid zeo_wit_rejoin_waitable(uint32_t handle) { for (zeo_wit_native_wait *wait = zeo_wit_native_waits; wait; wait = wait->next) if (wait->handle == handle && wait->pending) { wasip3_waitable_join(handle, *wait->set); return; } abort(); }\nvoid zeo_wit_detach_subtask(uint32_t handle) { zeo_wit_detach_waitable(handle); }\nvoid zeo_wit_rejoin_subtask(uint32_t handle) { zeo_wit_rejoin_waitable(handle); }\n");
+    if bindings
+        .imports
+        .iter()
+        .any(|function| function.result == "WitFutureU32")
+    {
+        source.push_str(
+            &r#"typedef struct { uint32_t status; uint32_t value; } zeo_wit_future_outcome;
+typedef struct { uint32_t handle; uint32_t value; uint32_t code; bool ready; bool registered; } zeo_wit_future_read;
+static void zeo_wit_future_complete(void *raw, uint32_t code) { zeo_wit_future_read *read = raw; read->code = code; read->ready = true; }
+static void zeo_wit_future_cancel(void *raw) {
+  zeo_wit_future_read *read = raw;
+  zeo_wit_detach_waitable(read->handle);
+  uint32_t code = hello_future_u32_cancel_read(read->handle);
+  if (code == HELLO_WAITABLE_STATUS_BLOCKED) { zeo_wit_rejoin_waitable(read->handle); return; }
+  read->code = code;
+  read->ready = true;
+  zeo_wit_unregister_waitable(read->handle);
+  read->registered = false;
+}
+void *zeo_wit_future_u32_start(uint32_t handle) {
+  zeo_wit_future_read *read = calloc(1, sizeof(*read));
+  if (!read) abort();
+  read->handle = handle;
+  read->code = hello_future_u32_read(handle, &read->value);
+  if (read->code == HELLO_WAITABLE_STATUS_BLOCKED) {
+    read->registered = zeo_wit_register_waitable(handle, WASIP3_EVENT_FUTURE_READ, zeo_wit_future_complete, zeo_wit_future_cancel, read);
+    if (!read->registered) abort();
+  } else read->ready = true;
+  return read;
+}
+bool zeo_wit_future_u32_ready(void *raw) { return ((zeo_wit_future_read *)raw)->ready; }
+zeo_wit_future_outcome zeo_wit_future_u32_release(void *raw) {
+  zeo_wit_future_read *read = raw;
+  if (!read || !read->ready) abort();
+  if (read->registered) { wasip3_waitable_join(read->handle, 0); zeo_wit_unregister_waitable(read->handle); }
+  zeo_wit_future_outcome result = { HELLO_WAITABLE_STATE(read->code), read->value };
+  hello_future_u32_drop_readable(read->handle);
+  free(read);
+  return result;
+}
+void zeo_wit_future_u32_drop(uint32_t handle) { hello_future_u32_drop_readable(handle); }
+"#
+                .replace("hello_", &format!("{world_c}_"))
+                .replace("HELLO_", &format!("{}_", world_c.to_ascii_uppercase())),
+        );
+    }
     if bindings
         .exports
         .iter()
