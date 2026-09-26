@@ -312,6 +312,78 @@ fn zeo_async_scalar_export_uses_host_callback() {
 }
 
 #[test]
+fn zeo_async_export_waits_for_registered_native_subtask() {
+    let Some(tools) = installed_tools() else {
+        return;
+    };
+    let trial = Trial::new();
+    let manifest = std::fs::read_to_string(trial.0.join("package.toml")).unwrap();
+    std::fs::write(
+        trial.0.join("package.toml"),
+        format!(
+            "wasi-sources = ['src/native/wait.c']\n{}",
+            manifest.replace("wasi:cli/command@0.3.0", "demo:wait/hello@0.1.0")
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(trial.0.join("src/native")).unwrap();
+    std::fs::write(
+        trial.0.join("src/native/wait.c"),
+        r#"#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <wasi/__generated_wasip3.h>
+extern bool zeo_wit_register_subtask(uint32_t, void (*)(void *, uint32_t), void *);
+extern void zeo_wit_unregister_subtask(uint32_t);
+typedef struct { wasip3_subtask_t task; uint32_t callbacks; } NativeWait;
+static void completed(void *context, uint32_t code) {
+    NativeWait *wait = context;
+    if (code != WASIP3_SUBTASK_RETURNED) abort();
+    ++wait->callbacks;
+}
+void *native_wait_start(void) {
+    NativeWait *wait = calloc(1, sizeof(*wait));
+    if (!wait) abort();
+    wasip3_subtask_status_t status = monotonic_clock_wait_for(30000000);
+    if (WASIP3_SUBTASK_STATE(status) != WASIP3_SUBTASK_STARTED) abort();
+    wait->task = WASIP3_SUBTASK_HANDLE(status);
+    if (!zeo_wit_register_subtask(wait->task, completed, wait)) abort();
+    return wait;
+}
+bool native_wait_done(void *raw) { return ((NativeWait *)raw)->callbacks != 0; }
+uint32_t native_wait_release(void *raw) {
+    NativeWait *wait = raw;
+    zeo_wit_unregister_subtask(wait->task);
+    wasip3_subtask_drop(wait->task);
+    uint32_t count = wait->callbacks;
+    free(wait);
+    return count;
+}
+"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(trial.0.join("wit")).unwrap();
+    std::fs::write(
+        trial.0.join("wit/app.wit"),
+        "package demo:wait@0.1.0; world hello { export run: async func() -> u32; }",
+    )
+    .unwrap();
+    trial.source("use std; extern C fn native_wait_start() -> RawPointer; extern C fn native_wait_done(wait: RawPointer) -> bool; extern C fn native_wait_release(wait: RawPointer) -> u32; fn start() -> RawPointer { unsafe { return native_wait_start(); } } fn done(wait: RawPointer) -> bool { unsafe { return native_wait_done(wait); } } fn release(wait: RawPointer) -> u32 { unsafe { return native_wait_release(wait); } } pub async fn run() -> u32 { const wait = start(); while !done(wait) { await std.task.suspend(); } return release(wait) + 41; }");
+    let artifact = trial.build("iteration");
+    let run = Command::new(&tools.runtime)
+        .args(["run", "--invoke", "run()"])
+        .arg(&artifact)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42");
+}
+
+#[test]
 fn concurrent_async_exports_cancel_independently() {
     let Some(composer) = std::env::var_os("ZEO_WAC") else {
         return;

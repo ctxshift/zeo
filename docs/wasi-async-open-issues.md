@@ -25,9 +25,10 @@ This does **not** complete `zeo-176` or the WASI 0.3 release gate:
   Future and stream bindings, partial transfer, terminal errors, stable
   borrowed buffers, and concurrent cancellation remain unimplemented.
 - The stdlib WASI reactor still owns a separate waitable set. Its timers and
-  sockets need an adapter that registers real I/O waitables with the exported
-  task scope. Repeated one-shot timers are only suitable for cooperative
-  suspension, not as an I/O readiness strategy.
+  sockets need to use the component adapter's native subtask registration hook
+  so host callbacks resume the exported task scope. A C subtask fixture proves
+  that hook on both hosts. Repeated one-shot timers are only suitable for
+  cooperative suspension, not as an I/O readiness strategy.
 
 Next, propagate cancellation to outstanding imported subtasks, expose a
 cooperative cancellation request to Zeo code, and add future/stream bindings
