@@ -966,6 +966,27 @@ impl Project {
         let mut bindings = Vec::new();
         let mut origin_names = BTreeMap::new();
         for (selection, declaration) in import.selections.iter().zip(declarations) {
+            if let crate::cpp_import::Declaration::Constant(constant) = &declaration {
+                let name = selection.alias.as_ref().map_or_else(
+                    || selection.name.text.rsplit("::").next().unwrap().to_owned(),
+                    |alias| alias.text.clone(),
+                );
+                if !imported_names.insert(name.clone()) {
+                    return Err(source.diagnostic(
+                        Diagnostic::new(
+                            selection.name.offset,
+                            format!("duplicate C++ import name '{name}'"),
+                        )
+                        .code("E0202"),
+                    ));
+                }
+                let ty = crate::cpp_import::zeo_type(&constant.ty).map_err(|error| {
+                    source.diagnostic(Diagnostic::new(selection.name.offset, error).code("E0205"))
+                })?;
+                generated.push_str(&format!("pub const {name}: {ty} = {};\n", constant.value));
+                origin_names.insert(name, constant.location.clone());
+                continue;
+            }
             let crate::cpp_import::Declaration::Functions(functions) = declaration else {
                 let crate::cpp_import::Declaration::Class(class) = declaration else {
                     unreachable!()

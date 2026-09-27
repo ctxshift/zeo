@@ -222,6 +222,57 @@ fn checks_selected_cpp_function_without_handwritten_signature() {
 }
 
 #[test]
+fn imports_selected_cpp_constants() {
+    let work = Workspace::new();
+    support::write(
+        work.0.join("constants.hpp"),
+        "namespace demo { enum class Mode : int { Ready = 40 }; constexpr int offset = 2; struct Config { static constexpr bool enabled = true; }; extern const int runtime_only; }\n",
+    )
+    .unwrap();
+    let source = work.0.join("main.zeo");
+    support::write(
+        &source,
+        "cpp import native from \"constants.hpp\" { demo::Mode::Ready as ready; demo::offset; demo::Config::enabled; }\nfn main() -> i32 { if native.enabled { return native.ready + native.offset; } return 1; }\n",
+    )
+    .unwrap();
+    let check = || {
+        Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("check")
+            .arg(&source)
+            .output()
+            .unwrap()
+    };
+    let checked = check();
+    if String::from_utf8_lossy(&checked.stderr).contains("requires libclang") {
+        assert!(!checked.status.success());
+        return;
+    }
+    success(&checked);
+    let executable = work
+        .0
+        .join(format!("cpp-constants{}", std::env::consts::EXE_SUFFIX));
+    success(
+        &Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(&executable)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(Command::new(executable).status().unwrap().code(), Some(42));
+    support::write(&source, "cpp import native from \"constants.hpp\" { demo::runtime_only; }\nfn main() -> i32 { return native.runtime_only; }\n").unwrap();
+    let rejected = check();
+    assert!(!rejected.status.success());
+    let message = String::from_utf8_lossy(&rejected.stderr);
+    assert!(
+        message.contains("could not be evaluated")
+            || message.contains("not a usable compile-time value"),
+        "{message}"
+    );
+}
+
+#[test]
 fn builds_package_owned_cpp_source_without_a_wrapper() {
     let work = Workspace::new();
     std::fs::create_dir_all(work.0.join("src/app")).unwrap();

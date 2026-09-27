@@ -1,8 +1,8 @@
 //! Optional C++ declaration inspection. No libclang is loaded for C-only builds.
 
 use clang::{
-    Accessibility, Clang, Entity, EntityKind, ExceptionSpecification, Index, TemplateArgument,
-    Type, TypeKind, Unsaved,
+    Accessibility, Clang, Entity, EntityKind, EvaluationResult, ExceptionSpecification, Index,
+    TemplateArgument, Type, TypeKind, Unsaved,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -62,6 +62,13 @@ pub struct Class {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Constant {
+    pub ty: ValueType,
+    pub value: String,
+    pub location: Location,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Location {
     pub path: PathBuf,
     pub line: u32,
@@ -72,6 +79,7 @@ pub struct Location {
 pub enum Declaration {
     Functions(Vec<Function>),
     Class(Class),
+    Constant(Constant),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -807,7 +815,7 @@ pub fn inspect_cached(
     let path = cache_root.join(format!("{key}.json"));
     if let Ok(bytes) = std::fs::read(&path)
         && let Ok(cached) = serde_json::from_slice::<CachedInspection>(&bytes)
-        && cached.schema == 2
+        && cached.schema == 3
         && crate::fingerprint::bytes(cached.payload.as_bytes()) == cached.digest
         && let Ok(payload) = serde_json::from_str::<InspectionPayload>(&cached.payload)
         && crate::fingerprint::file(&payload.importer).ok().as_deref()
@@ -842,7 +850,7 @@ pub fn inspect_cached(
     })
     .map_err(|error| error.to_string())?;
     let saved = CachedInspection {
-        schema: 2,
+        schema: 3,
         digest: crate::fingerprint::bytes(payload.as_bytes()),
         payload,
     };
@@ -939,6 +947,9 @@ fn inspect_dependencies(
         .map(|selection| {
             let resolve = || {
                 let found = select(unit.get_entity(), selection);
+                if matches!(found, Ok(Declaration::Constant(_))) {
+                    validate_constant(&index, &args, header, selection)?;
+                }
                 if found.is_ok() || !selection.contains('<') {
                     return found;
                 }
@@ -993,6 +1004,43 @@ fn probe_reference(root: Entity<'_>) -> Option<Entity<'_>> {
         pending.extend(entity.get_children());
     }
     None
+}
+
+fn validate_constant(
+    index: &Index<'_>,
+    args: &[String],
+    header: &Path,
+    selection: &str,
+) -> Result<(), String> {
+    let file_name = header
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("C++ header name must be UTF-8")?;
+    if file_name.contains('"') {
+        return Err("C++ header name contains a quote".into());
+    }
+    let probe = header.with_extension("zeo-cpp-constant-probe.cpp");
+    let contents =
+        format!("#include \"{file_name}\"\nconstexpr auto zeo_cpp_probe = {selection};\n");
+    let unsaved = [Unsaved::new(&probe, contents)];
+    let unit = index
+        .parser(&probe)
+        .arguments(args)
+        .unsaved(&unsaved)
+        .parse()
+        .map_err(|error| error.to_string())?;
+    if let Some(error) = unit.get_diagnostics().into_iter().find(|diagnostic| {
+        matches!(
+            diagnostic.get_severity(),
+            clang::diagnostic::Severity::Error | clang::diagnostic::Severity::Fatal
+        )
+    }) {
+        return Err(format!(
+            "C++ constant '{selection}' is not a usable compile-time value: {}",
+            error.get_text()
+        ));
+    }
+    Ok(())
 }
 
 fn primary_class_template<'tu>(
@@ -1198,7 +1246,10 @@ fn select(root: Entity<'_>, selection: &str) -> Result<Declaration, String> {
             .filter(|entity| {
                 matches!(
                     entity.get_kind(),
-                    EntityKind::Namespace | EntityKind::ClassDecl | EntityKind::StructDecl
+                    EntityKind::Namespace
+                        | EntityKind::ClassDecl
+                        | EntityKind::StructDecl
+                        | EntityKind::EnumDecl
                 )
             })
             .collect();
@@ -1283,7 +1334,11 @@ fn selected(matches: Vec<Entity<'_>>, name: &str) -> Result<Declaration, String>
     if kinds.iter().any(|kind| {
         !matches!(
             kind,
-            EntityKind::ClassDecl | EntityKind::StructDecl | EntityKind::FunctionDecl
+            EntityKind::ClassDecl
+                | EntityKind::StructDecl
+                | EntityKind::FunctionDecl
+                | EntityKind::EnumConstantDecl
+                | EntityKind::VarDecl
         )
     }) || (kinds.contains(&EntityKind::FunctionDecl)
         && kinds.iter().any(|kind| *kind != EntityKind::FunctionDecl))
@@ -1314,6 +1369,14 @@ fn selected(matches: Vec<Entity<'_>>, name: &str) -> Result<Declaration, String>
     if classes.len() > 1 {
         return Err(format!("C++ declaration '{name}' is ambiguous"));
     }
+    if matches.len() == 1
+        && matches!(
+            matches[0].get_kind(),
+            EntityKind::EnumConstantDecl | EntityKind::VarDecl
+        )
+    {
+        return constant(matches[0], name).map(Declaration::Constant);
+    }
     let mut seen = std::collections::BTreeSet::new();
     let functions = matches
         .into_iter()
@@ -1330,6 +1393,64 @@ fn selected(matches: Vec<Entity<'_>>, name: &str) -> Result<Declaration, String>
     Err(format!(
         "C++ declaration '{name}' was not found or is unsupported"
     ))
+}
+
+fn constant(entity: Entity<'_>, name: &str) -> Result<Constant, String> {
+    if matches!(
+        entity.get_accessibility(),
+        Some(Accessibility::Private | Accessibility::Protected)
+    ) {
+        return Err(format!("C++ constant '{name}' is not public"));
+    }
+    let ty = if entity.get_kind() == EntityKind::EnumConstantDecl {
+        entity
+            .get_semantic_parent()
+            .and_then(|parent| parent.get_enum_underlying_type())
+    } else {
+        entity.get_type()
+    }
+    .ok_or_else(|| format!("C++ constant '{name}' has no supported type"))?;
+    let ty = value_type(ty)?;
+    if ty == ValueType::Void {
+        return Err(format!("C++ constant '{name}' cannot be void"));
+    }
+    let evaluated = if entity.get_kind() == EntityKind::EnumConstantDecl {
+        let (signed, unsigned) = entity
+            .get_enum_constant_value()
+            .ok_or_else(|| format!("C++ enum constant '{name}' has no value"))?;
+        if matches!(ty, ValueType::Unsigned(_)) {
+            EvaluationResult::UnsignedInteger(unsigned)
+        } else {
+            EvaluationResult::SignedInteger(signed)
+        }
+    } else {
+        entity
+            .evaluate()
+            .ok_or_else(|| format!("C++ constant '{name}' could not be evaluated"))?
+    };
+    let value = match (evaluated, &ty) {
+        (EvaluationResult::SignedInteger(value), ValueType::Bool) => (value != 0).to_string(),
+        (EvaluationResult::UnsignedInteger(value), ValueType::Bool) => (value != 0).to_string(),
+        (EvaluationResult::SignedInteger(value), ValueType::Signed(_)) => value.to_string(),
+        (EvaluationResult::UnsignedInteger(value), ValueType::Unsigned(_)) => value.to_string(),
+        (EvaluationResult::SignedInteger(value), ValueType::Unsigned(_)) if value >= 0 => {
+            value.to_string()
+        }
+        (EvaluationResult::UnsignedInteger(value), ValueType::Signed(_))
+            if value <= i64::MAX as u64 =>
+        {
+            value.to_string()
+        }
+        (EvaluationResult::Float(value), ValueType::Float(_)) if value.is_finite() => {
+            format!("{value:?}")
+        }
+        _ => return Err(format!("C++ constant '{name}' has an unsupported value")),
+    };
+    Ok(Constant {
+        ty,
+        value,
+        location: location(entity)?,
+    })
 }
 
 fn class(entity: Entity<'_>, name: &str) -> Result<Class, String> {

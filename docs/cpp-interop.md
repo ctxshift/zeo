@@ -189,7 +189,12 @@ standard exception, and unknown exception cases. A verified `noexcept` method
 returns its value directly. Use release on every successful owner path.
 
 The current importer accepts scalar parameters and results, selected free
-functions, nonvirtual class methods, constructors, and concrete templates.
+functions, nonvirtual class methods, constructors, concrete templates, and
+selected enum members and `constexpr` scalar values. For example,
+`cpp import native from "constants.hpp" { demo::Mode::Ready as ready; demo::limit; }`
+exposes `native.ready` and `native.limit` as typed Zeo constants. Constant
+imports must be usable in a C++ compile-time expression; ordinary runtime
+`const` variables are rejected. Only selected declarations enter the module.
 Overloaded methods and multiple constructors are rejected until selection can
 name a specific signature. Inheritance, virtual dispatch, callbacks, C++
 coroutines, and by-value nontrivial C++ objects are outside this slice. In the
