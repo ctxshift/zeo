@@ -82,6 +82,23 @@ exports.run = async function () {
   await eventually(() => vscode.languages.getDiagnostics(document.uri).length>0,'completion fixture analyzed');
   const completions=await vscode.commands.executeCommand('vscode.executeCompletionItemProvider',document.uri,new vscode.Position(0,document.getText().indexOf('va;')+2));
   assert.ok(completions.items.some(item => item.label==='value'),'checker completion');
+  if (process.env.ZEO_SMOKE_CPP_ROOT) {
+    const path=require('node:path');
+    const fs=require('node:fs/promises');
+    const root=process.env.ZEO_SMOKE_CPP_ROOT;
+    const header=path.join(root,'math.hpp');
+    const source=path.join(root,'main.zeo');
+    const text='cpp import math from "math.hpp";\nfn main() -> i32 { unsafe { return math.answer(); } }\n';
+    await fs.writeFile(header,'namespace demo { inline int answer() noexcept { return 42; } }\n');
+    await fs.writeFile(source,text);
+    const cppDocument=await vscode.workspace.openTextDocument(vscode.Uri.file(source));
+    await vscode.window.showTextDocument(cppDocument);
+    const at=new vscode.Position(1,text.split('\n')[1].indexOf('answer')+2);
+    await eventually(async () => {
+      const definitions=await vscode.commands.executeCommand('vscode.executeDefinitionProvider',cppDocument.uri,at);
+      return definitions?.length===1 && vscode.languages.getDiagnostics(cppDocument.uri).length===0;
+    },'configured libclang overrides stale inherited path for C++ imports');
+  }
   await replace('fn main()->i32 { return 42 }');
   await eventually(() => vscode.languages.getDiagnostics(document.uri).some(d => d.message.includes(";")),'quick fix fixture analyzed');
   const fixes=await vscode.commands.executeCommand('vscode.executeCodeActionProvider',document.uri,new vscode.Range(0,0,0,document.getText().length),vscode.CodeActionKind.QuickFix.value);

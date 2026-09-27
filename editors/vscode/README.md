@@ -122,6 +122,10 @@ overrides are ignored. Its `--version` must match `zeoServerVersion` in this
 extension's manifest; missing or incompatible binaries produce an output-log
 message and leave highlighting available. Other platforms remain unsupported
 until their native package and editor tests pass.
+If the editor inherits an unrelated `LIBCLANG_PATH`, set the user-level
+`zeo.libclangPath` to the libclang library or its directory. This overrides the
+path for Zeo's language server only; the CLI and other tools keep their own
+environment. Run **Zeo: Restart Language Server** after changing it.
 The version check does not distinguish two development builds that both report
 `0.2.0`. Compare `zeo-lsp --build-info` with `zeo --build-info`: matching
 manifest parser IDs confirm both binaries understand the same manifest fields.

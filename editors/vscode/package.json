@@ -61,6 +61,12 @@
           "description": "Optional absolute path to a matching Zeo server. Only user-level configuration is used.",
           "scope": "machine"
         },
+        "zeo.libclangPath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional libclang file or directory for Zeo language analysis. Overrides LIBCLANG_PATH for the language server only. Only user-level configuration is used.",
+          "scope": "machine"
+        },
         "zeo.manifest": {
           "type": "string",
           "default": "",

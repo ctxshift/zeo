@@ -47,6 +47,8 @@ export async function activate(context: vscode.ExtensionContext) {
           continue;
         }
         const executable = override || context.asAbsolutePath(path.join('dist','server',process.platform === 'win32' ? 'zeo-lsp.exe' : 'zeo-lsp'));
+        const libclangPath = config.inspect<string>('libclangPath')?.globalValue;
+        const serverEnv = libclangPath ? {...process.env,LIBCLANG_PATH:libclangPath} : process.env;
         try {
           if (!path.isAbsolute(executable)) throw new Error('The custom server path must be absolute.');
           const version = await promisify(execFile)(executable,['--version'],{timeout:3000,windowsHide:true});
@@ -65,7 +67,7 @@ export async function activate(context: vscode.ExtensionContext) {
             return folder ? owner?.uri.toString() === folder.uri.toString() : document.isUntitled || !owner;
           };
           const client = new LanguageClient(`zeo-${statuses.length}`,`Zeo (${status.name})`,async () => {
-            const child = spawn(executable,[],{windowsHide:true,stdio:'pipe'});
+            const child = spawn(executable,[],{windowsHide:true,stdio:'pipe',env:serverEnv});
             status.pid = child.pid;
             child.on('exit',() => { if (status.state === 'running') status.state = 'stopped'; });
             return child;

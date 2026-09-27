@@ -41,7 +41,9 @@ if (!untrusted) {
 await mkdir(driver,{recursive:true});
 await writeFile(path.join(driver,'package.json'),JSON.stringify({name:'zeo-smoke-driver',publisher:'ctxshift',version:'0.0.1',engines:{vscode:'^1.90.0'}}));
 await mkdir(path.join(user,'User'),{recursive:true});
-await writeFile(path.join(user,'User','settings.json'),JSON.stringify({'telemetry.telemetryLevel':'off','update.mode':'none','extensions.autoUpdate':false,'workbench.startupEditor':'none','security.workspace.trust.enabled':untrusted,'security.workspace.trust.startupPrompt':'never'}));
+const settings={'telemetry.telemetryLevel':'off','update.mode':'none','extensions.autoUpdate':false,'workbench.startupEditor':'none','security.workspace.trust.enabled':untrusted,'security.workspace.trust.startupPrompt':'never'};
+if (process.env.ZEO_SMOKE_LIBCLANG_PATH) settings['zeo.libclangPath']=process.env.ZEO_SMOKE_LIBCLANG_PATH;
+await writeFile(path.join(user,'User','settings.json'),JSON.stringify(settings));
 const cliArg = process.argv.indexOf('--cli');
 const cli = cliArg >= 0 ? path.resolve(process.argv[cliArg+1]) : path.join(path.dirname(executable),'resources','app','out','cli.js');
 const install = spawnSync(executable,[cli,'--user-data-dir',user,'--extensions-dir',extensions,'--install-extension',path.resolve(`dist/zeo-${process.platform}-${process.arch}.vsix`),'--force'],{stdio:'inherit',windowsHide:true,env:{...process.env,ELECTRON_RUN_AS_NODE:'1'}});
@@ -51,6 +53,10 @@ await mkdir(emptyPath);
 const systemPath = process.platform === 'win32' ? path.join(process.env.SystemRoot,'System32') : emptyPath;
 const args = [...(untrusted || nested || multi ? [workspaceArgument] : []),'--user-data-dir',user,'--extensions-dir',extensions,'--skip-welcome','--skip-release-notes','--disable-updates','--disable-gpu','--no-sandbox',`--extensionDevelopmentPath=${driver}`,`--extensionTestsPath=${path.resolve('test/smoke.cjs')}`];
 const env = {...process.env,PATH:systemPath,Path:systemPath,CC:'',CARGO_HOME:'',RUSTUP_HOME:'',ZEO_SMOKE_MULTI:multi ? workspace : '',ZEO_SMOKE_UNTRUSTED:untrusted ? '1' : '0',ZEO_SMOKE_WRONG_SERVER:wrongServer,ZEO_SMOKE_NESTED:nested ? workspace : ''};
+if (process.env.ZEO_SMOKE_LIBCLANG_PATH) {
+  env.LIBCLANG_PATH=path.join(directory,'missing-libclang');
+  env.ZEO_SMOKE_CPP_ROOT=workspace;
+}
 delete env.ELECTRON_RUN_AS_NODE;
 const child = spawn(executable,args,{stdio:'inherit',windowsHide:true,env});
 await new Promise((resolve,reject) => {
