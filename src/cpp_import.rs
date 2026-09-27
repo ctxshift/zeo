@@ -900,6 +900,10 @@ fn inspect_dependencies(
             if found.is_ok() || !selection.contains('<') {
                 return found;
             }
+            if let Some(template) = primary_class_template(unit.get_entity(), selection)? {
+                return implicit_class(&index, &args, header, selection, template)
+                    .map(Declaration::Class);
+            }
             let Some(file_name) = header.file_name().and_then(|name| name.to_str()) else {
                 return found;
             };
@@ -945,6 +949,181 @@ fn probe_reference(root: Entity<'_>) -> Option<Entity<'_>> {
         pending.extend(entity.get_children());
     }
     None
+}
+
+fn primary_class_template<'tu>(
+    root: Entity<'tu>,
+    selection: &str,
+) -> Result<Option<Entity<'tu>>, String> {
+    let segments = split_top_level(selection, "::")?;
+    let Some((last, namespaces)) = segments.split_last() else {
+        return Ok(None);
+    };
+    let (name, args) = template_id(last)?;
+    if args.is_none() {
+        return Ok(None);
+    }
+    let mut parent = root;
+    for namespace in namespaces {
+        let Some(found) = parent.get_children().into_iter().find(|child| {
+            child.get_kind() == EntityKind::Namespace
+                && child.get_name().as_deref() == Some(*namespace)
+        }) else {
+            return Ok(None);
+        };
+        parent = found;
+    }
+    Ok(parent.get_children().into_iter().find(|child| {
+        child.get_kind() == EntityKind::ClassTemplate && child.get_name().as_deref() == Some(name)
+    }))
+}
+
+fn implicit_class(
+    index: &Index<'_>,
+    args: &[String],
+    header: &Path,
+    selection: &str,
+    template: Entity<'_>,
+) -> Result<Class, String> {
+    let segments = split_top_level(selection, "::")?;
+    let (_, concrete) = template_id(segments.last().unwrap())?;
+    let concrete = concrete.unwrap();
+    let parameters = template
+        .get_children()
+        .into_iter()
+        .filter(|child| child.get_kind() == EntityKind::TemplateTypeParameter)
+        .filter_map(|child| child.get_name())
+        .collect::<Vec<_>>();
+    if concrete.len() != parameters.len() {
+        return Err(format!(
+            "C++ class '{selection}' has unsupported template arguments"
+        ));
+    }
+    let replacements = parameters.iter().zip(&concrete).collect::<BTreeMap<_, _>>();
+    let mut constructors = Vec::new();
+    let mut methods = Vec::new();
+    let mut destructor = false;
+    for member in template.get_children() {
+        if member.get_accessibility() != Some(Accessibility::Public) {
+            continue;
+        }
+        match member.get_kind() {
+            EntityKind::Constructor => {
+                let types = member
+                    .get_arguments()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|arg| {
+                        let name = arg
+                            .get_type()
+                            .ok_or("unknown C++ constructor parameter type")?
+                            .get_display_name();
+                        Ok(replacements
+                            .get(&name)
+                            .map_or(name.as_str(), |value| **value)
+                            .to_owned())
+                    })
+                    .collect::<Result<Vec<String>, String>>()?;
+                let declarations = types
+                    .iter()
+                    .enumerate()
+                    .map(|(i, ty)| format!("{ty} arg{i}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let arguments = (0..types.len())
+                    .map(|i| format!("arg{i}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let body = format!(
+                    "{selection} zeo_cpp_probe({declarations}) {{ return {selection}({arguments}); }}"
+                );
+                constructors.push(probe_class_member(
+                    index,
+                    args,
+                    header,
+                    selection,
+                    &body,
+                    EntityKind::Constructor,
+                )?);
+            }
+            EntityKind::Method if !member.is_virtual_method() => {
+                let name = member.get_name().ok_or("unnamed C++ method")?;
+                let body = format!("auto zeo_cpp_probe = &{selection}::{name};");
+                methods.push(probe_class_member(
+                    index,
+                    args,
+                    header,
+                    &format!("{selection}::{name}"),
+                    &body,
+                    EntityKind::Method,
+                )?);
+            }
+            EntityKind::Destructor => destructor = true,
+            _ => {}
+        }
+    }
+    Ok(Class {
+        name: selection.into(),
+        constructors,
+        methods,
+        destructor,
+        location: location(template)?,
+    })
+}
+
+fn probe_class_member(
+    index: &Index<'_>,
+    args: &[String],
+    header: &Path,
+    name: &str,
+    body: &str,
+    kind: EntityKind,
+) -> Result<Function, String> {
+    let file_name = header
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("C++ header name must be UTF-8")?;
+    if file_name.contains('"') {
+        return Err("C++ header name contains a quote".into());
+    }
+    let probe = header.with_extension("zeo-cpp-class-probe.cpp");
+    let contents = format!("#include \"{file_name}\"\n{body}\n");
+    let unsaved = [Unsaved::new(&probe, contents)];
+    let mut parser = index.parser(&probe);
+    let unit = parser
+        .arguments(args)
+        .unsaved(&unsaved)
+        .parse()
+        .map_err(|error| error.to_string())?;
+    if let Some(error) = unit.get_diagnostics().into_iter().find(|diagnostic| {
+        matches!(
+            diagnostic.get_severity(),
+            clang::diagnostic::Severity::Error | clang::diagnostic::Severity::Fatal
+        )
+    }) {
+        return Err(format!(
+            "C++ class member '{name}' is unsupported or ambiguous: {}",
+            error.get_text()
+        ));
+    }
+    let Some(entity) = unit
+        .get_entity()
+        .get_children()
+        .into_iter()
+        .find(|entity| entity.get_name().as_deref() == Some("zeo_cpp_probe"))
+    else {
+        return Err(format!("C++ class member '{name}' probe failed"));
+    };
+    let mut pending = entity.get_children();
+    while let Some(child) = pending.pop() {
+        if let Some(reference) = child.get_reference()
+            && reference.get_kind() == kind
+        {
+            return function(reference, name);
+        }
+        pending.extend(child.get_children());
+    }
+    Err(format!("C++ class member '{name}' could not be resolved"))
 }
 
 fn select(root: Entity<'_>, selection: &str) -> Result<Declaration, String> {
@@ -1325,6 +1504,35 @@ mod tests {
         assert!(matches!(&found[0], Declaration::Functions(functions) if functions.len() == 1));
         assert!(matches!(&found[1], Declaration::Class(class) if class.methods.len() == 1));
         let _ = std::fs::remove_file(&header);
+    }
+
+    #[test]
+    fn inspects_implicit_class_template_specialization() {
+        let header = std::env::temp_dir().join(format!(
+            "zeo-cpp-implicit-{}-{}.hpp",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(&header, "namespace demo { template<class T> struct Box { Box(T value) : value(value) {} T get() const noexcept { return value; } T value; }; }\n").unwrap();
+        let found = inspect(&header, &["demo::Box<int>".into()], &[]);
+        if found
+            .as_ref()
+            .is_err_and(|error| error.contains("requires libclang"))
+        {
+            std::fs::remove_file(&header).unwrap();
+            return;
+        }
+        let found = found.unwrap();
+        assert!(
+            matches!(&found[0], Declaration::Class(class) if class.constructors.len() == 1 && class.constructors[0].parameters == [ValueType::Signed(32)] && class.methods.len() == 1 && class.methods[0].result == ValueType::Signed(32))
+        );
+        std::fs::write(&header, "namespace demo { template<class T> struct Box { T get() const; T get(int) const; }; }\n").unwrap();
+        let error = inspect(&header, &["demo::Box<int>".into()], &[]).unwrap_err();
+        assert!(
+            error.contains("unsupported or ambiguous") && error.contains("get"),
+            "{error}"
+        );
+        std::fs::remove_file(&header).unwrap();
     }
 
     #[test]

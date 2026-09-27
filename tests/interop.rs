@@ -488,6 +488,38 @@ fn main() -> i32 {
 }
 
 #[test]
+fn owns_an_implicit_cpp_class_template() {
+    let work = Workspace::new();
+    support::write(
+        work.0.join("box.hpp"),
+        "namespace demo { template<class T> struct Box { Box(T value) : value(value) {} T get() const noexcept { return value; } T value; }; }\n",
+    )
+    .unwrap();
+    let source = work.0.join("main.zeo");
+    support::write(
+        &source,
+        "cpp import boxes from \"box.hpp\" { demo::Box<int> as Box; }\nfn main() -> i32 { unsafe { match boxes.Box_new(42) { Result.Ok(owner) => { const value = boxes.Box_get(&owner); boxes.Box_release(move owner); return value; } Result.Err(_) => { return 1; } } } }\n",
+    )
+    .unwrap();
+    let executable = work
+        .0
+        .join(format!("cpp-box{}", std::env::consts::EXE_SUFFIX));
+    let result = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .arg("build")
+        .arg(&source)
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .unwrap();
+    if String::from_utf8_lossy(&result.stderr).contains("requires libclang") {
+        assert!(!result.status.success());
+        return;
+    }
+    success(&result);
+    assert_eq!(Command::new(executable).status().unwrap().code(), Some(42));
+}
+
+#[test]
 fn reuses_cpp_declarations_after_a_zeo_body_edit() {
     let work = Workspace::new();
     let header = work.0.join("math.hpp");
