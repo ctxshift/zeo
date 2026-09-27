@@ -1067,4 +1067,42 @@ mod tests {
         assert!(matches!(&found[1], Declaration::Class(class) if class.methods.len() == 1));
         let _ = std::fs::remove_file(&header);
     }
+
+    #[test]
+    fn concurrent_cpp_imports_keep_declarations_consistent() {
+        let header = std::env::temp_dir().join(format!(
+            "zeo-cpp-parallel-{}-{}.hpp",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(
+            &header,
+            "namespace demo { int twice(int value) noexcept { return value + value; } }\n",
+        )
+        .unwrap();
+        let sample = inspect(&header, &["demo::twice".into()], &[]);
+        if sample
+            .as_ref()
+            .is_err_and(|error| error.contains("requires libclang"))
+        {
+            let _ = std::fs::remove_file(&header);
+            return;
+        }
+        let sample = sample.unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                let header = &header;
+                let sample = &sample;
+                scope.spawn(move || {
+                    for _ in 0..5 {
+                        assert_eq!(
+                            inspect(header, &["demo::twice".into()], &[]).unwrap(),
+                            *sample
+                        );
+                    }
+                });
+            }
+        });
+        let _ = std::fs::remove_file(&header);
+    }
 }

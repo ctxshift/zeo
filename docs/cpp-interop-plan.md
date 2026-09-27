@@ -59,6 +59,15 @@ Persist the imported declaration interface, contracts, specialization requests, 
 
 ## Delivery and verification
 
+On Linux x64 or WSL, install the nightly Rust `rust-src` component once with
+`rustup +nightly component add rust-src`, then run
+`bash scripts/test-tsan-cpp-import.sh` from this repository. It instruments the
+Rust importer concurrency fixture with ThreadSanitizer and uses a separate
+temporary Cargo target directory. Set `LIBCLANG_PATH` when libclang is not in
+`/usr/lib/llvm-14/lib`. TSan detects races in exercised, instrumented code; it
+does not prove all races are absent or instrument the installed libclang binary.
+Run ordinary concurrency tests on Windows, where TSan is unavailable.
+
 1. Fix the source selection grammar and manifest build settings. Keep imported modules package-local, raw calls unsafe, and potentially throwing calls fallible. Validate toolchain compatibility before attempting C++ compilation.
 2. Build one end-to-end vertical slice: selected header declaration to Clang-checked interface, independently compiled adapter, and direct Zeo call. Cover construction/release, an overload, an explicit specialization, and a thrown exception. Verify both hosts.
 3. Add reviewed safe bindings and negative checks for invalid borrow/use after release, unsafe call outside `unsafe`, incompatible thread permission, and retention conflicting with a declared lifetime contract. Tests cannot prove that a foreign library's claims are true; binding authors remain responsible for that review.
