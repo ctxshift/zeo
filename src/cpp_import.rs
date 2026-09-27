@@ -109,12 +109,17 @@ struct InspectionPayload {
     importer: PathBuf,
     importer_digest: String,
     declarations: Vec<Declaration>,
+    #[serde(default)]
+    names: Vec<String>,
 }
 
 pub struct CachedDeclarations {
     pub declarations: Vec<Declaration>,
+    pub names: Vec<String>,
     pub identity: String,
 }
+
+type Inspection = (Vec<Declaration>, Vec<String>, BTreeSet<PathBuf>, PathBuf);
 
 #[derive(Clone)]
 pub struct Binding {
@@ -921,7 +926,8 @@ pub fn inspect(
     selections: &[String],
     arguments: &[String],
 ) -> Result<Vec<Declaration>, String> {
-    inspect_dependencies(header, selections, arguments).map(|(declarations, _, _)| declarations)
+    inspect_dependencies(header, selections, arguments, false)
+        .map(|(declarations, _, _, _)| declarations)
 }
 
 pub fn inspect_cached(
@@ -929,6 +935,38 @@ pub fn inspect_cached(
     selections: &[String],
     arguments: &[String],
     cache_root: &Path,
+) -> Result<CachedDeclarations, String> {
+    inspect_cached_inner(header, selections, arguments, cache_root, false)
+}
+
+pub fn inspect_inferred(
+    header: &Path,
+    usages: &[String],
+    arguments: &[String],
+) -> Result<CachedDeclarations, String> {
+    let (declarations, names, _, _) = inspect_dependencies(header, usages, arguments, true)?;
+    Ok(CachedDeclarations {
+        declarations,
+        names,
+        identity: String::new(),
+    })
+}
+
+pub fn inspect_inferred_cached(
+    header: &Path,
+    usages: &[String],
+    arguments: &[String],
+    cache_root: &Path,
+) -> Result<CachedDeclarations, String> {
+    inspect_cached_inner(header, usages, arguments, cache_root, true)
+}
+
+fn inspect_cached_inner(
+    header: &Path,
+    selections: &[String],
+    arguments: &[String],
+    cache_root: &Path,
+    inferred: bool,
 ) -> Result<CachedDeclarations, String> {
     let _guard = IMPORT_CACHE_LOCK
         .lock()
@@ -938,6 +976,7 @@ pub fn inspect_cached(
             header,
             selections,
             arguments,
+            inferred,
             std::env::var_os("LIBCLANG_PATH").map(|path| path.to_string_lossy().into_owned()),
         ))
         .map_err(|error| error.to_string())?,
@@ -945,7 +984,7 @@ pub fn inspect_cached(
     let path = cache_root.join(format!("{key}.json"));
     if let Ok(bytes) = std::fs::read(&path)
         && let Ok(cached) = serde_json::from_slice::<CachedInspection>(&bytes)
-        && cached.schema == 4
+        && cached.schema == 5
         && crate::fingerprint::bytes(cached.payload.as_bytes()) == cached.digest
         && let Ok(payload) = serde_json::from_str::<InspectionPayload>(&cached.payload)
         && crate::fingerprint::file(&payload.importer).ok().as_deref()
@@ -958,12 +997,13 @@ pub fn inspect_cached(
         crate::metrics::count("cpp_import_cache_hits", 1);
         return Ok(CachedDeclarations {
             declarations: payload.declarations,
+            names: payload.names,
             identity: cached.digest,
         });
     }
     crate::metrics::count("cpp_import_cache_misses", 1);
-    let (declarations, dependencies, importer) =
-        inspect_dependencies(header, selections, arguments)?;
+    let (declarations, names, dependencies, importer) =
+        inspect_dependencies(header, selections, arguments, inferred)?;
     let dependencies = dependencies
         .into_iter()
         .map(|path| {
@@ -977,10 +1017,11 @@ pub fn inspect_cached(
         importer_digest: crate::fingerprint::file(&importer).map_err(|error| error.to_string())?,
         importer,
         declarations: declarations.clone(),
+        names: names.clone(),
     })
     .map_err(|error| error.to_string())?;
     let saved = CachedInspection {
-        schema: 4,
+        schema: 5,
         digest: crate::fingerprint::bytes(payload.as_bytes()),
         payload,
     };
@@ -990,6 +1031,7 @@ pub fn inspect_cached(
     )?;
     Ok(CachedDeclarations {
         declarations,
+        names,
         identity: saved.digest,
     })
 }
@@ -998,7 +1040,8 @@ fn inspect_dependencies(
     header: &Path,
     selections: &[String],
     arguments: &[String],
-) -> Result<(Vec<Declaration>, BTreeSet<PathBuf>, PathBuf), String> {
+    inferred: bool,
+) -> Result<Inspection, String> {
     let _guard = CLANG_LOCK.lock().map_err(|error| error.to_string())?;
     if let Some(error) = CLANG_LOAD_FAILURE.get() {
         return Err(error.clone());
@@ -1072,7 +1115,24 @@ fn inspect_dependencies(
         }
         pending.extend(entity.get_children());
     }
-    let declarations = selections
+    let names = if inferred {
+        let mut resolved = BTreeSet::new();
+        for usage in selections {
+            let candidate = usage
+                .strip_suffix("_new")
+                .or_else(|| usage.strip_suffix("_release"))
+                .unwrap_or(usage);
+            if let Some(name) = infer_selection(unit.get_entity(), candidate)? {
+                resolved.insert(name);
+            } else if macro_constant(unit.get_entity(), &index, &args, header, candidate).is_ok() {
+                resolved.insert(format!("macro {candidate}"));
+            }
+        }
+        resolved.into_iter().collect::<Vec<_>>()
+    } else {
+        selections.to_vec()
+    };
+    let declarations = names
         .iter()
         .map(|selection| {
             let resolve = || {
@@ -1119,7 +1179,39 @@ fn inspect_dependencies(
             resolve().map_err(|error| format!("selection '{selection}': {error}"))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    Ok((declarations, dependencies, importer))
+    Ok((declarations, names, dependencies, importer))
+}
+
+fn infer_selection(root: Entity<'_>, name: &str) -> Result<Option<String>, String> {
+    let mut pending = vec![(root, String::new())];
+    let mut names = BTreeSet::new();
+    while let Some((parent, prefix)) = pending.pop() {
+        for child in parent.get_children() {
+            let Some(child_name) = child.get_name() else {
+                continue;
+            };
+            if child.get_kind() == EntityKind::Namespace {
+                pending.push((child, format!("{prefix}{child_name}::")));
+            } else if child_name == name
+                && matches!(
+                    child.get_kind(),
+                    EntityKind::ClassDecl
+                        | EntityKind::StructDecl
+                        | EntityKind::FunctionDecl
+                        | EntityKind::VarDecl
+                        | EntityKind::EnumConstantDecl
+                )
+            {
+                names.insert(format!("{prefix}{name}"));
+            }
+        }
+    }
+    if names.len() > 1 {
+        return Err(format!(
+            "C++ name '{name}' is ambiguous; use an explicit selection block"
+        ));
+    }
+    Ok(names.into_iter().next())
 }
 
 fn probe_reference(root: Entity<'_>) -> Option<Entity<'_>> {

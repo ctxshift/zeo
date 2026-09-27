@@ -1101,6 +1101,14 @@ impl Parser {
             )
             .end(header.end));
         }
+        if self.at(";") {
+            self.take();
+            return Ok(CppImport {
+                alias,
+                header,
+                selections: Vec::new(),
+            });
+        }
         self.expect("{")?;
         let mut selections = Vec::new();
         while !self.at("}") && !self.at("") {

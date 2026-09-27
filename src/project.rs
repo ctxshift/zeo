@@ -934,6 +934,16 @@ impl Project {
                     .map(|(name, value)| format!("-D{name}={value}")),
             );
         }
+        let usages = if import.selections.is_empty() {
+            let tokens = syntax::lex(&source.text).map_err(|error| source.diagnostic(error))?;
+            tokens
+                .windows(3)
+                .filter(|tokens| tokens[0].text == import.alias.text && tokens[1].text == ".")
+                .map(|tokens| tokens[2].clone())
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         let names = import
             .selections
             .iter()
@@ -945,12 +955,28 @@ impl Project {
                 }
             })
             .collect::<Vec<_>>();
+        let inferred = import.selections.is_empty();
+        let names = if inferred {
+            usages
+                .iter()
+                .map(|token| token.text.clone())
+                .collect::<Vec<_>>()
+        } else {
+            names
+        };
         let inspected = if let Some(cpp_cache) = cpp_cache {
-            crate::cpp_import::inspect_cached(&header, &names, &args, cpp_cache)
+            if inferred {
+                crate::cpp_import::inspect_inferred_cached(&header, &names, &args, cpp_cache)
+            } else {
+                crate::cpp_import::inspect_cached(&header, &names, &args, cpp_cache)
+            }
+        } else if inferred {
+            crate::cpp_import::inspect_inferred(&header, &names, &args)
         } else {
             crate::cpp_import::inspect(&header, &names, &args).map(|declarations| {
                 crate::cpp_import::CachedDeclarations {
                     declarations,
+                    names: names.clone(),
                     identity: String::new(),
                 }
             })
@@ -974,10 +1000,38 @@ impl Project {
                 Diagnostic::new(offset, format!("C++ import failed: {error}")).code("E0205"),
             )
         })?;
+        let selections = if inferred {
+            inspected
+                .names
+                .iter()
+                .map(|name| {
+                    let (macro_constant, name) = name
+                        .strip_prefix("macro ")
+                        .map_or((false, name.as_str()), |name| (true, name));
+                    let leaf = name.rsplit("::").next().unwrap_or(name);
+                    let token = usages
+                        .iter()
+                        .find(|token| {
+                            token.text == leaf || token.text.starts_with(&format!("{leaf}_"))
+                        })
+                        .cloned()
+                        .unwrap_or_else(|| import.alias.clone());
+                    syntax::CppSelection {
+                        name: syntax::Token {
+                            text: name.to_owned(),
+                            ..token
+                        },
+                        alias: None,
+                        macro_constant,
+                    }
+                })
+                .collect::<Vec<_>>()
+        } else {
+            import.selections.clone()
+        };
         let declarations = inspected.declarations;
         let import_digest = inspected.identity;
-        let class_names = import
-            .selections
+        let class_names = selections
             .iter()
             .zip(&declarations)
             .filter(|(_, declaration)| {
@@ -1000,7 +1054,7 @@ impl Project {
         let mut has_cpp_error = false;
         let mut bindings = Vec::new();
         let mut origin_names = BTreeMap::new();
-        for (selection, declaration) in import.selections.iter().zip(declarations) {
+        for (selection, declaration) in selections.iter().zip(declarations) {
             if let crate::cpp_import::Declaration::Field(field) = &declaration {
                 let owner = class_names.get(&field.class).ok_or_else(|| {
                     source.diagnostic(

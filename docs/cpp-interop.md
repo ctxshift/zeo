@@ -69,7 +69,7 @@ namespace demo { inline int answer() noexcept { return 42; } }
 
 ```zeo
 // src/app/main.zeo
-cpp import math from "math.hpp" { demo::answer; }
+cpp import math from "math.hpp";
 fn main() -> i32 {
     unsafe {
         if math.answer() != 42 { return 1; }
@@ -77,6 +77,12 @@ fn main() -> i32 {
     return 0;
 }
 ```
+
+The short form imports declarations used through `math` and selects a unique
+C++ declaration with each referenced name. An unused declaration in the header
+does not create a binding. Use an explicit selection block for ambiguous names,
+concrete templates, or renamed declarations, for example
+`cpp import math from "math.hpp" { demo::answer as answer; }`.
 
 Run `zeo build` or `zeo run` from the package directory. If implementation
 code is in a `.cpp`, `.cc`, or `.cxx` file, add it to `[cpp].sources` using a

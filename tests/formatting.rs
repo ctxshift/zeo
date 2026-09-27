@@ -167,6 +167,17 @@ fn formats_cpp_imports_without_silently_accepting_unbound_calls() {
         error.contains("requires libclang") || error.contains("not found or is unsupported"),
         "{error}"
     );
+    std::fs::write(
+        &source,
+        "cpp import math from \"math.hpp\";\nfn main() -> i32 { return 0; }\n",
+    )
+    .unwrap();
+    assert!(trial.zeo(&["fmt", "cpp.zeo"]).status.success());
+    assert!(
+        std::fs::read_to_string(&source)
+            .unwrap()
+            .starts_with("cpp import math from \"math.hpp\";")
+    );
 }
 
 #[test]

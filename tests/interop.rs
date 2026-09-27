@@ -141,6 +141,33 @@ fn invalid_libclang_path_identifies_the_setting_and_recovery() {
 }
 
 #[test]
+fn infers_cpp_declarations_used_through_import_alias() {
+    let work = Workspace::new();
+    support::write(
+        work.0.join("api.hpp"),
+        "namespace demo { inline int answer(int value) noexcept { return value + 1; } struct Counter { int value; Counter(int initial) : value(initial) {} ~Counter() noexcept {} int read() const noexcept { return value; } }; struct Unused { Unused(int); Unused(double); }; }\n",
+    ).unwrap();
+    let source = work.0.join("main.zeo");
+    support::write(&source, "cpp import api from \"api.hpp\";\nfn main() -> i32 { unsafe { match api.Counter_new(40) { Result.Ok(owner) => { defer api.Counter_release(move owner); return api.answer(api.Counter_read(&owner)); } Result.Err(_) => { return 1; } } } }\n").unwrap();
+    let executable = work
+        .0
+        .join(format!("cpp-inferred{}", std::env::consts::EXE_SUFFIX));
+    let result = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .arg("build")
+        .arg(&source)
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .unwrap();
+    if String::from_utf8_lossy(&result.stderr).contains("requires libclang") {
+        assert!(!result.status.success());
+        return;
+    }
+    success(&result);
+    assert_eq!(Command::new(executable).status().unwrap().code(), Some(41));
+}
+
+#[test]
 fn checks_selected_cpp_function_without_handwritten_signature() {
     let work = Workspace::new();
     support::write(
