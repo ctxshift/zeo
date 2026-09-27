@@ -1168,7 +1168,7 @@ impl Checker<'_> {
                         &reference,
                         (self.file, &target),
                         crate::analysis::SymbolKind::Variable,
-                        self.types.name(binding.ty),
+                        self.project.display_type(&self.types.name(binding.ty)),
                     );
                 }
                 let mut place = Expression {
@@ -1488,7 +1488,11 @@ impl Checker<'_> {
                 name,
                 (self.file, name),
                 crate::analysis::SymbolKind::Variable,
-                format!("{}: {}", name.text, self.types.name(ty)),
+                format!(
+                    "{}: {}",
+                    name.text,
+                    self.project.display_type(&self.types.name(ty))
+                ),
             );
         }
         Ok(id)

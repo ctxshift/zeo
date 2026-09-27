@@ -1030,7 +1030,7 @@ impl Types {
                     file,
                     name,
                     crate::analysis::SymbolKind::Field,
-                    self.name(ty),
+                    project.display_type(&self.name(ty)),
                 );
             }
             checked.push(Field {
@@ -1144,7 +1144,7 @@ impl Types {
                             token,
                             (*owner, target),
                             crate::analysis::SymbolKind::Field,
-                            self.name(field.ty),
+                            project.display_type(&self.name(field.ty)),
                         );
                     }
                 }

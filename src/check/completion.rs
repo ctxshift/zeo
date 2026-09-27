@@ -67,7 +67,7 @@ impl Checker<'_> {
                         if self.types.field(self.project, self.file, ty, &name).is_ok() {
                             add(
                                 field.name.clone(),
-                                self.types.name(field.ty),
+                                self.project.display_type(&self.types.name(field.ty)),
                                 SymbolKind::Field,
                             );
                         }
@@ -92,7 +92,7 @@ impl Checker<'_> {
                 for (name, binding) in scope {
                     add(
                         name.clone(),
-                        self.types.name(binding.ty),
+                        self.project.display_type(&self.types.name(binding.ty)),
                         SymbolKind::Variable,
                     );
                 }

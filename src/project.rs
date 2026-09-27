@@ -157,6 +157,21 @@ impl Source {
 }
 
 impl Project {
+    pub(crate) fn display_type(&self, ty: &str) -> String {
+        let mut display = ty.to_owned();
+        let mut previous = None;
+        for (file, _) in self.cpp_origins.keys() {
+            if previous == Some(*file) {
+                continue;
+            }
+            previous = Some(*file);
+            let module = &self.sources[*file].module;
+            display = display.replace(&format!("{module}::"), "");
+            display = display.replace(&format!("{}::", module.rsplit(':').next().unwrap()), "");
+        }
+        display
+    }
+
     pub(crate) fn function_detail(
         &self,
         file: usize,
@@ -191,31 +206,18 @@ impl Project {
         } else {
             &name.text
         };
-        let cpp_prefixes = imported_cpp.then(|| {
-            let module = &self.sources[file].module;
-            [
-                format!("{module}::"),
-                format!("{}::", module.rsplit(':').next().unwrap()),
-            ]
-        });
-        let display_type = |ty: &str| {
-            cpp_prefixes.as_ref().map_or_else(
-                || ty.to_owned(),
-                |[full, short]| ty.replace(full, "").replace(short, ""),
-            )
-        };
         let parameters = parameters
             .iter()
             .enumerate()
             .map(|(index, ty)| {
-                let ty = display_type(ty);
+                let ty = self.display_type(ty);
                 function
                     .and_then(|function| function.parameters.get(index))
                     .map_or_else(|| ty.clone(), |(name, _)| format!("{}: {ty}", name.text))
             })
             .collect::<Vec<_>>()
             .join(", ");
-        let result = display_type(result);
+        let result = self.display_type(result);
         format!("fn {display_name}({parameters}) -> {result}")
     }
     pub(crate) fn select_test(&mut self, name: &str) -> Result<(), Failure> {

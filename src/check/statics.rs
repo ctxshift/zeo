@@ -89,7 +89,7 @@ impl Checker<'_> {
                     &self.project.source_token(item.file, item.offset),
                 ),
                 crate::analysis::SymbolKind::Static,
-                self.types.name(item.ty),
+                self.project.display_type(&self.types.name(item.ty)),
             );
         }
         if binding.mutable && self.unsafe_depth == 0 {

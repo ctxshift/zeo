@@ -227,6 +227,14 @@ fn imported_cpp_method_shows_header_parameter_names() {
         return;
     }
     assert_eq!(diagnostics, json!([]), "{diagnostics}");
+    let value_column = source.lines().nth(1).unwrap().find("var value").unwrap() + 4;
+    let value_params =
+        json!({"textDocument":{"uri":uri},"position":{"line":1,"character":value_column}});
+    let value_hover = client.request("textDocument/hover", value_params);
+    assert_eq!(
+        value_hover["result"]["contents"]["value"], "value: Counter",
+        "{value_hover}"
+    );
     let column = source.lines().nth(1).unwrap().find("counter.add").unwrap() + 9;
     let params = json!({"textDocument":{"uri":uri},"position":{"line":1,"character":column}});
     let definition = client.request("textDocument/definition", params.clone());
