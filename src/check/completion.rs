@@ -111,18 +111,18 @@ impl Checker<'_> {
                 None => (!name.contains('.')).then_some(name.as_str()),
             };
             if let Some(label) = label {
+                let parameters = signature
+                    .parameters
+                    .iter()
+                    .map(|ty| self.types.name(*ty))
+                    .collect::<Vec<_>>();
                 add(
                     label.into(),
-                    format!(
-                        "fn {}({}) -> {}",
-                        label,
-                        signature
-                            .parameters
-                            .iter()
-                            .map(|ty| self.types.name(*ty))
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                        self.types.name(signature.result)
+                    self.project.function_detail(
+                        signature.file,
+                        signature.offset,
+                        &parameters,
+                        &self.types.name(signature.result),
                     ),
                     SymbolKind::Function,
                 );

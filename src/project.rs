@@ -1049,13 +1049,12 @@ impl Project {
                     .code("E0202"),
                 ));
             }
+            let names = crate::cpp_import::zeo_parameter_names(function, false);
             let parameters = function
                 .parameters
                 .iter()
-                .enumerate()
-                .map(|(index, ty)| {
-                    crate::cpp_import::zeo_type(ty).map(|ty| format!("p{index}: {ty}"))
-                })
+                .zip(&names)
+                .map(|(ty, name)| crate::cpp_import::zeo_type(ty).map(|ty| format!("{name}: {ty}")))
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|error| {
                     source.diagnostic(Diagnostic::new(selection.name.offset, error))
@@ -1080,10 +1079,7 @@ impl Project {
                     "repr(C) struct {outcome} {{ pub error: i32{value_field} }}\nextern C fn {raw}({}) -> {outcome};\n",
                     parameters.join(", ")
                 ));
-                let arguments = (0..parameters.len())
-                    .map(|index| format!("p{index}"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
+                let arguments = names.join(", ");
                 let success = if result == "void" {
                     "Result.Ok".to_owned()
                 } else {

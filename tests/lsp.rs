@@ -154,9 +154,9 @@ fn imported_cpp_call_navigates_to_header() {
     let project = Project::new();
     project.write(
         "math.hpp",
-        "namespace demo { int answer() noexcept { return 42; } }\n",
+        "namespace demo { int answer(int value) noexcept { return value + 1; } }\n",
     );
-    let source = "cpp import math from \"math.hpp\" { demo::answer; }\nfn main() -> i32 { unsafe { return math.answer(); } }\n";
+    let source = "cpp import math from \"math.hpp\" { demo::answer; }\nfn main() -> i32 { unsafe { return math.answer(41); } }\n";
     project.write("main.zeo", source);
     let uri = project.uri("main.zeo");
     let mut client = Client::initialize(json!({"capabilities":{},"rootUri":project.uri("")}));
@@ -180,6 +180,75 @@ fn imported_cpp_call_navigates_to_header() {
         "{definition}"
     );
     assert_eq!(definition["result"]["range"]["start"]["line"], 0);
+    let call = json!({"textDocument":{"uri":uri},"position":{"line":1,"character":43}});
+    let hover = client.request("textDocument/hover", call);
+    assert!(
+        hover["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains("value: i32"),
+        "{hover}"
+    );
+    let completion = client.request(
+        "textDocument/completion",
+        json!({"textDocument":{"uri":uri},"position":{"line":1,"character":43}}),
+    );
+    assert!(
+        completion["result"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["label"] == "answer"
+                && item["detail"].as_str().unwrap_or("").contains("value: i32")),
+        "{completion}"
+    );
+    client.shutdown();
+}
+
+#[test]
+fn imported_cpp_method_shows_header_parameter_names() {
+    let project = Project::new();
+    project.write(
+        "counter.hpp",
+        "namespace demo { struct Counter { int value; Counter(int initial) : value(initial) {} ~Counter() noexcept {} int add(int amount) noexcept { value += amount; return value; } }; }\n",
+    );
+    let source = "cpp import counter from \"counter.hpp\" { demo::Counter; }\nfn main() -> i32 { unsafe { match counter.Counter_new(40) { Result.Ok(owner) => { var value = move owner; defer counter.Counter_release(move value); return counter.Counter_add(&mut value, 2); } Result.Err(_) => { return 1; } } } }\n";
+    project.write("main.zeo", source);
+    let uri = project.uri("main.zeo");
+    let mut client = Client::initialize(json!({"capabilities":{},"rootUri":project.uri("")}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":source}}),
+    );
+    let diagnostics = client.diagnostics(&uri, 1);
+    if diagnostics.to_string().contains("requires libclang") {
+        client.shutdown();
+        return;
+    }
+    assert_eq!(diagnostics, json!([]), "{diagnostics}");
+    let column = source.lines().nth(1).unwrap().find("Counter_add").unwrap() + 8;
+    let params = json!({"textDocument":{"uri":uri},"position":{"line":1,"character":column}});
+    let hover = client.request("textDocument/hover", params.clone());
+    assert!(
+        hover["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains("amount: i32"),
+        "{hover}"
+    );
+    let completion = client.request("textDocument/completion", params);
+    assert!(
+        completion["result"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["label"] == "Counter_add"
+                && item["detail"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("amount: i32")),
+        "{completion}"
+    );
     client.shutdown();
 }
 

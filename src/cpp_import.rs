@@ -45,6 +45,7 @@ pub struct Function {
     pub name: String,
     pub result: ValueType,
     pub parameters: Vec<ValueType>,
+    pub parameter_names: Vec<String>,
     pub static_method: bool,
     pub const_method: bool,
     pub may_throw: bool,
@@ -171,12 +172,14 @@ pub fn render_class(class: &Class, context: &ClassContext<'_>) -> Result<ClassRe
             name: format!("{}::{}", context.cxx_name, class.name),
             result: ValueType::Void,
             parameters: Vec::new(),
+            parameter_names: Vec::new(),
             static_method: false,
             const_method: false,
             may_throw: true,
             location: class.location.clone(),
         });
-    let parameters = zeo_parameters(&constructor.parameters)?;
+    let names = zeo_parameter_names(&constructor, false);
+    let parameters = zeo_parameters(&constructor.parameters, &names)?;
     let ctor = format!("{name}_new");
     let symbol = make_binding(
         constructor,
@@ -186,10 +189,7 @@ pub fn render_class(class: &Class, context: &ClassContext<'_>) -> Result<ClassRe
     let raw = format!("raw_{}", symbol.trim_start_matches("zcpp_"));
     let outcome = format!("CppOutcome_{}", symbol.trim_start_matches("zcpp_"));
     source.push_str(&format!("repr(C) struct {outcome} {{ pub error: i32, pub value: RawPointer }}\nextern C fn {raw}({}) -> {outcome};\n", parameters.join(", ")));
-    let arguments = (0..parameters.len())
-        .map(|i| format!("p{i}"))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let arguments = names.join(", ");
     source.push_str(&format!("pub fn {ctor}({}) -> Result<{name}, CppError> {{ unsafe {{ const outcome = {raw}({arguments}); if outcome.error == 0 {{ return Result.Ok(new {name} {{ raw: outcome.value }}); }} if outcome.error == 1 {{ return Result.Err(CppError.AllocationFailure); }} if outcome.error == 2 {{ return Result.Err(CppError.StandardException); }} return Result.Err(CppError.UnknownException); }} }}\n", parameters.join(", ")));
     symbols.insert(raw, symbol);
     unsafe_wrappers.insert(ctor);
@@ -210,7 +210,8 @@ pub fn render_class(class: &Class, context: &ClassContext<'_>) -> Result<ClassRe
         } else {
             vec![format!("self: &mut {name}")]
         };
-        zeo_params.extend(zeo_parameters(&method.parameters)?);
+        let names = zeo_parameter_names(method, !method.static_method);
+        zeo_params.extend(zeo_parameters(&method.parameters, &names)?);
         let symbol = make_binding(
             method.clone(),
             ClassOperation::Method {
@@ -227,11 +228,11 @@ pub fn render_class(class: &Class, context: &ClassContext<'_>) -> Result<ClassRe
         } else {
             vec!["self: RawPointer".to_owned()]
         };
-        raw_params.extend(zeo_parameters(&method.parameters)?);
-        let arguments = (0..method.parameters.len())
+        let raw_names = (0..method.parameters.len())
             .map(|i| format!("p{i}"))
-            .collect::<Vec<_>>()
-            .join(", ");
+            .collect::<Vec<_>>();
+        raw_params.extend(zeo_parameters(&method.parameters, &raw_names)?);
+        let arguments = names.join(", ");
         let arguments = if method.static_method {
             arguments
         } else if arguments.is_empty() {
@@ -264,6 +265,7 @@ pub fn render_class(class: &Class, context: &ClassContext<'_>) -> Result<ClassRe
         name: release.clone(),
         result: ValueType::Void,
         parameters: Vec::new(),
+        parameter_names: Vec::new(),
         static_method: false,
         const_method: false,
         may_throw: false,
@@ -287,12 +289,42 @@ pub fn render_class(class: &Class, context: &ClassContext<'_>) -> Result<ClassRe
     })
 }
 
-fn zeo_parameters(parameters: &[ValueType]) -> Result<Vec<String>, String> {
+fn zeo_parameters(parameters: &[ValueType], names: &[String]) -> Result<Vec<String>, String> {
     parameters
         .iter()
-        .enumerate()
-        .map(|(i, ty)| zeo_type(ty).map(|ty| format!("p{i}: {ty}")))
+        .zip(names)
+        .map(|(ty, name)| zeo_type(ty).map(|ty| format!("{name}: {ty}")))
         .collect()
+}
+
+pub fn zeo_parameter_names(function: &Function, has_self: bool) -> Vec<String> {
+    let mut used = BTreeSet::from(["outcome".to_owned()]);
+    if has_self {
+        used.insert("self".to_owned());
+    }
+    let mut names = function
+        .parameter_names
+        .iter()
+        .take(function.parameters.len())
+        .map(|name| {
+            if crate::syntax::is_identifier(name) && used.insert(name.clone()) {
+                name.clone()
+            } else {
+                String::new()
+            }
+        })
+        .collect::<Vec<_>>();
+    names.resize(function.parameters.len(), String::new());
+    for (index, name) in names.iter_mut().enumerate() {
+        if name.is_empty() {
+            let mut fallback = format!("p{index}");
+            while !used.insert(fallback.clone()) {
+                fallback.push('_');
+            }
+            *name = fallback;
+        }
+    }
+    names
 }
 
 pub fn adapter(binding: &Binding) -> Result<String, String> {
@@ -775,7 +807,7 @@ pub fn inspect_cached(
     let path = cache_root.join(format!("{key}.json"));
     if let Ok(bytes) = std::fs::read(&path)
         && let Ok(cached) = serde_json::from_slice::<CachedInspection>(&bytes)
-        && cached.schema == 1
+        && cached.schema == 2
         && crate::fingerprint::bytes(cached.payload.as_bytes()) == cached.digest
         && let Ok(payload) = serde_json::from_str::<InspectionPayload>(&cached.payload)
         && crate::fingerprint::file(&payload.importer).ok().as_deref()
@@ -810,7 +842,7 @@ pub fn inspect_cached(
     })
     .map_err(|error| error.to_string())?;
     let saved = CachedInspection {
-        schema: 1,
+        schema: 2,
         digest: crate::fingerprint::bytes(payload.as_bytes()),
         payload,
     };
@@ -1349,11 +1381,10 @@ fn function(entity: Entity<'_>, name: &str) -> Result<Function, String> {
         )
         .map_err(&at_origin)?
     };
+    let arguments = entity.get_arguments().unwrap_or_default();
     let parameters =
-        entity
-            .get_arguments()
-            .unwrap_or_default()
-            .into_iter()
+        arguments
+            .iter()
             .map(|argument| {
                 value_type(argument.get_type().ok_or_else(|| {
                     format!("C++ function '{name}' has an unknown parameter type")
@@ -1361,6 +1392,10 @@ fn function(entity: Entity<'_>, name: &str) -> Result<Function, String> {
             })
             .collect::<Result<Vec<_>, _>>()
             .map_err(&at_origin)?;
+    let parameter_names = arguments
+        .iter()
+        .map(|argument| argument.get_name().unwrap_or_default())
+        .collect();
     let may_throw = !matches!(
         entity.get_exception_specification(),
         Some(ExceptionSpecification::BasicNoexcept | ExceptionSpecification::DynamicNone)
@@ -1369,6 +1404,7 @@ fn function(entity: Entity<'_>, name: &str) -> Result<Function, String> {
         name: name.into(),
         result,
         parameters,
+        parameter_names,
         static_method: entity.is_static_method(),
         const_method: entity.is_const_method(),
         may_throw,
@@ -1460,7 +1496,7 @@ mod tests {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        std::fs::write(&header, "namespace demo {\nint answer(int) noexcept;\nint answer(double);\nclass Accumulator { public: explicit Accumulator(int) noexcept; int add(int) const noexcept; static int add(double); ~Accumulator() noexcept; private: void hidden(); };\nvoid unsupported(int*);\n}\n").unwrap();
+        std::fs::write(&header, "namespace demo {\nint answer(int value) noexcept;\nint answer(double scale);\nclass Accumulator { public: explicit Accumulator(int initial) noexcept; int add(int amount) const noexcept; static int add(double scale); ~Accumulator() noexcept; private: void hidden(); };\nvoid unsupported(int*);\n}\n").unwrap();
         let found = inspect(
             &header,
             &["demo::answer".into(), "demo::Accumulator".into()],
@@ -1484,11 +1520,28 @@ mod tests {
         assert_eq!(overloads.len(), 2);
         assert!(overloads.iter().any(|function| !function.may_throw));
         assert!(overloads.iter().any(|function| function.may_throw));
+        assert!(
+            overloads
+                .iter()
+                .any(|function| function.parameter_names == ["value"])
+        );
+        assert!(
+            overloads
+                .iter()
+                .any(|function| function.parameter_names == ["scale"])
+        );
         let Declaration::Class(class) = &found[1] else {
             panic!("expected class: {found:?}");
         };
         assert_eq!(class.constructors.len(), 1);
+        assert_eq!(class.constructors[0].parameter_names, ["initial"]);
         assert_eq!(class.methods.len(), 2);
+        assert!(
+            class
+                .methods
+                .iter()
+                .any(|method| method.parameter_names == ["amount"])
+        );
         assert!(class.methods.iter().any(|method| method.const_method));
         assert!(class.methods.iter().any(|method| method.static_method));
         assert!(class.destructor);
@@ -1505,6 +1558,34 @@ mod tests {
             "{unsupported}"
         );
         let _ = std::fs::remove_file(&header);
+    }
+
+    #[test]
+    fn invalid_or_conflicting_header_names_get_unique_fallbacks() {
+        let function = Function {
+            name: "example".into(),
+            result: ValueType::Void,
+            parameters: vec![ValueType::Signed(32); 7],
+            parameter_names: vec![
+                "".into(),
+                "p0".into(),
+                "fn".into(),
+                "self".into(),
+                "outcome".into(),
+                "amount".into(),
+                "amount".into(),
+            ],
+            static_method: false,
+            const_method: false,
+            may_throw: true,
+            location: Location {
+                path: PathBuf::new(),
+                line: 0,
+                column: 0,
+            },
+        };
+        let names = zeo_parameter_names(&function, true);
+        assert_eq!(names, ["p0_", "p0", "p2", "p3", "p4", "amount", "p6"]);
     }
 
     #[test]

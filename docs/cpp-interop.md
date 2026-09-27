@@ -182,6 +182,8 @@ opaque owner `Box`, `Box_new`, `Box_release`, and public methods as `Box_METHOD`
 The generated owner cannot be copied or transferred across threads. Its calls
 require `unsafe`; a binding package can expose safe Zeo functions after
 reviewing the foreign lifetime, mutation, failure, and thread contracts.
+Imported signatures preserve usable parameter names from the header in hover
+and completion; unnamed or invalid names receive unique `pN`-style fallbacks.
 Possible C++ exceptions become `Result<_, CppError>` with allocation failure,
 standard exception, and unknown exception cases. A verified `noexcept` method
 returns its value directly. Use release on every successful owner path.
