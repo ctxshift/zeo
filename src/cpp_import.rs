@@ -896,38 +896,41 @@ fn inspect_dependencies(
     let declarations = selections
         .iter()
         .map(|selection| {
-            let found = select(unit.get_entity(), selection);
-            if found.is_ok() || !selection.contains('<') {
-                return found;
-            }
-            if let Some(template) = primary_class_template(unit.get_entity(), selection)? {
-                return implicit_class(&index, &args, header, selection, template)
-                    .map(Declaration::Class);
-            }
-            let Some(file_name) = header.file_name().and_then(|name| name.to_str()) else {
-                return found;
+            let resolve = || {
+                let found = select(unit.get_entity(), selection);
+                if found.is_ok() || !selection.contains('<') {
+                    return found;
+                }
+                if let Some(template) = primary_class_template(unit.get_entity(), selection)? {
+                    return implicit_class(&index, &args, header, selection, template)
+                        .map(Declaration::Class);
+                }
+                let Some(file_name) = header.file_name().and_then(|name| name.to_str()) else {
+                    return found;
+                };
+                if file_name.contains('"') {
+                    return found;
+                }
+                let probe = header.with_extension("zeo-cpp-probe.cpp");
+                let contents =
+                    format!("#include \"{file_name}\"\nauto zeo_cpp_probe = &{selection};\n");
+                let unsaved = [Unsaved::new(&probe, contents)];
+                let mut parser = index.parser(&probe);
+                if let Ok(instantiated) = parser.arguments(&args).unsaved(&unsaved).parse()
+                    && !instantiated.get_diagnostics().iter().any(|diagnostic| {
+                        matches!(
+                            diagnostic.get_severity(),
+                            clang::diagnostic::Severity::Error | clang::diagnostic::Severity::Fatal
+                        )
+                    })
+                    && let Some(reference) = probe_reference(instantiated.get_entity())
+                {
+                    return function(reference, selection)
+                        .map(|function| Declaration::Functions(vec![function]));
+                }
+                found
             };
-            if file_name.contains('"') {
-                return found;
-            }
-            let probe = header.with_extension("zeo-cpp-probe.cpp");
-            let contents =
-                format!("#include \"{file_name}\"\nauto zeo_cpp_probe = &{selection};\n");
-            let unsaved = [Unsaved::new(&probe, contents)];
-            let mut parser = index.parser(&probe);
-            if let Ok(instantiated) = parser.arguments(&args).unsaved(&unsaved).parse()
-                && !instantiated.get_diagnostics().iter().any(|diagnostic| {
-                    matches!(
-                        diagnostic.get_severity(),
-                        clang::diagnostic::Severity::Error | clang::diagnostic::Severity::Fatal
-                    )
-                })
-                && let Some(reference) = probe_reference(instantiated.get_entity())
-            {
-                return function(reference, selection)
-                    .map(|function| Declaration::Functions(vec![function]));
-            }
-            found
+            resolve().map_err(|error| format!("selection '{selection}': {error}"))
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok((declarations, dependencies, importer))
@@ -1318,6 +1321,15 @@ fn class(entity: Entity<'_>, name: &str) -> Result<Class, String> {
 }
 
 fn function(entity: Entity<'_>, name: &str) -> Result<Function, String> {
+    let origin = location(entity)?;
+    let at_origin = |error: String| {
+        format!(
+            "{}:{}:{}: {error}",
+            origin.path.display(),
+            origin.line,
+            origin.column
+        )
+    };
     let result = if entity.get_kind() == EntityKind::Constructor {
         ValueType::Void
     } else {
@@ -1325,7 +1337,8 @@ fn function(entity: Entity<'_>, name: &str) -> Result<Function, String> {
             entity
                 .get_result_type()
                 .ok_or_else(|| format!("C++ function '{name}' has no result type"))?,
-        )?
+        )
+        .map_err(&at_origin)?
     };
     let parameters =
         entity
@@ -1337,7 +1350,8 @@ fn function(entity: Entity<'_>, name: &str) -> Result<Function, String> {
                     format!("C++ function '{name}' has an unknown parameter type")
                 })?)
             })
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(&at_origin)?;
     let may_throw = !matches!(
         entity.get_exception_specification(),
         Some(ExceptionSpecification::BasicNoexcept | ExceptionSpecification::DynamicNone)
@@ -1349,7 +1363,7 @@ fn function(entity: Entity<'_>, name: &str) -> Result<Function, String> {
         static_method: entity.is_static_method(),
         const_method: entity.is_const_method(),
         may_throw,
-        location: location(entity)?,
+        location: origin,
     })
 }
 
@@ -1475,6 +1489,10 @@ mod tests {
         let unsupported = inspect(&header, &["demo::unsupported".into()], &[]).unwrap_err();
         assert!(
             unsupported.contains("unsupported C++ type 'int *'"),
+            "{unsupported}"
+        );
+        assert!(
+            unsupported.contains(&header.display().to_string()),
             "{unsupported}"
         );
         let _ = std::fs::remove_file(&header);

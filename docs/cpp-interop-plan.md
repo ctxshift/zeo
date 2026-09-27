@@ -4,7 +4,7 @@ Status: implementation plan. This develops the [C++ interop research](research/c
 
 ## Developer experience
 
-A package records C++ build settings in its manifest; Zeo source selects headers and fully qualified declarations near their uses. Zeo discovers signatures, overloads, methods, constructors, and explicitly requested template specializations from those headers. The package author does **not** repeat C++ signatures in Zeo or write an `extern "C"` wrapper. The import names a generated Zeo module; calls use normal Zeo method syntax. The exact manifest and import spellings below are illustrative:
+A package records C++ build settings in its manifest; Zeo source selects headers and fully qualified declarations near their uses. Zeo discovers signatures, methods, constructors, and explicitly requested template specializations from those headers. The package author does **not** repeat C++ signatures in Zeo or write an `extern "C"` wrapper. The import names a generated Zeo module. See the [working guide](cpp-interop.md) for a complete project.
 
 ```toml
 [cpp]
@@ -16,26 +16,28 @@ sources = ["src/native/math.cpp"]
 `include-dirs` are ordered, package-relative paths. Quoted headers are searched beside the Zeo source first, then in those directories. The language standard defaults to C++17; the host importer accepts C++17, C++20, and C++23. A C++ import in a WASI component is rejected.
 `sources` lists package-owned `.cpp`, `.cc`, or `.cxx` implementation files under the source root. It may be omitted when the imported implementation comes from a header or a linked native library.
 
-```text
-cpp import math from "math.hpp" {
-    demo::Accumulator;
-    demo::make_accumulator;
-    std::vector<int32_t> as IntVector;
-}
-
-fn example() -> Result<i32, math.Error> {
-    let accumulator = unsafe { try math.Accumulator.new(4) };
-    defer math.Accumulator.release(move accumulator);
-    return unsafe { try accumulator.add(3) };
+```zeo
+cpp import math from "math.hpp" { demo::Accumulator as Accumulator; }
+fn example() -> i32 {
+    unsafe {
+        match math.Accumulator_new(4) {
+            Result.Ok(owner) => {
+                const value = math.Accumulator_read(&owner);
+                math.Accumulator_release(move owner);
+                return value;
+            }
+            Result.Err(_) => { return 1; }
+        }
+    }
 }
 ```
 
-The import grammar is `cpp import ALIAS from "HEADER" { CXX-NAME [as ZEO-NAME]; ... }`. A C++ name identifies a declaration or concrete specialization, never a duplicated signature. Paths resolve through the selected package's declared include directories. Imports generate package-local modules, so other packages consume them only through the binding package's public Zeo API. An import alias must not shadow an existing module. The example conveys the intended call shape and explicit release; the checker's existing method and `try` syntax remain authoritative. The generated raw API is unsafe. A binding package can publish a safe Zeo API after its author reviews and encodes ownership, lifetime, invalidation, thread, and failure contracts. Importing a header alone never certifies safety.
+The import grammar is `cpp import ALIAS from "HEADER" { CXX-NAME [as ZEO-NAME]; ... }`. A C++ name identifies a declaration or concrete specialization, never a duplicated signature. Paths resolve through the selected package's declared include directories. Imports generate package-local modules, so other packages consume them only through the binding package's public Zeo API. An import alias must not shadow an existing module. The generated raw API is unsafe. A binding package can publish a safe Zeo API after its author reviews and encodes ownership, lifetime, invalidation, thread, and failure contracts. Importing a header alone never certifies safety.
 
 ## First supported slice
 
-- Host targets on Windows x64 and Linux x64. C++ tooling is activated only when an import is used. Ordinary C-only and freestanding/WASI projects keep their existing path.
-- Select named free functions and opaque classes. Import public constructors, destructors, nonvirtual instance methods, and static methods selected from those classes. Resolve overloads with Clang at import time; report ambiguity at the selection site. Expose distinct names or aliases only when Zeo cannot represent the overload set cleanly.
+- Host targets on Windows x64 and Linux x64. C++ tooling is activated when an import or package-owned C++ source is used. Ordinary C-only and freestanding/WASI projects keep their existing path.
+- Select named free functions and opaque classes. Import public constructors, destructors, nonvirtual instance methods, and static methods selected from those classes. Report overload ambiguity at the selection site until signature-specific selection exists.
 - Instantiate only explicitly requested template specializations. No arbitrary C++ expressions or open C++ templates inside ordinary Zeo code.
 - Pass C-compatible scalars and validated trivial value types directly. Keep nontrivial objects opaque at stable addresses. Use a generated owning handle and an explicit release operation that invokes the matching C++ destructor/deallocator. Do not assume bytewise relocation equals C++ move construction.
 - Translate every C++ exception inside the generated adapter into an explicit result/error value. Calls that may throw return `Result<T, CppError>` automatically; validated `noexcept` operations return `T`. An escaping exception is never allowed to unwind through Zeo frames. Define how allocation failure and unknown exceptions are represented before implementation.

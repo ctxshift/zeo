@@ -945,9 +945,15 @@ impl Project {
             })
         }
         .map_err(|error| {
+            let offset = import
+                .selections
+                .iter()
+                .find(|selection| {
+                    error.starts_with(&format!("selection '{}':", selection.name.text))
+                })
+                .map_or(import.alias.offset, |selection| selection.name.offset);
             source.diagnostic(
-                Diagnostic::new(import.alias.offset, format!("C++ import failed: {error}"))
-                    .code("E0205"),
+                Diagnostic::new(offset, format!("C++ import failed: {error}")).code("E0205"),
             )
         })?;
         let declarations = inspected.declarations;

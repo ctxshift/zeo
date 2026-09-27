@@ -13,6 +13,8 @@ generics, and bounded compile-time generation.
 The [C interoperability guide](docs/c-interop.md) covers reviewed foreign calls,
 explicit C layouts, packed values, exports, scalar callbacks, library builds,
 and C++ exception translation.
+The [direct C++ import guide](docs/cpp-interop.md) covers selected header imports,
+optional libclang setup, opaque owners, and safe binding wrappers.
 The [runtime interface guide](docs/runtime-interfaces.md) describes explicit
 borrowed data/table views and explicit region-stored owners with bound associated
 types and checked lifetimes. See [explicit closures](docs/closures.md) for capture,

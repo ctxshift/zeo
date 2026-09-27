@@ -399,6 +399,15 @@ fn calls_a_selected_cpp_template_specialization() {
         "{}",
         String::from_utf8_lossy(&error.stderr)
     );
+    let column = "cpp import math from \"math.hpp\" { demo::missing<int> as twice; }"
+        .find("demo::missing")
+        .unwrap()
+        + 1;
+    assert!(
+        String::from_utf8_lossy(&error.stderr).contains(&format!(":1:{column}:")),
+        "{}",
+        String::from_utf8_lossy(&error.stderr)
+    );
 }
 
 #[test]
