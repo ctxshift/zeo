@@ -834,8 +834,17 @@ fn inspect_dependencies(
         return Err(error.clone());
     }
     let clang = Clang::new().map_err(|error| {
+        let setting = std::env::var_os("LIBCLANG_PATH").map(|value| {
+            let path = Path::new(&value);
+            format!(
+                " LIBCLANG_PATH='{}' {}. Unset it to use libclang discovery, or set it to an installed libclang file or its directory.",
+                path.display(),
+                if path.exists() { "could not be loaded" } else { "does not exist" }
+            )
+        });
         let message = format!(
-            "C++ import requires libclang: {error}. Install LLVM/Clang or set LIBCLANG_PATH"
+            "C++ import requires libclang: {error}.{setting} Install LLVM/Clang or set LIBCLANG_PATH to its library directory",
+            setting = setting.as_deref().unwrap_or("")
         );
         let _ = CLANG_LOAD_FAILURE.set(message.clone());
         message

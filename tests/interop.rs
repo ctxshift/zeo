@@ -98,6 +98,49 @@ fn success(output: &Output) {
 }
 
 #[test]
+fn invalid_libclang_path_identifies_the_setting_and_recovery() {
+    let work = Workspace::new();
+    let source = work.0.join("main.zeo");
+    support::write(
+        &source,
+        "cpp import math from \"math.hpp\" { demo::answer; }\nfn main() -> i32 { return 0; }\n",
+    )
+    .unwrap();
+    support::write(
+        work.0.join("math.hpp"),
+        "namespace demo { int answer(int) noexcept; }\n",
+    )
+    .unwrap();
+    for invalid in [
+        work.0.join("missing-directory"),
+        work.0.join("missing-library.dll"),
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("check")
+            .arg(&source)
+            .env("LIBCLANG_PATH", &invalid)
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(error.contains("E0205"), "{error}");
+        assert!(error.contains(&invalid.display().to_string()), "{error}");
+        assert!(error.contains("does not exist"), "{error}");
+        assert!(error.contains("Unset it"), "{error}");
+    }
+    let plain = work.0.join("plain.zeo");
+    support::write(&plain, "fn main() -> i32 { return 0; }").unwrap();
+    success(
+        &Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("check")
+            .arg(&plain)
+            .env("LIBCLANG_PATH", work.0.join("missing-directory"))
+            .output()
+            .unwrap(),
+    );
+}
+
+#[test]
 fn checks_selected_cpp_function_without_handwritten_signature() {
     let work = Workspace::new();
     support::write(
