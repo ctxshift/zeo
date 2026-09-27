@@ -348,13 +348,20 @@ fn analyze_incremental(
     validate_artifact: bool,
 ) -> std::result::Result<(Program, SemanticState), crate::diagnostics::Failure> {
     for source in &project.sources {
-        if let Some(import) = source.unit.cpp_imports.first() {
-            if project.settings.platform != crate::config::Platform::Host {
-                return Err(source.diagnostic(
-                    Diagnostic::new(import.alias.offset, "C++ imports require a host target")
-                        .code("E0205"),
-                ));
-            }
+        if let Some(import) = source.unit.cpp_imports.first()
+            && project.settings.platform != crate::config::Platform::Host
+        {
+            return Err(source.diagnostic(
+                Diagnostic::new(import.alias.offset, "C++ imports require a host target")
+                    .code("E0205"),
+            ));
+        }
+        if let Some(import) = source
+            .unit
+            .cpp_imports
+            .iter()
+            .find(|import| !source.imports.contains_key(&import.alias.text))
+        {
             return Err(source.diagnostic(
                 Diagnostic::new(
                     import.alias.offset,
@@ -662,7 +669,10 @@ fn check_expanded_collect(
                     boundary: function.boundary,
                     offset: function.name.offset,
                     symbol: if function.boundary.is_some() {
-                        function.name.text.clone()
+                        function
+                            .link_name
+                            .clone()
+                            .unwrap_or_else(|| function.name.text.clone())
                     } else {
                         symbol(&format!("{identity}\0{}", function.name.text))
                     },

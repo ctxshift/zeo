@@ -14,6 +14,7 @@ pub struct Function {
     pub asynchronous: bool,
     pub portable: bool,
     pub boundary: Option<Boundary>,
+    pub link_name: Option<String>,
     pub name: Token,
     pub visibility: Visibility,
     pub parameters: Vec<(Token, TypeExpr)>,
@@ -398,6 +399,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                         asynchronous: false,
                         portable: false,
                         boundary: None,
+                        link_name: None,
                         name: Token {
                             text: "main".into(),
                             offset: label.offset,
@@ -485,6 +487,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                     asynchronous: false,
                     portable: false,
                     boundary: None,
+                    link_name: None,
                     name: Token {
                         text: initializer.clone(),
                         ..name.clone()
@@ -1326,6 +1329,7 @@ impl Parser {
             portable,
             asynchronous,
             boundary: None,
+            link_name: None,
             name,
             visibility,
             parameters,

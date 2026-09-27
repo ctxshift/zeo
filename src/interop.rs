@@ -89,14 +89,12 @@ pub fn validate(
                 .code("E0302"),
             ));
         }
+        let symbol = function.link_name.as_deref().unwrap_or(&function.name.text);
         let invalid = if function.asynchronous {
             Some("C boundaries cannot be async")
-        } else if function.name.text == "main"
-            || function.name.text.starts_with("zeo_")
-            || !c_identifier(&function.name.text)
-        {
+        } else if symbol == "main" || symbol.starts_with("zeo_") || !c_identifier(symbol) {
             Some("C boundary symbol is reserved")
-        } else if !symbols.insert(&function.name.text) {
+        } else if !symbols.insert(symbol) {
             Some("duplicate C boundary symbol across modules")
         } else if function.visibility == syntax::Visibility::Private {
             Some("C boundary declarations cannot be file-private")

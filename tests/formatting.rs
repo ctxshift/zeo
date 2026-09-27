@@ -158,9 +158,10 @@ fn formats_cpp_imports_without_silently_accepting_unbound_calls() {
     assert!(trial.zeo(&["fmt", "--check", "cpp.zeo"]).status.success());
     let result = trial.zeo(&["check", "cpp.zeo"]);
     assert!(!result.status.success());
+    let error = String::from_utf8_lossy(&result.stderr);
     assert!(
-        String::from_utf8_lossy(&result.stderr)
-            .contains("C++ import bindings are not prepared yet")
+        error.contains("requires libclang") || error.contains("not found or is unsupported"),
+        "{error}"
     );
 }
 

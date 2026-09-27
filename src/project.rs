@@ -694,13 +694,18 @@ impl Project {
                 }
             }
             let mut aliases = BTreeMap::new();
-            for import in &unit.imports {
+            for alias in unit
+                .imports
+                .iter()
+                .map(|import| &import.alias)
+                .chain(unit.cpp_imports.iter().map(|import| &import.alias))
+            {
                 if invalid_syntax {
                     break;
                 }
-                if let Some(previous) = aliases.insert(&import.alias.text, import.alias.offset) {
+                if let Some(previous) = aliases.insert(&alias.text, alias.offset) {
                     failures.append(Failure::source(
-                        Diagnostic::new(import.alias.offset, "duplicate import alias")
+                        Diagnostic::new(alias.offset, "duplicate import alias")
                             .code("E0202")
                             .local(previous, "first import alias declared here"),
                         &path,
@@ -742,6 +747,9 @@ impl Project {
             return Err(failures);
         }
         for &file in &members {
+            for import in self.sources[file].unit.cpp_imports.clone() {
+                self.load_cpp_import(root, graph, package, file, &import)?;
+            }
             let imports: Vec<_> = self.sources[file]
                 .unit
                 .imports
@@ -749,6 +757,9 @@ impl Project {
                 .map(|i| (i.path.text.clone(), i.path.offset, i.alias.text.clone()))
                 .collect();
             for (name, offset, alias) in imports {
+                if self.sources[file].imports.contains_key(&alias) {
+                    continue;
+                }
                 let (first, rest) = name.split_once('.').unwrap_or((&name, ""));
                 let dependency =
                     graph.and_then(|graph| graph.packages[package].dependencies.get(first));
@@ -830,6 +841,170 @@ impl Project {
         }
         visiting.remove(&key);
         self.modules.insert(key, members);
+        Ok(())
+    }
+
+    fn load_cpp_import(
+        &mut self,
+        root: &Path,
+        graph: Option<&crate::packages::Graph>,
+        package: &str,
+        file: usize,
+        import: &syntax::CppImport,
+    ) -> Result<(), Failure> {
+        let source = &self.sources[file];
+        let cpp = graph.and_then(|graph| graph.packages[package].manifest.cpp.as_ref());
+        let package_root = graph
+            .map(|graph| graph.packages[package].directory.as_path())
+            .unwrap_or(root);
+        let header_name =
+            String::from_utf8(syntax::decode_string(&import.header).unwrap()).unwrap();
+        let header = crate::cpp_import::resolve_header(
+            package_root,
+            &source.path,
+            &header_name,
+            cpp.map_or(&[][..], |settings| settings.include_dirs.as_slice()),
+        )
+        .map_err(|error| {
+            source.diagnostic(Diagnostic::new(import.header.offset, error).code("E0205"))
+        })?;
+        let mut args = vec![format!(
+            "-std={}",
+            cpp.map_or("c++17", |settings| settings.language_standard.as_str())
+        )];
+        if let Some(cpp) = cpp {
+            args.extend(
+                cpp.include_dirs
+                    .iter()
+                    .map(|directory| format!("-I{}", package_root.join(directory).display())),
+            );
+        }
+        let names = import
+            .selections
+            .iter()
+            .map(|selection| selection.name.text.clone())
+            .collect::<Vec<_>>();
+        let declarations = crate::cpp_import::inspect(&header, &names, &args).map_err(|error| {
+            source.diagnostic(
+                Diagnostic::new(import.alias.offset, format!("C++ import failed: {error}"))
+                    .code("E0205"),
+            )
+        })?;
+        let mut generated = String::new();
+        let mut symbols = BTreeMap::new();
+        for (selection, declaration) in import.selections.iter().zip(declarations) {
+            let crate::cpp_import::Declaration::Functions(functions) = declaration else {
+                return Err(source.diagnostic(
+                    Diagnostic::new(
+                        selection.name.offset,
+                        "C++ class imports are not supported yet",
+                    )
+                    .code("E0205"),
+                ));
+            };
+            if functions.len() != 1 || selection.name.text.contains('<') {
+                return Err(source.diagnostic(
+                    Diagnostic::new(
+                        selection.name.offset,
+                        "C++ overloads and template specializations need explicit binding support",
+                    )
+                    .code("E0205"),
+                ));
+            }
+            let function = &functions[0];
+            if function.may_throw {
+                return Err(source.diagnostic(
+                    Diagnostic::new(
+                        selection.name.offset,
+                        "C++ calls that may throw need exception translation before import",
+                    )
+                    .code("E0205"),
+                ));
+            }
+            let name = selection.alias.as_ref().map_or_else(
+                || selection.name.text.rsplit("::").next().unwrap().to_owned(),
+                |alias| alias.text.clone(),
+            );
+            let symbol = format!(
+                "zcpp_{}",
+                &crate::fingerprint::bytes(
+                    format!("{}\0{}", header.display(), selection.name.text).as_bytes()
+                )[..24]
+            );
+            if symbols.insert(name.clone(), symbol).is_some() {
+                return Err(source.diagnostic(
+                    Diagnostic::new(
+                        selection.name.offset,
+                        format!("duplicate C++ import name '{name}'"),
+                    )
+                    .code("E0202"),
+                ));
+            }
+            let parameters = function
+                .parameters
+                .iter()
+                .enumerate()
+                .map(|(index, ty)| {
+                    crate::cpp_import::zeo_type(ty).map(|ty| format!("p{index}: {ty}"))
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| {
+                    source.diagnostic(Diagnostic::new(selection.name.offset, error))
+                })?;
+            let result = crate::cpp_import::zeo_type(&function.result).map_err(|error| {
+                source.diagnostic(Diagnostic::new(selection.name.offset, error))
+            })?;
+            generated.push_str(&format!(
+                "pub extern C fn {name}({}) -> {result};\n",
+                parameters.join(", ")
+            ));
+        }
+        let (mut unit, errors) = syntax::parse_recover(&generated);
+        if let Some(error) = errors.first() {
+            return Err(source.diagnostic(
+                Diagnostic::new(
+                    import.alias.offset,
+                    format!("generated C++ interface is invalid: {}", error.message),
+                )
+                .code("E0205"),
+            ));
+        }
+        for function in &mut unit.functions {
+            function.link_name = symbols.get(&function.name.text).cloned();
+        }
+        let key = module_key(
+            package,
+            &format!(
+                "cpp_{}",
+                &crate::fingerprint::bytes(
+                    format!("{}\0{}", source.path.display(), import.alias.offset).as_bytes()
+                )[..24]
+            ),
+        );
+        let generated_file = self.sources.len();
+        self.sources.push(Source {
+            editable: false,
+            wit_generated: false,
+            c_backends: CBackends::default(),
+            path: source.path.with_extension("cpp-generated.zeo"),
+            logical: format!("{key}/generated.zeo"),
+            module: key.clone(),
+            text: generated,
+            unit,
+            imports: BTreeMap::new(),
+        });
+        self.modules.insert(key.clone(), vec![generated_file]);
+        self.sources[file]
+            .imports
+            .insert(import.alias.text.clone(), key.clone());
+        self.sources[file].unit.imports.push(syntax::Import {
+            path: syntax::Token {
+                text: key,
+                offset: import.alias.offset,
+                end: import.alias.end,
+            },
+            alias: import.alias.clone(),
+        });
         Ok(())
     }
 }

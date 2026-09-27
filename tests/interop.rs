@@ -98,6 +98,59 @@ fn success(output: &Output) {
 }
 
 #[test]
+fn checks_selected_cpp_function_without_handwritten_signature() {
+    let work = Workspace::new();
+    support::write(
+        work.0.join("math.hpp"),
+        "namespace demo { int answer(int value) noexcept; }\n",
+    )
+    .unwrap();
+    let source = work.0.join("main.zeo");
+    support::write(
+        &source,
+        "cpp import math from \"math.hpp\" { demo::answer; }\nfn main() -> i32 { unsafe { return math.answer(42); } }\n",
+    )
+    .unwrap();
+    let check = || {
+        Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("check")
+            .arg(&source)
+            .output()
+            .unwrap()
+    };
+    let result = check();
+    if String::from_utf8_lossy(&result.stderr).contains("requires libclang") {
+        assert!(!result.status.success());
+        return;
+    }
+    success(&result);
+    support::write(
+        &source,
+        "cpp import math from \"math.hpp\" { demo::answer; }\nfn main() -> i32 { return math.answer(42); }\n",
+    )
+    .unwrap();
+    let error = check();
+    assert!(!error.status.success());
+    assert!(
+        String::from_utf8_lossy(&error.stderr).contains("foreign calls require an unsafe block"),
+        "{}",
+        String::from_utf8_lossy(&error.stderr)
+    );
+    support::write(
+        work.0.join("math.hpp"),
+        "namespace demo { int answer(int value) noexcept; int answer(double value) noexcept; }\n",
+    )
+    .unwrap();
+    let error = check();
+    assert!(!error.status.success());
+    assert!(
+        String::from_utf8_lossy(&error.stderr).contains("overloads and template specializations"),
+        "{}",
+        String::from_utf8_lossy(&error.stderr)
+    );
+}
+
+#[test]
 fn builds_transitive_native_c_sources_from_manifests() {
     let work = Workspace::new();
     let app = work.0.join("app");

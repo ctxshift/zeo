@@ -18,6 +18,24 @@ pub enum ValueType {
     Float(u8),
 }
 
+pub fn zeo_type(value: &ValueType) -> Result<&'static str, String> {
+    match value {
+        ValueType::Void => Ok("void"),
+        ValueType::Bool => Ok("bool"),
+        ValueType::Signed(8) => Ok("i8"),
+        ValueType::Signed(16) => Ok("i16"),
+        ValueType::Signed(32) => Ok("i32"),
+        ValueType::Signed(64) => Ok("i64"),
+        ValueType::Unsigned(8) => Ok("u8"),
+        ValueType::Unsigned(16) => Ok("u16"),
+        ValueType::Unsigned(32) => Ok("u32"),
+        ValueType::Unsigned(64) => Ok("u64"),
+        ValueType::Float(32) => Ok("f32"),
+        ValueType::Float(64) => Ok("f64"),
+        _ => Err(format!("unsupported C++ scalar width: {value:?}")),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Function {
     pub name: String,
