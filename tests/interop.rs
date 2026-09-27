@@ -267,6 +267,28 @@ fn reuses_package_cpp_objects_without_libclang() {
         serde_json::from_str::<serde_json::Value>(timings).unwrap()["counts"].clone()
     };
     assert_eq!(build()["cpp_source_objects_compiled"], 1);
+    std::thread::scope(|scope| {
+        for index in 0..4 {
+            let manifest = work.0.join("package.toml");
+            let output = work
+                .0
+                .join(format!("parallel-{index}{}", std::env::consts::EXE_SUFFIX));
+            scope.spawn(move || {
+                let result = Command::new(env!("CARGO_BIN_EXE_zeo"))
+                    .arg("build")
+                    .arg(manifest)
+                    .args(["--target", "app", "-o"])
+                    .arg(output)
+                    .arg("--timings")
+                    .output()
+                    .unwrap();
+                success(&result);
+                assert!(
+                    String::from_utf8_lossy(&result.stderr).contains("cpp_source_objects_reused")
+                );
+            });
+        }
+    });
     support::write(
         &zeo,
         "extern C fn answer() -> i32; fn main() -> i32 { unsafe { return answer() + 1; } }",

@@ -12,3 +12,7 @@ export RUSTFLAGS="${RUSTFLAGS:+${RUSTFLAGS} }-Zsanitizer=thread"
 
 cargo +nightly test -Zbuild-std --locked --target x86_64-unknown-linux-gnu \
   --lib concurrent_cpp_imports_keep_declarations_consistent -- --nocapture
+cargo +nightly test -Zbuild-std --locked --target x86_64-unknown-linux-gnu \
+  --lib concurrent_cached_cpp_imports_rebuild_after_header_edit -- --nocapture
+cargo +nightly test -Zbuild-std --locked --target x86_64-unknown-linux-gnu \
+  --test interop reuses_package_cpp_objects_without_libclang -- --nocapture

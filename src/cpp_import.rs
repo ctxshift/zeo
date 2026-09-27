@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 static CLANG_LOCK: Mutex<()> = Mutex::new(());
+static IMPORT_CACHE_LOCK: Mutex<()> = Mutex::new(());
 static CLANG_LOAD_FAILURE: OnceLock<String> = OnceLock::new();
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -759,6 +760,9 @@ pub fn inspect_cached(
     arguments: &[String],
     cache_root: &Path,
 ) -> Result<CachedDeclarations, String> {
+    let _guard = IMPORT_CACHE_LOCK
+        .lock()
+        .map_err(|error| error.to_string())?;
     let key = crate::fingerprint::bytes(
         &serde_json::to_vec(&(
             header,
@@ -1359,6 +1363,52 @@ mod tests {
             }
         });
         let _ = std::fs::remove_file(&header);
+    }
+
+    #[test]
+    fn concurrent_cached_cpp_imports_rebuild_after_header_edit() {
+        let root = std::env::temp_dir().join(format!(
+            "zeo-cpp-parallel-cache-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let cache = root.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let header = root.join("api.hpp");
+        let included = root.join("detail.hpp");
+        std::fs::write(&header, "#include \"detail.hpp\"\n").unwrap();
+        let names = ["demo::answer".into()];
+        for ty in ["int", "long long"] {
+            std::fs::write(
+                &included,
+                format!("namespace demo {{ {ty} answer() noexcept; }}\n"),
+            )
+            .unwrap();
+            let expected = if ty == "int" { 32 } else { 64 };
+            let first = inspect_cached(&header, &names, &[], &cache);
+            if first
+                .as_ref()
+                .is_err_and(|error| error.contains("requires libclang"))
+            {
+                std::fs::remove_dir_all(&root).unwrap();
+                return;
+            }
+            first.unwrap();
+            std::thread::scope(|scope| {
+                for _ in 0..8 {
+                    let header = &header;
+                    let cache = &cache;
+                    let names = &names;
+                    scope.spawn(move || {
+                        for _ in 0..5 {
+                            let result = inspect_cached(header, names, &[], cache).unwrap();
+                            assert!(matches!(&result.declarations[0], Declaration::Functions(functions) if functions[0].result == ValueType::Signed(expected)));
+                        }
+                    });
+                }
+            });
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

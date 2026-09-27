@@ -660,7 +660,12 @@ fn publish_with_permissions(
     let _phase =
         matches!(publication, Publication::Cache).then(|| crate::metrics::phase("cache_publish"));
     let parent = path.parent().ok_or("artifact needs a parent directory")?;
-    let temporary = parent.join(format!(".zeo-publish-{}", std::process::id()));
+    static NEXT_PUBLISH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let temporary = parent.join(format!(
+        ".zeo-publish-{}-{}",
+        std::process::id(),
+        NEXT_PUBLISH.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     let mut file = OpenOptions::new()
         .create_new(true)
         .write(true)
