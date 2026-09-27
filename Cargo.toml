@@ -22,6 +22,7 @@ ureq = "=3.4.2"
 tar = "=0.4.44"
 flate2 = "=1.1.5"
 wit-parser = "=0.259.0"
+clang = { version = "=2.1.0", features = ["runtime", "clang_5_0"] }
 
 [profile.dev.package.sha2]
 opt-level = 3

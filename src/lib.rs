@@ -13,6 +13,8 @@ mod component_inspect;
 mod comptime;
 mod config;
 mod constants;
+#[doc(hidden)]
+pub mod cpp_import;
 mod cpu;
 mod diagnostics;
 mod dynamic;

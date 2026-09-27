@@ -1,0 +1,364 @@
+//! Optional C++ declaration inspection. No libclang is loaded for C-only builds.
+
+use clang::{
+    Accessibility, Clang, Entity, EntityKind, ExceptionSpecification, Index, Type, TypeKind,
+};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+static CLANG_LOCK: Mutex<()> = Mutex::new(());
+static CLANG_LOAD_FAILURE: OnceLock<String> = OnceLock::new();
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ValueType {
+    Void,
+    Bool,
+    Signed(u8),
+    Unsigned(u8),
+    Float(u8),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Function {
+    pub name: String,
+    pub result: ValueType,
+    pub parameters: Vec<ValueType>,
+    pub static_method: bool,
+    pub const_method: bool,
+    pub may_throw: bool,
+    pub location: Location,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Class {
+    pub name: String,
+    pub constructors: Vec<Function>,
+    pub methods: Vec<Function>,
+    pub destructor: bool,
+    pub location: Location,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Location {
+    pub path: PathBuf,
+    pub line: u32,
+    pub column: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Declaration {
+    Functions(Vec<Function>),
+    Class(Class),
+}
+
+/// Inspects selected, fully qualified declarations in a C++ header.
+/// The caller owns include paths, macros and target arguments passed to Clang.
+pub fn inspect(
+    header: &Path,
+    selections: &[String],
+    arguments: &[String],
+) -> Result<Vec<Declaration>, String> {
+    let _guard = CLANG_LOCK.lock().map_err(|error| error.to_string())?;
+    if let Some(error) = CLANG_LOAD_FAILURE.get() {
+        return Err(error.clone());
+    }
+    let clang = Clang::new().map_err(|error| {
+        let message = format!(
+            "C++ import requires libclang: {error}. Install LLVM/Clang or set LIBCLANG_PATH"
+        );
+        let _ = CLANG_LOAD_FAILURE.set(message.clone());
+        message
+    })?;
+    let index = Index::new(&clang, false, false);
+    let mut parser = index.parser(header);
+    let mut args = vec![
+        "-x".to_owned(),
+        "c++-header".to_owned(),
+        "-std=c++17".to_owned(),
+    ];
+    args.extend_from_slice(arguments);
+    let unit = parser
+        .arguments(&args)
+        .parse()
+        .map_err(|error| format!("cannot parse C++ header '{}': {error}", header.display()))?;
+    let errors = unit
+        .get_diagnostics()
+        .into_iter()
+        .filter(|diagnostic| {
+            matches!(
+                diagnostic.get_severity(),
+                clang::diagnostic::Severity::Error | clang::diagnostic::Severity::Fatal
+            )
+        })
+        .map(|diagnostic| {
+            let location = diagnostic.get_location().get_file_location();
+            format!(
+                "{}:{}:{}: {}",
+                location
+                    .file
+                    .map_or_else(|| header.to_owned(), |file| file.get_path())
+                    .display(),
+                location.line,
+                location.column,
+                diagnostic.get_text()
+            )
+        })
+        .collect::<Vec<_>>();
+    if !errors.is_empty() {
+        return Err(errors.join("\n"));
+    }
+    selections
+        .iter()
+        .map(|selection| select(unit.get_entity(), selection))
+        .collect()
+}
+
+fn select(root: Entity<'_>, selection: &str) -> Result<Declaration, String> {
+    let mut parents = vec![root];
+    let mut segments = selection.split("::").peekable();
+    while let Some(segment) = segments.next() {
+        let matches = parents
+            .into_iter()
+            .flat_map(|parent| parent.get_children())
+            .filter(|child| child.get_name().as_deref() == Some(segment))
+            .collect::<Vec<_>>();
+        if segments.peek().is_none() {
+            return selected(matches, selection);
+        }
+        parents = matches
+            .into_iter()
+            .filter(|entity| {
+                matches!(
+                    entity.get_kind(),
+                    EntityKind::Namespace | EntityKind::ClassDecl | EntityKind::StructDecl
+                )
+            })
+            .collect();
+    }
+    Err("C++ selection must not be empty".into())
+}
+
+fn selected(matches: Vec<Entity<'_>>, name: &str) -> Result<Declaration, String> {
+    let kinds = matches
+        .iter()
+        .map(|entity| entity.get_kind())
+        .collect::<Vec<_>>();
+    if kinds.iter().any(|kind| {
+        !matches!(
+            kind,
+            EntityKind::ClassDecl | EntityKind::StructDecl | EntityKind::FunctionDecl
+        )
+    }) || (kinds.contains(&EntityKind::FunctionDecl)
+        && kinds.iter().any(|kind| *kind != EntityKind::FunctionDecl))
+    {
+        return Err(format!(
+            "C++ declaration '{name}' is ambiguous or unsupported"
+        ));
+    }
+    let classes = matches
+        .iter()
+        .filter(|entity| {
+            matches!(
+                entity.get_kind(),
+                EntityKind::ClassDecl | EntityKind::StructDecl
+            ) && entity.is_definition()
+        })
+        .collect::<Vec<_>>();
+    if classes.len() == 1
+        && matches.iter().all(|entity| {
+            matches!(
+                entity.get_kind(),
+                EntityKind::ClassDecl | EntityKind::StructDecl
+            )
+        })
+    {
+        return class(*classes[0], name).map(Declaration::Class);
+    }
+    if classes.len() > 1 {
+        return Err(format!("C++ declaration '{name}' is ambiguous"));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let functions = matches
+        .into_iter()
+        .filter(|entity| entity.get_kind() == EntityKind::FunctionDecl)
+        .filter(|entity| entity.get_usr().is_none_or(|usr| seen.insert(usr)))
+        .collect::<Vec<_>>();
+    if !functions.is_empty() {
+        return functions
+            .into_iter()
+            .map(|entity| function(entity, name))
+            .collect::<Result<Vec<_>, _>>()
+            .map(Declaration::Functions);
+    }
+    Err(format!(
+        "C++ declaration '{name}' was not found or is unsupported"
+    ))
+}
+
+fn class(entity: Entity<'_>, name: &str) -> Result<Class, String> {
+    let mut constructors = Vec::new();
+    let mut methods = Vec::new();
+    let mut destructor = false;
+    for member in entity.get_children() {
+        if member.get_accessibility() != Some(Accessibility::Public) {
+            continue;
+        }
+        match member.get_kind() {
+            EntityKind::Constructor => constructors.push(function(member, name)?),
+            EntityKind::Destructor => destructor = true,
+            EntityKind::Method if !member.is_virtual_method() => {
+                methods.push(function(
+                    member,
+                    &format!("{name}::{}", member.get_name().unwrap_or_default()),
+                )?);
+            }
+            _ => {}
+        }
+    }
+    Ok(Class {
+        name: name.into(),
+        constructors,
+        methods,
+        destructor,
+        location: location(entity)?,
+    })
+}
+
+fn function(entity: Entity<'_>, name: &str) -> Result<Function, String> {
+    let result = if entity.get_kind() == EntityKind::Constructor {
+        ValueType::Void
+    } else {
+        value_type(
+            entity
+                .get_result_type()
+                .ok_or_else(|| format!("C++ function '{name}' has no result type"))?,
+        )?
+    };
+    let parameters =
+        entity
+            .get_arguments()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|argument| {
+                value_type(argument.get_type().ok_or_else(|| {
+                    format!("C++ function '{name}' has an unknown parameter type")
+                })?)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+    let may_throw = !matches!(
+        entity.get_exception_specification(),
+        Some(ExceptionSpecification::BasicNoexcept | ExceptionSpecification::DynamicNone)
+    );
+    Ok(Function {
+        name: name.into(),
+        result,
+        parameters,
+        static_method: entity.is_static_method(),
+        const_method: entity.is_const_method(),
+        may_throw,
+        location: location(entity)?,
+    })
+}
+
+fn value_type(value: Type<'_>) -> Result<ValueType, String> {
+    let canonical = value.get_canonical_type();
+    let kind = canonical.get_kind();
+    let bits = canonical
+        .get_sizeof()
+        .ok()
+        .and_then(|size| u8::try_from(size * 8).ok());
+    match kind {
+        TypeKind::Void => Ok(ValueType::Void),
+        TypeKind::Bool => Ok(ValueType::Bool),
+        TypeKind::Float => Ok(ValueType::Float(32)),
+        TypeKind::Double => Ok(ValueType::Float(64)),
+        TypeKind::SChar | TypeKind::Short | TypeKind::Int | TypeKind::Long | TypeKind::LongLong => {
+            bits.map(ValueType::Signed)
+                .ok_or_else(|| format!("unknown C++ width for {}", value.get_display_name()))
+        }
+        TypeKind::UChar
+        | TypeKind::UShort
+        | TypeKind::UInt
+        | TypeKind::ULong
+        | TypeKind::ULongLong => bits
+            .map(ValueType::Unsigned)
+            .ok_or_else(|| format!("unknown C++ width for {}", value.get_display_name())),
+        _ => Err(format!(
+            "unsupported C++ type '{}'; first imports accept scalars only",
+            value.get_display_name()
+        )),
+    }
+}
+
+fn location(entity: Entity<'_>) -> Result<Location, String> {
+    let origin = entity
+        .get_location()
+        .ok_or("C++ declaration has no source location")?
+        .get_file_location();
+    Ok(Location {
+        path: origin
+            .file
+            .ok_or("C++ declaration has no source file")?
+            .get_path(),
+        line: origin.line,
+        column: origin.column,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    #[test]
+    fn inspects_selected_overloads_and_public_class_methods() {
+        let header = std::env::temp_dir().join(format!(
+            "zeo-cpp-import-{}-{}.hpp",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(&header, "namespace demo {\nint answer(int) noexcept;\nint answer(double);\nclass Accumulator { public: explicit Accumulator(int) noexcept; int add(int) const noexcept; static int add(double); ~Accumulator() noexcept; private: void hidden(); };\nvoid unsupported(int*);\n}\n").unwrap();
+        let found = inspect(
+            &header,
+            &["demo::answer".into(), "demo::Accumulator".into()],
+            &[],
+        );
+        let found = match found {
+            Err(error) if error.contains("requires libclang") => {
+                assert!(error.contains("LIBCLANG_PATH"), "{error}");
+                assert_eq!(
+                    inspect(&header, &["demo::answer".into()], &[]).unwrap_err(),
+                    error
+                );
+                let _ = std::fs::remove_file(&header);
+                return;
+            }
+            other => other.unwrap(),
+        };
+        let Declaration::Functions(overloads) = &found[0] else {
+            panic!("expected function overloads: {found:?}");
+        };
+        assert_eq!(overloads.len(), 2);
+        assert!(overloads.iter().any(|function| !function.may_throw));
+        assert!(overloads.iter().any(|function| function.may_throw));
+        let Declaration::Class(class) = &found[1] else {
+            panic!("expected class: {found:?}");
+        };
+        assert_eq!(class.constructors.len(), 1);
+        assert_eq!(class.methods.len(), 2);
+        assert!(class.methods.iter().any(|method| method.const_method));
+        assert!(class.methods.iter().any(|method| method.static_method));
+        assert!(class.destructor);
+        assert_eq!(class.location.line, 4);
+        let missing = inspect(&header, &["demo::missing".into()], &[]).unwrap_err();
+        assert!(missing.contains("not found"), "{missing}");
+        let unsupported = inspect(&header, &["demo::unsupported".into()], &[]).unwrap_err();
+        assert!(
+            unsupported.contains("unsupported C++ type 'int *'"),
+            "{unsupported}"
+        );
+        let _ = std::fs::remove_file(&header);
+    }
+}
