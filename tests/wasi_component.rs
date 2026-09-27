@@ -3128,6 +3128,18 @@ fn dependency_c_backend_does_not_authorize_root_c_declarations() {
         "{message}"
     );
     assert!(message.contains("unauthorized"), "{message}");
+
+    trial.source("use support.api as api;\nexport C fn callback() -> i32 { return api.answer(); }\nfn main() -> i32 { return callback() - 42; }\n");
+    let check = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&trial.0)
+        .args(["check", "package.toml", "--target", "app"])
+        .output()
+        .unwrap();
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
 }
 
 #[test]

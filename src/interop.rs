@@ -75,6 +75,11 @@ pub fn validate(
             && !project.sources[*file]
                 .c_backends
                 .available(project.settings.platform)
+            && !(function.boundary == Some(syntax::Boundary::Export)
+                && project
+                    .sources
+                    .iter()
+                    .any(|source| source.c_backends.available(project.settings.platform)))
         {
             return Err(project.sources[*file].diagnostic(
                 Diagnostic::new(
