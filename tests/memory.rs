@@ -82,6 +82,34 @@ impl Workspace {
 }
 
 #[test]
+fn slice_value_type_argument_suggests_a_byte_view() {
+    let workspace = Workspace::new();
+    for name in ["Slice", "SliceMut"] {
+        let source = workspace.source(&format!(
+            "fn take(value: {name}<u8>) -> void {{ _ = value; }}\nfn main() -> i32 {{ return 0; }}\n"
+        ));
+        let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("check")
+            .arg(source)
+            .arg("--diagnostic-format=json")
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let report: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        let diagnostic = &report["diagnostics"][0];
+        assert!(
+            diagnostic["message"]
+                .as_str()
+                .unwrap()
+                .contains("borrowed byte view"),
+            "{report}"
+        );
+        assert_eq!(diagnostic["suggestions"][0]["replacement"], name);
+        assert_eq!(diagnostic["primary"]["line"], 1);
+    }
+}
+
+#[test]
 fn copies_checked_slices_into_mutable_subslices() {
     let workspace = Workspace::new();
     let source = workspace.source(

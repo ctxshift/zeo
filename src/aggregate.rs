@@ -721,6 +721,34 @@ impl Types {
                     && Self::builtin_generic(project, file, &token.text)
                 {
                     if arguments.len() != 1 || !arguments[0].token.text.starts_with('\'') {
+                        if matches!(
+                            kind,
+                            crate::memory::Kind::Slice | crate::memory::Kind::SliceMut
+                        ) && arguments.len() == 1
+                            && !arguments[0].token.text.starts_with('\'')
+                        {
+                            let argument = &arguments[0].token;
+                            let mut error = Diagnostic::new(
+                                argument.offset,
+                                format!(
+                                    "{} is already a borrowed byte view; use {} or {}<'a> instead of a value type argument",
+                                    token.text, token.text, token.text
+                                ),
+                            )
+                            .end(argument.end);
+                            let source = &project.sources[file].text;
+                            if source.get(token.end..argument.offset) == Some("<")
+                                && source.get(argument.end..argument.end + 1) == Some(">")
+                            {
+                                error = error.suggestion(
+                                    token.offset,
+                                    argument.end + 1,
+                                    &token.text,
+                                    "use the byte slice type without a value type argument",
+                                );
+                            }
+                            return Err(error);
+                        }
                         return Err(Diagnostic::new(
                             token.offset,
                             "memory capability expects one lifetime argument",

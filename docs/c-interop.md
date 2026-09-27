@@ -75,6 +75,12 @@ test "sums borrowed bytes" {
 }
 ```
 
+`Slice` is already a borrowed byte view; write `Slice`, not `Slice<u8>`.
+`std.text.bytes` creates the view here. The wrapper passes its address with
+`std.mem.raw_slice(input)` and its length with `std.mem.len(input)`, keeping the
+borrow live through the synchronous C call. For a C function that writes bytes,
+use `SliceMut` and `std.mem.raw_slice_mut(&input)` under a reviewed write contract.
+
 From the package directory, run `zeo fetch`, `zeo check --target app`,
 `zeo test --target app`, and `zeo run --target app`. `zeo build --target app`
 writes the executable under `build/`; `zeo test` writes test artifacts under
