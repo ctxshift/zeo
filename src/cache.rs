@@ -162,6 +162,7 @@ impl Cache {
             "wasm-components",
             "cpp-import",
             "cpp-objects",
+            "cpp-source-objects",
         ] {
             std::fs::create_dir_all(root.join(directory)).map_err(|e| e.to_string())?;
         }

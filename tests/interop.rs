@@ -224,6 +224,68 @@ fn builds_package_owned_cpp_source_without_a_wrapper() {
 }
 
 #[test]
+fn reuses_package_cpp_objects_without_libclang() {
+    let work = Workspace::new();
+    std::fs::create_dir_all(work.0.join("src/app")).unwrap();
+    std::fs::create_dir_all(work.0.join("src/native")).unwrap();
+    support::write(
+        work.0.join("package.toml"),
+        "manifest-version = 1\n[package]\nname = 'cpp-app'\nversion = '0.1.0'\nsource-root = 'src'\n[cpp]\nsources = ['src/native/math.cpp']\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n",
+    )
+    .unwrap();
+    let zeo = work.0.join("src/app/main.zeo");
+    let header = work.0.join("src/native/math.hpp");
+    support::write(&header, "#define ANSWER 40\n").unwrap();
+    support::write(
+        work.0.join("src/native/math.cpp"),
+        "#include \"math.hpp\"\nextern \"C\" int answer() { return ANSWER; }\n",
+    )
+    .unwrap();
+    support::write(
+        &zeo,
+        "extern C fn answer() -> i32; fn main() -> i32 { unsafe { return answer(); } }",
+    )
+    .unwrap();
+    let output = work
+        .0
+        .join(format!("cpp-cache{}", std::env::consts::EXE_SUFFIX));
+    let build = || {
+        let result = Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("build")
+            .arg(work.0.join("package.toml"))
+            .args(["--target", "app", "-o"])
+            .arg(&output)
+            .arg("--timings")
+            .output()
+            .unwrap();
+        success(&result);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        let timings = stderr
+            .lines()
+            .find(|line| line.contains("\"kind\":\"zeo.timings.v1\""))
+            .unwrap();
+        serde_json::from_str::<serde_json::Value>(timings).unwrap()["counts"].clone()
+    };
+    assert_eq!(build()["cpp_source_objects_compiled"], 1);
+    support::write(
+        &zeo,
+        "extern C fn answer() -> i32; fn main() -> i32 { unsafe { return answer() + 1; } }",
+    )
+    .unwrap();
+    assert_eq!(build()["cpp_source_objects_reused"], 1);
+    support::write(&header, "#define ANSWER 41\n").unwrap();
+    assert_eq!(build()["cpp_source_objects_compiled"], 1);
+    assert_eq!(Command::new(&output).status().unwrap().code(), Some(42));
+    for entry in std::fs::read_dir(work.0.join(".zeo-cache/cpp-source-objects")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|extension| extension == "obj") {
+            std::fs::write(path, b"corrupt").unwrap();
+        }
+    }
+    assert_eq!(build()["cpp_source_objects_compiled"], 1);
+}
+
+#[test]
 fn translates_imported_cpp_exceptions_without_unwinding() {
     let work = Workspace::new();
     support::write(

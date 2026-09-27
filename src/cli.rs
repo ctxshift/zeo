@@ -859,15 +859,66 @@ fn run() -> Result<(), diagnostics::Failure> {
             link_inputs.push(stable);
         }
         for (index, source) in cpp_sources.iter().enumerate() {
+            let key = crate::fingerprint::bytes(
+                &serde_json::to_vec(&(
+                    &source.path,
+                    crate::fingerprint::file(&source.path)?,
+                    &source.standard,
+                    &source.include_dirs,
+                    profile.optimized,
+                    &compiler_identity,
+                ))
+                .map_err(|error| error.to_string())?,
+            );
+            let stable = cache
+                .root
+                .join("cpp-source-objects")
+                .join(format!("{key}.obj"));
+            let record = cache
+                .root
+                .join("cpp-source-objects")
+                .join(format!("{key}.json"));
+            let reusable = std::fs::read(&record)
+                .ok()
+                .and_then(|bytes| {
+                    serde_json::from_slice::<(String, Vec<(std::path::PathBuf, String)>)>(&bytes)
+                        .ok()
+                })
+                .is_some_and(|(digest, dependencies)| {
+                    crate::fingerprint::file(&stable).ok().as_deref() == Some(digest.as_str())
+                        && !dependencies.is_empty()
+                        && dependencies.iter().all(|(path, digest)| {
+                            crate::fingerprint::file(path).ok().as_deref() == Some(digest.as_str())
+                        })
+                });
+            if reusable {
+                crate::metrics::count("cpp_source_objects_reused", 1);
+                link_inputs.push(stable);
+                continue;
+            }
             let object = work.0.join(format!("source-{index}.obj"));
-            crate::cpp_import::compile_source(
+            let dependencies = crate::cpp_import::compile_source(
                 &source.path,
                 &object,
                 &source.standard,
                 &source.include_dirs,
                 profile.optimized,
             )?;
-            link_inputs.push(object);
+            let mut dependencies = dependencies;
+            dependencies.push(source.path.clone());
+            let dependencies = dependencies
+                .iter()
+                .map(|path| Ok((path.clone(), crate::fingerprint::file(path)?)))
+                .collect::<Result<Vec<_>, String>>()?;
+            let bytes = std::fs::read(&object).map_err(|error| error.to_string())?;
+            crate::cache::publish(&stable, &bytes)?;
+            crate::cache::publish(
+                &record,
+                &serde_json::to_vec(&(crate::fingerprint::bytes(&bytes), dependencies))
+                    .map_err(|error| error.to_string())?,
+            )?;
+            crate::metrics::count("cpp_source_objects_compiled", 1);
+            link_inputs.push(stable);
         }
     }
     link_inputs.extend(native_assets);

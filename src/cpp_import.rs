@@ -484,6 +484,7 @@ pub fn compile_adapter(
         &binding.include_dirs,
         optimized,
     )
+    .map(|_| ())
     .map_err(|error| format!("{}: {error}", binding.header.display()))
 }
 
@@ -557,7 +558,7 @@ pub fn compile_source(
     standard: &str,
     include_dirs: &[PathBuf],
     optimized: bool,
-) -> Result<(), String> {
+) -> Result<Vec<PathBuf>, String> {
     let source = crate::analysis::lexical_key(source).map_err(|error| error.to_string())?;
     let include_dirs = include_dirs
         .iter()
@@ -576,6 +577,7 @@ pub fn compile_source(
         }
     });
     let mut command = std::process::Command::new(&compiler);
+    let dependency = object.with_extension(if cfg!(windows) { "deps.json" } else { "deps.d" });
     #[cfg(windows)]
     {
         let stem = Path::new(&compiler)
@@ -595,6 +597,8 @@ pub fn compile_source(
         };
         command
             .args(["/nologo", "/TP", "/EHsc", "/c"])
+            .arg("/sourceDependencies")
+            .arg(&dependency)
             .arg(format!("/std:{standard}"))
             .arg(if optimized { "/O2" } else { "/Od" })
             .arg(format!("/Fo{}", object.display()));
@@ -607,6 +611,9 @@ pub fn compile_source(
     {
         command
             .arg(format!("-std={standard}"))
+            .arg("-MD")
+            .arg("-MF")
+            .arg(&dependency)
             .arg(if optimized { "-O2" } else { "-O0" })
             .args(["-fPIC", "-c"])
             .arg(&source)
@@ -630,7 +637,74 @@ pub fn compile_source(
             String::from_utf8_lossy(&output.stderr)
         ));
     }
-    Ok(())
+    let bytes = std::fs::read(&dependency)
+        .map_err(|error| format!("C++ dependency output {}: {error}", dependency.display()))?;
+    #[cfg(windows)]
+    let dependencies = {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct Report {
+            data: Data,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct Data {
+            source: PathBuf,
+            includes: Vec<PathBuf>,
+        }
+        let report: Report = serde_json::from_slice(&bytes)
+            .map_err(|error| format!("invalid C++ dependency output: {error}"))?;
+        if report
+            .data
+            .source
+            .canonicalize()
+            .map_err(|e| e.to_string())?
+            != source.canonicalize().map_err(|e| e.to_string())?
+        {
+            return Err("C++ dependency output names a different source".into());
+        }
+        report.data.includes
+    };
+    #[cfg(not(windows))]
+    let dependencies = parse_depfile(&bytes)?;
+    Ok(dependencies)
+}
+
+#[cfg(not(windows))]
+fn parse_depfile(bytes: &[u8]) -> Result<Vec<PathBuf>, String> {
+    let text = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
+    let (_, rest) = text
+        .split_once(':')
+        .ok_or("invalid C++ dependency output: missing target")?;
+    let mut paths = Vec::new();
+    let mut current = String::new();
+    let mut chars = rest.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' => match chars.next() {
+                Some('\n') => {}
+                Some('\r') => {
+                    if chars.next() != Some('\n') {
+                        return Err("invalid C++ dependency output: bad continuation".into());
+                    }
+                }
+                Some(escaped) => current.push(escaped),
+                None => return Err("invalid C++ dependency output: trailing escape".into()),
+            },
+            ' ' | '\t' | '\n' | '\r' if !current.is_empty() => {
+                paths.push(PathBuf::from(std::mem::take(&mut current)));
+            }
+            ' ' | '\t' | '\n' | '\r' => {}
+            _ => current.push(ch),
+        }
+    }
+    if !current.is_empty() {
+        paths.push(PathBuf::from(current));
+    }
+    if paths.is_empty() {
+        return Err("invalid C++ dependency output: no files".into());
+    }
+    Ok(paths)
 }
 
 /// Resolves a quoted header first beside its Zeo source, then in declared
