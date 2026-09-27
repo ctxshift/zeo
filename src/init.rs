@@ -144,7 +144,7 @@ fn write_wasi_http_command(directory: &Path, name: &str) -> Result<(), String> {
     write_new(
         &directory.join("package.toml"),
         &format!(
-            "manifest-version = 1\n\n[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nsource-root = \"src\"\n\n[dependencies]\nstd = {{ registry = \"zeo\", package = \"zeo-std\", version = \"0.2.4\" }}\nhttp = {{ registry = \"zeo\", package = \"zeo-http\", version = \"0.2.4\" }}\n\n[targets.app]\nkind = \"component\"\nroot-module = \"app\"\nworld = \"zeo:http/command@0.3.1\"\nwit-bindings = \"native\"\n"
+            "manifest-version = 1\n\n[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nsource-root = \"src\"\n\n[dependencies]\nstd = {{ registry = \"zeo\", package = \"zeo-std\", version = \"0.2.4\" }}\nhttp = {{ registry = \"zeo\", package = \"zeo-http\", version = \"0.2.5\" }}\n\n[targets.app]\nkind = \"component\"\nroot-module = \"app\"\nworld = \"zeo:http/command@0.3.1\"\nwit-bindings = \"native\"\n"
         ),
     )?;
     write_new(
@@ -238,7 +238,7 @@ export C fn http_command_main() -> i32 {
     write_new(
         &directory.join("README.md"),
         &format!(
-            "# {name}\n\nThis Zeo-only HTTP command uses the private std and HTTP 0.2.4 previews and the WASI 0.3.1 HTTP client world. Install Zeo, then run:\n\n```sh\nzeo setup wasm\nzeo fetch package.toml\nzeo fetch tests/package.toml\nzeo check --locked\nzeo test tests/package.toml --locked\nzeo build --locked\n```\n\nStart a local server in another shell with `python -m http.server 8000`, then run `zeo run --locked --allow-net all -- http://127.0.0.1:8000/`. The command accepts one URL, streams the response to completion, closes it, and succeeds for HTTP 200. Network access is denied unless granted. The generated project contains no C adapter; `zeo-http` owns the WASI command callback. The named guest smoke test has its own manifest because the HTTP world and CLI test world require different native sources. Commit both `package.lock` files for reproducible builds. During the private preview, `gh auth login` needs read access to `ctxshift/zeo-stdlib`.\n"
+            "# {name}\n\nThis Zeo-only HTTP command uses the private std 0.2.4 and HTTP 0.2.5 previews and the WASI 0.3.1 HTTP client world. Install Zeo, then run:\n\n```sh\nzeo setup wasm\nzeo fetch package.toml\nzeo fetch tests/package.toml\nzeo check --locked\nzeo test tests/package.toml --locked\nzeo build --locked\n```\n\nStart a local server in another shell with `python -m http.server 8000`, then run `zeo run --locked --allow-net all -- http://127.0.0.1:8000/`. The command accepts one URL, streams the response to completion, closes it, and succeeds for HTTP 200. Network access is denied unless granted. The generated project contains no C adapter; `zeo-http` owns the WASI command callback. The named guest smoke test has its own manifest because the HTTP world and CLI test world require different native sources. Commit both `package.lock` files for reproducible builds. During the private preview, `gh auth login` needs read access to `ctxshift/zeo-stdlib`.\n"
         ),
     )?;
     Ok(())

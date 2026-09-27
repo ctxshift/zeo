@@ -40,7 +40,7 @@ def main():
         project = Path(directory) / "http-command"
         run(zeo, directory, "init", str(project), "--template", "wasi-http-command")
         manifest = (project / "package.toml").read_text()
-        assert 'package = "zeo-http", version = "0.2.4"' in manifest
+        assert 'package = "zeo-http", version = "0.2.5"' in manifest
         run(zeo, project, "fmt", "--check")
         run(zeo, project, "fmt", "tests/package.toml", "--check")
         run(zeo, project, "fetch", "package.toml")
@@ -54,11 +54,19 @@ def main():
             thread.start()
             url = f"http://127.0.0.1:{server.server_port}/"
             try:
-                run(zeo, project, "run", "--locked", "--", url, success=False)
+                denied = run(zeo, project, "run", "--locked", "--", url, success=False)
+                assert "pass --allow-net all to grant outbound HTTP" in denied.stderr, denied.stderr
+                assert "matching implementation was not found" not in denied.stderr, denied.stderr
                 allowed = run(
                     zeo, project, "run", "--locked", "--allow-net", "all", "--", url
                 )
                 assert "HTTP 200 OK" in allowed.stdout, allowed.stdout
+                missing_url = run(
+                    zeo, project, "run", "--locked", "--allow-net", "all", "--", success=False
+                )
+                assert missing_url.returncode == 6, missing_url.stderr
+                assert "usage: app URL" in missing_url.stderr, missing_url.stderr
+                assert "backtrace" not in missing_url.stderr, missing_url.stderr
             finally:
                 server.shutdown()
                 thread.join()

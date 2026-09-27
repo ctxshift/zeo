@@ -26,7 +26,13 @@ impl Trial {
         );
         let manifest = directory.join("package.toml");
         let text = std::fs::read_to_string(&manifest).unwrap();
-        std::fs::write(&manifest, text.replace("[dependencies]\nstd = { registry = \"zeo\", package = \"zeo-std\", version = \"0.2.0\" }\n\n", "")).unwrap();
+        let dependencies = text.find("[dependencies]\n").unwrap();
+        let targets = text.find("[targets.app]").unwrap();
+        std::fs::write(
+            &manifest,
+            format!("{}{}", &text[..dependencies], &text[targets..]),
+        )
+        .unwrap();
         std::fs::write(directory.join("src/app/main.zeo"), "use app.math as math;\nfn main() -> i32 { if math.answer() == 42 { return 0; } return 1; }\n").unwrap();
         Self(directory)
     }

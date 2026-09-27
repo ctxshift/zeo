@@ -126,7 +126,7 @@ fn initializes_wasi_http_command_without_c_adapter() {
         String::from_utf8_lossy(&init.stderr)
     );
     let manifest = std::fs::read_to_string(project.join("package.toml")).unwrap();
-    assert!(manifest.contains("package = \"zeo-http\", version = \"0.2.4\""));
+    assert!(manifest.contains("package = \"zeo-http\", version = \"0.2.5\""));
     assert!(manifest.contains("world = \"zeo:http/command@0.3.1\""));
     let test_manifest = std::fs::read_to_string(project.join("tests/package.toml")).unwrap();
     assert!(test_manifest.contains("world = \"wasi:cli/command@0.3.1\""));

@@ -155,12 +155,13 @@ fn run_component(
     serve_address: Option<&str>,
     shutdown_address: Option<&str>,
 ) -> Result<(), diagnostics::Failure> {
-    if serve_address.is_some() {
+    if serve_address.is_some() || !grants.network {
         let selected = wasm_toolchain::selected()?;
         let artifact = component_inspect::Artifact::read(component, &selected.validator.path)?;
-        if !HTTP_VERSIONS
-            .iter()
-            .any(|version| artifact.exports(&format!("wasi:http/handler@{version}")))
+        if serve_address.is_some()
+            && !HTTP_VERSIONS
+                .iter()
+                .any(|version| artifact.exports(&format!("wasi:http/handler@{version}")))
         {
             return Err("zeo serve requires a wasi:http/service@0.3.0 or @0.3.1 component with a handler export".into());
         }
@@ -169,7 +170,7 @@ fn run_component(
                 .iter()
                 .any(|version| artifact.imports(&format!("wasi:http/client@{version}")))
         {
-            return Err("this HTTP service imports wasi:http/client; pass --allow-net all to grant outbound HTTP, or select a service world without that import".into());
+            return Err("this component imports wasi:http/client; pass --allow-net all to grant outbound HTTP".into());
         }
     }
     let status = component_command_for(component, grants, serve_address, shutdown_address)?
