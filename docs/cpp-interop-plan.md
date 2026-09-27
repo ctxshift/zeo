@@ -1,0 +1,61 @@
+# Direct C++ interoperability plan
+
+Status: draft for review. This plan develops the [C++ interop research](research/cpp-interop-design-comparison.md) and [proposed ADR](adr/0036-cached-cpp-bindings-with-explicit-contracts.md). It does not change the accepted [C boundary](adr/0003-c-boundary-for-cpp.md) or define final language syntax.
+
+## Developer experience
+
+A package records C++ build settings in its manifest; Zeo source selects headers and fully qualified declarations near their uses. Zeo discovers signatures, overloads, methods, constructors, and explicitly requested template specializations from those headers. The package author does **not** repeat C++ signatures in Zeo or write an `extern "C"` wrapper. The import names a generated Zeo module; calls use normal Zeo method syntax. The exact manifest and import spellings below are illustrative:
+
+```toml
+[cpp]
+include-dirs = ["src/native"]
+language-standard = "c++17"
+```
+
+```text
+cpp import math from "math.hpp" {
+    demo::Accumulator;
+    demo::make_accumulator;
+    std::vector<int32_t> as IntVector;
+}
+
+fn example() -> Result<i32, math.Error> {
+    let accumulator = unsafe { try math.Accumulator.new(4) };
+    defer math.Accumulator.release(move accumulator);
+    return unsafe { try accumulator.add(3) };
+}
+```
+
+The example conveys intended call shape and explicit release, not settled syntax or a promise that every constructor/method throws. The generated raw API is unsafe. A binding package can publish a safe Zeo API after its author reviews and encodes ownership, lifetime, invalidation, thread, and failure contracts. Importing a header alone never certifies safety.
+
+## First supported slice
+
+- Host targets on Windows x64 and Linux x64. C++ tooling is activated only when an import is used. Ordinary C-only and freestanding/WASI projects keep their existing path.
+- Select named free functions and opaque classes. Import public constructors, destructors, nonvirtual instance methods, and static methods selected from those classes. Resolve overloads with Clang at import time; report ambiguity at the selection site. Expose distinct names or aliases only when Zeo cannot represent the overload set cleanly.
+- Instantiate only explicitly requested template specializations. No arbitrary C++ expressions or open C++ templates inside ordinary Zeo code.
+- Pass C-compatible scalars and validated trivial value types directly. Keep nontrivial objects opaque at stable addresses. Use a generated owning handle and an explicit release operation that invokes the matching C++ destructor/deallocator. Do not assume bytewise relocation equals C++ move construction.
+- Translate every C++ exception inside the generated adapter into an explicit result/error value. Calls that may throw return `Result<T, CppError>` automatically; validated `noexcept` operations return `T`. An escaping exception is never allowed to unwind through Zeo frames. Define how allocation failure and unknown exceptions are represented before implementation.
+- Initially leave inheritance, virtual dispatch, callbacks, C++ coroutines, arbitrary by-value class layout, implicit conversions, and inferred thread safety out of scope. A later slice needs an explicit contract and fixture for each.
+
+## Build boundary
+
+1. An optional host-side importer uses Clang's C++ frontend with the declared headers, ordered include paths, macros, language standard, target, and selected symbols. It publishes a compact checked Zeo interface with source provenance. Zeo's ordinary checker reads this interface; it does not parse C++ headers for every caller edit.
+2. A generator emits C-compatible entry points in separate C++ adapter units. The C++ compiler handles overload resolution, template instantiation, layout, calling convention, construction/destruction, and exception handling inside those units. Generated Zeo declarations call these entry points through the existing C backend.
+3. Adapter units are grouped by imported module or specialization. Native Zeo C units do not include implementation-heavy C++ headers. C++ libraries are linked with a compatible C++ driver/runtime; static libraries carry objects for the final consumer link.
+4. Diagnostics point first to the Zeo import or call, then to the selected C++ declaration and relevant Clang error. Generated file paths are secondary evidence, not the sole location shown to users.
+
+## Safety boundary
+
+Raw imported calls require `unsafe`, even when the ABI matches. The importer can derive type shape and potential exception behavior from C++ declarations, but cannot infer pointer retention, alias invalidation, ownership transfer, callback lifetime, thread permissions, or all failure semantics. A reviewed binding layer must state those facts explicitly and use Zeo's existing ownership and borrowing checks for safe callers. A `const` method alone is not a shared-borrow or thread-safety guarantee. Unreviewed operations stay unsafe.
+
+## Cache contract
+
+Persist the imported declaration interface, contracts, specialization requests, generated adapter source, and native objects as separate artifacts. Fingerprint transitive headers, lookup results, ordered includes, macros, compiler/Clang versions, target ABI, standard library, flags, and safety-contract inputs. When foreign inputs change, rerun import; recheck Zeo callers only if the published interface or contract changes. A private Zeo body edit using unchanged bindings must invoke neither importer nor C++ compiler. Header edits and new specializations may require both.
+
+## Delivery and verification
+
+1. Settle the manifest/import syntax, error type, ownership annotations, toolchain compatibility, and generated module visibility in a design review. Update the proposed ADR only after these choices are accepted.
+2. Build one end-to-end vertical slice: selected header declaration to Clang-checked interface, independently compiled adapter, and direct Zeo call. Cover construction/release, an overload, an explicit specialization, and a thrown exception. Verify both hosts.
+3. Add reviewed safe bindings and negative checks for invalid borrow/use after release, unsafe call outside `unsafe`, incompatible thread permission, and retention conflicting with a declared lifetime contract. Tests cannot prove that a foreign library's claims are true; binding authors remain responsible for that review.
+4. Add persistent foreign artifact caching and invalidation tests for private Zeo edits, direct/transitive header edits, changed build settings, new specializations, and changed safety contracts with unchanged ABI.
+5. Compare generated versus hand-written adapters for correctness, per-call cost, allocations, cold builds, restarted warm builds, diagnostics latency, and peak importer memory. Count Clang and C++ compiler launches; do not claim zero-cost runtime or fast warm edits without these measurements.
