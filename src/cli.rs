@@ -49,7 +49,7 @@ Commands:
   build [SOURCE]       Check, compile, and link a source or manifest target
   emit-c SOURCE -o OUT  Check and emit generated C without native compilation
   lock MANIFEST         Resolve a package dependency lockfile
-  fetch MANIFEST        Install source archives and write package.lock
+  fetch [MANIFEST]      Install source archives and write package.lock
 
 Use 'zeo COMMAND --help' for command options. 'zeo --version' prints the compiler version; 'zeo --build-info' identifies the binary and manifest parser.";
 
@@ -98,7 +98,7 @@ fn command_help(command: &str) -> &'static str {
             "zeo lock MANIFEST [--package-cache DIR]\n\nResolve installed source dependencies and write package.lock. Resolution is offline; published sources must already be in the package cache."
         }
         "fetch" => {
-            "zeo fetch MANIFEST [--package-cache DIR] [--registry-url URL] [--github-repo OWNER/REPO]\n\nFetch missing published source archives into the package cache and refresh package.lock after dependency edits. Existing locked published content is still verified. The first-party zeo registry uses zeo-stdlib GitHub Releases. For private releases, install GitHub CLI and run gh auth login; Zeo uses that credential on HTTP 404. --github-repo selects a first-party release repository; --registry-url selects an alternate HTTP(S) archive base."
+            "zeo fetch [MANIFEST] [--package-cache DIR] [--registry-url URL] [--github-repo OWNER/REPO]\n\nWithout a manifest, use package.toml in the current directory. Fetch missing published source archives into the package cache and refresh package.lock after dependency edits. Existing locked published content is still verified. The first-party zeo registry uses zeo-stdlib GitHub Releases. For private releases, install GitHub CLI and run gh auth login; Zeo uses that credential on HTTP 404. --github-repo selects a first-party release repository; --registry-url selects an alternate HTTP(S) archive base."
         }
         _ => unreachable!("only supported commands have help"),
     }
@@ -329,17 +329,27 @@ fn run() -> Result<(), diagnostics::Failure> {
         return Ok(());
     }
     if args.first().is_some_and(|arg| arg == "fetch") {
-        if args.len() < 2 {
-            return Err(format!("usage: {}", command_help("fetch")).into());
+        let explicit_manifest = args
+            .get(1)
+            .is_some_and(|arg| !arg.to_string_lossy().starts_with('-'));
+        let manifest = if explicit_manifest {
+            Path::new(&args[1])
+        } else {
+            Path::new("package.toml")
+        };
+        if !explicit_manifest && !manifest.is_file() {
+            return Err(
+                "no package.toml in the current directory; pass a manifest path to zeo fetch"
+                    .into(),
+            );
         }
-        let manifest = Path::new(&args[1]);
         let mut package_cache = manifest
             .parent()
             .unwrap_or(Path::new("."))
             .join(".zeo-packages");
         let mut registry_url = None;
         let mut github_repo = None;
-        let mut index = 2;
+        let mut index = if explicit_manifest { 2 } else { 1 };
         while index < args.len() {
             if args[index] == "--package-cache" && index + 1 < args.len() {
                 index += 1;

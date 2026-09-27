@@ -58,7 +58,56 @@ fn initializes_standalone_project_with_compatible_std() {
     assert!(
         std::fs::read_to_string(package.join("README.md"))
             .unwrap()
+            .contains("zeo fetch\n")
+    );
+    assert!(
+        std::fs::read_to_string(package.join("README.md"))
+            .unwrap()
             .contains("zeo fetch package.toml")
+    );
+}
+
+#[test]
+fn fetch_uses_the_current_manifest_and_accepts_an_explicit_path() {
+    let trial = Trial::new();
+    let missing = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&trial.0)
+        .arg("fetch")
+        .output()
+        .unwrap();
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("no package.toml"));
+
+    let nested = trial.0.join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    std::fs::create_dir(nested.join("src")).unwrap();
+    std::fs::write(
+        nested.join("package.toml"),
+        "manifest-version = 1\n[package]\nname = 'fetch-test'\nversion = '0.1.0'\nsource-root = 'src'\n",
+    )
+    .unwrap();
+    let default = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&nested)
+        .args(["fetch", "--package-cache", "cache"])
+        .output()
+        .unwrap();
+    assert!(
+        default.status.success(),
+        "{}",
+        String::from_utf8_lossy(&default.stderr)
+    );
+    assert!(nested.join("package.lock").is_file());
+
+    let explicit = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&trial.0)
+        .arg("fetch")
+        .arg(nested.join("package.toml"))
+        .output()
+        .unwrap();
+    assert!(
+        explicit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&explicit.stderr)
     );
 }
 
