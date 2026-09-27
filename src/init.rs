@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
-    const USAGE: &str = "usage: zeo init [DIRECTORY] [--template wasi-command]";
+    const USAGE: &str = "usage: zeo init [DIRECTORY] [--template wasi-command|wasi-http-command]";
     if args.first().is_some_and(|arg| arg == "--help") {
         return Err(USAGE.into());
     }
@@ -14,10 +14,14 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
     while index < args.len() {
         if args[index] == "--template" {
             index += 1;
-            if template.is_some() || args.get(index).is_none_or(|arg| arg != "wasi-command") {
+            if template.is_some() {
                 return Err(USAGE.into());
             }
-            template = Some("wasi-command");
+            template = match args.get(index) {
+                Some(arg) if arg == "wasi-command" => Some("wasi-command"),
+                Some(arg) if arg == "wasi-http-command" => Some("wasi-http-command"),
+                _ => return Err(USAGE.into()),
+            };
         } else if directory_arg.replace(&args[index]).is_some() {
             return Err(USAGE.into());
         }
@@ -49,8 +53,13 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
             directory.display()
         ));
     }
-    if template.is_some() {
+    if template == Some("wasi-command") {
         write_wasi_command(&directory, &name)?;
+        println!("Created Zeo package {}", directory.display());
+        return Ok(());
+    }
+    if template == Some("wasi-http-command") {
+        write_wasi_http_command(&directory, &name)?;
         println!("Created Zeo package {}", directory.display());
         return Ok(());
     }
@@ -122,6 +131,114 @@ fn write_wasi_command(directory: &Path, name: &str) -> Result<(), String> {
         &directory.join("README.md"),
         &format!(
             "# {name}\n\nThis component targets `wasi:cli/command@0.3.1` and pins the Zeo std {std_version} preview. Install Zeo and run:\n\n```sh\nzeo setup wasm\nzeo fetch package.toml\nzeo run --locked\nzeo test --locked\nzeo build --profile shipping --locked\nzeo component inspect\n```\n\nThe component is written to `build/app.wasm`. Commit `package.lock` to keep package content fixed. The host grants no directories, environment values, or network access by default; add `--allow-dir PATH`, `--allow-env NAME=VALUE`, or `--allow-net all` to `zeo run` or `zeo test` when the program needs them. The first-party packages live in a private GitHub repository during preview; `gh auth login` needs read access to `ctxshift/zeo-stdlib`, or pass `--github-repo OWNER/REPO` to `zeo fetch` for a mirror.\n"
+        ),
+    )?;
+    Ok(())
+}
+
+fn write_wasi_http_command(directory: &Path, name: &str) -> Result<(), String> {
+    let source = directory.join("src/app");
+    let tests = directory.join("tests/src/app");
+    fs::create_dir_all(&source).map_err(|error| format!("{}: {error}", source.display()))?;
+    fs::create_dir_all(&tests).map_err(|error| format!("{}: {error}", tests.display()))?;
+    write_new(
+        &directory.join("package.toml"),
+        &format!(
+            "manifest-version = 1\n\n[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nsource-root = \"src\"\n\n[dependencies]\nstd = {{ registry = \"zeo\", package = \"zeo-std\", version = \"0.2.4\" }}\nhttp = {{ registry = \"zeo\", package = \"zeo-http\", version = \"0.2.4\" }}\n\n[targets.app]\nkind = \"component\"\nroot-module = \"app\"\nworld = \"zeo:http/command@0.3.1\"\nwit-bindings = \"native\"\n"
+        ),
+    )?;
+    write_new(
+        &directory.join("tests/package.toml"),
+        &format!(
+            "manifest-version = 1\n\n[package]\nname = \"{name}-tests\"\nversion = \"0.1.0\"\nsource-root = \"src\"\n\n[dependencies]\nstd = {{ registry = \"zeo\", package = \"zeo-std\", version = \"0.2.4\" }}\n\n[targets.app]\nkind = \"component\"\nroot-module = \"app\"\nworld = \"wasi:cli/command@0.3.1\"\n"
+        ),
+    )?;
+    write_new(
+        &source.join("main.zeo"),
+        r#"use std;
+use http.client as client;
+
+fn fetch(url: Text) -> i32 {
+    match client.get(client.open(), url, 5000) {
+        Result.Err(_) => { return 1; }
+        Result.Ok(opened) => {
+            var response = move opened;
+            const status = response.status;
+            var storage: [u8; 4096] = [0; 4096];
+            var allocator = std.mem.fixed(&mut storage);
+            defer std.mem.end(move allocator);
+            var buffer = std.mem.allocate_or_panic(&mut allocator, 4096, 0);
+            defer std.mem.release(move buffer);
+            var failed = false;
+            while true {
+                match client.read_some(&mut response, &mut buffer) {
+                    Result.Err(_) => {
+                        failed = true;
+                        break;
+                    }
+                    Result.Ok(count) => {
+                        if count == 0 {
+                            break;
+                        }
+                    }
+                }
+            }
+            match client.close(move response) {
+                Result.Err(_) => { return 3; }
+                Result.Ok => {
+                }
+            }
+            if failed {
+                return 2;
+            }
+            if status != 200 {
+                return 4;
+            }
+            _ = std.console.println("HTTP 200 OK");
+            return 0;
+        }
+    }
+}
+
+export C fn http_command_main() -> i32 {
+    var storage: [u8; 2048] = [0; 2048];
+    var allocator = std.mem.fixed(&mut storage);
+    defer std.mem.end(move allocator);
+    var buffer = std.mem.allocate_or_panic(&mut allocator, 2048, 0);
+    defer std.mem.release(move buffer);
+    match std.process.argument_count() {
+        Result.Err(_) => { return 5; }
+        Result.Ok(count) => {
+            if count != 2 {
+                _ = std.console.eprintln("usage: app URL");
+                return 6;
+            }
+        }
+    }
+    match std.process.argument(1, &mut buffer) {
+        Result.Err(_) => { return 7; }
+        Result.Ok(value) => {
+            match value {
+                Option.None => { return 8; }
+                Option.Some(url) => { return fetch(url); }
+            }
+        }
+    }
+}
+"#,
+    )?;
+    write_new(
+        &tests.join("main.zeo"),
+        "use std;\n\ntest \"std text is available in the guest\" {\n    try std.testing.expect(std.text.len(\"ready\") == 5);\n}\n",
+    )?;
+    write_new(
+        &directory.join(".gitignore"),
+        "/build/\n/.zeo-cache/\n/.zeo-packages/\n/tests/build/\n/tests/.zeo-cache/\n/tests/.zeo-packages/\n",
+    )?;
+    write_new(
+        &directory.join("README.md"),
+        &format!(
+            "# {name}\n\nThis Zeo-only HTTP command uses the private std and HTTP 0.2.4 previews and the WASI 0.3.1 HTTP client world. Install Zeo, then run:\n\n```sh\nzeo setup wasm\nzeo fetch package.toml\nzeo fetch tests/package.toml\nzeo check --locked\nzeo test tests/package.toml --locked\nzeo build --locked\n```\n\nStart a local server in another shell with `python -m http.server 8000`, then run `zeo run --locked --allow-net all -- http://127.0.0.1:8000/`. The command accepts one URL, streams the response to completion, closes it, and succeeds for HTTP 200. Network access is denied unless granted. The generated project contains no C adapter; `zeo-http` owns the WASI command callback. The named guest smoke test has its own manifest because the HTTP world and CLI test world require different native sources. Commit both `package.lock` files for reproducible builds. During the private preview, `gh auth login` needs read access to `ctxshift/zeo-stdlib`.\n"
         ),
     )?;
     Ok(())
