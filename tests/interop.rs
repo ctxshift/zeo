@@ -318,6 +318,91 @@ fn calls_a_selected_cpp_template_specialization() {
 }
 
 #[test]
+fn owns_and_calls_a_cpp_class() {
+    let work = Workspace::new();
+    support::write(
+        work.0.join("counter.hpp"),
+        "namespace demo { struct Counter { int value; Counter(int initial) : value(initial) {} ~Counter() noexcept {} int add(int amount) noexcept { value += amount; return value; } int read() const noexcept { return value; } int fail() { throw 1; } static int constant() noexcept { return 42; } }; }\n",
+    )
+    .unwrap();
+    let source = work.0.join("main.zeo");
+    support::write(
+        &source,
+        r#"cpp import counter from "counter.hpp" { demo::Counter as Counter; }
+fn main() -> i32 {
+  unsafe {
+    const opened = counter.Counter_new(40);
+    match move opened {
+      Result.Ok(owner) => {
+        var counter_value = move owner;
+        defer counter.Counter_release(move counter_value);
+        const before = counter.Counter_read(&counter_value);
+        if counter.Counter_constant() != 42 { return 1; }
+        const failed = counter.Counter_fail(&mut counter_value);
+        match failed {
+          Result.Err(_) => {}
+          Result.Ok(_) => { return 1; }
+        }
+        return counter.Counter_add(&mut counter_value, 2) + before - 40;
+      }
+      Result.Err(_) => { return 1; }
+    }
+  }
+}
+"#,
+    )
+    .unwrap();
+    let executable = work
+        .0
+        .join(format!("cpp-class{}", std::env::consts::EXE_SUFFIX));
+    let result = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .arg("build")
+        .arg(&source)
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .unwrap();
+    if String::from_utf8_lossy(&result.stderr).contains("requires libclang") {
+        assert!(!result.status.success());
+        return;
+    }
+    success(&result);
+    assert_eq!(Command::new(&executable).status().unwrap().code(), Some(42));
+    support::write(
+        &source,
+        "cpp import counter from \"counter.hpp\" { demo::Counter as Counter; }\nfn main() -> i32 { unsafe { const opened = counter.Counter_new(40); match move opened { Result.Ok(owner) => { counter.Counter_release(move owner); return counter.Counter_read(&owner); } Result.Err(_) => { return 1; } } } }\n",
+    )
+    .unwrap();
+    let moved = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .arg("check")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(!moved.status.success());
+    assert!(
+        String::from_utf8_lossy(&moved.stderr).contains("moved"),
+        "{}",
+        String::from_utf8_lossy(&moved.stderr)
+    );
+    support::write(
+        &source,
+        "cpp import counter from \"counter.hpp\" { demo::Counter as Counter; }\nfn main() -> i32 { const opened = counter.Counter_new(40); return 0; }\n",
+    )
+    .unwrap();
+    let safe_call = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .arg("check")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(!safe_call.status.success());
+    assert!(
+        String::from_utf8_lossy(&safe_call.stderr).contains("unsafe"),
+        "{}",
+        String::from_utf8_lossy(&safe_call.stderr)
+    );
+}
+
+#[test]
 fn builds_transitive_native_c_sources_from_manifests() {
     let work = Workspace::new();
     let app = work.0.join("app");

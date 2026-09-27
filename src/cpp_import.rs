@@ -4,6 +4,7 @@ use clang::{
     Accessibility, Clang, Entity, EntityKind, ExceptionSpecification, Index, TemplateArgument,
     Type, TypeKind, Unsaved,
 };
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
@@ -78,9 +79,199 @@ pub struct Binding {
     pub function: Function,
     pub include_dirs: Vec<PathBuf>,
     pub standard: String,
+    pub operation: Option<ClassOperation>,
+}
+
+#[derive(Clone)]
+pub enum ClassOperation {
+    Constructor(String),
+    Method { class: String, name: String },
+    Release(String),
+}
+
+pub struct ClassContext<'a> {
+    pub header: &'a Path,
+    pub cxx_name: &'a str,
+    pub zeo_name: &'a str,
+    pub include_dirs: Vec<PathBuf>,
+    pub standard: &'a str,
+}
+
+pub struct ClassRendered {
+    pub source: String,
+    pub symbols: BTreeMap<String, String>,
+    pub unsafe_wrappers: BTreeSet<String>,
+    pub bindings: Vec<Binding>,
+    pub needs_error: bool,
+}
+
+pub fn render_class(class: &Class, context: &ClassContext<'_>) -> Result<ClassRendered, String> {
+    if class.constructors.len() > 1 {
+        return Err(format!(
+            "C++ class '{}' has multiple constructors; select an overload explicitly",
+            context.cxx_name
+        ));
+    }
+    let name = context.zeo_name;
+    let mut source = format!("use std;\npub resource struct {name} {{ raw: RawPointer }}\n");
+    let mut symbols = BTreeMap::new();
+    let mut unsafe_wrappers = BTreeSet::new();
+    let mut bindings = Vec::new();
+    let mut make_binding = |function: Function, operation: ClassOperation, tag: &str| {
+        let symbol = format!(
+            "zcpp_{}",
+            &crate::fingerprint::bytes(
+                format!("{}\0{}\0{tag}", context.header.display(), context.cxx_name).as_bytes()
+            )[..24]
+        );
+        let binding = Binding {
+            header: context.header.to_owned(),
+            cxx_name: context.cxx_name.to_owned(),
+            link_name: symbol.clone(),
+            function,
+            include_dirs: context.include_dirs.clone(),
+            standard: context.standard.to_owned(),
+            operation: Some(operation),
+        };
+        bindings.push(binding);
+        symbol
+    };
+    let constructor = class
+        .constructors
+        .first()
+        .cloned()
+        .unwrap_or_else(|| Function {
+            name: format!("{}::{}", context.cxx_name, class.name),
+            result: ValueType::Void,
+            parameters: Vec::new(),
+            static_method: false,
+            const_method: false,
+            may_throw: true,
+            location: class.location.clone(),
+        });
+    let parameters = zeo_parameters(&constructor.parameters)?;
+    let ctor = format!("{name}_new");
+    let symbol = make_binding(
+        constructor,
+        ClassOperation::Constructor(context.cxx_name.to_owned()),
+        "new",
+    );
+    let raw = format!("raw_{}", symbol.trim_start_matches("zcpp_"));
+    let outcome = format!("CppOutcome_{}", symbol.trim_start_matches("zcpp_"));
+    source.push_str(&format!("repr(C) struct {outcome} {{ pub error: i32, pub value: RawPointer }}\nextern C fn {raw}({}) -> {outcome};\n", parameters.join(", ")));
+    let arguments = (0..parameters.len())
+        .map(|i| format!("p{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    source.push_str(&format!("pub fn {ctor}({}) -> Result<{name}, CppError> {{ unsafe {{ const outcome = {raw}({arguments}); if outcome.error == 0 {{ return Result.Ok(new {name} {{ raw: outcome.value }}); }} if outcome.error == 1 {{ return Result.Err(CppError.AllocationFailure); }} if outcome.error == 2 {{ return Result.Err(CppError.StandardException); }} return Result.Err(CppError.UnknownException); }} }}\n", parameters.join(", ")));
+    symbols.insert(raw, symbol);
+    unsafe_wrappers.insert(ctor);
+    let mut seen = BTreeSet::new();
+    for method in &class.methods {
+        if !seen.insert(&method.name) {
+            return Err(format!(
+                "C++ method '{}' is overloaded; select an overload explicitly",
+                method.name
+            ));
+        }
+        let method_name = method.name.rsplit("::").next().unwrap_or(&method.name);
+        let zeo_name = format!("{name}_{method_name}");
+        let mut zeo_params = if method.static_method {
+            Vec::new()
+        } else if method.const_method {
+            vec![format!("self: &{name}")]
+        } else {
+            vec![format!("self: &mut {name}")]
+        };
+        zeo_params.extend(zeo_parameters(&method.parameters)?);
+        let symbol = make_binding(
+            method.clone(),
+            ClassOperation::Method {
+                class: context.cxx_name.to_owned(),
+                name: method_name.to_owned(),
+            },
+            &format!("method:{method_name}"),
+        );
+        let suffix = symbol.trim_start_matches("zcpp_");
+        let raw = format!("raw_{suffix}");
+        let result = zeo_type(&method.result)?;
+        let mut raw_params = if method.static_method {
+            Vec::new()
+        } else {
+            vec!["self: RawPointer".to_owned()]
+        };
+        raw_params.extend(zeo_parameters(&method.parameters)?);
+        let arguments = (0..method.parameters.len())
+            .map(|i| format!("p{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let arguments = if method.static_method {
+            arguments
+        } else if arguments.is_empty() {
+            "(*self).raw".to_owned()
+        } else {
+            format!("(*self).raw, {arguments}")
+        };
+        if method.may_throw {
+            let outcome = format!("CppOutcome_{suffix}");
+            let field = if result == "void" {
+                String::new()
+            } else {
+                format!(", pub value: {result}")
+            };
+            source.push_str(&format!("repr(C) struct {outcome} {{ pub error: i32{field} }}\nextern C fn {raw}({}) -> {outcome};\n", raw_params.join(", ")));
+            let success = if result == "void" {
+                "Result.Ok".to_owned()
+            } else {
+                "Result.Ok(outcome.value)".to_owned()
+            };
+            source.push_str(&format!("pub fn {zeo_name}({}) -> Result<{result}, CppError> {{ unsafe {{ const outcome = {raw}({arguments}); if outcome.error == 0 {{ return {success}; }} if outcome.error == 1 {{ return Result.Err(CppError.AllocationFailure); }} if outcome.error == 2 {{ return Result.Err(CppError.StandardException); }} return Result.Err(CppError.UnknownException); }} }}\n", zeo_params.join(", ")));
+        } else {
+            source.push_str(&format!("extern C fn {raw}({}) -> {result};\npub fn {zeo_name}({}) -> {result} {{ unsafe {{ return {raw}({arguments}); }} }}\n", raw_params.join(", "), zeo_params.join(", ")));
+        }
+        symbols.insert(raw, symbol);
+        unsafe_wrappers.insert(zeo_name);
+    }
+    let release = format!("{name}_release");
+    let function = Function {
+        name: release.clone(),
+        result: ValueType::Void,
+        parameters: Vec::new(),
+        static_method: false,
+        const_method: false,
+        may_throw: false,
+        location: class.location.clone(),
+    };
+    let symbol = make_binding(
+        function,
+        ClassOperation::Release(context.cxx_name.to_owned()),
+        "release",
+    );
+    let raw = format!("raw_{}", symbol.trim_start_matches("zcpp_"));
+    source.push_str(&format!("extern C fn {raw}(self: RawPointer) -> void;\npub fn {release}(self: {name}) -> void {{ unsafe {{ const raw = self.raw; std.ownership.assume_released(move self); {raw}(raw); }} }}\n"));
+    symbols.insert(raw, symbol);
+    unsafe_wrappers.insert(release);
+    Ok(ClassRendered {
+        source,
+        symbols,
+        unsafe_wrappers,
+        bindings,
+        needs_error: true,
+    })
+}
+
+fn zeo_parameters(parameters: &[ValueType]) -> Result<Vec<String>, String> {
+    parameters
+        .iter()
+        .enumerate()
+        .map(|(i, ty)| zeo_type(ty).map(|ty| format!("p{i}: {ty}")))
+        .collect()
 }
 
 pub fn adapter(binding: &Binding) -> Result<String, String> {
+    if let Some(operation) = &binding.operation {
+        return class_adapter(binding, operation);
+    }
     let result = cpp_type(&binding.function.result)?;
     let parameters = binding
         .function
@@ -140,6 +331,100 @@ pub fn adapter(binding: &Binding) -> Result<String, String> {
         binding.link_name,
         parameters.join(", ")
     ))
+}
+
+fn class_adapter(binding: &Binding, operation: &ClassOperation) -> Result<String, String> {
+    let header = crate::analysis::lexical_key(&binding.header)
+        .map_err(|error| error.to_string())?
+        .display()
+        .to_string()
+        .replace('\\', "/");
+    if header.contains('"') {
+        return Err("C++ header path cannot contain a quote".into());
+    }
+    let parameters = binding
+        .function
+        .parameters
+        .iter()
+        .enumerate()
+        .map(|(index, ty)| cpp_type(ty).map(|ty| format!("{ty} p{index}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let arguments = (0..parameters.len())
+        .map(|index| format!("p{index}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let prelude = format!(
+        "#include <cstdint>\n#include <exception>\n#include <new>\n#include <type_traits>\n#include \"{header}\"\n"
+    );
+    let symbol = &binding.link_name;
+    match operation {
+        ClassOperation::Constructor(class) => {
+            let outcome = format!("zcpp_outcome_{symbol}");
+            Ok(format!(
+                "{prelude}struct {outcome} {{ int32_t error; void* value; }};\nextern \"C\" {outcome} {symbol}({}) noexcept {{ try {{ return {{0, new {class}({arguments})}}; }} catch (const std::bad_alloc&) {{ return {{1, nullptr}}; }} catch (const std::exception&) {{ return {{2, nullptr}}; }} catch (...) {{ return {{3, nullptr}}; }} }}\n",
+                parameters.join(", ")
+            ))
+        }
+        ClassOperation::Method { class, name } => {
+            let result = cpp_type(&binding.function.result)?;
+            let receiver = if binding.function.const_method {
+                format!("const {class}*")
+            } else {
+                format!("{class}*")
+            };
+            let parameters = if binding.function.static_method {
+                parameters.join(", ")
+            } else {
+                std::iter::once("void* self".to_owned())
+                    .chain(parameters)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let call = if binding.function.static_method {
+                format!("{class}::{name}({arguments})")
+            } else {
+                format!("static_cast<{receiver}>(self)->{name}({arguments})")
+            };
+            if binding.function.may_throw {
+                let outcome = format!("zcpp_outcome_{symbol}");
+                let value_field = if result == "void" {
+                    String::new()
+                } else {
+                    format!(" {result} value;")
+                };
+                let success = if result == "void" {
+                    format!("{call}; return {{0}};")
+                } else {
+                    format!("return {{0, {call}}};")
+                };
+                let failure = |code| {
+                    if result == "void" {
+                        format!("return {{{code}}};")
+                    } else {
+                        format!("return {{{code}, {{}}}};")
+                    }
+                };
+                Ok(format!(
+                    "{prelude}struct {outcome} {{ int32_t error;{value_field} }};\nextern \"C\" {outcome} {symbol}({parameters}) noexcept {{ try {{ {success} }} catch (const std::bad_alloc&) {{ {} }} catch (const std::exception&) {{ {} }} catch (...) {{ {} }} }}\n",
+                    failure(1),
+                    failure(2),
+                    failure(3)
+                ))
+            } else {
+                let body = if result == "void" {
+                    format!("{call};")
+                } else {
+                    format!("return {call};")
+                };
+                Ok(format!(
+                    "{prelude}extern \"C\" {result} {symbol}({parameters}) noexcept {{ {body} }}\n"
+                ))
+            }
+        }
+        ClassOperation::Release(class) => Ok(format!(
+            "{prelude}static_assert(std::is_nothrow_destructible_v<{class}>);\nextern \"C\" void {symbol}(void* self) noexcept {{ delete static_cast<{class}*>(self); }}\n"
+        )),
+    }
 }
 
 fn cpp_type(value: &ValueType) -> Result<&'static str, String> {

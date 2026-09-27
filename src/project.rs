@@ -902,13 +902,46 @@ impl Project {
         let mut bindings = Vec::new();
         for (selection, declaration) in import.selections.iter().zip(declarations) {
             let crate::cpp_import::Declaration::Functions(functions) = declaration else {
-                return Err(source.diagnostic(
-                    Diagnostic::new(
-                        selection.name.offset,
-                        "C++ class imports are not supported yet",
-                    )
-                    .code("E0205"),
-                ));
+                let crate::cpp_import::Declaration::Class(class) = declaration else {
+                    unreachable!()
+                };
+                let name = selection.alias.as_ref().map_or_else(
+                    || selection.name.text.rsplit("::").next().unwrap().to_owned(),
+                    |alias| alias.text.clone(),
+                );
+                let context = crate::cpp_import::ClassContext {
+                    header: &header,
+                    cxx_name: &selection.name.text,
+                    zeo_name: &name,
+                    include_dirs: cpp.map_or_else(Vec::new, |settings| {
+                        settings
+                            .include_dirs
+                            .iter()
+                            .map(|directory| package_root.join(directory))
+                            .collect()
+                    }),
+                    standard: cpp.map_or("c++17", |settings| settings.language_standard.as_str()),
+                };
+                let rendered =
+                    crate::cpp_import::render_class(&class, &context).map_err(|error| {
+                        source
+                            .diagnostic(Diagnostic::new(selection.name.offset, error).code("E0205"))
+                    })?;
+                if !imported_names.insert(name) {
+                    return Err(source.diagnostic(
+                        Diagnostic::new(selection.name.offset, "duplicate C++ import name")
+                            .code("E0202"),
+                    ));
+                }
+                if rendered.needs_error && !has_cpp_error {
+                    generated.push_str("pub enum CppError { AllocationFailure, StandardException, UnknownException }\n");
+                    has_cpp_error = true;
+                }
+                generated.push_str(&rendered.source);
+                symbols.extend(rendered.symbols);
+                unsafe_wrappers.extend(rendered.unsafe_wrappers);
+                bindings.extend(rendered.bindings);
+                continue;
             };
             if functions.len() != 1 {
                 return Err(source.diagnostic(
@@ -1008,6 +1041,7 @@ impl Project {
                     || "c++17".to_owned(),
                     |settings| settings.language_standard.clone(),
                 ),
+                operation: None,
             });
         }
         let (mut unit, errors) = syntax::parse_recover(&generated);
@@ -1034,6 +1068,7 @@ impl Project {
             ),
         );
         let generated_file = self.sources.len();
+        let needs_std = generated.contains("use std;");
         self.sources.push(Source {
             editable: false,
             wit_generated: false,
@@ -1043,7 +1078,11 @@ impl Project {
             module: key.clone(),
             text: generated,
             unit,
-            imports: BTreeMap::new(),
+            imports: if needs_std {
+                BTreeMap::from([("std".into(), "builtin:std".into())])
+            } else {
+                BTreeMap::new()
+            },
         });
         self.modules.insert(key.clone(), vec![generated_file]);
         self.sources[file]
