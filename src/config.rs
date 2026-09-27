@@ -33,6 +33,8 @@ pub struct Manifest {
 pub struct Cpp {
     #[serde(default)]
     pub include_dirs: Vec<PathBuf>,
+    #[serde(default)]
+    pub sources: Vec<PathBuf>,
     #[serde(default = "default_cpp_standard")]
     pub language_standard: String,
 }
@@ -273,6 +275,23 @@ impl Manifest {
             for directory in &cpp.include_dirs {
                 relative_path(directory)
                     .map_err(|_| "cpp.include-dirs must be relative package paths")?;
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            for source in &cpp.sources {
+                relative_path(source).map_err(|_| "cpp.sources must be relative package paths")?;
+                if !seen.insert(source) {
+                    return Err("duplicate cpp.sources entry".into());
+                }
+                if !source.starts_with(&self.package.source_root)
+                    || !matches!(
+                        source.extension().and_then(|extension| extension.to_str()),
+                        Some("cpp" | "cc" | "cxx")
+                    )
+                {
+                    return Err(
+                        "cpp.sources must be .cpp, .cc, or .cxx files under source-root".into(),
+                    );
+                }
             }
         }
         if let Some(namespace) = &self.package.namespace
@@ -634,6 +653,9 @@ mod compatibility_tests {
                 .unwrap_err()
                 .contains("cpp.language-standard")
         );
+        let invalid: Manifest =
+            toml::from_str(&format!("{base}[cpp]\nsources = ['../outside.cpp']\n")).unwrap();
+        assert!(invalid.validate().unwrap_err().contains("cpp.sources"));
     }
 
     #[test]

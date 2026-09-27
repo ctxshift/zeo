@@ -92,7 +92,11 @@ pub fn adapter(binding: &Binding) -> Result<String, String> {
         .map(|index| format!("p{index}"))
         .collect::<Vec<_>>()
         .join(", ");
-    let header = binding.header.display().to_string().replace('\\', "/");
+    let header = crate::analysis::lexical_key(&binding.header)
+        .map_err(|error| error.to_string())?
+        .display()
+        .to_string()
+        .replace('\\', "/");
     if header.contains('"') {
         return Err("C++ header path cannot contain a quote".into());
     }
@@ -133,6 +137,28 @@ pub fn compile_adapter(
     binding: &Binding,
     optimized: bool,
 ) -> Result<(), String> {
+    compile_source(
+        source,
+        object,
+        &binding.standard,
+        &binding.include_dirs,
+        optimized,
+    )
+    .map_err(|error| format!("{}: {error}", binding.header.display()))
+}
+
+pub fn compile_source(
+    source: &Path,
+    object: &Path,
+    standard: &str,
+    include_dirs: &[PathBuf],
+    optimized: bool,
+) -> Result<(), String> {
+    let source = crate::analysis::lexical_key(source).map_err(|error| error.to_string())?;
+    let include_dirs = include_dirs
+        .iter()
+        .map(|directory| crate::analysis::lexical_key(directory).map_err(|error| error.to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
     #[cfg(windows)]
     let environment = crate::toolchain_env::msvc()?;
     let compiler = std::env::var_os("CXX").unwrap_or_else(|| {
@@ -157,7 +183,7 @@ pub fn compile_adapter(
             return Err("Windows C++ imports require MSVC cl or clang-cl in CXX".into());
         }
         environment.apply(&mut command);
-        let standard = match binding.standard.as_str() {
+        let standard = match standard {
             "c++17" => "c++17",
             "c++20" => "c++20",
             "c++23" => "c++latest",
@@ -168,21 +194,21 @@ pub fn compile_adapter(
             .arg(format!("/std:{standard}"))
             .arg(if optimized { "/O2" } else { "/Od" })
             .arg(format!("/Fo{}", object.display()));
-        for directory in &binding.include_dirs {
+        for directory in &include_dirs {
             command.arg(format!("/I{}", directory.display()));
         }
-        command.arg(source);
+        command.arg(&source);
     }
     #[cfg(not(windows))]
     {
         command
-            .arg(format!("-std={}", binding.standard))
+            .arg(format!("-std={standard}"))
             .arg(if optimized { "-O2" } else { "-O0" })
             .args(["-fPIC", "-c"])
-            .arg(source)
+            .arg(&source)
             .arg("-o")
             .arg(object);
-        for directory in &binding.include_dirs {
+        for directory in &include_dirs {
             command.arg("-I").arg(directory);
         }
     }
@@ -194,8 +220,8 @@ pub fn compile_adapter(
     })?;
     if !output.status.success() {
         return Err(format!(
-            "C++ adapter compilation failed for {}:\n{}{}",
-            binding.header.display(),
+            "C++ compilation failed for {}:\n{}{}",
+            source.display(),
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         ));

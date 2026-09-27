@@ -515,6 +515,7 @@ fn run() -> Result<(), diagnostics::Failure> {
     let mut component_preparation = None;
     let mut plain_project = None;
     let mut native_sources = Vec::new();
+    let mut cpp_sources = Vec::new();
     let mut native_assets = Vec::new();
     if let Some(manifest) = &manifest {
         let mut graph = packages::Graph::load(source_path, &package_cache, false, locked)?;
@@ -559,6 +560,9 @@ fn run() -> Result<(), diagnostics::Failure> {
         let selected_platform =
             selected.map_or(config::Platform::Host, |target| target.effective_platform());
         native_sources = graph.native_sources(selected_platform)?;
+        if selected_platform == config::Platform::Host {
+            cpp_sources = graph.cpp_sources()?;
+        }
         native_assets = graph.native_assets(selected_platform)?;
         prepared = Some(cache.as_ref().unwrap().project(
             match &test_module {
@@ -798,7 +802,7 @@ fn run() -> Result<(), diagnostics::Failure> {
             link_inputs.push(stable);
         }
     }
-    let cpp_work = if project.cpp_bindings.is_empty() {
+    let cpp_work = if project.cpp_bindings.is_empty() && cpp_sources.is_empty() {
         None
     } else {
         let directory = cache.root.join(format!(
@@ -821,6 +825,17 @@ fn run() -> Result<(), diagnostics::Failure> {
             crate::cpp_import::compile_adapter(&source, &object, binding, profile.optimized)?;
             link_inputs.push(object);
         }
+        for (index, source) in cpp_sources.iter().enumerate() {
+            let object = work.0.join(format!("source-{index}.obj"));
+            crate::cpp_import::compile_source(
+                &source.path,
+                &object,
+                &source.standard,
+                &source.include_dirs,
+                profile.optimized,
+            )?;
+            link_inputs.push(object);
+        }
     }
     link_inputs.extend(native_assets);
     cache.build(
@@ -829,7 +844,7 @@ fn run() -> Result<(), diagnostics::Failure> {
         &profile,
         project.kind,
         &link_inputs,
-        !project.cpp_bindings.is_empty(),
+        !project.cpp_bindings.is_empty() || !cpp_sources.is_empty(),
         &regenerate,
     )?;
     cache.explain_summary(output);

@@ -179,6 +179,51 @@ fn checks_selected_cpp_function_without_handwritten_signature() {
 }
 
 #[test]
+fn builds_package_owned_cpp_source_without_a_wrapper() {
+    let work = Workspace::new();
+    std::fs::create_dir_all(work.0.join("src/app")).unwrap();
+    std::fs::create_dir_all(work.0.join("src/native")).unwrap();
+    support::write(
+        work.0.join("package.toml"),
+        "manifest-version = 1\n[package]\nname = 'cpp-app'\nversion = '0.1.0'\nsource-root = 'src'\n[cpp]\ninclude-dirs = ['src/native']\nsources = ['src/native/math.cpp']\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n",
+    )
+    .unwrap();
+    support::write(
+        work.0.join("src/native/math.hpp"),
+        "namespace demo { int answer(int) noexcept; }\n",
+    )
+    .unwrap();
+    support::write(
+        work.0.join("src/native/math.cpp"),
+        "#include \"math.hpp\"\nint demo::answer(int value) noexcept { return value + 1; }\n",
+    )
+    .unwrap();
+    support::write(
+        work.0.join("src/app/main.zeo"),
+        "cpp import math from \"math.hpp\" { demo::answer; }\nfn main() -> i32 { unsafe { return math.answer(42); } }\n",
+    )
+    .unwrap();
+    let manifest = work.0.join("package.toml");
+    let executable = work
+        .0
+        .join(format!("cpp-package{}", std::env::consts::EXE_SUFFIX));
+    let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .arg("build")
+        .arg(&manifest)
+        .args(["--target", "app"])
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .unwrap();
+    if String::from_utf8_lossy(&output.stderr).contains("requires libclang") {
+        assert!(!output.status.success());
+        return;
+    }
+    success(&output);
+    assert_eq!(Command::new(executable).status().unwrap().code(), Some(43));
+}
+
+#[test]
 fn builds_transitive_native_c_sources_from_manifests() {
     let work = Workspace::new();
     let app = work.0.join("app");

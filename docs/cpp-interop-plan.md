@@ -10,9 +10,11 @@ A package records C++ build settings in its manifest; Zeo source selects headers
 [cpp]
 include-dirs = ["src/native"]
 language-standard = "c++17"
+sources = ["src/native/math.cpp"]
 ```
 
 `include-dirs` are ordered, package-relative paths. Quoted headers are searched beside the Zeo source first, then in those directories. The language standard defaults to C++17; the host importer accepts C++17, C++20, and C++23. A C++ import in a WASI component is rejected.
+`sources` lists package-owned `.cpp`, `.cc`, or `.cxx` implementation files under the source root. It may be omitted when the imported implementation comes from a header or a linked native library.
 
 ```text
 cpp import math from "math.hpp" {

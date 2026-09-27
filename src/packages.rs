@@ -22,6 +22,12 @@ pub struct NativeSource {
     pub input_hash: String,
 }
 
+pub struct CppSource {
+    pub path: PathBuf,
+    pub include_dirs: Vec<PathBuf>,
+    pub standard: String,
+}
+
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct Lock {
@@ -156,7 +162,12 @@ impl Graph {
             if platform == crate::config::Platform::Wasm32Wasip3
                 && selected.is_empty()
                 && (!package.manifest.native_sources.is_empty()
-                    || !package.manifest.native_assets.is_empty())
+                    || !package.manifest.native_assets.is_empty()
+                    || package
+                        .manifest
+                        .cpp
+                        .as_ref()
+                        .is_some_and(|cpp| !cpp.sources.is_empty()))
             {
                 return Err(format!(
                     "package '{}' has host native code but no wasi-sources backend for wasm32-wasip3",
@@ -203,6 +214,61 @@ impl Graph {
                 sources.push(NativeSource {
                     path: crate::analysis::lexical_key(&path).map_err(|error| error.to_string())?,
                     input_hash: input_hash.clone(),
+                });
+            }
+        }
+        Ok(sources)
+    }
+
+    pub fn cpp_sources(&self) -> Result<Vec<CppSource>, String> {
+        let mut sources = Vec::new();
+        for package in self.packages.values() {
+            let Some(cpp) = &package.manifest.cpp else {
+                continue;
+            };
+            if cpp.sources.is_empty() {
+                continue;
+            }
+            let payload = if let Some(payload) = &package.payload {
+                payload.clone()
+            } else {
+                content_payload(&package.directory, &package.manifest)?
+            };
+            let source_root = package
+                .directory
+                .join(&package.manifest.package.source_root)
+                .canonicalize()
+                .map_err(|error| error.to_string())?;
+            for source in &cpp.sources {
+                let path = package
+                    .directory
+                    .join(source)
+                    .canonicalize()
+                    .map_err(|error| format!("C++ source '{}': {error}", source.display()))?;
+                if !path.starts_with(&source_root) || !path.is_file() {
+                    return Err(format!(
+                        "C++ source '{}' escapes source-root or is not a file",
+                        source.display()
+                    ));
+                }
+                let relative = source
+                    .to_str()
+                    .ok_or("C++ source path must be UTF-8")?
+                    .replace('\\', "/");
+                if payload.get(&relative) != Some(&fingerprint::file(&path)?) {
+                    return Err(format!(
+                        "C++ source '{}' differs from package payload",
+                        source.display()
+                    ));
+                }
+                sources.push(CppSource {
+                    path,
+                    include_dirs: cpp
+                        .include_dirs
+                        .iter()
+                        .map(|directory| package.directory.join(directory))
+                        .collect(),
+                    standard: cpp.language_standard.clone(),
                 });
             }
         }
