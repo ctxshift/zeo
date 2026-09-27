@@ -935,15 +935,66 @@ fn run() -> Result<(), diagnostics::Failure> {
         }
     }
     link_inputs.extend(native_assets);
-    cache.build(
-        &generated,
-        output,
-        &profile,
-        project.kind,
-        &link_inputs,
-        !project.cpp_bindings.is_empty() || !cpp_sources.is_empty(),
-        &regenerate,
-    )?;
+    cache
+        .build(
+            &generated,
+            output,
+            &profile,
+            project.kind,
+            &link_inputs,
+            !project.cpp_bindings.is_empty() || !cpp_sources.is_empty(),
+            &regenerate,
+        )
+        .map_err(|error| c_link_failure(project, error))?;
     cache.explain_summary(output);
     Ok(())
+}
+
+fn c_link_failure(project: &project::Project, error: String) -> diagnostics::Failure {
+    if ![
+        "LNK2019",
+        "LNK2001",
+        "undefined reference",
+        "undefined symbol",
+    ]
+    .iter()
+    .any(|marker| error.contains(marker))
+    {
+        return error.into();
+    }
+    for source in &project.sources {
+        if let Some(function) = source.unit.functions.iter().find(|function| {
+            function.boundary == Some(crate::syntax::Boundary::Import)
+                && source.editable
+                && error.contains(function.link_name.as_deref().unwrap_or(&function.name.text))
+        }) {
+            return source.diagnostic(
+                diagnostics::Diagnostic::new(
+                    function.name.offset,
+                    format!("unresolved C symbol '{}'", function.name.text),
+                )
+                .code("E0205")
+                .note(error)
+                .note("zeo check does not link; compare this declaration with the C header and native-sources/link inputs"),
+            );
+        }
+        if let Some(selection) = source
+            .unit
+            .c_imports
+            .iter()
+            .flat_map(|import| &import.selections)
+            .find(|selection| error.contains(&selection.name.text))
+        {
+            return source.diagnostic(
+                diagnostics::Diagnostic::new(
+                    selection.name.offset,
+                    format!("unresolved C symbol '{}'", selection.name.text),
+                )
+                .code("E0205")
+                .note(error)
+                .note("zeo check does not link; include the C implementation in native-sources or link inputs"),
+            );
+        }
+    }
+    error.into()
 }

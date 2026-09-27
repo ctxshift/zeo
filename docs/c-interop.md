@@ -17,6 +17,8 @@ c import hash from "xxhash.h" { XXH32; XXH64; }
 `c import` requires libclang when checking or building that package. It uses
 the package's `c.include-dirs` and optional `c.defines` to inspect the header;
 the native build still needs the C source or link input in the manifest.
+An unresolved C symbol at `zeo build` points back to the Zeo declaration or
+import selection. Set `ZEO_NATIVE_LINK_VERBOSE=1` to see the full linker output.
 Imported functions link to their original C symbols and require `unsafe` at
 each call. Selected integer macros use `macro NAME;`; enum constants may be
 selected by name. Scalar, pointer, and scalar typedef parameters are supported.

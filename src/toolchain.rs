@@ -640,11 +640,13 @@ impl Toolchain {
                 .parent()
                 .ok_or("executable requires an output directory")?,
         );
-        let output = self.run_output(response::prepare(
-            command,
-            &executable.with_extension("rsp"),
-            self.msvc,
-        )?)?;
+        let output = self
+            .run_output(response::prepare(
+                command,
+                &executable.with_extension("rsp"),
+                self.msvc,
+            )?)
+            .map_err(summarize_link_failure)?;
         if let Some(context) = context {
             return Ok(closure::link(
                 context,
@@ -681,6 +683,28 @@ impl Toolchain {
         }
         Ok(result)
     }
+}
+
+fn summarize_link_failure(error: String) -> String {
+    if std::env::var("ZEO_NATIVE_LINK_VERBOSE").as_deref() == Ok("1") {
+        return error;
+    }
+    let lines = error
+        .lines()
+        .filter(|line| {
+            line.contains("LNK2019")
+                || line.contains("LNK2001")
+                || line.contains("undefined reference")
+                || line.contains("undefined symbol")
+        })
+        .collect::<Vec<_>>();
+    if lines.is_empty() {
+        return error;
+    }
+    format!(
+        "native link failed:\n{}\nSet ZEO_NATIVE_LINK_VERBOSE=1 for the full linker output.",
+        lines.join("\n")
+    )
 }
 
 fn resolve(program: &std::ffi::OsStr) -> Option<PathBuf> {

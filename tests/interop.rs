@@ -141,6 +141,57 @@ fn invalid_libclang_path_identifies_the_setting_and_recovery() {
 }
 
 #[test]
+fn unresolved_c_symbol_points_to_the_zeo_declaration() {
+    let work = Workspace::new();
+    let source = work.0.join("input.zeo");
+    support::write(
+        &source,
+        "extern C fn XXH32_typo() -> i32;\nfn main() -> i32 { unsafe { return XXH32_typo(); } }\n",
+    )
+    .unwrap();
+    let zeo = env!("CARGO_BIN_EXE_zeo");
+    success(
+        &Command::new(zeo)
+            .arg("check")
+            .arg(&source)
+            .output()
+            .unwrap(),
+    );
+    let output = work
+        .0
+        .join(format!("missing{}", std::env::consts::EXE_SUFFIX));
+    let failed = work.build(&source, &output, "executable", &[]);
+    assert!(!failed.status.success());
+    let report = String::from_utf8_lossy(&failed.stderr);
+    assert!(report.contains("input.zeo:1:"), "{report}");
+    assert!(
+        report.contains("unresolved C symbol 'XXH32_typo'"),
+        "{report}"
+    );
+    assert!(report.contains("zeo check does not link"), "{report}");
+    assert!(report.contains("ZEO_NATIVE_LINK_VERBOSE=1"), "{report}");
+    assert!(
+        report.len() < 5000,
+        "link error was not concise: {} bytes",
+        report.len()
+    );
+
+    let verbose = Command::new(zeo)
+        .arg("build")
+        .arg(&source)
+        .arg("-o")
+        .arg(&output)
+        .args(["--kind", "executable"])
+        .env("ZEO_NATIVE_LINK_VERBOSE", "1")
+        .output()
+        .unwrap();
+    assert!(!verbose.status.success());
+    let full = String::from_utf8_lossy(&verbose.stderr);
+    assert!(full.contains("XXH32_typo"), "{full}");
+    assert!(!full.contains("Set ZEO_NATIVE_LINK_VERBOSE=1"));
+}
+
+#[test]
 fn infers_cpp_declarations_used_through_import_alias() {
     let work = Workspace::new();
     support::write(
@@ -589,6 +640,25 @@ fn imports_selected_c_header_declarations() {
         .unwrap();
     success(&build);
     assert_eq!(Command::new(executable).status().unwrap().code(), Some(0));
+
+    let manifest = work.0.join("package.toml");
+    let original_manifest = std::fs::read_to_string(&manifest).unwrap();
+    support::write(
+        &manifest,
+        original_manifest.replace("native-sources = ['src/native/math.c']\n", ""),
+    )
+    .unwrap();
+    let missing_native = Command::new(zeo_bin)
+        .arg("build")
+        .arg(&manifest)
+        .args(["--target", "app"])
+        .output()
+        .unwrap();
+    assert!(!missing_native.status.success());
+    let report = String::from_utf8_lossy(&missing_native.stderr);
+    assert!(report.contains("unresolved C symbol 'answer'"), "{report}");
+    assert!(report.contains("main.zeo:1:"), "{report}");
+    support::write(&manifest, original_manifest).unwrap();
 
     support::write(
         &zeo,
