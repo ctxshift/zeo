@@ -520,6 +520,57 @@ fn owns_an_implicit_cpp_class_template() {
 }
 
 #[test]
+fn reviewed_cpp_wrapper_can_be_safe() {
+    let work = Workspace::new();
+    support::write(
+        work.0.join("counter.hpp"),
+        "namespace demo { struct Counter { int value; Counter(int initial) : value(initial) {} int read() const noexcept { return value; } }; }\n",
+    )
+    .unwrap();
+    let source = work.0.join("main.zeo");
+    support::write(
+        &source,
+        "cpp import native from \"counter.hpp\" { demo::Counter as Counter; }\nfn create(value: i32) -> Result<native.Counter, native.CppError> { unsafe { return native.Counter_new(value); } }\nfn read(value: &native.Counter) -> i32 { unsafe { return native.Counter_read(value); } }\nfn close(value: native.Counter) -> void { unsafe { native.Counter_release(move value); } }\nfn main() -> i32 { match create(42) { Result.Ok(owner) => { const answer = read(&owner); close(move owner); return answer; } Result.Err(_) => { return 1; } } }\n",
+    )
+    .unwrap();
+    let executable = work
+        .0
+        .join(format!("cpp-safe{}", std::env::consts::EXE_SUFFIX));
+    let build = || {
+        Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(&executable)
+            .output()
+            .unwrap()
+    };
+    let result = build();
+    if String::from_utf8_lossy(&result.stderr).contains("requires libclang") {
+        assert!(!result.status.success());
+        return;
+    }
+    success(&result);
+    assert_eq!(Command::new(&executable).status().unwrap().code(), Some(42));
+    support::write(
+        &source,
+        "cpp import native from \"counter.hpp\" { demo::Counter as Counter; }\nfn main() -> i32 { unsafe { match native.Counter_new(42) { Result.Ok(owner) => { const borrowed = &owner; native.Counter_release(move owner); return native.Counter_read(borrowed); } Result.Err(_) => { return 1; } } } }\n",
+    )
+    .unwrap();
+    let error = build();
+    assert!(!error.status.success());
+    assert!(String::from_utf8_lossy(&error.stderr).contains("borrow"));
+    support::write(
+        &source,
+        "use std; cpp import native from \"counter.hpp\" { demo::Counter as Counter; }\nfn main() -> i32 { unsafe { match native.Counter_new(42) { Result.Ok(owner) => { std.thread.require_send(&owner); native.Counter_release(move owner); return 0; } Result.Err(_) => { return 1; } } } }\n",
+    )
+    .unwrap();
+    let error = build();
+    assert!(!error.status.success());
+    assert!(String::from_utf8_lossy(&error.stderr).contains("thread-affine"));
+}
+
+#[test]
 fn reuses_cpp_declarations_after_a_zeo_body_edit() {
     let work = Workspace::new();
     let header = work.0.join("math.hpp");
