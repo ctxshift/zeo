@@ -1907,6 +1907,9 @@ impl Checker<'_> {
         if let Some(call) = self.method_call(value)? {
             return self.expression_inner(&call, expected);
         }
+        if let Some(call) = self.cpp_method_call(value)? {
+            return self.expression_inner(&call, expected);
+        }
         if let Some(call) = self.operator_call(value)? {
             return self.expression_inner(&call, expected);
         }

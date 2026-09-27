@@ -212,7 +212,7 @@ fn imported_cpp_method_shows_header_parameter_names() {
         "counter.hpp",
         "namespace demo { struct Counter { int value; Counter(int initial) : value(initial) {} ~Counter() noexcept {} int add(int amount) noexcept { value += amount; return value; } }; }\n",
     );
-    let source = "cpp import counter from \"counter.hpp\" { demo::Counter; }\nfn main() -> i32 { unsafe { match counter.Counter_new(40) { Result.Ok(owner) => { var value = move owner; defer counter.Counter_release(move value); return counter.Counter_add(&mut value, 2); } Result.Err(_) => { return 1; } } } }\n";
+    let source = "cpp import counter from \"counter.hpp\";\nfn main() -> i32 { unsafe { match counter.Counter_new(40) { Result.Ok(owner) => { var value = move owner; defer counter.Counter_release(move value); return counter.add(&mut value, 2); } Result.Err(_) => { return 1; } } } }\n";
     project.write("main.zeo", source);
     let uri = project.uri("main.zeo");
     let mut client = Client::initialize(json!({"capabilities":{},"rootUri":project.uri("")}));
@@ -226,8 +226,14 @@ fn imported_cpp_method_shows_header_parameter_names() {
         return;
     }
     assert_eq!(diagnostics, json!([]), "{diagnostics}");
-    let column = source.lines().nth(1).unwrap().find("Counter_add").unwrap() + 8;
+    let column = source.lines().nth(1).unwrap().find("counter.add").unwrap() + 9;
     let params = json!({"textDocument":{"uri":uri},"position":{"line":1,"character":column}});
+    let definition = client.request("textDocument/definition", params.clone());
+    assert_eq!(
+        definition["result"]["uri"],
+        project.uri("counter.hpp"),
+        "{definition}"
+    );
     let hover = client.request("textDocument/hover", params.clone());
     assert!(
         hover["result"]["contents"]["value"]
@@ -242,7 +248,7 @@ fn imported_cpp_method_shows_header_parameter_names() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|item| item["label"] == "Counter_add"
+            .any(|item| item["label"] == "add"
                 && item["detail"]
                     .as_str()
                     .unwrap_or("")

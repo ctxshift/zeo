@@ -166,4 +166,118 @@ impl Checker<'_> {
             true,
         )))
     }
+
+    pub(super) fn cpp_method_call(
+        &mut self,
+        expression: &syntax::Expression,
+    ) -> Result<Option<syntax::Expression>> {
+        let E::Call(callee, arguments) = &expression.kind else {
+            return Ok(None);
+        };
+        let Some((alias, method)) = callee.token.text.split_once('.') else {
+            return Ok(None);
+        };
+        if !matches!(callee.kind, E::Name)
+            || !self.project.sources[self.file]
+                .unit
+                .cpp_imports
+                .iter()
+                .any(|import| import.alias.text == alias)
+        {
+            return Ok(None);
+        }
+        let direct = self.signatures.contains_key(&callee.token.text);
+        let suffix = format!("_{method}");
+        let prefix = format!("{alias}.");
+        let methods = self
+            .signatures
+            .iter()
+            .filter(|(name, signature)| {
+                name.starts_with(&prefix)
+                    && name.ends_with(&suffix)
+                    && self
+                        .project
+                        .cpp_origins
+                        .contains_key(&(signature.file, name[prefix.len()..].to_owned()))
+                    && signature.parameters.first().is_some_and(|parameter| {
+                        if let Type::Aggregate(key) = parameter
+                            && let crate::aggregate::Shape::Reference { .. } = self.types.get(*key)
+                        {
+                            true
+                        } else {
+                            false
+                        }
+                    })
+            })
+            .collect::<Vec<_>>();
+        if methods.is_empty() {
+            return Ok(None);
+        }
+        if direct && arguments.is_empty() {
+            return Ok(None);
+        }
+        let receiver = arguments.first().ok_or_else(|| {
+            Diagnostic::new(
+                callee.token.offset,
+                format!("C++ method '{method}' needs a borrowed owner as its first argument"),
+            )
+        })?;
+        let Some(receiver_type) = self.receiver_type(receiver) else {
+            if direct {
+                return Ok(None);
+            }
+            return Err(Diagnostic::new(
+                receiver.token.offset,
+                format!("no imported C++ method '{method}' for this receiver type"),
+            ));
+        };
+        let mut candidates = methods
+            .into_iter()
+            .filter_map(|(name, signature)| {
+                let Type::Aggregate(key) = signature.parameters[0] else {
+                    return None;
+                };
+                let crate::aggregate::Shape::Reference { inner, .. } = self.types.get(key) else {
+                    return None;
+                };
+                (*inner == receiver_type).then(|| name.clone())
+            })
+            .collect::<Vec<_>>();
+        if candidates.len() > 1 {
+            return Err(Diagnostic::new(
+                callee.token.offset,
+                format!("ambiguous C++ method '{method}'; use the generated class-qualified name"),
+            ));
+        }
+        if direct && !candidates.is_empty() {
+            return Err(Diagnostic::new(
+                callee.token.offset,
+                format!(
+                    "ambiguous C++ call '{method}': a free function and a method match; use the generated class-qualified method name or rename the free-function import"
+                ),
+            ));
+        }
+        let Some(name) = candidates.pop() else {
+            if direct {
+                return Ok(None);
+            }
+            return Err(Diagnostic::new(
+                receiver.token.offset,
+                format!("no imported C++ method '{method}' for this receiver type"),
+            ));
+        };
+        Ok(Some(syntax::Expression {
+            token: expression.token.clone(),
+            kind: E::Call(
+                Box::new(syntax::Expression {
+                    token: Token {
+                        text: name,
+                        ..callee.token.clone()
+                    },
+                    kind: E::Name,
+                }),
+                arguments.clone(),
+            ),
+        }))
+    }
 }

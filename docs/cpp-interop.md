@@ -124,7 +124,7 @@ root-module = "app"
 
 ```zeo
 // src/app/main.zeo
-cpp import kalman from "SimpleKalmanFilter.h" { SimpleKalmanFilter; }
+cpp import kalman from "SimpleKalmanFilter.h";
 
 fn main() -> i32 {
     unsafe {
@@ -132,14 +132,14 @@ fn main() -> i32 {
             Result.Ok(owner) => {
                 var filter = move owner;
                 defer kalman.SimpleKalmanFilter_release(move filter);
-                match kalman.SimpleKalmanFilter_updateEstimate(&mut filter, 10.0) {
+                match kalman.updateEstimate(&mut filter, 10.0) {
                     Result.Ok(estimate) => {
                         if estimate < 4.9 { return 2; }
                         if estimate > 5.1 { return 3; }
                     }
                     Result.Err(_) => { return 4; }
                 }
-                match kalman.SimpleKalmanFilter_getKalmanGain(&mut filter) {
+                match kalman.getKalmanGain(&mut filter) {
                     Result.Ok(gain) => {
                         if gain < 0.49 { return 5; }
                         if gain > 0.51 { return 6; }

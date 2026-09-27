@@ -116,16 +116,25 @@ impl Checker<'_> {
                     .iter()
                     .map(|ty| self.types.name(*ty))
                     .collect::<Vec<_>>();
-                add(
-                    label.into(),
-                    self.project.function_detail(
-                        signature.file,
-                        signature.offset,
-                        &parameters,
-                        &self.types.name(signature.result),
-                    ),
-                    SymbolKind::Function,
+                let detail = self.project.function_detail(
+                    signature.file,
+                    signature.offset,
+                    &parameters,
+                    &self.types.name(signature.result),
                 );
+                add(label.into(), detail.clone(), SymbolKind::Function);
+                if prefix.is_some_and(|prefix| self.project.sources[self.file].unit.cpp_imports.iter().any(|import| import.alias.text == prefix))
+                    && self.project.cpp_origins.contains_key(&(signature.file, label.to_owned()))
+                    && signature.parameters.first().is_some_and(|parameter| matches!(parameter, Type::Aggregate(key) if matches!(self.types.get(*key), crate::aggregate::Shape::Reference { .. })))
+                {
+                    for binding in &self.project.cpp_bindings {
+                        if let Some(crate::cpp_import::ClassOperation::Method { name, .. }) = &binding.operation
+                            && label.ends_with(&format!("_{name}"))
+                        {
+                            add(name.clone(), detail.clone(), SymbolKind::Function);
+                        }
+                    }
+                }
             }
         }
         for (owner, name, visibility) in &index.lock().unwrap().templates {

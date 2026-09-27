@@ -127,7 +127,13 @@ impl Index {
         };
         let start = token.offset + last.offset;
         let end = token.offset + last.end;
-        if start == end || source.text.get(start..end) != Some(target.1.text.as_str()) {
+        let cpp_method = project
+            .cpp_origins
+            .contains_key(&(target.0, target.1.text.clone()))
+            && target.1.text.ends_with(&format!("_{}", last.text));
+        if start == end
+            || source.text.get(start..end) != Some(target.1.text.as_str()) && !cpp_method
+        {
             return;
         }
         let reference = Reference {
