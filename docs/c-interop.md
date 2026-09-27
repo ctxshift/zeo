@@ -1,55 +1,115 @@
 # Reviewed C boundaries
 
-## Selected C header imports
+## Build a C-backed package
 
-For a host package, select declarations from a header without copying their
-signatures into Zeo:
+This host project imports one function from a C header, compiles its C source,
+and tests a reviewed Zeo wrapper:
+
+```text
+package.toml
+src/app/main.zeo
+src/native/bytes.h
+src/native/bytes.c
+```
+
+`package.toml` (keep `native-sources` at the top level):
 
 ```toml
+manifest-version = 1
+native-sources = ["src/native/bytes.c"]
+
+[package]
+name = "c-bytes-example"
+version = "0.1.0"
+source-root = "src"
+
+[dependencies]
+std = { registry = "zeo", package = "zeo-std", version = "0.2.4" }
+
 [c]
-include-dirs = ["src/vendor/xxhash"]
+include-dirs = ["src/native"]
+
+[targets.app]
+kind = "executable"
+root-module = "app"
 ```
 
-```zeo
-c import hash from "xxhash.h" { XXH32; XXH64; }
+`src/native/bytes.h`:
+
+```c
+#include <stddef.h>
+#include <stdint.h>
+uint32_t sum_bytes(const unsigned char *data, size_t length);
 ```
 
-`c import` requires libclang when checking or building that package. It uses
-the package's `c.include-dirs` and optional `c.defines` to inspect the header;
-the native build still needs the C source or link input in the manifest.
-An unresolved C symbol at `zeo build` points back to the Zeo declaration or
-import selection. Set `ZEO_NATIVE_LINK_VERBOSE=1` to see the full linker output.
-Imported functions link to their original C symbols and require `unsafe` at
-each call. Selected integer macros use `macro NAME;`; enum constants may be
-selected by name. Scalar, pointer, and scalar typedef parameters are supported.
-Unsupported declarations, including variadic functions and records passed by
-value, need a reviewed handwritten binding. The editor shows names and source
-locations from the selected header.
+`src/native/bytes.c`:
 
-Zeo calls C through explicit declarations. Importing a signature does not prove
-that C obeys it: every call requires an `unsafe` block with a reviewed contract.
-A normal Zeo wrapper exposes checked references and performs the raw conversion
-inside that boundary.
+```c
+#include "bytes.h"
 
-```zeo
-extern C fn fill_byte(bytes: RawPointer, count: usize) -> void;
-
-fn fill(buffer: &mut Buffer) -> void {
-    const view = mem.slice(&*buffer);
-    if mem.len(view) == 0 { return; }
-    // C writes one byte synchronously,
-    // retains no pointer, starts no thread, and never unwinds across this call.
-    unsafe { fill_byte(mem.raw(&mut *buffer), 1); }
+uint32_t sum_bytes(const unsigned char *data, size_t length) {
+    uint32_t total = 0;
+    for (size_t i = 0; i < length; ++i) total += data[i];
+    return total;
 }
 ```
 
-The wrapper validates the buffer length before calling C. Pointer validity, size, initialization,
-alignment, aliasing, retention, and thread access are the wrapper author's
-responsibility. Checked borrowing governs the Zeo side; the compiler cannot
-inspect arbitrary foreign implementations. `unsafe` does not disable arithmetic
-or bounds checks. Foreign calls are unavailable during compile-time evaluation.
+`src/app/main.zeo`:
+
+```zeo
+use std;
+c import bytes from "bytes.h" { sum_bytes; }
+
+pub fn sum(input: Slice) -> u32 {
+    // C reads only during the call and keeps no pointer after it returns.
+    unsafe { return bytes.sum_bytes(std.mem.raw_slice(input), std.mem.len(input)); }
+}
+
+fn main() -> i32 {
+    if sum(std.text.bytes("ABC")) == 198 { return 0; }
+    return 1;
+}
+
+test "sums borrowed bytes" {
+    try std.testing.expect(sum(std.text.bytes("ABC")) == 198);
+}
+```
+
+From the package directory, run `zeo fetch`, `zeo check --target app`,
+`zeo test --target app`, and `zeo run --target app`. `zeo build --target app`
+writes the executable under `build/`; `zeo test` writes test artifacts under
+`build/tests/`. Use `zeo test --list --target app` to see the discovered test.
+The same commands work on Windows x64 and WSL Ubuntu x64 with their native C
+toolchains. See [Build and run](../README.md#build-and-run) for compiler setup.
+
+In VS Code, completion after `bytes.` lists the selected declarations. Hover
+shows the header's parameter names, and Ctrl+click on `sum_bytes` opens
+`bytes.h`. C imports need libclang at check/build time; set `LIBCLANG_PATH`
+to its installed library or directory when discovery fails. The extension's
+user-level `zeo.libclangPath` setting applies to its language server.
+Packages without `c import` do not load libclang. `[c]` also accepts `defines`.
+
+`zeo check` checks Zeo types and header declarations but does not link native
+objects. `zeo build` reports a missing C symbol at its Zeo declaration or
+import selection; set `ZEO_NATIVE_LINK_VERBOSE=1` for full linker output.
+Selected integer macros use `macro NAME;`; enum constants may be selected by
+name. Scalar, pointer, and scalar typedef parameters are supported. Variadic
+functions and records passed by value need a reviewed handwritten binding.
+
+The wrapper is still a safety contract: the header cannot prove the C code
+reads only the supplied bytes, retains no pointer, or uses the declared ABI.
+Pointer validity, size, initialization, alignment, aliasing, retention, and
+thread access are the wrapper author's responsibility. Checked borrowing
+governs the Zeo side; the compiler cannot inspect arbitrary foreign code.
+`unsafe` does not disable arithmetic or bounds checks. Foreign calls are
+unavailable during compile-time evaluation.
 
 ## Declarations and representation
+
+For declarations outside `c import`'s supported subset, write `extern C fn`
+with the exact C ABI signature and review it against the header. Zeo cannot
+verify a handwritten signature against C; a wrong but linkable signature can
+cause undefined behavior. `zeo check` does not link it.
 
 ```zeo
 repr(C) struct Pair { pub first: u8, pub second: i32 }
@@ -90,18 +150,19 @@ and [C11 alignment reference](https://learn.microsoft.com/en-us/cpp/c-language/a
 ## Callbacks
 
 ```zeo
+use std;
 extern C fn invoke(callback: Callback<i32, i32>, value: i32) -> i32;
 export C fn increment(value: i32) -> i32 { return value + 1; }
 
 fn answer() -> i32 {
     // Contract: invoke calls this scalar callback synchronously on this thread.
-    unsafe { return invoke(ffi.callback(increment), 41); }
+    unsafe { return invoke(std.ffi.callback(increment), 41); }
 }
 ```
 
 `Callback<ParameterTypes..., ResultType>` is a concrete C function pointer.
 `Callback<i32>` takes no parameters and returns `i32`.
-`ffi.callback` accepts an `export C` function with scalar parameters and a
+`std.ffi.callback` accepts an `export C` function with scalar parameters and a
 scalar or void result. It allocates nothing and captures no local state.
 Callback environments, raw pointer callback arguments, and callbacks imported
 from C are not supported yet.
@@ -121,8 +182,8 @@ with optimization enabled and disabled. Linux sanitizer runs also check
 unaligned packed access. Negative fixtures reject unsupported representations,
 safe foreign calls, packed field references, and foreign compile-time calls.
 
-Declaration compatibility with the actual foreign header remains a reviewed
-contract.
+Handwritten declaration compatibility with the actual foreign header remains a
+reviewed contract.
 
 ## Static and shared libraries
 
@@ -190,5 +251,6 @@ handle failures before returning through the C ABI.
 `c++` on Linux), adds its object to a Zeo static library using `--link-input`, and
 links a C++ executable against it. Both success and a real thrown exception pass
 through the Zeo result wrapper; the executable exits with 42. The final C++
-linker supplies the C++ runtime. Zeo does not compile `.cpp` inputs, infer C++
-runtime dependencies, import classes/templates, or transport exceptions.
+linker supplies the C++ runtime. Zeo also supports selected direct C++ header
+imports and package-owned C++ sources; see the [C++ interop guide](cpp-interop.md).
+Neither route lets C++ exceptions unwind through Zeo.
