@@ -51,6 +51,42 @@ pub enum Declaration {
     Class(Class),
 }
 
+/// Resolves a quoted header first beside its Zeo source, then in declared
+/// package include directories. Search order is part of the import contract.
+pub fn resolve_header(
+    package_root: &Path,
+    source: &Path,
+    header: &str,
+    include_dirs: &[PathBuf],
+) -> Result<PathBuf, String> {
+    let relative = Path::new(header);
+    if relative.as_os_str().is_empty()
+        || relative.components().any(|component| {
+            !matches!(
+                component,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        })
+    {
+        return Err(format!("C++ header '{header}' must be a relative path"));
+    }
+    let candidates = std::iter::once(source.parent().unwrap_or(package_root).to_owned()).chain(
+        include_dirs
+            .iter()
+            .map(|directory| package_root.join(directory)),
+    );
+    for directory in candidates {
+        let path = directory.join(relative);
+        if path.is_file() {
+            return Ok(path);
+        }
+    }
+    Err(format!(
+        "C++ header '{header}' not found beside '{}' or in cpp.include-dirs",
+        source.display()
+    ))
+}
+
 /// Inspects selected, fully qualified declarations in a C++ header.
 /// The caller owns include paths, macros and target arguments passed to Clang.
 pub fn inspect(
@@ -311,6 +347,31 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    #[test]
+    fn resolves_headers_in_declared_order() {
+        let root = std::env::temp_dir().join(format!(
+            "zeo-cpp-headers-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let source = root.join("src/main.zeo");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join("native")).unwrap();
+        std::fs::write(root.join("native/demo.hpp"), "").unwrap();
+        let paths = [PathBuf::from("native")];
+        assert_eq!(
+            resolve_header(&root, &source, "demo.hpp", &paths).unwrap(),
+            root.join("native/demo.hpp")
+        );
+        assert!(resolve_header(&root, &source, "../demo.hpp", &paths).is_err());
+        assert!(
+            resolve_header(&root, &source, "missing.hpp", &paths)
+                .unwrap_err()
+                .contains("not found")
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn inspects_selected_overloads_and_public_class_methods() {

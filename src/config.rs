@@ -25,6 +25,20 @@ pub struct Manifest {
     pub wasi_sources: Vec<PathBuf>,
     #[serde(default)]
     pub native_assets: BTreeMap<String, NativeAssets>,
+    pub cpp: Option<Cpp>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Cpp {
+    #[serde(default)]
+    pub include_dirs: Vec<PathBuf>,
+    #[serde(default = "default_cpp_standard")]
+    pub language_standard: String,
+}
+
+fn default_cpp_standard() -> String {
+    "c++17".into()
 }
 
 #[derive(Deserialize)]
@@ -252,6 +266,15 @@ impl Manifest {
             }
         }
         relative_path(&self.package.source_root)?;
+        if let Some(cpp) = &self.cpp {
+            if !matches!(cpp.language_standard.as_str(), "c++17" | "c++20" | "c++23") {
+                return Err("cpp.language-standard must be c++17, c++20, or c++23".into());
+            }
+            for directory in &cpp.include_dirs {
+                relative_path(directory)
+                    .map_err(|_| "cpp.include-dirs must be relative package paths")?;
+            }
+        }
         if let Some(namespace) = &self.package.namespace
             && (namespace.is_empty()
                 || namespace.contains('.')
@@ -591,6 +614,27 @@ fn relative_path(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod compatibility_tests {
     use super::*;
+
+    #[test]
+    fn validates_cpp_import_settings() {
+        let base = "manifest-version = 1\n[package]\nname = 'example'\nversion = '0.1.0'\nsource-root = 'src'\n";
+        let valid: Manifest = toml::from_str(&format!(
+            "{base}[cpp]\ninclude-dirs = ['src/native']\nlanguage-standard = 'c++20'\n"
+        ))
+        .unwrap();
+        valid.validate().unwrap();
+        let invalid: Manifest =
+            toml::from_str(&format!("{base}[cpp]\ninclude-dirs = ['../external']\n")).unwrap();
+        assert!(invalid.validate().unwrap_err().contains("cpp.include-dirs"));
+        let invalid: Manifest =
+            toml::from_str(&format!("{base}[cpp]\nlanguage-standard = 'c++11'\n")).unwrap();
+        assert!(
+            invalid
+                .validate()
+                .unwrap_err()
+                .contains("cpp.language-standard")
+        );
+    }
 
     #[test]
     fn validates_shared_c_sources_without_target_duplicates() {

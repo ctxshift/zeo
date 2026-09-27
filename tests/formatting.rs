@@ -134,6 +134,7 @@ fn formats_named_test_declarations() {
 fn formats_cpp_imports_without_silently_accepting_unbound_calls() {
     let trial = Trial::new();
     let source = trial.0.join("cpp.zeo");
+    std::fs::write(trial.0.join("math.hpp"), "").unwrap();
     std::fs::write(
         &source,
         "cpp import math from \"math.hpp\" { demo::Accumulator; std::vector<int32_t> as IntVector; }\nfn main() -> i32 { return 0; }\n",
@@ -161,6 +162,21 @@ fn formats_cpp_imports_without_silently_accepting_unbound_calls() {
         String::from_utf8_lossy(&result.stderr)
             .contains("C++ import bindings are not prepared yet")
     );
+}
+
+#[test]
+fn locates_cpp_headers_before_importing_declarations() {
+    let trial = Trial::new();
+    std::fs::write(
+        trial.0.join("cpp.zeo"),
+        "cpp import math from \"missing.hpp\" { demo::answer; }",
+    )
+    .unwrap();
+    let result = trial.zeo(&["check", "cpp.zeo"]);
+    assert!(!result.status.success());
+    let error = String::from_utf8_lossy(&result.stderr);
+    assert!(error.contains("missing.hpp"), "{error}");
+    assert!(error.contains("cpp.zeo:1"), "{error}");
 }
 
 #[test]

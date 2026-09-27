@@ -12,6 +12,8 @@ include-dirs = ["src/native"]
 language-standard = "c++17"
 ```
 
+`include-dirs` are ordered, package-relative paths. Quoted headers are searched beside the Zeo source first, then in those directories. The language standard defaults to C++17; the host importer accepts C++17, C++20, and C++23. A C++ import in a WASI component is rejected.
+
 ```text
 cpp import math from "math.hpp" {
     demo::Accumulator;

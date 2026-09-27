@@ -668,6 +668,30 @@ impl Project {
                 unit.imports.extend(package_namespace_imports(
                     &unit, &text, graph, package, provider,
                 ));
+                let package_root = graph
+                    .map(|graph| graph.packages[package].directory.as_path())
+                    .unwrap_or(root);
+                let include_dirs = graph
+                    .and_then(|graph| graph.packages[package].manifest.cpp.as_ref())
+                    .map_or(&[][..], |cpp| cpp.include_dirs.as_slice());
+                for import in &unit.cpp_imports {
+                    let header =
+                        String::from_utf8(syntax::decode_string(&import.header).unwrap()).unwrap();
+                    if let Err(error) = crate::cpp_import::resolve_header(
+                        package_root,
+                        &path,
+                        &header,
+                        include_dirs,
+                    ) {
+                        failures.append(Failure::source(
+                            Diagnostic::new(import.header.offset, error)
+                                .end(import.header.end)
+                                .code("E0205"),
+                            &path,
+                            &text,
+                        ));
+                    }
+                }
             }
             let mut aliases = BTreeMap::new();
             for import in &unit.imports {
