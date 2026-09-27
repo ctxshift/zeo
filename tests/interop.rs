@@ -273,6 +273,57 @@ fn imports_selected_cpp_constants() {
 }
 
 #[test]
+fn accesses_selected_public_cpp_fields_through_opaque_owner() {
+    let work = Workspace::new();
+    support::write(
+        work.0.join("box.hpp"),
+        "namespace demo { class Box { public: int value; const int fixed; int items[2]; Box(int initial) : value(initial), fixed(2), items{0, 0} {} private: int secret; }; }\n",
+    ).unwrap();
+    let source = work.0.join("main.zeo");
+    support::write(&source,
+        "cpp import native from \"box.hpp\" { demo::Box as Box; demo::Box::value; demo::Box::fixed; }\nfn main() -> i32 { unsafe { match native.Box_new(40) { Result.Ok(owner) => { var box = move owner; const next = native.Box_value(&box) + native.Box_fixed(&box); native.Box_set_value(&mut box, next); const value = native.Box_value(&box); native.Box_release(move box); return value; } Result.Err(_) => { return 1; } } } }\n"
+    ).unwrap();
+    let executable = work
+        .0
+        .join(format!("cpp-fields{}", std::env::consts::EXE_SUFFIX));
+    let built = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .arg("build")
+        .arg(&source)
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .unwrap();
+    if String::from_utf8_lossy(&built.stderr).contains("requires libclang") {
+        assert!(!built.status.success());
+        return;
+    }
+    success(&built);
+    assert_eq!(Command::new(executable).status().unwrap().code(), Some(42));
+    support::write(&source, "cpp import native from \"box.hpp\" { demo::Box as Box; demo::Box::fixed; }\nfn main() -> i32 { unsafe { match native.Box_new(40) { Result.Ok(owner) => { var box = move owner; native.Box_set_fixed(&mut box, 2); native.Box_release(move box); return 0; } Result.Err(_) => { return 1; } } } }\n").unwrap();
+    let rejected = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .arg("check")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("Box_set_fixed"));
+    for (member, expected) in [("secret", "not public"), ("items", "scalars only")] {
+        support::write(&source, format!("cpp import native from \"box.hpp\" {{ demo::Box as Box; demo::Box::{member}; }}\nfn main() -> i32 {{ return 0; }}\n")).unwrap();
+        let rejected = Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("check")
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(!rejected.status.success());
+        assert!(
+            String::from_utf8_lossy(&rejected.stderr).contains(expected),
+            "{}",
+            String::from_utf8_lossy(&rejected.stderr)
+        );
+    }
+}
+
+#[test]
 fn builds_package_owned_cpp_source_without_a_wrapper() {
     let work = Workspace::new();
     std::fs::create_dir_all(work.0.join("src/app")).unwrap();

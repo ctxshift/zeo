@@ -69,6 +69,15 @@ pub struct Constant {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Field {
+    pub class: String,
+    pub name: String,
+    pub ty: ValueType,
+    pub readonly: bool,
+    pub location: Location,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Location {
     pub path: PathBuf,
     pub line: u32,
@@ -80,6 +89,7 @@ pub enum Declaration {
     Functions(Vec<Function>),
     Class(Class),
     Constant(Constant),
+    Field(Field),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -121,6 +131,8 @@ pub enum ClassOperation {
     Constructor(String),
     Method { class: String, name: String },
     Release(String),
+    FieldGet { class: String, name: String },
+    FieldSet { class: String, name: String },
 }
 
 pub struct ClassContext<'a> {
@@ -294,6 +306,98 @@ pub fn render_class(class: &Class, context: &ClassContext<'_>) -> Result<ClassRe
         unsafe_wrappers,
         bindings,
         needs_error: true,
+    })
+}
+
+pub fn render_field(
+    field: &Field,
+    context: &ClassContext<'_>,
+    name: &str,
+) -> Result<ClassRendered, String> {
+    let ty = zeo_type(&field.ty)?;
+    let mut source = String::new();
+    let mut symbols = BTreeMap::new();
+    let mut unsafe_wrappers = BTreeSet::new();
+    let mut bindings = Vec::new();
+    for setter in [false, true] {
+        if setter && field.readonly {
+            continue;
+        }
+        let tag = if setter { "set" } else { "get" };
+        let symbol = format!(
+            "zcpp_{}",
+            &crate::fingerprint::bytes(
+                format!(
+                    "{}\0{}\0{}\0{tag}",
+                    context.header.display(),
+                    field.class,
+                    field.name
+                )
+                .as_bytes()
+            )[..24]
+        );
+        let raw = format!("raw_{}", symbol.trim_start_matches("zcpp_"));
+        let zeo_name = if setter {
+            format!("{}_set_{name}", context.zeo_name)
+        } else {
+            format!("{}_{name}", context.zeo_name)
+        };
+        let function = Function {
+            name: zeo_name.clone(),
+            result: if setter {
+                ValueType::Void
+            } else {
+                field.ty.clone()
+            },
+            parameters: if setter {
+                vec![field.ty.clone()]
+            } else {
+                Vec::new()
+            },
+            parameter_names: if setter {
+                vec!["value".into()]
+            } else {
+                Vec::new()
+            },
+            static_method: false,
+            const_method: !setter,
+            may_throw: false,
+            location: field.location.clone(),
+        };
+        if setter {
+            source.push_str(&format!("extern C fn {raw}(self: RawPointer, value: {ty}) -> void;\npub fn {zeo_name}(self: &mut {}, value: {ty}) -> void {{ unsafe {{ {raw}((*self).raw, value); }} }}\n", context.zeo_name));
+        } else {
+            source.push_str(&format!("extern C fn {raw}(self: RawPointer) -> {ty};\npub fn {zeo_name}(self: &{}) -> {ty} {{ unsafe {{ return {raw}((*self).raw); }} }}\n", context.zeo_name));
+        }
+        symbols.insert(raw, symbol.clone());
+        unsafe_wrappers.insert(zeo_name);
+        bindings.push(Binding {
+            header: context.header.to_owned(),
+            cxx_name: format!("{}::{}", field.class, field.name),
+            link_name: symbol,
+            function,
+            include_dirs: context.include_dirs.clone(),
+            standard: context.standard.to_owned(),
+            operation: Some(if setter {
+                ClassOperation::FieldSet {
+                    class: field.class.clone(),
+                    name: field.name.clone(),
+                }
+            } else {
+                ClassOperation::FieldGet {
+                    class: field.class.clone(),
+                    name: field.name.clone(),
+                }
+            }),
+            import_digest: context.import_digest.to_owned(),
+        });
+    }
+    Ok(ClassRendered {
+        source,
+        symbols,
+        unsafe_wrappers,
+        bindings,
+        needs_error: false,
     })
 }
 
@@ -491,6 +595,18 @@ fn class_adapter(binding: &Binding, operation: &ClassOperation) -> Result<String
         ClassOperation::Release(class) => Ok(format!(
             "{prelude}static_assert(std::is_nothrow_destructible_v<{class}>);\nextern \"C\" void {symbol}(void* self) noexcept {{ delete static_cast<{class}*>(self); }}\n"
         )),
+        ClassOperation::FieldGet { class, name } => {
+            let ty = cpp_type(&binding.function.result)?;
+            Ok(format!(
+                "{prelude}extern \"C\" {ty} {symbol}(void* self) noexcept {{ return static_cast<const {class}*>(self)->{name}; }}\n"
+            ))
+        }
+        ClassOperation::FieldSet { class, name } => {
+            let ty = cpp_type(&binding.function.parameters[0])?;
+            Ok(format!(
+                "{prelude}extern \"C\" void {symbol}(void* self, {ty} value) noexcept {{ static_cast<{class}*>(self)->{name} = value; }}\n"
+            ))
+        }
     }
 }
 
@@ -1339,6 +1455,7 @@ fn selected(matches: Vec<Entity<'_>>, name: &str) -> Result<Declaration, String>
                 | EntityKind::FunctionDecl
                 | EntityKind::EnumConstantDecl
                 | EntityKind::VarDecl
+                | EntityKind::FieldDecl
         )
     }) || (kinds.contains(&EntityKind::FunctionDecl)
         && kinds.iter().any(|kind| *kind != EntityKind::FunctionDecl))
@@ -1377,6 +1494,9 @@ fn selected(matches: Vec<Entity<'_>>, name: &str) -> Result<Declaration, String>
     {
         return constant(matches[0], name).map(Declaration::Constant);
     }
+    if matches.len() == 1 && matches[0].get_kind() == EntityKind::FieldDecl {
+        return field(matches[0], name).map(Declaration::Field);
+    }
     let mut seen = std::collections::BTreeSet::new();
     let functions = matches
         .into_iter()
@@ -1393,6 +1513,38 @@ fn selected(matches: Vec<Entity<'_>>, name: &str) -> Result<Declaration, String>
     Err(format!(
         "C++ declaration '{name}' was not found or is unsupported"
     ))
+}
+
+fn field(entity: Entity<'_>, name: &str) -> Result<Field, String> {
+    if entity.get_accessibility() != Some(Accessibility::Public) {
+        return Err(format!("C++ field '{name}' is not public"));
+    }
+    if entity.get_bit_field_width().is_some() {
+        return Err(format!(
+            "C++ field '{name}' is a bitfield; only scalar fields are supported"
+        ));
+    }
+    let parent = entity
+        .get_semantic_parent()
+        .ok_or_else(|| format!("C++ field '{name}' has no class"))?;
+    let ty = entity
+        .get_type()
+        .ok_or_else(|| format!("C++ field '{name}' has no type"))?;
+    let readonly = ty.is_const_qualified();
+    let value_ty = value_type(ty).map_err(|error| format!("C++ field '{name}': {error}"))?;
+    if value_ty == ValueType::Void {
+        return Err(format!("C++ field '{name}' cannot be void"));
+    }
+    Ok(Field {
+        class: name.rsplit_once("::").map_or_else(
+            || parent.get_name().unwrap_or_default(),
+            |(class, _)| class.to_owned(),
+        ),
+        name: entity.get_name().unwrap_or_default(),
+        ty: value_ty,
+        readonly,
+        location: location(entity)?,
+    })
 }
 
 fn constant(entity: Entity<'_>, name: &str) -> Result<Constant, String> {

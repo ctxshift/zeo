@@ -179,6 +179,12 @@ provenance with vendored assets.
 Selected names are fully qualified, and a concrete template specialization
 such as `demo::Box<int>` may be selected. A class imported as `Box` exposes an
 opaque owner `Box`, `Box_new`, `Box_release`, and public methods as `Box_METHOD`.
+Public scalar fields can be selected alongside the owner:
+`cpp import native from "box.hpp" { demo::Box as Box; demo::Box::value; }`.
+This exposes `Box_value(&owner)` and `Box_set_value(&mut owner, value)`;
+`const` fields have only a getter. These raw operations require `unsafe` and
+keep C++ layout behind the generated adapter. Private fields, bitfields,
+arrays, references, and nontrivial objects are not imported.
 The generated owner cannot be copied or transferred across threads. Its calls
 require `unsafe`; a binding package can expose safe Zeo functions after
 reviewing the foreign lifetime, mutation, failure, and thread contracts.

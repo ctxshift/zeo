@@ -958,6 +958,23 @@ impl Project {
         })?;
         let declarations = inspected.declarations;
         let import_digest = inspected.identity;
+        let class_names = import
+            .selections
+            .iter()
+            .zip(&declarations)
+            .filter(|(_, declaration)| {
+                matches!(declaration, crate::cpp_import::Declaration::Class(_))
+            })
+            .map(|(selection, _)| {
+                (
+                    selection.name.text.clone(),
+                    selection.alias.as_ref().map_or_else(
+                        || selection.name.text.rsplit("::").next().unwrap().to_owned(),
+                        |alias| alias.text.clone(),
+                    ),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
         let mut generated = String::new();
         let mut symbols = BTreeMap::new();
         let mut imported_names = BTreeSet::new();
@@ -966,6 +983,48 @@ impl Project {
         let mut bindings = Vec::new();
         let mut origin_names = BTreeMap::new();
         for (selection, declaration) in import.selections.iter().zip(declarations) {
+            if let crate::cpp_import::Declaration::Field(field) = &declaration {
+                let owner = class_names.get(&field.class).ok_or_else(|| {
+                    source.diagnostic(
+                        Diagnostic::new(
+                            selection.name.offset,
+                            format!("import C++ class '{}' alongside its field", field.class),
+                        )
+                        .code("E0205"),
+                    )
+                })?;
+                let field_name = selection
+                    .alias
+                    .as_ref()
+                    .map_or(field.name.as_str(), |alias| alias.text.as_str());
+                let context = crate::cpp_import::ClassContext {
+                    header: &header,
+                    cxx_name: &field.class,
+                    zeo_name: owner,
+                    include_dirs: cpp.map_or_else(Vec::new, |settings| {
+                        settings
+                            .include_dirs
+                            .iter()
+                            .map(|directory| package_root.join(directory))
+                            .collect()
+                    }),
+                    standard: cpp.map_or("c++17", |settings| settings.language_standard.as_str()),
+                    import_digest: &import_digest,
+                };
+                let rendered = crate::cpp_import::render_field(field, &context, field_name)
+                    .map_err(|error| {
+                        source
+                            .diagnostic(Diagnostic::new(selection.name.offset, error).code("E0205"))
+                    })?;
+                generated.push_str(&rendered.source);
+                symbols.extend(rendered.symbols);
+                unsafe_wrappers.extend(rendered.unsafe_wrappers);
+                for binding in &rendered.bindings {
+                    origin_names.insert(binding.function.name.clone(), field.location.clone());
+                }
+                bindings.extend(rendered.bindings);
+                continue;
+            }
             if let crate::cpp_import::Declaration::Constant(constant) = &declaration {
                 let name = selection.alias.as_ref().map_or_else(
                     || selection.name.text.rsplit("::").next().unwrap().to_owned(),
@@ -1032,6 +1091,8 @@ impl Project {
                         crate::cpp_import::ClassOperation::Constructor(_) => "new",
                         crate::cpp_import::ClassOperation::Method { name, .. } => name,
                         crate::cpp_import::ClassOperation::Release(_) => "release",
+                        crate::cpp_import::ClassOperation::FieldGet { .. }
+                        | crate::cpp_import::ClassOperation::FieldSet { .. } => unreachable!(),
                     };
                     origin_names.insert(
                         format!("{name}_{suffix}"),
