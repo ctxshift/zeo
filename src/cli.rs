@@ -817,13 +817,46 @@ fn run() -> Result<(), diagnostics::Failure> {
         Some(crate::Scratch(directory))
     };
     if let Some(work) = &cpp_work {
+        let compiler_identity = crate::cpp_import::compiler_identity()?;
         for (index, binding) in project.cpp_bindings.iter().enumerate() {
+            let adapter = crate::cpp_import::adapter(binding)?;
+            let key = crate::fingerprint::bytes(
+                &serde_json::to_vec(&(
+                    &adapter,
+                    &binding.import_digest,
+                    &binding.standard,
+                    &binding.include_dirs,
+                    profile.optimized,
+                    &compiler_identity,
+                ))
+                .map_err(|error| error.to_string())?,
+            );
+            let stable = cache.root.join("cpp-objects").join(format!("{key}.obj"));
+            let record = cache.root.join("cpp-objects").join(format!("{key}.json"));
+            let reusable = std::fs::read(&record)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<String>(&bytes).ok())
+                .is_some_and(|digest| {
+                    crate::fingerprint::file(&stable).ok().as_deref() == Some(digest.as_str())
+                });
+            if reusable {
+                crate::metrics::count("cpp_adapter_objects_reused", 1);
+                link_inputs.push(stable);
+                continue;
+            }
             let source = work.0.join(format!("adapter-{index}.cpp"));
             let object = work.0.join(format!("adapter-{index}.obj"));
-            std::fs::write(&source, crate::cpp_import::adapter(binding)?)
-                .map_err(|error| error.to_string())?;
+            std::fs::write(&source, adapter).map_err(|error| error.to_string())?;
             crate::cpp_import::compile_adapter(&source, &object, binding, profile.optimized)?;
-            link_inputs.push(object);
+            let bytes = std::fs::read(&object).map_err(|error| error.to_string())?;
+            crate::cache::publish(&stable, &bytes)?;
+            crate::cache::publish(
+                &record,
+                &serde_json::to_vec(&crate::fingerprint::bytes(&bytes))
+                    .map_err(|error| error.to_string())?,
+            )?;
+            crate::metrics::count("cpp_adapter_objects_compiled", 1);
+            link_inputs.push(stable);
         }
         for (index, source) in cpp_sources.iter().enumerate() {
             let object = work.0.join(format!("source-{index}.obj"));

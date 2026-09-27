@@ -89,6 +89,11 @@ struct InspectionPayload {
     declarations: Vec<Declaration>,
 }
 
+pub struct CachedDeclarations {
+    pub declarations: Vec<Declaration>,
+    pub identity: String,
+}
+
 #[derive(Clone)]
 pub struct Binding {
     pub header: PathBuf,
@@ -98,6 +103,7 @@ pub struct Binding {
     pub include_dirs: Vec<PathBuf>,
     pub standard: String,
     pub operation: Option<ClassOperation>,
+    pub import_digest: String,
 }
 
 #[derive(Clone)]
@@ -113,6 +119,7 @@ pub struct ClassContext<'a> {
     pub zeo_name: &'a str,
     pub include_dirs: Vec<PathBuf>,
     pub standard: &'a str,
+    pub import_digest: &'a str,
 }
 
 pub struct ClassRendered {
@@ -150,6 +157,7 @@ pub fn render_class(class: &Class, context: &ClassContext<'_>) -> Result<ClassRe
             include_dirs: context.include_dirs.clone(),
             standard: context.standard.to_owned(),
             operation: Some(operation),
+            import_digest: context.import_digest.to_owned(),
         };
         bindings.push(binding);
         symbol
@@ -479,6 +487,70 @@ pub fn compile_adapter(
     .map_err(|error| format!("{}: {error}", binding.header.display()))
 }
 
+pub fn compiler_identity() -> Result<String, String> {
+    #[cfg(windows)]
+    let environment = crate::toolchain_env::msvc()?;
+    let compiler = std::env::var_os("CXX").unwrap_or_else(|| {
+        #[cfg(windows)]
+        {
+            environment.compiler.clone().into_os_string()
+        }
+        #[cfg(not(windows))]
+        {
+            "c++".into()
+        }
+    });
+    let path = PathBuf::from(&compiler);
+    let resolved = if path.is_file() {
+        std::path::absolute(&path).map_err(|error| error.to_string())?
+    } else {
+        #[cfg(windows)]
+        let search = environment.value("PATH").unwrap_or_default();
+        #[cfg(not(windows))]
+        let search = std::env::var_os("PATH").unwrap_or_default();
+        std::env::split_paths(&search)
+            .flat_map(|directory| {
+                #[cfg(windows)]
+                {
+                    vec![
+                        directory.join(&compiler),
+                        directory.join(format!("{}.exe", path.display())),
+                    ]
+                }
+                #[cfg(not(windows))]
+                {
+                    vec![directory.join(&compiler)]
+                }
+            })
+            .find(|candidate| candidate.is_file())
+            .ok_or_else(|| format!("C++ compiler '{}' was not found", path.display()))?
+    };
+    let compiler_digest = crate::fingerprint::file(&resolved).map_err(|error| error.to_string())?;
+    #[cfg(windows)]
+    let environment_digest = crate::fingerprint::bytes(
+        &serde_json::to_vec(&environment).map_err(|error| error.to_string())?,
+    );
+    #[cfg(not(windows))]
+    let environment_digest = crate::fingerprint::bytes(
+        &serde_json::to_vec(&(
+            std::env::var_os("CPATH").map(|value| value.to_string_lossy().into_owned()),
+            std::env::var_os("CPLUS_INCLUDE_PATH")
+                .map(|value| value.to_string_lossy().into_owned()),
+            std::env::var_os("LIBRARY_PATH").map(|value| value.to_string_lossy().into_owned()),
+        ))
+        .map_err(|error| error.to_string())?,
+    );
+    Ok(crate::fingerprint::bytes(
+        &serde_json::to_vec(&(
+            resolved,
+            compiler_digest,
+            environment_digest,
+            std::env::var_os("PATH").map(|value| value.to_string_lossy().into_owned()),
+        ))
+        .map_err(|error| error.to_string())?,
+    ))
+}
+
 pub fn compile_source(
     source: &Path,
     object: &Path,
@@ -612,7 +684,7 @@ pub fn inspect_cached(
     selections: &[String],
     arguments: &[String],
     cache_root: &Path,
-) -> Result<Vec<Declaration>, String> {
+) -> Result<CachedDeclarations, String> {
     let key = crate::fingerprint::bytes(
         &serde_json::to_vec(&(
             header,
@@ -636,7 +708,10 @@ pub fn inspect_cached(
             .all(|(path, digest)| crate::fingerprint::file(path).ok().as_deref() == Some(digest))
     {
         crate::metrics::count("cpp_import_cache_hits", 1);
-        return Ok(payload.declarations);
+        return Ok(CachedDeclarations {
+            declarations: payload.declarations,
+            identity: cached.digest,
+        });
     }
     crate::metrics::count("cpp_import_cache_misses", 1);
     let (declarations, dependencies, importer) =
@@ -665,7 +740,10 @@ pub fn inspect_cached(
         &path,
         &serde_json::to_vec(&saved).map_err(|error| error.to_string())?,
     )?;
-    Ok(declarations)
+    Ok(CachedDeclarations {
+        declarations,
+        identity: saved.digest,
+    })
 }
 
 fn inspect_dependencies(
@@ -1233,9 +1311,11 @@ mod tests {
         }
         let first = first.unwrap();
         assert!(
-            matches!(&first[0], Declaration::Functions(functions) if functions[0].result == ValueType::Signed(32))
+            matches!(&first.declarations[0], Declaration::Functions(functions) if functions[0].result == ValueType::Signed(32))
         );
-        assert_eq!(inspect_cached(&header, &names, &[], &cache).unwrap(), first);
+        let reused = inspect_cached(&header, &names, &[], &cache).unwrap();
+        assert_eq!(reused.declarations, first.declarations);
+        assert_eq!(reused.identity, first.identity);
         let path = std::fs::read_dir(&cache)
             .unwrap()
             .next()
@@ -1253,12 +1333,14 @@ mod tests {
         .unwrap();
         let changed = inspect_cached(&header, &names, &[], &cache).unwrap();
         assert!(
-            matches!(&changed[0], Declaration::Functions(functions) if functions[0].result == ValueType::Signed(64))
+            matches!(&changed.declarations[0], Declaration::Functions(functions) if functions[0].result == ValueType::Signed(64))
         );
         std::fs::write(&path, b"corrupt").unwrap();
         assert_eq!(
-            inspect_cached(&header, &names, &[], &cache).unwrap(),
-            changed
+            inspect_cached(&header, &names, &[], &cache)
+                .unwrap()
+                .declarations,
+            changed.declarations
         );
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -442,11 +442,14 @@ fn reuses_cpp_declarations_after_a_zeo_body_edit() {
     }
     success(&first);
     assert_eq!(counts(&first)["cpp_import_cache_misses"], 1);
+    assert_eq!(counts(&first)["cpp_adapter_objects_compiled"], 1);
     support::write(&source, "cpp import math from \"math.hpp\" { demo::answer; }\nfn main() -> i32 { unsafe { return math.answer() + 1; } }\n").unwrap();
     let second = build();
     success(&second);
     assert_eq!(counts(&second)["cpp_import_cache_hits"], 1);
     assert!(counts(&second)["cpp_import_cache_misses"].is_null());
+    assert_eq!(counts(&second)["cpp_adapter_objects_reused"], 1);
+    assert!(counts(&second)["cpp_adapter_objects_compiled"].is_null());
     support::write(
         &header,
         "namespace demo { int answer() noexcept { return 41; } }\n",
@@ -455,6 +458,17 @@ fn reuses_cpp_declarations_after_a_zeo_body_edit() {
     let third = build();
     success(&third);
     assert_eq!(counts(&third)["cpp_import_cache_misses"], 1);
+    assert_eq!(counts(&third)["cpp_adapter_objects_compiled"], 1);
+    let objects = work.0.join(".zeo-cache/cpp-objects");
+    for entry in std::fs::read_dir(objects).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|extension| extension == "obj") {
+            std::fs::write(path, b"corrupt").unwrap();
+        }
+    }
+    let fourth = build();
+    success(&fourth);
+    assert_eq!(counts(&fourth)["cpp_adapter_objects_compiled"], 1);
 }
 
 #[test]

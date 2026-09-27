@@ -930,10 +930,15 @@ impl Project {
             .iter()
             .map(|selection| selection.name.text.clone())
             .collect::<Vec<_>>();
-        let declarations = if let Some(cpp_cache) = cpp_cache {
+        let inspected = if let Some(cpp_cache) = cpp_cache {
             crate::cpp_import::inspect_cached(&header, &names, &args, cpp_cache)
         } else {
-            crate::cpp_import::inspect(&header, &names, &args)
+            crate::cpp_import::inspect(&header, &names, &args).map(|declarations| {
+                crate::cpp_import::CachedDeclarations {
+                    declarations,
+                    identity: String::new(),
+                }
+            })
         }
         .map_err(|error| {
             source.diagnostic(
@@ -941,6 +946,8 @@ impl Project {
                     .code("E0205"),
             )
         })?;
+        let declarations = inspected.declarations;
+        let import_digest = inspected.identity;
         let mut generated = String::new();
         let mut symbols = BTreeMap::new();
         let mut imported_names = BTreeSet::new();
@@ -968,6 +975,7 @@ impl Project {
                             .collect()
                     }),
                     standard: cpp.map_or("c++17", |settings| settings.language_standard.as_str()),
+                    import_digest: &import_digest,
                 };
                 let rendered =
                     crate::cpp_import::render_class(&class, &context).map_err(|error| {
@@ -1089,6 +1097,7 @@ impl Project {
                     |settings| settings.language_standard.clone(),
                 ),
                 operation: None,
+                import_digest: import_digest.clone(),
             });
         }
         let (mut unit, errors) = syntax::parse_recover(&generated);
