@@ -368,6 +368,126 @@ fn imported_cpp_method_shows_header_parameter_names() {
                     .contains("amount: i32")),
         "{completion}"
     );
+    let incomplete = source.replacen("return counter.add", "counter.; return counter.add", 1);
+    client.notify(
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":incomplete}]}),
+    );
+    let _ = client.diagnostics(&uri, 2);
+    let column = incomplete
+        .lines()
+        .nth(1)
+        .unwrap()
+        .find("counter.;")
+        .unwrap()
+        + "counter.".len();
+    let completion = client.request(
+        "textDocument/completion",
+        json!({"textDocument":{"uri":uri},"position":{"line":1,"character":column}}),
+    );
+    let items = completion["result"]["items"].as_array().unwrap();
+    for name in ["Counter", "CppError", "destroy", "add", "updateEstimate"] {
+        assert!(
+            items.iter().any(|item| item["label"] == name),
+            "missing {name}: {completion}"
+        );
+    }
+    assert!(
+        !items
+            .iter()
+            .any(|item| item["label"] == "value" || item["label"] == "Result"),
+        "{completion}"
+    );
+    let incomplete = source.replacen(
+        "defer counter.destroy",
+        "counter.\n defer counter.destroy",
+        1,
+    );
+    client.notify(
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri,"version":3},"contentChanges":[{"text":incomplete}]}),
+    );
+    let _ = client.diagnostics(&uri, 3);
+    let column = incomplete
+        .lines()
+        .nth(1)
+        .unwrap()
+        .rfind("counter.")
+        .unwrap()
+        + "counter.".len();
+    let completion = client.request(
+        "textDocument/completion",
+        json!({"textDocument":{"uri":uri},"position":{"line":1,"character":column}}),
+    );
+    let items = completion["result"]["items"].as_array().unwrap();
+    for name in ["Counter", "CppError", "destroy", "add", "updateEstimate"] {
+        assert!(
+            items.iter().any(|item| item["label"] == name),
+            "missing {name}: {completion}"
+        );
+    }
+    let incomplete = source.replacen(
+        "defer counter.destroy",
+        "counter.CppError.\n defer counter.destroy",
+        1,
+    );
+    client.notify(
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri,"version":4},"contentChanges":[{"text":incomplete}]}),
+    );
+    let _ = client.diagnostics(&uri, 4);
+    let column = incomplete
+        .lines()
+        .nth(1)
+        .unwrap()
+        .rfind("counter.CppError.")
+        .unwrap()
+        + "counter.CppError.".len();
+    let completion = client.request(
+        "textDocument/completion",
+        json!({"textDocument":{"uri":uri},"position":{"line":1,"character":column}}),
+    );
+    let items = completion["result"]["items"].as_array().unwrap();
+    for name in ["AllocationFailure", "StandardException", "UnknownException"] {
+        assert!(
+            items.iter().any(|item| item["label"] == name),
+            "missing {name}: {completion}"
+        );
+    }
+    assert!(
+        !items
+            .iter()
+            .any(|item| item["label"] == "Counter" || item["label"] == "destroy"),
+        "{completion}"
+    );
+    let incomplete = source.replacen(
+        "Result.Err(_) => { return 1; }",
+        "Result.Err(error) => { match error { counter.CppError.\n } return 1; }",
+        1,
+    );
+    client.notify(
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri,"version":5},"contentChanges":[{"text":incomplete}]}),
+    );
+    let _ = client.diagnostics(&uri, 5);
+    let column = incomplete
+        .lines()
+        .nth(1)
+        .unwrap()
+        .rfind("counter.CppError.")
+        .unwrap()
+        + "counter.CppError.".len();
+    let completion = client.request(
+        "textDocument/completion",
+        json!({"textDocument":{"uri":uri},"position":{"line":1,"character":column}}),
+    );
+    let items = completion["result"]["items"].as_array().unwrap();
+    for name in ["AllocationFailure", "StandardException", "UnknownException"] {
+        assert!(
+            items.iter().any(|item| item["label"] == name),
+            "missing {name}: {completion}"
+        );
+    }
     client.shutdown();
 }
 

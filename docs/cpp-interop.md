@@ -205,7 +205,24 @@ Imported signatures preserve usable parameter names from the header in hover
 and completion; unnamed or invalid names receive unique `pN`-style fallbacks.
 Possible C++ exceptions become `Result<_, CppError>` with allocation failure,
 standard exception, and unknown exception cases. A verified `noexcept` method
-returns its value directly. Use release on every successful owner path.
+returns its value directly. `CppError` is an enum, so match its variants rather
+than reading fields:
+
+```zeo
+Result.Err(error) => {
+    match error {
+        kalman.CppError.AllocationFailure => { return 1; }
+        kalman.CppError.StandardException => { return 2; }
+        kalman.CppError.UnknownException => { return 3; }
+    }
+}
+```
+
+`AllocationFailure` catches `std::bad_alloc`, `StandardException` catches
+other `std::exception` values, and `UnknownException` catches anything else.
+The adapter does not copy `what()` or retain the native exception, so these
+variants identify the category rather than a detailed cause. Call `destroy`
+on every successful owner path.
 
 The current importer accepts scalar parameters and results, selected free
 functions, nonvirtual class methods, constructors, concrete templates, and

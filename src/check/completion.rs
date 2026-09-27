@@ -37,6 +37,24 @@ impl Checker<'_> {
             }
         };
         if let Some(prefix) = prefix {
+            let enum_name = Token {
+                text: prefix.into(),
+                offset: token.offset,
+                end: token.offset + prefix.len(),
+            };
+            if let Ok(ty) = self.types.named(self.project, self.file, &enum_name)
+                && let Ok(variants) = self.types.variants(ty, &enum_name)
+            {
+                for variant in variants {
+                    add(
+                        variant.name.clone(),
+                        format!("{prefix}.{}", variant.name),
+                        SymbolKind::Enumeration,
+                    );
+                }
+                index.lock().unwrap().completions.extend(items);
+                return;
+            }
             let components = prefix.split('.').count();
             let receiver = syntax::Expression {
                 kind: E::Name,

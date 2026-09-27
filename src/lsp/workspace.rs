@@ -382,21 +382,46 @@ impl Workspace {
             Vec::new()
         };
         let mut probe = self.clone();
-        probe
-            .buffers
-            .get_mut(uri)
-            .unwrap()
-            .text
-            .replace_range(start..end, "_zeo_editor_completion");
-        let results = if original.iter().any(|(_, analysis)| {
+        let line_end_member = start > 0
+            && buffer.text.as_bytes()[start - 1] == b'.'
+            && matches!(buffer.text.as_bytes().get(end), None | Some(b'\r' | b'\n'));
+        probe.buffers.get_mut(uri).unwrap().text.replace_range(
+            start..end,
+            if line_end_member {
+                "_zeo_editor_completion;"
+            } else {
+                "_zeo_editor_completion"
+            },
+        );
+        let mut results = if original.iter().any(|(_, analysis)| {
             analysis
                 .completions()
                 .any(|item| item.label.starts_with(prefix))
         }) {
             original
         } else {
-            probe.analyze_at(cancel, Some((&buffer.path, start))).0
+            probe
+                .analyze_at(cancel.clone(), Some((&buffer.path, start)))
+                .0
         };
+        if line_end_member
+            && !results.iter().any(|(_, analysis)| {
+                analysis
+                    .completions()
+                    .any(|item| item.label.starts_with(prefix))
+            })
+        {
+            let mut pattern_probe = self.clone();
+            pattern_probe
+                .buffers
+                .get_mut(uri)
+                .unwrap()
+                .text
+                .replace_range(start..end, "_zeo_editor_completion => {}");
+            results = pattern_probe
+                .analyze_at(cancel, Some((&buffer.path, start)))
+                .0;
+        }
         let mut items = std::collections::BTreeMap::new();
         for (_, analysis) in results {
             for completion in analysis

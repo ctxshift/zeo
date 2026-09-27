@@ -212,6 +212,10 @@ impl<'a> Checker<'a> {
                         self.pinned_bindings.extend(self.bindings_for_names(&self.live_names));
                         self.flow = before.clone();
                         self.scopes.push(HashMap::new());
+                        self.complete_expression(&syntax::Expression {
+                            token: arm.name.clone(),
+                            kind: E::Name,
+                        });
                         let (tag, payload) = if arm.name.text == "_" { (None, None) }
                         else {
                             let (ty, tag, variant) = self.types.variant(self.project, self.file, &arm.name, Some(checked.ty))?

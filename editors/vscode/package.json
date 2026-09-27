@@ -26,6 +26,11 @@
     "dist/server/**"
   ],
   "contributes": {
+    "configurationDefaults": {
+      "[zeo]": {
+        "editor.wordBasedSuggestions": "off"
+      }
+    },
     "languages": [
       {
         "id": "zeo",
