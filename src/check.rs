@@ -1744,7 +1744,7 @@ impl Checker<'_> {
                 && crate::aggregate::Types::builtin_generic(self.project, self.file, "task")
                 && !self.intrinsic_shadowed("task", &callee.token)
             {
-                return self.task_operation(operation, arguments, &callee.token);
+                return self.task_operation(operation, arguments, &callee.token, expected);
             }
 
             if let Some(function) = callee.token.text.strip_prefix("$closure.") {

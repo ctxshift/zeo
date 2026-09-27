@@ -420,7 +420,12 @@ impl Expansion {
                     rewrite::ty(&mut expression, parent, &self.project, file);
                     let ty = self.types.resolve(&self.project, file, &expression)?;
                     if ty == Type::Void
-                        || self.types.carries_borrow(ty)
+                        || (self.types.carries_borrow(ty)
+                            && !(bounds.iter().any(|bound| bound.text == "AsyncTask")
+                                && matches!(
+                                    self.types.task(ty),
+                                    Some((crate::tasks::Kind::Value, _))
+                                )))
                         || self.types.contains_result(ty)
                     {
                         return Err(Diagnostic::new(
@@ -436,6 +441,23 @@ impl Expansion {
                             .insert(name.text.clone(), (owner, name.clone()));
                     }
                     for bound in bounds {
+                        if bound.text == "AsyncTask" {
+                            let Some((crate::tasks::Kind::Value, task)) = self.types.task(ty)
+                            else {
+                                return Err(Diagnostic::new(
+                                    callee.offset,
+                                    "AsyncTask requires an unstarted task type",
+                                ));
+                            };
+                            env.types.insert(
+                                format!("{}.Output", name.text),
+                                TypeExpr {
+                                    token: bound.clone(),
+                                    kind: TypeKind::Resolved(task.result),
+                                },
+                            );
+                            continue;
+                        }
                         let interface = self.interface(owner, bound)?;
                         if self.abstract_mode && parent.bounds.contains(&(ty, interface)) {
                             env.bounds.push((ty, interface));

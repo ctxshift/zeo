@@ -101,6 +101,8 @@ pub struct Types {
     pub(crate) resolving_closures: Vec<String>,
     #[serde(skip)]
     pub(crate) resolving_tasks: Vec<String>,
+    #[serde(skip)]
+    pub(crate) abstract_tasks: std::collections::BTreeMap<Key, crate::tasks::Task>,
 }
 
 #[derive(Clone, Copy)]

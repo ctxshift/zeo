@@ -1147,10 +1147,10 @@ impl Parser {
                 self.expect(",")?;
             }
         }
-        if asynchronous && (requirement || !generics.is_empty()) {
+        if asynchronous && requirement {
             return Err(Diagnostic::new(
                 name.offset,
-                "async functions currently require concrete standalone signatures",
+                "async interface requirements and foreign imports are not supported",
             ));
         }
         self.expect("(")?;

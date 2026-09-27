@@ -173,7 +173,55 @@ impl Checker<'_> {
         name: &str,
         arguments: &[syntax::Expression],
         token: &Token,
+        expected: Option<Type>,
     ) -> Result<Expression> {
+        if name == "create" {
+            let ty = expected.ok_or_else(|| {
+                Diagnostic::new(token.offset, "task.create needs an expected Task type")
+            })?;
+            let Some((Kind::Value, task)) = self.types.task(ty) else {
+                return Err(Diagnostic::new(
+                    token.offset,
+                    "task.create needs an expected unstarted Task type",
+                ));
+            };
+            let task = task.clone();
+            let abstract_task = task.function.starts_with("$abstract_task_");
+            if !abstract_task && arguments.len() != task.parameters.len() {
+                return Err(Diagnostic::new(
+                    token.offset,
+                    format!(
+                        "task.create expects {} root arguments, found {}",
+                        task.parameters.len(),
+                        arguments.len()
+                    ),
+                ));
+            }
+            let mut checked = Vec::new();
+            for (index, argument) in arguments.iter().enumerate() {
+                let expected = (!abstract_task).then(|| task.parameters[index]);
+                let value = self.expression_with(argument, expected)?;
+                if let Some(expected) = expected {
+                    self.require(value.ty, expected, argument.span())?;
+                }
+                checked.push(value);
+            }
+            let id = if abstract_task {
+                0
+            } else {
+                self.project
+                    .sources
+                    .iter()
+                    .flat_map(|source| {
+                        source.unit.functions.iter().map(move |function| {
+                            format!("{}::{}", source.logical, function.name.text)
+                        })
+                    })
+                    .position(|identity| identity == task.function)
+                    .ok_or_else(|| Diagnostic::new(token.offset, "task function is unavailable"))?
+            };
+            return self.task_value(ty, id, checked);
+        }
         if self.in_deferred && matches!(name, "run" | "poll" | "start") {
             return Err(Diagnostic::new(
                 token.offset,
@@ -189,6 +237,35 @@ impl Checker<'_> {
         }
         if name == "storage" {
             let ty = self.task_storage_type(&arguments[0], token, Kind::Storage, "task.storage")?;
+            return Ok(Expression {
+                ty,
+                kind: ExpressionKind::Task(Op::Storage, vec![]),
+            });
+        }
+        if name == "storage_for" {
+            if !matches!(
+                &arguments[0].kind,
+                E::Borrow { inner, mutable: false } if matches!(inner.kind, E::Name)
+            ) {
+                return Err(Diagnostic::new(
+                    token.offset,
+                    "task.storage_for requires &name of an unstarted task",
+                ));
+            }
+            let value = self.expression(&arguments[0])?;
+            let Some((task_type, false)) = self.types.reference_parts(value.ty) else {
+                return Err(Diagnostic::new(
+                    token.offset,
+                    "task.storage_for requires a shared task reference",
+                ));
+            };
+            let Some((Kind::Value, task)) = self.types.task(task_type) else {
+                return Err(Diagnostic::new(
+                    token.offset,
+                    "task.storage_for requires an unstarted task",
+                ));
+            };
+            let ty = self.types.task_kind(Kind::Storage, task.clone());
             return Ok(Expression {
                 ty,
                 kind: ExpressionKind::Task(Op::Storage, vec![]),
@@ -213,7 +290,16 @@ impl Checker<'_> {
                 let task = task.clone();
                 let expected = self.types.task_kind(Kind::Value, task.clone());
                 let value = self.expression_with(&arguments[1], Some(expected))?;
-                self.require(value.ty, expected, arguments[1].span())?;
+                let abstract_value = matches!(value.ty, Type::Aggregate(key) if self.types.abstract_tasks.contains_key(&key));
+                if !abstract_value {
+                    self.require(value.ty, expected, arguments[1].span())?;
+                } else if !matches!(self.types.task(value.ty), Some((Kind::Value, candidate)) if candidate.function == task.function)
+                {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        "task storage does not match the abstract task",
+                    ));
+                }
                 values.push(value);
                 (Op::Start, self.types.task_kind(Kind::Running, task))
             }

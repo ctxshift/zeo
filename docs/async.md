@@ -4,16 +4,18 @@
 The application supplies storage and chooses when to poll or run it:
 
 ```zeo
+use std;
+
 async fn answer(base: i32) -> i32 {
-    await task.suspend();
+    await std.task.suspend();
     return base + 2;
 }
 fn main() -> i32 {
     const pending = answer(40);
     const moved = move pending;
-    var storage = task.storage(answer);
-    const running = task.start(&mut storage, move moved);
-    return task.run(move running);
+    var storage = std.task.storage(answer);
+    const running = std.task.start(&mut storage, move moved);
+    return std.task.run(move running);
 }
 ```
 
@@ -25,6 +27,31 @@ until completion, consumes the handle, and returns the result. There is no globa
 scheduler, automatic worker thread, implicit allocation, or fairness promise.
 Applications can select their own polling loop. A noncooperating operation may
 block that loop.
+
+Generic async functions specialize at concrete calls. A generic task driver
+uses the built-in `AsyncTask` bound and its `T.Output` type. `task.storage_for`
+derives caller-owned storage from `&name` of an unstarted task. When a driver
+must create the task after opening borrowed state, `task.create` takes an
+explicit expected `Task<function>` type and the function's arguments:
+
+```zeo
+fn drive<T: AsyncTask>() -> T.Output {
+    const state = open_state();
+    const pending: T = std.task.create(&state);
+    var storage = std.task.storage_for(&pending);
+    const running = std.task.start(&mut storage, move pending);
+    const output = std.task.run(move running);
+    close_state(move state);
+    return move output;
+}
+```
+
+The compiler checks the concrete root's arguments and result at each
+specialization. A task type argument such as `Task<root>` preserves the root's
+frame layout and borrow lifetime; no task boxing or runtime dispatch occurs.
+The `open_state` and `close_state` calls above stand for the caller's resource
+operations. Hosted commands can use `std.reactor.run` or `run_with` to own this
+sequence, including reactor wakeups and close reporting.
 
 Within an async body, `await task.suspend()` yields once to its poll caller.
 `await child(arguments)` runs a child in storage embedded in the parent's frame.

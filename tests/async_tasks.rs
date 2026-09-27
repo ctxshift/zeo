@@ -75,6 +75,108 @@ fn suspends_and_resumes_in_stable_caller_storage() {
     assert!(!c.contains("malloc("));
 }
 #[test]
+fn specializes_generic_async_tasks_with_inferred_storage() {
+    Workspace::new().run(
+        r#"
+use std;
+async fn identity<T>(value: T) -> T {
+    await std.task.suspend();
+    return move value;
+}
+fn main() -> i32 {
+    const pending = identity::<i32>(42);
+    var storage = std.task.storage_for(&pending);
+    const running = std.task.start(&mut storage, move pending);
+    return std.task.run(move running);
+}
+"#,
+    );
+}
+#[test]
+fn specializes_typed_task_driver() {
+    Workspace::new().run(
+        r#"
+use std;
+async fn answer() -> i32 {
+    await std.task.suspend();
+    return 42;
+}
+async fn flag() -> bool {
+    await std.task.suspend();
+    return true;
+}
+async fn borrowed(value: &i32) -> i32 {
+    await std.task.suspend();
+    return *value;
+}
+fn drive<T: AsyncTask>(pending: T) -> T.Output {
+    var storage = std.task.storage_for(&pending);
+    const running = std.task.start(&mut storage, move pending);
+    return std.task.run(move running);
+}
+fn main() -> i32 {
+    if !drive::<Task<flag>>(flag()) {
+        return 1;
+    }
+    const value = 40;
+    return drive::<Task<answer>>(answer()) - 40 + drive::<Task<borrowed>>(borrowed(&value));
+}
+"#,
+    );
+}
+#[test]
+fn generic_driver_creates_root_after_opening_borrowed_state() {
+    Workspace::new().run(
+        r#"
+use std;
+resource struct Loop { value: i32 }
+async fn root(loop: &Loop) -> i32 {
+    await std.task.suspend();
+    return (*loop).value;
+}
+fn drive<T: AsyncTask>() -> T.Output {
+    const loop = new Loop { value: 42 };
+    const pending: T = std.task.create(&loop);
+    var storage = std.task.storage_for(&pending);
+    const running = std.task.start(&mut storage, move pending);
+    const result = std.task.run(move running);
+    unsafe { std.ownership.assume_released(move loop); }
+    return move result;
+}
+fn main() -> i32 { return drive::<Task<root>>(); }
+"#,
+    );
+}
+#[test]
+fn rejects_invalid_generic_task_construction() {
+    for (source, message) in [
+        (
+            "use std; fn drive<T:AsyncTask>(pending:T)->T.Output{var slot=std.task.storage_for(&pending);const running=std.task.start(&mut slot,move pending);return std.task.run(move running);} fn main()->i32{return drive::<i32>(42);}",
+            "AsyncTask requires an unstarted task type",
+        ),
+        (
+            "use std; async fn root()->i32{return 42;} fn main()->i32{const pending=std.task.create();return 42;}",
+            "task.create needs an expected Task type",
+        ),
+        (
+            "use std; async fn root(value:i32)->i32{return value;} fn main()->i32{const pending:Task<root> = std.task.create();var slot=std.task.storage_for(&pending);return std.task.run(std.task.start(&mut slot,move pending));}",
+            "task.create expects 1 root arguments",
+        ),
+        (
+            "use std; async fn root()->i32{return 42;} fn main()->i32{var slot=std.task.storage_for(&root());return 42;}",
+            "task.storage_for requires &name",
+        ),
+    ] {
+        let output = Workspace::new().command(source, false);
+        assert!(!output.status.success(), "{source}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(message),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+#[test]
 fn rejects_running_frame_moves_reclamation_and_leaks() {
     let prefix = "async fn work(value:i32)->i32{await std.task.suspend();return value;}";
     let cases = [

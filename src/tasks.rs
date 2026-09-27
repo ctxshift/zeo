@@ -46,6 +46,10 @@ impl Types {
             && let Shape::Task { kind, task } = self.get(key)
         {
             Some((*kind, task))
+        } else if let Type::Aggregate(key) = ty {
+            self.abstract_tasks
+                .get(&key)
+                .map(|task| (Kind::Value, task))
         } else {
             None
         }

@@ -57,6 +57,29 @@ impl Expansion {
                                     .insert(name.text.clone(), (*file, name.clone()));
                             }
                             for bound in bounds {
+                                if bound.text == "AsyncTask" {
+                                    let output = abstracted.opaque(
+                                        *file,
+                                        name,
+                                        &format!("template_{id}_{}.Output", name.text),
+                                    )?;
+                                    let TypeKind::Resolved(result) = output.kind else {
+                                        unreachable!()
+                                    };
+                                    let Type::Aggregate(task_key) = ty else {
+                                        unreachable!()
+                                    };
+                                    abstracted.types.abstract_tasks.insert(
+                                        task_key,
+                                        crate::tasks::Task {
+                                            function: format!("$abstract_task_{id}_{}", name.text),
+                                            parameters: Vec::new(),
+                                            result,
+                                        },
+                                    );
+                                    env.types.insert(format!("{}.Output", name.text), output);
+                                    continue;
+                                }
                                 let interface = abstracted.interface(*file, bound)?;
                                 env.bounds.push((ty, interface));
                                 let contract = abstracted.abstract_contract(
