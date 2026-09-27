@@ -1,7 +1,8 @@
 //! Optional C++ declaration inspection. No libclang is loaded for C-only builds.
 
 use clang::{
-    Accessibility, Clang, Entity, EntityKind, ExceptionSpecification, Index, Type, TypeKind,
+    Accessibility, Clang, Entity, EntityKind, ExceptionSpecification, Index, TemplateArgument,
+    Type, TypeKind, Unsaved,
 };
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -351,20 +352,78 @@ pub fn inspect(
     }
     selections
         .iter()
-        .map(|selection| select(unit.get_entity(), selection))
+        .map(|selection| {
+            let found = select(unit.get_entity(), selection);
+            if found.is_ok() || !selection.contains('<') {
+                return found;
+            }
+            let Some(file_name) = header.file_name().and_then(|name| name.to_str()) else {
+                return found;
+            };
+            if file_name.contains('"') {
+                return found;
+            }
+            let probe = header.with_extension("zeo-cpp-probe.cpp");
+            let contents =
+                format!("#include \"{file_name}\"\nauto zeo_cpp_probe = &{selection};\n");
+            let unsaved = [Unsaved::new(&probe, contents)];
+            let mut parser = index.parser(&probe);
+            if let Ok(instantiated) = parser.arguments(&args).unsaved(&unsaved).parse()
+                && !instantiated.get_diagnostics().iter().any(|diagnostic| {
+                    matches!(
+                        diagnostic.get_severity(),
+                        clang::diagnostic::Severity::Error | clang::diagnostic::Severity::Fatal
+                    )
+                })
+                && let Some(reference) = probe_reference(instantiated.get_entity())
+            {
+                return function(reference, selection)
+                    .map(|function| Declaration::Functions(vec![function]));
+            }
+            found
+        })
         .collect()
+}
+
+fn probe_reference(root: Entity<'_>) -> Option<Entity<'_>> {
+    let mut pending = root
+        .get_children()
+        .into_iter()
+        .find(|entity| entity.get_name().as_deref() == Some("zeo_cpp_probe"))?
+        .get_children();
+    while let Some(entity) = pending.pop() {
+        if entity.get_kind() == EntityKind::DeclRefExpr
+            && let Some(reference) = entity.get_reference()
+            && reference.get_kind() == EntityKind::FunctionDecl
+        {
+            return Some(reference);
+        }
+        pending.extend(entity.get_children());
+    }
+    None
 }
 
 fn select(root: Entity<'_>, selection: &str) -> Result<Declaration, String> {
     let mut parents = vec![root];
-    let mut segments = selection.split("::").peekable();
-    while let Some(segment) = segments.next() {
+    let segments = split_top_level(selection, "::")?;
+    for (index, segment) in segments.iter().enumerate() {
+        let (base, arguments) = template_id(segment)?;
         let matches = parents
             .into_iter()
             .flat_map(|parent| parent.get_children())
-            .filter(|child| child.get_name().as_deref() == Some(segment))
+            .filter(|child| child.get_name().as_deref() == Some(base))
+            .flat_map(|child| {
+                if let Some(arguments) = &arguments {
+                    std::iter::once(child)
+                        .chain(child.get_children())
+                        .filter(|entity| template_matches(*entity, arguments))
+                        .collect::<Vec<_>>()
+                } else {
+                    vec![child]
+                }
+            })
             .collect::<Vec<_>>();
-        if segments.peek().is_none() {
+        if index + 1 == segments.len() {
             return selected(matches, selection);
         }
         parents = matches
@@ -378,6 +437,75 @@ fn select(root: Entity<'_>, selection: &str) -> Result<Declaration, String> {
             .collect();
     }
     Err("C++ selection must not be empty".into())
+}
+
+fn split_top_level<'a>(text: &'a str, separator: &str) -> Result<Vec<&'a str>, String> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut depth = 0;
+    let mut index = 0;
+    while index < text.len() {
+        match text.as_bytes()[index] {
+            b'<' => depth += 1,
+            b'>' if depth == 0 => return Err(format!("unbalanced C++ template name '{text}'")),
+            b'>' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 && text.as_bytes()[index..].starts_with(separator.as_bytes()) {
+            parts.push(&text[start..index]);
+            index += separator.len();
+            start = index;
+            continue;
+        }
+        index += 1;
+    }
+    if depth != 0 {
+        return Err(format!("unbalanced C++ template name '{text}'"));
+    }
+    parts.push(&text[start..]);
+    if parts.iter().any(|part| part.is_empty()) {
+        return Err(format!("invalid C++ qualified name '{text}'"));
+    }
+    Ok(parts)
+}
+
+fn template_id(segment: &str) -> Result<(&str, Option<Vec<&str>>), String> {
+    let Some(start) = segment.find('<') else {
+        return Ok((segment, None));
+    };
+    if !segment.ends_with('>') || start == 0 {
+        return Err(format!(
+            "invalid concrete C++ template selection '{segment}'"
+        ));
+    }
+    let arguments = split_top_level(&segment[start + 1..segment.len() - 1], ",")?
+        .into_iter()
+        .map(str::trim)
+        .collect::<Vec<_>>();
+    if arguments.iter().any(|argument| argument.is_empty()) {
+        return Err(format!(
+            "invalid concrete C++ template selection '{segment}'"
+        ));
+    }
+    Ok((&segment[..start], Some(arguments)))
+}
+
+fn template_matches(entity: Entity<'_>, expected: &[&str]) -> bool {
+    let Some(actual) = entity.get_template_arguments() else {
+        let display = entity.get_display_name().unwrap_or_default();
+        let name = entity.get_name().unwrap_or_default();
+        return display.replace(' ', "")
+            == format!("{}<{}>", name, expected.join(",")).replace(' ', "");
+    };
+    actual.len() == expected.len()
+        && actual.iter().zip(expected).all(|(actual, expected)| {
+            let name = match actual {
+                TemplateArgument::Type(ty) => ty.get_display_name(),
+                TemplateArgument::Integral(signed, _) => signed.to_string(),
+                _ => return false,
+            };
+            name.replace(' ', "") == expected.replace(' ', "")
+        })
 }
 
 fn selected(matches: Vec<Entity<'_>>, name: &str) -> Result<Declaration, String> {
@@ -626,6 +754,32 @@ mod tests {
             unsupported.contains("unsupported C++ type 'int *'"),
             "{unsupported}"
         );
+        let _ = std::fs::remove_file(&header);
+    }
+
+    #[test]
+    fn inspects_explicit_function_and_class_specializations() {
+        let header = std::env::temp_dir().join(format!(
+            "zeo-cpp-templates-{}-{}.hpp",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(&header, "namespace demo {\ntemplate<class T> T twice(T value) noexcept { return value + value; }\ntemplate<> int twice<int>(int value) noexcept { return value + value; }\ntemplate<class T> struct Box { T get() const noexcept; };\ntemplate<> struct Box<int> { int get() const noexcept; };\n}\n").unwrap();
+        let found = inspect(
+            &header,
+            &["demo::twice<int>".into(), "demo::Box<int>".into()],
+            &[],
+        );
+        if found
+            .as_ref()
+            .is_err_and(|error| error.contains("requires libclang"))
+        {
+            let _ = std::fs::remove_file(&header);
+            return;
+        }
+        let found = found.unwrap();
+        assert!(matches!(&found[0], Declaration::Functions(functions) if functions.len() == 1));
+        assert!(matches!(&found[1], Declaration::Class(class) if class.methods.len() == 1));
         let _ = std::fs::remove_file(&header);
     }
 }

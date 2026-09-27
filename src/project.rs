@@ -910,11 +910,11 @@ impl Project {
                     .code("E0205"),
                 ));
             };
-            if functions.len() != 1 || selection.name.text.contains('<') {
+            if functions.len() != 1 {
                 return Err(source.diagnostic(
                     Diagnostic::new(
                         selection.name.offset,
-                        "C++ overloads and template specializations need explicit binding support",
+                        "C++ overloads need explicit binding support",
                     )
                     .code("E0205"),
                 ));

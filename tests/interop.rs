@@ -172,7 +172,7 @@ fn checks_selected_cpp_function_without_handwritten_signature() {
     let error = check();
     assert!(!error.status.success());
     assert!(
-        String::from_utf8_lossy(&error.stderr).contains("overloads and template specializations"),
+        String::from_utf8_lossy(&error.stderr).contains("overloads need explicit binding support"),
         "{}",
         String::from_utf8_lossy(&error.stderr)
     );
@@ -265,6 +265,53 @@ fn translates_imported_cpp_exceptions_without_unwinding() {
     assert!(!error.status.success());
     assert!(
         String::from_utf8_lossy(&error.stderr).contains("foreign calls require an unsafe block"),
+        "{}",
+        String::from_utf8_lossy(&error.stderr)
+    );
+}
+
+#[test]
+fn calls_a_selected_cpp_template_specialization() {
+    let work = Workspace::new();
+    support::write(
+        work.0.join("math.hpp"),
+        "namespace demo { template<class T> T twice(T value) noexcept { return value + value; } }\n",
+    )
+    .unwrap();
+    let source = work.0.join("main.zeo");
+    support::write(
+        &source,
+        "cpp import math from \"math.hpp\" { demo::twice<int> as twice; }\nfn main() -> i32 { unsafe { return math.twice(21); } }\n",
+    )
+    .unwrap();
+    let executable = work
+        .0
+        .join(format!("cpp-template{}", std::env::consts::EXE_SUFFIX));
+    let build = || {
+        Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(&executable)
+            .output()
+            .unwrap()
+    };
+    let result = build();
+    if String::from_utf8_lossy(&result.stderr).contains("requires libclang") {
+        assert!(!result.status.success());
+        return;
+    }
+    success(&result);
+    assert_eq!(Command::new(&executable).status().unwrap().code(), Some(42));
+    support::write(
+        &source,
+        "cpp import math from \"math.hpp\" { demo::missing<int> as twice; }\nfn main() -> i32 { return 0; }\n",
+    )
+    .unwrap();
+    let error = build();
+    assert!(!error.status.success());
+    assert!(
+        String::from_utf8_lossy(&error.stderr).contains("not found or is unsupported"),
         "{}",
         String::from_utf8_lossy(&error.stderr)
     );
