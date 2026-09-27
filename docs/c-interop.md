@@ -1,5 +1,29 @@
 # Reviewed C boundaries
 
+## Selected C header imports
+
+For a host package, select declarations from a header without copying their
+signatures into Zeo:
+
+```toml
+[c]
+include-dirs = ["src/vendor/xxhash"]
+```
+
+```zeo
+c import hash from "xxhash.h" { XXH32; XXH64; }
+```
+
+`c import` requires libclang when checking or building that package. It uses
+the package's `c.include-dirs` and optional `c.defines` to inspect the header;
+the native build still needs the C source or link input in the manifest.
+Imported functions link to their original C symbols and require `unsafe` at
+each call. Selected integer macros use `macro NAME;`; enum constants may be
+selected by name. Scalar, pointer, and scalar typedef parameters are supported.
+Unsupported declarations, including variadic functions and records passed by
+value, need a reviewed handwritten binding. The editor shows names and source
+locations from the selected header.
+
 Zeo calls C through explicit declarations. Importing a signature does not prove
 that C obeys it: every call requires an `unsafe` block with a reviewed contract.
 A normal Zeo wrapper exposes checked references and performs the raw conversion

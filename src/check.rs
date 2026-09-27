@@ -349,6 +349,14 @@ fn analyze_incremental(
     validate_artifact: bool,
 ) -> std::result::Result<(Program, SemanticState), crate::diagnostics::Failure> {
     for source in &project.sources {
+        if let Some(import) = source.unit.c_imports.first()
+            && project.settings.platform != crate::config::Platform::Host
+        {
+            return Err(source.diagnostic(
+                Diagnostic::new(import.alias.offset, "C imports require a host target")
+                    .code("E0205"),
+            ));
+        }
         if let Some(import) = source.unit.cpp_imports.first()
             && project.settings.platform != crate::config::Platform::Host
         {

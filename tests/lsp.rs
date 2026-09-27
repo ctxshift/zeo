@@ -206,6 +206,55 @@ fn imported_cpp_call_navigates_to_header() {
 }
 
 #[test]
+fn imported_c_call_uses_header_names_and_location() {
+    let project = Project::new();
+    project.write("math.h", "int answer(int measurement);\n");
+    let source = "c import math from \"math.h\" { answer; }\nfn main() -> i32 { unsafe { return math.answer(41); } }\n";
+    project.write("main.zeo", source);
+    let uri = project.uri("main.zeo");
+    let mut client = Client::initialize(json!({"capabilities":{},"rootUri":project.uri("")}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":source}}),
+    );
+    let diagnostics = client.diagnostics(&uri, 1);
+    if diagnostics.to_string().contains("requires libclang") {
+        client.shutdown();
+        return;
+    }
+    assert_eq!(diagnostics, json!([]), "{diagnostics}");
+    let call = json!({"textDocument":{"uri":uri},"position":{"line":1,"character":43}});
+    let definition = client.request("textDocument/definition", call.clone());
+    assert_eq!(
+        definition["result"]["uri"],
+        project.uri("math.h"),
+        "{definition}"
+    );
+    let hover = client.request("textDocument/hover", call);
+    assert!(
+        hover["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains("measurement: i32"),
+        "{hover}"
+    );
+    let completion = client.request(
+        "textDocument/completion",
+        json!({"textDocument":{"uri":uri},"position":{"line":1,"character":40}}),
+    );
+    let items = completion["result"]["items"].as_array().unwrap();
+    assert_eq!(
+        items
+            .iter()
+            .map(|item| item["label"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["answer"],
+        "{completion}"
+    );
+    client.shutdown();
+}
+
+#[test]
 fn imported_cpp_method_shows_header_parameter_names() {
     let project = Project::new();
     project.write("package.toml", "manifest-version = 1\n[package]\nname = \"cpp-editor-probe\"\nversion = \"0.1.0\"\nsource-root = \"src\"\n[cpp]\ninclude-dirs = [\"src/vendor\"]\n[targets.app]\nkind = \"executable\"\nroot-module = \"app\"\n");

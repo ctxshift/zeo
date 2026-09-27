@@ -553,6 +553,91 @@ fn builds_package_owned_cpp_source_without_a_wrapper() {
 }
 
 #[test]
+fn imports_selected_c_header_declarations() {
+    let work = Workspace::new();
+    std::fs::create_dir_all(work.0.join("src/app")).unwrap();
+    std::fs::create_dir_all(work.0.join("src/native")).unwrap();
+    support::write(
+        work.0.join("package.toml"),
+        "manifest-version = 1\nnative-sources = ['src/native/math.c']\n[package]\nname = 'c-app'\nversion = '0.1.0'\nsource-root = 'src'\n[c]\ninclude-dirs = ['src/native']\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n",
+    ).unwrap();
+    support::write(work.0.join("src/native/math.h"), "#include <stdint.h>\n#include <stddef.h>\n#define C_OFFSET 2\nenum { C_BONUS = 1 };\nuint32_t answer(size_t length, uint32_t seed);\nint inspect(const void *data);\n").unwrap();
+    support::write(work.0.join("src/native/math.c"), "#include \"math.h\"\nuint32_t answer(size_t length, uint32_t seed) { return (uint32_t)length + seed + C_OFFSET + C_BONUS; }\nint inspect(const void *data) { return data != 0; }\n").unwrap();
+    let zeo = work.0.join("src/app/main.zeo");
+    support::write(&zeo, "c import math from \"math.h\" { answer as add; C_BONUS; macro C_OFFSET; inspect; }\nfn main() -> i32 { if math.C_BONUS != 1 || math.C_OFFSET != 2 { return 1; } unsafe { if math.add(39, 0) != 42 { return 2; } } return 0; }\n").unwrap();
+    let zeo_bin = env!("CARGO_BIN_EXE_zeo");
+    let check = Command::new(zeo_bin)
+        .arg("check")
+        .arg(work.0.join("package.toml"))
+        .args(["--target", "app"])
+        .output()
+        .unwrap();
+    if String::from_utf8_lossy(&check.stderr).contains("requires libclang") {
+        assert!(!check.status.success());
+        return;
+    }
+    success(&check);
+    let executable = work
+        .0
+        .join(format!("c-package{}", std::env::consts::EXE_SUFFIX));
+    let build = Command::new(zeo_bin)
+        .arg("build")
+        .arg(work.0.join("package.toml"))
+        .args(["--target", "app", "-o"])
+        .arg(&executable)
+        .output()
+        .unwrap();
+    success(&build);
+    assert_eq!(Command::new(executable).status().unwrap().code(), Some(0));
+
+    support::write(
+        &zeo,
+        "c import math from \"math.h\" { answer; }\nfn main() -> i32 { _ = math.answer(1, 0); return 0; }\n",
+    )
+    .unwrap();
+    let safe_call = Command::new(zeo_bin)
+        .arg("check")
+        .arg(work.0.join("package.toml"))
+        .args(["--target", "app"])
+        .output()
+        .unwrap();
+    assert!(!safe_call.status.success());
+    assert!(String::from_utf8_lossy(&safe_call.stderr).contains("unsafe"));
+
+    support::write(
+        &zeo,
+        "c import math from \"math.h\" { answr; }\nfn main() -> i32 { return 0; }\n",
+    )
+    .unwrap();
+    let missing = Command::new(zeo_bin)
+        .arg("check")
+        .arg(work.0.join("package.toml"))
+        .args(["--target", "app"])
+        .output()
+        .unwrap();
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("selection 'answr'"));
+    support::write(
+        work.0.join("src/native/math.h"),
+        "struct Pair { int first; int second; };\nstruct Pair unsupported(void);\n",
+    )
+    .unwrap();
+    support::write(
+        &zeo,
+        "c import math from \"math.h\" { unsupported; }\nfn main() -> i32 { return 0; }\n",
+    )
+    .unwrap();
+    let unsupported = Command::new(zeo_bin)
+        .arg("check")
+        .arg(work.0.join("package.toml"))
+        .args(["--target", "app"])
+        .output()
+        .unwrap();
+    assert!(!unsupported.status.success());
+    assert!(String::from_utf8_lossy(&unsupported.stderr).contains("unsupported C type"));
+}
+
+#[test]
 fn reuses_package_cpp_objects_without_libclang() {
     let work = Workspace::new();
     std::fs::create_dir_all(work.0.join("src/app")).unwrap();

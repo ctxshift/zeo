@@ -5,7 +5,7 @@
   "patterns": [
     { "include": "#comments" },
     {
-      "match": "\\b(cpp)(\\s+)(import)(\\s+)([A-Za-z_][A-Za-z0-9_]*)(\\s+)(from)\\b",
+      "match": "\\b(cpp|c)(\\s+)(import)(\\s+)([A-Za-z_][A-Za-z0-9_]*)(\\s+)(from)\\b",
       "captures": { "1": { "name": "storage.modifier.zeo" }, "3": { "name": "keyword.control.zeo" }, "5": { "name": "entity.name.namespace.zeo" }, "7": { "name": "keyword.control.zeo" } }
     },
     {
@@ -35,7 +35,7 @@
     { "name": "support.type.primitive.zeo", "match": "\\b(?:[iu](?:[1-9]|[1-9][0-9]|1[01][0-9]|12[0-8])|[iu]size|f32|f64|bool|void)\\b" },
     { "name": "support.type.zeo", "match": "\\b(?:Option|Result|AllocError|FixedAllocator|Buffer|UninitBuffer|Slice|SliceMut|RawPointer|Text|OwnedString|CString|TextError|Arena|Region|OwnerStorage|OwnerArena|OwnerRegion|VacantSlot|RegionOwner|Callback|View|ViewMut|OwnedView|Closure|Task|TaskStorage|RunningTask|CpuStorage|CpuTask|CancelSource|CancelToken|Cancelled|AtomicI32|CellI32)\\b" },
     { "name": "storage.type.zeo", "match": "\\b(?:fn|struct|enum|interface|type|schema|const|var|static|impl)\\b" },
-    { "name": "storage.modifier.zeo", "match": "\\b(?:pub|private|mut|resource|comptime|unsafe|async|portable|local|extern|export|repr|ref|dyn|own|closure|cpp)\\b" },
+    { "name": "storage.modifier.zeo", "match": "\\b(?:pub|private|mut|resource|comptime|unsafe|async|portable|local|extern|export|repr|ref|dyn|own|closure|cpp|c)\\b" },
     { "name": "keyword.control.zeo", "match": "\\b(?:return|if|else|while|break|continue|for|in|match|defer|errdefer|move|try|await|yield|new|use|as|where|import|from)\\b" },
     { "name": "variable.language.zeo", "match": "\\bSelf\\b" },
     { "name": "support.other.namespace.zeo", "match": "\\b(?:num|mem|text|arena|region|ownership|reflect|ffi|view|task|test|cancel|thread|atomic|cell|cpu)(?=\\s*\\.)" },

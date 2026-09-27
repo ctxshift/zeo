@@ -375,7 +375,7 @@ impl Workspace {
                 .count();
         let prefix = &buffer.text[start..offset];
         let range = positions::range(&buffer.text, start, end);
-        let original = if buffer.text.contains("cpp import") {
+        let original = if buffer.text.contains("cpp import") || buffer.text.contains("c import") {
             self.analyze_at(cancel.clone(), Some((&buffer.path, start)))
                 .0
         } else {

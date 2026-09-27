@@ -71,6 +71,13 @@ test('C++ import keywords and selected types', () => {
   expectScope(short, 'SimpleKalmanFilter.h', 'string.quoted.double.zeo');
 });
 
+test('C header import keywords', () => {
+  const source = 'c import hash from "xxhash.h" { XXH32; macro VERSION; }';
+  expectScope(source, 'c', 'storage.modifier.zeo');
+  expectScope(source, 'import', 'keyword.control.zeo');
+  expectScope(source, 'from', 'keyword.control.zeo');
+});
+
 test('quoted URLs do not turn into comments', () => {
   const lines = tokenize('const url = "http://example.com/a:b"; // actual comment\nfn next() {}');
   assert.ok(lines[0].some(token => token.text.includes('http://example.com/a:b') && token.scopes.includes('string.quoted.double.zeo')));

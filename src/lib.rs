@@ -4,6 +4,7 @@ pub mod analysis;
 mod arithmetic;
 mod build_steps;
 mod c;
+pub mod c_import;
 mod cache;
 mod cancellation;
 mod check;

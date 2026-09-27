@@ -26,6 +26,16 @@ pub struct Manifest {
     #[serde(default)]
     pub native_assets: BTreeMap<String, NativeAssets>,
     pub cpp: Option<Cpp>,
+    pub c: Option<CImportSettings>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct CImportSettings {
+    #[serde(default)]
+    pub include_dirs: Vec<PathBuf>,
+    #[serde(default)]
+    pub defines: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -270,6 +280,23 @@ impl Manifest {
             }
         }
         relative_path(&self.package.source_root)?;
+        if let Some(c) = &self.c {
+            for directory in &c.include_dirs {
+                relative_path(directory)
+                    .map_err(|_| "c.include-dirs must be relative package paths")?;
+            }
+            for (name, value) in &c.defines {
+                if name.is_empty()
+                    || !name.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
+                    || !name
+                        .bytes()
+                        .all(|ch| ch.is_ascii_alphanumeric() || ch == b'_')
+                    || value.contains(['\n', '\r', '\0'])
+                {
+                    return Err("c.defines requires C identifiers and single-line values".into());
+                }
+            }
+        }
         if let Some(cpp) = &self.cpp {
             if !matches!(cpp.language_standard.as_str(), "c++17" | "c++20" | "c++23") {
                 return Err("cpp.language-standard must be c++17, c++20, or c++23".into());

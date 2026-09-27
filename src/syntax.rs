@@ -184,6 +184,13 @@ pub struct CppImport {
 }
 
 #[derive(Clone, serde::Serialize)]
+pub struct CImport {
+    pub alias: Token,
+    pub header: Token,
+    pub selections: Vec<CppSelection>,
+}
+
+#[derive(Clone, serde::Serialize)]
 pub struct CppSelection {
     pub name: Token,
     pub alias: Option<Token>,
@@ -214,6 +221,7 @@ pub struct Unit {
     pub runtime_implementations: Vec<RuntimeImplementation>,
     pub imports: Vec<Import>,
     pub cpp_imports: Vec<CppImport>,
+    pub c_imports: Vec<CImport>,
     pub functions: Vec<Function>,
     pub records: Vec<Record>,
     pub enumerations: Vec<Enumeration>,
@@ -333,6 +341,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
     let mut statics = Vec::new();
     let mut imports = Vec::new();
     let mut cpp_imports = Vec::new();
+    let mut c_imports = Vec::new();
     let mut records = Vec::new();
     let mut enumerations = Vec::new();
     let mut interfaces = Vec::new();
@@ -345,6 +354,10 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
         let result = (|| -> Result<()> {
             if parser.at("cpp") {
                 cpp_imports.push(parser.cpp_import()?);
+                return Ok(());
+            }
+            if parser.at("c") {
+                c_imports.push(parser.c_import()?);
                 return Ok(());
             }
             if parser.at("use") {
@@ -783,6 +796,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
             runtime_implementations: Vec::new(),
             imports,
             cpp_imports,
+            c_imports,
             functions,
             records,
             enumerations,
@@ -1081,6 +1095,61 @@ struct Parser {
 }
 
 impl Parser {
+    fn c_import(&mut self) -> Result<CImport> {
+        self.expect("c")?;
+        self.expect("import")?;
+        let alias = self.name()?;
+        self.expect("from")?;
+        let header = self.take();
+        if !header.text.starts_with('"') {
+            return Err(
+                Diagnostic::new(header.offset, "C import requires a quoted header").end(header.end),
+            );
+        }
+        let decoded = decode_string(&header)?;
+        if decoded.is_empty() || decoded.contains(&0) || String::from_utf8(decoded).is_err() {
+            return Err(Diagnostic::new(
+                header.offset,
+                "C header must be nonempty UTF-8 without NUL",
+            )
+            .end(header.end));
+        }
+        self.expect("{")?;
+        let mut selections = Vec::new();
+        while !self.at("}") && !self.at("") {
+            let macro_constant = self.at("macro");
+            if macro_constant {
+                self.take();
+            }
+            let name = self.name()?;
+            let rename = if self.at("as") {
+                self.take();
+                Some(self.name()?)
+            } else {
+                None
+            };
+            self.expect(";")?;
+            selections.push(CppSelection {
+                name,
+                alias: rename,
+                macro_constant,
+            });
+        }
+        self.expect("}")?;
+        if selections.is_empty() {
+            return Err(Diagnostic::new(
+                alias.offset,
+                "C import must select at least one declaration",
+            )
+            .end(alias.end));
+        }
+        Ok(CImport {
+            alias,
+            header,
+            selections,
+        })
+    }
+
     fn cpp_import(&mut self) -> Result<CppImport> {
         self.expect("cpp")?;
         self.expect("import")?;
