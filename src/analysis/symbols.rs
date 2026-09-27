@@ -67,11 +67,12 @@ impl Index {
         detail: String,
     ) -> Location {
         let source = &project.sources[file];
-        let location = Location {
+        let origin = project.cpp_origins.get(&(file, token.text.clone()));
+        let location = origin.and_then(cpp_location).unwrap_or_else(|| Location {
             path: source.path.clone(),
             byte_start: token.offset,
             byte_end: token.end.min(source.text.len()),
-        };
+        });
         if let Some(&id) = self.locations.get(&location) {
             let symbol = &mut self.symbols[id];
             if symbol.detail.is_empty() {
@@ -81,12 +82,13 @@ impl Index {
         }
         self.locations.insert(location.clone(), self.symbols.len());
         self.symbols.push(Symbol {
-            generated: false,
+            generated: origin.is_some(),
             name: token.text.clone(),
             location: location.clone(),
             kind,
             detail,
-            editable: source.text.get(token.offset..token.end) == Some(&token.text)
+            editable: origin.is_none()
+                && source.text.get(token.offset..token.end) == Some(&token.text)
                 && !token.text.starts_with('$'),
         });
         location
@@ -203,6 +205,24 @@ impl Index {
             self.references.push(reference);
         }
     }
+}
+
+fn cpp_location(origin: &crate::cpp_import::Location) -> Option<Location> {
+    let text = std::fs::read_to_string(&origin.path).ok()?;
+    let line = usize::try_from(origin.line).ok()?.checked_sub(1)?;
+    let column = usize::try_from(origin.column).ok()?.checked_sub(1)?;
+    let start = if line == 0 {
+        0
+    } else {
+        text.match_indices('\n').nth(line - 1)?.0 + 1
+    };
+    let byte = start.checked_add(column)?;
+    text.get(byte..byte + 1)?;
+    Some(Location {
+        path: origin.path.clone(),
+        byte_start: byte,
+        byte_end: byte + 1,
+    })
 }
 
 impl Project {

@@ -150,6 +150,40 @@ fn semantic_navigation_uses_current_buffers_and_real_definitions() {
 }
 
 #[test]
+fn imported_cpp_call_navigates_to_header() {
+    let project = Project::new();
+    project.write(
+        "math.hpp",
+        "namespace demo { int answer() noexcept { return 42; } }\n",
+    );
+    let source = "cpp import math from \"math.hpp\" { demo::answer; }\nfn main() -> i32 { unsafe { return math.answer(); } }\n";
+    project.write("main.zeo", source);
+    let uri = project.uri("main.zeo");
+    let mut client = Client::initialize(json!({"capabilities":{},"rootUri":project.uri("")}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":source}}),
+    );
+    let diagnostics = client.diagnostics(&uri, 1);
+    if diagnostics.to_string().contains("requires libclang") {
+        client.shutdown();
+        return;
+    }
+    assert_eq!(diagnostics, json!([]), "{diagnostics}");
+    let definition = client.request(
+        "textDocument/definition",
+        json!({"textDocument":{"uri":uri},"position":{"line":1,"character":43}}),
+    );
+    assert_eq!(
+        definition["result"]["uri"],
+        project.uri("math.hpp"),
+        "{definition}"
+    );
+    assert_eq!(definition["result"]["range"]["start"]["line"], 0);
+    client.shutdown();
+}
+
+#[test]
 fn core_module_same_file_navigation_and_call_help() {
     let project = Project::new();
     project.write("package.toml", &format!("manifest-version = 1\n[package]\nname = 'zeo-core'\nversion = '0.1.0'\nsource-root = 'src'\nnamespace = 'core'\nminimum-compiler-version = '{}'\n[targets.test_core]\nkind = 'executable'\nroot-module = 'tests.core'\nintegration-test = true\n", env!("CARGO_PKG_VERSION")));

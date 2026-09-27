@@ -17,9 +17,19 @@ fn kind(kind: SymbolKind) -> u32 {
 
 impl Workspace {
     pub(super) fn location(&self, analysis: &Analysis, location: &Location) -> Option<Value> {
-        let document = analysis.document(&location.path)?;
+        let external = analysis.document(&location.path).is_none();
+        let text = if let Some(document) = analysis.document(&location.path) {
+            document.text.clone()
+        } else {
+            std::fs::read_to_string(&location.path).ok()?
+        };
+        let uri = if external {
+            positions::uri(&location.path)?
+        } else {
+            self.document_uri(&location.path, analysis)?
+        };
         Some(
-            json!({"uri":self.document_uri(&location.path,analysis)?,"range":positions::range(&document.text,location.byte_start,location.byte_end)}),
+            json!({"uri":uri,"range":positions::range(&text,location.byte_start,location.byte_end)}),
         )
     }
 

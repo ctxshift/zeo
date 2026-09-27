@@ -143,6 +143,7 @@ pub struct Project {
     pub sources: Vec<Source>,
     pub modules: BTreeMap<String, Vec<usize>>,
     pub cpp_bindings: Vec<crate::cpp_import::Binding>,
+    pub(crate) cpp_origins: BTreeMap<(usize, String), crate::cpp_import::Location>,
     proofs: Vec<ModuleProof>,
 }
 
@@ -430,6 +431,7 @@ impl Project {
             sources,
             modules: snapshot.modules.clone(),
             cpp_bindings: Vec::new(),
+            cpp_origins: BTreeMap::new(),
             proofs: snapshot.proofs.clone(),
         })
     }
@@ -473,6 +475,7 @@ impl Project {
             sources: Vec::new(),
             modules: BTreeMap::new(),
             cpp_bindings: Vec::new(),
+            cpp_origins: BTreeMap::new(),
             proofs: Vec::new(),
         };
         let result = project.load_module(
@@ -550,6 +553,7 @@ impl Project {
             sources: Vec::new(),
             modules: BTreeMap::new(),
             cpp_bindings: Vec::new(),
+            cpp_origins: BTreeMap::new(),
             proofs: Vec::new(),
         };
         let root = &graph.packages[&graph.root].directory;
@@ -954,6 +958,7 @@ impl Project {
         let mut unsafe_wrappers = BTreeSet::new();
         let mut has_cpp_error = false;
         let mut bindings = Vec::new();
+        let mut origin_names = BTreeMap::new();
         for (selection, declaration) in import.selections.iter().zip(declarations) {
             let crate::cpp_import::Declaration::Functions(functions) = declaration else {
                 let crate::cpp_import::Declaration::Class(class) = declaration else {
@@ -982,7 +987,7 @@ impl Project {
                         source
                             .diagnostic(Diagnostic::new(selection.name.offset, error).code("E0205"))
                     })?;
-                if !imported_names.insert(name) {
+                if !imported_names.insert(name.clone()) {
                     return Err(source.diagnostic(
                         Diagnostic::new(selection.name.offset, "duplicate C++ import name")
                             .code("E0202"),
@@ -995,6 +1000,17 @@ impl Project {
                 generated.push_str(&rendered.source);
                 symbols.extend(rendered.symbols);
                 unsafe_wrappers.extend(rendered.unsafe_wrappers);
+                for binding in &rendered.bindings {
+                    let suffix = match binding.operation.as_ref().unwrap() {
+                        crate::cpp_import::ClassOperation::Constructor(_) => "new",
+                        crate::cpp_import::ClassOperation::Method { name, .. } => name,
+                        crate::cpp_import::ClassOperation::Release(_) => "release",
+                    };
+                    origin_names.insert(
+                        format!("{name}_{suffix}"),
+                        binding.function.location.clone(),
+                    );
+                }
                 bindings.extend(rendered.bindings);
                 continue;
             };
@@ -1072,13 +1088,13 @@ impl Project {
                     parameters.join(", ")
                 ));
                 symbols.insert(raw, symbol.clone());
-                unsafe_wrappers.insert(name);
+                unsafe_wrappers.insert(name.clone());
             } else {
                 generated.push_str(&format!(
                     "pub extern C fn {name}({}) -> {result};\n",
                     parameters.join(", ")
                 ));
-                symbols.insert(name, symbol.clone());
+                symbols.insert(name.clone(), symbol.clone());
             }
             bindings.push(crate::cpp_import::Binding {
                 header: header.clone(),
@@ -1099,6 +1115,7 @@ impl Project {
                 operation: None,
                 import_digest: import_digest.clone(),
             });
+            origin_names.insert(name, function.location.clone());
         }
         let (mut unit, errors) = syntax::parse_recover(&generated);
         if let Some(error) = errors.first() {
@@ -1124,6 +1141,9 @@ impl Project {
             ),
         );
         let generated_file = self.sources.len();
+        for (name, origin) in origin_names {
+            self.cpp_origins.insert((generated_file, name), origin);
+        }
         let needs_std = generated.contains("use std;");
         self.sources.push(Source {
             editable: false,
