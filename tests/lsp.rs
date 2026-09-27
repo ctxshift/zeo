@@ -208,13 +208,14 @@ fn imported_cpp_call_navigates_to_header() {
 #[test]
 fn imported_cpp_method_shows_header_parameter_names() {
     let project = Project::new();
+    project.write("package.toml", "manifest-version = 1\n[package]\nname = \"cpp-editor-probe\"\nversion = \"0.1.0\"\nsource-root = \"src\"\n[cpp]\ninclude-dirs = [\"src/vendor\"]\n[targets.app]\nkind = \"executable\"\nroot-module = \"app\"\n");
     project.write(
-        "counter.hpp",
-        "namespace demo { struct Counter { int value; Counter(int initial) : value(initial) {} ~Counter() noexcept {} int add(int amount) noexcept { value += amount; return value; } }; }\n",
+        "src/vendor/counter.hpp",
+        "namespace demo { struct Counter { int value; Counter(int initial) : value(initial) {} ~Counter() noexcept {} int add(int amount) noexcept { value += amount; return value; } double updateEstimate(double mea) { return mea; } }; }\n",
     );
-    let source = "cpp import counter from \"counter.hpp\";\nfn main() -> i32 { unsafe { match counter.Counter(40) { Result.Ok(owner) => { var value = move owner; defer counter.destroy(move value); return counter.add(&mut value, 2); } Result.Err(_) => { return 1; } } } }\n";
-    project.write("main.zeo", source);
-    let uri = project.uri("main.zeo");
+    let source = "cpp import counter from \"counter.hpp\";\nfn main() -> i32 { unsafe { match counter.Counter(40) { Result.Ok(owner) => { var value = move owner; defer counter.destroy(move value); match counter.updateEstimate(&mut value, 2.0) { Result.Ok(_) => {} Result.Err(_) => {} } return counter.add(&mut value, 2); } Result.Err(_) => { return 1; } } } }\n";
+    project.write("src/app/main.zeo", source);
+    let uri = project.uri("src/app/main.zeo");
     let mut client = Client::initialize(json!({"capabilities":{},"rootUri":project.uri("")}));
     client.notify(
         "textDocument/didOpen",
@@ -231,7 +232,7 @@ fn imported_cpp_method_shows_header_parameter_names() {
     let definition = client.request("textDocument/definition", params.clone());
     assert_eq!(
         definition["result"]["uri"],
-        project.uri("counter.hpp"),
+        project.uri("src/vendor/counter.hpp"),
         "{definition}"
     );
     let hover = client.request("textDocument/hover", params.clone());
@@ -249,13 +250,55 @@ fn imported_cpp_method_shows_header_parameter_names() {
             .contains("@editable:"),
         "{hover}"
     );
+    let column = source
+        .lines()
+        .nth(1)
+        .unwrap()
+        .find("counter.updateEstimate")
+        .unwrap()
+        + 9;
+    let update_params =
+        json!({"textDocument":{"uri":uri},"position":{"line":1,"character":column}});
+    let hover = client.request("textDocument/hover", update_params.clone());
+    assert_eq!(
+        hover["result"]["contents"]["value"],
+        "fn updateEstimate(self: &mut Counter, mea: f64) -> Result<f64, CppError>",
+        "{hover}"
+    );
+    let completion = client.request("textDocument/completion", update_params);
+    assert!(
+        completion["result"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["label"] == "updateEstimate"
+                && item["detail"]
+                    == "fn updateEstimate(self: &mut Counter, mea: f64) -> Result<f64, CppError>"),
+        "{completion}"
+    );
+    let call_column = source
+        .lines()
+        .nth(1)
+        .unwrap()
+        .find("updateEstimate(&mut value, 2.0")
+        .unwrap()
+        + "updateEstimate(&mut value, 2.0".len();
+    let signature = client.request(
+        "textDocument/signatureHelp",
+        json!({"textDocument":{"uri":uri},"position":{"line":1,"character":call_column}}),
+    );
+    assert_eq!(
+        signature["result"]["signatures"][0]["label"],
+        "fn updateEstimate(self: &mut Counter, mea: f64) -> Result<f64, CppError>",
+        "{signature}"
+    );
     for name in ["counter.Counter(", "counter.destroy("] {
         let column = source.lines().nth(1).unwrap().find(name).unwrap() + 8;
         let params = json!({"textDocument":{"uri":uri},"position":{"line":1,"character":column}});
         let definition = client.request("textDocument/definition", params.clone());
         assert_eq!(
             definition["result"]["uri"],
-            project.uri("counter.hpp"),
+            project.uri("src/vendor/counter.hpp"),
             "{definition}"
         );
         let hover = client.request("textDocument/hover", params.clone());

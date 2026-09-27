@@ -191,28 +191,31 @@ impl Project {
         } else {
             &name.text
         };
-        let cpp_prefix = imported_cpp.then(|| {
-            format!(
-                "{}::",
-                self.sources[file].module.rsplit(':').next().unwrap()
-            )
+        let cpp_prefixes = imported_cpp.then(|| {
+            let module = &self.sources[file].module;
+            [
+                format!("{module}::"),
+                format!("{}::", module.rsplit(':').next().unwrap()),
+            ]
         });
+        let display_type = |ty: &str| {
+            cpp_prefixes.as_ref().map_or_else(
+                || ty.to_owned(),
+                |[full, short]| ty.replace(full, "").replace(short, ""),
+            )
+        };
         let parameters = parameters
             .iter()
             .enumerate()
             .map(|(index, ty)| {
-                let ty = cpp_prefix
-                    .as_ref()
-                    .map_or_else(|| ty.clone(), |prefix| ty.replace(prefix, ""));
+                let ty = display_type(ty);
                 function
                     .and_then(|function| function.parameters.get(index))
                     .map_or_else(|| ty.clone(), |(name, _)| format!("{}: {ty}", name.text))
             })
             .collect::<Vec<_>>()
             .join(", ");
-        let result = cpp_prefix
-            .as_ref()
-            .map_or_else(|| result.to_owned(), |prefix| result.replace(prefix, ""));
+        let result = display_type(result);
         format!("fn {display_name}({parameters}) -> {result}")
     }
     pub(crate) fn select_test(&mut self, name: &str) -> Result<(), Failure> {
