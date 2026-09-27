@@ -5,6 +5,10 @@
   "patterns": [
     { "include": "#comments" },
     {
+      "match": "\\b(cpp)(\\s+)(import)(\\s+)([A-Za-z_][A-Za-z0-9_]*)(\\s+)(from)\\b",
+      "captures": { "1": { "name": "storage.modifier.zeo" }, "3": { "name": "keyword.control.zeo" }, "5": { "name": "entity.name.namespace.zeo" }, "7": { "name": "keyword.control.zeo" } }
+    },
+    {
       "match": "\\b(fn)(\\s+)([A-Za-z_][A-Za-z0-9_]*)",
       "captures": { "1": { "name": "storage.type.function.zeo" }, "3": { "name": "entity.name.function.zeo" } }
     },

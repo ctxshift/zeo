@@ -63,8 +63,12 @@ test('C++ import keywords and selected types', () => {
   const source = 'cpp import math from "math.hpp" { demo::Accumulator; std::vector<int32_t> as IntVector; }';
   expectScope(source, 'cpp', 'storage.modifier.zeo');
   expectScope(source, 'import', 'keyword.control.zeo');
+  expectScope(source, 'math', 'entity.name.namespace.zeo');
   expectScope(source, 'from', 'keyword.control.zeo');
   expectScope(source, 'math.hpp', 'string.quoted.double.zeo');
+  const short = 'cpp import kalman from "SimpleKalmanFilter.h";';
+  expectScope(short, 'kalman', 'entity.name.namespace.zeo');
+  expectScope(short, 'SimpleKalmanFilter.h', 'string.quoted.double.zeo');
 });
 
 test('quoted URLs do not turn into comments', () => {
