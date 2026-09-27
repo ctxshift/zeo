@@ -37,6 +37,7 @@ struct Loader<'a> {
     graph: Option<&'a crate::packages::Graph>,
     provider: &'a dyn SourceProvider,
     include_sidecars: bool,
+    cpp_cache: Option<&'a Path>,
 }
 
 #[derive(Clone, Copy)]
@@ -243,11 +244,30 @@ impl Project {
         Ok(())
     }
 
-    pub(crate) fn load_input(input: Input<'_>) -> Result<Self, Failure> {
+    pub(crate) fn load_input(input: Input<'_>, cpp_cache: Option<&Path>) -> Result<Self, Failure> {
         match input {
-            Input::Source(path) => Self::load(path),
-            Input::Target(graph, module) => Self::target(graph, module),
-            Input::TestModule(graph, module) => Self::test_target(graph, module),
+            Input::Source(path) => {
+                let (project, failure) = Self::capture_with_cache(path, &Disk, cpp_cache);
+                if failure.diagnostics.is_empty() {
+                    Ok(project)
+                } else {
+                    Err(failure)
+                }
+            }
+            Input::Target(graph, module) | Input::TestModule(graph, module) => {
+                let (project, failure) = Self::capture_target_with_cache(
+                    graph,
+                    module,
+                    &Disk,
+                    matches!(input, Input::TestModule(..)),
+                    cpp_cache,
+                );
+                if failure.diagnostics.is_empty() {
+                    Ok(project)
+                } else {
+                    Err(failure)
+                }
+            }
         }
     }
 
@@ -428,6 +448,14 @@ impl Project {
     }
 
     pub(crate) fn capture_with(input: &Path, provider: &dyn SourceProvider) -> (Self, Failure) {
+        Self::capture_with_cache(input, provider, None)
+    }
+
+    fn capture_with_cache(
+        input: &Path,
+        provider: &dyn SourceProvider,
+        cpp_cache: Option<&Path>,
+    ) -> (Self, Failure) {
         let root = if provider.is_dir(input) {
             input
         } else {
@@ -453,6 +481,7 @@ impl Project {
                 graph: None,
                 provider,
                 include_sidecars: false,
+                cpp_cache,
             },
             "",
             "",
@@ -502,6 +531,16 @@ impl Project {
         provider: &dyn SourceProvider,
         include_sidecars: bool,
     ) -> (Self, Failure) {
+        Self::capture_target_with_cache(graph, module, provider, include_sidecars, None)
+    }
+
+    fn capture_target_with_cache(
+        graph: &crate::packages::Graph,
+        module: &str,
+        provider: &dyn SourceProvider,
+        include_sidecars: bool,
+        cpp_cache: Option<&Path>,
+    ) -> (Self, Failure) {
         let mut project = Self {
             symbols: None,
             settings: Default::default(),
@@ -520,6 +559,7 @@ impl Project {
                 graph: Some(graph),
                 provider,
                 include_sidecars,
+                cpp_cache,
             },
             &graph.root,
             module,
@@ -544,6 +584,7 @@ impl Project {
             graph,
             provider,
             include_sidecars,
+            cpp_cache,
         } = *loader;
         let key = module_key(package, module);
         if visiting.contains(&key) {
@@ -752,7 +793,7 @@ impl Project {
         }
         for &file in &members {
             for import in self.sources[file].unit.cpp_imports.clone() {
-                self.load_cpp_import(root, graph, package, file, &import)?;
+                self.load_cpp_import(root, graph, package, file, &import, cpp_cache)?;
             }
             let imports: Vec<_> = self.sources[file]
                 .unit
@@ -855,6 +896,7 @@ impl Project {
         package: &str,
         file: usize,
         import: &syntax::CppImport,
+        cpp_cache: Option<&Path>,
     ) -> Result<(), Failure> {
         let source = &self.sources[file];
         let cpp = graph.and_then(|graph| graph.packages[package].manifest.cpp.as_ref());
@@ -888,7 +930,12 @@ impl Project {
             .iter()
             .map(|selection| selection.name.text.clone())
             .collect::<Vec<_>>();
-        let declarations = crate::cpp_import::inspect(&header, &names, &args).map_err(|error| {
+        let declarations = if let Some(cpp_cache) = cpp_cache {
+            crate::cpp_import::inspect_cached(&header, &names, &args, cpp_cache)
+        } else {
+            crate::cpp_import::inspect(&header, &names, &args)
+        }
+        .map_err(|error| {
             source.diagnostic(
                 Diagnostic::new(import.alias.offset, format!("C++ import failed: {error}"))
                     .code("E0205"),

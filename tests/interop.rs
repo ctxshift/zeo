@@ -349,6 +349,7 @@ fn main() -> i32 {
     }
   }
 }
+
 "#,
     )
     .unwrap();
@@ -400,6 +401,60 @@ fn main() -> i32 {
         "{}",
         String::from_utf8_lossy(&safe_call.stderr)
     );
+}
+
+#[test]
+fn reuses_cpp_declarations_after_a_zeo_body_edit() {
+    let work = Workspace::new();
+    let header = work.0.join("math.hpp");
+    support::write(
+        &header,
+        "namespace demo { int answer() noexcept { return 40; } }\n",
+    )
+    .unwrap();
+    let source = work.0.join("main.zeo");
+    let executable = work
+        .0
+        .join(format!("cpp-cache{}", std::env::consts::EXE_SUFFIX));
+    let build = || {
+        Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(&executable)
+            .arg("--timings")
+            .output()
+            .unwrap()
+    };
+    let counts = |output: &std::process::Output| {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let timings = stderr
+            .lines()
+            .find(|line| line.contains("\"kind\":\"zeo.timings.v1\""))
+            .unwrap_or_else(|| panic!("missing timings: {stderr}"));
+        serde_json::from_str::<serde_json::Value>(timings).unwrap()["counts"].clone()
+    };
+    support::write(&source, "cpp import math from \"math.hpp\" { demo::answer; }\nfn main() -> i32 { unsafe { return math.answer(); } }\n").unwrap();
+    let first = build();
+    if String::from_utf8_lossy(&first.stderr).contains("requires libclang") {
+        assert!(!first.status.success());
+        return;
+    }
+    success(&first);
+    assert_eq!(counts(&first)["cpp_import_cache_misses"], 1);
+    support::write(&source, "cpp import math from \"math.hpp\" { demo::answer; }\nfn main() -> i32 { unsafe { return math.answer() + 1; } }\n").unwrap();
+    let second = build();
+    success(&second);
+    assert_eq!(counts(&second)["cpp_import_cache_hits"], 1);
+    assert!(counts(&second)["cpp_import_cache_misses"].is_null());
+    support::write(
+        &header,
+        "namespace demo { int answer() noexcept { return 41; } }\n",
+    )
+    .unwrap();
+    let third = build();
+    success(&third);
+    assert_eq!(counts(&third)["cpp_import_cache_misses"], 1);
 }
 
 #[test]

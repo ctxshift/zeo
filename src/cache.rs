@@ -160,6 +160,7 @@ impl Cache {
             "object-closures",
             "link-closures",
             "wasm-components",
+            "cpp-import",
         ] {
             std::fs::create_dir_all(root.join(directory)).map_err(|e| e.to_string())?;
         }
@@ -392,7 +393,7 @@ impl Cache {
         }
         self.report("load: source manifest missing, invalid, or source graph changed");
         crate::metrics::count("source_manifest_misses", 1);
-        let mut project = Project::load_input(input)?;
+        let mut project = Project::load_input(input, Some(&self.root.join("cpp-import")))?;
         project.settings = settings;
         project.kind = kind;
         let semantic_state = self.load_semantic_state(&request);

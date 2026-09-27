@@ -4,6 +4,7 @@ use clang::{
     Accessibility, Clang, Entity, EntityKind, ExceptionSpecification, Index, TemplateArgument,
     Type, TypeKind, Unsaved,
 };
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -11,7 +12,7 @@ use std::sync::{Mutex, OnceLock};
 static CLANG_LOCK: Mutex<()> = Mutex::new(());
 static CLANG_LOAD_FAILURE: OnceLock<String> = OnceLock::new();
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ValueType {
     Void,
     Bool,
@@ -38,7 +39,7 @@ pub fn zeo_type(value: &ValueType) -> Result<&'static str, String> {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Function {
     pub name: String,
     pub result: ValueType,
@@ -49,7 +50,7 @@ pub struct Function {
     pub location: Location,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Class {
     pub name: String,
     pub constructors: Vec<Function>,
@@ -58,17 +59,34 @@ pub struct Class {
     pub location: Location,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Location {
     pub path: PathBuf,
     pub line: u32,
     pub column: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Declaration {
     Functions(Vec<Function>),
     Class(Class),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CachedInspection {
+    schema: u32,
+    digest: String,
+    payload: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InspectionPayload {
+    dependencies: BTreeMap<PathBuf, String>,
+    importer: PathBuf,
+    importer_digest: String,
+    declarations: Vec<Declaration>,
 }
 
 #[derive(Clone)]
@@ -586,6 +604,75 @@ pub fn inspect(
     selections: &[String],
     arguments: &[String],
 ) -> Result<Vec<Declaration>, String> {
+    inspect_dependencies(header, selections, arguments).map(|(declarations, _, _)| declarations)
+}
+
+pub fn inspect_cached(
+    header: &Path,
+    selections: &[String],
+    arguments: &[String],
+    cache_root: &Path,
+) -> Result<Vec<Declaration>, String> {
+    let key = crate::fingerprint::bytes(
+        &serde_json::to_vec(&(
+            header,
+            selections,
+            arguments,
+            std::env::var_os("LIBCLANG_PATH").map(|path| path.to_string_lossy().into_owned()),
+        ))
+        .map_err(|error| error.to_string())?,
+    );
+    let path = cache_root.join(format!("{key}.json"));
+    if let Ok(bytes) = std::fs::read(&path)
+        && let Ok(cached) = serde_json::from_slice::<CachedInspection>(&bytes)
+        && cached.schema == 1
+        && crate::fingerprint::bytes(cached.payload.as_bytes()) == cached.digest
+        && let Ok(payload) = serde_json::from_str::<InspectionPayload>(&cached.payload)
+        && crate::fingerprint::file(&payload.importer).ok().as_deref()
+            == Some(payload.importer_digest.as_str())
+        && payload
+            .dependencies
+            .iter()
+            .all(|(path, digest)| crate::fingerprint::file(path).ok().as_deref() == Some(digest))
+    {
+        crate::metrics::count("cpp_import_cache_hits", 1);
+        return Ok(payload.declarations);
+    }
+    crate::metrics::count("cpp_import_cache_misses", 1);
+    let (declarations, dependencies, importer) =
+        inspect_dependencies(header, selections, arguments)?;
+    let dependencies = dependencies
+        .into_iter()
+        .map(|path| {
+            crate::fingerprint::file(&path)
+                .map(|digest| (path, digest))
+                .map_err(|error| error.to_string())
+        })
+        .collect::<Result<BTreeMap<_, _>, _>>()?;
+    let payload = serde_json::to_string(&InspectionPayload {
+        dependencies,
+        importer_digest: crate::fingerprint::file(&importer).map_err(|error| error.to_string())?,
+        importer,
+        declarations: declarations.clone(),
+    })
+    .map_err(|error| error.to_string())?;
+    let saved = CachedInspection {
+        schema: 1,
+        digest: crate::fingerprint::bytes(payload.as_bytes()),
+        payload,
+    };
+    crate::cache::publish(
+        &path,
+        &serde_json::to_vec(&saved).map_err(|error| error.to_string())?,
+    )?;
+    Ok(declarations)
+}
+
+fn inspect_dependencies(
+    header: &Path,
+    selections: &[String],
+    arguments: &[String],
+) -> Result<(Vec<Declaration>, BTreeSet<PathBuf>, PathBuf), String> {
     let _guard = CLANG_LOCK.lock().map_err(|error| error.to_string())?;
     if let Some(error) = CLANG_LOAD_FAILURE.get() {
         return Err(error.clone());
@@ -597,6 +684,10 @@ pub fn inspect(
         let _ = CLANG_LOAD_FAILURE.set(message.clone());
         message
     })?;
+    let importer = clang_sys::get_library()
+        .ok_or("libclang has no loaded library")?
+        .path()
+        .to_owned();
     let index = Index::new(&clang, false, false);
     let mut parser = index.parser(header);
     let mut args = vec![
@@ -607,6 +698,7 @@ pub fn inspect(
     args.extend_from_slice(arguments);
     let unit = parser
         .arguments(&args)
+        .detailed_preprocessing_record(true)
         .parse()
         .map_err(|error| format!("cannot parse C++ header '{}': {error}", header.display()))?;
     let errors = unit
@@ -635,7 +727,17 @@ pub fn inspect(
     if !errors.is_empty() {
         return Err(errors.join("\n"));
     }
-    selections
+    let mut dependencies = BTreeSet::from([header.to_owned()]);
+    let mut pending = vec![unit.get_entity()];
+    while let Some(entity) = pending.pop() {
+        if entity.get_kind() == EntityKind::InclusionDirective
+            && let Some(file) = entity.get_file()
+        {
+            dependencies.insert(file.get_path());
+        }
+        pending.extend(entity.get_children());
+    }
+    let declarations = selections
         .iter()
         .map(|selection| {
             let found = select(unit.get_entity(), selection);
@@ -667,7 +769,8 @@ pub fn inspect(
             }
             found
         })
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((declarations, dependencies, importer))
 }
 
 fn probe_reference(root: Entity<'_>) -> Option<Entity<'_>> {
@@ -1104,5 +1207,59 @@ mod tests {
             }
         });
         let _ = std::fs::remove_file(&header);
+    }
+
+    #[test]
+    fn cached_import_tracks_transitive_headers_and_corruption() {
+        let root = std::env::temp_dir().join(format!(
+            "zeo-cpp-cache-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let cache = root.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let header = root.join("api.hpp");
+        let included = root.join("detail.hpp");
+        std::fs::write(&header, "#include \"detail.hpp\"\n").unwrap();
+        std::fs::write(&included, "namespace demo { int answer() noexcept; }\n").unwrap();
+        let names = ["demo::answer".into()];
+        let first = inspect_cached(&header, &names, &[], &cache);
+        if first
+            .as_ref()
+            .is_err_and(|error| error.contains("requires libclang"))
+        {
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        }
+        let first = first.unwrap();
+        assert!(
+            matches!(&first[0], Declaration::Functions(functions) if functions[0].result == ValueType::Signed(32))
+        );
+        assert_eq!(inspect_cached(&header, &names, &[], &cache).unwrap(), first);
+        let path = std::fs::read_dir(&cache)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let saved: CachedInspection =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let payload: InspectionPayload = serde_json::from_str(&saved.payload).unwrap();
+        assert!(payload.dependencies.contains_key(&included));
+        std::fs::write(
+            &included,
+            "namespace demo { long long answer() noexcept; }\n",
+        )
+        .unwrap();
+        let changed = inspect_cached(&header, &names, &[], &cache).unwrap();
+        assert!(
+            matches!(&changed[0], Declaration::Functions(functions) if functions[0].result == ValueType::Signed(64))
+        );
+        std::fs::write(&path, b"corrupt").unwrap();
+        assert_eq!(
+            inspect_cached(&header, &names, &[], &cache).unwrap(),
+            changed
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
