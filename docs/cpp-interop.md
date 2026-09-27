@@ -2,8 +2,40 @@
 
 Zeo can import selected declarations from a C++ header without copying their
 signatures into Zeo or writing a C wrapper. This host-only feature needs
-libclang for the import and a compatible C++ compiler for generated adapters.
+libclang to read the header and a compatible C++ compiler to compile generated
+adapters and package-owned C++ sources.
 Projects without `cpp import` do not load libclang or compile C++ adapters.
+
+## Install the host tools
+
+On **Windows x64**, install [MSVC Build Tools with the Desktop development with
+C++ workload](https://learn.microsoft.com/en-us/cpp/overview/acquire-msvc)
+and [LLVM/Clang](https://llvm.org/). For example, PowerShell can install LLVM
+with `winget install --id LLVM.LLVM -e`. Zeo locates the installed x64 MSVC
+tools from an ordinary shell; a Developer Command Prompt is not required.
+If libclang is not found, point to the installed DLL or its directory:
+
+```powershell
+$env:LIBCLANG_PATH = 'C:\Program Files\LLVM\bin'
+Test-Path "$env:LIBCLANG_PATH\libclang.dll"
+```
+
+On **WSL Ubuntu x64**, install the native C++ compiler and libclang, then point
+Zeo at the installed library if automatic discovery fails:
+
+```bash
+sudo apt update
+sudo apt install g++ libclang-dev
+find /usr/lib/llvm-*/lib -name 'libclang.so*' -print
+export LIBCLANG_PATH=/usr/lib/llvm-14/lib  # use the directory found above
+```
+
+`LIBCLANG_PATH` accepts either the libclang file or its containing directory.
+An inherited value from another tool can block discovery; an E0205 diagnostic
+shows that value when it cannot be loaded. Unset it to retry discovery. Set
+`CXX` only if the default host C++ compiler is unsuitable. `zeo check` needs
+libclang but not the C++ compiler; `zeo build` needs both. These host tools are
+optional for projects without C++ imports.
 
 For a small executable, create these files:
 
@@ -51,13 +83,98 @@ path under `source-root`, for example `sources = ["src/native/math.cpp"]`.
 beside the Zeo file first. Add native libraries through the ordinary package
 link settings when the implementation comes from an external library.
 
-Set `LIBCLANG_PATH` to the directory containing `libclang.dll` on Windows or
-`libclang.so` on Linux if it is not discoverable. Set `CXX` to a compiler path
-only if the default host C++ compiler is unsuitable. Windows uses the installed
-x64 MSVC environment and `cl`; Linux uses `c++`. C++ imports are unsupported in
-WASI components. Ordinary `zeo check` needs libclang but not the C++ compiler;
-`zeo build` needs both. `zeo build --timings` shows importer and C++ object
-reuse. Objects and validated imports live under `.zeo-cache` beside the output.
+C++ imports are unsupported in WASI components. `zeo build --timings` shows
+importer and C++ object reuse. Objects and validated imports live under
+`.zeo-cache` beside the output.
+
+## Import an external library
+
+The [MIT-licensed SimpleKalmanFilter](https://github.com/denyssene/SimpleKalmanFilter)
+at commit `fc29b517874b40f9bd8f802f3cb2579ccc651855` is a small example
+with a real `.cpp`, a constructor, mutable methods, and an owned object. Copy
+its `src/SimpleKalmanFilter.h`, `src/SimpleKalmanFilter.cpp`, and `LICENSE` into
+`src/vendor/SimpleKalmanFilter/` in a new Zeo package. Record the upstream
+commit and local changes beside the copied license. Its `.cpp` includes an
+unused `Arduino.h`; remove that include for a native Windows/Linux build. No
+C++ declaration or algorithm change is needed.
+
+```toml
+# package.toml (relevant sections)
+manifest-version = 1
+[package]
+name = "cpp-kalman"
+version = "0.1.0"
+source-root = "src"
+[cpp]
+include-dirs = ["src/vendor/SimpleKalmanFilter"]
+sources = ["src/vendor/SimpleKalmanFilter/SimpleKalmanFilter.cpp"]
+language-standard = "c++17"
+[targets.app]
+kind = "executable"
+root-module = "app"
+```
+
+```zeo
+// src/app/main.zeo
+cpp import kalman from "SimpleKalmanFilter.h" { SimpleKalmanFilter; }
+
+fn main() -> i32 {
+    unsafe {
+        match kalman.SimpleKalmanFilter_new(2.0, 2.0, 0.01) {
+            Result.Ok(owner) => {
+                var filter = move owner;
+                defer kalman.SimpleKalmanFilter_release(move filter);
+                match kalman.SimpleKalmanFilter_updateEstimate(&mut filter, 10.0) {
+                    Result.Ok(estimate) => {
+                        if estimate < 4.9 { return 2; }
+                        if estimate > 5.1 { return 3; }
+                    }
+                    Result.Err(_) => { return 4; }
+                }
+                match kalman.SimpleKalmanFilter_getKalmanGain(&mut filter) {
+                    Result.Ok(gain) => {
+                        if gain < 0.49 { return 5; }
+                        if gain > 0.51 { return 6; }
+                    }
+                    Result.Err(_) => { return 7; }
+                }
+                return 0;
+            }
+            Result.Err(_) => { return 1; }
+        }
+    }
+}
+```
+
+From the package directory, run:
+
+```text
+zeo check
+zeo run
+zeo build --timings
+```
+
+`zeo run` exits zero when the estimate is in range. To run a named test target
+from this library, add it to the manifest and run
+`zeo test package.toml --target NAME`.
+This example was verified on Windows x64 and WSL Ubuntu x64 with the upstream
+revision and single include patch above.
+
+`[cpp].sources` compiles implementation files with the host C++ compiler. If
+the implementation is supplied as a **prebuilt static** library instead, omit
+`sources` and declare host-specific link inputs under the package source root:
+
+```toml
+[native-assets.windows-x64]
+link-inputs = ["src/native/windows/vendor.lib"]
+[native-assets.linux-x64]
+link-inputs = ["src/native/linux/libvendor.a"]
+```
+
+These inputs must match the target host and C++ ABI. The manifest accepts
+Windows `.obj`/`.lib` and Linux `.o`/`.a` inputs here; it does not package
+runtime `.dll`/`.so` dependencies. Keep the upstream license and binary
+provenance with vendored assets.
 
 Selected names are fully qualified, and a concrete template specialization
 such as `demo::Box<int>` may be selected. A class imported as `Box` exposes an
