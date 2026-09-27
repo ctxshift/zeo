@@ -419,18 +419,10 @@ impl Expansion {
                     let mut expression = expression.clone();
                     rewrite::ty(&mut expression, parent, &self.project, file);
                     let ty = self.types.resolve(&self.project, file, &expression)?;
-                    if ty == Type::Void
-                        || (self.types.carries_borrow(ty)
-                            && !(bounds.iter().any(|bound| bound.text == "AsyncTask")
-                                && matches!(
-                                    self.types.task(ty),
-                                    Some((crate::tasks::Kind::Value, _))
-                                )))
-                        || self.types.contains_result(ty)
-                    {
+                    if ty == Type::Void || self.types.contains_result(ty) {
                         return Err(Diagnostic::new(
                             expression.token.offset,
-                            "generic type arguments currently require values without embedded borrows or pending Results",
+                            "generic type arguments currently require values without pending Results",
                         ));
                     }
                     identity.push_type(&format!("{ty:?}"));

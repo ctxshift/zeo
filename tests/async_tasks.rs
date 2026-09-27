@@ -147,6 +147,78 @@ fn main() -> i32 { return drive::<Task<root>>(); }
 "#,
     );
 }
+
+#[test]
+fn generic_async_driver_accepts_borrowed_context_fields() {
+    Workspace::new().run(
+        r#"
+use std;
+struct Paths { input: Text, output: Text }
+async fn root(paths: &Paths) -> i32 {
+    await std.task.suspend();
+    if std.text.len((*paths).input) == 1 && std.text.len((*paths).output) == 2 {
+        return 42;
+    }
+    return 1;
+}
+fn drive<T: AsyncTask, A>(context: &A) -> T.Output {
+    const pending: T = std.task.create(context);
+    var storage = std.task.storage_for(&pending);
+    return std.task.run(std.task.start(&mut storage, move pending));
+}
+fn main() -> i32 {
+    const input_bytes: [u8; 1] = [65];
+    const output_bytes: [u8; 2] = [66, 67];
+    match std.text.validate(&input_bytes) {
+        Result.Err(_) => { return 2; }
+        Result.Ok(input) => {
+            match std.text.validate(&output_bytes) {
+                Result.Err(_) => { return 3; }
+                Result.Ok(output) => {
+                    const paths = new Paths { input: input, output: output };
+                    return drive::<Task<root>, Paths>(&paths);
+                }
+            }
+        }
+    }
+}
+"#,
+    );
+}
+
+#[test]
+fn generic_async_driver_preserves_borrow_conflicts() {
+    let output = Workspace::new().command(
+        r#"
+use std;
+struct Paths { input: Text }
+async fn root(paths: &Paths) -> i32 { return std.text.len((*paths).input); }
+fn drive<T: AsyncTask, A>(context: &A) -> T.Output {
+    const pending: T = std.task.create(context);
+    var storage = std.task.storage_for(&pending);
+    return std.task.run(std.task.start(&mut storage, move pending));
+}
+fn main() -> i32 {
+    var bytes: [u8; 1] = [65];
+    match std.text.validate(&bytes) {
+        Result.Err(_) => { return 1; }
+        Result.Ok(input) => {
+            const paths = new Paths { input: input };
+            bytes[0] = 0;
+            return drive::<Task<root>, Paths>(&paths);
+        }
+    }
+}
+"#,
+        false,
+    );
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("live borrow"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
 #[test]
 fn rejects_invalid_generic_task_construction() {
     for (source, message) in [

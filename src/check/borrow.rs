@@ -108,7 +108,8 @@ impl Checker<'_> {
         match &value.kind {
             ExpressionKind::Reference(_, id) => self.loans.get(id).cloned(),
             ExpressionKind::Local(id) => self.borrowed.get(id).cloned(),
-            ExpressionKind::Field(inner, _)
+            ExpressionKind::Deref(inner)
+            | ExpressionKind::Field(inner, _)
             | ExpressionKind::Index(inner, _, _)
             | ExpressionKind::Repeat(inner, _) => self.reference_origin(inner),
             _ => None,
