@@ -55,6 +55,8 @@ source-root = "src"
 [cpp]
 include-dirs = ["src/native"]
 language-standard = "c++17"
+# Optional: passed to header inspection and every package-owned C++ compilation.
+# defines = { FEATURE_LEVEL = "2" }
 [targets.app]
 kind = "executable"
 root-module = "app"
@@ -201,6 +203,13 @@ selected enum members and `constexpr` scalar values. For example,
 exposes `native.ready` and `native.limit` as typed Zeo constants. Constant
 imports must be usable in a C++ compile-time expression; ordinary runtime
 `const` variables are rejected. Only selected declarations enter the module.
+Object-like macros must be requested with `macro`, for example
+`cpp import native from "flags.hpp" { macro FEATURE_LEVEL as level; }`.
+Supported values are compile-time integers, booleans, finite floats, and UTF-8
+string literals. Function-like and nonconstant macros fail at the selection.
+Zeo evaluates selected macros for the active host and `[cpp].defines`; changing
+a define or transitive header invalidates the cached import. String values are
+`Text` constants. Macros not named in the import stay out of the Zeo module.
 Overloaded methods and multiple constructors are rejected until selection can
 name a specific signature. Inheritance, virtual dispatch, callbacks, C++
 coroutines, and by-value nontrivial C++ objects are outside this slice. In the

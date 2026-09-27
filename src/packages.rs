@@ -26,6 +26,7 @@ pub struct CppSource {
     pub path: PathBuf,
     pub include_dirs: Vec<PathBuf>,
     pub standard: String,
+    pub defines: BTreeMap<String, String>,
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
@@ -269,6 +270,7 @@ impl Graph {
                         .map(|directory| package.directory.join(directory))
                         .collect(),
                     standard: cpp.language_standard.clone(),
+                    defines: cpp.defines.clone(),
                 });
             }
         }

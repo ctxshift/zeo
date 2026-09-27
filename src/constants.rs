@@ -9,11 +9,28 @@ use std::collections::HashMap;
 pub enum Data {
     Integer(BigInt),
     Bool(bool),
+    Float(u64),
+    Text(Vec<u8>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Scalar(Type),
+    Text,
+}
+
+impl Kind {
+    pub fn name(self) -> String {
+        match self {
+            Self::Scalar(ty) => ty.name(),
+            Self::Text => "Text".into(),
+        }
+    }
 }
 
 #[derive(Clone)]
 pub struct Value {
-    pub ty: Type,
+    pub ty: Kind,
     pub data: Data,
     pub file: usize,
     pub offset: usize,
@@ -21,7 +38,7 @@ pub struct Value {
 
 impl Value {
     pub fn integer(&self, offset: usize) -> syntax::Result<String> {
-        let (Type::Integer(ty), Data::Integer(value)) = (self.ty, &self.data) else {
+        let (Kind::Scalar(Type::Integer(ty)), Data::Integer(value)) = (self.ty, &self.data) else {
             return Err(Diagnostic::new(
                 offset,
                 "integer compile-time constant required",
@@ -131,22 +148,62 @@ fn evaluate(
             "compile-time constants require a scalar type",
         ));
     }
+    if constant.ty.token.text == "Text" {
+        stack.push(key);
+        let data = text_expression(project, file, &constant.value, stack);
+        stack.pop();
+        return Ok(Value {
+            ty: Kind::Text,
+            data: data?,
+            file,
+            offset: constant.name.offset,
+        });
+    }
     let ty = Type::parse(&constant.ty.token, project.settings.pointer_bits)?;
-    if !matches!(ty, Type::Integer(_) | Type::Bool) {
+    if !matches!(ty, Type::Integer(_) | Type::Bool | Type::Float(_)) {
         return Err(Diagnostic::new(
             constant.ty.token.offset,
-            "compile-time constants require an integer or bool type",
+            "compile-time constants require an integer, bool, float, or Text type",
         ));
     }
     stack.push(key);
     let data = expression(project, file, ty, &constant.value, stack);
     stack.pop();
     Ok(Value {
-        ty,
+        ty: Kind::Scalar(ty),
         data: data?,
         file,
         offset: constant.name.offset,
     })
+}
+
+fn text_expression(
+    project: &Project,
+    file: usize,
+    value: &syntax::Expression,
+    stack: &mut Vec<(usize, usize)>,
+) -> syntax::Result<Data> {
+    match &value.kind {
+        E::Literal if value.token.text.starts_with('"') => {
+            Ok(Data::Text(syntax::decode_string(&value.token)?))
+        }
+        E::Name => {
+            let other = resolve(project, file, &value.token, stack)?.ok_or_else(|| {
+                Diagnostic::new(value.token.offset, "unknown compile-time constant")
+            })?;
+            if other.ty != Kind::Text {
+                return Err(Diagnostic::new(
+                    value.token.offset,
+                    "compile-time constants require matching types",
+                ));
+            }
+            Ok(other.data)
+        }
+        _ => Err(Diagnostic::new(
+            value.token.offset,
+            "nonconstant compile-time Text expression",
+        )),
+    }
 }
 
 fn expression(
@@ -170,7 +227,7 @@ fn expression(
                 .ok_or_else(|| {
                     Diagnostic::new(value.token.offset, "unknown compile-time constant")
                 })?;
-            if other.ty != ty {
+            if other.ty != Kind::Scalar(ty) {
                 return Err(Diagnostic::new(
                     value.token.offset,
                     "compile-time constants require matching types",
@@ -185,6 +242,12 @@ fn expression(
             Data::Bool(!inner)
         }
         E::Unary(inner) if value.token.text == "-" => {
+            if let Type::Float(format) = ty {
+                let Data::Float(bits) = expression(project, file, ty, inner, stack)? else {
+                    return Err(invalid());
+                };
+                return Ok(Data::Float(bits ^ (1_u64 << (format.bits() - 1))));
+            }
             if matches!(inner.kind, E::Literal)
                 && inner.token.text.starts_with(|ch: char| ch.is_ascii_digit())
             {
@@ -214,6 +277,7 @@ fn expression(
     };
     match (ty, &data) {
         (Type::Bool, Data::Bool(_)) => {}
+        (Type::Float(_), Data::Float(_)) => {}
         (Type::Integer(integer), Data::Integer(number)) => {
             crate::check::integer(&number.to_string(), value.token.offset, integer)?;
         }
@@ -228,6 +292,11 @@ fn expression(
 }
 
 fn literal(ty: Type, token: &Token) -> syntax::Result<Data> {
+    if let Type::Float(format) = ty {
+        return crate::arithmetic::float::literal(&token.text, format)
+            .map(Data::Float)
+            .map_err(|error| Diagnostic::new(token.offset, error));
+    }
     match token.text.as_str() {
         "true" => Ok(Data::Bool(true)),
         "false" => Ok(Data::Bool(false)),

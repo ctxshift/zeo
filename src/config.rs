@@ -35,6 +35,8 @@ pub struct Cpp {
     pub include_dirs: Vec<PathBuf>,
     #[serde(default)]
     pub sources: Vec<PathBuf>,
+    #[serde(default)]
+    pub defines: BTreeMap<String, String>,
     #[serde(default = "default_cpp_standard")]
     pub language_standard: String,
 }
@@ -271,6 +273,19 @@ impl Manifest {
         if let Some(cpp) = &self.cpp {
             if !matches!(cpp.language_standard.as_str(), "c++17" | "c++20" | "c++23") {
                 return Err("cpp.language-standard must be c++17, c++20, or c++23".into());
+            }
+            for (name, value) in &cpp.defines {
+                if name.is_empty()
+                    || !name.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
+                    || !name
+                        .bytes()
+                        .all(|ch| ch.is_ascii_alphanumeric() || ch == b'_')
+                    || value.contains(['\n', '\r', '\0'])
+                {
+                    return Err(
+                        "cpp.defines requires C++ identifiers and single-line values".into(),
+                    );
+                }
             }
             for directory in &cpp.include_dirs {
                 relative_path(directory)
@@ -656,6 +671,9 @@ mod compatibility_tests {
         let invalid: Manifest =
             toml::from_str(&format!("{base}[cpp]\nsources = ['../outside.cpp']\n")).unwrap();
         assert!(invalid.validate().unwrap_err().contains("cpp.sources"));
+        let invalid: Manifest =
+            toml::from_str(&format!("{base}[cpp]\ndefines = {{ 'BAD-NAME' = '1' }}\n")).unwrap();
+        assert!(invalid.validate().unwrap_err().contains("cpp.defines"));
     }
 
     #[test]

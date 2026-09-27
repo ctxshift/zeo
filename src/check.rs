@@ -1534,7 +1534,7 @@ impl Checker<'_> {
         })
     }
 
-    fn module_constant(&self, token: &Token) -> Result<Option<Expression>> {
+    fn module_constant(&mut self, token: &Token) -> Result<Option<Expression>> {
         if self
             .scopes
             .iter()
@@ -1555,15 +1555,23 @@ impl Checker<'_> {
                 constant.ty.name(),
             );
         }
-        Ok(Some(Expression {
-            ty: constant.ty,
-            kind: match constant.data {
-                crate::constants::Data::Integer(value) => {
-                    ExpressionKind::Integer(value.to_string())
-                }
-                crate::constants::Data::Bool(value) => ExpressionKind::Bool(value),
-            },
-        }))
+        let (ty, kind) = match (constant.ty, constant.data) {
+            (crate::constants::Kind::Scalar(ty), crate::constants::Data::Integer(value)) => {
+                (ty, ExpressionKind::Integer(value.to_string()))
+            }
+            (crate::constants::Kind::Scalar(ty), crate::constants::Data::Bool(value)) => {
+                (ty, ExpressionKind::Bool(value))
+            }
+            (crate::constants::Kind::Scalar(ty), crate::constants::Data::Float(value)) => {
+                (ty, ExpressionKind::Float(value))
+            }
+            (crate::constants::Kind::Text, crate::constants::Data::Text(value)) => (
+                self.types.memory(crate::memory::Kind::Text),
+                ExpressionKind::String(value),
+            ),
+            _ => unreachable!(),
+        };
+        Ok(Some(Expression { ty, kind }))
     }
 
     fn expression(&mut self, value: &syntax::Expression) -> Result<Expression> {

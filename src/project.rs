@@ -928,11 +928,22 @@ impl Project {
                     .iter()
                     .map(|directory| format!("-I{}", package_root.join(directory).display())),
             );
+            args.extend(
+                cpp.defines
+                    .iter()
+                    .map(|(name, value)| format!("-D{name}={value}")),
+            );
         }
         let names = import
             .selections
             .iter()
-            .map(|selection| selection.name.text.clone())
+            .map(|selection| {
+                if selection.macro_constant {
+                    format!("macro {}", selection.name.text)
+                } else {
+                    selection.name.text.clone()
+                }
+            })
             .collect::<Vec<_>>();
         let inspected = if let Some(cpp_cache) = cpp_cache {
             crate::cpp_import::inspect_cached(&header, &names, &args, cpp_cache)
@@ -949,7 +960,14 @@ impl Project {
                 .selections
                 .iter()
                 .find(|selection| {
-                    error.starts_with(&format!("selection '{}':", selection.name.text))
+                    error.starts_with(&format!(
+                        "selection '{}':",
+                        if selection.macro_constant {
+                            format!("macro {}", selection.name.text)
+                        } else {
+                            selection.name.text.clone()
+                        }
+                    ))
                 })
                 .map_or(import.alias.offset, |selection| selection.name.offset);
             source.diagnostic(
@@ -1009,6 +1027,7 @@ impl Project {
                             .collect()
                     }),
                     standard: cpp.map_or("c++17", |settings| settings.language_standard.as_str()),
+                    defines: cpp.map_or_else(BTreeMap::new, |settings| settings.defines.clone()),
                     import_digest: &import_digest,
                 };
                 let rendered = crate::cpp_import::render_field(field, &context, field_name)
@@ -1066,6 +1085,7 @@ impl Project {
                             .collect()
                     }),
                     standard: cpp.map_or("c++17", |settings| settings.language_standard.as_str()),
+                    defines: cpp.map_or_else(BTreeMap::new, |settings| settings.defines.clone()),
                     import_digest: &import_digest,
                 };
                 let rendered =
@@ -1196,6 +1216,7 @@ impl Project {
                     || "c++17".to_owned(),
                     |settings| settings.language_standard.clone(),
                 ),
+                defines: cpp.map_or_else(BTreeMap::new, |settings| settings.defines.clone()),
                 operation: None,
                 import_digest: import_digest.clone(),
             });

@@ -187,6 +187,7 @@ pub struct CppImport {
 pub struct CppSelection {
     pub name: Token,
     pub alias: Option<Token>,
+    pub macro_constant: bool,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -1103,6 +1104,10 @@ impl Parser {
         self.expect("{")?;
         let mut selections = Vec::new();
         while !self.at("}") && !self.at("") {
+            let macro_constant = self.at("macro");
+            if macro_constant {
+                self.take();
+            }
             let name = self.cpp_name()?;
             let rename = if self.at("as") {
                 self.take();
@@ -1114,6 +1119,7 @@ impl Parser {
             selections.push(CppSelection {
                 name,
                 alias: rename,
+                macro_constant,
             });
         }
         self.expect("}")?;

@@ -226,13 +226,13 @@ fn imports_selected_cpp_constants() {
     let work = Workspace::new();
     support::write(
         work.0.join("constants.hpp"),
-        "namespace demo { enum class Mode : int { Ready = 40 }; constexpr int offset = 2; struct Config { static constexpr bool enabled = true; }; extern const int runtime_only; }\n",
+        "namespace demo { enum class Mode : int { Ready = 40 }; constexpr int offset = 2; constexpr double fraction = 0.5; struct Config { static constexpr bool enabled = true; }; extern const int runtime_only; }\n",
     )
     .unwrap();
     let source = work.0.join("main.zeo");
     support::write(
         &source,
-        "cpp import native from \"constants.hpp\" { demo::Mode::Ready as ready; demo::offset; demo::Config::enabled; }\nfn main() -> i32 { if native.enabled { return native.ready + native.offset; } return 1; }\n",
+        "cpp import native from \"constants.hpp\" { demo::Mode::Ready as ready; demo::offset; demo::fraction; demo::Config::enabled; }\nfn main() -> i32 { if native.enabled && native.fraction == 0.5 { return native.ready + native.offset; } return 1; }\n",
     )
     .unwrap();
     let check = || {
@@ -321,6 +321,125 @@ fn accesses_selected_public_cpp_fields_through_opaque_owner() {
             String::from_utf8_lossy(&rejected.stderr)
         );
     }
+}
+
+#[test]
+fn imports_only_explicit_object_like_cpp_macro_constants() {
+    let work = Workspace::new();
+    support::write(work.0.join("flags.hpp"), "#define DEMO_COUNT (40 + 2)\n#define DEMO_ENABLED true\n#define DEMO_LABEL \"ready\"\n#define DEMO_HALF 0.5f\n#define DEMO_NEG (-0.5f)\n#define DEMO_CALL(x) ((x) + 1)\n#define DEMO_CONTEXT __LINE__\n#define DEMO_NESTED DEMO_CONTEXT\n#define DEMO_NUL \"a\\0b\"\n").unwrap();
+    let source = work.0.join("main.zeo");
+    support::write(&source, "use std; cpp import native from \"flags.hpp\" { macro DEMO_COUNT as count; macro DEMO_ENABLED as enabled; macro DEMO_LABEL as label; macro DEMO_HALF as half; macro DEMO_NEG as neg; }\nfn main() -> i32 { if std.text.len(native.label) != 5 || native.half != 0.5 || native.neg != -0.5 { return 1; } if native.enabled { return native.count; } return 2; }\n").unwrap();
+    let executable = work
+        .0
+        .join(format!("cpp-macros{}", std::env::consts::EXE_SUFFIX));
+    let built = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .arg("build")
+        .arg(&source)
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .unwrap();
+    if String::from_utf8_lossy(&built.stderr).contains("requires libclang") {
+        assert!(!built.status.success());
+        return;
+    }
+    success(&built);
+    assert_eq!(Command::new(executable).status().unwrap().code(), Some(42));
+    support::write(&source, "cpp import native from \"flags.hpp\" { macro DEMO_COUNT; }\nfn main() -> i32 { const label = native.DEMO_LABEL; _ = label; return 0; }\n").unwrap();
+    let rejected = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .arg("check")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr).contains("DEMO_LABEL"),
+        "{}",
+        String::from_utf8_lossy(&rejected.stderr)
+    );
+    support::write(&source, "cpp import native from \"flags.hpp\" { macro DEMO_CALL; }\nfn main() -> i32 { return 0; }\n").unwrap();
+    let rejected = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .arg("check")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr).contains("function-like"),
+        "{}",
+        String::from_utf8_lossy(&rejected.stderr)
+    );
+    support::write(&source, "cpp import native from \"flags.hpp\" { macro DEMO_NESTED; }\nfn main() -> i32 { return 0; }\n").unwrap();
+    let rejected = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .arg("check")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr).contains("expansion context"),
+        "{}",
+        String::from_utf8_lossy(&rejected.stderr)
+    );
+    support::write(&source, "cpp import native from \"flags.hpp\" { macro DEMO_NUL; }\nfn main() -> i32 { return 0; }\n").unwrap();
+    let rejected = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .arg("check")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr).contains("embedded NUL"),
+        "{}",
+        String::from_utf8_lossy(&rejected.stderr)
+    );
+}
+
+#[test]
+fn cpp_manifest_defines_rebuild_imports_and_native_sources() {
+    let work = Workspace::new();
+    std::fs::create_dir_all(work.0.join("src/app")).unwrap();
+    std::fs::create_dir_all(work.0.join("src/native")).unwrap();
+    let manifest = work.0.join("package.toml");
+    let write_manifest = |base| {
+        support::write(&manifest, format!("manifest-version = 1\n[package]\nname = 'cpp-defines'\nversion = '0.1.0'\nsource-root = 'src'\n[cpp]\ninclude-dirs = ['src/native']\nsources = ['src/native/flags.cpp']\ndefines = {{ DEMO_BASE = '{base}' }}\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n")).unwrap()
+    };
+    write_manifest(40);
+    support::write(
+        work.0.join("src/native/flags.hpp"),
+        "#define DEMO_COUNT (DEMO_BASE + 2)\nnamespace demo { int count() noexcept; }\n",
+    )
+    .unwrap();
+    support::write(
+        work.0.join("src/native/flags.cpp"),
+        "#include \"flags.hpp\"\nint demo::count() noexcept { return DEMO_COUNT; }\n",
+    )
+    .unwrap();
+    support::write(work.0.join("src/app/main.zeo"), "cpp import native from \"flags.hpp\" { macro DEMO_COUNT; demo::count; }\nfn main() -> i32 { unsafe { if native.DEMO_COUNT != native.count() { return 1; } return native.count(); } }\n").unwrap();
+    let executable = work
+        .0
+        .join(format!("cpp-defines{}", std::env::consts::EXE_SUFFIX));
+    let build = || {
+        Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("build")
+            .arg(&manifest)
+            .arg("--target")
+            .arg("app")
+            .arg("-o")
+            .arg(&executable)
+            .output()
+            .unwrap()
+    };
+    let first = build();
+    if String::from_utf8_lossy(&first.stderr).contains("requires libclang") {
+        assert!(!first.status.success());
+        return;
+    }
+    success(&first);
+    assert_eq!(Command::new(&executable).status().unwrap().code(), Some(42));
+    write_manifest(41);
+    success(&build());
+    assert_eq!(Command::new(executable).status().unwrap().code(), Some(43));
 }
 
 #[test]

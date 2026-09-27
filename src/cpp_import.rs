@@ -20,6 +20,7 @@ pub enum ValueType {
     Signed(u8),
     Unsigned(u8),
     Float(u8),
+    Text,
 }
 
 pub fn zeo_type(value: &ValueType) -> Result<&'static str, String> {
@@ -36,6 +37,7 @@ pub fn zeo_type(value: &ValueType) -> Result<&'static str, String> {
         ValueType::Unsigned(64) => Ok("u64"),
         ValueType::Float(32) => Ok("f32"),
         ValueType::Float(64) => Ok("f64"),
+        ValueType::Text => Ok("Text"),
         _ => Err(format!("unsupported C++ scalar width: {value:?}")),
     }
 }
@@ -122,6 +124,7 @@ pub struct Binding {
     pub function: Function,
     pub include_dirs: Vec<PathBuf>,
     pub standard: String,
+    pub defines: BTreeMap<String, String>,
     pub operation: Option<ClassOperation>,
     pub import_digest: String,
 }
@@ -141,6 +144,7 @@ pub struct ClassContext<'a> {
     pub zeo_name: &'a str,
     pub include_dirs: Vec<PathBuf>,
     pub standard: &'a str,
+    pub defines: BTreeMap<String, String>,
     pub import_digest: &'a str,
 }
 
@@ -178,6 +182,7 @@ pub fn render_class(class: &Class, context: &ClassContext<'_>) -> Result<ClassRe
             function,
             include_dirs: context.include_dirs.clone(),
             standard: context.standard.to_owned(),
+            defines: context.defines.clone(),
             operation: Some(operation),
             import_digest: context.import_digest.to_owned(),
         };
@@ -378,6 +383,7 @@ pub fn render_field(
             function,
             include_dirs: context.include_dirs.clone(),
             standard: context.standard.to_owned(),
+            defines: context.defines.clone(),
             operation: Some(if setter {
                 ClassOperation::FieldSet {
                     class: field.class.clone(),
@@ -639,6 +645,7 @@ pub fn compile_adapter(
         object,
         &binding.standard,
         &binding.include_dirs,
+        &binding.defines,
         optimized,
     )
     .map(|_| ())
@@ -714,6 +721,7 @@ pub fn compile_source(
     object: &Path,
     standard: &str,
     include_dirs: &[PathBuf],
+    defines: &BTreeMap<String, String>,
     optimized: bool,
 ) -> Result<Vec<PathBuf>, String> {
     let source = crate::analysis::lexical_key(source).map_err(|error| error.to_string())?;
@@ -762,6 +770,9 @@ pub fn compile_source(
         for directory in &include_dirs {
             command.arg(format!("/I{}", directory.display()));
         }
+        for (name, value) in defines {
+            command.arg(format!("/D{name}={value}"));
+        }
         command.arg(&source);
     }
     #[cfg(not(windows))]
@@ -778,6 +789,9 @@ pub fn compile_source(
             .arg(object);
         for directory in &include_dirs {
             command.arg("-I").arg(directory);
+        }
+        for (name, value) in defines {
+            command.arg(format!("-D{name}={value}"));
         }
     }
     let output = command.output().map_err(|error| {
@@ -931,7 +945,7 @@ pub fn inspect_cached(
     let path = cache_root.join(format!("{key}.json"));
     if let Ok(bytes) = std::fs::read(&path)
         && let Ok(cached) = serde_json::from_slice::<CachedInspection>(&bytes)
-        && cached.schema == 3
+        && cached.schema == 4
         && crate::fingerprint::bytes(cached.payload.as_bytes()) == cached.digest
         && let Ok(payload) = serde_json::from_str::<InspectionPayload>(&cached.payload)
         && crate::fingerprint::file(&payload.importer).ok().as_deref()
@@ -966,7 +980,7 @@ pub fn inspect_cached(
     })
     .map_err(|error| error.to_string())?;
     let saved = CachedInspection {
-        schema: 3,
+        schema: 4,
         digest: crate::fingerprint::bytes(payload.as_bytes()),
         payload,
     };
@@ -1062,6 +1076,10 @@ fn inspect_dependencies(
         .iter()
         .map(|selection| {
             let resolve = || {
+                if let Some(name) = selection.strip_prefix("macro ") {
+                    return macro_constant(unit.get_entity(), &index, &args, header, name)
+                        .map(Declaration::Constant);
+                }
                 let found = select(unit.get_entity(), selection);
                 if matches!(found, Ok(Declaration::Constant(_))) {
                     validate_constant(&index, &args, header, selection)?;
@@ -1157,6 +1175,176 @@ fn validate_constant(
         ));
     }
     Ok(())
+}
+
+fn macro_constant(
+    root: Entity<'_>,
+    index: &Index<'_>,
+    args: &[String],
+    header: &Path,
+    name: &str,
+) -> Result<Constant, String> {
+    if name.is_empty()
+        || !name.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
+        || !name
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == b'_')
+    {
+        return Err(format!("C++ macro '{name}' must be a single identifier"));
+    }
+    let definition = root
+        .get_children()
+        .into_iter()
+        .filter(|entity| {
+            entity.get_kind() == EntityKind::MacroDefinition
+                && entity.get_name().as_deref() == Some(name)
+        })
+        .next_back()
+        .ok_or_else(|| format!("C++ macro '{name}' was not found"))?;
+    if definition.is_function_like_macro() {
+        return Err(format!(
+            "C++ macro '{name}' is function-like; select an object-like constant"
+        ));
+    }
+    if context_dependent_macro(root, definition, &mut BTreeSet::new()) {
+        return Err(format!(
+            "C++ macro '{name}' depends on the expansion context"
+        ));
+    }
+    let file_name = header
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("C++ header name must be UTF-8")?;
+    if file_name.contains('"') {
+        return Err("C++ header name contains a quote".into());
+    }
+    let probe = header.with_extension("zeo-cpp-macro-probe.cpp");
+    let contents = format!(
+        "#include \"{file_name}\"\nconstexpr auto zeo_cpp_probe = {name};\nconstexpr auto zeo_cpp_probe_size = sizeof({name});\n"
+    );
+    let unsaved = [Unsaved::new(&probe, contents)];
+    let unit = index
+        .parser(&probe)
+        .arguments(args)
+        .unsaved(&unsaved)
+        .parse()
+        .map_err(|error| error.to_string())?;
+    if let Some(error) = unit.get_diagnostics().into_iter().find(|diagnostic| {
+        matches!(
+            diagnostic.get_severity(),
+            clang::diagnostic::Severity::Error | clang::diagnostic::Severity::Fatal
+        )
+    }) {
+        return Err(format!(
+            "C++ macro '{name}' is not a supported compile-time value: {}",
+            error.get_text()
+        ));
+    }
+    let probe = unit
+        .get_entity()
+        .get_children()
+        .into_iter()
+        .find(|entity| entity.get_name().as_deref() == Some("zeo_cpp_probe"))
+        .ok_or_else(|| format!("C++ macro '{name}' could not be evaluated"))?;
+    let evaluated = probe
+        .evaluate()
+        .or_else(|| {
+            probe
+                .get_children()
+                .into_iter()
+                .find_map(|child| child.evaluate())
+        })
+        .ok_or_else(|| format!("C++ macro '{name}' could not be evaluated"))?;
+    let (ty, value) = match evaluated {
+        EvaluationResult::String(text) => {
+            std::str::from_utf8(text.as_bytes())
+                .map_err(|_| format!("C++ macro '{name}' string is not UTF-8"))?;
+            let size = unit
+                .get_entity()
+                .get_children()
+                .into_iter()
+                .find(|entity| entity.get_name().as_deref() == Some("zeo_cpp_probe_size"))
+                .and_then(|entity| entity.evaluate())
+                .ok_or_else(|| format!("C++ macro '{name}' string size could not be evaluated"))?;
+            let size = match size {
+                EvaluationResult::SignedInteger(value) if value >= 0 => value as u64,
+                EvaluationResult::UnsignedInteger(value) => value,
+                _ => return Err(format!("C++ macro '{name}' string size is unsupported")),
+            };
+            if size != text.as_bytes().len() as u64 + 1 {
+                return Err(format!(
+                    "C++ macro '{name}' string contains an embedded NUL or is not a UTF-8 literal"
+                ));
+            }
+            let mut literal = String::from("\"");
+            for byte in text.as_bytes() {
+                match byte {
+                    b' '..=b'~' if *byte != b'\\' && *byte != b'"' => {
+                        literal.push(char::from(*byte))
+                    }
+                    _ => literal.push_str(&format!("\\x{byte:02X}")),
+                }
+            }
+            literal.push('"');
+            (ValueType::Text, literal)
+        }
+        evaluated => {
+            let ty = value_type(
+                probe
+                    .get_type()
+                    .ok_or_else(|| format!("C++ macro '{name}' has no type"))?,
+            )?;
+            let value = scalar_constant_value(evaluated, &ty, name)?;
+            (ty, value)
+        }
+    };
+    Ok(Constant {
+        ty,
+        value,
+        location: location(definition)?,
+    })
+}
+
+fn context_dependent_macro(
+    root: Entity<'_>,
+    definition: Entity<'_>,
+    seen: &mut BTreeSet<String>,
+) -> bool {
+    let Some(range) = definition.get_range() else {
+        return true;
+    };
+    for token in range.tokenize() {
+        let spelling = token.get_spelling();
+        if matches!(
+            spelling.as_str(),
+            "__LINE__"
+                | "__FILE__"
+                | "__COUNTER__"
+                | "__DATE__"
+                | "__TIME__"
+                | "__TIMESTAMP__"
+                | "__BASE_FILE__"
+                | "__INCLUDE_LEVEL__"
+                | "##"
+        ) {
+            return true;
+        }
+        if seen.insert(spelling.clone())
+            && let Some(nested) = root
+                .get_children()
+                .into_iter()
+                .filter(|entity| {
+                    entity.get_kind() == EntityKind::MacroDefinition
+                        && entity.get_name().as_deref() == Some(spelling.as_str())
+                })
+                .next_back()
+            && nested != definition
+            && context_dependent_macro(root, nested, seen)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn primary_class_template<'tu>(
@@ -1580,7 +1768,20 @@ fn constant(entity: Entity<'_>, name: &str) -> Result<Constant, String> {
             .evaluate()
             .ok_or_else(|| format!("C++ constant '{name}' could not be evaluated"))?
     };
-    let value = match (evaluated, &ty) {
+    let value = scalar_constant_value(evaluated, &ty, name)?;
+    Ok(Constant {
+        ty,
+        value,
+        location: location(entity)?,
+    })
+}
+
+fn scalar_constant_value(
+    evaluated: EvaluationResult,
+    ty: &ValueType,
+    name: &str,
+) -> Result<String, String> {
+    let value = match (evaluated, ty) {
         (EvaluationResult::SignedInteger(value), ValueType::Bool) => (value != 0).to_string(),
         (EvaluationResult::UnsignedInteger(value), ValueType::Bool) => (value != 0).to_string(),
         (EvaluationResult::SignedInteger(value), ValueType::Signed(_)) => value.to_string(),
@@ -1598,11 +1799,7 @@ fn constant(entity: Entity<'_>, name: &str) -> Result<Constant, String> {
         }
         _ => return Err(format!("C++ constant '{name}' has an unsupported value")),
     };
-    Ok(Constant {
-        ty,
-        value,
-        location: location(entity)?,
-    })
+    Ok(value)
 }
 
 fn class(entity: Entity<'_>, name: &str) -> Result<Class, String> {

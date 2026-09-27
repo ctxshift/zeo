@@ -836,6 +836,7 @@ fn run() -> Result<(), diagnostics::Failure> {
                     &binding.import_digest,
                     &binding.standard,
                     &binding.include_dirs,
+                    &binding.defines,
                     profile.optimized,
                     &compiler_identity,
                 ))
@@ -875,6 +876,7 @@ fn run() -> Result<(), diagnostics::Failure> {
                     crate::fingerprint::file(&source.path)?,
                     &source.standard,
                     &source.include_dirs,
+                    &source.defines,
                     profile.optimized,
                     &compiler_identity,
                 ))
@@ -912,6 +914,7 @@ fn run() -> Result<(), diagnostics::Failure> {
                 &object,
                 &source.standard,
                 &source.include_dirs,
+                &source.defines,
                 profile.optimized,
             )?;
             let mut dependencies = dependencies;

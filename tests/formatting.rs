@@ -137,7 +137,7 @@ fn formats_cpp_imports_without_silently_accepting_unbound_calls() {
     std::fs::write(trial.0.join("math.hpp"), "").unwrap();
     std::fs::write(
         &source,
-        "cpp import math from \"math.hpp\" { demo::Accumulator; std::vector<int32_t> as IntVector; }\nfn main() -> i32 { return 0; }\n",
+        "cpp import math from \"math.hpp\" { demo::Accumulator; std::vector<int32_t> as IntVector; macro DEMO_COUNT as count; }\nfn main() -> i32 { return 0; }\n",
     )
     .unwrap();
     let result = trial.zeo(&["fmt", "cpp.zeo"]);
@@ -152,7 +152,11 @@ fn formats_cpp_imports_without_silently_accepting_unbound_calls() {
         "{formatted}"
     );
     assert!(
-        formatted.contains("std::vector<int32_t> as IntVector;\n}"),
+        formatted.contains("std::vector<int32_t> as IntVector;\n"),
+        "{formatted}"
+    );
+    assert!(
+        formatted.contains("macro DEMO_COUNT as count;"),
         "{formatted}"
     );
     assert!(trial.zeo(&["fmt", "--check", "cpp.zeo"]).status.success());
