@@ -81,6 +81,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
         }
         index += 1;
     }
+    let explicit_manifest = manifest.is_some();
     let manifest = manifest.unwrap_or_else(|| PathBuf::from("package.toml"));
     let manifest = if manifest.is_absolute() {
         manifest
@@ -154,6 +155,13 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
         tests.extend(units);
     }
     if tests.is_empty() {
+        let sibling = directory.join("tests/package.toml");
+        if !explicit_manifest && target.is_none() && sibling.is_file() {
+            let mut nested = Vec::with_capacity(args.len() + 1);
+            nested.push(sibling.into_os_string());
+            nested.extend_from_slice(args);
+            return run(&nested);
+        }
         return Err(if let Some(target) = target {
             format!("no test target named '{target}'; declare integration-test = true or use a test_* target")
         } else {

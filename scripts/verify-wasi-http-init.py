@@ -46,8 +46,10 @@ def main():
         run(zeo, project, "fetch", "package.toml")
         run(zeo, project, "fetch", "tests/package.toml")
         run(zeo, project, "check", "--locked")
-        named = run(zeo, project, "test", "tests/package.toml", "--locked")
+        named = run(zeo, project, "test", "--locked")
         assert "1 passed; 0 failed" in named.stdout, named.stdout
+        explicit = run(zeo, project, "test", "tests/package.toml", "--locked")
+        assert "1 passed; 0 failed" in explicit.stdout, explicit.stdout
         run(zeo, project, "build", "--locked")
         with HTTPServer(("127.0.0.1", 0), Handler) as server:
             thread = Thread(target=server.serve_forever, daemon=True)

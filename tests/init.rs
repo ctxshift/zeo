@@ -135,4 +135,15 @@ fn initializes_wasi_http_command_without_c_adapter() {
     assert!(app.contains("client.read_some"));
     assert!(!project.join("src/native").exists());
     assert!(project.join("tests/src/app/main.zeo").exists());
+    let listed = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .current_dir(&project)
+        .args(["test", "--list", "--locked"])
+        .output()
+        .unwrap();
+    assert!(
+        listed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&listed.stderr)
+    );
+    assert!(String::from_utf8_lossy(&listed.stdout).contains("std text is available in the guest"));
 }

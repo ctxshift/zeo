@@ -563,6 +563,8 @@ fn check_reports_errors_inside_named_tests() {
 #[test]
 fn discovers_unit_tests_in_implementation_files() {
     let trial = Trial::new();
+    std::fs::create_dir_all(trial.0.join("tests")).unwrap();
+    std::fs::write(trial.0.join("tests/package.toml"), "invalid manifest").unwrap();
     fixture_write(
         trial.0.join("src/app/main.zeo"),
         "private fn answer() -> i32 { return 42; }\n\
