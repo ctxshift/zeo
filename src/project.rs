@@ -170,17 +170,50 @@ impl Project {
             .functions
             .iter()
             .find(|function| function.name.offset == offset);
+        let imported_cpp = self.cpp_origins.contains_key(&(file, name.text.clone()));
+        let display_name = if imported_cpp {
+            self.sources[file]
+                .unit
+                .records
+                .iter()
+                .filter_map(|record| {
+                    name.text
+                        .strip_prefix(&format!("{}_", record.name.text))
+                        .map(|operation| (record, operation))
+                })
+                .max_by_key(|(record, _)| record.name.text.len())
+                .map(|(record, operation)| match operation {
+                    "new" => record.name.text.as_str(),
+                    "release" => "destroy",
+                    _ => operation,
+                })
+                .unwrap_or(&name.text)
+        } else {
+            &name.text
+        };
+        let cpp_prefix = imported_cpp.then(|| {
+            format!(
+                "{}::",
+                self.sources[file].module.rsplit(':').next().unwrap()
+            )
+        });
         let parameters = parameters
             .iter()
             .enumerate()
             .map(|(index, ty)| {
+                let ty = cpp_prefix
+                    .as_ref()
+                    .map_or_else(|| ty.clone(), |prefix| ty.replace(prefix, ""));
                 function
                     .and_then(|function| function.parameters.get(index))
                     .map_or_else(|| ty.clone(), |(name, _)| format!("{}: {ty}", name.text))
             })
             .collect::<Vec<_>>()
             .join(", ");
-        format!("fn {}({parameters}) -> {result}", name.text)
+        let result = cpp_prefix
+            .as_ref()
+            .map_or_else(|| result.to_owned(), |prefix| result.replace(prefix, ""));
+        format!("fn {display_name}({parameters}) -> {result}")
     }
     pub(crate) fn select_test(&mut self, name: &str) -> Result<(), Failure> {
         let qualified = name

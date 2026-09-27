@@ -130,7 +130,9 @@ impl Index {
         let cpp_method = project
             .cpp_origins
             .contains_key(&(target.0, target.1.text.clone()))
-            && target.1.text.ends_with(&format!("_{}", last.text));
+            && (target.1.text.ends_with(&format!("_{}", last.text))
+                || target.1.text == format!("{}_new", last.text)
+                || (last.text == "destroy" && target.1.text.ends_with("_release")));
         if start == end
             || source.text.get(start..end) != Some(target.1.text.as_str()) && !cpp_method
         {

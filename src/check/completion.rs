@@ -122,18 +122,52 @@ impl Checker<'_> {
                     &parameters,
                     &self.types.name(signature.result),
                 );
-                add(label.into(), detail.clone(), SymbolKind::Function);
-                if prefix.is_some_and(|prefix| self.project.sources[self.file].unit.cpp_imports.iter().any(|import| import.alias.text == prefix))
-                    && self.project.cpp_origins.contains_key(&(signature.file, label.to_owned()))
-                    && signature.parameters.first().is_some_and(|parameter| matches!(parameter, Type::Aggregate(key) if matches!(self.types.get(*key), crate::aggregate::Shape::Reference { .. })))
+                let mut short_name = false;
+                if prefix.is_some_and(|prefix| {
+                    self.project.sources[self.file]
+                        .unit
+                        .cpp_imports
+                        .iter()
+                        .any(|import| import.alias.text == prefix)
+                }) && self
+                    .project
+                    .cpp_origins
+                    .contains_key(&(signature.file, label.to_owned()))
                 {
-                    for binding in &self.project.cpp_bindings {
-                        if let Some(crate::cpp_import::ClassOperation::Method { name, .. }) = &binding.operation
-                            && label.ends_with(&format!("_{name}"))
-                        {
-                            add(name.clone(), detail.clone(), SymbolKind::Function);
+                    if let Some(class) = label.strip_suffix("_new").filter(|class| {
+                        self.project.sources[signature.file]
+                            .unit
+                            .records
+                            .iter()
+                            .any(|record| record.name.text == *class)
+                    }) {
+                        add(class.into(), detail.clone(), SymbolKind::Function);
+                        short_name = true;
+                    }
+                    if label.strip_suffix("_release").is_some_and(|class| {
+                        self.project.sources[signature.file]
+                            .unit
+                            .records
+                            .iter()
+                            .any(|record| record.name.text == class)
+                    }) {
+                        add("destroy".into(), detail.clone(), SymbolKind::Function);
+                        short_name = true;
+                    }
+                    if signature.parameters.first().is_some_and(|parameter| matches!(parameter, Type::Aggregate(key) if matches!(self.types.get(*key), crate::aggregate::Shape::Reference { .. }))) {
+                        for binding in &self.project.cpp_bindings {
+                            if let Some(crate::cpp_import::ClassOperation::Method { name, .. }) =
+                                &binding.operation
+                                && label.ends_with(&format!("_{name}"))
+                            {
+                                add(name.clone(), detail.clone(), SymbolKind::Function);
+                                short_name = true;
+                            }
                         }
                     }
+                }
+                if !short_name {
+                    add(label.into(), detail, SymbolKind::Function);
                 }
             }
         }

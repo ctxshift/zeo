@@ -187,8 +187,87 @@ impl Checker<'_> {
             return Ok(None);
         }
         let direct = self.signatures.contains_key(&callee.token.text);
-        let suffix = format!("_{method}");
         let prefix = format!("{alias}.");
+        let rewrite = |name: String| syntax::Expression {
+            token: expression.token.clone(),
+            kind: E::Call(
+                Box::new(syntax::Expression {
+                    token: Token {
+                        text: name,
+                        ..callee.token.clone()
+                    },
+                    kind: E::Name,
+                }),
+                arguments.clone(),
+            ),
+        };
+        let constructor = format!("{alias}.{method}_new");
+        if let Some(signature) = self.signatures.get(&constructor)
+            && self
+                .project
+                .cpp_origins
+                .contains_key(&(signature.file, constructor[prefix.len()..].to_owned()))
+            && self.project.sources[signature.file]
+                .unit
+                .records
+                .iter()
+                .any(|record| record.name.text == method)
+        {
+            if direct {
+                return Err(Diagnostic::new(
+                    callee.token.offset,
+                    format!(
+                        "ambiguous C++ call '{method}': a function and a class constructor match"
+                    ),
+                ));
+            }
+            return Ok(Some(rewrite(constructor)));
+        }
+        if method == "destroy" && !direct {
+            let owner = arguments.first().ok_or_else(|| {
+                Diagnostic::new(
+                    callee.token.offset,
+                    "C++ destroy needs an owned class value",
+                )
+            })?;
+            let owner_type = self.receiver_type(owner).ok_or_else(|| {
+                Diagnostic::new(owner.token.offset, "C++ destroy needs a known owner type")
+            })?;
+            let candidates = self
+                .signatures
+                .iter()
+                .filter(|(name, signature)| {
+                    name.starts_with(&prefix)
+                        && name.ends_with("_release")
+                        && self
+                            .project
+                            .cpp_origins
+                            .contains_key(&(signature.file, name[prefix.len()..].to_owned()))
+                        && self.project.sources[signature.file]
+                            .unit
+                            .records
+                            .iter()
+                            .any(|record| {
+                                name[prefix.len()..].strip_suffix("_release")
+                                    == Some(record.name.text.as_str())
+                            })
+                        && signature.parameters.first() == Some(&owner_type)
+                })
+                .map(|(name, _)| name.clone())
+                .collect::<Vec<_>>();
+            return match candidates.as_slice() {
+                [name] => Ok(Some(rewrite(name.clone()))),
+                [] => Err(Diagnostic::new(
+                    owner.token.offset,
+                    "no imported C++ class matches this destroy owner",
+                )),
+                _ => Err(Diagnostic::new(
+                    callee.token.offset,
+                    "ambiguous C++ destroy owner type",
+                )),
+            };
+        }
+        let suffix = format!("_{method}");
         let methods = self
             .signatures
             .iter()
@@ -266,18 +345,6 @@ impl Checker<'_> {
                 format!("no imported C++ method '{method}' for this receiver type"),
             ));
         };
-        Ok(Some(syntax::Expression {
-            token: expression.token.clone(),
-            kind: E::Call(
-                Box::new(syntax::Expression {
-                    token: Token {
-                        text: name,
-                        ..callee.token.clone()
-                    },
-                    kind: E::Name,
-                }),
-                arguments.clone(),
-            ),
-        }))
+        Ok(Some(rewrite(name)))
     }
 }

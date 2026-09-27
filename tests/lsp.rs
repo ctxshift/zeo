@@ -212,7 +212,7 @@ fn imported_cpp_method_shows_header_parameter_names() {
         "counter.hpp",
         "namespace demo { struct Counter { int value; Counter(int initial) : value(initial) {} ~Counter() noexcept {} int add(int amount) noexcept { value += amount; return value; } }; }\n",
     );
-    let source = "cpp import counter from \"counter.hpp\";\nfn main() -> i32 { unsafe { match counter.Counter_new(40) { Result.Ok(owner) => { var value = move owner; defer counter.Counter_release(move value); return counter.add(&mut value, 2); } Result.Err(_) => { return 1; } } } }\n";
+    let source = "cpp import counter from \"counter.hpp\";\nfn main() -> i32 { unsafe { match counter.Counter(40) { Result.Ok(owner) => { var value = move owner; defer counter.destroy(move value); return counter.add(&mut value, 2); } Result.Err(_) => { return 1; } } } }\n";
     project.write("main.zeo", source);
     let uri = project.uri("main.zeo");
     let mut client = Client::initialize(json!({"capabilities":{},"rootUri":project.uri("")}));
@@ -241,6 +241,68 @@ fn imported_cpp_method_shows_header_parameter_names() {
             .unwrap_or("")
             .contains("amount: i32"),
         "{hover}"
+    );
+    assert!(
+        !hover["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains("@editable:"),
+        "{hover}"
+    );
+    for name in ["counter.Counter(", "counter.destroy("] {
+        let column = source.lines().nth(1).unwrap().find(name).unwrap() + 8;
+        let params = json!({"textDocument":{"uri":uri},"position":{"line":1,"character":column}});
+        let definition = client.request("textDocument/definition", params.clone());
+        assert_eq!(
+            definition["result"]["uri"],
+            project.uri("counter.hpp"),
+            "{definition}"
+        );
+        let hover = client.request("textDocument/hover", params.clone());
+        let text = hover["result"]["contents"]["value"].as_str().unwrap_or("");
+        assert!(!text.contains("@editable:"), "{hover}");
+        let label = if name == "counter.Counter(" {
+            assert!(
+                text.contains("fn Counter(initial: i32) -> Result<Counter, CppError>"),
+                "{hover}"
+            );
+            "Counter"
+        } else {
+            assert!(
+                text.contains("fn destroy(self: Counter) -> void"),
+                "{hover}"
+            );
+            "destroy"
+        };
+        let completion = client.request("textDocument/completion", params);
+        assert!(
+            completion["result"]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["label"] == label
+                    && !item["detail"].as_str().unwrap_or("").contains("@editable:")),
+            "{completion}"
+        );
+        assert!(
+            !completion["result"]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["label"] == "Counter_new" || item["label"] == "Counter_release"),
+            "{completion}"
+        );
+    }
+    let call_column =
+        source.lines().nth(1).unwrap().find("Counter(40").unwrap() + "Counter(40".len();
+    let signature = client.request(
+        "textDocument/signatureHelp",
+        json!({"textDocument":{"uri":uri},"position":{"line":1,"character":call_column}}),
+    );
+    assert_eq!(
+        signature["result"]["signatures"][0]["label"],
+        "fn Counter(initial: i32) -> Result<Counter, CppError>",
+        "{signature}"
     );
     let completion = client.request("textDocument/completion", params);
     assert!(

@@ -148,7 +148,7 @@ fn infers_cpp_declarations_used_through_import_alias() {
         "namespace demo { inline int answer(int value) noexcept { return value + 1; } struct Counter { int value; Counter(int initial) : value(initial) {} ~Counter() noexcept {} int read() const noexcept { return value; } }; struct Other { int read() const noexcept { return 99; } }; struct Unused { Unused(int); Unused(double); }; }\n",
     ).unwrap();
     let source = work.0.join("main.zeo");
-    support::write(&source, "cpp import api from \"api.hpp\";\nfn main() -> i32 { unsafe { match api.Counter_new(40) { Result.Ok(owner) => { defer api.Counter_release(move owner); match api.Other_new() { Result.Ok(other) => { defer api.Other_release(move other); if api.read(&other) != 99 { return 2; } return api.answer(api.read(&owner)); } Result.Err(_) => { return 3; } } } Result.Err(_) => { return 1; } } } }\n").unwrap();
+    support::write(&source, "cpp import api from \"api.hpp\";\nfn main() -> i32 { unsafe { match api.Counter(40) { Result.Ok(owner) => { defer api.destroy(move owner); match api.Other() { Result.Ok(other) => { defer api.destroy(move other); if api.read(&other) != 99 { return 2; } return api.answer(api.read(&owner)); } Result.Err(_) => { return 3; } } } Result.Err(_) => { return 1; } } } }\n").unwrap();
     let executable = work
         .0
         .join(format!("cpp-inferred{}", std::env::consts::EXE_SUFFIX));

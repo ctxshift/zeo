@@ -375,6 +375,12 @@ impl Workspace {
                 .count();
         let prefix = &buffer.text[start..offset];
         let range = positions::range(&buffer.text, start, end);
+        let original = if buffer.text.contains("cpp import") {
+            self.analyze_at(cancel.clone(), Some((&buffer.path, start)))
+                .0
+        } else {
+            Vec::new()
+        };
         let mut probe = self.clone();
         probe
             .buffers
@@ -382,7 +388,15 @@ impl Workspace {
             .unwrap()
             .text
             .replace_range(start..end, "_zeo_editor_completion");
-        let (results, _) = probe.analyze_at(cancel, Some((&buffer.path, start)));
+        let results = if original.iter().any(|(_, analysis)| {
+            analysis
+                .completions()
+                .any(|item| item.label.starts_with(prefix))
+        }) {
+            original
+        } else {
+            probe.analyze_at(cancel, Some((&buffer.path, start))).0
+        };
         let mut items = std::collections::BTreeMap::new();
         for (_, analysis) in results {
             for completion in analysis

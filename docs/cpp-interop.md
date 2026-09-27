@@ -128,10 +128,10 @@ cpp import kalman from "SimpleKalmanFilter.h";
 
 fn main() -> i32 {
     unsafe {
-        match kalman.SimpleKalmanFilter_new(2.0, 2.0, 0.01) {
+        match kalman.SimpleKalmanFilter(2.0, 2.0, 0.01) {
             Result.Ok(owner) => {
                 var filter = move owner;
-                defer kalman.SimpleKalmanFilter_release(move filter);
+                defer kalman.destroy(move filter);
                 match kalman.updateEstimate(&mut filter, 10.0) {
                     Result.Ok(estimate) => {
                         if estimate < 4.9 { return 2; }
@@ -153,6 +153,11 @@ fn main() -> i32 {
     }
 }
 ```
+
+The class call constructs an owned C++ object. `destroy(move filter)` consumes
+that owner and calls C++ `delete`, running its destructor and freeing its
+allocation. It does not expose C++ `unique_ptr::release()` or `destroy_at()`.
+The generated `_new` and `_release` names remain accepted for existing code.
 
 From the package directory, run:
 
