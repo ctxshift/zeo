@@ -42,7 +42,7 @@ fn initializes_standalone_project_with_compatible_std() {
     assert!(manifest.contains("name = \"fresh-project\""));
     assert!(
         manifest
-            .contains("std = { registry = \"zeo\", package = \"zeo-std\", version = \"0.2.0\" }")
+            .contains("std = { registry = \"zeo\", package = \"zeo-std\", version = \"0.2.4\" }")
     );
     assert!(
         std::fs::read_to_string(package.join("src/app/main.zeo"))
@@ -96,12 +96,13 @@ fn initializes_wasi_command_with_pinned_std_and_named_test() {
     let manifest = std::fs::read_to_string(project.join("package.toml")).unwrap();
     assert!(manifest.contains("kind = \"component\""));
     assert!(manifest.contains("world = \"wasi:cli/command@0.3.1\""));
-    assert!(manifest.contains("package = \"zeo-std\", version = \"0.2.2\""));
+    assert!(manifest.contains("package = \"zeo-std\", version = \"0.2.4\""));
     let app = std::fs::read_to_string(project.join("src/app/main.zeo")).unwrap();
     assert!(app.contains("std.console.println"));
     assert!(app.contains("test \"command smoke\""));
     assert!(!project.join("src/app/math").exists());
     let readme = std::fs::read_to_string(project.join("README.md")).unwrap();
+    assert!(readme.contains("Zeo std 0.2.4 preview"));
     assert!(readme.contains("zeo setup wasm"));
     assert!(readme.contains("--allow-dir PATH"));
 }

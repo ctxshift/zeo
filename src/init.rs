@@ -98,12 +98,16 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
 }
 
 fn write_wasi_command(directory: &Path, name: &str) -> Result<(), String> {
+    let std_version = default_std_version().ok_or(format!(
+        "no published std preview supports Zeo {}; update the compiler",
+        env!("CARGO_PKG_VERSION")
+    ))?;
     let source = directory.join("src/app");
     fs::create_dir_all(&source).map_err(|error| format!("{}: {error}", source.display()))?;
     write_new(
         &directory.join("package.toml"),
         &format!(
-            "manifest-version = 1\n\n[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nsource-root = \"src\"\n\n[dependencies]\nstd = {{ registry = \"zeo\", package = \"zeo-std\", version = \"0.2.2\" }}\n\n[targets.app]\nkind = \"component\"\nroot-module = \"app\"\nworld = \"wasi:cli/command@0.3.1\"\n"
+            "manifest-version = 1\n\n[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nsource-root = \"src\"\n\n[dependencies]\nstd = {{ registry = \"zeo\", package = \"zeo-std\", version = \"{std_version}\" }}\n\n[targets.app]\nkind = \"component\"\nroot-module = \"app\"\nworld = \"wasi:cli/command@0.3.1\"\n"
         ),
     )?;
     write_new(
@@ -117,7 +121,7 @@ fn write_wasi_command(directory: &Path, name: &str) -> Result<(), String> {
     write_new(
         &directory.join("README.md"),
         &format!(
-            "# {name}\n\nThis component targets `wasi:cli/command@0.3.1` and pins the Zeo std 0.2.2 preview. Install Zeo and run:\n\n```sh\nzeo setup wasm\nzeo fetch package.toml\nzeo run --locked\nzeo test --locked\nzeo build --profile shipping --locked\nzeo component inspect\n```\n\nThe component is written to `build/app.wasm`. Commit `package.lock` to keep package content fixed. The host grants no directories, environment values, or network access by default; add `--allow-dir PATH`, `--allow-env NAME=VALUE`, or `--allow-net all` to `zeo run` or `zeo test` when the program needs them. The first-party packages live in a private GitHub repository during preview; `gh auth login` needs read access to `ctxshift/zeo-stdlib`, or pass `--github-repo OWNER/REPO` to `zeo fetch` for a mirror.\n"
+            "# {name}\n\nThis component targets `wasi:cli/command@0.3.1` and pins the Zeo std {std_version} preview. Install Zeo and run:\n\n```sh\nzeo setup wasm\nzeo fetch package.toml\nzeo run --locked\nzeo test --locked\nzeo build --profile shipping --locked\nzeo component inspect\n```\n\nThe component is written to `build/app.wasm`. Commit `package.lock` to keep package content fixed. The host grants no directories, environment values, or network access by default; add `--allow-dir PATH`, `--allow-env NAME=VALUE`, or `--allow-net all` to `zeo run` or `zeo test` when the program needs them. The first-party packages live in a private GitHub repository during preview; `gh auth login` needs read access to `ctxshift/zeo-stdlib`, or pass `--github-repo OWNER/REPO` to `zeo fetch` for a mirror.\n"
         ),
     )?;
     Ok(())
@@ -125,7 +129,7 @@ fn write_wasi_command(directory: &Path, name: &str) -> Result<(), String> {
 
 fn default_std_version() -> Option<&'static str> {
     // New previews are added here with their minimum compiler version.
-    const PREVIEWS: &[(&str, &str)] = &[("0.1.0", "0.2.0"), ("0.2.0", "0.2.0")];
+    const PREVIEWS: &[(&str, &str)] = &[("0.1.0", "0.2.0"), ("0.2.0", "0.2.0"), ("0.2.4", "0.2.0")];
     let compiler = crate::config::version_numbers(env!("CARGO_PKG_VERSION"))?;
     PREVIEWS.iter().rev().find_map(|(version, minimum)| {
         (crate::config::version_numbers(minimum)? <= compiler).then_some(*version)
