@@ -17,6 +17,7 @@ pub struct Toolchain {
     floating: bool,
     threads: bool,
     aggressive_inlining: bool,
+    cpp_linker: bool,
     #[cfg(windows)]
     environment: Option<crate::toolchain_env::MsvcEnvironment>,
 }
@@ -64,6 +65,7 @@ impl Toolchain {
             floating,
             threads,
             aggressive_inlining: false,
+            cpp_linker: false,
             #[cfg(windows)]
             environment,
         })
@@ -80,6 +82,11 @@ impl Toolchain {
         self.aggressive_inlining = enabled;
         self
     }
+
+    pub fn with_cpp_linker(mut self, enabled: bool) -> Self {
+        self.cpp_linker = enabled;
+        self
+    }
     pub fn separate_debug(&self) -> bool {
         self.msvc
             && self.profile.debug_info
@@ -89,6 +96,9 @@ impl Toolchain {
         self.msvc && self.kind == crate::config::ArtifactKind::SharedLibrary
     }
     pub fn context(&self) -> Result<Option<ToolchainContext>, String> {
+        if self.cpp_linker {
+            return Ok(None);
+        }
         let _phase = crate::metrics::phase("toolchain_identity");
         // Reuse is enabled only for the validated native MSVC layout. Unknown
         // drivers/wrappers remain usable but never share native cached artifacts.
@@ -570,7 +580,11 @@ impl Toolchain {
             )?)?;
             return Ok(None);
         }
-        let mut command = Command::new(&self.compiler);
+        let mut command = Command::new(if self.cpp_linker && !self.msvc {
+            std::env::var_os("CXX").unwrap_or_else(|| "c++".into())
+        } else {
+            self.compiler.clone()
+        });
         if self.msvc {
             command.arg("/nologo").arg(path_option("/Fe", executable));
         } else {

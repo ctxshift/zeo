@@ -8,6 +8,7 @@ pub(super) struct Build<'a> {
     pub(super) profile: &'a crate::config::Profile,
     pub(super) kind: crate::config::ArtifactKind,
     pub(super) link_inputs: &'a [PathBuf],
+    pub(super) cpp_linker: bool,
 }
 
 pub(super) fn build<R, O>(
@@ -33,6 +34,7 @@ where
         intent.profile,
         intent.kind,
         intent.link_inputs,
+        intent.cpp_linker,
     )
 }
 
@@ -76,6 +78,7 @@ where
         profile: &crate::config::Profile,
         kind: crate::config::ArtifactKind,
         link_inputs: &[PathBuf],
+        cpp_linker: bool,
     ) -> Result<(), String> {
         self.report(format!(
             "profile: {}; optimization={}, debug-info={}, cross-unit={}, lto={}, runtime-checks={}",
@@ -93,6 +96,7 @@ where
             units.iter().any(|unit| unit.threads),
             kind,
         )?
+        .with_cpp_linker(cpp_linker)
         .with_aggressive_inlining(units.iter().any(|unit| unit.specialization || unit.threads));
         let debug_location = if profile.debug_info {
             self.root.to_string_lossy().into_owned()
@@ -620,7 +624,7 @@ fn build_with_events<F: FnMut(Event)>(
         regenerate: &|_| Err("unexpected C regeneration".into()),
         event,
     }
-    .build(units, output, profile, kind, link_inputs)
+    .build(units, output, profile, kind, link_inputs, false)
 }
 
 fn publish_image(output: &Path, image: &Path, import: Option<&Path>) -> Result<(), String> {

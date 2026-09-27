@@ -141,6 +141,7 @@ pub struct Project {
     pub test_entry: Option<String>,
     pub sources: Vec<Source>,
     pub modules: BTreeMap<String, Vec<usize>>,
+    pub cpp_bindings: Vec<crate::cpp_import::Binding>,
     proofs: Vec<ModuleProof>,
 }
 
@@ -408,6 +409,7 @@ impl Project {
             test_entry: None,
             sources,
             modules: snapshot.modules.clone(),
+            cpp_bindings: Vec::new(),
             proofs: snapshot.proofs.clone(),
         })
     }
@@ -442,6 +444,7 @@ impl Project {
             test_entry: None,
             sources: Vec::new(),
             modules: BTreeMap::new(),
+            cpp_bindings: Vec::new(),
             proofs: Vec::new(),
         };
         let result = project.load_module(
@@ -507,6 +510,7 @@ impl Project {
             test_entry: None,
             sources: Vec::new(),
             modules: BTreeMap::new(),
+            cpp_bindings: Vec::new(),
             proofs: Vec::new(),
         };
         let root = &graph.packages[&graph.root].directory;
@@ -892,6 +896,7 @@ impl Project {
         })?;
         let mut generated = String::new();
         let mut symbols = BTreeMap::new();
+        let mut bindings = Vec::new();
         for (selection, declaration) in import.selections.iter().zip(declarations) {
             let crate::cpp_import::Declaration::Functions(functions) = declaration else {
                 return Err(source.diagnostic(
@@ -940,6 +945,23 @@ impl Project {
                     .code("E0202"),
                 ));
             }
+            bindings.push(crate::cpp_import::Binding {
+                header: header.clone(),
+                cxx_name: selection.name.text.clone(),
+                link_name: symbols[&name].clone(),
+                function: function.clone(),
+                include_dirs: cpp.map_or_else(Vec::new, |settings| {
+                    settings
+                        .include_dirs
+                        .iter()
+                        .map(|directory| package_root.join(directory))
+                        .collect()
+                }),
+                standard: cpp.map_or_else(
+                    || "c++17".to_owned(),
+                    |settings| settings.language_standard.clone(),
+                ),
+            });
             let parameters = function
                 .parameters
                 .iter()
@@ -1005,6 +1027,7 @@ impl Project {
             },
             alias: import.alias.clone(),
         });
+        self.cpp_bindings.extend(bindings);
         Ok(())
     }
 }

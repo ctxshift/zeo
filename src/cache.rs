@@ -582,6 +582,7 @@ impl Cache {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn build(
         &self,
         units: &[c::Unit],
@@ -589,6 +590,7 @@ impl Cache {
         profile: &crate::config::Profile,
         kind: crate::config::ArtifactKind,
         link_inputs: &[PathBuf],
+        cpp_linker: bool,
         regenerate: &dyn Fn(&str) -> Result<String, String>,
     ) -> Result<(), String> {
         native::build(
@@ -599,6 +601,7 @@ impl Cache {
                 profile,
                 kind,
                 link_inputs,
+                cpp_linker,
             },
             |message| self.report(message),
             |item, inputs| self.observe(item, inputs),

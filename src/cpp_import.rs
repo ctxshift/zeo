@@ -69,6 +69,140 @@ pub enum Declaration {
     Class(Class),
 }
 
+#[derive(Clone)]
+pub struct Binding {
+    pub header: PathBuf,
+    pub cxx_name: String,
+    pub link_name: String,
+    pub function: Function,
+    pub include_dirs: Vec<PathBuf>,
+    pub standard: String,
+}
+
+pub fn adapter(binding: &Binding) -> Result<String, String> {
+    let result = cpp_type(&binding.function.result)?;
+    let parameters = binding
+        .function
+        .parameters
+        .iter()
+        .enumerate()
+        .map(|(index, ty)| cpp_type(ty).map(|ty| format!("{ty} p{index}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let arguments = (0..binding.function.parameters.len())
+        .map(|index| format!("p{index}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let header = binding.header.display().to_string().replace('\\', "/");
+    if header.contains('"') {
+        return Err("C++ header path cannot contain a quote".into());
+    }
+    let call = format!("{}({arguments})", binding.cxx_name);
+    let body = if result == "void" {
+        format!("{call};")
+    } else {
+        format!("return {call};")
+    };
+    Ok(format!(
+        "#include <cstdint>\n#include \"{header}\"\nextern \"C\" {result} {}({}) noexcept {{ {body} }}\n",
+        binding.link_name,
+        parameters.join(", ")
+    ))
+}
+
+fn cpp_type(value: &ValueType) -> Result<&'static str, String> {
+    match value {
+        ValueType::Void => Ok("void"),
+        ValueType::Bool => Ok("bool"),
+        ValueType::Signed(8) => Ok("int8_t"),
+        ValueType::Signed(16) => Ok("int16_t"),
+        ValueType::Signed(32) => Ok("int32_t"),
+        ValueType::Signed(64) => Ok("int64_t"),
+        ValueType::Unsigned(8) => Ok("uint8_t"),
+        ValueType::Unsigned(16) => Ok("uint16_t"),
+        ValueType::Unsigned(32) => Ok("uint32_t"),
+        ValueType::Unsigned(64) => Ok("uint64_t"),
+        ValueType::Float(32) => Ok("float"),
+        ValueType::Float(64) => Ok("double"),
+        _ => Err(format!("unsupported C++ scalar width: {value:?}")),
+    }
+}
+
+pub fn compile_adapter(
+    source: &Path,
+    object: &Path,
+    binding: &Binding,
+    optimized: bool,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    let environment = crate::toolchain_env::msvc()?;
+    let compiler = std::env::var_os("CXX").unwrap_or_else(|| {
+        #[cfg(windows)]
+        {
+            environment.compiler.clone().into_os_string()
+        }
+        #[cfg(not(windows))]
+        {
+            "c++".into()
+        }
+    });
+    let mut command = std::process::Command::new(&compiler);
+    #[cfg(windows)]
+    {
+        let stem = Path::new(&compiler)
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        if !matches!(stem.as_str(), "cl" | "clang-cl") {
+            return Err("Windows C++ imports require MSVC cl or clang-cl in CXX".into());
+        }
+        environment.apply(&mut command);
+        let standard = match binding.standard.as_str() {
+            "c++17" => "c++17",
+            "c++20" => "c++20",
+            "c++23" => "c++latest",
+            other => return Err(format!("unsupported C++ standard '{other}'")),
+        };
+        command
+            .args(["/nologo", "/TP", "/EHsc", "/c"])
+            .arg(format!("/std:{standard}"))
+            .arg(if optimized { "/O2" } else { "/Od" })
+            .arg(format!("/Fo{}", object.display()));
+        for directory in &binding.include_dirs {
+            command.arg(format!("/I{}", directory.display()));
+        }
+        command.arg(source);
+    }
+    #[cfg(not(windows))]
+    {
+        command
+            .arg(format!("-std={}", binding.standard))
+            .arg(if optimized { "-O2" } else { "-O0" })
+            .args(["-fPIC", "-c"])
+            .arg(source)
+            .arg("-o")
+            .arg(object);
+        for directory in &binding.include_dirs {
+            command.arg("-I").arg(directory);
+        }
+    }
+    let output = command.output().map_err(|error| {
+        format!(
+            "cannot run C++ compiler '{}': {error}",
+            compiler.to_string_lossy()
+        )
+    })?;
+    if !output.status.success() {
+        return Err(format!(
+            "C++ adapter compilation failed for {}:\n{}{}",
+            binding.header.display(),
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    Ok(())
+}
+
 /// Resolves a quoted header first beside its Zeo source, then in declared
 /// package include directories. Search order is part of the import contract.
 pub fn resolve_header(

@@ -102,7 +102,7 @@ fn checks_selected_cpp_function_without_handwritten_signature() {
     let work = Workspace::new();
     support::write(
         work.0.join("math.hpp"),
-        "namespace demo { int answer(int value) noexcept; }\n",
+        "namespace demo { inline int answer(int value) noexcept { return value + 1; } }\n",
     )
     .unwrap();
     let source = work.0.join("main.zeo");
@@ -124,6 +124,34 @@ fn checks_selected_cpp_function_without_handwritten_signature() {
         return;
     }
     success(&result);
+    let executable = work
+        .0
+        .join(format!("cpp-import{}", std::env::consts::EXE_SUFFIX));
+    success(
+        &Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(&executable)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(Command::new(executable).status().unwrap().code(), Some(43));
+    let plain = work.0.join("plain.zeo");
+    support::write(&plain, "fn main() -> i32 { return 0; }").unwrap();
+    success(
+        &Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("build")
+            .arg(&plain)
+            .arg("-o")
+            .arg(
+                work.0
+                    .join(format!("plain{}", std::env::consts::EXE_SUFFIX)),
+            )
+            .env("CXX", "missing-cxx-compiler")
+            .output()
+            .unwrap(),
+    );
     support::write(
         &source,
         "cpp import math from \"math.hpp\" { demo::answer; }\nfn main() -> i32 { return math.answer(42); }\n",

@@ -643,10 +643,11 @@ fn run() -> Result<(), diagnostics::Failure> {
         }
     }
     for source in &project.sources {
-        if destinations
-            .iter()
-            .any(|path| path.canonicalize().ok() == source.path.canonicalize().ok())
-        {
+        if source.path.canonicalize().ok().is_some_and(|source_path| {
+            destinations
+                .iter()
+                .any(|path| path.canonicalize().ok().as_ref() == Some(&source_path))
+        }) {
             return Err("output must differ from the source file".into());
         }
     }
@@ -797,6 +798,30 @@ fn run() -> Result<(), diagnostics::Failure> {
             link_inputs.push(stable);
         }
     }
+    let cpp_work = if project.cpp_bindings.is_empty() {
+        None
+    } else {
+        let directory = cache.root.join(format!(
+            "cpp-work-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|error| error.to_string())?
+                .as_nanos()
+        ));
+        std::fs::create_dir(&directory).map_err(|error| error.to_string())?;
+        Some(crate::Scratch(directory))
+    };
+    if let Some(work) = &cpp_work {
+        for (index, binding) in project.cpp_bindings.iter().enumerate() {
+            let source = work.0.join(format!("adapter-{index}.cpp"));
+            let object = work.0.join(format!("adapter-{index}.obj"));
+            std::fs::write(&source, crate::cpp_import::adapter(binding)?)
+                .map_err(|error| error.to_string())?;
+            crate::cpp_import::compile_adapter(&source, &object, binding, profile.optimized)?;
+            link_inputs.push(object);
+        }
+    }
     link_inputs.extend(native_assets);
     cache.build(
         &generated,
@@ -804,6 +829,7 @@ fn run() -> Result<(), diagnostics::Failure> {
         &profile,
         project.kind,
         &link_inputs,
+        !project.cpp_bindings.is_empty(),
         &regenerate,
     )?;
     cache.explain_summary(output);
