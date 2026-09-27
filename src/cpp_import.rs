@@ -106,6 +106,34 @@ pub fn adapter(binding: &Binding) -> Result<String, String> {
     } else {
         format!("return {call};")
     };
+    if binding.function.may_throw {
+        let outcome = format!("zcpp_outcome_{}", binding.link_name);
+        let value_field = if result == "void" {
+            String::new()
+        } else {
+            format!(" {result} value;")
+        };
+        let success = if result == "void" {
+            format!("{call}; return {{0}};")
+        } else {
+            format!("return {{0, {call}}};")
+        };
+        let failure = |code| {
+            if result == "void" {
+                format!("return {{{code}}};")
+            } else {
+                format!("return {{{code}, {{}}}};")
+            }
+        };
+        return Ok(format!(
+            "#include <cstdint>\n#include <exception>\n#include <new>\n#include \"{header}\"\nstruct {outcome} {{ int32_t error;{value_field} }};\nextern \"C\" {outcome} {}({}) noexcept {{ try {{ {success} }} catch (const std::bad_alloc&) {{ {} }} catch (const std::exception&) {{ {} }} catch (...) {{ {} }} }}\n",
+            binding.link_name,
+            parameters.join(", "),
+            failure(1),
+            failure(2),
+            failure(3)
+        ));
+    }
     Ok(format!(
         "#include <cstdint>\n#include \"{header}\"\nextern \"C\" {result} {}({}) noexcept {{ {body} }}\n",
         binding.link_name,

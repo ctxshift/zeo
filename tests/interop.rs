@@ -224,6 +224,53 @@ fn builds_package_owned_cpp_source_without_a_wrapper() {
 }
 
 #[test]
+fn translates_imported_cpp_exceptions_without_unwinding() {
+    let work = Workspace::new();
+    support::write(
+        work.0.join("math.hpp"),
+        "#include <new>\n#include <stdexcept>\nnamespace demo { inline int answer(int code) { if (code == 1) throw std::bad_alloc(); if (code == 2) throw std::runtime_error(\"failure\"); if (code == 3) throw 7; return 42; } inline void ping(int code) { if (code) throw std::runtime_error(\"failure\"); } }\n",
+    )
+    .unwrap();
+    let source = work.0.join("main.zeo");
+    support::write(
+        &source,
+        "cpp import math from \"math.hpp\" { demo::answer; demo::ping; }\nfn main() -> i32 {\n    unsafe {\n        match math.answer(0) { Result.Ok(value) => { if value != 42 { return 1; } } _ => { return 2; } }\n        match math.answer(1) { Result.Err(error) => { match error { math.CppError.AllocationFailure => {} _ => { return 3; } } } _ => { return 6; } }\n        match math.answer(2) { Result.Err(error) => { match error { math.CppError.StandardException => {} _ => { return 4; } } } _ => { return 7; } }\n        match math.answer(3) { Result.Err(error) => { match error { math.CppError.UnknownException => {} _ => { return 5; } } } _ => { return 8; } }\n        match math.ping(0) { Result.Ok => {} _ => { return 9; } }\n        match math.ping(1) { Result.Err(_) => {} _ => { return 10; } }\n    }\n    return 0;\n}\n",
+    )
+    .unwrap();
+    let output = work
+        .0
+        .join(format!("cpp-exceptions{}", std::env::consts::EXE_SUFFIX));
+    let build = || {
+        Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(&output)
+            .output()
+            .unwrap()
+    };
+    let result = build();
+    if String::from_utf8_lossy(&result.stderr).contains("requires libclang") {
+        assert!(!result.status.success());
+        return;
+    }
+    success(&result);
+    assert_eq!(Command::new(&output).status().unwrap().code(), Some(0));
+    support::write(
+        &source,
+        "cpp import math from \"math.hpp\" { demo::answer; }\nfn main() -> i32 { const result = math.answer(0); _ = result; return 0; }\n",
+    )
+    .unwrap();
+    let error = build();
+    assert!(!error.status.success());
+    assert!(
+        String::from_utf8_lossy(&error.stderr).contains("foreign calls require an unsafe block"),
+        "{}",
+        String::from_utf8_lossy(&error.stderr)
+    );
+}
+
+#[test]
 fn builds_transitive_native_c_sources_from_manifests() {
     let work = Workspace::new();
     let app = work.0.join("app");

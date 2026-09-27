@@ -344,6 +344,8 @@ pub(super) fn contract_fingerprint(
         asynchronous: bool,
         portable: bool,
         boundary: Option<crate::syntax::Boundary>,
+        link_name: &'a Option<String>,
+        unsafe_call: bool,
         name: &'a crate::syntax::Token,
         visibility: crate::syntax::Visibility,
         parameters: &'a [(crate::syntax::Token, crate::syntax::TypeExpr)],
@@ -374,6 +376,8 @@ pub(super) fn contract_fingerprint(
             asynchronous: function.asynchronous,
             portable: function.portable,
             boundary: function.boundary,
+            link_name: &function.link_name,
+            unsafe_call: function.unsafe_call,
             name: &function.name,
             visibility: function.visibility,
             parameters: &function.parameters,
@@ -402,6 +406,7 @@ pub(super) fn contract_fingerprint(
         portable: bool,
         task: Option<Type>,
         boundary: Option<crate::syntax::Boundary>,
+        unsafe_call: bool,
         parameters: &'a [Type],
         result: Type,
         lifetimes: &'a super::lifetimes::Contract,
@@ -469,6 +474,7 @@ pub(super) fn contract_fingerprint(
             portable: function.portable,
             task: signature.task,
             boundary: signature.boundary,
+            unsafe_call: signature.unsafe_call,
             parameters: &signature.parameters,
             result: signature.result,
             lifetimes: &signature.lifetimes,
@@ -529,7 +535,10 @@ fn strip_locations(value: &mut serde_json::Value) {
 
 fn symbol(project: &Project, file: usize, function: &crate::syntax::Function) -> String {
     if function.boundary.is_some() {
-        return function.name.text.clone();
+        return function
+            .link_name
+            .clone()
+            .unwrap_or_else(|| function.name.text.clone());
     }
     let source = &project.sources[file];
     let identity = if function.visibility == crate::syntax::Visibility::Private {

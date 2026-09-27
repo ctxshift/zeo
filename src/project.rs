@@ -896,6 +896,9 @@ impl Project {
         })?;
         let mut generated = String::new();
         let mut symbols = BTreeMap::new();
+        let mut imported_names = BTreeSet::new();
+        let mut unsafe_wrappers = BTreeSet::new();
+        let mut has_cpp_error = false;
         let mut bindings = Vec::new();
         for (selection, declaration) in import.selections.iter().zip(declarations) {
             let crate::cpp_import::Declaration::Functions(functions) = declaration else {
@@ -917,15 +920,6 @@ impl Project {
                 ));
             }
             let function = &functions[0];
-            if function.may_throw {
-                return Err(source.diagnostic(
-                    Diagnostic::new(
-                        selection.name.offset,
-                        "C++ calls that may throw need exception translation before import",
-                    )
-                    .code("E0205"),
-                ));
-            }
             let name = selection.alias.as_ref().map_or_else(
                 || selection.name.text.rsplit("::").next().unwrap().to_owned(),
                 |alias| alias.text.clone(),
@@ -936,7 +930,7 @@ impl Project {
                     format!("{}\0{}", header.display(), selection.name.text).as_bytes()
                 )[..24]
             );
-            if symbols.insert(name.clone(), symbol).is_some() {
+            if !imported_names.insert(name.clone()) {
                 return Err(source.diagnostic(
                     Diagnostic::new(
                         selection.name.offset,
@@ -945,23 +939,6 @@ impl Project {
                     .code("E0202"),
                 ));
             }
-            bindings.push(crate::cpp_import::Binding {
-                header: header.clone(),
-                cxx_name: selection.name.text.clone(),
-                link_name: symbols[&name].clone(),
-                function: function.clone(),
-                include_dirs: cpp.map_or_else(Vec::new, |settings| {
-                    settings
-                        .include_dirs
-                        .iter()
-                        .map(|directory| package_root.join(directory))
-                        .collect()
-                }),
-                standard: cpp.map_or_else(
-                    || "c++17".to_owned(),
-                    |settings| settings.language_standard.clone(),
-                ),
-            });
             let parameters = function
                 .parameters
                 .iter()
@@ -976,10 +953,62 @@ impl Project {
             let result = crate::cpp_import::zeo_type(&function.result).map_err(|error| {
                 source.diagnostic(Diagnostic::new(selection.name.offset, error))
             })?;
-            generated.push_str(&format!(
-                "pub extern C fn {name}({}) -> {result};\n",
-                parameters.join(", ")
-            ));
+            if function.may_throw {
+                if !has_cpp_error {
+                    generated.push_str("pub enum CppError { AllocationFailure, StandardException, UnknownException }\n");
+                    has_cpp_error = true;
+                }
+                let suffix = symbol.trim_start_matches("zcpp_");
+                let outcome = format!("CppOutcome_{suffix}");
+                let raw = format!("raw_{suffix}");
+                let value_field = if result == "void" {
+                    String::new()
+                } else {
+                    format!(", pub value: {result}")
+                };
+                generated.push_str(&format!(
+                    "repr(C) struct {outcome} {{ pub error: i32{value_field} }}\nextern C fn {raw}({}) -> {outcome};\n",
+                    parameters.join(", ")
+                ));
+                let arguments = (0..parameters.len())
+                    .map(|index| format!("p{index}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let success = if result == "void" {
+                    "Result.Ok".to_owned()
+                } else {
+                    "Result.Ok(outcome.value)".to_owned()
+                };
+                generated.push_str(&format!(
+                    "pub fn {name}({}) -> Result<{result}, CppError> {{ unsafe {{ const outcome = {raw}({arguments}); if outcome.error == 0 {{ return {success}; }} if outcome.error == 1 {{ return Result.Err(CppError.AllocationFailure); }} if outcome.error == 2 {{ return Result.Err(CppError.StandardException); }} return Result.Err(CppError.UnknownException); }} }}\n",
+                    parameters.join(", ")
+                ));
+                symbols.insert(raw, symbol.clone());
+                unsafe_wrappers.insert(name);
+            } else {
+                generated.push_str(&format!(
+                    "pub extern C fn {name}({}) -> {result};\n",
+                    parameters.join(", ")
+                ));
+                symbols.insert(name, symbol.clone());
+            }
+            bindings.push(crate::cpp_import::Binding {
+                header: header.clone(),
+                cxx_name: selection.name.text.clone(),
+                link_name: symbol,
+                function: function.clone(),
+                include_dirs: cpp.map_or_else(Vec::new, |settings| {
+                    settings
+                        .include_dirs
+                        .iter()
+                        .map(|directory| package_root.join(directory))
+                        .collect()
+                }),
+                standard: cpp.map_or_else(
+                    || "c++17".to_owned(),
+                    |settings| settings.language_standard.clone(),
+                ),
+            });
         }
         let (mut unit, errors) = syntax::parse_recover(&generated);
         if let Some(error) = errors.first() {
@@ -993,6 +1022,7 @@ impl Project {
         }
         for function in &mut unit.functions {
             function.link_name = symbols.get(&function.name.text).cloned();
+            function.unsafe_call = unsafe_wrappers.contains(&function.name.text);
         }
         let key = module_key(
             package,

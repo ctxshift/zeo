@@ -231,6 +231,7 @@ pub enum ExpressionKind {
 struct Signature {
     task: Option<Type>,
     boundary: Option<syntax::Boundary>,
+    unsafe_call: bool,
     id: usize,
     parameters: Vec<Type>,
     result: Type,
@@ -510,6 +511,7 @@ fn check_expanded_collect(
             Ok(Signature {
                 task: if function.asynchronous {Some(types.task_type(project,file,&function.name,crate::tasks::Kind::Value)?)} else {None},
                 boundary: function.boundary,
+                unsafe_call: function.unsafe_call,
                 lifetimes: lifetimes::Contract::check(project, file, &mut types, function)?,
                 id,
                 parameters,
@@ -2351,7 +2353,9 @@ impl Checker<'_> {
                         ),
                     );
                 }
-                if signature.boundary == Some(syntax::Boundary::Import) && self.unsafe_depth == 0 {
+                if (signature.boundary == Some(syntax::Boundary::Import) || signature.unsafe_call)
+                    && self.unsafe_depth == 0
+                {
                     return Err(Diagnostic::new(
                         callee.token.offset,
                         "foreign calls require an unsafe block and a reviewed C safety contract",

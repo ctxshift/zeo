@@ -645,6 +645,7 @@ fn constant_function(
         portable: false,
         boundary: None,
         link_name: None,
+        unsafe_call: false,
         name: renamed(token, name.into()),
         visibility: Visibility::Public,
         parameters: Vec::new(),
