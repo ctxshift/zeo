@@ -59,6 +59,14 @@ test('named declarations and assertion helpers', () => {
   expectScope('test.expect(true)', 'test', 'support.other.namespace.zeo');
 });
 
+test('C++ import keywords and selected types', () => {
+  const source = 'cpp import math from "math.hpp" { demo::Accumulator; std::vector<int32_t> as IntVector; }';
+  expectScope(source, 'cpp', 'storage.modifier.zeo');
+  expectScope(source, 'import', 'keyword.control.zeo');
+  expectScope(source, 'from', 'keyword.control.zeo');
+  expectScope(source, 'math.hpp', 'string.quoted.double.zeo');
+});
+
 test('quoted URLs do not turn into comments', () => {
   const lines = tokenize('const url = "http://example.com/a:b"; // actual comment\nfn next() {}');
   assert.ok(lines[0].some(token => token.text.includes('http://example.com/a:b') && token.scopes.includes('string.quoted.double.zeo')));

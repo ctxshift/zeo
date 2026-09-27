@@ -131,6 +131,70 @@ fn formats_named_test_declarations() {
 }
 
 #[test]
+fn formats_cpp_imports_without_silently_accepting_unbound_calls() {
+    let trial = Trial::new();
+    let source = trial.0.join("cpp.zeo");
+    std::fs::write(
+        &source,
+        "cpp import math from \"math.hpp\" { demo::Accumulator; std::vector<int32_t> as IntVector; }\nfn main() -> i32 { return 0; }\n",
+    )
+    .unwrap();
+    let result = trial.zeo(&["fmt", "cpp.zeo"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let formatted = std::fs::read_to_string(&source).unwrap();
+    assert!(
+        formatted.contains("cpp import math from \"math.hpp\" {\n    demo::Accumulator;\n"),
+        "{formatted}"
+    );
+    assert!(
+        formatted.contains("std::vector<int32_t> as IntVector;\n}"),
+        "{formatted}"
+    );
+    assert!(trial.zeo(&["fmt", "--check", "cpp.zeo"]).status.success());
+    let result = trial.zeo(&["check", "cpp.zeo"]);
+    assert!(!result.status.success());
+    assert!(
+        String::from_utf8_lossy(&result.stderr)
+            .contains("C++ import bindings are not prepared yet")
+    );
+}
+
+#[test]
+fn rejects_malformed_cpp_imports_at_the_declaration() {
+    let trial = Trial::new();
+    let source = trial.0.join("invalid.zeo");
+    for (text, expected) in [
+        (
+            "cpp import math from math.hpp { demo::Accumulator; }",
+            "quoted header",
+        ),
+        (
+            "cpp import math from \"math.hpp\" {}",
+            "at least one declaration",
+        ),
+        (
+            "cpp import math from \"math.hpp\" { std::vector<i32; }",
+            "unclosed '<'",
+        ),
+        (
+            "cpp import math from \"math.hpp\" { demo::::Accumulator; }",
+            "invalid C++ namespace separator",
+        ),
+    ] {
+        std::fs::write(&source, text).unwrap();
+        let result = trial.zeo(&["check", "invalid.zeo"]);
+        assert!(!result.status.success());
+        let diagnostic = String::from_utf8_lossy(&result.stderr);
+        assert!(diagnostic.contains(expected), "{diagnostic}");
+        assert!(diagnostic.contains("invalid.zeo:1:"), "{diagnostic}");
+    }
+}
+
+#[test]
 fn formats_wrapped_lists_records_and_match_arms() {
     let trial = Trial::new();
     let source = trial.0.join("layout.zeo");

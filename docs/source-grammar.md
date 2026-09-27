@@ -19,8 +19,12 @@ Keywords appearing in the productions below are reserved. Built-in type names in
 Notation: `?` means optional, `*` means repeated, `|` means alternatives, and quoted text is a terminal. `list(X)` means a possibly empty comma-separated list with an optional trailing comma. `nonempty(X)` requires at least one element. Lexical names and literals follow the conventions above.
 
 ```ebnf
-unit          = (import | declaration)* ;
+unit          = (import | cpp-import | declaration)* ;
 import        = "use" path ("as" name)? ";" ;
+cpp-import    = "cpp" "import" name "from" string "{" cpp-selection+ "}" ;
+cpp-selection = qualified-cpp-name ("as" name)? ";" ;
+qualified-cpp-name = cpp-identifier ("::" cpp-identifier)* cpp-template-args? ;
+cpp-template-args = "<" nonempty(qualified-cpp-name) ">" ;
 path          = name ("." name)* ;
 visibility    = "pub" | "private" ;
 attribute     = "@" name ("(" list(expression) ")")? ;

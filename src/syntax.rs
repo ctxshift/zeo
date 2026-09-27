@@ -175,6 +175,19 @@ pub struct Import {
 }
 
 #[derive(Clone, serde::Serialize)]
+pub struct CppImport {
+    pub alias: Token,
+    pub header: Token,
+    pub selections: Vec<CppSelection>,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct CppSelection {
+    pub name: Token,
+    pub alias: Option<Token>,
+}
+
+#[derive(Clone, serde::Serialize)]
 pub struct Static {
     pub name: Token,
     pub mutable: bool,
@@ -197,6 +210,7 @@ pub struct Unit {
     pub statics: Vec<Static>,
     pub runtime_implementations: Vec<RuntimeImplementation>,
     pub imports: Vec<Import>,
+    pub cpp_imports: Vec<CppImport>,
     pub functions: Vec<Function>,
     pub records: Vec<Record>,
     pub enumerations: Vec<Enumeration>,
@@ -315,6 +329,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
     let mut constants = Vec::new();
     let mut statics = Vec::new();
     let mut imports = Vec::new();
+    let mut cpp_imports = Vec::new();
     let mut records = Vec::new();
     let mut enumerations = Vec::new();
     let mut interfaces = Vec::new();
@@ -325,6 +340,10 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
     while !parser.at("") {
         let start = parser.index;
         let result = (|| -> Result<()> {
+            if parser.at("cpp") {
+                cpp_imports.push(parser.cpp_import()?);
+                return Ok(());
+            }
             if parser.at("use") {
                 parser.take();
                 let path = parser.path()?;
@@ -743,6 +762,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                 && !parser.at("enum")
                 && !parser.at("static")
                 && !parser.at("const")
+                && !parser.at("cpp")
             {
                 parser.take();
             }
@@ -755,6 +775,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
             statics,
             runtime_implementations: Vec::new(),
             imports,
+            cpp_imports,
             functions,
             records,
             enumerations,
@@ -1053,6 +1074,111 @@ struct Parser {
 }
 
 impl Parser {
+    fn cpp_import(&mut self) -> Result<CppImport> {
+        self.expect("cpp")?;
+        self.expect("import")?;
+        let alias = self.name()?;
+        self.expect("from")?;
+        let header = self.take();
+        if !header.text.starts_with('"') {
+            return Err(
+                Diagnostic::new(header.offset, "C++ import requires a quoted header")
+                    .end(header.end),
+            );
+        }
+        let decoded = decode_string(&header)?;
+        if decoded.is_empty() || decoded.contains(&0) || String::from_utf8(decoded).is_err() {
+            return Err(Diagnostic::new(
+                header.offset,
+                "C++ header must be nonempty UTF-8 without NUL",
+            )
+            .end(header.end));
+        }
+        self.expect("{")?;
+        let mut selections = Vec::new();
+        while !self.at("}") && !self.at("") {
+            let name = self.cpp_name()?;
+            let rename = if self.at("as") {
+                self.take();
+                Some(self.name()?)
+            } else {
+                None
+            };
+            self.expect(";")?;
+            selections.push(CppSelection {
+                name,
+                alias: rename,
+            });
+        }
+        self.expect("}")?;
+        if selections.is_empty() {
+            return Err(Diagnostic::new(
+                alias.offset,
+                "C++ import must select at least one declaration",
+            )
+            .end(alias.end));
+        }
+        Ok(CppImport {
+            alias,
+            header,
+            selections,
+        })
+    }
+
+    fn cpp_name(&mut self) -> Result<Token> {
+        let mut name = self.tokens[self.index].clone();
+        if !name
+            .text
+            .starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        {
+            return Err(
+                Diagnostic::new(name.offset, "expected a qualified C++ name").end(name.end),
+            );
+        }
+        name.text.clear();
+        let mut depth = 0i32;
+        while !(self.at("") || self.at(";") || self.at("}") || depth == 0 && self.at("as")) {
+            let token = self.take();
+            match token.text.as_str() {
+                "<" => depth += 1,
+                ">" => depth -= 1,
+                ">>" => depth -= 2,
+                ":" | "," | "*" | "&" => {}
+                part if part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_') => {}
+                _ => {
+                    return Err(
+                        Diagnostic::new(token.offset, "invalid C++ name token").end(token.end)
+                    );
+                }
+            }
+            if depth < 0 {
+                return Err(
+                    Diagnostic::new(token.offset, "unmatched '>' in C++ name").end(token.end)
+                );
+            }
+            name.text.push_str(&token.text);
+            name.end = token.end;
+        }
+        if depth != 0 {
+            return Err(Diagnostic::new(name.offset, "unclosed '<' in C++ name").end(name.end));
+        }
+        if name.text.is_empty() || name.text.ends_with([':', ',', '<', '*', '&']) {
+            return Err(Diagnostic::new(name.offset, "expected a complete C++ name").end(name.end));
+        }
+        if name
+            .text
+            .split("::")
+            .any(|part| part.is_empty() || part.contains(':'))
+        {
+            return Err(
+                Diagnostic::new(name.offset, "invalid C++ namespace separator").end(name.end),
+            );
+        }
+        Ok(name)
+    }
+
     fn associated_type(&mut self, requirement: bool) -> Result<AssociatedType> {
         self.expect("type")?;
         let name = self.name()?;
@@ -1953,6 +2079,9 @@ fn reserved(text: &str) -> bool {
             | "pub"
             | "private"
             | "use"
+            | "cpp"
+            | "import"
+            | "from"
             | "as"
             | "type"
             | "static"

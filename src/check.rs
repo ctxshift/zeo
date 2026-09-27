@@ -347,6 +347,18 @@ fn analyze_incremental(
     signatures: Option<&mut Vec<ResolvedSignature>>,
     validate_artifact: bool,
 ) -> std::result::Result<(Program, SemanticState), crate::diagnostics::Failure> {
+    for source in &project.sources {
+        if let Some(import) = source.unit.cpp_imports.first() {
+            return Err(source.diagnostic(
+                Diagnostic::new(
+                    import.alias.offset,
+                    "C++ import bindings are not prepared yet",
+                )
+                .code("E0205")
+                .note("C++ header inspection and generated modules are being implemented."),
+            ));
+        }
+    }
     if project.settings.cancelled() {
         return Err("analysis cancelled".into());
     }
