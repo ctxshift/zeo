@@ -16,6 +16,8 @@ For matched Zeo, Rust, and Go compiler-latency measurements, use the separate
 [build-equivalence corpus](build-equivalence.md). It generates the same package
 graph and edit scenarios for all three languages and does not mix those results
 with runtime-equivalence measurements.
+For direct C++ header imports versus a handwritten C ABI adapter, use the
+[C++ interop benchmark](cpp-interop.md).
 
 Run from an ordinary terminal with the C toolchain installed:
 

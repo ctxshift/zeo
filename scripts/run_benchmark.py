@@ -29,6 +29,10 @@ def input_context(args):
 
 def main():
     args = sys.argv[1:]
+    if "--cpp-interop" in args:
+        args.remove("--cpp-interop")
+        runner = benchmark_history.ROOT / "benchmarks/cpp_interop.py"
+        return subprocess.run([sys.executable, str(runner), *args]).returncode
     if "--wasi-http-service" in args:
         args.remove("--wasi-http-service")
         runner = benchmark_history.ROOT / "benchmarks/wasi_http_service.py"

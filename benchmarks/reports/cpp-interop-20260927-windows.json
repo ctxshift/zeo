@@ -1,0 +1,1811 @@
+{
+  "schema": 1,
+  "host": "Windows-11-10.0.26200-SP0",
+  "machine": "AMD64",
+  "compiler": "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+  "compiler_sha256": "614d28b192513dc7864373fa56abe7ae9f6189fc2d4067238c4862995e0add8a",
+  "notes": "Idle desktop; WSL benchmark not running; Windows workspace on NTFS; plugged in",
+  "calls": 100000000,
+  "method": "cold is an empty Zeo cache with warm OS cache; each build starts a new compiler process; runtime includes process launch; peak RSS sampled every 5 ms; variants alternate order",
+  "cxx": "cl",
+  "libclang_path": "C:\\Program Files\\LLVM\\bin",
+  "records": [
+    {
+      "variant": "generated",
+      "sample": 0,
+      "source_sha256": {
+        "package.toml": "553456d9b72cd0bf0b37fbbb4cfbdcea6c91cd9620b732e4ca156d6a1905826f",
+        "src\\app\\main.zeo": "43dde2a33ee3445287963c6262fa8cacee0a879f721667ae582e9bf0e0d14e7b",
+        "src\\native\\helper.cpp": "c50f1d317343a6b1901256a2e4c3bdfe08eb9b17176debca45e1e8fea82c4fcd",
+        "src\\native\\math.hpp": "6c4561fc958f6d7bcb71d346ca6f85d4e3164fb3cdff3657ed5c65041d99b5c0"
+      },
+      "cold": {
+        "command": [
+          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "build",
+          "build\\cpp-interop-win-final\\generated-0\\package.toml",
+          "-o",
+          "build\\cpp-interop-win-final\\generated-0\\app.exe",
+          "--profile",
+          "shipping",
+          "--timings"
+        ],
+        "seconds": 0.7934353000018746,
+        "exit": 0,
+        "peak_rss_kib": 19632,
+        "stderr": "{\"counts\":{\"c_units\":2,\"c_units_emitted\":2,\"checker_invocations\":1,\"compiled_objects\":2,\"comptime_steps\":0,\"cpp_adapter_objects_compiled\":1,\"cpp_import_cache_misses\":1,\"cpp_source_objects_compiled\":1,\"final_image_bytes\":108032,\"final_image_files\":1,\"final_image_publications\":1,\"generated_c_probes\":2,\"integrity_checks\":1,\"link_input_bytes\":221278,\"link_input_files\":4,\"links\":1,\"object_observation_loads\":2,\"observation_loads\":6,\"parsed_source_files\":1,\"parser_invocations\":1,\"reflection_steps\":0,\"schemas_evaluated\":0,\"semantic_snapshot_missing\":1,\"semantic_units_rechecked\":3,\"source_files\":2,\"source_manifest_misses\":1,\"specialization_units\":0},\"kind\":\"zeo.timings.v1\",\"phases_seconds\":{\"cache_publish\":0.018886700000000003,\"check\":0.0076461,\"comptime\":3.9e-6,\"emit_c\":0.0026415,\"emit_frames\":1e-6,\"emit_unit\":0.0025229,\"expanded_check\":0.0004842,\"final_image_publish\":0.1674005,\"generated_c_probe\":0.00008659999999999999,\"generics\":8.2e-6,\"link_input_digest\":0.009575700000000001,\"load\":0.1022102,\"native_compile\":0.0888933,\"native_link\":0.1344856,\"object_integrity\":0.0001971,\"observation_load\":0.00028799999999999995,\"permissions_validate\":4e-6,\"reflection\":0.0000765,\"semantic_contract\":0.0001556,\"semantic_plan\":0.0000205,\"semantic_snapshot\":0.0000125,\"statics_validate\":2e-7},\"success\":true,\"total_seconds\":0.764858}\n",
+        "timings": {
+          "counts": {
+            "c_units": 2,
+            "c_units_emitted": 2,
+            "checker_invocations": 1,
+            "compiled_objects": 2,
+            "comptime_steps": 0,
+            "cpp_adapter_objects_compiled": 1,
+            "cpp_import_cache_misses": 1,
+            "cpp_source_objects_compiled": 1,
+            "final_image_bytes": 108032,
+            "final_image_files": 1,
+            "final_image_publications": 1,
+            "generated_c_probes": 2,
+            "integrity_checks": 1,
+            "link_input_bytes": 221278,
+            "link_input_files": 4,
+            "links": 1,
+            "object_observation_loads": 2,
+            "observation_loads": 6,
+            "parsed_source_files": 1,
+            "parser_invocations": 1,
+            "reflection_steps": 0,
+            "schemas_evaluated": 0,
+            "semantic_snapshot_missing": 1,
+            "semantic_units_rechecked": 3,
+            "source_files": 2,
+            "source_manifest_misses": 1,
+            "specialization_units": 0
+          },
+          "kind": "zeo.timings.v1",
+          "phases_seconds": {
+            "cache_publish": 0.018886700000000003,
+            "check": 0.0076461,
+            "comptime": 3.9e-06,
+            "emit_c": 0.0026415,
+            "emit_frames": 1e-06,
+            "emit_unit": 0.0025229,
+            "expanded_check": 0.0004842,
+            "final_image_publish": 0.1674005,
+            "generated_c_probe": 8.659999999999999e-05,
+            "generics": 8.2e-06,
+            "link_input_digest": 0.009575700000000001,
+            "load": 0.1022102,
+            "native_compile": 0.0888933,
+            "native_link": 0.1344856,
+            "object_integrity": 0.0001971,
+            "observation_load": 0.00028799999999999995,
+            "permissions_validate": 4e-06,
+            "reflection": 7.65e-05,
+            "semantic_contract": 0.0001556,
+            "semantic_plan": 2.05e-05,
+            "semantic_snapshot": 1.25e-05,
+            "statics_validate": 2e-07
+          },
+          "success": true,
+          "total_seconds": 0.764858
+        }
+      },
+      "warm": {
+        "command": [
+          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "build",
+          "build\\cpp-interop-win-final\\generated-0\\package.toml",
+          "-o",
+          "build\\cpp-interop-win-final\\generated-0\\app.exe",
+          "--profile",
+          "shipping",
+          "--timings"
+        ],
+        "seconds": 0.5231646000174806,
+        "exit": 0,
+        "peak_rss_kib": 8376,
+        "stderr": "{\"counts\":{\"c_units\":2,\"c_units_reused\":2,\"checker_invocations\":1,\"compiled_objects\":2,\"comptime_steps\":0,\"cpp_adapter_objects_reused\":1,\"cpp_import_cache_hits\":1,\"cpp_source_objects_reused\":1,\"final_image_bytes\":108032,\"final_image_files\":1,\"final_image_publications\":1,\"generated_c_bytes\":32551,\"generated_c_files\":2,\"generated_c_probes\":2,\"integrity_checks\":3,\"integrity_content_bytes\":212075,\"integrity_content_files\":2,\"integrity_sidecar_bytes\":128,\"integrity_sidecar_files\":2,\"link_input_bytes\":221280,\"link_input_files\":4,\"links\":1,\"object_observation_loads\":2,\"observation_bytes\":2206,\"observation_files\":6,\"observation_loads\":6,\"parsed_source_files\":1,\"parser_invocations\":1,\"reflection_steps\":0,\"schemas_evaluated\":0,\"semantic_snapshots_loaded\":1,\"semantic_units_reused\":3,\"source_files\":2,\"source_manifest_misses\":1,\"specialization_units\":0},\"kind\":\"zeo.timings.v1\",\"phases_seconds\":{\"cache_publish\":0.0152499,\"check\":0.0067031,\"comptime\":4.2e-6,\"emit_c\":0.0003807,\"emit_frames\":7e-7,\"emit_unit\":0.0002877,\"expanded_check\":0.0002914,\"final_image_publish\":0.1553944,\"generated_c_probe\":0.0002199,\"generics\":0.0000144,\"link_input_digest\":0.0097685,\"load\":0.076212,\"native_compile\":0.0957669,\"native_link\":0.1248774,\"object_integrity\":0.0008443999999999999,\"observation_load\":0.0006885999999999999,\"permissions_validate\":3.2e-6,\"reflection\":0.0000487,\"semantic_contract\":0.0001167,\"semantic_plan\":0.0000966,\"semantic_snapshot\":0.0000101,\"statics_validate\":1e-7},\"success\":true,\"total_seconds\":0.5007205}\n",
+        "timings": {
+          "counts": {
+            "c_units": 2,
+            "c_units_reused": 2,
+            "checker_invocations": 1,
+            "compiled_objects": 2,
+            "comptime_steps": 0,
+            "cpp_adapter_objects_reused": 1,
+            "cpp_import_cache_hits": 1,
+            "cpp_source_objects_reused": 1,
+            "final_image_bytes": 108032,
+            "final_image_files": 1,
+            "final_image_publications": 1,
+            "generated_c_bytes": 32551,
+            "generated_c_files": 2,
+            "generated_c_probes": 2,
+            "integrity_checks": 3,
+            "integrity_content_bytes": 212075,
+            "integrity_content_files": 2,
+            "integrity_sidecar_bytes": 128,
+            "integrity_sidecar_files": 2,
+            "link_input_bytes": 221280,
+            "link_input_files": 4,
+            "links": 1,
+            "object_observation_loads": 2,
+            "observation_bytes": 2206,
+            "observation_files": 6,
+            "observation_loads": 6,
+            "parsed_source_files": 1,
+            "parser_invocations": 1,
+            "reflection_steps": 0,
+            "schemas_evaluated": 0,
+            "semantic_snapshots_loaded": 1,
+            "semantic_units_reused": 3,
+            "source_files": 2,
+            "source_manifest_misses": 1,
+            "specialization_units": 0
+          },
+          "kind": "zeo.timings.v1",
+          "phases_seconds": {
+            "cache_publish": 0.0152499,
+            "check": 0.0067031,
+            "comptime": 4.2e-06,
+            "emit_c": 0.0003807,
+            "emit_frames": 7e-07,
+            "emit_unit": 0.0002877,
+            "expanded_check": 0.0002914,
+            "final_image_publish": 0.1553944,
+            "generated_c_probe": 0.0002199,
+            "generics": 1.44e-05,
+            "link_input_digest": 0.0097685,
+            "load": 0.076212,
+            "native_compile": 0.0957669,
+            "native_link": 0.1248774,
+            "object_integrity": 0.0008443999999999999,
+            "observation_load": 0.0006885999999999999,
+            "permissions_validate": 3.2e-06,
+            "reflection": 4.87e-05,
+            "semantic_contract": 0.0001167,
+            "semantic_plan": 9.66e-05,
+            "semantic_snapshot": 1.01e-05,
+            "statics_validate": 1e-07
+          },
+          "success": true,
+          "total_seconds": 0.5007205
+        }
+      },
+      "edit": {
+        "command": [
+          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "build",
+          "build\\cpp-interop-win-final\\generated-0\\package.toml",
+          "-o",
+          "build\\cpp-interop-win-final\\generated-0\\app.exe",
+          "--profile",
+          "shipping",
+          "--timings"
+        ],
+        "seconds": 0.5408762999577448,
+        "exit": 0,
+        "peak_rss_kib": 8996,
+        "stderr": "{\"counts\":{\"c_units\":2,\"c_units_emitted\":1,\"c_units_reused\":1,\"checker_invocations\":1,\"compiled_objects\":2,\"comptime_steps\":0,\"cpp_adapter_objects_reused\":1,\"cpp_import_cache_hits\":1,\"cpp_source_objects_reused\":1,\"final_image_bytes\":108032,\"final_image_files\":1,\"final_image_publications\":1,\"generated_c_bytes\":32551,\"generated_c_files\":2,\"generated_c_probes\":2,\"integrity_checks\":2,\"integrity_content_bytes\":105069,\"integrity_content_files\":1,\"integrity_sidecar_bytes\":64,\"integrity_sidecar_files\":1,\"link_input_bytes\":221316,\"link_input_files\":4,\"links\":1,\"object_observation_loads\":2,\"observation_bytes\":2206,\"observation_files\":6,\"observation_loads\":6,\"parsed_source_files\":1,\"parser_invocations\":1,\"reflection_steps\":0,\"schemas_evaluated\":0,\"semantic_snapshots_loaded\":1,\"semantic_units_rechecked\":1,\"semantic_units_reused\":2,\"source_files\":2,\"source_manifest_misses\":1,\"specialization_units\":0},\"kind\":\"zeo.timings.v1\",\"phases_seconds\":{\"cache_publish\":0.0182077,\"check\":0.0066973,\"comptime\":2.8e-6,\"emit_c\":0.0019898,\"emit_frames\":8e-7,\"emit_unit\":0.0019261,\"expanded_check\":0.0004379,\"final_image_publish\":0.15943,\"generated_c_probe\":0.00029509999999999996,\"generics\":9.4e-6,\"link_input_digest\":0.0096279,\"load\":0.0796205,\"native_compile\":0.0927941,\"native_link\":0.1349546,\"object_integrity\":0.0005187,\"observation_load\":0.0006883,\"permissions_validate\":2.1e-6,\"reflection\":0.0000635,\"semantic_contract\":0.0000996,\"semantic_plan\":0.0000658,\"semantic_snapshot\":8.7e-6,\"statics_validate\":1e-7},\"success\":true,\"total_seconds\":0.5191167}\n",
+        "timings": {
+          "counts": {
+            "c_units": 2,
+            "c_units_emitted": 1,
+            "c_units_reused": 1,
+            "checker_invocations": 1,
+            "compiled_objects": 2,
+            "comptime_steps": 0,
+            "cpp_adapter_objects_reused": 1,
+            "cpp_import_cache_hits": 1,
+            "cpp_source_objects_reused": 1,
+            "final_image_bytes": 108032,
+            "final_image_files": 1,
+            "final_image_publications": 1,
+            "generated_c_bytes": 32551,
+            "generated_c_files": 2,
+            "generated_c_probes": 2,
+            "integrity_checks": 2,
+            "integrity_content_bytes": 105069,
+            "integrity_content_files": 1,
+            "integrity_sidecar_bytes": 64,
+            "integrity_sidecar_files": 1,
+            "link_input_bytes": 221316,
+            "link_input_files": 4,
+            "links": 1,
+            "object_observation_loads": 2,
+            "observation_bytes": 2206,
+            "observation_files": 6,
+            "observation_loads": 6,
+            "parsed_source_files": 1,
+            "parser_invocations": 1,
+            "reflection_steps": 0,
+            "schemas_evaluated": 0,
+            "semantic_snapshots_loaded": 1,
+            "semantic_units_rechecked": 1,
+            "semantic_units_reused": 2,
+            "source_files": 2,
+            "source_manifest_misses": 1,
+            "specialization_units": 0
+          },
+          "kind": "zeo.timings.v1",
+          "phases_seconds": {
+            "cache_publish": 0.0182077,
+            "check": 0.0066973,
+            "comptime": 2.8e-06,
+            "emit_c": 0.0019898,
+            "emit_frames": 8e-07,
+            "emit_unit": 0.0019261,
+            "expanded_check": 0.0004379,
+            "final_image_publish": 0.15943,
+            "generated_c_probe": 0.00029509999999999996,
+            "generics": 9.4e-06,
+            "link_input_digest": 0.0096279,
+            "load": 0.0796205,
+            "native_compile": 0.0927941,
+            "native_link": 0.1349546,
+            "object_integrity": 0.0005187,
+            "observation_load": 0.0006883,
+            "permissions_validate": 2.1e-06,
+            "reflection": 6.35e-05,
+            "semantic_contract": 9.96e-05,
+            "semantic_plan": 6.58e-05,
+            "semantic_snapshot": 8.7e-06,
+            "statics_validate": 1e-07
+          },
+          "success": true,
+          "total_seconds": 0.5191167
+        }
+      },
+      "runtime_runs": [
+        {
+          "command": [
+            "build\\cpp-interop-win-final\\generated-0\\app.exe"
+          ],
+          "seconds": 0.4126179000013508,
+          "exit": 0,
+          "peak_rss_kib": 3832,
+          "stderr": ""
+        },
+        {
+          "command": [
+            "build\\cpp-interop-win-final\\generated-0\\app.exe"
+          ],
+          "seconds": 0.08174950000829995,
+          "exit": 0,
+          "peak_rss_kib": 3472,
+          "stderr": ""
+        },
+        {
+          "command": [
+            "build\\cpp-interop-win-final\\generated-0\\app.exe"
+          ],
+          "seconds": 0.07629330002237111,
+          "exit": 0,
+          "peak_rss_kib": 3440,
+          "stderr": ""
+        },
+        {
+          "command": [
+            "build\\cpp-interop-win-final\\generated-0\\app.exe"
+          ],
+          "seconds": 0.0765434000059031,
+          "exit": 0,
+          "peak_rss_kib": 3440,
+          "stderr": ""
+        },
+        {
+          "command": [
+            "build\\cpp-interop-win-final\\generated-0\\app.exe"
+          ],
+          "seconds": 0.08161029999610037,
+          "exit": 0,
+          "peak_rss_kib": 3728,
+          "stderr": ""
+        }
+      ],
+      "runtime": {
+        "seconds": 0.08161029999610037,
+        "exit": 0
+      },
+      "diagnostic": {
+        "command": [
+          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "check",
+          "build\\cpp-interop-win-final\\generated-0\\package.toml",
+          "--timings"
+        ],
+        "seconds": 0.02252490003593266,
+        "exit": 1,
+        "peak_rss_kib": 5376,
+        "stderr": "{\"counts\":{},\"kind\":\"zeo.timings.v1\",\"phases_seconds\":{},\"success\":false,\"total_seconds\":0.0000366}\nerror: unknown or incomplete option: --timings [E9000]\n",
+        "timings": {
+          "counts": {},
+          "kind": "zeo.timings.v1",
+          "phases_seconds": {},
+          "success": false,
+          "total_seconds": 3.66e-05
+        }
+      }
+    },
+    {
+      "variant": "handwritten",
+      "sample": 0,
+      "source_sha256": {
+        "package.toml": "553456d9b72cd0bf0b37fbbb4cfbdcea6c91cd9620b732e4ca156d6a1905826f",
+        "src\\app\\main.zeo": "ae5e72d87f41847c40dc835074371782ab82840e8207d023c3aadf0304799adf",
+        "src\\native\\helper.cpp": "a858d201a1bc638a896ef91355367f8920a80048e9ce33172cb2eb4071d79db9",
+        "src\\native\\math.hpp": "6c4561fc958f6d7bcb71d346ca6f85d4e3164fb3cdff3657ed5c65041d99b5c0"
+      },
+      "cold": {
+        "command": [
+          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "build",
+          "build\\cpp-interop-win-final\\handwritten-0\\package.toml",
+          "-o",
+          "build\\cpp-interop-win-final\\handwritten-0\\app.exe",
+          "--profile",
+          "shipping",
+          "--timings"
+        ],
+        "seconds": 0.5765671999542974,
+        "exit": 0,
+        "peak_rss_kib": 8772,
+        "stderr": "{\"counts\":{\"c_units\":1,\"c_units_emitted\":1,\"checker_invocations\":1,\"compiled_objects\":1,\"comptime_steps\":0,\"cpp_source_objects_compiled\":1,\"final_image_bytes\":108032,\"final_image_files\":1,\"final_image_publications\":1,\"generated_c_probes\":1,\"integrity_checks\":1,\"link_input_bytes\":115557,\"link_input_files\":2,\"links\":1,\"object_observation_loads\":1,\"observation_loads\":4,\"parsed_source_files\":1,\"parser_invocations\":1,\"reflection_steps\":0,\"schemas_evaluated\":0,\"semantic_snapshot_missing\":1,\"semantic_units_rechecked\":3,\"source_files\":1,\"source_manifest_misses\":1,\"specialization_units\":0},\"kind\":\"zeo.timings.v1\",\"phases_seconds\":{\"cache_publish\":0.011467799999999998,\"check\":0.0057174,\"comptime\":4e-6,\"emit_c\":0.0013569,\"emit_frames\":7e-7,\"emit_unit\":0.0012484,\"expanded_check\":0.0004516,\"final_image_publish\":0.1645805,\"generated_c_probe\":0.0000499,\"generics\":5.9e-6,\"link_input_digest\":0.0043989,\"load\":0.0114741,\"native_compile\":0.0701893,\"native_link\":0.125906,\"object_integrity\":0.0003717,\"observation_load\":0.00020229999999999998,\"permissions_validate\":0.0000314,\"reflection\":0.0000433,\"semantic_contract\":0.000138,\"semantic_plan\":5.4e-6,\"semantic_snapshot\":0.0000112,\"statics_validate\":2e-7},\"success\":true,\"total_seconds\":0.5514199}\n",
+        "timings": {
+          "counts": {
+            "c_units": 1,
+            "c_units_emitted": 1,
+            "checker_invocations": 1,
+            "compiled_objects": 1,
+            "comptime_steps": 0,
+            "cpp_source_objects_compiled": 1,
+            "final_image_bytes": 108032,
+            "final_image_files": 1,
+            "final_image_publications": 1,
+            "generated_c_probes": 1,
+            "integrity_checks": 1,
+            "link_input_bytes": 115557,
+            "link_input_files": 2,
+            "links": 1,
+            "object_observation_loads": 1,
+            "observation_loads": 4,
+            "parsed_source_files": 1,
+            "parser_invocations": 1,
+            "reflection_steps": 0,
+            "schemas_evaluated": 0,
+            "semantic_snapshot_missing": 1,
+            "semantic_units_rechecked": 3,
+            "source_files": 1,
+            "source_manifest_misses": 1,
+            "specialization_units": 0
+          },
+          "kind": "zeo.timings.v1",
+          "phases_seconds": {
+            "cache_publish": 0.011467799999999998,
+            "check": 0.0057174,
+            "comptime": 4e-06,
+            "emit_c": 0.0013569,
+            "emit_frames": 7e-07,
+            "emit_unit": 0.0012484,
+            "expanded_check": 0.0004516,
+            "final_image_publish": 0.1645805,
+            "generated_c_probe": 4.99e-05,
+            "generics": 5.9e-06,
+            "link_input_digest": 0.0043989,
+            "load": 0.0114741,
+            "native_compile": 0.0701893,
+            "native_link": 0.125906,
+            "object_integrity": 0.0003717,
+            "observation_load": 0.00020229999999999998,
+            "permissions_validate": 3.14e-05,
+            "reflection": 4.33e-05,
+            "semantic_contract": 0.000138,
+            "semantic_plan": 5.4e-06,
+            "semantic_snapshot": 1.12e-05,
+            "statics_validate": 2e-07
+          },
+          "success": true,
+          "total_seconds": 0.5514199
+        }
+      },
+      "warm": {
+        "command": [
+          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "build",
+          "build\\cpp-interop-win-final\\handwritten-0\\package.toml",
+          "-o",
+          "build\\cpp-interop-win-final\\handwritten-0\\app.exe",
+          "--profile",
+          "shipping",
+          "--timings"
+        ],
+        "seconds": 0.50761919998331,
+        "exit": 0,
+        "peak_rss_kib": 7860,
+        "stderr": "{\"counts\":{\"c_units\":1,\"c_units_reused\":1,\"compiled_objects\":1,\"cpp_source_objects_reused\":1,\"final_image_bytes\":108032,\"final_image_files\":1,\"final_image_publications\":1,\"generated_c_bytes\":18762,\"generated_c_files\":1,\"generated_c_probes\":1,\"integrity_checks\":2,\"integrity_content_bytes\":106965,\"integrity_content_files\":1,\"integrity_sidecar_bytes\":64,\"integrity_sidecar_files\":1,\"link_input_bytes\":115557,\"link_input_files\":2,\"links\":1,\"object_observation_loads\":1,\"observation_bytes\":1243,\"observation_files\":3,\"observation_loads\":3,\"source_files\":1,\"source_manifest_hits\":1,\"specialization_units\":0},\"kind\":\"zeo.timings.v1\",\"phases_seconds\":{\"cache_publish\":0.008194300000000002,\"check\":0.0023938,\"emit_c\":0.0002795,\"emit_frames\":5.7e-6,\"emit_unit\":0.0001801,\"final_image_publish\":0.2353495,\"generated_c_probe\":0.0001264,\"link_input_digest\":0.0050514,\"load\":0.011429,\"native_compile\":0.068596,\"native_link\":0.1281755,\"object_integrity\":0.00046469999999999997,\"observation_load\":0.0003591},\"success\":true,\"total_seconds\":0.4816556}\n",
+        "timings": {
+          "counts": {
+            "c_units": 1,
+            "c_units_reused": 1,
+            "compiled_objects": 1,
+            "cpp_source_objects_reused": 1,
+            "final_image_bytes": 108032,
+            "final_image_files": 1,
+            "final_image_publications": 1,
+            "generated_c_bytes": 18762,
+            "generated_c_files": 1,
+            "generated_c_probes": 1,
+            "integrity_checks": 2,
+            "integrity_content_bytes": 106965,
+            "integrity_content_files": 1,
+            "integrity_sidecar_bytes": 64,
+            "integrity_sidecar_files": 1,
+            "link_input_bytes": 115557,
+            "link_input_files": 2,
+            "links": 1,
+            "object_observation_loads": 1,
+            "observation_bytes": 1243,
+            "observation_files": 3,
+            "observation_loads": 3,
+            "source_files": 1,
+            "source_manifest_hits": 1,
+            "specialization_units": 0
+          },
+          "kind": "zeo.timings.v1",
+          "phases_seconds": {
+            "cache_publish": 0.008194300000000002,
+            "check": 0.0023938,
+            "emit_c": 0.0002795,
+            "emit_frames": 5.7e-06,
+            "emit_unit": 0.0001801,
+            "final_image_publish": 0.2353495,
+            "generated_c_probe": 0.0001264,
+            "link_input_digest": 0.0050514,
+            "load": 0.011429,
+            "native_compile": 0.068596,
+            "native_link": 0.1281755,
+            "object_integrity": 0.00046469999999999997,
+            "observation_load": 0.0003591
+          },
+          "success": true,
+          "total_seconds": 0.4816556
+        }
+      },
+      "edit": {
+        "command": [
+          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "build",
+          "build\\cpp-interop-win-final\\handwritten-0\\package.toml",
+          "-o",
+          "build\\cpp-interop-win-final\\handwritten-0\\app.exe",
+          "--profile",
+          "shipping",
+          "--timings"
+        ],
+        "seconds": 0.47071219998179004,
+        "exit": 0,
+        "peak_rss_kib": 8716,
+        "stderr": "{\"counts\":{\"c_units\":1,\"c_units_emitted\":1,\"checker_invocations\":1,\"compiled_objects\":1,\"comptime_steps\":0,\"cpp_source_objects_reused\":1,\"final_image_bytes\":108032,\"final_image_files\":1,\"final_image_publications\":1,\"generated_c_bytes\":18762,\"generated_c_files\":1,\"generated_c_probes\":1,\"integrity_checks\":1,\"link_input_bytes\":115593,\"link_input_files\":2,\"links\":1,\"object_observation_loads\":1,\"observation_bytes\":1322,\"observation_files\":4,\"observation_loads\":4,\"parsed_source_files\":1,\"parser_invocations\":1,\"reflection_steps\":0,\"schemas_evaluated\":0,\"semantic_snapshots_loaded\":1,\"semantic_units_rechecked\":1,\"semantic_units_reused\":2,\"source_files\":1,\"source_manifest_misses\":1,\"specialization_units\":0},\"kind\":\"zeo.timings.v1\",\"phases_seconds\":{\"cache_publish\":0.014893299999999998,\"check\":0.0063769,\"comptime\":3e-6,\"emit_c\":0.0020928,\"emit_frames\":8e-7,\"emit_unit\":0.0020083,\"expanded_check\":0.0005125,\"final_image_publish\":0.1752099,\"generated_c_probe\":0.0001439,\"generics\":4.8e-6,\"link_input_digest\":0.0046393,\"load\":0.0224094,\"native_compile\":0.0729557,\"native_link\":0.1317818,\"object_integrity\":0.0002849,\"observation_load\":0.000556,\"permissions_validate\":2.7e-6,\"reflection\":0.0000503,\"semantic_contract\":0.0001079,\"semantic_plan\":0.0000691,\"semantic_snapshot\":0.0000212,\"statics_validate\":1e-7},\"success\":true,\"total_seconds\":0.4467755}\n",
+        "timings": {
+          "counts": {
+            "c_units": 1,
+            "c_units_emitted": 1,
+            "checker_invocations": 1,
+            "compiled_objects": 1,
+            "comptime_steps": 0,
+            "cpp_source_objects_reused": 1,
+            "final_image_bytes": 108032,
+            "final_image_files": 1,
+            "final_image_publications": 1,
+            "generated_c_bytes": 18762,
+            "generated_c_files": 1,
+            "generated_c_probes": 1,
+            "integrity_checks": 1,
+            "link_input_bytes": 115593,
+            "link_input_files": 2,
+            "links": 1,
+            "object_observation_loads": 1,
+            "observation_bytes": 1322,
+            "observation_files": 4,
+            "observation_loads": 4,
+            "parsed_source_files": 1,
+            "parser_invocations": 1,
+            "reflection_steps": 0,
+            "schemas_evaluated": 0,
+            "semantic_snapshots_loaded": 1,
+            "semantic_units_rechecked": 1,
+            "semantic_units_reused": 2,
+            "source_files": 1,
+            "source_manifest_misses": 1,
+            "specialization_units": 0
+          },
+          "kind": "zeo.timings.v1",
+          "phases_seconds": {
+            "cache_publish": 0.014893299999999998,
+            "check": 0.0063769,
+            "comptime": 3e-06,
+            "emit_c": 0.0020928,
+            "emit_frames": 8e-07,
+            "emit_unit": 0.0020083,
+            "expanded_check": 0.0005125,
+            "final_image_publish": 0.1752099,
+            "generated_c_probe": 0.0001439,
+            "generics": 4.8e-06,
+            "link_input_digest": 0.0046393,
+            "load": 0.0224094,
+            "native_compile": 0.0729557,
+            "native_link": 0.1317818,
+            "object_integrity": 0.0002849,
+            "observation_load": 0.000556,
+            "permissions_validate": 2.7e-06,
+            "reflection": 5.03e-05,
+            "semantic_contract": 0.0001079,
+            "semantic_plan": 6.91e-05,
+            "semantic_snapshot": 2.12e-05,
+            "statics_validate": 1e-07
+          },
+          "success": true,
+          "total_seconds": 0.4467755
+        }
+      },
+      "runtime_runs": [
+        {
+          "command": [
+            "build\\cpp-interop-win-final\\handwritten-0\\app.exe"
+          ],
+          "seconds": 0.41163079999387264,
+          "exit": 0,
+          "peak_rss_kib": 3828,
+          "stderr": ""
+        },
+        {
+          "command": [
+            "build\\cpp-interop-win-final\\handwritten-0\\app.exe"
+          ],
+          "seconds": 0.08103709999704733,
+          "exit": 0,
+          "peak_rss_kib": 3436,
+          "stderr": ""
+        },
+        {
+          "command": [
+            "build\\cpp-interop-win-final\\handwritten-0\\app.exe"
+          ],
+          "seconds": 0.07609360001515597,
+          "exit": 0,
+          "peak_rss_kib": 3440,
+          "stderr": ""
+        },
+        {
+          "command": [
+            "build\\cpp-interop-win-final\\handwritten-0\\app.exe"
+          ],
+          "seconds": 0.12291219999315217,
+          "exit": 0,
+          "peak_rss_kib": 3528,
+          "stderr": ""
+        },
+        {
+          "command": [
+            "build\\cpp-interop-win-final\\handwritten-0\\app.exe"
+          ],
+          "seconds": 0.09301589999813586,
+          "exit": 0,
+          "peak_rss_kib": 3844,
+          "stderr": ""
+        }
+      ],
+      "runtime": {
+        "seconds": 0.09301589999813586,
+        "exit": 0
+      },
+      "diagnostic": null
+    },
+    {
+      "variant": "handwritten",
+      "sample": 1,
+      "source_sha256": {
+        "package.toml": "553456d9b72cd0bf0b37fbbb4cfbdcea6c91cd9620b732e4ca156d6a1905826f",
+        "src\\app\\main.zeo": "ae5e72d87f41847c40dc835074371782ab82840e8207d023c3aadf0304799adf",
+        "src\\native\\helper.cpp": "a858d201a1bc638a896ef91355367f8920a80048e9ce33172cb2eb4071d79db9",
+        "src\\native\\math.hpp": "6c4561fc958f6d7bcb71d346ca6f85d4e3164fb3cdff3657ed5c65041d99b5c0"
+      },
+      "cold": {
+        "command": [
+          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "build",
+          "build\\cpp-interop-win-final\\handwritten-1\\package.toml",
+          "-o",
+          "build\\cpp-interop-win-final\\handwritten-1\\app.exe",
+          "--profile",
+          "shipping",
+          "--timings"
+        ],
+        "seconds": 0.5687167999567464,
+        "exit": 0,
+        "peak_rss_kib": 8684,
+        "stderr": "{\"counts\":{\"c_units\":1,\"c_units_emitted\":1,\"checker_invocations\":1,\"compiled_objects\":1,\"comptime_steps\":0,\"cpp_source_objects_compiled\":1,\"final_image_bytes\":108032,\"final_image_files\":1,\"final_image_publications\":1,\"generated_c_probes\":1,\"integrity_checks\":1,\"link_input_bytes\":115557,\"link_input_files\":2,\"links\":1,\"object_observation_loads\":1,\"observation_loads\":4,\"parsed_source_files\":1,\"parser_invocations\":1,\"reflection_steps\":0,\"schemas_evaluated\":0,\"semantic_snapshot_missing\":1,\"semantic_units_rechecked\":3,\"source_files\":1,\"source_manifest_misses\":1,\"specialization_units\":0},\"kind\":\"zeo.timings.v1\",\"phases_seconds\":{\"cache_publish\":0.011206599999999997,\"check\":0.0062571,\"comptime\":4.5e-6,\"emit_c\":0.0015169,\"emit_frames\":1e-6,\"emit_unit\":0.001457,\"expanded_check\":0.0006867,\"final_image_publish\":0.1609189,\"generated_c_probe\":0.000063,\"generics\":0.0000126,\"link_input_digest\":0.004394599999999999,\"load\":0.0126031,\"native_compile\":0.0700903,\"native_link\":0.126546,\"object_integrity\":0.0003103,\"observation_load\":0.0002042,\"permissions_validate\":5e-6,\"reflection\":0.0000558,\"semantic_contract\":0.0001567,\"semantic_plan\":9.2e-6,\"semantic_snapshot\":0.0000157,\"statics_validate\":1e-7},\"success\":true,\"total_seconds\":0.5435217}\n",
+        "timings": {
+          "counts": {
+            "c_units": 1,
+            "c_units_emitted": 1,
+            "checker_invocations": 1,
+            "compiled_objects": 1,
+            "comptime_steps": 0,
+            "cpp_source_objects_compiled": 1,
+            "final_image_bytes": 108032,
+            "final_image_files": 1,
+            "final_image_publications": 1,
+            "generated_c_probes": 1,
+            "integrity_checks": 1,
+            "link_input_bytes": 115557,
+            "link_input_files": 2,
+            "links": 1,
+            "object_observation_loads": 1,
+            "observation_loads": 4,
+            "parsed_source_files": 1,
+            "parser_invocations": 1,
+            "reflection_steps": 0,
+            "schemas_evaluated": 0,
+            "semantic_snapshot_missing": 1,
+            "semantic_units_rechecked": 3,
+            "source_files": 1,
+            "source_manifest_misses": 1,
+            "specialization_units": 0
+          },
+          "kind": "zeo.timings.v1",
+          "phases_seconds": {
+            "cache_publish": 0.011206599999999997,
+            "check": 0.0062571,
+            "comptime": 4.5e-06,
+            "emit_c": 0.0015169,
+            "emit_frames": 1e-06,
+            "emit_unit": 0.001457,
+            "expanded_check": 0.0006867,
+            "final_image_publish": 0.1609189,
+            "generated_c_probe": 6.3e-05,
+            "generics": 1.26e-05,
+            "link_input_digest": 0.004394599999999999,
+            "load": 0.0126031,
+            "native_compile": 0.0700903,
+            "native_link": 0.126546,
+            "object_integrity": 0.0003103,
+            "observation_load": 0.0002042,
+            "permissions_validate": 5e-06,
+            "reflection": 5.58e-05,
+            "semantic_contract": 0.0001567,
+            "semantic_plan": 9.2e-06,
+            "semantic_snapshot": 1.57e-05,
+            "statics_validate": 1e-07
+          },
+          "success": true,
+          "total_seconds": 0.5435217
+        }
+      },
+      "warm": {
+        "command": [
+          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "build",
+          "build\\cpp-interop-win-final\\handwritten-1\\package.toml",
+          "-o",
+          "build\\cpp-interop-win-final\\handwritten-1\\app.exe",
+          "--profile",
+          "shipping",
+          "--timings"
+        ],
+        "seconds": 0.43514580000191927,
+        "exit": 0,
+        "peak_rss_kib": 7492,
+        "stderr": "{\"counts\":{\"c_units\":1,\"c_units_reused\":1,\"compiled_objects\":1,\"cpp_source_objects_reused\":1,\"final_image_bytes\":108032,\"final_image_files\":1,\"final_image_publications\":1,\"generated_c_bytes\":18762,\"generated_c_files\":1,\"generated_c_probes\":1,\"integrity_checks\":2,\"integrity_content_bytes\":106965,\"integrity_content_files\":1,\"integrity_sidecar_bytes\":64,\"integrity_sidecar_files\":1,\"link_input_bytes\":115557,\"link_input_files\":2,\"links\":1,\"object_observation_loads\":1,\"observation_bytes\":1243,\"observation_files\":3,\"observation_loads\":3,\"source_files\":1,\"source_manifest_hits\":1,\"specialization_units\":0},\"kind\":\"zeo.timings.v1\",\"phases_seconds\":{\"cache_publish\":0.0083239,\"check\":0.0028259,\"emit_c\":0.0002863,\"emit_frames\":3.5e-6,\"emit_unit\":0.0001873,\"final_image_publish\":0.1642967,\"generated_c_probe\":0.0001858,\"link_input_digest\":0.005578,\"load\":0.011755,\"native_compile\":0.0696099,\"native_link\":0.1319555,\"object_integrity\":0.0005135000000000001,\"observation_load\":0.00037799999999999997},\"success\":true,\"total_seconds\":0.4160456}\n",
+        "timings": {
+          "counts": {
+            "c_units": 1,
+            "c_units_reused": 1,
+            "compiled_objects": 1,
+            "cpp_source_objects_reused": 1,
+            "final_image_bytes": 108032,
+            "final_image_files": 1,
+            "final_image_publications": 1,
+            "generated_c_bytes": 18762,
+            "generated_c_files": 1,
+            "generated_c_probes": 1,
+            "integrity_checks": 2,
+            "integrity_content_bytes": 106965,
+            "integrity_content_files": 1,
+            "integrity_sidecar_bytes": 64,
+            "integrity_sidecar_files": 1,
+            "link_input_bytes": 115557,
+            "link_input_files": 2,
+            "links": 1,
+            "object_observation_loads": 1,
+            "observation_bytes": 1243,
+            "observation_files": 3,
+            "observation_loads": 3,
+            "source_files": 1,
+            "source_manifest_hits": 1,
+            "specialization_units": 0
+          },
+          "kind": "zeo.timings.v1",
+          "phases_seconds": {
+            "cache_publish": 0.0083239,
+            "check": 0.0028259,
+            "emit_c": 0.0002863,
+            "emit_frames": 3.5e-06,
+            "emit_unit": 0.0001873,
+            "final_image_publish": 0.1642967,
+            "generated_c_probe": 0.0001858,
+            "link_input_digest": 0.005578,
+            "load": 0.011755,
+            "native_compile": 0.0696099,
+            "native_link": 0.1319555,
+            "object_integrity": 0.0005135000000000001,
+            "observation_load": 0.00037799999999999997
+          },
+          "success": true,
+          "total_seconds": 0.4160456
+        }
+      },
+      "edit": {
+        "command": [
+          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "build",
+          "build\\cpp-interop-win-final\\handwritten-1\\package.toml",
+          "-o",
+          "build\\cpp-interop-win-final\\handwritten-1\\app.exe",
+          "--profile",
+          "shipping",
+          "--timings"
+        ],
+        "seconds": 0.43514749995665625,
+        "exit": 0,
+        "peak_rss_kib": 8972,
+        "stderr": "{\"counts\":{\"c_units\":1,\"c_units_emitted\":1,\"checker_invocations\":1,\"compiled_objects\":1,\"comptime_steps\":0,\"cpp_source_objects_reused\":1,\"final_image_bytes\":108032,\"final_image_files\":1,\"final_image_publications\":1,\"generated_c_bytes\":18762,\"generated_c_files\":1,\"generated_c_probes\":1,\"integrity_checks\":1,\"link_input_bytes\":115593,\"link_input_files\":2,\"links\":1,\"object_observation_loads\":1,\"observation_bytes\":1322,\"observation_files\":4,\"observation_loads\":4,\"parsed_source_files\":1,\"parser_invocations\":1,\"reflection_steps\":0,\"schemas_evaluated\":0,\"semantic_snapshots_loaded\":1,\"semantic_units_rechecked\":1,\"semantic_units_reused\":2,\"source_files\":1,\"source_manifest_misses\":1,\"specialization_units\":0},\"kind\":\"zeo.timings.v1\",\"phases_seconds\":{\"cache_publish\":0.014377399999999999,\"check\":0.0061963,\"comptime\":3.1e-6,\"emit_c\":0.0015187,\"emit_frames\":8e-7,\"emit_unit\":0.0014626,\"expanded_check\":0.0004882,\"final_image_publish\":0.1592704,\"generated_c_probe\":0.0001278,\"generics\":5.5e-6,\"link_input_digest\":0.0055119999999999995,\"load\":0.0128366,\"native_compile\":0.0696919,\"native_link\":0.1284541,\"object_integrity\":0.0002388,\"observation_load\":0.0005188,\"permissions_validate\":2.2e-6,\"reflection\":0.0000352,\"semantic_contract\":0.000125,\"semantic_plan\":0.0000726,\"semantic_snapshot\":9.8e-6,\"statics_validate\":1e-7},\"success\":true,\"total_seconds\":0.4127145}\n",
+        "timings": {
+          "counts": {
+            "c_units": 1,
+            "c_units_emitted": 1,
+            "checker_invocations": 1,
+            "compiled_objects": 1,
+            "comptime_steps": 0,
+            "cpp_source_objects_reused": 1,
+            "final_image_bytes": 108032,
+            "final_image_files": 1,
+            "final_image_publications": 1,
+            "generated_c_bytes": 18762,
+            "generated_c_files": 1,
+            "generated_c_probes": 1,
+            "integrity_checks": 1,
+            "link_input_bytes": 115593,
+            "link_input_files": 2,
+            "links": 1,
+            "object_observation_loads": 1,
+            "observation_bytes": 1322,
+            "observation_files": 4,
+            "observation_loads": 4,
+            "parsed_source_files": 1,
+            "parser_invocations": 1,
+            "reflection_steps": 0,
+            "schemas_evaluated": 0,
+            "semantic_snapshots_loaded": 1,
+            "semantic_units_rechecked": 1,
+            "semantic_units_reused": 2,
+            "source_files": 1,
+            "source_manifest_misses": 1,
+            "specialization_units": 0
+          },
+          "kind": "zeo.timings.v1",
+          "phases_seconds": {
+            "cache_publish": 0.014377399999999999,
+            "check": 0.0061963,
+            "comptime": 3.1e-06,
+            "emit_c": 0.0015187,
+            "emit_frames": 8e-07,
+            "emit_unit": 0.0014626,
+            "expanded_check": 0.0004882,
+            "final_image_publish": 0.1592704,
+            "generated_c_probe": 0.0001278,
+            "generics": 5.5e-06,
+            "link_input_digest": 0.0055119999999999995,
+            "load": 0.0128366,
+            "native_compile": 0.0696919,
+            "native_link": 0.1284541,
+            "object_integrity": 0.0002388,
+            "observation_load": 0.0005188,
+            "permissions_validate": 2.2e-06,
+            "reflection": 3.52e-05,
+            "semantic_contract": 0.000125,
+            "semantic_plan": 7.26e-05,
+            "semantic_snapshot": 9.8e-06,
+            "statics_validate": 1e-07
+          },
+          "success": true,
+          "total_seconds": 0.4127145
+        }
+      },
+      "runtime_runs": [
+        {
+          "command": [
+            "build\\cpp-interop-win-final\\handwritten-1\\app.exe"
+          ],
+          "seconds": 0.3764194999821484,
+          "exit": 0,
+          "peak_rss_kib": 3828,
+          "stderr": ""
+        },
+        {
+          "command": [
+            "build\\cpp-interop-win-final\\handwritten-1\\app.exe"
+          ],
+          "seconds": 0.08684209996135905,
+          "exit": 0,
+          "peak_rss_kib": 3440,
+          "stderr": ""
+        },
+        {
+          "command": [
+            "build\\cpp-interop-win-final\\handwritten-1\\app.exe"
+          ],
+          "seconds": 0.07682279997970909,
+          "exit": 0,
+          "peak_rss_kib": 3440,
+          "stderr": ""
+        },
+        {
+          "command": [
+            "build\\cpp-interop-win-final\\handwritten-1\\app.exe"
+          ],
+          "seconds": 0.07572330004768446,
+          "exit": 0,
+          "peak_rss_kib": 3440,
+          "stderr": ""
+        },
+        {
+          "command": [
+            "build\\cpp-interop-win-final\\handwritten-1\\app.exe"
+          ],
+          "seconds": 0.09286860004067421,
+          "exit": 0,
+          "peak_rss_kib": 3844,
+          "stderr": ""
+        }
+      ],
+      "runtime": {
+        "seconds": 0.08684209996135905,
+        "exit": 0
+      },
+      "diagnostic": null
+    },
+    {
+      "variant": "generated",
+      "sample": 1,
+      "source_sha256": {
+        "package.toml": "553456d9b72cd0bf0b37fbbb4cfbdcea6c91cd9620b732e4ca156d6a1905826f",
+        "src\\app\\main.zeo": "43dde2a33ee3445287963c6262fa8cacee0a879f721667ae582e9bf0e0d14e7b",
+        "src\\native\\helper.cpp": "c50f1d317343a6b1901256a2e4c3bdfe08eb9b17176debca45e1e8fea82c4fcd",
+        "src\\native\\math.hpp": "6c4561fc958f6d7bcb71d346ca6f85d4e3164fb3cdff3657ed5c65041d99b5c0"
+      },
+      "cold": {
+        "command": [
+          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "build",
+          "build\\cpp-interop-win-final\\generated-1\\package.toml",
+          "-o",
+          "build\\cpp-interop-win-final\\generated-1\\app.exe",
+          "--profile",
+          "shipping",
+          "--timings"
+        ],
+        "seconds": 0.7784360999939963,
+        "exit": 0,
+        "peak_rss_kib": 19604,
+        "stderr": "{\"counts\":{\"c_units\":2,\"c_units_emitted\":2,\"checker_invocations\":1,\"compiled_objects\":2,\"comptime_steps\":0,\"cpp_adapter_objects_compiled\":1,\"cpp_import_cache_misses\":1,\"cpp_source_objects_compiled\":1,\"final_image_bytes\":108032,\"final_image_files\":1,\"final_image_publications\":1,\"generated_c_probes\":2,\"integrity_checks\":1,\"link_input_bytes\":221280,\"link_input_files\":4,\"links\":1,\"object_observation_loads\":2,\"observation_loads\":6,\"parsed_source_files\":1,\"parser_invocations\":1,\"reflection_steps\":0,\"schemas_evaluated\":0,\"semantic_snapshot_missing\":1,\"semantic_units_rechecked\":3,\"source_files\":2,\"source_manifest_misses\":1,\"specialization_units\":0},\"kind\":\"zeo.timings.v1\",\"phases_seconds\":{\"cache_publish\":0.019068400000000003,\"check\":0.0077454,\"comptime\":3.9e-6,\"emit_c\":0.0024606,\"emit_frames\":1.1e-6,\"emit_unit\":0.0023918000000000003,\"expanded_check\":0.0004195,\"final_image_publish\":0.1579301,\"generated_c_probe\":0.0000772,\"generics\":0.0000215,\"link_input_digest\":0.009426400000000001,\"load\":0.0998297,\"native_compile\":0.0944579,\"native_link\":0.1281855,\"object_integrity\":0.0002001,\"observation_load\":0.0002995,\"permissions_validate\":3.7e-6,\"reflection\":0.0000527,\"semantic_contract\":0.0001112,\"semantic_plan\":5.5e-6,\"semantic_snapshot\":0.000012,\"statics_validate\":1e-7},\"success\":true,\"total_seconds\":0.7533589}\n",
+        "timings": {
+          "counts": {
+            "c_units": 2,
+            "c_units_emitted": 2,
+            "checker_invocations": 1,
+            "compiled_objects": 2,
+            "comptime_steps": 0,
+            "cpp_adapter_objects_compiled": 1,
+            "cpp_import_cache_misses": 1,
+            "cpp_source_objects_compiled": 1,
+            "final_image_bytes": 108032,
+            "final_image_files": 1,
+            "final_image_publications": 1,
+            "generated_c_probes": 2,
+            "integrity_checks": 1,
+            "link_input_bytes": 221280,
+            "link_input_files": 4,
+            "links": 1,
+            "object_observation_loads": 2,
+            "observation_loads": 6,
+            "parsed_source_files": 1,
+            "parser_invocations": 1,
+            "reflection_steps": 0,
+            "schemas_evaluated": 0,
+            "semantic_snapshot_missing": 1,
+            "semantic_units_rechecked": 3,
+            "source_files": 2,
+            "source_manifest_misses": 1,
+            "specialization_units": 0
+          },
+          "kind": "zeo.timings.v1",
+          "phases_seconds": {
+            "cache_publish": 0.019068400000000003,
+            "check": 0.0077454,
+            "comptime": 3.9e-06,
+            "emit_c": 0.0024606,
+            "emit_frames": 1.1e-06,
+            "emit_unit": 0.0023918000000000003,
+            "expanded_check": 0.0004195,
+            "final_image_publish": 0.1579301,
+            "generated_c_probe": 7.72e-05,
+            "generics": 2.15e-05,
+            "link_input_digest": 0.009426400000000001,
+            "load": 0.0998297,
+            "native_compile": 0.0944579,
+            "native_link": 0.1281855,
+            "object_integrity": 0.0002001,
+            "observation_load": 0.0002995,
+            "permissions_validate": 3.7e-06,
+            "reflection": 5.27e-05,
+            "semantic_contract": 0.0001112,
+            "semantic_plan": 5.5e-06,
+            "semantic_snapshot": 1.2e-05,
+            "statics_validate": 1e-07
+          },
+          "success": true,
+          "total_seconds": 0.7533589
+        }
+      },
+      "warm": {
+        "command": [
+          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "build",
+          "build\\cpp-interop-win-final\\generated-1\\package.toml",
+          "-o",
+          "build\\cpp-interop-win-final\\generated-1\\app.exe",
+          "--profile",
+          "shipping",
+          "--timings"
+        ],
+        "seconds": 0.5237020999775268,
+        "exit": 0,
+        "peak_rss_kib": 8620,
+        "stderr": "{\"counts\":{\"c_units\":2,\"c_units_reused\":2,\"checker_invocations\":1,\"compiled_objects\":2,\"comptime_steps\":0,\"cpp_adapter_objects_reused\":1,\"cpp_import_cache_hits\":1,\"cpp_source_objects_reused\":1,\"final_image_bytes\":108032,\"final_image_files\":1,\"final_image_publications\":1,\"generated_c_bytes\":32551,\"generated_c_files\":2,\"generated_c_probes\":2,\"integrity_checks\":3,\"integrity_content_bytes\":212077,\"integrity_content_files\":2,\"integrity_sidecar_bytes\":128,\"integrity_sidecar_files\":2,\"link_input_bytes\":221280,\"link_input_files\":4,\"links\":1,\"object_observation_loads\":2,\"observation_bytes\":2206,\"observation_files\":6,\"observation_loads\":6,\"parsed_source_files\":1,\"parser_invocations\":1,\"reflection_steps\":0,\"schemas_evaluated\":0,\"semantic_snapshots_loaded\":1,\"semantic_units_reused\":3,\"source_files\":2,\"source_manifest_misses\":1,\"specialization_units\":0},\"kind\":\"zeo.timings.v1\",\"phases_seconds\":{\"cache_publish\":0.014328599999999999,\"check\":0.0060096,\"comptime\":4.1e-6,\"emit_c\":0.0004329,\"emit_frames\":8e-7,\"emit_unit\":0.00034,\"expanded_check\":0.0002779,\"final_image_publish\":0.152722,\"generated_c_probe\":0.0002406,\"generics\":0.0000123,\"link_input_digest\":0.0087818,\"load\":0.0768886,\"native_compile\":0.0921333,\"native_link\":0.1310957,\"object_integrity\":0.0008794,\"observation_load\":0.0007772,\"permissions_validate\":3.3e-6,\"reflection\":0.0000409,\"semantic_contract\":0.0000989,\"semantic_plan\":0.0001006,\"semantic_snapshot\":0.00001,\"statics_validate\":1e-7},\"success\":true,\"total_seconds\":0.49881}\n",
+        "timings": {
+          "counts": {
+            "c_units": 2,
+            "c_units_reused": 2,
+            "checker_invocations": 1,
+            "compiled_objects": 2,
+            "comptime_steps": 0,
+            "cpp_adapter_objects_reused": 1,
+            "cpp_import_cache_hits": 1,
+            "cpp_source_objects_reused": 1,
+            "final_image_bytes": 108032,
+            "final_image_files": 1,
+            "final_image_publications": 1,
+            "generated_c_bytes": 32551,
+            "generated_c_files": 2,
+            "generated_c_probes": 2,
+            "integrity_checks": 3,
+            "integrity_content_bytes": 212077,
+            "integrity_content_files": 2,
+            "integrity_sidecar_bytes": 128,
+            "integrity_sidecar_files": 2,
+            "link_input_bytes": 221280,
+            "link_input_files": 4,
+            "links": 1,
+            "object_observation_loads": 2,
+            "observation_bytes": 2206,
+            "observation_files": 6,
+            "observation_loads": 6,
+            "parsed_source_files": 1,
+            "parser_invocations": 1,
+            "reflection_steps": 0,
+            "schemas_evaluated": 0,
+            "semantic_snapshots_loaded": 1,
+            "semantic_units_reused": 3,
+            "source_files": 2,
+            "source_manifest_misses": 1,
+            "specialization_units": 0
+          },
+          "kind": "zeo.timings.v1",
+          "phases_seconds": {
+            "cache_publish": 0.014328599999999999,
+            "check": 0.0060096,
+            "comptime": 4.1e-06,
+            "emit_c": 0.0004329,
+            "emit_frames": 8e-07,
+            "emit_unit": 0.00034,
+            "expanded_check": 0.0002779,
+            "final_image_publish": 0.152722,
+            "generated_c_probe": 0.0002406,
+            "generics": 1.23e-05,
+            "link_input_digest": 0.0087818,
+            "load": 0.0768886,
+            "native_compile": 0.0921333,
+            "native_link": 0.1310957,
+            "object_integrity": 0.0008794,
+            "observation_load": 0.0007772,
+            "permissions_validate": 3.3e-06,
+            "reflection": 4.09e-05,
+            "semantic_contract": 9.89e-05,
+            "semantic_plan": 0.0001006,
+            "semantic_snapshot": 1e-05,
+            "statics_validate": 1e-07
+          },
+          "success": true,
+          "total_seconds": 0.49881
+        }
+      },
+      "edit": {
+        "command": [
+          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "build",
+          "build\\cpp-interop-win-final\\generated-1\\package.toml",
+          "-o",
+          "build\\cpp-interop-win-final\\generated-1\\app.exe",
+          "--profile",
+          "shipping",
+          "--timings"
+        ],
+        "seconds": 0.5526959000271745,
+        "exit": 0,
+        "peak_rss_kib": 9176,
+        "stderr": "{\"counts\":{\"c_units\":2,\"c_units_emitted\":1,\"c_units_reused\":1,\"checker_invocations\":1,\"compiled_objects\":2,\"comptime_steps\":0,\"cpp_adapter_objects_reused\":1,\"cpp_import_cache_hits\":1,\"cpp_source_objects_reused\":1,\"final_image_bytes\":108032,\"final_image_files\":1,\"final_image_publications\":1,\"generated_c_bytes\":32551,\"generated_c_files\":2,\"generated_c_probes\":2,\"integrity_checks\":2,\"integrity_content_bytes\":105069,\"integrity_content_files\":1,\"integrity_sidecar_bytes\":64,\"integrity_sidecar_files\":1,\"link_input_bytes\":221316,\"link_input_files\":4,\"links\":1,\"object_observation_loads\":2,\"observation_bytes\":2206,\"observation_files\":6,\"observation_loads\":6,\"parsed_source_files\":1,\"parser_invocations\":1,\"reflection_steps\":0,\"schemas_evaluated\":0,\"semantic_snapshots_loaded\":1,\"semantic_units_rechecked\":1,\"semantic_units_reused\":2,\"source_files\":2,\"source_manifest_misses\":1,\"specialization_units\":0},\"kind\":\"zeo.timings.v1\",\"phases_seconds\":{\"cache_publish\":0.0177107,\"check\":0.0064356,\"comptime\":3e-6,\"emit_c\":0.0019176,\"emit_frames\":7e-7,\"emit_unit\":0.0018542,\"expanded_check\":0.0004619,\"final_image_publish\":0.16559,\"generated_c_probe\":0.0002565,\"generics\":0.0000314,\"link_input_digest\":0.009385899999999999,\"load\":0.0826756,\"native_compile\":0.093033,\"native_link\":0.1353991,\"object_integrity\":0.0004908,\"observation_load\":0.0006891,\"permissions_validate\":2.1e-6,\"reflection\":0.0000566,\"semantic_contract\":0.0001015,\"semantic_plan\":0.000066,\"semantic_snapshot\":8.8e-6,\"statics_validate\":1e-7},\"success\":true,\"total_seconds\":0.5271204}\n",
+        "timings": {
+          "counts": {
+            "c_units": 2,
+            "c_units_emitted": 1,
+            "c_units_reused": 1,
+            "checker_invocations": 1,
+            "compiled_objects": 2,
+            "comptime_steps": 0,
+            "cpp_adapter_objects_reused": 1,
+            "cpp_import_cache_hits": 1,
+            "cpp_source_objects_reused": 1,
+            "final_image_bytes": 108032,
+            "final_image_files": 1,
+            "final_image_publications": 1,
+            "generated_c_bytes": 32551,
+            "generated_c_files": 2,
+            "generated_c_probes": 2,
+            "integrity_checks": 2,
+            "integrity_content_bytes": 105069,
+            "integrity_content_files": 1,
+            "integrity_sidecar_bytes": 64,
+            "integrity_sidecar_files": 1,
+            "link_input_bytes": 221316,
+            "link_input_files": 4,
+            "links": 1,
+            "object_observation_loads": 2,
+            "observation_bytes": 2206,
+            "observation_files": 6,
+            "observation_loads": 6,
+            "parsed_source_files": 1,
+            "parser_invocations": 1,
+            "reflection_steps": 0,
+            "schemas_evaluated": 0,
+            "semantic_snapshots_loaded": 1,
+            "semantic_units_rechecked": 1,
+            "semantic_units_reused": 2,
+            "source_files": 2,
+            "source_manifest_misses": 1,
+            "specialization_units": 0
+          },
+          "kind": "zeo.timings.v1",
+          "phases_seconds": {
+            "cache_publish": 0.0177107,
+            "check": 0.0064356,
+            "comptime": 3e-06,
+            "emit_c": 0.0019176,
+            "emit_frames": 7e-07,
+            "emit_unit": 0.0018542,
+            "expanded_check": 0.0004619,
+            "final_image_publish": 0.16559,
+            "generated_c_probe": 0.0002565,
+            "generics": 3.14e-05,
+            "link_input_digest": 0.009385899999999999,
+            "load": 0.0826756,
+            "native_compile": 0.093033,
+            "native_link": 0.1353991,
+            "object_integrity": 0.0004908,
+            "observation_load": 0.0006891,
+            "permissions_validate": 2.1e-06,
+            "reflection": 5.66e-05,
+            "semantic_contract": 0.0001015,
+            "semantic_plan": 6.6e-05,
+            "semantic_snapshot": 8.8e-06,
+            "statics_validate": 1e-07
+          },
+          "success": true,
+          "total_seconds": 0.5271204
+        }
+      },
+      "runtime_runs": [
+        {
+          "command": [
+            "build\\cpp-interop-win-final\\generated-1\\app.exe"
+          ],
+          "seconds": 0.38054620003094897,
+          "exit": 0,
+          "peak_rss_kib": 4216,
+          "stderr": ""
+        },
+        {
+          "command": [
+            "build\\cpp-interop-win-final\\generated-1\\app.exe"
+          ],
+          "seconds": 0.07638849999057129,
+          "exit": 0,
+          "peak_rss_kib": 3440,
+          "stderr": ""
+        },
+        {
+          "command": [
+            "build\\cpp-interop-win-final\\generated-1\\app.exe"
+          ],
+          "seconds": 0.08154879999347031,
+          "exit": 0,
+          "peak_rss_kib": 3684,
+          "stderr": ""
+        },
+        {
+          "command": [
+            "build\\cpp-interop-win-final\\generated-1\\app.exe"
+          ],
+          "seconds": 0.09323860000586137,
+          "exit": 0,
+          "peak_rss_kib": 3440,
+          "stderr": ""
+        },
+        {
+          "command": [
+            "build\\cpp-interop-win-final\\generated-1\\app.exe"
+          ],
+          "seconds": 0.08155880001140758,
+          "exit": 0,
+          "peak_rss_kib": 3444,
+          "stderr": ""
+        }
+      ],
+      "runtime": {
+        "seconds": 0.08155880001140758,
+        "exit": 0
+      },
+      "diagnostic": {
+        "command": [
+          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "check",
+          "build\\cpp-interop-win-final\\generated-1\\package.toml",
+          "--timings"
+        ],
+        "seconds": 0.021648399997502565,
+        "exit": 1,
+        "peak_rss_kib": 5100,
+        "stderr": "{\"counts\":{},\"kind\":\"zeo.timings.v1\",\"phases_seconds\":{},\"success\":false,\"total_seconds\":0.0000369}\nerror: unknown or incomplete option: --timings [E9000]\n",
+        "timings": {
+          "counts": {},
+          "kind": "zeo.timings.v1",
+          "phases_seconds": {},
+          "success": false,
+          "total_seconds": 3.69e-05
+        }
+      }
+    },
+    {
+      "variant": "generated",
+      "sample": 2,
+      "source_sha256": {
+        "package.toml": "553456d9b72cd0bf0b37fbbb4cfbdcea6c91cd9620b732e4ca156d6a1905826f",
+        "src\\app\\main.zeo": "43dde2a33ee3445287963c6262fa8cacee0a879f721667ae582e9bf0e0d14e7b",
+        "src\\native\\helper.cpp": "c50f1d317343a6b1901256a2e4c3bdfe08eb9b17176debca45e1e8fea82c4fcd",
+        "src\\native\\math.hpp": "6c4561fc958f6d7bcb71d346ca6f85d4e3164fb3cdff3657ed5c65041d99b5c0"
+      },
+      "cold": {
+        "command": [
+          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "build",
+          "build\\cpp-interop-win-final\\generated-2\\package.toml",
+          "-o",
+          "build\\cpp-interop-win-final\\generated-2\\app.exe",
+          "--profile",
+          "shipping",
+          "--timings"
+        ],
+        "seconds": 0.7854147999896668,
+        "exit": 0,
+        "peak_rss_kib": 19588,
+        "stderr": "{\"counts\":{\"c_units\":2,\"c_units_emitted\":2,\"checker_invocations\":1,\"compiled_objects\":2,\"comptime_steps\":0,\"cpp_adapter_objects_compiled\":1,\"cpp_import_cache_misses\":1,\"cpp_source_objects_compiled\":1,\"final_image_bytes\":108032,\"final_image_files\":1,\"final_image_publications\":1,\"generated_c_probes\":2,\"integrity_checks\":1,\"link_input_bytes\":221280,\"link_input_files\":4,\"links\":1,\"object_observation_loads\":2,\"observation_loads\":6,\"parsed_source_files\":1,\"parser_invocations\":1,\"reflection_steps\":0,\"schemas_evaluated\":0,\"semantic_snapshot_missing\":1,\"semantic_units_rechecked\":3,\"source_files\":2,\"source_manifest_misses\":1,\"specialization_units\":0},\"kind\":\"zeo.timings.v1\",\"phases_seconds\":{\"cache_publish\":0.018283999999999998,\"check\":0.0075735,\"comptime\":4.3e-6,\"emit_c\":0.0026907,\"emit_frames\":1e-6,\"emit_unit\":0.0025973000000000003,\"expanded_check\":0.0004714,\"final_image_publish\":0.1657254,\"generated_c_probe\":0.0000905,\"generics\":0.0000124,\"link_input_digest\":0.0093424,\"load\":0.0972837,\"native_compile\":0.1022263,\"native_link\":0.126574,\"object_integrity\":0.0002426,\"observation_load\":0.00029759999999999997,\"permissions_validate\":4e-6,\"reflection\":0.0000483,\"semantic_contract\":0.0001234,\"semantic_plan\":6.5e-6,\"semantic_snapshot\":0.0000122,\"statics_validate\":1e-7},\"success\":true,\"total_seconds\":0.7610479}\n",
+        "timings": {
+          "counts": {
+            "c_units": 2,
+            "c_units_emitted": 2,
+            "checker_invocations": 1,
+            "compiled_objects": 2,
+            "comptime_steps": 0,
+            "cpp_adapter_objects_compiled": 1,
+            "cpp_import_cache_misses": 1,
+            "cpp_source_objects_compiled": 1,
+            "final_image_bytes": 108032,
+            "final_image_files": 1,
+            "final_image_publications": 1,
+            "generated_c_probes": 2,
+            "integrity_checks": 1,
+            "link_input_bytes": 221280,
+            "link_input_files": 4,
+            "links": 1,
+            "object_observation_loads": 2,
+            "observation_loads": 6,
+            "parsed_source_files": 1,
+            "parser_invocations": 1,
+            "reflection_steps": 0,
+            "schemas_evaluated": 0,
+            "semantic_snapshot_missing": 1,
+            "semantic_units_rechecked": 3,
+            "source_files": 2,
+            "source_manifest_misses": 1,
+            "specialization_units": 0
+          },
+          "kind": "zeo.timings.v1",
+          "phases_seconds": {
+            "cache_publish": 0.018283999999999998,
+            "check": 0.0075735,
+            "comptime": 4.3e-06,
+            "emit_c": 0.0026907,
+            "emit_frames": 1e-06,
+            "emit_unit": 0.0025973000000000003,
+            "expanded_check": 0.0004714,
+            "final_image_publish": 0.1657254,
+            "generated_c_probe": 9.05e-05,
+            "generics": 1.24e-05,
+            "link_input_digest": 0.0093424,
+            "load": 0.0972837,
+            "native_compile": 0.1022263,
+            "native_link": 0.126574,
+            "object_integrity": 0.0002426,
+            "observation_load": 0.00029759999999999997,
+            "permissions_validate": 4e-06,
+            "reflection": 4.83e-05,
+            "semantic_contract": 0.0001234,
+            "semantic_plan": 6.5e-06,
+            "semantic_snapshot": 1.22e-05,
+            "statics_validate": 1e-07
+          },
+          "success": true,
+          "total_seconds": 0.7610479
+        }
+      },
+      "warm": {
+        "command": [
+          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "build",
+          "build\\cpp-interop-win-final\\generated-2\\package.toml",
+          "-o",
+          "build\\cpp-interop-win-final\\generated-2\\app.exe",
+          "--profile",
+          "shipping",
+          "--timings"
+        ],
+        "seconds": 0.529531100008171,
+        "exit": 0,
+        "peak_rss_kib": 8544,
+        "stderr": "{\"counts\":{\"c_units\":2,\"c_units_reused\":2,\"checker_invocations\":1,\"compiled_objects\":2,\"comptime_steps\":0,\"cpp_adapter_objects_reused\":1,\"cpp_import_cache_hits\":1,\"cpp_source_objects_reused\":1,\"final_image_bytes\":108032,\"final_image_files\":1,\"final_image_publications\":1,\"generated_c_bytes\":32551,\"generated_c_files\":2,\"generated_c_probes\":2,\"integrity_checks\":3,\"integrity_content_bytes\":212077,\"integrity_content_files\":2,\"integrity_sidecar_bytes\":128,\"integrity_sidecar_files\":2,\"link_input_bytes\":221280,\"link_input_files\":4,\"links\":1,\"object_observation_loads\":2,\"observation_bytes\":2206,\"observation_files\":6,\"observation_loads\":6,\"parsed_source_files\":1,\"parser_invocations\":1,\"reflection_steps\":0,\"schemas_evaluated\":0,\"semantic_snapshots_loaded\":1,\"semantic_units_reused\":3,\"source_files\":2,\"source_manifest_misses\":1,\"specialization_units\":0},\"kind\":\"zeo.timings.v1\",\"phases_seconds\":{\"cache_publish\":0.013679899999999998,\"check\":0.0059396,\"comptime\":5.3e-6,\"emit_c\":0.0003553,\"emit_frames\":7e-7,\"emit_unit\":0.0002925,\"expanded_check\":0.0003444,\"final_image_publish\":0.1690401,\"generated_c_probe\":0.0003076,\"generics\":8.2e-6,\"link_input_digest\":0.0093133,\"load\":0.0739939,\"native_compile\":0.0902214,\"native_link\":0.1262874,\"object_integrity\":0.0008173,\"observation_load\":0.0006889999999999999,\"permissions_validate\":3.5e-6,\"reflection\":0.0000499,\"semantic_contract\":0.0001629,\"semantic_plan\":0.0000949,\"semantic_snapshot\":0.0000115,\"statics_validate\":2e-7},\"success\":true,\"total_seconds\":0.5053451}\n",
+        "timings": {
+          "counts": {
+            "c_units": 2,
+            "c_units_reused": 2,
+            "checker_invocations": 1,
+            "compiled_objects": 2,
+            "comptime_steps": 0,
+            "cpp_adapter_objects_reused": 1,
+            "cpp_import_cache_hits": 1,
+            "cpp_source_objects_reused": 1,
+            "final_image_bytes": 108032,
+            "final_image_files": 1,
+            "final_image_publications": 1,
+            "generated_c_bytes": 32551,
+            "generated_c_files": 2,
+            "generated_c_probes": 2,
+            "integrity_checks": 3,
+            "integrity_content_bytes": 212077,
+            "integrity_content_files": 2,
+            "integrity_sidecar_bytes": 128,
+            "integrity_sidecar_files": 2,
+            "link_input_bytes": 221280,
+            "link_input_files": 4,
+            "links": 1,
+            "object_observation_loads": 2,
+            "observation_bytes": 2206,
+            "observation_files": 6,
+            "observation_loads": 6,
+            "parsed_source_files": 1,
+            "parser_invocations": 1,
+            "reflection_steps": 0,
+            "schemas_evaluated": 0,
+            "semantic_snapshots_loaded": 1,
+            "semantic_units_reused": 3,
+            "source_files": 2,
+            "source_manifest_misses": 1,
+            "specialization_units": 0
+          },
+          "kind": "zeo.timings.v1",
+          "phases_seconds": {
+            "cache_publish": 0.013679899999999998,
+            "check": 0.0059396,
+            "comptime": 5.3e-06,
+            "emit_c": 0.0003553,
+            "emit_frames": 7e-07,
+            "emit_unit": 0.0002925,
+            "expanded_check": 0.0003444,
+            "final_image_publish": 0.1690401,
+            "generated_c_probe": 0.0003076,
+            "generics": 8.2e-06,
+            "link_input_digest": 0.0093133,
+            "load": 0.0739939,
+            "native_compile": 0.0902214,
+            "native_link": 0.1262874,
+            "object_integrity": 0.0008173,
+            "observation_load": 0.0006889999999999999,
+            "permissions_validate": 3.5e-06,
+            "reflection": 4.99e-05,
+            "semantic_contract": 0.0001629,
+            "semantic_plan": 9.49e-05,
+            "semantic_snapshot": 1.15e-05,
+            "statics_validate": 2e-07
+          },
+          "success": true,
+          "total_seconds": 0.5053451
+        }
+      },
+      "edit": {
+        "command": [
+          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "build",
+          "build\\cpp-interop-win-final\\generated-2\\package.toml",
+          "-o",
+          "build\\cpp-interop-win-final\\generated-2\\app.exe",
+          "--profile",
+          "shipping",
+          "--timings"
+        ],
+        "seconds": 0.5465278999763541,
+        "exit": 0,
+        "peak_rss_kib": 9232,
+        "stderr": "{\"counts\":{\"c_units\":2,\"c_units_emitted\":1,\"c_units_reused\":1,\"checker_invocations\":1,\"compiled_objects\":2,\"comptime_steps\":0,\"cpp_adapter_objects_reused\":1,\"cpp_import_cache_hits\":1,\"cpp_source_objects_reused\":1,\"final_image_bytes\":108032,\"final_image_files\":1,\"final_image_publications\":1,\"generated_c_bytes\":32551,\"generated_c_files\":2,\"generated_c_probes\":2,\"integrity_checks\":2,\"integrity_content_bytes\":105069,\"integrity_content_files\":1,\"integrity_sidecar_bytes\":64,\"integrity_sidecar_files\":1,\"link_input_bytes\":221316,\"link_input_files\":4,\"links\":1,\"object_observation_loads\":2,\"observation_bytes\":2206,\"observation_files\":6,\"observation_loads\":6,\"parsed_source_files\":1,\"parser_invocations\":1,\"reflection_steps\":0,\"schemas_evaluated\":0,\"semantic_snapshots_loaded\":1,\"semantic_units_rechecked\":1,\"semantic_units_reused\":2,\"source_files\":2,\"source_manifest_misses\":1,\"specialization_units\":0},\"kind\":\"zeo.timings.v1\",\"phases_seconds\":{\"cache_publish\":0.019348999999999998,\"check\":0.0074499,\"comptime\":4e-6,\"emit_c\":0.002133,\"emit_frames\":9e-7,\"emit_unit\":0.0020445000000000003,\"expanded_check\":0.0007591,\"final_image_publish\":0.1578843,\"generated_c_probe\":0.0002944,\"generics\":0.0000207,\"link_input_digest\":0.009966399999999999,\"load\":0.0854839,\"native_compile\":0.0970022,\"native_link\":0.1262243,\"object_integrity\":0.0005347,\"observation_load\":0.0009637,\"permissions_validate\":3.2e-6,\"reflection\":0.0000569,\"semantic_contract\":0.000172,\"semantic_plan\":0.0001319,\"semantic_snapshot\":0.0000133,\"statics_validate\":4e-7},\"success\":true,\"total_seconds\":0.520192}\n",
+        "timings": {
+          "counts": {
+            "c_units": 2,
+            "c_units_emitted": 1,
+            "c_units_reused": 1,
+            "checker_invocations": 1,
+            "compiled_objects": 2,
+            "comptime_steps": 0,
+            "cpp_adapter_objects_reused": 1,
+            "cpp_import_cache_hits": 1,
+            "cpp_source_objects_reused": 1,
+            "final_image_bytes": 108032,
+            "final_image_files": 1,
+            "final_image_publications": 1,
+            "generated_c_bytes": 32551,
+            "generated_c_files": 2,
+            "generated_c_probes": 2,
+            "integrity_checks": 2,
+            "integrity_content_bytes": 105069,
+            "integrity_content_files": 1,
+            "integrity_sidecar_bytes": 64,
+            "integrity_sidecar_files": 1,
+            "link_input_bytes": 221316,
+            "link_input_files": 4,
+            "links": 1,
+            "object_observation_loads": 2,
+            "observation_bytes": 2206,
+            "observation_files": 6,
+            "observation_loads": 6,
+            "parsed_source_files": 1,
+            "parser_invocations": 1,
+            "reflection_steps": 0,
+            "schemas_evaluated": 0,
+            "semantic_snapshots_loaded": 1,
+            "semantic_units_rechecked": 1,
+            "semantic_units_reused": 2,
+            "source_files": 2,
+            "source_manifest_misses": 1,
+            "specialization_units": 0
+          },
+          "kind": "zeo.timings.v1",
+          "phases_seconds": {
+            "cache_publish": 0.019348999999999998,
+            "check": 0.0074499,
+            "comptime": 4e-06,
+            "emit_c": 0.002133,
+            "emit_frames": 9e-07,
+            "emit_unit": 0.0020445000000000003,
+            "expanded_check": 0.0007591,
+            "final_image_publish": 0.1578843,
+            "generated_c_probe": 0.0002944,
+            "generics": 2.07e-05,
+            "link_input_digest": 0.009966399999999999,
+            "load": 0.0854839,
+            "native_compile": 0.0970022,
+            "native_link": 0.1262243,
+            "object_integrity": 0.0005347,
+            "observation_load": 0.0009637,
+            "permissions_validate": 3.2e-06,
+            "reflection": 5.69e-05,
+            "semantic_contract": 0.000172,
+            "semantic_plan": 0.0001319,
+            "semantic_snapshot": 1.33e-05,
+            "statics_validate": 4e-07
+          },
+          "success": true,
+          "total_seconds": 0.520192
+        }
+      },
+      "runtime_runs": [
+        {
+          "command": [
+            "build\\cpp-interop-win-final\\generated-2\\app.exe"
+          ],
+          "seconds": 0.4078880999586545,
+          "exit": 0,
+          "peak_rss_kib": 3828,
+          "stderr": ""
+        },
+        {
+          "command": [
+            "build\\cpp-interop-win-final\\generated-2\\app.exe"
+          ],
+          "seconds": 0.0877551999874413,
+          "exit": 0,
+          "peak_rss_kib": 3848,
+          "stderr": ""
+        },
+        {
+          "command": [
+            "build\\cpp-interop-win-final\\generated-2\\app.exe"
+          ],
+          "seconds": 0.07620239997049794,
+          "exit": 0,
+          "peak_rss_kib": 3440,
+          "stderr": ""
+        },
+        {
+          "command": [
+            "build\\cpp-interop-win-final\\generated-2\\app.exe"
+          ],
+          "seconds": 0.07540849997894838,
+          "exit": 0,
+          "peak_rss_kib": 3440,
+          "stderr": ""
+        },
+        {
+          "command": [
+            "build\\cpp-interop-win-final\\generated-2\\app.exe"
+          ],
+          "seconds": 0.08802530000684783,
+          "exit": 0,
+          "peak_rss_kib": 3440,
+          "stderr": ""
+        }
+      ],
+      "runtime": {
+        "seconds": 0.0877551999874413,
+        "exit": 0
+      },
+      "diagnostic": {
+        "command": [
+          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "check",
+          "build\\cpp-interop-win-final\\generated-2\\package.toml",
+          "--timings"
+        ],
+        "seconds": 0.022078100009821355,
+        "exit": 1,
+        "peak_rss_kib": 5372,
+        "stderr": "{\"counts\":{},\"kind\":\"zeo.timings.v1\",\"phases_seconds\":{},\"success\":false,\"total_seconds\":0.0000379}\nerror: unknown or incomplete option: --timings [E9000]\n",
+        "timings": {
+          "counts": {},
+          "kind": "zeo.timings.v1",
+          "phases_seconds": {},
+          "success": false,
+          "total_seconds": 3.79e-05
+        }
+      }
+    },
+    {
+      "variant": "handwritten",
+      "sample": 2,
+      "source_sha256": {
+        "package.toml": "553456d9b72cd0bf0b37fbbb4cfbdcea6c91cd9620b732e4ca156d6a1905826f",
+        "src\\app\\main.zeo": "ae5e72d87f41847c40dc835074371782ab82840e8207d023c3aadf0304799adf",
+        "src\\native\\helper.cpp": "a858d201a1bc638a896ef91355367f8920a80048e9ce33172cb2eb4071d79db9",
+        "src\\native\\math.hpp": "6c4561fc958f6d7bcb71d346ca6f85d4e3164fb3cdff3657ed5c65041d99b5c0"
+      },
+      "cold": {
+        "command": [
+          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "build",
+          "build\\cpp-interop-win-final\\handwritten-2\\package.toml",
+          "-o",
+          "build\\cpp-interop-win-final\\handwritten-2\\app.exe",
+          "--profile",
+          "shipping",
+          "--timings"
+        ],
+        "seconds": 0.5712721000309102,
+        "exit": 0,
+        "peak_rss_kib": 8760,
+        "stderr": "{\"counts\":{\"c_units\":1,\"c_units_emitted\":1,\"checker_invocations\":1,\"compiled_objects\":1,\"comptime_steps\":0,\"cpp_source_objects_compiled\":1,\"final_image_bytes\":108032,\"final_image_files\":1,\"final_image_publications\":1,\"generated_c_probes\":1,\"integrity_checks\":1,\"link_input_bytes\":115557,\"link_input_files\":2,\"links\":1,\"object_observation_loads\":1,\"observation_loads\":4,\"parsed_source_files\":1,\"parser_invocations\":1,\"reflection_steps\":0,\"schemas_evaluated\":0,\"semantic_snapshot_missing\":1,\"semantic_units_rechecked\":3,\"source_files\":1,\"source_manifest_misses\":1,\"specialization_units\":0},\"kind\":\"zeo.timings.v1\",\"phases_seconds\":{\"cache_publish\":0.011907099999999999,\"check\":0.0064023,\"comptime\":3.2e-6,\"emit_c\":0.0011741,\"emit_frames\":8e-7,\"emit_unit\":0.0010986,\"expanded_check\":0.0005412,\"final_image_publish\":0.1650042,\"generated_c_probe\":0.0000494,\"generics\":6.1e-6,\"link_input_digest\":0.0043156,\"load\":0.0118402,\"native_compile\":0.0698472,\"native_link\":0.1247752,\"object_integrity\":0.0002157,\"observation_load\":0.0002411,\"permissions_validate\":3.7e-6,\"reflection\":0.000046,\"semantic_contract\":0.0001501,\"semantic_plan\":5.8e-6,\"semantic_snapshot\":0.0000109,\"statics_validate\":1e-7},\"success\":true,\"total_seconds\":0.5408734}\n",
+        "timings": {
+          "counts": {
+            "c_units": 1,
+            "c_units_emitted": 1,
+            "checker_invocations": 1,
+            "compiled_objects": 1,
+            "comptime_steps": 0,
+            "cpp_source_objects_compiled": 1,
+            "final_image_bytes": 108032,
+            "final_image_files": 1,
+            "final_image_publications": 1,
+            "generated_c_probes": 1,
+            "integrity_checks": 1,
+            "link_input_bytes": 115557,
+            "link_input_files": 2,
+            "links": 1,
+            "object_observation_loads": 1,
+            "observation_loads": 4,
+            "parsed_source_files": 1,
+            "parser_invocations": 1,
+            "reflection_steps": 0,
+            "schemas_evaluated": 0,
+            "semantic_snapshot_missing": 1,
+            "semantic_units_rechecked": 3,
+            "source_files": 1,
+            "source_manifest_misses": 1,
+            "specialization_units": 0
+          },
+          "kind": "zeo.timings.v1",
+          "phases_seconds": {
+            "cache_publish": 0.011907099999999999,
+            "check": 0.0064023,
+            "comptime": 3.2e-06,
+            "emit_c": 0.0011741,
+            "emit_frames": 8e-07,
+            "emit_unit": 0.0010986,
+            "expanded_check": 0.0005412,
+            "final_image_publish": 0.1650042,
+            "generated_c_probe": 4.94e-05,
+            "generics": 6.1e-06,
+            "link_input_digest": 0.0043156,
+            "load": 0.0118402,
+            "native_compile": 0.0698472,
+            "native_link": 0.1247752,
+            "object_integrity": 0.0002157,
+            "observation_load": 0.0002411,
+            "permissions_validate": 3.7e-06,
+            "reflection": 4.6e-05,
+            "semantic_contract": 0.0001501,
+            "semantic_plan": 5.8e-06,
+            "semantic_snapshot": 1.09e-05,
+            "statics_validate": 1e-07
+          },
+          "success": true,
+          "total_seconds": 0.5408734
+        }
+      },
+      "warm": {
+        "command": [
+          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "build",
+          "build\\cpp-interop-win-final\\handwritten-2\\package.toml",
+          "-o",
+          "build\\cpp-interop-win-final\\handwritten-2\\app.exe",
+          "--profile",
+          "shipping",
+          "--timings"
+        ],
+        "seconds": 0.4261677999747917,
+        "exit": 0,
+        "peak_rss_kib": 7896,
+        "stderr": "{\"counts\":{\"c_units\":1,\"c_units_reused\":1,\"compiled_objects\":1,\"cpp_source_objects_reused\":1,\"final_image_bytes\":108032,\"final_image_files\":1,\"final_image_publications\":1,\"generated_c_bytes\":18762,\"generated_c_files\":1,\"generated_c_probes\":1,\"integrity_checks\":2,\"integrity_content_bytes\":106965,\"integrity_content_files\":1,\"integrity_sidecar_bytes\":64,\"integrity_sidecar_files\":1,\"link_input_bytes\":115557,\"link_input_files\":2,\"links\":1,\"object_observation_loads\":1,\"observation_bytes\":1243,\"observation_files\":3,\"observation_loads\":3,\"source_files\":1,\"source_manifest_hits\":1,\"specialization_units\":0},\"kind\":\"zeo.timings.v1\",\"phases_seconds\":{\"cache_publish\":0.0073932,\"check\":0.0022029,\"emit_c\":0.0002404,\"emit_frames\":4.7e-6,\"emit_unit\":0.0001488,\"final_image_publish\":0.159938,\"generated_c_probe\":0.0001327,\"link_input_digest\":0.0041791,\"load\":0.0122053,\"native_compile\":0.0682606,\"native_link\":0.1286632,\"object_integrity\":0.0005011,\"observation_load\":0.0003498},\"success\":true,\"total_seconds\":0.4028955}\n",
+        "timings": {
+          "counts": {
+            "c_units": 1,
+            "c_units_reused": 1,
+            "compiled_objects": 1,
+            "cpp_source_objects_reused": 1,
+            "final_image_bytes": 108032,
+            "final_image_files": 1,
+            "final_image_publications": 1,
+            "generated_c_bytes": 18762,
+            "generated_c_files": 1,
+            "generated_c_probes": 1,
+            "integrity_checks": 2,
+            "integrity_content_bytes": 106965,
+            "integrity_content_files": 1,
+            "integrity_sidecar_bytes": 64,
+            "integrity_sidecar_files": 1,
+            "link_input_bytes": 115557,
+            "link_input_files": 2,
+            "links": 1,
+            "object_observation_loads": 1,
+            "observation_bytes": 1243,
+            "observation_files": 3,
+            "observation_loads": 3,
+            "source_files": 1,
+            "source_manifest_hits": 1,
+            "specialization_units": 0
+          },
+          "kind": "zeo.timings.v1",
+          "phases_seconds": {
+            "cache_publish": 0.0073932,
+            "check": 0.0022029,
+            "emit_c": 0.0002404,
+            "emit_frames": 4.7e-06,
+            "emit_unit": 0.0001488,
+            "final_image_publish": 0.159938,
+            "generated_c_probe": 0.0001327,
+            "link_input_digest": 0.0041791,
+            "load": 0.0122053,
+            "native_compile": 0.0682606,
+            "native_link": 0.1286632,
+            "object_integrity": 0.0005011,
+            "observation_load": 0.0003498
+          },
+          "success": true,
+          "total_seconds": 0.4028955
+        }
+      },
+      "edit": {
+        "command": [
+          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "build",
+          "build\\cpp-interop-win-final\\handwritten-2\\package.toml",
+          "-o",
+          "build\\cpp-interop-win-final\\handwritten-2\\app.exe",
+          "--profile",
+          "shipping",
+          "--timings"
+        ],
+        "seconds": 0.5262947999872267,
+        "exit": 0,
+        "peak_rss_kib": 8804,
+        "stderr": "{\"counts\":{\"c_units\":1,\"c_units_emitted\":1,\"checker_invocations\":1,\"compiled_objects\":1,\"comptime_steps\":0,\"cpp_source_objects_reused\":1,\"final_image_bytes\":108032,\"final_image_files\":1,\"final_image_publications\":1,\"generated_c_bytes\":18762,\"generated_c_files\":1,\"generated_c_probes\":1,\"integrity_checks\":1,\"link_input_bytes\":115593,\"link_input_files\":2,\"links\":1,\"object_observation_loads\":1,\"observation_bytes\":1322,\"observation_files\":4,\"observation_loads\":4,\"parsed_source_files\":1,\"parser_invocations\":1,\"reflection_steps\":0,\"schemas_evaluated\":0,\"semantic_snapshots_loaded\":1,\"semantic_units_rechecked\":1,\"semantic_units_reused\":2,\"source_files\":1,\"source_manifest_misses\":1,\"specialization_units\":0},\"kind\":\"zeo.timings.v1\",\"phases_seconds\":{\"cache_publish\":0.015357700000000002,\"check\":0.0068058,\"comptime\":3.1e-6,\"emit_c\":0.001802,\"emit_frames\":1.1e-6,\"emit_unit\":0.0017013,\"expanded_check\":0.0004518,\"final_image_publish\":0.1574084,\"generated_c_probe\":0.0001498,\"generics\":9.6e-6,\"link_input_digest\":0.0042818,\"load\":0.0123512,\"native_compile\":0.0710995,\"native_link\":0.2197524,\"object_integrity\":0.0002155,\"observation_load\":0.0004573,\"permissions_validate\":2.1e-6,\"reflection\":0.0000343,\"semantic_contract\":0.0001051,\"semantic_plan\":0.0000681,\"semantic_snapshot\":9.2e-6,\"statics_validate\":1e-7},\"success\":true,\"total_seconds\":0.5029318}\n",
+        "timings": {
+          "counts": {
+            "c_units": 1,
+            "c_units_emitted": 1,
+            "checker_invocations": 1,
+            "compiled_objects": 1,
+            "comptime_steps": 0,
+            "cpp_source_objects_reused": 1,
+            "final_image_bytes": 108032,
+            "final_image_files": 1,
+            "final_image_publications": 1,
+            "generated_c_bytes": 18762,
+            "generated_c_files": 1,
+            "generated_c_probes": 1,
+            "integrity_checks": 1,
+            "link_input_bytes": 115593,
+            "link_input_files": 2,
+            "links": 1,
+            "object_observation_loads": 1,
+            "observation_bytes": 1322,
+            "observation_files": 4,
+            "observation_loads": 4,
+            "parsed_source_files": 1,
+            "parser_invocations": 1,
+            "reflection_steps": 0,
+            "schemas_evaluated": 0,
+            "semantic_snapshots_loaded": 1,
+            "semantic_units_rechecked": 1,
+            "semantic_units_reused": 2,
+            "source_files": 1,
+            "source_manifest_misses": 1,
+            "specialization_units": 0
+          },
+          "kind": "zeo.timings.v1",
+          "phases_seconds": {
+            "cache_publish": 0.015357700000000002,
+            "check": 0.0068058,
+            "comptime": 3.1e-06,
+            "emit_c": 0.001802,
+            "emit_frames": 1.1e-06,
+            "emit_unit": 0.0017013,
+            "expanded_check": 0.0004518,
+            "final_image_publish": 0.1574084,
+            "generated_c_probe": 0.0001498,
+            "generics": 9.6e-06,
+            "link_input_digest": 0.0042818,
+            "load": 0.0123512,
+            "native_compile": 0.0710995,
+            "native_link": 0.2197524,
+            "object_integrity": 0.0002155,
+            "observation_load": 0.0004573,
+            "permissions_validate": 2.1e-06,
+            "reflection": 3.43e-05,
+            "semantic_contract": 0.0001051,
+            "semantic_plan": 6.81e-05,
+            "semantic_snapshot": 9.2e-06,
+            "statics_validate": 1e-07
+          },
+          "success": true,
+          "total_seconds": 0.5029318
+        }
+      },
+      "runtime_runs": [
+        {
+          "command": [
+            "build\\cpp-interop-win-final\\handwritten-2\\app.exe"
+          ],
+          "seconds": 0.4056177000165917,
+          "exit": 0,
+          "peak_rss_kib": 4224,
+          "stderr": ""
+        },
+        {
+          "command": [
+            "build\\cpp-interop-win-final\\handwritten-2\\app.exe"
+          ],
+          "seconds": 0.07611219998216256,
+          "exit": 0,
+          "peak_rss_kib": 3440,
+          "stderr": ""
+        },
+        {
+          "command": [
+            "build\\cpp-interop-win-final\\handwritten-2\\app.exe"
+          ],
+          "seconds": 0.08171910000964999,
+          "exit": 0,
+          "peak_rss_kib": 3444,
+          "stderr": ""
+        },
+        {
+          "command": [
+            "build\\cpp-interop-win-final\\handwritten-2\\app.exe"
+          ],
+          "seconds": 0.09174980001989752,
+          "exit": 0,
+          "peak_rss_kib": 3852,
+          "stderr": ""
+        },
+        {
+          "command": [
+            "build\\cpp-interop-win-final\\handwritten-2\\app.exe"
+          ],
+          "seconds": 0.09165419999044389,
+          "exit": 0,
+          "peak_rss_kib": 3440,
+          "stderr": ""
+        }
+      ],
+      "runtime": {
+        "seconds": 0.09165419999044389,
+        "exit": 0
+      },
+      "diagnostic": null
+    }
+  ],
+  "medians": {
+    "generated": {
+      "cold": 0.7854147999896668,
+      "warm": 0.5237020999775268,
+      "edit": 0.5465278999763541,
+      "runtime": 0.08161029999610037,
+      "diagnostic": 0.022078100009821355
+    },
+    "handwritten": {
+      "cold": 0.5712721000309102,
+      "warm": 0.43514580000191927,
+      "edit": 0.47071219998179004,
+      "runtime": 0.09165419999044389
+    }
+  }
+}
