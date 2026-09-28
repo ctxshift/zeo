@@ -1716,8 +1716,10 @@ repr(C, align(16)) struct Aligned { pub value: i32 }
 extern C fn foreign_pair(pair: Pair) -> Pair;
 extern C fn foreign_packet(packet: Packet) -> Packet;
 extern C fn foreign_callback(callback: Callback<i32, i32>, value: i32) -> i32;
+extern C fn foreign_pointer_callback(callback: Callback<RawPointer, RawPointer>, value: RawPointer) -> i32;
 extern C fn foreign_write(bytes: RawPointer, count: usize) -> void;
 export C fn callback_increment(value: i32) -> i32 { return value + 1; }
+export C fn callback_echo(value: RawPointer) -> RawPointer { return value; }
 export C fn layout_pair(value: Pair) -> Pair { return value; }
 export C fn layout_packet(value: Packet) -> Packet { return value; }
 export C fn layout_aligned(value: Aligned) -> Aligned { return value; }
@@ -1737,6 +1739,7 @@ fn main() -> i32 {
     const bytes = std.mem.slice(&buffer);
     if bytes[0] != 42 { return 1; }
     unsafe {
+        if foreign_pointer_callback(std.ffi.callback(callback_echo), std.mem.raw(&mut buffer)) != 42 { return 3; }
         const pair = foreign_pair(new Pair { first: 2, second: 40 });
         var packets = [new Packet { tag: 1, value: 39 }; 2];
         packets[1].value = 40;
@@ -1790,6 +1793,7 @@ typedef struct { uint8_t tag; int32_t value; } Packet;
 Pair foreign_pair(Pair p) { p.second += p.first; return p; }
 Packet foreign_packet(Packet p) { p.value += p.tag; return p; }
 int32_t foreign_callback(int32_t (*callback)(int32_t), int32_t value) { return callback(value); }
+int32_t foreign_pointer_callback(void *(*callback)(void *), void *value) { return callback(value) == value ? 42 : 0; }
 void foreign_write(uint8_t *bytes, uintptr_t count) { if (count == 1) bytes[0] = 42; }
 _Static_assert(sizeof(Pair) == 8 && offsetof(Pair, second) == 4, "C pair ABI");
 _Static_assert(sizeof(Packet) == 5 && offsetof(Packet, value) == 1, "C packet ABI");
@@ -1850,8 +1854,8 @@ fn rejects_invalid_c_boundaries_and_packed_references() {
             "export C function",
         ),
         (
-            "extern C fn bad(cb: Callback<RawPointer, i32>) -> i32; fn main() -> i32 { return 0; }",
-            "scalar parameters",
+            "extern C fn bad(cb: Callback<Buffer, i32>) -> i32; fn main() -> i32 { return 0; }",
+            "scalar or RawPointer parameters",
         ),
         (
             "extern C fn foreign() -> i32; fn main() -> i32 { unsafe { return std.comptime.eval(foreign()); } }",

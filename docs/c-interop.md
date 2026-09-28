@@ -168,10 +168,12 @@ fn answer() -> i32 {
 
 `Callback<ParameterTypes..., ResultType>` is a concrete C function pointer.
 `Callback<i32>` takes no parameters and returns `i32`.
-`std.ffi.callback` accepts an `export C` function with scalar parameters and a
-scalar or void result. It allocates nothing and captures no local state.
-Callback environments, raw pointer callback arguments, and callbacks imported
-from C are not supported yet.
+`std.ffi.callback` accepts an `export C` function with scalar or `RawPointer`
+parameters and a scalar, `RawPointer`, or void result. It allocates nothing and
+captures no local state. A `RawPointer` passed to a callback is only valid while
+the pointed-to storage remains live; an asynchronously retained callback must
+not outlive its function image or any state passed through its pointers.
+Callback environments and callbacks imported from C are not supported yet.
 
 The reviewed contract specifies callback retention, invocation thread,
 reentrancy, and the lifetime of the containing executable/shared library. C must

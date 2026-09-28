@@ -44,12 +44,16 @@ impl Types {
     }
 
     pub fn callback(&mut self, parameters: Vec<Type>, result: Type, token: &Token) -> Result<Type> {
-        if parameters.iter().any(|ty| !Self::c_scalar(*ty))
-            || !(result == Type::Void || Self::c_scalar(result))
+        let compatible = |ty| {
+            Self::c_scalar(ty)
+                || matches!(ty, Type::Aggregate(key) if matches!(self.get(key), Shape::Memory(crate::memory::Kind::RawPointer)))
+        };
+        if parameters.iter().any(|ty| !compatible(*ty))
+            || !(result == Type::Void || compatible(result))
         {
             return Err(Diagnostic::new(
                 token.offset,
-                "C callbacks currently require scalar parameters and a scalar or void result",
+                "C callbacks require scalar or RawPointer parameters and a scalar, RawPointer, or void result",
             ));
         }
         let shape = Shape::Callback { parameters, result };
