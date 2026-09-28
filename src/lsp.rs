@@ -3,6 +3,7 @@ mod edits;
 mod features;
 mod positions;
 mod presentation;
+mod std_namespace;
 mod workspace;
 
 use crossbeam_channel::unbounded;

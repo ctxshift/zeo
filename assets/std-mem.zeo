@@ -1,0 +1,27 @@
+// Editor reference for compiler-provided std.mem operations.
+// These are API declarations, not executable Zeo definitions.
+// The compiler enforces ownership, bounds, and unsafe requirements.
+
+fn heap() -> HeapAllocator;
+fn fixed(storage: &mut [u8; N]) -> FixedAllocator;
+fn allocate(allocator: &mut FixedAllocator, length: usize, fill: u8) -> Result<Buffer, AllocationError>;
+fn allocate_or_panic(allocator: &mut FixedAllocator, length: usize, fill: u8) -> Buffer;
+fn allocate_uninit(allocator: &mut FixedAllocator, length: usize) -> Result<UninitBuffer, AllocationError>;
+fn allocate_uninit_or_panic(allocator: &mut FixedAllocator, length: usize) -> UninitBuffer;
+fn allocate_heap(allocator: &HeapAllocator, length: usize, fill: u8) -> Result<Buffer, AllocationError>;
+fn allocate_heap_or_panic(allocator: &HeapAllocator, length: usize, fill: u8) -> Buffer;
+fn resize(buffer: &mut Buffer, length: usize, fill: u8) -> Result<void, AllocationError>;
+fn end(allocator: FixedAllocator | HeapAllocator) -> void;
+fn release(buffer: Buffer | UninitBuffer) -> void;
+unsafe fn assume_init(buffer: UninitBuffer) -> Buffer;
+fn slice(buffer: &Buffer) -> Slice;
+fn slice_mut(buffer: &mut Buffer) -> SliceMut;
+fn subslice(source: Slice, offset: usize, length: usize) -> Slice;
+fn subslice_mut(source: SliceMut, offset: usize, length: usize) -> SliceMut;
+fn len(source: Slice | SliceMut) -> usize;
+fn copy(destination: SliceMut, source: Slice) -> void;
+fn raw(buffer: &mut Buffer | &mut UninitBuffer) -> RawPointer;
+unsafe fn raw_slice(source: Slice) -> RawPointer;
+unsafe fn raw_slice_mut(source: &SliceMut) -> RawPointer;
+unsafe fn raw_read(pointer: RawPointer, offset: usize) -> u8;
+unsafe fn raw_write(pointer: RawPointer, offset: usize, value: u8) -> void;

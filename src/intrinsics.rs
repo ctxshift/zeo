@@ -1,25 +1,26 @@
+pub(crate) const NAMESPACES: &[&str] = &[
+    "mem",
+    "num",
+    "arena",
+    "region",
+    "storage",
+    "text",
+    "atomic",
+    "cell",
+    "cpu",
+    "thread",
+    "cancel",
+    "task",
+    "view",
+    "ffi",
+    "ownership",
+    "closure",
+    "comptime",
+    "test",
+];
+
 pub(crate) fn is_namespace(name: &str) -> bool {
-    matches!(
-        name,
-        "mem"
-            | "num"
-            | "arena"
-            | "region"
-            | "storage"
-            | "text"
-            | "atomic"
-            | "cell"
-            | "cpu"
-            | "thread"
-            | "cancel"
-            | "task"
-            | "view"
-            | "ffi"
-            | "ownership"
-            | "closure"
-            | "comptime"
-            | "test"
-    )
+    NAMESPACES.contains(&name)
 }
 
 pub(crate) fn is_builtin_path(path: &str) -> bool {

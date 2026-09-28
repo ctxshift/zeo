@@ -881,6 +881,131 @@ fn package_namespace_navigation_and_completion_respect_visibility() {
 }
 
 #[test]
+fn std_namespace_completion_and_intrinsic_navigation() {
+    let project = Project::new();
+    let dependency = Project::new();
+    dependency.write("package.toml", &format!("manifest-version = 1\n[package]\nname = 'zeo-std'\nversion = '0.1.0'\nsource-root = 'src'\nnamespace = 'std'\nminimum-compiler-version = '{}'\n[targets.lib]\nkind = 'static-library'\nroot-module = ''\n", env!("CARGO_PKG_VERSION")));
+    dependency.write(
+        "src/testing/testing.zeo",
+        "pub fn expect() -> i32 { return 42; }",
+    );
+    dependency.write(
+        "src/console/console.zeo",
+        "pub fn print() -> i32 { return 0; }",
+    );
+    project.write("package.toml", &format!("manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = ''\n[dependencies.std]\npath = {}\n", serde_json::to_string(&dependency.0).unwrap()));
+    let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .arg("lock")
+        .arg(project.0.join("package.toml"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let source = "use std; fn main() -> i32 { const data = b\"X\"; unsafe { const pointer = std.mem.raw_slice(data); } return 0; }";
+    let uri = project.uri("src/main.zeo");
+    project.write("src/main.zeo", source);
+    let mut client = Client::new();
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":source}}),
+    );
+    assert_eq!(client.diagnostics(&uri, 1), json!([]));
+    let complete = |client: &mut Client, offset| {
+        client.request(
+            "textDocument/completion",
+            json!({"textDocument":{"uri":uri},"position":{"line":0,"character":offset}}),
+        )
+    };
+    let root = complete(&mut client, source.find("std.mem").unwrap() + 4);
+    let root_items = root["result"]["items"].as_array().unwrap();
+    for name in ["mem", "testing", "console"] {
+        assert!(
+            root_items.iter().any(|item| item["label"] == name),
+            "{root}"
+        );
+    }
+    let mem = complete(&mut client, source.find("raw_slice").unwrap());
+    let raw = mem["result"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["label"] == "raw_slice")
+        .unwrap();
+    assert_eq!(
+        raw["detail"],
+        "unsafe fn raw_slice(source: Slice) -> RawPointer"
+    );
+    let request = |client: &mut Client, method, offset| {
+        client.request(
+            method,
+            json!({"textDocument":{"uri":uri},"position":{"line":0,"character":offset}}),
+        )
+    };
+    let package = request(
+        &mut client,
+        "textDocument/definition",
+        source.find("use std").unwrap() + 5,
+    );
+    assert_eq!(
+        package["result"]["uri"],
+        dependency.uri("package.toml"),
+        "{package}"
+    );
+    let namespace = request(
+        &mut client,
+        "textDocument/definition",
+        source.find("std.mem").unwrap() + 5,
+    );
+    let intrinsic = request(
+        &mut client,
+        "textDocument/definition",
+        source.find("raw_slice").unwrap() + 2,
+    );
+    assert_eq!(
+        namespace["result"]["uri"], intrinsic["result"]["uri"],
+        "{namespace} {intrinsic}"
+    );
+    let reference = url::Url::parse(intrinsic["result"]["uri"].as_str().unwrap())
+        .unwrap()
+        .to_file_path()
+        .unwrap();
+    assert!(
+        std::fs::read_to_string(reference)
+            .unwrap()
+            .contains("fn raw_slice(source: Slice)")
+    );
+    let hover = request(
+        &mut client,
+        "textDocument/hover",
+        source.find("raw_slice").unwrap() + 2,
+    );
+    assert_eq!(
+        hover["result"]["contents"]["value"],
+        "unsafe fn raw_slice(source: Slice) -> RawPointer"
+    );
+    let module_source = "use std; fn main() -> i32 { return std.testing.expect(); }";
+    client.notify(
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":module_source}]}),
+    );
+    assert_eq!(client.diagnostics(&uri, 2), json!([]));
+    let module = request(
+        &mut client,
+        "textDocument/definition",
+        module_source.find("testing").unwrap() + 2,
+    );
+    assert_eq!(
+        module["result"]["uri"],
+        dependency.uri("src/testing/testing.zeo"),
+        "{module}"
+    );
+    client.shutdown();
+}
+
+#[test]
 fn locked_registry_package_namespace_navigates_to_cached_source() {
     let project = Project::new();
     project.write("package.toml", "manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = ''\n[dependencies.std]\nregistry = 'team'\npackage = 'std'\nversion = '1.0.0'\n");

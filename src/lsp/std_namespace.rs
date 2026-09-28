@@ -1,0 +1,276 @@
+use super::{
+    positions,
+    workspace::{Buffer, Workspace},
+};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+const MEM_API: &str = include_str!("../../assets/std-mem.zeo");
+
+fn uses_std(text: &str) -> bool {
+    crate::syntax::parse_recover(text)
+        .0
+        .imports
+        .iter()
+        .any(|import| import.path.text == "std" && import.alias.text == "std")
+}
+
+fn before_cursor(text: &str, start: usize) -> Option<String> {
+    let tokens = crate::syntax::lex(text.get(..start)?).ok()?;
+    let mut cursor = tokens.len().checked_sub(2)?;
+    if tokens[cursor].text != "." {
+        return None;
+    }
+    let mut parts = Vec::new();
+    loop {
+        cursor = cursor.checked_sub(1)?;
+        if !crate::syntax::is_identifier(&tokens[cursor].text) {
+            return None;
+        }
+        parts.push(tokens[cursor].text.as_str());
+        if cursor == 0 || tokens[cursor - 1].text != "." {
+            break;
+        }
+        cursor -= 1;
+    }
+    parts.reverse();
+    (parts.first() == Some(&"std")).then(|| parts.join("."))
+}
+
+fn at_cursor(text: &str, offset: usize) -> Option<String> {
+    let tokens = crate::syntax::lex(text).ok()?;
+    let mut index = tokens
+        .iter()
+        .position(|token| token.offset <= offset && offset < token.end)?;
+    if !crate::syntax::is_identifier(&tokens[index].text) {
+        return None;
+    }
+    let last = index;
+    while index >= 2
+        && tokens[index - 1].text == "."
+        && crate::syntax::is_identifier(&tokens[index - 2].text)
+    {
+        index -= 2;
+    }
+    if tokens[index].text != "std" {
+        return None;
+    }
+    Some(
+        tokens[index..=last]
+            .iter()
+            .step_by(2)
+            .map(|token| token.text.as_str())
+            .collect::<Vec<_>>()
+            .join("."),
+    )
+}
+
+fn mem_entries() -> impl Iterator<Item = (&'static str, &'static str, usize)> {
+    MEM_API
+        .match_indices('\n')
+        .map(|(at, _)| at + 1)
+        .chain(std::iter::once(0))
+        .filter_map(|offset| {
+            let line = MEM_API.get(offset..)?.lines().next()?.trim_end_matches(';');
+            let declaration = line.strip_prefix("unsafe ").unwrap_or(line);
+            let name = declaration.strip_prefix("fn ")?.split_once('(')?.0;
+            Some((name, line, offset + line.find(name)?))
+        })
+}
+
+fn mem_file() -> Option<PathBuf> {
+    static PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let directory = std::env::temp_dir().join(format!("zeo-lsp-api-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).ok()?;
+        let path = directory.join("std-mem.zeo");
+        std::fs::write(&path, MEM_API).ok()?;
+        Some(path)
+    })
+    .clone()
+}
+
+fn module_file(root: &Path, name: &str) -> Option<PathBuf> {
+    let directory = root.join(name.replace('.', "/"));
+    let stem = name.rsplit('.').next()?;
+    let conventional = directory.join(format!("{stem}.zeo"));
+    if conventional.is_file() {
+        return Some(conventional);
+    }
+    std::fs::read_dir(directory)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.extension().is_some_and(|extension| extension == "zeo")
+                && !path
+                    .file_stem()
+                    .is_some_and(|stem| stem.to_string_lossy().ends_with("_test"))
+        })
+}
+
+fn namespace_description(name: &str) -> &'static str {
+    match name {
+        "mem" => "memory and storage operations",
+        "num" => "numeric operations",
+        "arena" => "arena allocation",
+        "region" => "region lifetimes",
+        "storage" => "storage capabilities",
+        "text" => "text operations",
+        "atomic" => "atomic operations",
+        "cell" => "interior mutability",
+        "cpu" => "CPU worker tasks",
+        "thread" => "thread operations",
+        "cancel" => "cancellation",
+        "task" => "asynchronous tasks",
+        "view" => "interface views",
+        "ffi" => "foreign function support",
+        "ownership" => "resource ownership",
+        "closure" => "closure operations",
+        "comptime" => "compile-time evaluation",
+        "test" => "test assertions",
+        _ => "compiler operations",
+    }
+}
+
+impl Workspace {
+    fn std_package(&self, path: &Path) -> Option<(PathBuf, PathBuf)> {
+        let (manifest, options) = self.project(path);
+        if manifest.extension()? != "toml" {
+            return None;
+        }
+        let root = manifest.parent()?;
+        let cache = options["packageCache"]
+            .as_str()
+            .map_or_else(|| root.join(".zeo-packages"), |path| root.join(path));
+        let graph = crate::packages::Graph::load(&manifest, &cache, false, false).ok()?;
+        let package = &graph.packages[&graph.root];
+        let dependency = package.dependencies.get("std").map_or(&graph.root, |id| id);
+        let std = &graph.packages[dependency];
+        (package.dependencies.contains_key("std")
+            || std.manifest.package.namespace.as_deref() == Some("std"))
+        .then(|| {
+            (
+                std.directory.join("package.toml"),
+                std.directory.join(&std.manifest.package.source_root),
+            )
+        })
+    }
+
+    pub(super) fn std_completion(
+        &self,
+        buffer: &Buffer,
+        start: usize,
+        prefix: &str,
+        range: &Value,
+    ) -> Option<Vec<Value>> {
+        if !uses_std(&buffer.text) {
+            return None;
+        }
+        let namespace = before_cursor(&buffer.text, start)?;
+        let mut items = BTreeMap::new();
+        if namespace == "std" {
+            for name in crate::intrinsics::NAMESPACES
+                .iter()
+                .filter(|name| name.starts_with(prefix))
+            {
+                let detail = format!("std.{name}: {}", namespace_description(name));
+                items.insert((*name).to_owned(), json!({"label":name,"detail":detail,"kind":9,"textEdit":{"range":range,"newText":name}}));
+            }
+            if let Some((_, root)) = self.std_package(&buffer.path)
+                && let Ok(entries) = std::fs::read_dir(&root)
+            {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if name.starts_with(prefix)
+                        && let Some(path) = module_file(&root, &name)
+                    {
+                        let detail = format!(
+                            "module std.{name} ({})",
+                            path.strip_prefix(&root).unwrap_or(&path).display()
+                        );
+                        items.insert(name.clone(), json!({"label":name,"detail":detail,"kind":9,"textEdit":{"range":range,"newText":name}}));
+                    }
+                }
+            }
+        } else if let Some(module) = namespace.strip_prefix("std.") {
+            if module == "mem" {
+                if let Some((_, root)) = self.std_package(&buffer.path)
+                    && module_file(&root, "mem").is_some()
+                {
+                    return None;
+                }
+                for (name, detail, _) in
+                    mem_entries().filter(|(name, _, _)| name.starts_with(prefix))
+                {
+                    items.insert(name.to_owned(), json!({"label":name,"detail":detail,"kind":3,"textEdit":{"range":range,"newText":name}}));
+                }
+            } else {
+                return None;
+            }
+        } else {
+            return None;
+        }
+        Some(items.into_values().collect())
+    }
+
+    pub(super) fn std_feature(
+        &self,
+        buffer: &Buffer,
+        method: &str,
+        offset: usize,
+    ) -> Option<Value> {
+        if !uses_std(&buffer.text)
+            || !matches!(method, "textDocument/hover" | "textDocument/definition")
+        {
+            return None;
+        }
+        let name = at_cursor(&buffer.text, offset)?;
+        let package = self.std_package(&buffer.path);
+        let (detail, path, span) = if name == "std" {
+            let (manifest, _) = package?;
+            let text = std::fs::read_to_string(&manifest).ok()?;
+            let start = text
+                .find("namespace = \"std\"")
+                .map_or(0, |at| at + "namespace = \"".len());
+            ("package std".to_owned(), manifest, start..start + 3)
+        } else if let Some(module) = name.strip_prefix("std.") {
+            let first = module.split('.').next()?;
+            if let Some((_, root)) = &package
+                && let Some(path) = module_file(root, first)
+            {
+                if module != first {
+                    return None;
+                }
+                (format!("module std.{first}"), path, 0..0)
+            } else if module == "mem" || module.starts_with("mem.") {
+                let operation = module.strip_prefix("mem.");
+                let (detail, start, end) = if let Some(operation) = operation {
+                    let (name, detail, start) =
+                        mem_entries().find(|(name, _, _)| *name == operation)?;
+                    (detail.to_owned(), start, start + name.len())
+                } else {
+                    (
+                        "std.mem: memory and storage compiler operations".to_owned(),
+                        0,
+                        0,
+                    )
+                };
+                (detail, mem_file()?, start..end)
+            } else {
+                return None;
+            }
+        } else {
+            return None;
+        };
+        if method == "textDocument/hover" {
+            return Some(json!({"contents":{"kind":"plaintext","value":detail}}));
+        }
+        let text = std::fs::read_to_string(&path).ok()?;
+        Some(
+            json!({"uri":positions::uri(&path)?,"range":positions::range(&text,span.start,span.end)}),
+        )
+    }
+}

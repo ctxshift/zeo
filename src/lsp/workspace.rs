@@ -144,7 +144,7 @@ impl Workspace {
         }
     }
 
-    fn project(&self, path: &Path) -> (PathBuf, Value) {
+    pub(super) fn project(&self, path: &Path) -> (PathBuf, Value) {
         let root = self
             .roots
             .iter()
@@ -376,6 +376,9 @@ impl Workspace {
         let prefix = &buffer.text[start..offset];
         let range = positions::range(&buffer.text, start, end);
         if let Some(items) = self.c_import_completion(buffer, start, offset, end, prefix, &range) {
+            return Ok(json!({"isIncomplete":false,"items":items}));
+        }
+        if let Some(items) = self.std_completion(buffer, start, prefix, &range) {
             return Ok(json!({"isIncomplete":false,"items":items}));
         }
         let original = if buffer.text.contains("cpp import") || buffer.text.contains("c import") {

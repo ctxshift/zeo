@@ -107,6 +107,11 @@ impl Workspace {
         if method == "textDocument/signatureHelp" {
             return Ok(self.signature_help(analysis, &path, &document.text, offset));
         }
+        if let Some(buffer) = self.buffers.get(uri)
+            && let Some(result) = self.std_feature(buffer, method, offset)
+        {
+            return Ok(result);
+        }
         let symbols = analysis.symbols_at(&path, offset);
         if matches!(method, "textDocument/rename" | "textDocument/prepareRename") {
             if symbols.len() != 1 {
