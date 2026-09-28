@@ -375,6 +375,9 @@ impl Workspace {
                 .count();
         let prefix = &buffer.text[start..offset];
         let range = positions::range(&buffer.text, start, end);
+        if let Some(items) = self.c_import_completion(buffer, start, offset, end, prefix, &range) {
+            return Ok(json!({"isIncomplete":false,"items":items}));
+        }
         let original = if buffer.text.contains("cpp import") || buffer.text.contains("c import") {
             self.analyze_at(cancel.clone(), Some((&buffer.path, start)))
                 .0
@@ -441,6 +444,95 @@ impl Workspace {
             }
         }
         Ok(json!({"isIncomplete":true,"items":items.into_values().collect::<Vec<_>>()}))
+    }
+
+    fn c_import_completion(
+        &self,
+        buffer: &Buffer,
+        start: usize,
+        offset: usize,
+        end: usize,
+        prefix: &str,
+        range: &Value,
+    ) -> Option<Vec<Value>> {
+        let tokens = crate::syntax::lex(&buffer.text).ok()?;
+        let (header, selections) = tokens.windows(6).find_map(|head| {
+            if head[0].text != "c"
+                || head[1].text != "import"
+                || head[3].text != "from"
+                || head[5].text != "{"
+                || !head[4].text.starts_with('"')
+                || head[5].end > start
+            {
+                return None;
+            }
+            let tail = tokens.iter().skip_while(|token| token.offset < head[5].end);
+            let selections = tail
+                .take_while(|token| token.text != "}")
+                .collect::<Vec<_>>();
+            if tokens.iter().any(|token| {
+                token.text == "}" && head[5].end <= token.offset && token.offset < offset
+            }) {
+                return None;
+            }
+            Some((&head[4], selections))
+        })?;
+        if buffer.text[buffer.text[..offset].rfind('\n').map_or(0, |at| at + 1)..offset]
+            .contains("//")
+        {
+            return Some(Vec::new());
+        }
+        let parts = selections
+            .split(|token| token.text == ";")
+            .collect::<Vec<_>>();
+        let used = parts[..parts.len().saturating_sub(1)]
+            .iter()
+            .filter_map(|part| part.iter().find(|token| token.text != "macro"))
+            .map(|token| token.text.as_str())
+            .collect::<BTreeSet<_>>();
+        let header_name = String::from_utf8(crate::syntax::decode_string(header).ok()?).ok()?;
+        let (manifest_path, _) = self.project(&buffer.path);
+        let manifest = crate::config::Manifest::load(&manifest_path).ok();
+        let root = manifest_path.parent()?;
+        let settings = manifest.as_ref().and_then(|manifest| manifest.c.as_ref());
+        let resolved = crate::c_import::resolve_header(
+            root,
+            &buffer.path,
+            &header_name,
+            settings.map_or(&[][..], |settings| settings.include_dirs.as_slice()),
+        )
+        .ok()?;
+        let mut args = Vec::new();
+        if let Some(settings) = settings {
+            args.extend(
+                settings
+                    .include_dirs
+                    .iter()
+                    .map(|dir| format!("-I{}", root.join(dir).display())),
+            );
+            args.extend(
+                settings
+                    .defines
+                    .iter()
+                    .map(|(name, value)| format!("-D{name}={value}")),
+            );
+        }
+        let after_macro = selections
+            .iter()
+            .rev()
+            .find(|token| token.end <= start)
+            .is_some_and(|token| token.text == "macro");
+        let semicolon = !buffer.text[end..].trim_start().starts_with(';');
+        let items = crate::c_import::candidates(&resolved, &args).ok()?
+            .into_iter()
+            .filter(|candidate| candidate.name.starts_with(prefix) && !used.contains(candidate.name.as_str()))
+            .filter(|candidate| !after_macro || candidate.macro_constant)
+            .map(|candidate| {
+                let insertion = format!("{}{}{}", if candidate.macro_constant && !after_macro { "macro " } else { "" }, candidate.name, if semicolon { ";" } else { "" });
+                json!({"label":candidate.name,"detail":if candidate.macro_constant {"C macro constant"} else {"C declaration"},"kind":if candidate.macro_constant {21} else {3},"textEdit":{"range":range,"newText":insertion}})
+            })
+            .collect();
+        Some(items)
     }
 
     pub(super) fn document_uri(&self, path: &Path, analysis: &Analysis) -> Option<String> {

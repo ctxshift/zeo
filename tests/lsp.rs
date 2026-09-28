@@ -255,6 +255,92 @@ fn imported_c_call_uses_header_names_and_location() {
 }
 
 #[test]
+fn c_import_list_completes_header_declarations() {
+    let project = Project::new();
+    project.write("package.toml", "manifest-version = 1\n[package]\nname = \"c-editor-probe\"\nversion = \"0.1.0\"\nsource-root = \"src\"\n[c]\ninclude-dirs = [\"src/vendor\"]\n[targets.app]\nkind = \"executable\"\nroot-module = \"app\"\n");
+    project.write("src/vendor/math.h", "int answer(int value);\nint extra(int value);\nenum { SUCCESS = 1 };\n#define MAGIC 42\n#define BAD(x) (x)\n");
+    let uri = project.uri("src/app/main.zeo");
+    let mut client = Client::initialize(json!({"capabilities":{},"rootUri":project.uri("")}));
+    for (version, source, character, expected, insertion) in [
+        (
+            1,
+            "c import math from \"math.h\" {\n    answer;\n    \n}\nfn main() -> i32 { return 0; }\n",
+            4,
+            "extra",
+            "extra;",
+        ),
+        (
+            2,
+            "c import math from \"math.h\" {\n    answer;\n    ex\n}\nfn main() -> i32 { return 0; }\n",
+            6,
+            "extra",
+            "extra;",
+        ),
+        (
+            3,
+            "c import math from \"math.h\" {\n    answer;\n    macro MA\n}\nfn main() -> i32 { return 0; }\n",
+            12,
+            "MAGIC",
+            "MAGIC;",
+        ),
+    ] {
+        if version == 1 {
+            client.notify(
+                "textDocument/didOpen",
+                json!({"textDocument":{"uri":uri,"version":version,"text":source}}),
+            );
+        } else {
+            client.notify("textDocument/didChange", json!({"textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":source}]}));
+        }
+        client.diagnostics(&uri, version);
+        let result = client.request(
+            "textDocument/completion",
+            json!({"textDocument":{"uri":uri},"position":{"line":2,"character":character}}),
+        );
+        let items = result["result"]["items"].as_array().unwrap();
+        let item = items
+            .iter()
+            .find(|item| item["label"] == expected)
+            .unwrap_or_else(|| panic!("{result}"));
+        assert_eq!(item["textEdit"]["newText"], insertion);
+        assert!(
+            !items.iter().any(|item| item["label"] == "answer"
+                || item["label"] == "BAD"
+                || item["label"] == "main"),
+            "{result}"
+        );
+        if version == 1 {
+            assert!(
+                items.iter().any(|item| item["label"] == "SUCCESS"),
+                "{result}"
+            );
+            assert_eq!(
+                items.iter().find(|item| item["label"] == "MAGIC").unwrap()["textEdit"]["newText"],
+                "macro MAGIC;"
+            );
+        }
+    }
+    let unfinished = "c import math from \"math.h\" {\n    \n}\nfn main() -> i32 { return 0; }\n";
+    client.notify(
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri,"version":4},"contentChanges":[{"text":unfinished}]}),
+    );
+    let completion = client.request(
+        "textDocument/completion",
+        json!({"textDocument":{"uri":uri},"position":{"line":1,"character":4}}),
+    );
+    assert!(
+        completion["result"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["label"] == "answer"),
+        "{completion}"
+    );
+    client.shutdown();
+}
+
+#[test]
 fn imported_cpp_method_shows_header_parameter_names() {
     let project = Project::new();
     project.write("package.toml", "manifest-version = 1\n[package]\nname = \"cpp-editor-probe\"\nversion = \"0.1.0\"\nsource-root = \"src\"\n[cpp]\ninclude-dirs = [\"src/vendor\"]\n[targets.app]\nkind = \"executable\"\nroot-module = \"app\"\n");

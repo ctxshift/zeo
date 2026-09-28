@@ -13,6 +13,89 @@ pub struct Declaration {
     pub location: crate::cpp_import::Location,
 }
 
+pub struct Candidate {
+    pub name: String,
+    pub macro_constant: bool,
+}
+
+pub fn candidates(header: &Path, arguments: &[String]) -> Result<Vec<Candidate>, String> {
+    let _guard = CLANG_LOCK.lock().map_err(|error| error.to_string())?;
+    let clang = Clang::new().map_err(|error| format!("C import requires libclang: {error}"))?;
+    let index = Index::new(&clang, false, false);
+    let mut args = vec![
+        "-x".to_owned(),
+        "c-header".to_owned(),
+        "-std=c11".to_owned(),
+    ];
+    args.extend_from_slice(arguments);
+    let unit = index
+        .parser(header)
+        .arguments(&args)
+        .detailed_preprocessing_record(true)
+        .parse()
+        .map_err(|error| error.to_string())?;
+    let mut found = std::collections::BTreeMap::new();
+    for entity in unit.get_entity().get_children() {
+        let kind = entity.get_kind();
+        if kind == EntityKind::FunctionDecl
+            && entity.get_linkage() == Some(Linkage::External)
+            && entity.get_type().is_some_and(|ty| !ty.is_variadic())
+            && entity
+                .get_result_type()
+                .is_some_and(|ty| zeo_type(ty).is_ok())
+            && entity
+                .get_arguments()
+                .unwrap_or_default()
+                .iter()
+                .all(|argument| argument.get_type().is_some_and(|ty| zeo_type(ty).is_ok()))
+            && let Some(name) = entity.get_name()
+        {
+            found.insert(
+                name.clone(),
+                Candidate {
+                    name,
+                    macro_constant: false,
+                },
+            );
+        }
+        if kind == EntityKind::EnumDecl {
+            for member in entity.get_children() {
+                if member.get_kind() == EntityKind::EnumConstantDecl
+                    && member
+                        .get_enum_constant_value()
+                        .is_some_and(|(value, _)| i32::try_from(value).is_ok())
+                    && let Some(name) = member.get_name()
+                {
+                    found.insert(
+                        name.clone(),
+                        Candidate {
+                            name,
+                            macro_constant: false,
+                        },
+                    );
+                }
+            }
+        }
+        if kind == EntityKind::MacroDefinition
+            && !entity.is_function_like_macro()
+            && entity.get_location().is_some_and(|location| {
+                location
+                    .get_file_location()
+                    .file
+                    .is_some_and(|file| file.get_path() == header)
+            })
+            && let Some(name) = entity.get_name()
+            && inspect_macro(&index, unit.get_entity(), header, &name, &args).is_ok()
+        {
+            found.entry(name.clone()).or_insert(Candidate {
+                name,
+                macro_constant: true,
+            });
+        }
+    }
+    Ok(found.into_values().collect())
+}
+
 pub fn resolve_header(
     package_root: &Path,
     source: &Path,
