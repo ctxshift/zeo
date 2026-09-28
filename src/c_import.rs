@@ -16,6 +16,33 @@ pub struct Declaration {
 pub struct Candidate {
     pub name: String,
     pub macro_constant: bool,
+    pub function: bool,
+    pub detail: String,
+}
+
+impl Candidate {
+    fn from_declaration(declaration: Declaration, macro_constant: bool) -> Self {
+        let function = declaration.parameters.is_some();
+        let detail = if let Some(parameters) = &declaration.parameters {
+            let parameters = parameters
+                .iter()
+                .map(|(name, ty)| format!("{name}: {ty}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "fn {}({parameters}) -> {}",
+                declaration.name, declaration.zeo_type
+            )
+        } else {
+            format!("const {}: {}", declaration.name, declaration.zeo_type)
+        };
+        Self {
+            name: declaration.name,
+            macro_constant,
+            function,
+            detail,
+        }
+    }
 }
 
 pub fn candidates(header: &Path, arguments: &[String]) -> Result<Vec<Candidate>, String> {
@@ -38,25 +65,10 @@ pub fn candidates(header: &Path, arguments: &[String]) -> Result<Vec<Candidate>,
     for entity in unit.get_entity().get_children() {
         let kind = entity.get_kind();
         if kind == EntityKind::FunctionDecl
-            && entity.get_linkage() == Some(Linkage::External)
-            && entity.get_type().is_some_and(|ty| !ty.is_variadic())
-            && entity
-                .get_result_type()
-                .is_some_and(|ty| zeo_type(ty).is_ok())
-            && entity
-                .get_arguments()
-                .unwrap_or_default()
-                .iter()
-                .all(|argument| argument.get_type().is_some_and(|ty| zeo_type(ty).is_ok()))
             && let Some(name) = entity.get_name()
+            && let Ok(declaration) = inspect_entity(entity, &name)
         {
-            found.insert(
-                name.clone(),
-                Candidate {
-                    name,
-                    macro_constant: false,
-                },
-            );
+            found.insert(name, Candidate::from_declaration(declaration, false));
         }
         if kind == EntityKind::EnumDecl {
             for member in entity.get_children() {
@@ -65,14 +77,9 @@ pub fn candidates(header: &Path, arguments: &[String]) -> Result<Vec<Candidate>,
                         .get_enum_constant_value()
                         .is_some_and(|(value, _)| i32::try_from(value).is_ok())
                     && let Some(name) = member.get_name()
+                    && let Ok(declaration) = inspect_entity(member, &name)
                 {
-                    found.insert(
-                        name.clone(),
-                        Candidate {
-                            name,
-                            macro_constant: false,
-                        },
-                    );
+                    found.insert(name, Candidate::from_declaration(declaration, false));
                 }
             }
         }
@@ -85,12 +92,11 @@ pub fn candidates(header: &Path, arguments: &[String]) -> Result<Vec<Candidate>,
                     .is_some_and(|file| file.get_path() == header)
             })
             && let Some(name) = entity.get_name()
-            && inspect_macro(&index, unit.get_entity(), header, &name, &args).is_ok()
+            && let Ok(declaration) = inspect_macro(&index, unit.get_entity(), header, &name, &args)
         {
-            found.entry(name.clone()).or_insert(Candidate {
-                name,
-                macro_constant: true,
-            });
+            found
+                .entry(name)
+                .or_insert(Candidate::from_declaration(declaration, true));
         }
     }
     Ok(found.into_values().collect())
@@ -172,6 +178,10 @@ fn inspect_named(root: Entity<'_>, name: &str) -> Result<Declaration, String> {
         [entity] => *entity,
         _ => return Err("ambiguous C declarations".into()),
     };
+    inspect_entity(entity, name)
+}
+
+fn inspect_entity(entity: Entity<'_>, name: &str) -> Result<Declaration, String> {
     let location = location(entity)?;
     if entity.get_kind() == EntityKind::EnumConstantDecl {
         let (signed, _) = entity

@@ -303,6 +303,14 @@ fn c_import_list_completes_header_declarations() {
             .find(|item| item["label"] == expected)
             .unwrap_or_else(|| panic!("{result}"));
         assert_eq!(item["textEdit"]["newText"], insertion);
+        assert_eq!(
+            item["detail"],
+            if version == 3 {
+                "const MAGIC: i64 = 42"
+            } else {
+                "fn extra(value: i32) -> i32"
+            }
+        );
         assert!(
             !items.iter().any(|item| item["label"] == "answer"
                 || item["label"] == "BAD"
@@ -310,9 +318,12 @@ fn c_import_list_completes_header_declarations() {
             "{result}"
         );
         if version == 1 {
-            assert!(
-                items.iter().any(|item| item["label"] == "SUCCESS"),
-                "{result}"
+            assert_eq!(
+                items
+                    .iter()
+                    .find(|item| item["label"] == "SUCCESS")
+                    .unwrap()["detail"],
+                "const SUCCESS: i32 = 1"
             );
             assert_eq!(
                 items.iter().find(|item| item["label"] == "MAGIC").unwrap()["textEdit"]["newText"],

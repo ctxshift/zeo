@@ -529,7 +529,7 @@ impl Workspace {
             .filter(|candidate| !after_macro || candidate.macro_constant)
             .map(|candidate| {
                 let insertion = format!("{}{}{}", if candidate.macro_constant && !after_macro { "macro " } else { "" }, candidate.name, if semicolon { ";" } else { "" });
-                json!({"label":candidate.name,"detail":if candidate.macro_constant {"C macro constant"} else {"C declaration"},"kind":if candidate.macro_constant {21} else {3},"textEdit":{"range":range,"newText":insertion}})
+                json!({"label":candidate.name,"detail":candidate.detail,"kind":if candidate.function {3} else {21},"textEdit":{"range":range,"newText":insertion}})
             })
             .collect();
         Some(items)
