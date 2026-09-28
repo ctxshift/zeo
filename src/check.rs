@@ -1665,6 +1665,23 @@ impl Checker<'_> {
                     let intrinsic = self.intrinsic_name(&callee.token.text);
                     if self.numeric_builtins && intrinsic.starts_with("num.") {
                         let name = &intrinsic[4..];
+                        if name == "from_bits" {
+                            return Type::parse(
+                                &args.first()?.token,
+                                self.project.settings.pointer_bits,
+                            )
+                            .ok();
+                        }
+                        if name == "to_bits" {
+                            let Type::Float(format) = self.hint(args.first()?)? else {
+                                return None;
+                            };
+                            return Some(Type::Integer(Integer {
+                                signed: false,
+                                bits: format.bits(),
+                                index: false,
+                            }));
+                        }
                         if let Some(mode) = Mode::parse(name) {
                             let target = Number::from_type(
                                 Type::parse(
@@ -2555,6 +2572,46 @@ impl Checker<'_> {
                 .end(token.end)
                 .code("E0302")
         };
+        if name == "to_bits" {
+            if args.len() != 1 {
+                return Err(invalid("to_bits expects one floating value"));
+            }
+            let value = self.expression(&args[0])?;
+            let Type::Float(format) = value.ty else {
+                return Err(invalid("to_bits requires f32 or f64"));
+            };
+            return Ok(Expression {
+                ty: Type::Integer(Integer {
+                    signed: false,
+                    bits: format.bits(),
+                    index: false,
+                }),
+                kind: ExpressionKind::Numeric(name.into(), vec![value]),
+            });
+        }
+        if name == "from_bits" {
+            if args.len() != 2 || !matches!(args[0].kind, E::Name) {
+                return Err(invalid(
+                    "from_bits expects f32 or f64 and its unsigned bits",
+                ));
+            }
+            let Type::Float(format) =
+                Type::parse(&args[0].token, self.project.settings.pointer_bits)?
+            else {
+                return Err(invalid("from_bits destination must be f32 or f64"));
+            };
+            let bits = Type::Integer(Integer {
+                signed: false,
+                bits: format.bits(),
+                index: false,
+            });
+            let value = self.expression_with(&args[1], Some(bits))?;
+            self.require(value.ty, bits, args[1].span())?;
+            return Ok(Expression {
+                ty: Type::Float(format),
+                kind: ExpressionKind::Numeric(name.into(), vec![value]),
+            });
+        }
         if let Some(mut mode) = Mode::parse(name) {
             let arity = if name == "round" { 3 } else { 2 };
             if args.len() != arity {

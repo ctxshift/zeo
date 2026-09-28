@@ -3091,6 +3091,44 @@ fn preserves_float_rounding_special_values_and_explicit_fma() {
 }
 
 #[test]
+fn preserves_exact_float_bits_across_profiles() {
+    let workspace = Workspace::new();
+    let source = workspace.source(
+        r#"use std;
+fn f32_bits(value: f32) -> u32 { return std.num.to_bits(value); }
+fn f64_bits(value: f64) -> u64 { return std.num.to_bits(value); }
+fn main() -> i32 {
+    if std.num.to_bits(std.num.from_bits(f32, 0x80000000)) != 0x80000000 { return 1; }
+    if std.num.to_bits(std.num.from_bits(f64, 0x8000000000000000)) != 0x8000000000000000 { return 2; }
+    if f32_bits(std.num.from_bits(f32, 1)) != 1 { return 3; }
+    if f64_bits(std.num.from_bits(f64, 1)) != 1 { return 4; }
+    if f32_bits(std.num.from_bits(f32, 0x7f7fffff)) != 0x7f7fffff { return 5; }
+    if f64_bits(std.num.from_bits(f64, 0x7fefffffffffffff)) != 0x7fefffffffffffff { return 6; }
+    if !std.num.is_inf(std.num.from_bits(f64, 0x7ff0000000000000)) { return 7; }
+    if f64_bits(std.num.from_bits(f64, 0x7ff8000000001234)) != 0x7ff8000000001234 { return 8; }
+    if std.num.to_bits(-0.0) != 0x8000000000000000 { return 9; }
+    return 42;
+}"#,
+    );
+    for profile in ["debug", "iteration", "shipping"] {
+        let build = Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(workspace.executable())
+            .args(["--profile", profile])
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        assert_eq!(workspace.run().code(), Some(42), "{profile}");
+    }
+}
+
+#[test]
 fn rejects_invalid_floating_literals_and_implicit_conversions() {
     let workspace = Workspace::new();
     for (body, expected) in [
@@ -3107,8 +3145,16 @@ fn rejects_invalid_floating_literals_and_implicit_conversions() {
         ),
         ("const x = 1; const y: f32 = x;", "expected f32, found i32"),
         ("const x: u8 = 1.0;", "expected u8, found f64"),
+        (
+            "const x = std.num.to_bits(1);",
+            "to_bits requires f32 or f64",
+        ),
+        (
+            "const x = std.num.from_bits(f32, 0x8000000000000000);",
+            "outside u32 range",
+        ),
     ] {
-        let source = workspace.source(&format!("fn main() -> i32 {{ {body} return 0; }}"));
+        let source = workspace.source(&format!("use std; fn main() -> i32 {{ {body} return 0; }}"));
         let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
             .arg("emit-c")
             .arg(source)

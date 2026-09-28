@@ -2975,6 +2975,8 @@ fn main() -> i32 {
     const wide: u128 = 18446744073709551616;
     if tiny <= zero || tiny * 0.5 != zero { return 1; }
     if !std.num.signbit(-zero) || std.num.signbit(zero) { return 2; }
+    if std.num.to_bits(std.num.from_bits(f32, 0x80000000)) != 0x80000000 { return 9; }
+    if std.num.to_bits(std.num.from_bits(f64, 0x7ff8000000001234)) != 0x7ff8000000001234 { return 10; }
     if std.num.fma(a, b, -1.0) != -1.4210854715202004e-14 { return 3; }
     if tiny64 <= 0.0 || tiny64 * 0.5 != 0.0 { return 6; }
     if !std.num.is_inf(max64 * 2.0) || !std.num.is_nan(0.0 / 0.0) { return 7; }

@@ -1402,6 +1402,24 @@ impl Emitter<'_> {
                     let value = self.expression(argument);
                     values.push(self.temporary(argument.ty, &value));
                 }
+                if name == "to_bits" {
+                    let Type::Float(format) = arguments[0].ty else {
+                        unreachable!()
+                    };
+                    return self.temporary(
+                        expression.ty,
+                        &format!("zeo_f{}_bits({})", format.bits(), values[0]),
+                    );
+                }
+                if name == "from_bits" {
+                    let Type::Float(format) = expression.ty else {
+                        unreachable!()
+                    };
+                    return self.temporary(
+                        expression.ty,
+                        &format!("zeo_f{}_literal({})", format.bits(), values[0]),
+                    );
+                }
                 if let Type::Float(bits) = arguments[0].ty {
                     let bits = bits.bits();
                     let call = if name == "fma" {
