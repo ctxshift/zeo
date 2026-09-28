@@ -3129,6 +3129,62 @@ fn main() -> i32 {
 }
 
 #[test]
+fn zeo_source_helper_bootstraps_without_its_native_counterpart() {
+    let workspace = Workspace::new();
+    let manifest = workspace.write(
+        "package.toml",
+        "manifest-version = 1\n[package]\nname = 'bootstrap'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n",
+    );
+    workspace.write(
+        "src/app/main.zeo",
+        "use ascii; fn main() -> i32 { const bytes = [b'4', b'2']; if ascii.digits(bytes) { return 42; } return 1; }",
+    );
+    workspace.write(
+        "src/ascii/ascii.zeo",
+        "pub fn digits(bytes: [u8; 2]) -> bool { var i: usize = 0; while i < 2 { if bytes[i] < b'0' || bytes[i] > b'9' { return false; } i = i + 1; } return true; }",
+    );
+    let built = workspace.build(&manifest);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    assert_eq!(workspace.run().code(), Some(42));
+
+    let output = workspace.0.join("emitted");
+    let emitted = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .args(["emit-c"])
+        .arg(&manifest)
+        .arg("-o")
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(
+        emitted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&emitted.stderr)
+    );
+    let code = std::fs::read_dir(output)
+        .unwrap()
+        .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap_or_default())
+        .collect::<String>();
+    assert!(code.contains("ascii.zeo"));
+    assert!(!code.contains("zeo_text_valid("));
+
+    workspace.write(
+        "src/ascii/ascii.zeo",
+        "pub fn digits(bytes: [u8; 2]) -> bool { return false; }",
+    );
+    let rebuilt = workspace.build(&manifest);
+    assert!(
+        rebuilt.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rebuilt.stderr)
+    );
+    assert_eq!(workspace.run().code(), Some(1));
+}
+
+#[test]
 fn rejects_invalid_floating_literals_and_implicit_conversions() {
     let workspace = Workspace::new();
     for (body, expected) in [
