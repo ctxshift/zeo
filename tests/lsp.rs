@@ -251,6 +251,34 @@ fn imported_c_call_uses_header_names_and_location() {
         ["answer"],
         "{completion}"
     );
+    let selected = json!({"textDocument":{"uri":uri},"position":{"line":0,"character":source.find("answer;").unwrap()+2}});
+    let selected_hover = client.request("textDocument/hover", selected.clone());
+    assert!(
+        selected_hover["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains("measurement: i32"),
+        "{selected_hover}"
+    );
+    let selected_definition = client.request("textDocument/definition", selected);
+    assert_eq!(
+        selected_definition["result"]["uri"],
+        project.uri("math.h"),
+        "{selected_definition}"
+    );
+    let renamed = "c import math from \"math.h\" { answer as compute; }\nfn main() -> i32 { unsafe { return math.compute(41); } }\n";
+    client.notify(
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":renamed}]}),
+    );
+    assert_eq!(client.diagnostics(&uri, 2), json!([]));
+    let selected = json!({"textDocument":{"uri":uri},"position":{"line":0,"character":renamed.find("answer as").unwrap()+2}});
+    let renamed_definition = client.request("textDocument/definition", selected);
+    assert_eq!(
+        renamed_definition["result"]["uri"],
+        project.uri("math.h"),
+        "{renamed_definition}"
+    );
     client.shutdown();
 }
 
@@ -348,6 +376,30 @@ fn c_import_list_completes_header_declarations() {
             .any(|item| item["label"] == "answer"),
         "{completion}"
     );
+    let constants = "c import math from \"math.h\" {\n    answer;\n    macro MAGIC;\n    SUCCESS;\n}\nfn main() -> i32 { return 0; }\n";
+    client.notify(
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri,"version":5},"contentChanges":[{"text":constants}]}),
+    );
+    assert_eq!(client.diagnostics(&uri, 5), json!([]));
+    for (line, character, name, detail) in [
+        (2, 12, "MAGIC", "const MAGIC: i64 = 42"),
+        (3, 7, "SUCCESS", "const SUCCESS: i32 = 1"),
+    ] {
+        let params =
+            json!({"textDocument":{"uri":uri},"position":{"line":line,"character":character}});
+        let hover = client.request("textDocument/hover", params.clone());
+        assert_eq!(
+            hover["result"]["contents"]["value"], detail,
+            "{name}: {hover}"
+        );
+        let definition = client.request("textDocument/definition", params);
+        assert_eq!(
+            definition["result"]["uri"],
+            project.uri("src/vendor/math.h"),
+            "{name}: {definition}"
+        );
+    }
     client.shutdown();
 }
 

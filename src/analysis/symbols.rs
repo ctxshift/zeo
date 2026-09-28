@@ -58,6 +58,34 @@ pub(crate) struct Index {
 }
 
 impl Index {
+    pub fn import_selection(
+        &mut self,
+        project: &Project,
+        file: usize,
+        selection: &Token,
+        target: (usize, &Token),
+        kind: SymbolKind,
+        detail: String,
+    ) {
+        let source = &project.sources[file];
+        if source.text.get(selection.offset..selection.end) != Some(selection.text.as_str()) {
+            return;
+        }
+        let definition = self.define(project, target.0, target.1, kind, detail);
+        let reference = Reference {
+            location: Location {
+                path: source.path.clone(),
+                byte_start: selection.offset,
+                byte_end: selection.end,
+            },
+            definition,
+            generated: false,
+        };
+        if self.seen.insert(reference.clone()) {
+            self.references.push(reference);
+        }
+    }
+
     pub fn define(
         &mut self,
         project: &Project,

@@ -377,6 +377,65 @@ impl Snapshot {
                         "module".into(),
                     );
                 }
+                for import in &source.unit.c_imports {
+                    let Some(owner) = source
+                        .imports
+                        .get(&import.alias.text)
+                        .and_then(|module| project.modules.get(module))
+                        .and_then(|files| files.first())
+                        .copied()
+                    else {
+                        continue;
+                    };
+                    let generated = &project.sources[owner];
+                    for selection in &import.selections {
+                        let name = selection.alias.as_ref().unwrap_or(&selection.name);
+                        if let Some(function) = generated
+                            .unit
+                            .functions
+                            .iter()
+                            .find(|function| function.name.text == name.text)
+                        {
+                            let parameters = function
+                                .parameters
+                                .iter()
+                                .map(|(_, ty)| ty.token.text.clone())
+                                .collect::<Vec<_>>();
+                            let detail = project.function_detail(
+                                owner,
+                                function.name.offset,
+                                &parameters,
+                                &function.result.token.text,
+                            );
+                            index.import_selection(
+                                &project,
+                                file,
+                                &selection.name,
+                                (owner, &function.name),
+                                SymbolKind::Function,
+                                detail,
+                            );
+                        } else if let Some(constant) = generated
+                            .unit
+                            .constants
+                            .iter()
+                            .find(|constant| constant.name.text == name.text)
+                        {
+                            let value = generated.text.get(constant.value.span()).unwrap_or("");
+                            index.import_selection(
+                                &project,
+                                file,
+                                &selection.name,
+                                (owner, &constant.name),
+                                SymbolKind::Static,
+                                format!(
+                                    "const {}: {} = {value}",
+                                    name.text, constant.ty.token.text
+                                ),
+                            );
+                        }
+                    }
+                }
                 for record in &source.unit.records {
                     index.define(
                         &project,
