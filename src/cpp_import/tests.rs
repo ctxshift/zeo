@@ -1,0 +1,329 @@
+use super::inspect::{CachedInspection, InspectionPayload};
+use super::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+#[test]
+fn resolves_headers_in_declared_order() {
+    let root = std::env::temp_dir().join(format!(
+        "zeo-cpp-headers-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let source = root.join("src/main.zeo");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir_all(root.join("native")).unwrap();
+    std::fs::write(root.join("native/demo.hpp"), "").unwrap();
+    let paths = [PathBuf::from("native")];
+    assert_eq!(
+        resolve_header(&root, &source, "demo.hpp", &paths).unwrap(),
+        root.join("native/demo.hpp")
+    );
+    assert!(resolve_header(&root, &source, "../demo.hpp", &paths).is_err());
+    assert!(
+        resolve_header(&root, &source, "missing.hpp", &paths)
+            .unwrap_err()
+            .contains("not found")
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn inspects_selected_overloads_and_public_class_methods() {
+    let header = std::env::temp_dir().join(format!(
+        "zeo-cpp-import-{}-{}.hpp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::write(&header, "namespace demo {\nint answer(int value) noexcept;\nint answer(double scale);\nclass Accumulator { public: explicit Accumulator(int initial) noexcept; int add(int amount) const noexcept; static int add(double scale); ~Accumulator() noexcept; private: void hidden(); };\nvoid unsupported(int*);\n}\n").unwrap();
+    let found = inspect(
+        &header,
+        &["demo::answer".into(), "demo::Accumulator".into()],
+        &[],
+    );
+    let found = match found {
+        Err(error) if error.contains("requires libclang") => {
+            assert!(error.contains("LIBCLANG_PATH"), "{error}");
+            assert_eq!(
+                inspect(&header, &["demo::answer".into()], &[]).unwrap_err(),
+                error
+            );
+            let _ = std::fs::remove_file(&header);
+            return;
+        }
+        other => other.unwrap(),
+    };
+    let Declaration::Functions(overloads) = &found[0] else {
+        panic!("expected function overloads: {found:?}");
+    };
+    assert_eq!(overloads.len(), 2);
+    assert!(overloads.iter().any(|function| !function.may_throw));
+    assert!(overloads.iter().any(|function| function.may_throw));
+    assert!(
+        overloads
+            .iter()
+            .any(|function| function.parameter_names == ["value"])
+    );
+    assert!(
+        overloads
+            .iter()
+            .any(|function| function.parameter_names == ["scale"])
+    );
+    let Declaration::Class(class) = &found[1] else {
+        panic!("expected class: {found:?}");
+    };
+    assert_eq!(class.constructors.len(), 1);
+    assert_eq!(class.constructors[0].parameter_names, ["initial"]);
+    assert_eq!(class.methods.len(), 2);
+    assert!(
+        class
+            .methods
+            .iter()
+            .any(|method| method.parameter_names == ["amount"])
+    );
+    assert!(class.methods.iter().any(|method| method.const_method));
+    assert!(class.methods.iter().any(|method| method.static_method));
+    assert!(class.destructor);
+    assert_eq!(class.location.line, 4);
+    let missing = inspect(&header, &["demo::missing".into()], &[]).unwrap_err();
+    assert!(missing.contains("not found"), "{missing}");
+    let unsupported = inspect(&header, &["demo::unsupported".into()], &[]).unwrap_err();
+    assert!(
+        unsupported.contains("unsupported C++ type 'int *'"),
+        "{unsupported}"
+    );
+    assert!(
+        unsupported.contains(&header.display().to_string()),
+        "{unsupported}"
+    );
+    let _ = std::fs::remove_file(&header);
+}
+
+#[test]
+fn invalid_or_conflicting_header_names_get_unique_fallbacks() {
+    let function = Function {
+        name: "example".into(),
+        result: ValueType::Void,
+        parameters: vec![ValueType::Signed(32); 7],
+        parameter_names: vec![
+            "".into(),
+            "p0".into(),
+            "fn".into(),
+            "self".into(),
+            "outcome".into(),
+            "amount".into(),
+            "amount".into(),
+        ],
+        static_method: false,
+        const_method: false,
+        may_throw: true,
+        location: Location {
+            path: PathBuf::new(),
+            line: 0,
+            column: 0,
+        },
+    };
+    let names = zeo_parameter_names(&function, true);
+    assert_eq!(names, ["p0_", "p0", "p2", "p3", "p4", "amount", "p6"]);
+}
+
+#[test]
+fn inspects_explicit_function_and_class_specializations() {
+    let header = std::env::temp_dir().join(format!(
+        "zeo-cpp-templates-{}-{}.hpp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::write(&header, "namespace demo {\ntemplate<class T> T twice(T value) noexcept { return value + value; }\ntemplate<> int twice<int>(int value) noexcept { return value + value; }\ntemplate<class T> struct Box { T get() const noexcept; };\ntemplate<> struct Box<int> { int get() const noexcept; };\n}\n").unwrap();
+    let found = inspect(
+        &header,
+        &["demo::twice<int>".into(), "demo::Box<int>".into()],
+        &[],
+    );
+    if found
+        .as_ref()
+        .is_err_and(|error| error.contains("requires libclang"))
+    {
+        let _ = std::fs::remove_file(&header);
+        return;
+    }
+    let found = found.unwrap();
+    assert!(matches!(&found[0], Declaration::Functions(functions) if functions.len() == 1));
+    assert!(matches!(&found[1], Declaration::Class(class) if class.methods.len() == 1));
+    let _ = std::fs::remove_file(&header);
+}
+
+#[test]
+fn inspects_implicit_class_template_specialization() {
+    let header = std::env::temp_dir().join(format!(
+        "zeo-cpp-implicit-{}-{}.hpp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::write(&header, "namespace demo { template<class T> struct Box { Box(T value) : value(value) {} T get() const noexcept { return value; } T value; }; }\n").unwrap();
+    let found = inspect(&header, &["demo::Box<int>".into()], &[]);
+    if found
+        .as_ref()
+        .is_err_and(|error| error.contains("requires libclang"))
+    {
+        std::fs::remove_file(&header).unwrap();
+        return;
+    }
+    let found = found.unwrap();
+    assert!(
+        matches!(&found[0], Declaration::Class(class) if class.constructors.len() == 1 && class.constructors[0].parameters == [ValueType::Signed(32)] && class.methods.len() == 1 && class.methods[0].result == ValueType::Signed(32))
+    );
+    std::fs::write(
+        &header,
+        "namespace demo { template<class T> struct Box { T get() const; T get(int) const; }; }\n",
+    )
+    .unwrap();
+    let error = inspect(&header, &["demo::Box<int>".into()], &[]).unwrap_err();
+    assert!(
+        error.contains("unsupported or ambiguous") && error.contains("get"),
+        "{error}"
+    );
+    std::fs::remove_file(&header).unwrap();
+}
+
+#[test]
+fn concurrent_cpp_imports_keep_declarations_consistent() {
+    let header = std::env::temp_dir().join(format!(
+        "zeo-cpp-parallel-{}-{}.hpp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::write(
+        &header,
+        "namespace demo { int twice(int value) noexcept { return value + value; } }\n",
+    )
+    .unwrap();
+    let sample = inspect(&header, &["demo::twice".into()], &[]);
+    if sample
+        .as_ref()
+        .is_err_and(|error| error.contains("requires libclang"))
+    {
+        let _ = std::fs::remove_file(&header);
+        return;
+    }
+    let sample = sample.unwrap();
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            let header = &header;
+            let sample = &sample;
+            scope.spawn(move || {
+                for _ in 0..5 {
+                    assert_eq!(
+                        inspect(header, &["demo::twice".into()], &[]).unwrap(),
+                        *sample
+                    );
+                }
+            });
+        }
+    });
+    let _ = std::fs::remove_file(&header);
+}
+
+#[test]
+fn concurrent_cached_cpp_imports_rebuild_after_header_edit() {
+    let root = std::env::temp_dir().join(format!(
+        "zeo-cpp-parallel-cache-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let cache = root.join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let header = root.join("api.hpp");
+    let included = root.join("detail.hpp");
+    std::fs::write(&header, "#include \"detail.hpp\"\n").unwrap();
+    let names = ["demo::answer".into()];
+    for ty in ["int", "long long"] {
+        std::fs::write(
+            &included,
+            format!("namespace demo {{ {ty} answer() noexcept; }}\n"),
+        )
+        .unwrap();
+        let expected = if ty == "int" { 32 } else { 64 };
+        let first = inspect_cached(&header, &names, &[], &cache);
+        if first
+            .as_ref()
+            .is_err_and(|error| error.contains("requires libclang"))
+        {
+            std::fs::remove_dir_all(&root).unwrap();
+            return;
+        }
+        first.unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                let header = &header;
+                let cache = &cache;
+                let names = &names;
+                scope.spawn(move || {
+                    for _ in 0..5 {
+                        let result = inspect_cached(header, names, &[], cache).unwrap();
+                        assert!(matches!(&result.declarations[0], Declaration::Functions(functions) if functions[0].result == ValueType::Signed(expected)));
+                    }
+                });
+            }
+        });
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn cached_import_tracks_transitive_headers_and_corruption() {
+    let root = std::env::temp_dir().join(format!(
+        "zeo-cpp-cache-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let cache = root.join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let header = root.join("api.hpp");
+    let included = root.join("detail.hpp");
+    std::fs::write(&header, "#include \"detail.hpp\"\n").unwrap();
+    std::fs::write(&included, "namespace demo { int answer() noexcept; }\n").unwrap();
+    let names = ["demo::answer".into()];
+    let first = inspect_cached(&header, &names, &[], &cache);
+    if first
+        .as_ref()
+        .is_err_and(|error| error.contains("requires libclang"))
+    {
+        let _ = std::fs::remove_dir_all(&root);
+        return;
+    }
+    let first = first.unwrap();
+    assert!(
+        matches!(&first.declarations[0], Declaration::Functions(functions) if functions[0].result == ValueType::Signed(32))
+    );
+    let reused = inspect_cached(&header, &names, &[], &cache).unwrap();
+    assert_eq!(reused.declarations, first.declarations);
+    assert_eq!(reused.identity, first.identity);
+    let path = std::fs::read_dir(&cache)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let saved: CachedInspection = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let payload: InspectionPayload = serde_json::from_str(&saved.payload).unwrap();
+    assert!(payload.dependencies.contains_key(&included));
+    std::fs::write(
+        &included,
+        "namespace demo { long long answer() noexcept; }\n",
+    )
+    .unwrap();
+    let changed = inspect_cached(&header, &names, &[], &cache).unwrap();
+    assert!(
+        matches!(&changed.declarations[0], Declaration::Functions(functions) if functions[0].result == ValueType::Signed(64))
+    );
+    std::fs::write(&path, b"corrupt").unwrap();
+    assert_eq!(
+        inspect_cached(&header, &names, &[], &cache)
+            .unwrap()
+            .declarations,
+        changed.declarations
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

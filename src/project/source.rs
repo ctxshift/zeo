@@ -1,0 +1,297 @@
+use crate::diagnostics::{Failure, Label};
+use crate::syntax::{self, Diagnostic};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone)]
+pub struct Source {
+    pub editable: bool,
+    pub wit_generated: bool,
+    pub c_backends: CBackends,
+    pub path: PathBuf,
+    pub logical: String,
+    pub module: String,
+    pub text: String,
+    pub unit: syntax::Unit,
+    pub imports: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+pub struct CBackends {
+    pub(super) host: bool,
+    pub(super) component: bool,
+}
+
+impl CBackends {
+    pub fn available(self, platform: crate::config::Platform) -> bool {
+        match platform {
+            crate::config::Platform::Host => self.host,
+            crate::config::Platform::Wasm32Wasip3 => self.component,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Project {
+    pub(crate) symbols: Option<std::sync::Arc<std::sync::Mutex<crate::analysis::symbols::Index>>>,
+    pub settings: crate::comptime::config::Settings,
+    pub kind: crate::config::ArtifactKind,
+    pub entry: String,
+    pub test_entry: Option<String>,
+    pub sources: Vec<Source>,
+    pub modules: BTreeMap<String, Vec<usize>>,
+    pub cpp_bindings: Vec<crate::cpp_import::Binding>,
+    pub(crate) cpp_origins: BTreeMap<(usize, String), crate::cpp_import::Location>,
+    pub(super) proofs: Vec<super::loader::ModuleProof>,
+}
+
+impl Source {
+    pub fn diagnostic(&self, error: Diagnostic) -> Failure {
+        Failure::source(error, &self.path, &self.text)
+    }
+
+    pub fn label(&self, offset: usize, label: impl Into<String>) -> Label {
+        Label::new(&self.path, &self.text, offset, None, label.into())
+    }
+}
+
+impl Project {
+    pub(crate) fn select_test(&mut self, name: &str) -> Result<(), Failure> {
+        let qualified = name
+            .split_once("::")
+            .filter(|(filename, _)| filename.ends_with(".zeo"));
+        let matches: Vec<_> = self
+            .sources
+            .iter()
+            .enumerate()
+            .filter(|(_, source)| {
+                if qualified.is_some() {
+                    source
+                        .module
+                        .split_once(':')
+                        .map_or("", |(package, _)| package)
+                        == self
+                            .entry
+                            .split_once(':')
+                            .map_or("", |(package, _)| package)
+                } else {
+                    source.module == self.entry
+                }
+            })
+            .flat_map(|(file, source)| {
+                source
+                    .unit
+                    .tests
+                    .iter()
+                    .filter(move |test| {
+                        if let Some((filename, test_name)) = qualified {
+                            source.path.file_name().is_some_and(|file| file == filename)
+                                && test.name == test_name
+                        } else {
+                            test.name == name
+                        }
+                    })
+                    .map(move |test| (file, test.clone()))
+            })
+            .collect();
+        if matches.len() != 1 {
+            return Err(format!(
+                "expected exactly one named test '{name}' in the selected target; found {}",
+                matches.len()
+            )
+            .into());
+        }
+        let (file, test) = &matches[0];
+        self.entry = self.sources[*file].module.clone();
+        for source in &mut self.sources {
+            if source.module == self.entry {
+                source
+                    .unit
+                    .functions
+                    .retain(|function| function.name.text != "main");
+            }
+        }
+        self.sources[*file]
+            .unit
+            .functions
+            .push(test.function.clone());
+        self.test_entry = Some(name.into());
+        Ok(())
+    }
+}
+
+pub fn symbol(identity: &str) -> String {
+    crate::identity::generated_symbol(identity)
+}
+
+pub(super) fn module_key(package: &str, module: &str) -> String {
+    if package.is_empty() {
+        module.into()
+    } else {
+        format!("{package}:{module}")
+    }
+}
+
+pub(super) fn is_sidecar(path: &Path) -> bool {
+    path.file_stem()
+        .is_some_and(|stem| stem.to_string_lossy().ends_with("_test"))
+}
+
+pub(super) fn stable_path(path: &Path) -> Result<PathBuf, String> {
+    std::path::absolute(path).map_err(|error| error.to_string())
+}
+
+pub fn visible(
+    project: &Project,
+    caller: usize,
+    owner: usize,
+    name: &syntax::Token,
+    visibility: syntax::Visibility,
+    requested: &str,
+) -> bool {
+    let source = &project.sources[caller];
+    let target = &project.sources[owner];
+    if let Some((alias, item)) = requested.rsplit_once('.') {
+        visibility == syntax::Visibility::Public
+            && item == name.text
+            && source.imports.get(alias) == Some(&target.module)
+    } else {
+        requested == name.text
+            && source.module == target.module
+            && (visibility != syntax::Visibility::Private
+                || caller == owner
+                || paired_unit_test(project, caller, owner))
+    }
+}
+
+pub(crate) fn paired_unit_test(project: &Project, caller: usize, owner: usize) -> bool {
+    let test = &project.sources[caller];
+    let implementation = &project.sources[owner];
+    test.module == implementation.module
+        && test.path.parent() == implementation.path.parent()
+        && test
+            .path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .and_then(|stem| stem.strip_suffix("_test"))
+            .filter(|stem| !stem.is_empty() && !stem.ends_with("_test"))
+            .is_some_and(|stem| {
+                implementation
+                    .path
+                    .file_name()
+                    .is_some_and(|name| name == std::ffi::OsStr::new(&format!("{stem}.zeo")))
+            })
+}
+
+pub(super) fn package_namespace_imports(
+    unit: &syntax::Unit,
+    source: &str,
+    graph: Option<&crate::packages::Graph>,
+    package: &str,
+    provider: &dyn super::loader::SourceProvider,
+) -> Vec<syntax::Import> {
+    let Some(graph) = graph else {
+        return Vec::new();
+    };
+    let namespaces: Vec<_> = unit
+        .imports
+        .iter()
+        .filter(|import| {
+            graph.packages[package]
+                .dependencies
+                .contains_key(&import.path.text)
+                || graph.packages[package]
+                    .manifest
+                    .package
+                    .namespace
+                    .as_deref()
+                    == Some(import.path.text.as_str())
+        })
+        .collect();
+    if namespaces.is_empty() {
+        return Vec::new();
+    }
+    let Ok(tokens) = syntax::lex(source) else {
+        return Vec::new();
+    };
+    let mut imports = BTreeMap::new();
+    for namespace in namespaces {
+        let dependency_id = graph.packages[package]
+            .dependencies
+            .get(&namespace.path.text)
+            .map_or(package, String::as_str);
+        let dependency = &graph.packages[dependency_id];
+        let source_root = dependency
+            .directory
+            .join(&dependency.manifest.package.source_root);
+        for (index, token) in tokens.iter().enumerate() {
+            if token.text != namespace.alias.text {
+                continue;
+            }
+            let mut components = Vec::new();
+            let mut cursor = index;
+            while tokens.get(cursor + 1).is_some_and(|next| next.text == ".")
+                && tokens
+                    .get(cursor + 2)
+                    .is_some_and(|next| syntax::is_identifier(&next.text))
+            {
+                cursor += 2;
+                components.push(&tokens[cursor]);
+            }
+            if components.len() < 2 {
+                continue;
+            }
+            if matches!(namespace.path.text.as_str(), "core" | "std")
+                && ((namespace.path.text == "core"
+                    && dependency.manifest.package.name == "zeo-core")
+                    || (namespace.path.text == "std"
+                        && dependency.manifest.package.name == "zeo-std"))
+                && crate::intrinsics::is_builtin_path(&format!(
+                    "{}.{}",
+                    components[0].text, components[1].text
+                ))
+            {
+                continue;
+            }
+            let module_length = (1..components.len())
+                .rev()
+                .find(|&length| {
+                    let module = components[..length]
+                        .iter()
+                        .map(|part| part.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join(".");
+                    if dependency.generated.contains_key(&module) {
+                        return true;
+                    }
+                    let directory = source_root.join(module.replace('.', "/"));
+                    provider
+                        .files(&directory)
+                        .is_ok_and(|files| !files.is_empty())
+                })
+                .unwrap_or(components.len() - 1);
+            let module = components[..module_length]
+                .iter()
+                .map(|part| part.text.as_str())
+                .collect::<Vec<_>>()
+                .join(".");
+            let alias = format!("{}.{}", namespace.alias.text, module);
+            imports
+                .entry(alias.clone())
+                .or_insert_with(|| syntax::Import {
+                    path: syntax::Token {
+                        text: format!("{}.{}", namespace.path.text, module),
+                        offset: token.offset,
+                        end: components[module_length - 1].end,
+                    },
+                    alias: syntax::Token {
+                        text: alias,
+                        offset: token.offset,
+                        end: components[module_length - 1].end,
+                    },
+                });
+        }
+    }
+    imports.into_values().collect()
+}

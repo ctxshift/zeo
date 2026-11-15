@@ -1,0 +1,804 @@
+use super::source::{is_sidecar, module_key, stable_path};
+use super::{CBackends, Project, Source};
+use crate::diagnostics::Failure;
+use crate::syntax::{self, Diagnostic};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+pub(crate) trait SourceProvider {
+    fn read(&self, path: &Path) -> std::io::Result<String>;
+    fn files(&self, directory: &Path) -> std::io::Result<Vec<PathBuf>>;
+    fn is_dir(&self, path: &Path) -> bool;
+}
+
+pub(crate) struct Disk;
+
+impl SourceProvider for Disk {
+    fn read(&self, path: &Path) -> std::io::Result<String> {
+        std::fs::read_to_string(path)
+    }
+    fn files(&self, directory: &Path) -> std::io::Result<Vec<PathBuf>> {
+        std::fs::read_dir(directory)?
+            .map(|entry| entry.map(|entry| entry.path()))
+            .collect::<std::io::Result<Vec<_>>>()
+            .map(|paths| {
+                paths
+                    .into_iter()
+                    .filter(|path| path.is_file() && path.extension().is_some_and(|e| e == "zeo"))
+                    .collect()
+            })
+    }
+    fn is_dir(&self, path: &Path) -> bool {
+        path.is_dir()
+    }
+}
+
+struct Loader<'a> {
+    root: &'a Path,
+    graph: Option<&'a crate::packages::Graph>,
+    provider: &'a dyn SourceProvider,
+    include_sidecars: bool,
+    cpp_cache: Option<&'a Path>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Input<'a> {
+    Source(&'a Path),
+    Target(&'a crate::packages::Graph, &'a str),
+    TestModule(&'a crate::packages::Graph, &'a str),
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+enum InputIdentity<'a> {
+    Source {
+        path: PathBuf,
+    },
+    Target {
+        root: &'a str,
+        module: &'a str,
+        include_sidecars: bool,
+        packages: Vec<PackageIdentity<'a>>,
+    },
+}
+
+#[derive(Serialize)]
+struct PackageIdentity<'a> {
+    id: &'a str,
+    manifest: &'a str,
+    directory: &'a Path,
+    dependencies: &'a BTreeMap<String, String>,
+    payload: &'a Option<BTreeMap<String, String>>,
+    generated: &'a BTreeMap<String, PathBuf>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Snapshot {
+    entry: String,
+    sources: Vec<SnapshotSource>,
+    modules: BTreeMap<String, Vec<usize>>,
+    proofs: Vec<ModuleProof>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SnapshotSource {
+    editable: bool,
+    #[serde(default)]
+    wit_generated: bool,
+    #[serde(default)]
+    c_backends: CBackends,
+    validation_path: PathBuf,
+    logical: String,
+    module: String,
+    digest: String,
+    imports: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ModuleProof {
+    module: String,
+    directory: PathBuf,
+    members: Vec<PathBuf>,
+    enumerate: bool,
+    include_sidecars: bool,
+}
+
+impl Project {
+    pub(crate) fn load_input(input: Input<'_>, cpp_cache: Option<&Path>) -> Result<Self, Failure> {
+        match input {
+            Input::Source(path) => {
+                let (project, failure) = Self::capture_with_cache(path, &Disk, cpp_cache);
+                if failure.diagnostics.is_empty() {
+                    Ok(project)
+                } else {
+                    Err(failure)
+                }
+            }
+            Input::Target(graph, module) | Input::TestModule(graph, module) => {
+                let (project, failure) = Self::capture_target_with_cache(
+                    graph,
+                    module,
+                    &Disk,
+                    matches!(input, Input::TestModule(..)),
+                    cpp_cache,
+                );
+                if failure.diagnostics.is_empty() {
+                    Ok(project)
+                } else {
+                    Err(failure)
+                }
+            }
+        }
+    }
+
+    pub(crate) fn input_identity(input: Input<'_>) -> Result<Vec<u8>, String> {
+        let identity = match input {
+            Input::Source(path) => InputIdentity::Source {
+                path: std::path::absolute(path).map_err(|e| e.to_string())?,
+            },
+            Input::Target(graph, module) | Input::TestModule(graph, module) => {
+                InputIdentity::Target {
+                    root: &graph.root,
+                    module,
+                    include_sidecars: matches!(input, Input::TestModule(..)),
+                    packages: graph
+                        .packages
+                        .iter()
+                        .map(|(id, package)| PackageIdentity {
+                            id,
+                            manifest: &package.manifest.fingerprint,
+                            directory: &package.directory,
+                            dependencies: &package.dependencies,
+                            payload: &package.payload,
+                            generated: &package.generated,
+                        })
+                        .collect(),
+                }
+            }
+        };
+        serde_json::to_vec(&identity).map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn snapshot(&self) -> Result<Snapshot, String> {
+        Ok(Snapshot {
+            entry: self.entry.clone(),
+            sources: self
+                .sources
+                .iter()
+                .map(|source| {
+                    Ok(SnapshotSource {
+                        editable: source.editable,
+                        wit_generated: source.wit_generated,
+                        c_backends: source.c_backends,
+                        validation_path: stable_path(&source.path)?,
+                        logical: source.logical.clone(),
+                        module: source.module.clone(),
+                        digest: crate::fingerprint::bytes(source.text.as_bytes()),
+                        imports: source.imports.clone(),
+                    })
+                })
+                .collect::<Result<_, String>>()?,
+            modules: self.modules.clone(),
+            proofs: self
+                .proofs
+                .iter()
+                .map(|proof| {
+                    Ok(ModuleProof {
+                        module: proof.module.clone(),
+                        directory: stable_path(&proof.directory)?,
+                        members: proof
+                            .members
+                            .iter()
+                            .map(|path| stable_path(path))
+                            .collect::<Result<_, _>>()?,
+                        enumerate: proof.enumerate,
+                        include_sidecars: proof.include_sidecars,
+                    })
+                })
+                .collect::<Result<_, String>>()?,
+        })
+    }
+
+    pub(crate) fn parse_cached(&mut self) -> Result<(), Failure> {
+        let mut failures = Failure::default();
+        for source in &mut self.sources {
+            crate::metrics::count("parser_invocations", 1);
+            let (unit, errors) = syntax::parse_recover(&source.text);
+            crate::metrics::count("parsed_source_files", 1);
+            for error in errors {
+                failures.append(Failure::source(error, &source.path, &source.text));
+            }
+            source.unit = unit;
+        }
+        if failures.diagnostics.is_empty() {
+            Ok(())
+        } else {
+            Err(failures)
+        }
+    }
+
+    pub(crate) fn restore(
+        snapshot: &Snapshot,
+        input: Input<'_>,
+        settings: crate::comptime::config::Settings,
+        kind: crate::config::ArtifactKind,
+    ) -> Option<Self> {
+        let mut covered = BTreeSet::new();
+        for proof in &snapshot.proofs {
+            let members = snapshot.modules.get(&proof.module)?;
+            let expected: Vec<_> = members
+                .iter()
+                .map(|&file| {
+                    snapshot
+                        .sources
+                        .get(file)
+                        .map(|source| source.validation_path.clone())
+                })
+                .collect::<Option<_>>()?;
+            if expected != proof.members || !covered.insert(proof.module.clone()) {
+                return None;
+            }
+            if proof.enumerate {
+                let mut actual = Disk.files(&proof.directory).ok()?;
+                if !proof.include_sidecars {
+                    actual.retain(|path| !is_sidecar(path));
+                }
+                actual.sort();
+                if actual != proof.members {
+                    return None;
+                }
+            } else if proof.members.iter().any(|path| !path.is_file()) {
+                return None;
+            }
+        }
+        if covered.len() != snapshot.modules.len()
+            || snapshot.sources.iter().enumerate().any(|(file, source)| {
+                snapshot.modules.get(&source.module).is_none_or(|members| {
+                    members.iter().filter(|&&member| member == file).count() != 1
+                })
+            })
+        {
+            return None;
+        }
+        let sources = snapshot
+            .sources
+            .iter()
+            .map(|source| {
+                let text = Disk.read(&source.validation_path).ok()?;
+                if crate::fingerprint::bytes(text.as_bytes()) != source.digest {
+                    return None;
+                }
+                Some(Source {
+                    editable: source.editable,
+                    wit_generated: source.wit_generated,
+                    c_backends: source.c_backends,
+                    path: display_path(input, &source.validation_path)?,
+                    logical: source.logical.clone(),
+                    module: source.module.clone(),
+                    text,
+                    unit: syntax::Unit::default(),
+                    imports: source.imports.clone(),
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self {
+            symbols: None,
+            settings,
+            kind,
+            entry: snapshot.entry.clone(),
+            test_entry: None,
+            sources,
+            modules: snapshot.modules.clone(),
+            cpp_bindings: Vec::new(),
+            cpp_origins: BTreeMap::new(),
+            proofs: snapshot.proofs.clone(),
+        })
+    }
+
+    pub fn load(input: &Path) -> Result<Self, Failure> {
+        Self::load_with(input, &Disk)
+    }
+
+    pub(crate) fn load_with(input: &Path, provider: &dyn SourceProvider) -> Result<Self, Failure> {
+        let (project, failure) = Self::capture_with(input, provider);
+        if failure.diagnostics.is_empty() {
+            Ok(project)
+        } else {
+            Err(failure)
+        }
+    }
+
+    pub(crate) fn capture_with(input: &Path, provider: &dyn SourceProvider) -> (Self, Failure) {
+        Self::capture_with_cache(input, provider, None)
+    }
+
+    fn capture_with_cache(
+        input: &Path,
+        provider: &dyn SourceProvider,
+        cpp_cache: Option<&Path>,
+    ) -> (Self, Failure) {
+        let root = if provider.is_dir(input) {
+            input
+        } else {
+            input
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."))
+        };
+        let mut project = Self {
+            symbols: None,
+            settings: Default::default(),
+            kind: Default::default(),
+            entry: String::new(),
+            test_entry: None,
+            sources: Vec::new(),
+            modules: BTreeMap::new(),
+            cpp_bindings: Vec::new(),
+            cpp_origins: BTreeMap::new(),
+            proofs: Vec::new(),
+        };
+        let result = project.load_module(
+            &Loader {
+                root,
+                graph: None,
+                provider,
+                include_sidecars: false,
+                cpp_cache,
+            },
+            "",
+            "",
+            if provider.is_dir(input) {
+                None
+            } else {
+                Some(input)
+            },
+            None,
+            &mut BTreeSet::new(),
+        );
+        (project, result.err().unwrap_or_default())
+    }
+
+    pub fn target(graph: &crate::packages::Graph, module: &str) -> Result<Self, Failure> {
+        let (project, failure) = Self::capture_target(graph, module, &Disk);
+        if failure.diagnostics.is_empty() {
+            Ok(project)
+        } else {
+            Err(failure)
+        }
+    }
+
+    pub(crate) fn test_target(
+        graph: &crate::packages::Graph,
+        module: &str,
+    ) -> Result<Self, Failure> {
+        let (project, failure) = Self::capture_target_with(graph, module, &Disk, true);
+        if failure.diagnostics.is_empty() {
+            Ok(project)
+        } else {
+            Err(failure)
+        }
+    }
+
+    pub(crate) fn capture_target(
+        graph: &crate::packages::Graph,
+        module: &str,
+        provider: &dyn SourceProvider,
+    ) -> (Self, Failure) {
+        Self::capture_target_with(graph, module, provider, false)
+    }
+
+    pub(crate) fn capture_target_with(
+        graph: &crate::packages::Graph,
+        module: &str,
+        provider: &dyn SourceProvider,
+        include_sidecars: bool,
+    ) -> (Self, Failure) {
+        Self::capture_target_with_cache(graph, module, provider, include_sidecars, None)
+    }
+
+    fn capture_target_with_cache(
+        graph: &crate::packages::Graph,
+        module: &str,
+        provider: &dyn SourceProvider,
+        include_sidecars: bool,
+        cpp_cache: Option<&Path>,
+    ) -> (Self, Failure) {
+        let mut project = Self {
+            symbols: None,
+            settings: Default::default(),
+            kind: Default::default(),
+            entry: module_key(&graph.root, module),
+            test_entry: None,
+            sources: Vec::new(),
+            modules: BTreeMap::new(),
+            cpp_bindings: Vec::new(),
+            cpp_origins: BTreeMap::new(),
+            proofs: Vec::new(),
+        };
+        let root = &graph.packages[&graph.root].directory;
+        let result = project.load_module(
+            &Loader {
+                root,
+                graph: Some(graph),
+                provider,
+                include_sidecars,
+                cpp_cache,
+            },
+            &graph.root,
+            module,
+            None,
+            None,
+            &mut BTreeSet::new(),
+        );
+        (project, result.err().unwrap_or_default())
+    }
+
+    fn load_module(
+        &mut self,
+        loader: &Loader<'_>,
+        package: &str,
+        module: &str,
+        single: Option<&Path>,
+        import_site: Option<(usize, usize, &str)>,
+        visiting: &mut BTreeSet<String>,
+    ) -> Result<(), Failure> {
+        let Loader {
+            root,
+            graph,
+            provider,
+            include_sidecars,
+            cpp_cache,
+        } = *loader;
+        let key = module_key(package, module);
+        if visiting.contains(&key) {
+            return Err(format!("module import cycle involving '{module}'").into());
+        }
+        if self.modules.contains_key(&key) {
+            return Ok(());
+        }
+        visiting.insert(key.clone());
+        let source_root = graph
+            .map(|graph| {
+                let node = &graph.packages[package];
+                node.directory.join(&node.manifest.package.source_root)
+            })
+            .unwrap_or_else(|| root.to_owned());
+        let generated = graph.and_then(|graph| graph.packages[package].generated.get(module));
+        let directory = generated
+            .cloned()
+            .unwrap_or_else(|| source_root.join(module.replace('.', "/")));
+        let mut paths = if let Some(path) = single {
+            vec![path.to_owned()]
+        } else if generated.is_some() {
+            vec![directory.join("generated.zeo")]
+        } else {
+            provider.files(&directory).map_err(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && let Some((file, offset, name)) = import_site
+                {
+                    let source = &self.sources[file];
+                    return Failure::source(
+                        Diagnostic::new(offset, format!("module '{name}' not found")).code("E0204"),
+                        &source.path,
+                        &source.text,
+                    );
+                }
+                format!("{}: {e}", directory.display()).into()
+            })?
+        };
+        paths.sort();
+        let include_test_sources =
+            include_sidecars && graph.is_some_and(|graph| package == graph.root);
+        if !include_test_sources {
+            paths.retain(|path| !is_sidecar(path));
+        }
+        let published = graph.filter(|_| generated.is_none()).and_then(|graph| {
+            let node = &graph.packages[package];
+            node.payload.as_ref().map(|payload| (node, payload))
+        });
+        if let Some((node, payload)) = published {
+            let mut expected: Vec<_> = payload
+                .iter()
+                .filter(|(_, digest)| digest.as_str() != "directory")
+                .map(|(name, _)| node.directory.join(name))
+                .filter(|path| {
+                    path.parent() == Some(directory.as_path())
+                        && path.extension().is_some_and(|e| e == "zeo")
+                        && (include_test_sources || !is_sidecar(path))
+                })
+                .collect();
+            expected.sort();
+            if paths != expected {
+                return Err(format!(
+                    "{}: locked package source membership changed during resolution; retry",
+                    directory.display()
+                )
+                .into());
+            }
+        }
+        if paths.is_empty()
+            && !graph.is_some_and(|graph| {
+                module.is_empty()
+                    && (package != graph.root
+                        || graph.packages[package].manifest.package.namespace.is_some())
+            })
+        {
+            if let Some((file, offset, name)) = import_site {
+                let source = &self.sources[file];
+                return Err(Failure::source(
+                    Diagnostic::new(offset, format!("module '{name}' has no .zeo files"))
+                        .code("E0204"),
+                    &source.path,
+                    &source.text,
+                ));
+            }
+            return Err(format!("{}: module has no .zeo files", directory.display()).into());
+        }
+        self.proofs.push(ModuleProof {
+            module: key.clone(),
+            directory: directory.clone(),
+            members: paths.clone(),
+            enumerate: single.is_none() && generated.is_none(),
+            include_sidecars: include_test_sources,
+        });
+        let mut members = Vec::new();
+        let mut failures = Failure::default();
+        for path in paths {
+            if failures.diagnostics.len() == crate::diagnostics::LIMIT {
+                break;
+            }
+            let text = provider
+                .read(&path)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            if let Some((node, payload)) = published {
+                let relative = path
+                    .strip_prefix(&node.directory)
+                    .unwrap()
+                    .to_str()
+                    .ok_or("source path must be UTF-8")?
+                    .replace('\\', "/");
+                if payload.get(&relative) != Some(&crate::fingerprint::bytes(text.as_bytes())) {
+                    return Err(format!(
+                        "{}: locked package source integrity changed during resolution; retry",
+                        path.display()
+                    )
+                    .into());
+                }
+            }
+            crate::metrics::count("parser_invocations", 1);
+            let (mut unit, errors) = syntax::parse_recover(&text);
+            crate::metrics::count("parsed_source_files", 1);
+            let invalid_syntax = !errors.is_empty();
+            for error in errors {
+                failures.append(Failure::source(error, &path, &text));
+            }
+            if !invalid_syntax {
+                unit.imports
+                    .extend(super::source::package_namespace_imports(
+                        &unit, &text, graph, package, provider,
+                    ));
+                let package_root = graph
+                    .map(|graph| graph.packages[package].directory.as_path())
+                    .unwrap_or(root);
+                let include_dirs = graph
+                    .and_then(|graph| graph.packages[package].manifest.cpp.as_ref())
+                    .map_or(&[][..], |cpp| cpp.include_dirs.as_slice());
+                for import in &unit.cpp_imports {
+                    let header =
+                        String::from_utf8(syntax::decode_string(&import.header).unwrap()).unwrap();
+                    if let Err(error) = crate::cpp_import::resolve_header(
+                        package_root,
+                        &path,
+                        &header,
+                        include_dirs,
+                    ) {
+                        failures.append(Failure::source(
+                            Diagnostic::new(import.header.offset, error)
+                                .end(import.header.end)
+                                .code("E0205"),
+                            &path,
+                            &text,
+                        ));
+                    }
+                }
+                let c_include_dirs = graph
+                    .and_then(|graph| graph.packages[package].manifest.c.as_ref())
+                    .map_or(&[][..], |c| c.include_dirs.as_slice());
+                for import in &unit.c_imports {
+                    let header =
+                        String::from_utf8(syntax::decode_string(&import.header).unwrap()).unwrap();
+                    if let Err(error) = crate::c_import::resolve_header(
+                        package_root,
+                        &path,
+                        &header,
+                        c_include_dirs,
+                    ) {
+                        failures.append(Failure::source(
+                            Diagnostic::new(import.header.offset, error)
+                                .end(import.header.end)
+                                .code("E0205"),
+                            &path,
+                            &text,
+                        ));
+                    }
+                }
+            }
+            let mut aliases = BTreeMap::new();
+            for alias in unit
+                .imports
+                .iter()
+                .map(|import| &import.alias)
+                .chain(unit.cpp_imports.iter().map(|import| &import.alias))
+                .chain(unit.c_imports.iter().map(|import| &import.alias))
+            {
+                if invalid_syntax {
+                    break;
+                }
+                if let Some(previous) = aliases.insert(&alias.text, alias.offset) {
+                    failures.append(Failure::source(
+                        Diagnostic::new(alias.offset, "duplicate import alias")
+                            .code("E0202")
+                            .local(previous, "first import alias declared here"),
+                        &path,
+                        &text,
+                    ));
+                }
+            }
+            let file = self.sources.len();
+            let filename = path
+                .file_name()
+                .unwrap()
+                .to_str()
+                .ok_or("source filename must be UTF-8")?;
+            let logical = format!("{key}/{filename}");
+            self.sources.push(Source {
+                editable: published.is_none() && generated.is_none(),
+                wit_generated: generated.is_some_and(|directory| {
+                    graph.is_some_and(|graph| {
+                        graph.packages[package].wit_generated.as_ref() == Some(directory)
+                    })
+                }),
+                c_backends: graph.map_or(CBackends::default(), |graph| {
+                    let manifest = &graph.packages[package].manifest;
+                    CBackends {
+                        host: manifest.has_c_backend(crate::config::Platform::Host),
+                        component: manifest.has_c_backend(crate::config::Platform::Wasm32Wasip3),
+                    }
+                }),
+                path,
+                logical,
+                module: key.clone(),
+                text,
+                unit,
+                imports: BTreeMap::new(),
+            });
+            members.push(file);
+        }
+        if !failures.diagnostics.is_empty() {
+            return Err(failures);
+        }
+        for &file in &members {
+            for import in self.sources[file].unit.cpp_imports.clone() {
+                self.load_cpp_import(root, graph, package, file, &import, cpp_cache)?;
+            }
+            for import in self.sources[file].unit.c_imports.clone() {
+                self.load_c_import(root, graph, package, file, &import)?;
+            }
+            let imports: Vec<_> = self.sources[file]
+                .unit
+                .imports
+                .iter()
+                .map(|i| (i.path.text.clone(), i.path.offset, i.alias.text.clone()))
+                .collect();
+            for (name, offset, alias) in imports {
+                if self.sources[file].imports.contains_key(&alias) {
+                    continue;
+                }
+                let (first, rest) = name.split_once('.').unwrap_or((&name, ""));
+                let dependency =
+                    graph.and_then(|graph| graph.packages[package].dependencies.get(first));
+                let self_namespace = graph.is_some_and(|graph| {
+                    graph.packages[package]
+                        .manifest
+                        .package
+                        .namespace
+                        .as_deref()
+                        == Some(first)
+                });
+                let builtin_std = first == "std" && dependency.is_none() && !self_namespace;
+                let (import_package, import_module) = if let Some(dependency) = dependency {
+                    (dependency.as_str(), rest)
+                } else if builtin_std && rest.is_empty() {
+                    self.sources[file]
+                        .imports
+                        .insert(alias, "builtin:std".into());
+                    continue;
+                } else if builtin_std || self_namespace {
+                    (package, rest)
+                } else {
+                    (package, name.as_str())
+                };
+                let intrinsic_package = builtin_std
+                    || graph.is_some_and(|graph| {
+                        let name = &graph.packages[import_package].manifest.package.name;
+                        (first == "core" && name == "zeo-core")
+                            || (first == "std" && name == "zeo-std")
+                    });
+                if intrinsic_package
+                    && crate::intrinsics::is_namespace(import_module)
+                    && (graph.is_none()
+                        || graph.is_some_and(|graph| {
+                            let imported = &graph.packages[import_package];
+                            let directory = imported
+                                .directory
+                                .join(&imported.manifest.package.source_root)
+                                .join(import_module);
+                            !loader
+                                .provider
+                                .files(&directory)
+                                .is_ok_and(|files| !files.is_empty())
+                        }))
+                {
+                    self.sources[file]
+                        .imports
+                        .insert(alias, format!("builtin:{import_module}"));
+                    continue;
+                }
+                self.sources[file]
+                    .imports
+                    .insert(alias, module_key(import_package, import_module));
+                if import_package == package && import_module == module {
+                    continue;
+                }
+                self.load_module(
+                    loader,
+                    import_package,
+                    import_module,
+                    None,
+                    Some((file, offset, &name)),
+                    visiting,
+                )
+                .map_err(|mut failure| {
+                    for diagnostic in &mut failure.diagnostics {
+                        if !diagnostic.primary.as_ref().is_some_and(|primary| {
+                            primary.path == self.sources[file].path.to_string_lossy()
+                                && primary.byte_start == offset
+                        }) {
+                            diagnostic
+                                .related
+                                .push(self.sources[file].label(offset, "imported here"));
+                        }
+                    }
+                    failure
+                })?;
+            }
+        }
+        visiting.remove(&key);
+        self.modules.insert(key, members);
+        Ok(())
+    }
+}
+
+fn display_path(input: Input<'_>, validation_path: &Path) -> Option<PathBuf> {
+    let Input::Source(input) = input else {
+        return Some(validation_path.to_owned());
+    };
+    let input_is_directory = Disk.is_dir(input);
+    if !input_is_directory && stable_path(input).ok()?.as_path() == validation_path {
+        return Some(input.to_owned());
+    }
+    let root = if input_is_directory {
+        input
+    } else {
+        input
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+    };
+    let relative = validation_path.strip_prefix(stable_path(root).ok()?).ok()?;
+    Some(root.join(relative))
+}
