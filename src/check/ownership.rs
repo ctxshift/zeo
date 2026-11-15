@@ -15,7 +15,8 @@ impl Checker<'_> {
         path: &[usize],
         offset: usize,
     ) -> Result<()> {
-        if !self.validating_deferred && self.flow.is_moved(binding.id, path, binding.ty, self.types)
+        if (!self.validating_deferred || self.is_deferred_local(binding.id))
+            && self.flow.is_moved(binding.id, path, binding.ty, self.types)
         {
             return Err(Diagnostic::new(offset, "use of a moved value or field")
                 .local(binding.offset, "storage declared here"));
@@ -73,7 +74,9 @@ impl Checker<'_> {
                 "move requires a statically known field or index",
             ));
         }
-        if !self.validating_deferred && !self.flow.contains(binding.id, &path) {
+        if (!self.validating_deferred || self.is_deferred_local(binding.id))
+            && !self.flow.contains(binding.id, &path)
+        {
             return Err(Diagnostic::new(
                 value.token.offset,
                 "cannot move an uninitialized value or field",
@@ -99,7 +102,7 @@ impl Checker<'_> {
             path: path.clone(),
             offset: value.token.offset,
         };
-        if self.validating_deferred {
+        if self.validating_deferred && !self.is_deferred_local(binding.id) {
             self.deferred_moves.push(transfer.clone());
         }
         if !self.in_deferred {

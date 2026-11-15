@@ -5176,3 +5176,137 @@ fn reports_both_compiler_output_streams_and_preserves_existing_output() {
             .starts_with(".zeo-publish-")
     }));
 }
+
+#[test]
+fn rejects_unsound_deferred_blocks_and_conflicting_assignment_rhs() {
+    let prefix = "resource struct Handle { id: i32 }\nfn acquire() -> Handle { return new Handle { id: 1 }; }\nfn release(h: Handle) -> void { unsafe { std.ownership.assume_released(move h); } }\nfn consume(h: Handle) -> i32 { release(move h); return 1; }\nstruct Boxed { field: i32, handle: Handle }\nfn consume_boxed(b: Boxed) -> i32 { release(move b.handle); return 1; }\nfn mutate_arr(arr: &mut [i32; 2]) -> i32 { (*arr)[0] = 9; return 1; }\nstruct Pair { a: i32, b: i32 }\nfn mutate_pair(p: &mut Pair) -> i32 { (*p).a = 9; return 1; }\n";
+    for (body, expected) in [
+        (
+            "fn ok_only() -> Result<i32, i32> { var n: i32; errdefer { const x = n; } return Result.Ok(0); } fn main() -> i32 { return 0; }",
+            "uninitialized",
+        ),
+        (
+            "fn ok_only() -> Result<i32, i32> { const h = acquire(); errdefer { release(move h); release(move h); } release(move h); return Result.Ok(0); } fn main() -> i32 { return 0; }",
+            "moved value",
+        ),
+        (
+            "fn ok_only() -> Result<i32, i32> { var x = 1; errdefer { const p = &x; x = 2; const y = *p; } return Result.Ok(0); } fn main() -> i32 { return 0; }",
+            "live borrow",
+        ),
+        (
+            "fn ok_only() -> Result<i32, i32> { var x = 1; const p = &x; { errdefer { x = 2; } } return Result.Ok(*p); } fn main() -> i32 { return 0; }",
+            "live borrow",
+        ),
+        (
+            "fn dead() -> i32 { return 0; var n: i32; defer { const x = n; } } fn main() -> i32 { return 0; }",
+            "uninitialized",
+        ),
+        (
+            "fn bad() -> void { defer { var n: i32; const x = n; } } fn main() -> i32 { return 0; }",
+            "uninitialized",
+        ),
+        (
+            "fn bad() -> void { defer { const h = acquire(); release(move h); release(move h); } } fn main() -> i32 { return 0; }",
+            "moved value",
+        ),
+        (
+            "fn bad() -> void { defer { var x = 1; const p = &x; x = 2; const y = *p; } } fn main() -> i32 { return 0; }",
+            "live borrow",
+        ),
+        (
+            "fn bad() -> Result<i32, i32> { errdefer { var n: i32; const x = n; } return Result.Ok(0); } fn main() -> i32 { return 0; }",
+            "uninitialized",
+        ),
+        (
+            "fn bad() -> void { var x = acquire(); x.id = consume(move x); } fn main() -> i32 { return 0; }",
+            "live borrow",
+        ),
+        (
+            "fn bad() -> void { var x = new Boxed { field: 0, handle: acquire() }; x.field = consume_boxed(move x); } fn main() -> i32 { return 0; }",
+            "live borrow",
+        ),
+        (
+            "fn bad(idx: usize) -> void { var arr = [1, 2]; arr[idx] = mutate_arr(&mut arr); } fn main() -> i32 { return 0; }",
+            "live borrow",
+        ),
+        (
+            "fn bad() -> void { var pair = new Pair { a: 1, b: 2 }; const p = &mut pair; (*p).a = mutate_pair(&mut *p); } fn main() -> i32 { return 0; }",
+            "live borrow",
+        ),
+    ] {
+        let workspace = Workspace::new();
+        let source = workspace.source(&format!("{prefix}{body}"));
+        let emit = Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("emit-c")
+            .arg(source)
+            .arg("-o")
+            .arg(workspace.0.join("bad.c"))
+            .output()
+            .unwrap();
+        let diagnostic = String::from_utf8_lossy(&emit.stderr);
+        assert!(
+            !emit.status.success() && diagnostic.contains(expected),
+            "{body}\nExpected {expected}: {diagnostic}"
+        );
+    }
+}
+
+#[test]
+fn validates_sound_deferred_locals_errdefer_ok_moves_and_assignment_order() {
+    let workspace = Workspace::new();
+    let source = workspace.source(
+        r#"
+resource struct Handle { id: i32 }
+fn release(h: Handle) -> void { unsafe { std.ownership.assume_released(move h); } }
+fn make_ok(id: i32) -> Result<Handle, i32> {
+    const h = new Handle { id: id };
+    errdefer { release(move h); }
+    return Result.Ok(move h);
+}
+struct Pair { a: i32, b: i32 }
+fn bump(value: &mut i32) -> i32 { *value = *value + 5; return *value; }
+fn next_index(idx: &mut usize) -> i32 { *idx = 1; return 30; }
+fn ok_val() -> Result<i32, i32> { return Result.Ok(2); }
+fn assign_try() -> Result<i32, i32> {
+    var x = 0;
+    errdefer { x = 99; }
+    x = try ok_val();
+    return Result.Ok(x);
+}
+fn main() -> i32 {
+    var total = 0;
+    {
+        defer {
+            var local: i32;
+            local = 4;
+            const p = &local;
+            total = total + *p;
+            const h = new Handle { id: 1 };
+            release(move h);
+        }
+    }
+    match make_ok(1) {
+        Result.Ok(h) => { total = total + h.id; release(move h); }
+        Result.Err(_) => { return 100; }
+    }
+    var pair = new Pair { a: 0, b: 0 };
+    pair.a = bump(&mut pair.b);
+    var arr = [0, 0];
+    var idx: usize = 0;
+    arr[idx] = next_index(&mut idx);
+    match assign_try() {
+        Result.Ok(v) => { total = total + v; }
+        Result.Err(_) => { return 101; }
+    }
+    return total + pair.a + arr[1];
+}
+"#,
+    );
+    let build = workspace.build(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run().code(), Some(42));
+}

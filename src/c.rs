@@ -1496,10 +1496,11 @@ impl Emitter<'_> {
                 }
             }
             E::Assign(place, value) => {
+                let value = self.expression(value);
+                let value = self.temporary(place.ty, &value);
                 let target = self.place(place, true);
                 let target =
                     self.temporary_c(&format!("{} *", c_type(place.ty)), &format!("&({target})"));
-                let value = self.expression(value);
                 self.line(&format!("*{target} = {value};"));
                 String::new()
             }

@@ -233,9 +233,6 @@ impl Checker<'_> {
         access: Access,
         offset: usize,
     ) -> Result<()> {
-        if self.validating_deferred {
-            return Ok(());
-        }
         let active = self
             .borrowed
             .iter()
@@ -251,6 +248,11 @@ impl Checker<'_> {
             .chain(self.temporary_loans.iter())
             .chain(self.protected_loans.iter())
         {
+            if self.validating_deferred
+                && self.deferred_loan_start.is_none_or(|start| loan.id < start)
+            {
+                continue;
+            }
             if through
                 .is_some_and(|parent| parent.id == loan.id || parent.ancestors.contains(&loan.id))
             {
@@ -278,7 +280,9 @@ impl Checker<'_> {
                     .binding_by_id(id)
                     .ok_or_else(|| Diagnostic::new(offset, "borrow outlives its local storage"))?;
                 let path = origin.path.as_deref().unwrap_or(&[]);
-                if !self.validating_deferred && !self.flow.contains(id, path) {
+                if (!self.validating_deferred || self.is_deferred_local(id))
+                    && !self.flow.contains(id, path)
+                {
                     return Err(Diagnostic::new(
                         offset,
                         "read or borrow of an uninitialized value or field",
@@ -425,8 +429,9 @@ impl Checker<'_> {
             ));
         }
         self.check_place_read(&place, token.offset)?;
+        let origins = self.place_origins(&place);
         self.check_access(
-            &self.place_origins(&place),
+            &origins,
             place.borrowed.as_ref(),
             Access::Write,
             token.offset,
@@ -440,8 +445,20 @@ impl Checker<'_> {
                 "borrowed assignment requires a plain value; resolve ownership and reference replacement explicitly",
             ));
         }
-        let value = self.expression_with(value, Some(place.expression.ty))?;
+        let protected_depth = self.protected_loans.len();
+        let protected_loan = self.new_loan(origins.clone(), false, Default::default());
+        self.protected_loans.push(protected_loan);
+        let value = self.expression_with(value, Some(place.expression.ty));
+        self.protected_loans.truncate(protected_depth);
+        let value = value?;
         self.require(value.ty, place.expression.ty, token.offset..token.end)?;
+        self.check_place_read(&place, token.offset)?;
+        self.check_access(
+            &origins,
+            place.borrowed.as_ref(),
+            Access::Write,
+            token.offset,
+        )?;
         Ok(Expression {
             ty: Type::Void,
             kind: ExpressionKind::Assign(Box::new(place.expression), Box::new(value)),

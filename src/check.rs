@@ -300,6 +300,8 @@ struct Checker<'a> {
     cleanups: Vec<Vec<cleanup::Deferred<'a>>>,
     in_deferred: bool,
     validating_deferred: bool,
+    deferred_binding_start: Option<usize>,
+    deferred_loan_start: Option<usize>,
     pending_values: Vec<(Type, usize)>,
     unsafe_depth: usize,
     deferred_moves: Vec<ownership::Move>,
@@ -768,6 +770,8 @@ fn check_expanded_collect(
                 cleanups: Vec::new(),
                 in_deferred: false,
                 validating_deferred: false,
+                deferred_binding_start: None,
+                deferred_loan_start: None,
                 pending_values: Vec::new(),
                 unsafe_depth: 0,
                 deferred_moves: Vec::new(),
@@ -2012,8 +2016,10 @@ impl Checker<'_> {
                 // Propagation abandons reference temporaries from the current
                 // expression; the successful payload does not exist on Err.
                 let temporary_loans = std::mem::take(&mut self.temporary_loans);
+                let protected_loans = std::mem::take(&mut self.protected_loans);
                 let cleanup = self.exit_cleanup(0, true)?;
                 self.temporary_loans = temporary_loans;
+                self.protected_loans = protected_loans;
                 self.check_exit_obligations(0)?;
                 self.flow = state;
                 (
@@ -2458,12 +2464,8 @@ impl Checker<'_> {
                 if target_place.borrowed.is_some() {
                     return self.assign_borrowed(target_place, value, &target.token);
                 }
-                self.check_access(
-                    &self.place_origins(&target_place),
-                    None,
-                    borrow::Access::Write,
-                    offset,
-                )?;
+                let origins = self.place_origins(&target_place);
+                self.check_access(&origins, None, borrow::Access::Write, offset)?;
                 let Place {
                     expression: place,
                     binding,
@@ -2491,9 +2493,21 @@ impl Checker<'_> {
                         "cannot assign to a const binding or parameter",
                     ).code("E0302").local(binding.offset, "immutable binding declared here").note("If this value is intended to change, declare a mutable local with var; parameters cannot be reassigned."));
                 }
-                let checked = self.expression_with(value, Some(place.ty))?;
+                if !path.is_empty() || dynamic {
+                    self.check_moved(binding, &path, offset)?;
+                }
+                let protected_depth = self.protected_loans.len();
+                let protected_loan = self.new_loan(origins.clone(), false, Default::default());
+                self.protected_loans.push(protected_loan);
+                let checked = self.expression_with(value, Some(place.ty));
+                self.protected_loans.truncate(protected_depth);
+                let checked = checked?;
                 self.require(checked.ty, place.ty, value.span())
                     .map_err(|e| e.local(binding.type_offset, "binding type established here"))?;
+                if !path.is_empty() || dynamic {
+                    self.check_moved(binding, &path, offset)?;
+                }
+                self.check_access(&origins, None, borrow::Access::Write, offset)?;
                 if self
                     .flow
                     .has_result(binding.id, &path, binding.ty, self.types)
