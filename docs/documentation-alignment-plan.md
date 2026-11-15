@@ -1,6 +1,6 @@
 # Documentation alignment and reorganization plan
 
-Status: active documentation maintenance plan. This document catalogs discrepancies between current compiler behavior and repository documentation, along with a structural plan to keep `README.md` and `docs/` concise and navigable.
+Status: active Phase 2 documentation plan (Phase 1 Sections 1–3 completed; Phase 2 post-modularization alignment active). This document catalogs discrepancies between current compiler behavior and repository documentation, along with a structural plan to keep `README.md` and `docs/` concise and navigable.
 
 ## 1. Bare intrinsic calls in `docs/` that fail with `E0302`
 
@@ -71,3 +71,16 @@ Organize `docs/` so contributors and tools can immediately distinguish current i
 ### Untrack ephemeral benchmark scratch reports
 
 - `benchmarks/reports/` currently tracks over 115 raw SHA-256 JSON run dumps alongside named baselines (`baseline-*.json`). Keep named baselines tracked and ignore transient hash-named scratch reports in `.gitignore`.
+
+## 4. Phase 2 post-modularization alignment and tour split
+
+Phase 1 (Sections 1–3) resolved the bare intrinsic calls, initial `README.md` contradictions, `README.md` decomposition, and archive moves. Follow-up Phase 2 tasks:
+
+1. **Update stale post-modularization paths, restriction notes, and broken research links**:
+   - Update remaining pre-modularization `src/*.rs` and `tests/*.rs` path references in `README.md`, `editors/vscode/README.md`, `docs/source-grammar.md`, `docs/language-server.md`, and `docs/research/windows-build-bottlenecks.md`.
+   - Remove stale restriction notes in `docs/language-tour.md` (`std.comptime.eval` float/primitive support, module-local partial `resource struct` moves, borrow-bearing user aggregates, and non-variant `Result` returns with `errdefer`) and `docs/static-storage.md` (float arithmetic and `std.num.*` primitives in static initializers).
+   - Fix broken relative links in `docs/research/windows-build-bottlenecks.md` (and `benchmarks/*.md` / `benchmarks/README.md` archival instructions) caused by untracked hash-named `benchmarks/reports/*.json` files and moved `src/` paths.
+   - Add explicit completed/archived status banners to `docs/archive/cpp-interop-plan.md` and `docs/archive/wasi-components-plan.md`.
+2. **Split `docs/language-tour.md` and refresh planning status headers**:
+   - Split `docs/language-tour.md` (currently ~766 lines) into `docs/language-tour.md`, `docs/generics-and-comptime.md`, and `docs/memory-and-regions.md` (keeping topical guides under ~400 lines), and trim or split `docs/cli-and-packages.md` if over 400 lines.
+   - Update planning document status headers and links once Phase 2 items are closed.

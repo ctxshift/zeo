@@ -1,6 +1,6 @@
 # Compiler soundness and language consistency plan
 
-Status: active remediation and design plan. This document captures the concrete soundness bugs, semantic edge cases, parser/codegen defects, and language orthogonality gaps identified during architectural review of the compiler in `src/`.
+Status: active Phase 2 remediation plan (Phase 1 Sections 1–4 and 5.1–5.3 implemented; Phase 2 second-pass items and Section 5.4 active). This document captures the concrete soundness bugs, semantic edge cases, parser/codegen defects, and language orthogonality gaps identified during architectural reviews of the compiler in `src/`.
 
 ## 1. Deferred cleanup soundness bypass (`defer` / `errdefer`)
 
@@ -99,4 +99,22 @@ Beyond immediate bug fixes, several hardcoded restrictions create expressiveness
 1. **Local reference rebinding (`src/check.rs:2474-2478`)**: Allow reassigning a `var` binding of reference or view type (`&'a T`, `Slice<'a>`, `Text<'a>`) when the new value's origin set satisfies the binding's lifetime constraints, enabling iterative reference cursor traversal.
 2. **Borrow-bearing user aggregates (`src/aggregate.rs:469-485, 621-642`)**: Replace the hardcoded exemption that allows only built-in `Result<T, E>` to hold `Slice`, `SliceMut`, and `Text` with a general lifetime-parameterized aggregate rule so tuples, `Option<T>`, and lifetime-annotated `struct`/`enum` definitions can carry borrowed views safely.
 3. **Symmetric generic parameters and bounds (`src/syntax.rs:1457-1479`, `src/generics/interfaces.rs`)**: Extend `struct`, `enum`, and `impl` declarations to support interface bounds, `comptime` value parameters, and lifetime parameters on par with `fn`.
-4. **Unifying `Type::Checked` with `Option` / `Result` (`src/check.rs:39`)**: Migrate `std.num.checked_*` and `std.num.exact` from the special-purpose `Type::Checked(Number)` representation to standard `Option<T>` or `Result<T, NumericError>` so checked arithmetic composes with `match` and `try`.
+4. **Unifying `Type::Checked` with `Option` / `Result` (`src/semantic/check/ir.rs`)**: Migrate `std.num.checked_*` and `std.num.exact` from the special-purpose `Type::Checked(Number)` representation to standard `Option<T>` or `Result<T, NumericError>` so checked arithmetic composes with `match` and `try`.
+
+## 6. Phase 2 second-pass soundness, runtime, and checked-arithmetic items
+
+1. **Assignment container and index protection (`src/semantic/check/places.rs`, `src/semantic/check/memory.rs`, `src/semantic/check/borrow.rs`, `src/semantic/check/expressions.rs`)**:
+   - When assigning to `*p = rhs`, `s[i] = rhs`, or `arr[idx] = rhs`, protect both the referent origin and the pointer/slice container binding (`p` / `s`) during `rhs` evaluation, and re-verify target place and index bindings after `rhs` so `rhs` cannot move, release, or rebind `p`, `s`, or bindings read in `idx`.
+2. **Loop `continue` borrow validation and diverging `if` branches (`src/semantic/check/statements.rs`, `src/semantic/check/borrow.rs`)**:
+   - Record `self.borrowed` snapshots at `S::Continue` into the loop frame (`continue_borrowed`) and validate all `continue` borrow snapshots at loop exit after the full loop body's accesses are collected; also account for `continue` borrow snapshots across diverging `if` branches and truncate `break_borrowed` alongside `breaks` when `ignored_breaks` is used.
+3. **Sequential `defer` borrow persistence (`src/semantic/check/cleanup.rs`)**:
+   - Allow `self.borrowed` changes (such as local reference rebinding inside a `defer`) to persist across subsequent deferred cleanups in the same `exit_cleanup` sequence while restoring `self.borrowed` afterward, and save/restore `registration_borrowed` alongside `registration_flow` in `finish_cleanup`.
+4. **Scoped task sibling cancellation (`src/codegen/c/tasks.rs`)**:
+   - Ensure `TaskScope::poll` sets `requested = true` on the cancellation token whenever any polled task `0..N` finishes with `Result.Err` (`tag == 1`), not only when `ready.len() == 1`.
+5. **`dyn` interface methods returning references (`src/semantic/check/dynamic.rs`, `src/semantic/check/expressions.rs`, `src/semantic/check/borrow.rs`)**:
+   - Attach a loan to `ExpressionKind::DynamicCall` when returning a reference or borrow-bearing type (tying the loan origin to the receiver) and handle `ExpressionKind::DynamicCall` in `reference_value`.
+6. **Generic `impl` reference lifetimes and recursive bound checks (`src/frontend/generics/interfaces.rs`, `src/semantic/aggregate/layout.rs`, `src/frontend/generics.rs`)**:
+   - Respect explicit `'static` lifetime requirements on `TypeKind::Reference` in `unify_type_pattern`, include lifetimes in `instantiated_from` equivalence checks, and preserve `instantiate_impls` across recursive calls in `check_type_bounds_with_impls`.
+7. **Float results in `std.comptime.eval` and `Option<T>` unification for checked arithmetic (`src/semantic/check/calls.rs`, `src/semantic/comptime.rs`, `src/semantic/check/ir.rs`, `src/semantic/aggregate/shapes.rs`, `src/codegen/c/`)**:
+   - Support `Type::Float(_)` results in `std.comptime.eval`.
+   - Replace `Type::Checked(Number)` with standard `Option<T>` for `std.num.checked_*` and `std.num.exact` while keeping `std.num.is_valid` and `std.num.value_or` working on `Option<Number>`.
