@@ -1,8 +1,9 @@
 mod index;
 mod interop;
 mod loader;
+mod snapshot;
 mod source;
 
-pub(crate) use loader::{Disk, Input, Snapshot, SourceProvider};
-pub(crate) use source::paired_unit_test;
+pub(crate) use snapshot::{Input, Snapshot};
 pub use source::{CBackends, Project, Source, symbol, visible};
+pub(crate) use source::{Disk, SourceProvider, paired_unit_test};

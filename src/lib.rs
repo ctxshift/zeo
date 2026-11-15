@@ -38,7 +38,7 @@ pub fn manifest_parser_id() -> String {
     config::manifest_parser_id()
 }
 
-struct Scratch(pub(crate) PathBuf);
+pub(crate) struct Scratch(pub(crate) PathBuf);
 
 impl Drop for Scratch {
     fn drop(&mut self) {

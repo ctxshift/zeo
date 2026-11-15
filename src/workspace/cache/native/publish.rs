@@ -1,0 +1,154 @@
+use super::link::LinkedArtifacts;
+use super::objects::{PreparedObjects, integrity_path, verified_digest};
+use super::*;
+use crate::{fingerprint, toolchain::ToolchainContext};
+
+impl<R, O, F> NativeArtifacts<'_, R, O, F>
+where
+    R: Fn(&str),
+    O: Fn(&str, &[(&str, String)]) -> Result<(), String>,
+    F: FnMut(Event),
+{
+    pub(super) fn publish_artifacts(
+        &mut self,
+        prepared: &PreparedObjects<'_>,
+        linked: LinkedArtifacts,
+        toolchain: &Toolchain,
+        context: Option<&ToolchainContext>,
+        output: &Path,
+    ) -> Result<(), String> {
+        let LinkedArtifacts {
+            executable,
+            import_library,
+            captured_link_closure,
+        } = linked;
+        (self.event)(Event::BeforeFinalValidation);
+        // Newly captured compiler dependencies are replayed after native work
+        // before their objects are published. Reused objects were validated
+        // before selection; the link consumes their fixed bytes, not headers.
+        // Tool components and explicit external link inputs are rechecked for
+        // every newly linked candidate below.
+        if let Some(context) = context {
+            if toolchain
+                .validate_closures(context, &prepared.captured_compile_closures)?
+                .into_iter()
+                .any(|identity| identity.is_none())
+            {
+                return Err("C compiler dependencies changed during the build; retry".into());
+            }
+            if !toolchain.validate_context(context)? {
+                return Err("C toolchain inputs changed during the build; retry".into());
+            }
+            if captured_link_closure.as_ref().is_some_and(|closure| {
+                toolchain
+                    .closure_identity(context, closure)
+                    .ok()
+                    .flatten()
+                    .is_none()
+            }) {
+                return Err("native link dependencies changed during the build; retry".into());
+            }
+        }
+        for (path, digest) in &prepared.foreign_inputs {
+            if fingerprint::file(path)? != *digest {
+                return Err("native link inputs changed during the build; retry".into());
+            }
+        }
+        (self.event)(Event::BeforeCachePublication);
+        let mut pending_digests = prepared.pending_digests.clone();
+        let mut published_executable = executable.clone();
+        let mut published_import_library = import_library.clone();
+        for (candidate, destination) in &prepared.pending {
+            let _phase = crate::metrics::phase("cache_publish");
+            let digest = if let Some(digest) = pending_digests.remove(candidate) {
+                digest
+            } else {
+                fingerprint::file(candidate)?
+            };
+            install_cached(candidate, destination, &digest)?;
+            if *candidate == executable {
+                published_executable = destination.clone();
+            }
+            if *candidate == import_library {
+                published_import_library = destination.clone();
+            }
+        }
+        for (path, bytes) in &prepared.pending_closures {
+            publish_cached(path, bytes)?;
+        }
+        (self.event)(Event::CachePublished);
+        // Publish next to the requested output so the final rename stays on the
+        // same filesystem, even when the cache lives on another volume.
+        let output = std::path::absolute(output).map_err(|e| e.to_string())?;
+        (self.event)(Event::BeforeOutputPublication);
+        publish_image(
+            &output,
+            &published_executable,
+            toolchain
+                .import_library()
+                .then_some(published_import_library.as_path()),
+        )?;
+        (self.event)(Event::OutputPublished);
+        Ok(())
+    }
+}
+
+pub(super) fn install_cached(
+    candidate: &Path,
+    destination: &Path,
+    digest: &str,
+) -> Result<(), String> {
+    if !(destination.exists() && verified_digest(destination).as_deref() == Some(digest)) {
+        std::fs::rename(candidate, destination).map_err(|error| {
+            format!(
+                "cannot install cache artifact {}: {error}",
+                destination.display()
+            )
+        })?;
+    }
+    // A crash between the rename and sidecar publication leaves an unusable
+    // cache entry, which the next build detects and replaces.
+    publish_cached(&integrity_path(destination), digest.as_bytes())
+}
+
+fn publish_image(output: &Path, image: &Path, import: Option<&Path>) -> Result<(), String> {
+    let _phase = crate::metrics::phase("final_image_publish");
+    crate::metrics::count("final_image_publications", 1);
+    let bytes = std::fs::read(image).map_err(|e| e.to_string())?;
+    crate::metrics::count("final_image_files", 1);
+    crate::metrics::count("final_image_bytes", bytes.len() as u64);
+    let permissions = std::fs::metadata(image)
+        .map_err(|e| e.to_string())?
+        .permissions();
+    let destination = output.with_extension("lib");
+    let previous = if let Some(import) = import {
+        let previous = match std::fs::read(&destination) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.to_string()),
+        };
+        let import = std::fs::read(import).map_err(|e| e.to_string())?;
+        crate::metrics::count("final_image_files", 1);
+        crate::metrics::count("final_image_bytes", import.len() as u64);
+        publish(&destination, &import)?;
+        previous
+    } else {
+        None
+    };
+    let result = publish_with_permissions(output, &bytes, Some(permissions), Publication::Output);
+    if let Err(error) = &result
+        && import.is_some()
+    {
+        let rollback = if let Some(previous) = previous {
+            publish(&destination, &previous)
+        } else {
+            std::fs::remove_file(&destination).map_err(|e| e.to_string())
+        };
+        if let Err(rollback) = rollback {
+            return Err(format!(
+                "{error}; restoring the previous import library also failed: {rollback}"
+            ));
+        }
+    }
+    result
+}

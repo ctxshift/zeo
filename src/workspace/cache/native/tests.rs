@@ -1,0 +1,205 @@
+use super::objects::{integrity_path, load_closure, verified_digest};
+use super::publish::install_cached;
+use super::*;
+use crate::config::{ArtifactKind, Profile};
+use crate::fingerprint;
+
+#[test]
+fn installs_cache_files_atomically_and_preserves_locked_destinations() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let root = std::env::temp_dir().join(format!(
+        "zeo cache install {} {:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    std::fs::create_dir(&root).unwrap();
+    let _cleanup = crate::Scratch(root.clone());
+    let candidate = root.join("candidate.obj");
+    let destination = root.join("cached.obj");
+    let first = b"first object";
+    let second = b"second object";
+    let first_digest = fingerprint::bytes(first);
+    let second_digest = fingerprint::bytes(second);
+
+    std::fs::write(&candidate, first).unwrap();
+    install_cached(&candidate, &destination, &first_digest).unwrap();
+    assert!(!candidate.exists());
+    assert_eq!(verified_digest(&destination), Some(first_digest.clone()));
+
+    std::fs::write(&candidate, first).unwrap();
+    install_cached(&candidate, &destination, &first_digest).unwrap();
+    assert_eq!(std::fs::read(&destination).unwrap(), first);
+
+    std::fs::write(&destination, b"corrupt").unwrap();
+    std::fs::write(&candidate, second).unwrap();
+    install_cached(&candidate, &destination, &second_digest).unwrap();
+    assert_eq!(verified_digest(&destination), Some(second_digest.clone()));
+
+    std::fs::remove_file(integrity_path(&destination)).unwrap();
+    std::fs::write(&candidate, first).unwrap();
+    install_cached(&candidate, &destination, &first_digest).unwrap();
+    assert_eq!(verified_digest(&destination), Some(first_digest.clone()));
+
+    std::fs::write(&candidate, second).unwrap();
+    let lock = OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&destination)
+        .unwrap();
+    assert!(install_cached(&candidate, &destination, &second_digest).is_err());
+    drop(lock);
+    assert_eq!(std::fs::read(&destination).unwrap(), first);
+    assert_eq!(verified_digest(&destination), Some(first_digest));
+    assert_eq!(std::fs::read(&candidate).unwrap(), second);
+
+    std::fs::remove_file(integrity_path(&destination)).unwrap();
+    std::fs::create_dir(integrity_path(&destination)).unwrap();
+    assert!(install_cached(&candidate, &destination, &second_digest).is_err());
+    assert!(verified_digest(&destination).is_none());
+    std::fs::remove_dir(integrity_path(&destination)).unwrap();
+    std::fs::write(&candidate, first).unwrap();
+    install_cached(&candidate, &destination, &fingerprint::bytes(first)).unwrap();
+    assert_eq!(
+        verified_digest(&destination),
+        Some(fingerprint::bytes(first))
+    );
+}
+
+#[test]
+fn owns_native_reuse_validation_and_publication_outcomes() {
+    let root = std::env::temp_dir().join(format!(
+        "zeo native artifacts {} {:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    std::fs::create_dir(&root).unwrap();
+    let _cleanup = crate::Scratch(root.clone());
+    let cache = Cache::open(&root.join("cache"), false, false).unwrap();
+    let header = cache.root.join("generated/value.h");
+    std::fs::write(&header, "#define VALUE 42\n").unwrap();
+    let unit = c::Unit {
+        threads: false,
+        identity: "/main.zeo".into(),
+        specialization: false,
+        code: "#include \"value.h\"\nint main(void) { return VALUE; }\n".into(),
+        cached_digest: None,
+        floating: false,
+    };
+    let units = [unit];
+    let profile = Profile::named("iteration").unwrap();
+    let output = root.join("program.exe");
+
+    let mut cold = Vec::new();
+    build_with_events(
+        &cache,
+        &units,
+        &output,
+        &profile,
+        ArtifactKind::Executable,
+        &[],
+        &mut |event| cold.push(event),
+    )
+    .unwrap();
+    assert!(cold.contains(&Event::ObjectMiss), "{cold:?}");
+    assert!(cold.contains(&Event::CachePublished), "{cold:?}");
+    assert!(cold.contains(&Event::OutputPublished), "{cold:?}");
+    assert!(
+        std::fs::read_dir(cache.root.join("links"))
+            .unwrap()
+            .any(|entry| entry
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|extension| extension == "exe")),
+        "validated executable is cached"
+    );
+
+    let mut warm = Vec::new();
+    build_with_events(
+        &cache,
+        &units,
+        &output,
+        &profile,
+        ArtifactKind::Executable,
+        &[],
+        &mut |event| warm.push(event),
+    )
+    .unwrap();
+    assert!(warm.contains(&Event::ObjectHit), "{warm:?}");
+    assert!(!warm.contains(&Event::ObjectMiss), "{warm:?}");
+
+    let closure = std::fs::read_dir(cache.root.join("object-closures"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    std::fs::write(&closure, b"{invalid").unwrap();
+    let mut invalid = Vec::new();
+    build_with_events(
+        &cache,
+        &units,
+        &output,
+        &profile,
+        ArtifactKind::Executable,
+        &[],
+        &mut |event| invalid.push(event),
+    )
+    .unwrap();
+    assert!(invalid.contains(&Event::ObjectMiss), "{invalid:?}");
+    assert!(load_closure(&closure).is_some());
+
+    for entry in std::fs::read_dir(cache.root.join("objects")).unwrap() {
+        let path = entry.unwrap().path();
+        std::fs::remove_file(path).unwrap();
+    }
+    let mut mutation = Vec::new();
+    let error = build_with_events(
+        &cache,
+        &units,
+        &output,
+        &profile,
+        ArtifactKind::Executable,
+        &[],
+        &mut |event| {
+            mutation.push(event);
+            if event == Event::BeforeFinalValidation {
+                std::fs::write(&header, "#define VALUE 41\n").unwrap();
+            }
+        },
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("dependencies changed during the build"),
+        "{error}"
+    );
+    assert!(!mutation.contains(&Event::CachePublished), "{mutation:?}");
+
+    let blocked_output = root.join("blocked.exe");
+    std::fs::create_dir(&blocked_output).unwrap();
+    let mut publication = Vec::new();
+    let error = build_with_events(
+        &cache,
+        &units,
+        &blocked_output,
+        &profile,
+        ArtifactKind::Executable,
+        &[],
+        &mut |event| publication.push(event),
+    )
+    .unwrap_err();
+    assert!(
+        publication.contains(&Event::CachePublished),
+        "{publication:?}"
+    );
+    assert!(
+        publication.contains(&Event::BeforeOutputPublication),
+        "{publication:?}"
+    );
+    assert!(
+        !publication.contains(&Event::OutputPublished),
+        "{publication:?}"
+    );
+    assert!(!error.is_empty());
+}

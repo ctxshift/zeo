@@ -1,0 +1,561 @@
+use super::exec::{
+    canonical, identity, link, snapshot_files, source_dependency_paths, validate_files,
+};
+use super::include_scan::{
+    IncludeBinding, IncludeTrace, include_absence_witnesses, lexical_marker_key, literal_includes,
+};
+use super::{
+    CLOSURE_SCHEMA, CONTEXT_SCHEMA, DependencyClosure, PathIdentity, PreprocessorWitness,
+    SearchResolution, Toolchain, ToolchainContext, TreeWrite, recipe, resolve, tree, validate,
+};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+pub(super) fn fake_context(component: &Path, include_roots: Vec<PathBuf>) -> ToolchainContext {
+    ToolchainContext {
+        schema: CONTEXT_SCHEMA.into(),
+        compile_recipe: "compile".into(),
+        link_recipe: "link".into(),
+        archive_recipe: "archive".into(),
+        components: snapshot_files([component.to_owned()]).unwrap(),
+        include_roots: include_roots
+            .into_iter()
+            .map(|root| identity(&root).unwrap())
+            .collect(),
+        library_roots: Vec::new(),
+        environment: BTreeMap::new(),
+    }
+}
+
+pub(super) fn make_closure(
+    recipe: &str,
+    paths: BTreeSet<PathBuf>,
+    roots: &[PathIdentity],
+    source: Option<&Path>,
+    libraries_only: bool,
+) -> Result<DependencyClosure, String> {
+    make_closure_with_trace(recipe, paths, roots, source, libraries_only, None)
+}
+
+pub(super) fn make_closure_with_trace(
+    recipe: &str,
+    paths: BTreeSet<PathBuf>,
+    roots: &[PathIdentity],
+    source: Option<&Path>,
+    libraries_only: bool,
+    trace: Option<&IncludeTrace>,
+) -> Result<DependencyClosure, String> {
+    let files = snapshot_files(paths)?;
+    let mut searches = Vec::new();
+    for selected in &files {
+        if libraries_only
+            && !selected
+                .path
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("lib"))
+        {
+            continue;
+        }
+        let candidates = roots
+            .iter()
+            .filter_map(|root| {
+                selected
+                    .path
+                    .strip_prefix(&root.path)
+                    .or_else(|_| selected.target.strip_prefix(&root.target))
+                    .ok()
+                    .map(Path::to_owned)
+            })
+            .collect::<Vec<_>>();
+        // A dependency reached through an absolute include/input legitimately
+        // need not match search-root precedence. Record a shadowing witness only
+        // where the captured result can be re-derived from the ordered roots.
+        if let Some((relative, resolved)) = candidates.into_iter().find_map(|relative| {
+            resolve(roots, &relative)
+                .ok()
+                .flatten()
+                .and_then(|resolved| {
+                    (resolved.target == selected.target).then_some((relative, resolved))
+                })
+        }) {
+            searches.push(SearchResolution {
+                roots: roots.to_vec(),
+                relative,
+                selected: resolved,
+            });
+        }
+    }
+    let absent = if libraries_only {
+        Vec::new()
+    } else {
+        include_absence_witnesses(
+            &files,
+            roots,
+            source.ok_or("compile closure requires source")?,
+            trace,
+        )?
+    };
+    Ok(DependencyClosure {
+        schema: CLOSURE_SCHEMA.into(),
+        recipe: recipe.into(),
+        files,
+        searches,
+        absent,
+        preprocessor: if libraries_only {
+            None
+        } else {
+            Some(PreprocessorWitness {
+                source: snapshot_files([source
+                    .ok_or("compile closure requires source")?
+                    .to_owned()])?
+                .pop()
+                .unwrap(),
+                digest: String::new(),
+            })
+        },
+    })
+}
+
+fn parse_source_dependencies(
+    context: &ToolchainContext,
+    bytes: &[u8],
+    expected_source: &Path,
+) -> Result<DependencyClosure, String> {
+    let files = source_dependency_paths(bytes, expected_source)?;
+    make_closure_with_trace(
+        &context.compile_recipe,
+        files,
+        &context.include_roots,
+        Some(expected_source),
+        false,
+        None,
+    )
+}
+
+#[test]
+fn closure_tracks_used_content_but_not_unused_files() {
+    let tree = tree("used");
+    let component = tree.write("cl.exe", "compiler");
+    let root = canonical(&tree.0.join("include")).unwrap_or_else(|_| {
+        std::fs::create_dir(tree.0.join("include")).unwrap();
+        canonical(&tree.0.join("include")).unwrap()
+    });
+    let used = canonical(&tree.write("include/used.h", "used-one")).unwrap();
+    let unused = tree.write("include/unused.h", "unused-one");
+    let context = fake_context(&component, vec![root.clone()]);
+    let closure = make_closure(
+        context.compile_identity(),
+        BTreeSet::from([used]),
+        &context.include_roots,
+        Some(&component),
+        false,
+    )
+    .unwrap();
+    let identity = validate(&context, &closure).unwrap().unwrap();
+    std::fs::write(unused, "unused-two").unwrap();
+    assert_eq!(validate(&context, &closure).unwrap().unwrap(), identity);
+    tree.write("include/new-unused-sdk-file.h", "unrelated");
+    assert_eq!(validate(&context, &closure).unwrap().unwrap(), identity);
+}
+
+#[test]
+fn angle_include_does_not_probe_the_includer_directory() {
+    let tree = tree("angle include");
+    let component = tree.write("cl.exe", "compiler");
+    std::fs::create_dir(tree.0.join("include")).unwrap();
+    let root = canonical(&tree.0.join("include")).unwrap();
+    let header = canonical(&tree.write("include/value.h", "#define VALUE 1\n")).unwrap();
+    let source = tree.write("main.c", "#include <value.h>\n");
+    let context = fake_context(&component, vec![root]);
+    let closure = make_closure(
+        context.compile_identity(),
+        BTreeSet::from([header]),
+        &context.include_roots,
+        Some(&source),
+        false,
+    )
+    .unwrap();
+    let before = validate(&context, &closure).unwrap().unwrap();
+    tree.write("value.h", "unused for an angle include");
+    assert_eq!(validate(&context, &closure).unwrap().unwrap(), before);
+}
+
+#[test]
+fn inactive_unresolved_literal_does_not_disable_capture() {
+    let tree = tree("inactive literal");
+    let component = tree.write("cl.exe", "compiler");
+    std::fs::create_dir(tree.0.join("include")).unwrap();
+    let root = canonical(&tree.0.join("include")).unwrap();
+    let header = canonical(&tree.write("include/value.h", "#define VALUE 1\n")).unwrap();
+    let source = tree.write(
+        "main.c",
+        "#if 0\n#include \"missing.h\"\n#endif\n#include <value.h>\n",
+    );
+    let context = fake_context(&component, vec![root]);
+    let includes = literal_includes(&source).unwrap();
+    let active = includes
+        .iter()
+        .find(|include| include.path == Path::new("value.h"))
+        .unwrap();
+    let trace = IncludeTrace {
+        bindings: BTreeMap::from([(
+            (active.marker_origin.clone(), active.marker_line),
+            IncludeBinding {
+                selected: header.clone(),
+                selected_marker: lexical_marker_key(&header).unwrap(),
+                quoted_directories: Vec::new(),
+            },
+        )]),
+        includes,
+    };
+    assert!(
+        make_closure_with_trace(
+            context.compile_identity(),
+            BTreeSet::from([header]),
+            &context.include_roots,
+            Some(&source),
+            false,
+            Some(&trace),
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn unsupported_include_probes_disable_closure_capture() {
+    let tree = tree("unsupported include probe");
+    let macro_include = tree.write("macro.c", "#include HEADER\n");
+    let conditional = tree.write(
+        "conditional.c",
+        "#if __has_include(\"optional.h\")\n#endif\n",
+    );
+    assert!(literal_includes(&macro_include).is_err());
+    assert!(literal_includes(&conditional).is_err());
+}
+
+#[test]
+fn closure_detects_same_size_content_and_new_earlier_candidates() {
+    let tree = tree("resolution");
+    let component = tree.write("cl.exe", "compiler");
+    std::fs::create_dir(tree.0.join("first")).unwrap();
+    std::fs::create_dir(tree.0.join("second")).unwrap();
+    let first = canonical(&tree.0.join("first")).unwrap();
+    let second = canonical(&tree.0.join("second")).unwrap();
+    let used_path = tree.write("second/value.h", "alpha");
+    let used = canonical(&used_path).unwrap();
+    let context = fake_context(&component, vec![first.clone(), second.clone()]);
+    let closure = make_closure(
+        context.compile_identity(),
+        BTreeSet::from([used]),
+        &context.include_roots,
+        Some(&component),
+        false,
+    )
+    .unwrap();
+    let modified = used_path.metadata().unwrap().modified().unwrap();
+    std::fs::write(&used_path, "bravo").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&used_path)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(modified))
+        .unwrap();
+    assert!(validate(&context, &closure).unwrap().is_none());
+
+    let used = canonical(&tree.write("second/value.h", "alpha")).unwrap();
+    let closure = make_closure(
+        context.compile_identity(),
+        BTreeSet::from([used]),
+        &context.include_roots,
+        Some(&component),
+        false,
+    )
+    .unwrap();
+    tree.write("first/value.h", "shadow");
+    assert!(validate(&context, &closure).unwrap().is_none());
+}
+
+#[test]
+fn old_or_corrupt_closure_metadata_never_validates() {
+    let tree = tree("metadata");
+    let component = tree.write("cl.exe", "compiler");
+    let context = fake_context(&component, Vec::new());
+    let mut closure = DependencyClosure {
+        schema: "old-schema".into(),
+        recipe: context.compile_identity().into(),
+        files: Vec::new(),
+        searches: Vec::new(),
+        absent: Vec::new(),
+        preprocessor: None,
+    };
+    assert!(validate(&context, &closure).unwrap().is_none());
+    closure.schema = CLOSURE_SCHEMA.into();
+    assert!(validate(&context, &closure).unwrap().is_none());
+    closure.recipe = "wrong-recipe".into();
+    assert!(validate(&context, &closure).unwrap().is_none());
+    assert!(serde_json::from_slice::<DependencyClosure>(b"{corrupt").is_err());
+}
+
+#[test]
+fn link_closure_tracks_selected_library_only() {
+    let tree = tree("library");
+    let component = tree.write("link.exe", "linker");
+    std::fs::create_dir(tree.0.join("lib")).unwrap();
+    let root = canonical(&tree.0.join("lib")).unwrap();
+    let used_path = tree.write("lib/used.lib", "used-library");
+    let used = canonical(&used_path).unwrap();
+    let unused = tree.write("lib/unused.lib", "unused-library");
+    let mut context = fake_context(&component, Vec::new());
+    context.library_roots = vec![identity(&root).unwrap()];
+    let closure = make_closure(
+        context.link_identity(false),
+        BTreeSet::from([used]),
+        &context.library_roots,
+        None,
+        true,
+    )
+    .unwrap();
+    let identity = validate(&context, &closure).unwrap().unwrap();
+    std::fs::write(unused, "other-library!").unwrap();
+    assert_eq!(validate(&context, &closure).unwrap().unwrap(), identity);
+    std::fs::write(used_path, "newd-library").unwrap();
+    assert!(validate(&context, &closure).unwrap().is_none());
+}
+
+#[test]
+fn second_validation_detects_mid_build_tool_mutation() {
+    let tree = tree("component");
+    let component = tree.write("cl.exe", "old-tool");
+    let context = fake_context(&component, Vec::new());
+    std::fs::write(component, "new-tool").unwrap();
+    assert!(!validate_context_for_test(&context).unwrap());
+}
+
+#[test]
+fn runtime_component_mutation_invalidates_context() {
+    let tree = tree("runtime component");
+    let runtime = tree.write("ucrtbase.dll", "old-runtime");
+    let context = fake_context(&runtime, Vec::new());
+    std::fs::write(runtime, "new-runtime").unwrap();
+    assert!(!validate_context_for_test(&context).unwrap());
+}
+
+#[test]
+fn quoted_include_in_includer_directory_invalidates_resolution() {
+    let tree = tree("nested quoted shadow");
+    let component = tree.write("cl.exe", "compiler");
+    std::fs::create_dir_all(tree.0.join("first/nested")).unwrap();
+    std::fs::create_dir(tree.0.join("second")).unwrap();
+    let first = canonical(&tree.0.join("first")).unwrap();
+    let second = canonical(&tree.0.join("second")).unwrap();
+    let wrapper =
+        canonical(&tree.write("first/nested/wrapper.h", "#include \"value.h\"\n")).unwrap();
+    let value = canonical(&tree.write("second/value.h", "#define VALUE 1\n")).unwrap();
+    let context = fake_context(&component, vec![first.clone(), second.clone()]);
+    let closure = make_closure(
+        context.compile_identity(),
+        BTreeSet::from([wrapper, value]),
+        &context.include_roots,
+        Some(&tree.write("main.c", "#include <nested/wrapper.h>\n")),
+        false,
+    )
+    .unwrap();
+    assert!(validate(&context, &closure).unwrap().is_some());
+
+    tree.write("first/nested/value.h", "#define VALUE 2\n");
+    assert!(validate(&context, &closure).unwrap().is_none());
+}
+
+#[test]
+fn dependency_snapshot_must_predate_artifact_production() {
+    let tree = tree("precompile baseline");
+    let component = tree.write("cl.exe", "compiler");
+    std::fs::create_dir(tree.0.join("include")).unwrap();
+    let root = canonical(&tree.0.join("include")).unwrap();
+    let header = tree.write("include/value.h", "before");
+    let context = fake_context(&component, vec![root]);
+    let closure = make_closure(
+        context.compile_identity(),
+        BTreeSet::from([canonical(&header).unwrap()]),
+        &context.include_roots,
+        Some(&component),
+        false,
+    )
+    .unwrap();
+    std::fs::write(&header, "after!").unwrap();
+    assert!(validate(&context, &closure).unwrap().is_none());
+}
+
+#[test]
+fn linker_capture_rejects_partial_nonempty_reports() {
+    let tree = tree("partial link report");
+    let component = tree.write("link.exe", "linker");
+    std::fs::create_dir(tree.0.join("lib")).unwrap();
+    let explicit = tree.write("main.obj", "object");
+    let implicit = tree.write("lib/one-default.lib", "library");
+    let report = tree.write("inputs.rsp", &format!("\"{}\"\n", implicit.display()));
+    let mut context = fake_context(&component, Vec::new());
+    context.library_roots = vec![identity(&tree.0.join("lib")).unwrap()];
+
+    assert!(link(&context, &report, &[explicit], b"").is_err());
+}
+
+#[test]
+fn complete_link_reports_track_implicit_libraries_and_shadowing() {
+    let tree = tree("complete link report");
+    let component = tree.write("link.exe", "linker");
+    let first = tree.0.join("first");
+    let second = tree.0.join("second");
+    std::fs::create_dir(&first).unwrap();
+    std::fs::create_dir(&second).unwrap();
+    let explicit = tree.write("main.obj", "object");
+    let implicit = tree.write("second/default.lib", "library");
+    let report = tree.write("inputs.rsp", &format!("\"{}\"\n", explicit.display()));
+    let verbose = format!(
+        "Searching libraries\n    Searching {}:\nFinished searching libraries\n",
+        implicit.display()
+    );
+    let mut context = fake_context(&component, Vec::new());
+    context.library_roots = vec![identity(&first).unwrap(), identity(&second).unwrap()];
+    let closure = link(&context, &report, &[explicit], verbose.as_bytes()).unwrap();
+    assert!(
+        !closure.searches.is_empty(),
+        "{:?} {:?}",
+        closure.files,
+        context.library_roots
+    );
+    assert!(validate(&context, &closure).unwrap().is_some());
+    std::fs::write(&implicit, "changed").unwrap();
+    assert!(validate(&context, &closure).unwrap().is_none());
+    std::fs::write(&implicit, "library").unwrap();
+    tree.write("first/default.lib", "shadow");
+    assert!(validate(&context, &closure).unwrap().is_none());
+}
+
+#[test]
+fn source_dependency_includes_field_is_mandatory() {
+    let tree = tree("partial source report");
+    let component = tree.write("cl.exe", "compiler");
+    let source = tree.write("main.c", "int main(void) { return 0; }\n");
+    let context = fake_context(&component, Vec::new());
+    let bytes = serde_json::to_vec(&serde_json::json!({
+        "Version": "1.2",
+        "Data": { "Source": source }
+    }))
+    .unwrap();
+    assert!(parse_source_dependencies(&context, &bytes, &source).is_err());
+    let bytes = serde_json::to_vec(&serde_json::json!({
+        "Version": "1.2",
+        "Data": { "Source": source, "Includes": [] }
+    }))
+    .unwrap();
+    assert!(parse_source_dependencies(&context, &bytes, &source).is_err());
+}
+
+#[cfg(windows)]
+#[test]
+fn supported_context_includes_system_and_allocator_runtime_components() {
+    let toolchain = Toolchain::new(
+        &crate::config::Profile::named("iteration").unwrap(),
+        false,
+        false,
+        crate::config::ArtifactKind::Executable,
+    )
+    .unwrap();
+    let context = toolchain.context().unwrap().unwrap();
+    let names = context
+        .components
+        .iter()
+        .filter_map(|component| component.path.file_name())
+        .map(|name| name.to_string_lossy().to_ascii_lowercase())
+        .collect::<BTreeSet<_>>();
+    assert!(names.contains("ucrtbase.dll"));
+    assert!(names.contains("tbbmalloc.dll"));
+}
+
+#[test]
+fn archive_recipe_includes_linker_component_content() {
+    let tree = tree("archive linker component");
+    let linker = tree.write("link.exe", "linker one");
+    let archive = tree.write("lib.exe", "archive stub");
+    let toolchain = Toolchain::new(
+        &crate::config::Profile::named("iteration").unwrap(),
+        false,
+        false,
+        crate::config::ArtifactKind::StaticLibrary,
+    )
+    .unwrap();
+    let environment = BTreeMap::new();
+    let before_files = snapshot_files([linker.clone(), archive.clone()]).unwrap();
+    let before_refs = before_files.iter().collect::<Vec<_>>();
+    let before = recipe(
+        &toolchain,
+        &environment,
+        "archive",
+        &before_refs,
+        &[],
+        &[],
+        &["/NOLOGO"],
+    );
+    std::fs::write(linker, "linker two").unwrap();
+    let after_files = snapshot_files([archive, tree.0.join("link.exe")]).unwrap();
+    let after_refs = after_files.iter().collect::<Vec<_>>();
+    let after = recipe(
+        &toolchain,
+        &environment,
+        "archive",
+        &after_refs,
+        &[],
+        &[],
+        &["/NOLOGO"],
+    );
+    assert_ne!(before, after);
+}
+
+#[cfg(windows)]
+#[test]
+fn dependency_alias_retarget_invalidates_resolution() {
+    fn junction(target: &Path, link: &Path) {
+        let output = std::process::Command::new("cmd")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    let tree = tree("dependency alias");
+    let component = tree.write("cl.exe", "compiler");
+    let first = tree.0.join("first");
+    let second = tree.0.join("second");
+    std::fs::create_dir(&first).unwrap();
+    std::fs::create_dir(&second).unwrap();
+    std::fs::write(first.join("value.h"), "same bytes").unwrap();
+    std::fs::write(second.join("value.h"), "same bytes").unwrap();
+    let alias = tree.0.join("alias");
+    junction(&first, &alias);
+    let context = fake_context(&component, vec![alias.clone()]);
+    let closure = make_closure(
+        context.compile_identity(),
+        BTreeSet::from([alias.join("value.h")]),
+        &context.include_roots,
+        Some(&component),
+        false,
+    )
+    .unwrap();
+    std::fs::remove_dir(&alias).unwrap();
+    junction(&second, &alias);
+    assert!(validate(&context, &closure).unwrap().is_none());
+}
+
+fn validate_context_for_test(context: &ToolchainContext) -> Result<bool, String> {
+    if context.schema != CONTEXT_SCHEMA {
+        return Ok(false);
+    }
+    validate_files(&context.components)
+}

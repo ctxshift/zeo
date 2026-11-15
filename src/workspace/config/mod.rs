@@ -1,0 +1,382 @@
+#[cfg(test)]
+mod tests;
+mod validate;
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Manifest {
+    #[serde(skip)]
+    pub fingerprint: String,
+    pub manifest_version: u32,
+    pub package: Package,
+    #[serde(default)]
+    pub dependencies: BTreeMap<String, Dependency>,
+    #[serde(default)]
+    pub targets: BTreeMap<String, Target>,
+    #[serde(default)]
+    profiles: BTreeMap<String, ProfileOverrides>,
+    #[serde(default)]
+    pub build_steps: BTreeMap<String, crate::build_steps::Step>,
+    #[serde(default)]
+    pub common_sources: Vec<PathBuf>,
+    #[serde(default)]
+    pub native_sources: Vec<PathBuf>,
+    #[serde(default)]
+    pub wasi_sources: Vec<PathBuf>,
+    #[serde(default)]
+    pub native_assets: BTreeMap<String, NativeAssets>,
+    pub cpp: Option<Cpp>,
+    pub c: Option<CImportSettings>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct CImportSettings {
+    #[serde(default)]
+    pub include_dirs: Vec<PathBuf>,
+    #[serde(default)]
+    pub defines: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Cpp {
+    #[serde(default)]
+    pub include_dirs: Vec<PathBuf>,
+    #[serde(default)]
+    pub sources: Vec<PathBuf>,
+    #[serde(default)]
+    pub defines: BTreeMap<String, String>,
+    #[serde(default = "default_cpp_standard")]
+    pub language_standard: String,
+}
+
+fn default_cpp_standard() -> String {
+    "c++17".into()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct NativeAssets {
+    pub link_inputs: Vec<PathBuf>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Dependency {
+    pub path: Option<PathBuf>,
+    pub registry: Option<String>,
+    pub package: Option<String>,
+    pub version: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Package {
+    pub name: String,
+    pub version: String,
+    pub source_root: PathBuf,
+    pub minimum_compiler_version: Option<String>,
+    pub namespace: Option<String>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Target {
+    pub kind: ArtifactKind,
+    pub root_module: String,
+    pub platform: Option<Platform>,
+    pub world: Option<String>,
+    #[serde(default)]
+    pub wit_bindings: WitBindings,
+    #[serde(default)]
+    pub integration_test: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum WitBindings {
+    #[default]
+    Zeo,
+    Native,
+}
+
+impl Target {
+    pub fn effective_platform(&self) -> Platform {
+        self.platform
+            .unwrap_or(if self.kind == ArtifactKind::Component {
+                Platform::Wasm32Wasip3
+            } else {
+                Platform::Host
+            })
+    }
+
+    pub fn is_integration_test(&self, name: &str) -> bool {
+        self.integration_test || name.starts_with("test_")
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Platform {
+    #[default]
+    Host,
+    Wasm32Wasip3,
+}
+
+impl Platform {
+    pub fn requires_package_c_backend(self) -> bool {
+        matches!(self, Self::Wasm32Wasip3)
+    }
+
+    pub fn parse(text: &str) -> Result<Self, String> {
+        match text {
+            "host" => Ok(Self::Host),
+            "wasm32-wasip3" => Ok(Self::Wasm32Wasip3),
+            _ => Err(format!(
+                "unsupported platform '{text}'; expected host or wasm32-wasip3"
+            )),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum ArtifactKind {
+    #[default]
+    Executable,
+    StaticLibrary,
+    SharedLibrary,
+    Component,
+}
+
+impl ArtifactKind {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        match text {
+            "executable" => Ok(Self::Executable),
+            "static-library" => Ok(Self::StaticLibrary),
+            "shared-library" => Ok(Self::SharedLibrary),
+            "component" => Ok(Self::Component),
+            _ => Err(format!(
+                "unsupported target kind '{text}'; expected executable, static-library, shared-library, or component"
+            )),
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Executable => {
+                if cfg!(windows) {
+                    "exe"
+                } else {
+                    "bin"
+                }
+            }
+            Self::StaticLibrary => {
+                if cfg!(windows) {
+                    "lib"
+                } else {
+                    "a"
+                }
+            }
+            Self::SharedLibrary => {
+                if cfg!(windows) {
+                    "dll"
+                } else {
+                    "so"
+                }
+            }
+            Self::Component => "wasm",
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct ProfileOverrides {
+    optimization: Option<String>,
+    debug_info: Option<bool>,
+    cross_unit_inlining: Option<String>,
+    lto: Option<String>,
+    runtime_checks: Option<bool>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct Profile {
+    pub name: String,
+    pub optimized: bool,
+    pub debug_info: bool,
+    pub lto: bool,
+    pub runtime_checks: bool,
+}
+
+impl Profile {
+    pub fn named(name: &str) -> Result<Self, String> {
+        if !matches!(name, "debug" | "iteration" | "shipping") {
+            return Err(format!(
+                "unknown profile '{name}'; expected debug, iteration or shipping"
+            ));
+        }
+        Ok(Self {
+            name: name.into(),
+            optimized: name != "debug",
+            debug_info: name != "shipping",
+            lto: name == "shipping",
+            runtime_checks: true,
+        })
+    }
+}
+
+impl Manifest {
+    pub fn target_c_sources(&self, platform: Platform) -> impl Iterator<Item = &PathBuf> {
+        let selected = match platform {
+            Platform::Host => &self.native_sources,
+            Platform::Wasm32Wasip3 => &self.wasi_sources,
+        };
+        self.common_sources.iter().chain(selected)
+    }
+
+    pub fn has_c_backend(&self, platform: Platform) -> bool {
+        self.target_c_sources(platform).next().is_some()
+    }
+
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut manifest: Self = toml::from_str(&text).map_err(|e| {
+            let mut report = crate::syntax::Diagnostic::new(
+                e.span().map_or(0, |s| s.start),
+                e.message(),
+            )
+            .render(path, &text);
+            if e.message().contains("unknown field") {
+                report.push_str("\nCheck the field spelling. If this manifest uses a newer Zeo feature, this compiler binary may be stale even when its version matches. Run `zeo --build-info` to identify it, then rebuild or reinstall Zeo and the VS Code extension.");
+            }
+            report
+        })?;
+        manifest
+            .validate()
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        manifest.fingerprint = crate::fingerprint::bytes(text.as_bytes());
+        Ok(manifest)
+    }
+
+    pub fn profile(&self, name: &str) -> Result<Profile, String> {
+        let mut profile = Profile::named(name)?;
+        if let Some(options) = self.profiles.get(name) {
+            let expected = match name {
+                "debug" => "none",
+                "iteration" => "speed",
+                _ => "maximum",
+            };
+            if options
+                .optimization
+                .as_deref()
+                .is_some_and(|o| o != expected)
+            {
+                return Err(format!(
+                    "profile '{name}' requires optimization = '{expected}'"
+                ));
+            }
+            let boundary = if name == "shipping" {
+                "allowed"
+            } else {
+                "explicit"
+            };
+            if options
+                .cross_unit_inlining
+                .as_deref()
+                .is_some_and(|o| o != boundary)
+            {
+                return Err(format!(
+                    "profile '{name}' requires cross-unit-inlining = '{boundary}'"
+                ));
+            }
+            if let Some(lto) = &options.lto {
+                profile.lto = match lto.as_str() {
+                    "off" => false,
+                    "auto" if name == "shipping" => true,
+                    _ => {
+                        return Err(format!(
+                            "profile '{name}': lto must be 'off'; shipping also supports 'auto'"
+                        ));
+                    }
+                };
+            }
+            if let Some(debug) = options.debug_info {
+                profile.debug_info = debug;
+            }
+            if let Some(checks) = options.runtime_checks {
+                profile.runtime_checks = checks;
+            }
+        }
+        Ok(profile)
+    }
+
+    pub fn target(&self, name: Option<&str>) -> Result<&Target, String> {
+        if let Some(name) = name {
+            self.targets
+                .get(name)
+                .ok_or_else(|| format!("unknown target '{name}'"))
+        } else if self.targets.len() == 1 {
+            Ok(self.targets.values().next().unwrap())
+        } else {
+            Err("select a manifest target with --target NAME".into())
+        }
+    }
+}
+
+pub(crate) fn command_world_version(world: &str) -> Option<&str> {
+    match world {
+        "wasi:cli/command@0.3.0" => Some("0.3.0"),
+        "wasi:cli/command@0.3.1" => Some("0.3.1"),
+        _ => None,
+    }
+}
+
+pub(crate) fn manifest_parser_id() -> String {
+    let mut bytes =
+        Vec::with_capacity(include_bytes!("mod.rs").len() + include_bytes!("validate.rs").len());
+    bytes.extend_from_slice(include_bytes!("mod.rs"));
+    bytes.extend_from_slice(include_bytes!("validate.rs"));
+    crate::fingerprint::bytes(&bytes)[..12].to_owned()
+}
+
+pub(crate) fn version_numbers(version: &str) -> Option<[u64; 3]> {
+    let parts: Vec<_> = version.split('.').collect();
+    if parts.len() != 3
+        || parts.iter().any(|part| {
+            part.is_empty()
+                || !part.bytes().all(|b| b.is_ascii_digit())
+                || (part.len() > 1 && part.starts_with('0'))
+        })
+    {
+        return None;
+    }
+    Some([
+        parts[0].parse().ok()?,
+        parts[1].parse().ok()?,
+        parts[2].parse().ok()?,
+    ])
+}
+
+pub fn module_path(module: &str) -> Result<PathBuf, String> {
+    if module.is_empty() {
+        return Ok(PathBuf::new());
+    }
+    if module.split('.').any(|part| {
+        part.is_empty()
+            || !part
+                .bytes()
+                .enumerate()
+                .all(|(i, b)| b == b'_' || b.is_ascii_alphabetic() || (i > 0 && b.is_ascii_digit()))
+    }) {
+        return Err(format!(
+            "invalid root-module '{module}'; expected dotted identifiers"
+        ));
+    }
+    Ok(PathBuf::from(module.replace('.', "/")))
+}

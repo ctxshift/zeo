@@ -1,0 +1,163 @@
+mod link;
+mod objects;
+mod publish;
+#[cfg(all(test, windows))]
+mod tests;
+
+use super::*;
+use crate::toolchain::Toolchain;
+
+pub(super) struct Build<'a> {
+    pub(super) root: &'a Path,
+    pub(super) units: &'a [c::Unit],
+    pub(super) output: &'a Path,
+    pub(super) profile: &'a crate::config::Profile,
+    pub(super) kind: crate::config::ArtifactKind,
+    pub(super) link_inputs: &'a [PathBuf],
+    pub(super) cpp_linker: bool,
+}
+
+pub(super) fn build<R, O>(
+    intent: Build<'_>,
+    report: R,
+    observe: O,
+    regenerate: &dyn Fn(&str) -> Result<String, String>,
+) -> Result<(), String>
+where
+    R: Fn(&str),
+    O: Fn(&str, &[(&str, String)]) -> Result<(), String>,
+{
+    NativeArtifacts {
+        root: intent.root,
+        report,
+        observe,
+        regenerate,
+        event: &mut |_| {},
+    }
+    .build(
+        intent.units,
+        intent.output,
+        intent.profile,
+        intent.kind,
+        intent.link_inputs,
+        intent.cpp_linker,
+    )
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Event {
+    ObjectHit,
+    ObjectMiss,
+    BeforeFinalValidation,
+    BeforeCachePublication,
+    CachePublished,
+    BeforeOutputPublication,
+    OutputPublished,
+}
+
+struct NativeArtifacts<'a, R, O, F> {
+    root: &'a Path,
+    report: R,
+    observe: O,
+    regenerate: &'a dyn Fn(&str) -> Result<String, String>,
+    event: &'a mut F,
+}
+
+impl<R, O, F> NativeArtifacts<'_, R, O, F>
+where
+    R: Fn(&str),
+    O: Fn(&str, &[(&str, String)]) -> Result<(), String>,
+    F: FnMut(Event),
+{
+    fn report(&self, message: impl AsRef<str>) {
+        (self.report)(message.as_ref());
+    }
+
+    fn observe(&self, item: &str, inputs: &[(&str, String)]) -> Result<(), String> {
+        (self.observe)(item, inputs)
+    }
+
+    fn build(
+        &mut self,
+        units: &[c::Unit],
+        output: &Path,
+        profile: &crate::config::Profile,
+        kind: crate::config::ArtifactKind,
+        link_inputs: &[PathBuf],
+        cpp_linker: bool,
+    ) -> Result<(), String> {
+        self.report(format!(
+            "profile: {}; optimization={}, debug-info={}, cross-unit={}, lto={}, runtime-checks={}",
+            profile.name,
+            if profile.optimized { "enabled" } else { "none" },
+            profile.debug_info,
+            if profile.lto { "allowed" } else { "explicit" },
+            profile.lto,
+            if profile.runtime_checks { "on" } else { "off" }
+        ));
+        let profile_input = serde_json::to_string(profile).map_err(|e| e.to_string())?;
+        let toolchain = Toolchain::new(
+            profile,
+            units.iter().any(|unit| unit.floating),
+            units.iter().any(|unit| unit.threads),
+            kind,
+        )?
+        .with_cpp_linker(cpp_linker)
+        .with_aggressive_inlining(units.iter().any(|unit| unit.specialization || unit.threads));
+        let debug_location = if profile.debug_info {
+            self.root.to_string_lossy().into_owned()
+        } else {
+            String::new()
+        };
+        let context = toolchain.context()?;
+        if context.is_none() {
+            self.report("toolchain: native reuse disabled; toolchain closure is not validated for this driver/environment");
+        }
+        let scratch = self.root.join(format!("work-{}", std::process::id()));
+        std::fs::create_dir(&scratch).map_err(|e| e.to_string())?;
+        let scratch = crate::Scratch(scratch);
+        let mut prepared = self.prepare_objects(
+            units,
+            &toolchain,
+            context.as_ref(),
+            &scratch.0,
+            profile,
+            &profile_input,
+            kind,
+            &debug_location,
+        )?;
+        let linked = self.link_artifacts(
+            &mut prepared,
+            &toolchain,
+            context.as_ref(),
+            &scratch.0,
+            output,
+            profile,
+            &profile_input,
+            kind,
+            link_inputs,
+            &debug_location,
+        )?;
+        self.publish_artifacts(&prepared, linked, &toolchain, context.as_ref(), output)
+    }
+}
+
+#[cfg(all(test, windows))]
+fn build_with_events<F: FnMut(Event)>(
+    cache: &Cache,
+    units: &[c::Unit],
+    output: &Path,
+    profile: &crate::config::Profile,
+    kind: crate::config::ArtifactKind,
+    link_inputs: &[PathBuf],
+    event: &mut F,
+) -> Result<(), String> {
+    NativeArtifacts {
+        root: &cache.root,
+        report: |_: &str| {},
+        observe: |item: &str, inputs: &[(&str, String)]| cache.observe(item, inputs),
+        regenerate: &|_| Err("unexpected C regeneration".into()),
+        event,
+    }
+    .build(units, output, profile, kind, link_inputs, false)
+}

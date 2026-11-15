@@ -4,6 +4,34 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+pub(crate) trait SourceProvider {
+    fn read(&self, path: &Path) -> std::io::Result<String>;
+    fn files(&self, directory: &Path) -> std::io::Result<Vec<PathBuf>>;
+    fn is_dir(&self, path: &Path) -> bool;
+}
+
+pub(crate) struct Disk;
+
+impl SourceProvider for Disk {
+    fn read(&self, path: &Path) -> std::io::Result<String> {
+        std::fs::read_to_string(path)
+    }
+    fn files(&self, directory: &Path) -> std::io::Result<Vec<PathBuf>> {
+        std::fs::read_dir(directory)?
+            .map(|entry| entry.map(|entry| entry.path()))
+            .collect::<std::io::Result<Vec<_>>>()
+            .map(|paths| {
+                paths
+                    .into_iter()
+                    .filter(|path| path.is_file() && path.extension().is_some_and(|e| e == "zeo"))
+                    .collect()
+            })
+    }
+    fn is_dir(&self, path: &Path) -> bool {
+        path.is_dir()
+    }
+}
+
 #[derive(Clone)]
 pub struct Source {
     pub editable: bool,
@@ -43,7 +71,7 @@ pub struct Project {
     pub modules: BTreeMap<String, Vec<usize>>,
     pub cpp_bindings: Vec<crate::cpp_import::Binding>,
     pub(crate) cpp_origins: BTreeMap<(usize, String), crate::cpp_import::Location>,
-    pub(super) proofs: Vec<super::loader::ModuleProof>,
+    pub(super) proofs: Vec<super::snapshot::ModuleProof>,
 }
 
 impl Source {
@@ -189,7 +217,7 @@ pub(super) fn package_namespace_imports(
     source: &str,
     graph: Option<&crate::packages::Graph>,
     package: &str,
-    provider: &dyn super::loader::SourceProvider,
+    provider: &dyn SourceProvider,
 ) -> Vec<syntax::Import> {
     let Some(graph) = graph else {
         return Vec::new();
