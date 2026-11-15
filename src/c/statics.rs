@@ -40,11 +40,7 @@ impl Emitter<'_> {
                 let Type::Float(format) = expression.ty else {
                     unreachable!()
                 };
-                if format.bits() == 32 {
-                    format!("{:e}f", f32::from_bits(*bits as u32))
-                } else {
-                    format!("{:e}", f64::from_bits(*bits))
-                }
+                static_float_literal(format, *bits)
             }
             E::Interior(_, args) => format!("{{ {} }}", self.static_initial(&args[0])),
             E::Aggregate(fields) => {
@@ -90,5 +86,45 @@ impl Emitter<'_> {
             ),
             _ => unreachable!("static initializers finish during comptime"),
         }
+    }
+}
+
+fn static_float_literal(format: crate::arithmetic::float::Format, bits: u64) -> String {
+    let frac_bits = format.fraction_bits();
+    let bias = format.exponent_bias() as i32;
+    let total_bits = format.bits();
+    let sign = if (bits >> (total_bits - 1)) != 0 {
+        "-"
+    } else {
+        ""
+    };
+    let exp_mask = (1_u64 << (total_bits - 1 - frac_bits)) - 1;
+    let exp = ((bits >> frac_bits) & exp_mask) as i32;
+    let frac = bits & ((1_u64 << frac_bits) - 1);
+    let suffix = if total_bits == 32 { "f" } else { "" };
+    if exp == exp_mask as i32 {
+        if frac == 0 {
+            return format!("{sign}INFINITY");
+        }
+        return if sign.is_empty() {
+            "NAN".into()
+        } else {
+            "(-NAN)".into()
+        };
+    }
+    if exp == 0 && frac == 0 {
+        return format!("{sign}0x0p+0{suffix}");
+    }
+    // Format fraction bits as nibbles: f32 needs 6 hex digits (23 bits << 1),
+    // f64 needs 13 hex digits (52 bits exact).
+    let hex = if total_bits == 32 {
+        format!("{:06x}", frac << 1)
+    } else {
+        format!("{frac:013x}")
+    };
+    if exp == 0 {
+        format!("{sign}0x0.{hex}p{}{suffix}", 1 - bias)
+    } else {
+        format!("{sign}0x1.{hex}p{:+}{suffix}", exp - bias)
     }
 }

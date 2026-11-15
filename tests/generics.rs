@@ -1089,8 +1089,20 @@ fn rejects_invalid_comptime_arithmetic_and_runtime_effects() {
             "undeclared comptime input",
         ),
         (
-            "fn native() -> i32 { return std.num.wrapping_add(41, 1); } fn main() -> i32 { return std.comptime.eval(native()); }",
+            "fn non_scalar() -> i32 { var pair = (41, 1); return pair.0 + pair.1; } fn main() -> i32 { return std.comptime.eval(non_scalar()); }",
             "not eligible",
+        ),
+        (
+            "fn main() -> i32 { return std.comptime.eval(std.num.wrapping_div(1, 0)); }",
+            "division by zero",
+        ),
+        (
+            "fn bad_shift(x: u8) -> u8 { return std.num.wrapping_shl(x, 8); } fn main() -> i32 { const x = std.comptime.eval(bad_shift(1)); return 0; }",
+            "shift count",
+        ),
+        (
+            "fn bad_conv(v: i32) -> u8 { return std.num.assert_exact(u8, v); } fn main() -> i32 { const x = std.comptime.eval(bad_conv(-1)); return 0; }",
+            "conversion failed",
         ),
     ] {
         let workspace = Workspace::new();
@@ -1561,6 +1573,126 @@ fn runs_the_combined_generics_and_comptime_example() {
     );
     assert_eq!(
         Command::new(workspace.0.join("shipping.exe"))
+            .status()
+            .unwrap()
+            .code(),
+        Some(42)
+    );
+}
+
+#[test]
+fn parses_nested_generic_angle_closers() {
+    let workspace = Workspace::new();
+    let output = workspace.compile(
+        r#"
+struct Wrap<T> { value: T }
+enum Maybe<T> { None, Some(T) }
+fn id<T>(value: T) -> T { return move value; }
+fn peel(value: Maybe<Maybe<i32>>) -> i32 {
+    match value {
+        Maybe.Some(inner) => {
+            match inner {
+                Maybe.Some(n) => { return n; }
+                Maybe.None => { return 0; }
+            }
+        }
+        Maybe.None => { return 0; }
+    }
+}
+fn main() -> i32 {
+    const deep: Wrap<Wrap<Wrap<Wrap<i32>>>> = new Wrap<Wrap<Wrap<Wrap<i32>>>> {
+        value: new Wrap<Wrap<Wrap<i32>>> {
+            value: new Wrap<Wrap<i32>> {
+                value: new Wrap<i32> { value: 20 },
+            },
+        },
+    };
+    const nested: Result<Maybe<Maybe<i32>>, Maybe<i32>> =
+        Result.Ok(id::<Maybe<Maybe<i32>>>(Maybe.Some(Maybe.Some(22))));
+    match nested {
+        Result.Ok(value) => { return deep.value.value.value.value + peel(value); }
+        Result.Err(_) => { return 1; }
+    }
+}
+"#,
+        "build",
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        Command::new(workspace.0.join("out.exe"))
+            .status()
+            .unwrap()
+            .code(),
+        Some(42)
+    );
+}
+
+#[test]
+fn evaluates_deterministic_numeric_primitives_in_comptime() {
+    let workspace = Workspace::new();
+    let output = workspace.compile(
+        r#"
+fn num_ops(a: u8, b: i8) -> i32 {
+    var zero_u8: u8 = 0;
+    var ten_u8: u8 = 10;
+    var one_i32: i32 = 1;
+    var neg_one_i32: i32 = -1;
+    var twelve_i32: i32 = 12;
+    var s16: i16 = 258;
+    var w1 = std.num.wrapping_add(a, 1);
+    var w2 = std.num.wrapping_sub(zero_u8, 1);
+    var w3 = std.num.wrapping_div(b, -1);
+    var s1 = std.num.saturating_add(a, 10);
+    var s2 = std.num.saturating_sub(zero_u8, 5);
+    var s3 = std.num.saturating_neg(b);
+    var c1 = std.num.checked_add(a, 1);
+    var c2 = std.num.checked_mul(ten_u8, 20);
+    var c3 = std.num.checked_div(one_i32, 0);
+    if std.num.is_ok(c1) || !std.num.is_ok(c2) || std.num.is_ok(c3) {
+        return 1;
+    }
+    var ok_sum = std.num.value_or(c2, 0);
+    var bad_sum = std.num.value_or(c1, 7);
+    var t1 = std.num.truncate(u8, s16);
+    var e1 = std.num.exact(u8, neg_one_i32);
+    var e2 = std.num.exact(u8, twelve_i32);
+    if std.num.is_ok(e1) || !std.num.is_ok(e2) {
+        return 2;
+    }
+    var e2_val = std.num.value_or(e2, 0);
+    var neg_zero: f64 = -0.0;
+    if !std.num.signbit(neg_zero) || std.num.is_nan(neg_zero) || std.num.is_inf(neg_zero) {
+        return 3;
+    }
+    var f_round: f64 = 3.75;
+    var r1 = std.num.value_or(std.num.round(i32, f_round, std.num.toward_zero), 0);
+    var fma_val = std.num.fma(2.0, 3.0, 4.0);
+    var fma_int = std.num.value_or(std.num.exact(i32, fma_val), 0);
+    if w1 != 0 || w2 != 255 || w3 != -128 || s1 != 255 || s2 != 0 || s3 != 127 {
+        return 4;
+    }
+    if ok_sum != 200 || bad_sum != 7 || t1 != 2 || e2_val != 12 || r1 != 3 || fma_int != 10 {
+        return 5;
+    }
+    return 42;
+}
+fn main() -> i32 {
+    return std.comptime.eval(num_ops(255, -128));
+}
+"#,
+        "build",
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        Command::new(workspace.0.join("out.exe"))
             .status()
             .unwrap()
             .code(),

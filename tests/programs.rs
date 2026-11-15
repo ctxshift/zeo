@@ -5456,3 +5456,58 @@ fn rejects_incomplete_composite_resource_release_and_split_errdefer_return() {
         "{diagnostic}"
     );
 }
+
+#[test]
+fn preserves_exact_ieee_bits_in_static_float_initializers() {
+    let workspace = Workspace::new();
+    let source = workspace.source(
+        r#"
+struct StaticFloats {
+    neg_zero32: f32,
+    neg_zero64: f64,
+    subnormal32: f32,
+    subnormal64: f64,
+    exact64: f64,
+}
+static FLOATS: StaticFloats = new StaticFloats {
+    neg_zero32: -0.0,
+    neg_zero64: -0.0,
+    subnormal32: std.num.from_bits(f32, 0x0000_0001),
+    subnormal64: std.num.from_bits(f64, 0x0000_0000_0000_0001),
+    exact64: std.num.from_bits(f64, 0x3ff0_0000_0000_0001),
+};
+fn main() -> i32 {
+    if std.num.to_bits(FLOATS.neg_zero32) != 0x8000_0000 { return 1; }
+    if std.num.to_bits(FLOATS.neg_zero64) != 0x8000_0000_0000_0000 { return 2; }
+    if std.num.to_bits(FLOATS.subnormal32) != 0x0000_0001 { return 3; }
+    if std.num.to_bits(FLOATS.subnormal64) != 0x0000_0000_0000_0001 { return 4; }
+    if std.num.to_bits(FLOATS.exact64) != 0x3ff0_0000_0000_0001 { return 5; }
+    return 0;
+}
+"#,
+    );
+    let emit = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        .arg("emit-c")
+        .arg(&source)
+        .arg("-o")
+        .arg(workspace.0.join("out.c"))
+        .output()
+        .unwrap();
+    assert!(
+        emit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&emit.stderr)
+    );
+    let c_code = std::fs::read_to_string(workspace.0.join("out.c")).unwrap();
+    assert!(
+        c_code.contains("-0x0p+0f") && c_code.contains("-0x0p+0"),
+        "expected bit-preserving hex floats in C:\n{c_code}"
+    );
+    let build = workspace.build(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run().code(), Some(0));
+}

@@ -1355,8 +1355,8 @@ impl Parser {
                     }
                     generics.push(GenericParameter::Type(name, bounds));
                 }
-                if self.at(">") {
-                    self.take();
+                if self.at_angle_close() {
+                    self.expect_angle_close()?;
                     break;
                 }
                 self.expect(",")?;
@@ -1469,12 +1469,12 @@ impl Parser {
                 ));
             }
             parameters.push(parameter);
-            if self.at(">") {
+            if self.at_angle_close() {
                 break;
             }
             self.expect(",")?;
         }
-        self.expect(">")?;
+        self.expect_angle_close()?;
         Ok(parameters)
     }
 
@@ -1549,17 +1549,12 @@ impl Parser {
                 let mut arguments = Vec::new();
                 loop {
                     arguments.push(self.type_expr()?);
-                    if self.at(">") || self.at(">>") {
+                    if self.at_angle_close() {
                         break;
                     }
                     self.expect(",")?;
                 }
-                if self.at(">>") {
-                    self.tokens[self.index].text = ">".into();
-                    self.tokens[self.index].offset += 1;
-                } else {
-                    self.expect(">")?;
-                }
+                self.expect_angle_close()?;
                 TypeKind::Applied(arguments)
             } else {
                 TypeKind::Name
@@ -1587,6 +1582,23 @@ impl Parser {
     }
     fn at(&self, text: &str) -> bool {
         self.tokens[self.index].text == text
+    }
+
+    fn at_angle_close(&self) -> bool {
+        self.at(">") || self.at(">>")
+    }
+
+    fn expect_angle_close(&mut self) -> Result<Token> {
+        if self.at(">>") {
+            let mut token = self.tokens[self.index].clone();
+            token.text = ">".into();
+            token.end = token.offset + 1;
+            self.tokens[self.index].text = ">".into();
+            self.tokens[self.index].offset += 1;
+            Ok(token)
+        } else {
+            self.expect(">")
+        }
     }
 
     fn take(&mut self) -> Token {
@@ -2106,8 +2118,8 @@ impl Parser {
                     } else {
                         GenericArgument::Type(self.type_expr()?)
                     });
-                    if self.at(">") {
-                        self.take();
+                    if self.at_angle_close() {
+                        self.expect_angle_close()?;
                         break;
                     }
                     self.expect(",")?;
