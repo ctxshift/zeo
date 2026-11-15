@@ -71,6 +71,19 @@ impl Checker<'_> {
         }
         let place = self.place(&receiver)?;
         self.check_place_read(&place, receiver.token.offset)?;
+        if let Some(view_loan) = self.reference_origin(&place.expression) {
+            let access = if method.mutable {
+                borrow::Access::Write
+            } else {
+                borrow::Access::Read
+            };
+            self.check_access(
+                &view_loan.origins,
+                Some(&view_loan),
+                access,
+                receiver.token.offset,
+            )?;
+        }
         let storage_loan = self.new_loan(self.place_origins(&place), false, Default::default());
         self.temporary_loans.push(storage_loan);
         let view = place.expression;
@@ -83,14 +96,15 @@ impl Checker<'_> {
             self.require(value.ty, *ty, argument.span())?;
             checked.push(value);
         }
-        Ok(Some(Expression {
+        let call = Expression {
             ty: method.result,
             kind: ExpressionKind::DynamicCall {
                 view: Box::new(view),
                 slot,
                 arguments: checked,
             },
-        }))
+        };
+        Ok(Some(self.reference_value(call)?))
     }
 }
 

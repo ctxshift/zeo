@@ -179,6 +179,21 @@ impl Checker<'_> {
                     || self.types.owns_resources(expression.ty);
                 self.new_loan(origins.into_iter().collect(), mutable, ancestors)
             }
+            ExpressionKind::DynamicCall { view, .. } => {
+                let mut origins = BTreeSet::new();
+                let mut ancestors = BTreeSet::new();
+                if let Some(loan) = self.reference_origin(view) {
+                    origins.extend(loan.origins.into_iter().map(|mut origin| {
+                        origin.opaque = true;
+                        origin
+                    }));
+                    ancestors.insert(loan.id);
+                    ancestors.extend(loan.ancestors);
+                }
+                let mutable = self.types.exclusive_reference(expression.ty)
+                    || self.types.owns_resources(expression.ty);
+                self.new_loan(origins.into_iter().collect(), mutable, ancestors)
+            }
             ExpressionKind::Aggregate(values) => {
                 let loans = values
                     .iter()

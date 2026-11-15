@@ -1907,6 +1907,14 @@ fn rejects_unsatisfied_type_and_impl_generic_constraints() {
             "interface Show { fn show(value: &Self) -> i32; } impl Show for i32 { fn show(value: &Self) -> i32 { return *value; } } struct Box<T> { item: T } impl<T> Show for Box<T> { fn show(value: &Self) -> i32 { return 1; } } impl Show for Box<i32> { fn show(value: &Self) -> i32 { return 2; } } fn main() -> i32 { const b = new Box<i32> { item: 3 }; return (&b).show(); }",
             "overlapping interface implementation",
         ),
+        (
+            "interface StaticOnly { fn tag(value: Self) -> i32; } impl<T> StaticOnly for &'static T { fn tag(value: Self) -> i32 { return 1; } } fn need<U: StaticOnly>(x: U) -> i32 { return U.tag(move x); } static V: i32 = 42; fn ok() -> i32 { const s: &'static i32 = &V; return need::<&'static i32>(s); } fn bad<'a>(r: &'a i32) -> i32 { return need::<&'a i32>(r); } fn main() -> i32 { return ok(); }",
+            "type does not implement required interface 'StaticOnly'",
+        ),
+        (
+            "use std; interface StaticBox { fn tag(value: &Self) -> i32; } struct RefBox<'a, T> { slice: Slice<'a>, item: T } impl<T> StaticBox for RefBox<'static, T> { fn tag(value: &Self) -> i32 { return 1; } } fn need<U: StaticBox>(x: &U) -> i32 { return U.tag(x); } fn bad<'a>(b: RefBox<'a, i32>) -> i32 { return need::<RefBox<'a, i32>>(&b); } fn main() -> i32 { return 0; }",
+            "type does not implement required interface 'StaticBox'",
+        ),
     ] {
         let workspace = Workspace::new("zeo-generics");
         let output = workspace.compile(source, "emit-c");
@@ -1916,4 +1924,68 @@ fn rejects_unsatisfied_type_and_impl_generic_constraints() {
             "expected `{expected}` for:\n{source}\ngot:\n{stderr}"
         );
     }
+}
+
+#[test]
+fn matches_reference_and_aggregate_lifetimes_in_generic_impls() {
+    let workspace = Workspace::new("zeo-generics");
+    let output = workspace.compile(
+        r#"
+static VALUE: i32 = 20;
+
+interface ReadRef {
+    fn read(value: Self) -> i32;
+}
+
+interface StaticTag {
+    fn tag(value: Self) -> i32;
+}
+
+impl<'a> ReadRef for &'a i32 {
+    fn read(value: Self) -> i32 {
+        return *value;
+    }
+}
+
+impl<T> StaticTag for &'static T {
+    fn tag(value: Self) -> i32 {
+        return 2;
+    }
+}
+
+fn read_with<'a, T: ReadRef>(value: T) -> i32 {
+    return T.read(move value);
+}
+
+fn borrow_local<'a>(r: &'a i32) -> i32 {
+    return read_with::<&'a i32>(r);
+}
+
+fn read_static<T: StaticTag>(value: T) -> i32 {
+    return T.tag(move value);
+}
+
+fn main() -> i32 {
+    const local: i32 = 20;
+    const local_ref: &i32 = &local;
+    const static_ref: &'static i32 = &VALUE;
+    return borrow_local(local_ref)
+        + read_with::<&'static i32>(static_ref)
+        + read_static::<&'static i32>(static_ref);
+}
+"#,
+        "build",
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        Command::new(workspace.0.join("out.exe"))
+            .status()
+            .unwrap()
+            .code(),
+        Some(42)
+    );
 }

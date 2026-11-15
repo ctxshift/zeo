@@ -38,6 +38,29 @@ fn cooperative_children_complete_shutdown_before_scope_returns() {
 }
 
 #[test]
+fn sibling_task_failure_cancels_earlier_tasks() {
+    Workspace::new("zeo-scoped").run_program(r#"
+        async fn earlier(token:CancelToken,saw_cancel:&mut i32)->Result<i32,Cancelled>{
+            await std.task.suspend();
+            await std.task.suspend();
+            match std.cancel.check(token){
+                Result.Ok=>{*saw_cancel=0;return Result.Ok(1);}
+                Result.Err(error)=>{*saw_cancel=40;return Result.Err(error);}
+            }
+        }
+        async fn later()->Result<i32,i32>{await std.task.suspend();return Result.Err(2);}
+        async fn scope(saw_cancel:&mut i32)->i32{
+            const source=std.cancel.source();
+            const results=await std.task.scoped(earlier(std.cancel.token(&source),&mut *saw_cancel),later(),&source);
+            var out=0;
+            match results.0{Result.Ok(v)=>{out=v;}Result.Err(e)=>{out=*saw_cancel;}}
+            match results.1{Result.Ok(v)=>{return out+v;}Result.Err(e)=>{return out+e;}}
+        }
+        fn main()->i32{var saw_cancel=0;var slot=std.task.storage(scope);const future=scope(&mut saw_cancel);const running=std.task.start(&mut slot,move future);return std.task.run(move running);}
+    "#);
+}
+
+#[test]
 fn rejects_implicit_completion_conflicting_captures_and_lost_results() {
     let prefix = "resource struct File{id:i32} async fn body()->Result<i32,i32>{return Result.Err(2);}async fn child(value:&mut i32)->Result<File,i32>{await std.task.suspend();*value=40;return Result.Ok(new File{id:40});}";
     for body in [

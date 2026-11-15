@@ -46,6 +46,7 @@ struct Environment {
 pub(super) struct BoundRequirement<'a> {
     pub(super) owner: usize,
     pub(super) ty: Type,
+    pub(super) target_expr: Option<&'a TypeExpr>,
     pub(super) param_name: &'a Token,
     pub(super) bound: &'a Token,
     pub(super) offset: usize,
@@ -59,6 +60,7 @@ struct Expansion {
     implementations: Vec<Implementation>,
     generic_implementations: Vec<(usize, syntax::Implementation)>,
     instantiated_impls: Vec<(usize, Type)>,
+    impl_patterns: Vec<((usize, Type), (usize, syntax::Implementation))>,
     checking_impls: Vec<(usize, Type)>,
     checking_types: HashSet<String>,
     specializations: HashMap<String, (usize, String)>,
@@ -262,6 +264,7 @@ impl Expansion {
             implementations: Vec::new(),
             generic_implementations: Vec::new(),
             instantiated_impls: Vec::new(),
+            impl_patterns: Vec::new(),
             checking_impls: Vec::new(),
             checking_types: HashSet::new(),
             specializations: HashMap::new(),
@@ -461,6 +464,7 @@ impl Expansion {
                             "generic type arguments currently require values without pending Results",
                         ));
                     }
+                    let target_expr = expression.clone();
                     identity.push_type(&format!("{ty:?}"));
                     expression.kind = TypeKind::Resolved(ty);
                     env.types.insert(name.text.clone(), expression);
@@ -473,6 +477,7 @@ impl Expansion {
                             BoundRequirement {
                                 owner,
                                 ty,
+                                target_expr: Some(&target_expr),
                                 param_name: name,
                                 bound,
                                 offset: callee.offset,
@@ -562,6 +567,7 @@ impl Expansion {
         let BoundRequirement {
             owner,
             ty,
+            target_expr,
             param_name,
             bound,
             offset,
@@ -632,7 +638,7 @@ impl Expansion {
             }
             return Ok(());
         }
-        self.ensure_implementation(ty, interface, offset, Some(parent))?;
+        self.ensure_implementation(ty, interface, offset, Some(parent), target_expr)?;
         let implementation = self
             .implementations
             .iter()
@@ -686,11 +692,11 @@ impl Expansion {
         }
         match &expr.kind {
             TypeKind::Reference { inner, .. } | TypeKind::Array(inner, _) => {
-                self.check_type_bounds(file, inner, env)?;
+                self.check_type_bounds_with_impls(file, inner, env, instantiate_impls)?;
             }
             TypeKind::Tuple(items) => {
                 for item in items {
-                    self.check_type_bounds(file, item, env)?;
+                    self.check_type_bounds_with_impls(file, item, env, instantiate_impls)?;
                 }
             }
             TypeKind::Applied(items) => {
@@ -709,7 +715,7 @@ impl Expansion {
                 };
                 for item in items {
                     if !is_value_or_lifetime(item) {
-                        self.check_type_bounds(file, item, env)?;
+                        self.check_type_bounds_with_impls(file, item, env, instantiate_impls)?;
                     }
                 }
             }
@@ -796,6 +802,7 @@ impl Expansion {
                                     BoundRequirement {
                                         owner: decl_file,
                                         ty: arg_ty,
+                                        target_expr: Some(&arg_copy),
                                         param_name,
                                         bound,
                                         offset: expr.token.offset,
@@ -876,7 +883,12 @@ impl Expansion {
                             &self.project,
                             decl_file,
                         );
-                        self.check_type_bounds(decl_file, &body_ty, &child_env)?;
+                        self.check_type_bounds_with_impls(
+                            decl_file,
+                            &body_ty,
+                            &child_env,
+                            instantiate_impls,
+                        )?;
                     }
                 }
                 let extra_types: Vec<(String, Type)> = child_env
@@ -911,7 +923,7 @@ impl Expansion {
                 rewrite::substitute_abstract_values_in(&mut expr_copy, env);
             }
             if let Ok(resolved) = self.types.resolve(&self.project, file, &expr_copy) {
-                self.ensure_all_matching_implementations(resolved, env)?;
+                self.ensure_all_matching_implementations(resolved, env, Some(&expr_copy))?;
             }
         }
         Ok(())

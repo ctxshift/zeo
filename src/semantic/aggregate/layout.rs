@@ -87,6 +87,14 @@ impl Types {
         } else {
             Vec::new()
         };
+        let instance_lifetimes: Vec<String> = if leading_lifetimes == lifetime_params.len() {
+            all_arguments[..leading_lifetimes]
+                .iter()
+                .map(|arg| arg.token.text.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut type_bindings: Vec<(&str, Type)> = extra_types.to_vec();
         let mut owned_values: Vec<(&str, String)> = Vec::new();
         let mut instance_args: Vec<InstanceArg> = Vec::new();
@@ -140,7 +148,12 @@ impl Types {
         if !instance_args.is_empty() || !record.lifetimes().is_empty() {
             self.instantiated_from.insert(
                 key.c_name(),
-                (*record_file, record.name().text.clone(), instance_args),
+                (
+                    *record_file,
+                    record.name().text.clone(),
+                    instance_lifetimes,
+                    instance_args,
+                ),
             );
         }
         if self.resolving.contains(&key) {

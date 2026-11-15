@@ -91,6 +91,7 @@ impl Expansion {
             implementations: self.implementations.clone(),
             generic_implementations: self.generic_implementations.clone(),
             instantiated_impls: Vec::new(),
+            impl_patterns: self.impl_patterns.clone(),
             checking_impls: Vec::new(),
             checking_types: HashSet::new(),
             specializations: HashMap::new(),

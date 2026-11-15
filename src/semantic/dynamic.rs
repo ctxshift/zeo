@@ -176,11 +176,13 @@ impl Types {
                 .collect::<Result<Vec<_>>>()?;
             let result = resolved.pop().unwrap();
             if resolved.contains(&Type::Void)
-                || resolved.iter().chain([&result]).any(|ty| {
+                || resolved.iter().any(|ty| {
                     self.carries_borrow(*ty)
                         || self.owns_resources(*ty)
                         || self.contains_result(*ty)
                 })
+                || self.owns_resources(result)
+                || self.contains_result(result)
             {
                 continue;
             }
@@ -215,9 +217,8 @@ fn bind(
     interface: &syntax::Interface,
     associated: &[Type],
 ) -> bool {
-    if matches!(ty.kind, TypeKind::Reference { .. })
-        || (matches!(ty.token.text.as_str(), "View" | "ViewMut" | "OwnedView")
-            && Types::builtin_generic(project, file, &ty.token.text))
+    if matches!(ty.token.text.as_str(), "View" | "ViewMut" | "OwnedView")
+        && Types::builtin_generic(project, file, &ty.token.text)
     {
         return false;
     }

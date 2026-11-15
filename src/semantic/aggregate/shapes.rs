@@ -117,7 +117,7 @@ pub struct Types {
     pub(crate) abstract_tasks: std::collections::BTreeMap<Key, crate::tasks::Task>,
     #[serde(default)]
     pub(crate) instantiated_from:
-        std::collections::BTreeMap<String, (usize, String, Vec<InstanceArg>)>,
+        std::collections::BTreeMap<String, (usize, String, Vec<String>, Vec<InstanceArg>)>,
 }
 
 impl Types {

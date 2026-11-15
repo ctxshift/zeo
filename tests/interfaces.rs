@@ -350,3 +350,85 @@ fn rejects_erased_owner_copies_drops_and_live_borrow_release() {
         );
     }
 }
+
+#[test]
+fn supports_and_tracks_loans_for_dynamic_methods_returning_references() {
+    Workspace::new("zeo-interfaces").run_program(
+        r#"
+        interface Slot {
+            fn get(value: &Self) -> &i32;
+            fn get_mut(value: &mut Self) -> &mut i32;
+        }
+        struct Cell { value: i32 }
+        impl Slot for Cell {
+            fn get(value: &Self) -> &i32 { return &(*value).value; }
+            fn get_mut(value: &mut Self) -> &mut i32 { return &mut (*value).value; }
+        }
+        fn borrow_through<'a>(view: View<'a, Slot>) -> &'a i32 { return view.get(); }
+        fn main() -> i32 {
+            var cell = new Cell { value: 40 };
+            const mut_view = dyn Slot(&mut cell);
+            const rmut = mut_view.get_mut();
+            *rmut = *rmut + 2;
+            const shared_view = dyn Slot(&cell);
+            const r = borrow_through(shared_view);
+            return *r;
+        }
+    "#,
+    );
+
+    let cases = [
+        (
+            r#"
+            interface Slot { fn get(value: &Self) -> &i32; }
+            struct Cell { value: i32 }
+            impl Slot for Cell { fn get(value: &Self) -> &i32 { return &(*value).value; } }
+            fn main() -> i32 {
+                var cell = new Cell { value: 40 };
+                const view = dyn Slot(&cell);
+                const r = view.get();
+                cell.value = 10;
+                return *r;
+            }
+            "#,
+            "live borrow",
+        ),
+        (
+            r#"
+            interface Slot { fn get_mut(value: &mut Self) -> &mut i32; }
+            struct Cell { value: i32 }
+            impl Slot for Cell { fn get_mut(value: &mut Self) -> &mut i32 { return &mut (*value).value; } }
+            fn main() -> i32 {
+                var cell = new Cell { value: 40 };
+                const view = dyn Slot(&mut cell);
+                const a = view.get_mut();
+                const b = view.get_mut();
+                return *a + *b;
+            }
+            "#,
+            "live borrow",
+        ),
+        (
+            r#"
+            interface Slot { fn get(value: &Self) -> &i32; }
+            struct Cell { value: i32 }
+            impl Slot for Cell { fn get(value: &Self) -> &i32 { return &(*value).value; } }
+            fn leak<'a>(other: &'a i32) -> &'a i32 {
+                const cell = new Cell { value: 40 };
+                const view = dyn Slot(&cell);
+                return view.get();
+            }
+            fn main() -> i32 { return 0; }
+            "#,
+            "returned borrow",
+        ),
+    ];
+    for (source, expected) in cases {
+        let output = Workspace::new("zeo-interfaces").program_command(source, false);
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && diagnostic.contains(expected),
+            "expected {expected} for:\n{source}\ngot: {diagnostic}"
+        );
+    }
+}

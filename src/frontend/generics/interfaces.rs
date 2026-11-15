@@ -22,14 +22,15 @@ impl Expansion {
         };
         let mut ty = ty.clone();
         self.rewrite_ty(file, &mut ty, env)?;
-        let ty = self.types.resolve(&self.project, file, &ty)?;
+        let ty_expr = ty;
+        let ty = self.types.resolve(&self.project, file, &ty_expr)?;
         let selected = if self.abstract_mode && env.bounds.contains(&(ty, interface)) {
             env.candidates
                 .iter()
                 .find(|m| m.receiver == ty && m.interface == interface && m.name == method)
                 .map(|m| m.target.clone())
         } else {
-            self.ensure_implementation(ty, interface, target.offset, Some(env))?;
+            self.ensure_implementation(ty, interface, target.offset, Some(env), Some(&ty_expr))?;
             self.implementations
                 .iter()
                 .find(|i| i.interface == interface && i.ty == ty)
@@ -76,6 +77,9 @@ impl Expansion {
                 declaration.interface.offset,
                 "overlapping interface implementation",
             ));
+        }
+        if target_ty.is_none() {
+            self.record_impl_pattern(interface, ty, file, declaration);
         }
         let contract = self.interfaces[interface].clone();
         let mut implementation = Implementation {
@@ -447,7 +451,7 @@ impl Expansion {
             return Ok(());
         }
         if let Type::Aggregate(key) = ty
-            && let Some((owner, _, _)) = self.types.instantiated_from.get(&key.c_name())
+            && let Some((owner, _, _, _)) = self.types.instantiated_from.get(&key.c_name())
             && package(*owner) == package(file)
         {
             return Ok(());
@@ -789,14 +793,79 @@ struct ImplBindings {
     declared_type_names: HashSet<String>,
     declared_value_names: BTreeMap<String, TypeExpr>,
     type_params: BTreeMap<String, Type>,
+    type_exprs: BTreeMap<String, TypeExpr>,
     value_params: BTreeMap<String, (TypeExpr, String)>,
 }
 
 impl Expansion {
+    fn impl_pattern(
+        &self,
+        interface: usize,
+        target_ty: Type,
+    ) -> Option<(usize, syntax::Implementation)> {
+        self.impl_patterns
+            .iter()
+            .find(|((id, ty), _)| *id == interface && *ty == target_ty)
+            .map(|(_, entry)| entry.clone())
+    }
+
+    fn record_impl_pattern(
+        &mut self,
+        interface: usize,
+        target_ty: Type,
+        file: usize,
+        decl: &syntax::Implementation,
+    ) {
+        if let Some((_, entry)) = self
+            .impl_patterns
+            .iter_mut()
+            .find(|((id, ty), _)| *id == interface && *ty == target_ty)
+        {
+            *entry = (file, decl.clone());
+        } else {
+            self.impl_patterns
+                .push(((interface, target_ty), (file, decl.clone())));
+        }
+    }
+
+    fn impl_pattern_matches(
+        &mut self,
+        impl_file: usize,
+        decl: &syntax::Implementation,
+        target_ty: Type,
+        target_expr: Option<&TypeExpr>,
+    ) -> Result<Option<ImplBindings>> {
+        let mut bindings = ImplBindings::default();
+        for param in &decl.generics {
+            match param {
+                P::Type(name, _) => {
+                    bindings.declared_type_names.insert(name.text.clone());
+                }
+                P::Value(name, ty_expr) => {
+                    bindings
+                        .declared_value_names
+                        .insert(name.text.clone(), ty_expr.clone());
+                }
+            }
+        }
+        if !self.unify_type_pattern(
+            impl_file,
+            &decl.lifetimes,
+            &decl.ty,
+            target_ty,
+            target_expr,
+            &mut bindings,
+        )? {
+            return Ok(None);
+        }
+        Ok(Some(bindings))
+    }
+
     pub(super) fn ensure_all_matching_implementations(
         &mut self,
         target_ty: Type,
         parent_env: &Environment,
+        target_expr: Option<&TypeExpr>,
     ) -> Result<()> {
         let interfaces: Vec<usize> = self
             .generic_implementations
@@ -806,7 +875,7 @@ impl Expansion {
             .into_iter()
             .collect();
         for interface in interfaces {
-            self.ensure_implementation(target_ty, interface, 0, Some(parent_env))?;
+            self.ensure_implementation(target_ty, interface, 0, Some(parent_env), target_expr)?;
         }
         Ok(())
     }
@@ -817,8 +886,24 @@ impl Expansion {
         interface: usize,
         offset: usize,
         parent_env: Option<&Environment>,
+        target_expr: Option<&TypeExpr>,
     ) -> Result<()> {
         if self.instantiated_impls.contains(&(interface, target_ty)) {
+            if let Some(expr) = target_expr
+                && let Some((impl_file, decl)) = self.impl_pattern(interface, target_ty)
+                && self
+                    .impl_pattern_matches(impl_file, &decl, target_ty, Some(expr))?
+                    .is_none()
+                && offset != 0
+            {
+                return Err(Diagnostic::new(
+                    offset,
+                    format!(
+                        "type does not implement required interface '{}'",
+                        self.interfaces[interface].declaration.name.text
+                    ),
+                ));
+            }
             return Ok(());
         }
         if self.checking_impls.contains(&(interface, target_ty)) {
@@ -828,6 +913,24 @@ impl Expansion {
             .implementations
             .iter()
             .any(|i| i.interface == interface && i.ty == target_ty);
+        if concrete_exists
+            && let Some(expr) = target_expr
+            && let Some((impl_file, decl)) = self.impl_pattern(interface, target_ty)
+            && self
+                .impl_pattern_matches(impl_file, &decl, target_ty, Some(expr))?
+                .is_none()
+        {
+            if offset != 0 {
+                return Err(Diagnostic::new(
+                    offset,
+                    format!(
+                        "type does not implement required interface '{}'",
+                        self.interfaces[interface].declaration.name.text
+                    ),
+                ));
+            }
+            return Ok(());
+        }
         self.checking_impls.push((interface, target_ty));
         let result = (|| -> Result<()> {
             let candidates = self.generic_implementations.clone();
@@ -839,28 +942,11 @@ impl Expansion {
                 if decl_interface != interface {
                     continue;
                 }
-                let mut bindings = ImplBindings::default();
-                for param in &decl.generics {
-                    match param {
-                        P::Type(name, _) => {
-                            bindings.declared_type_names.insert(name.text.clone());
-                        }
-                        P::Value(name, ty_expr) => {
-                            bindings
-                                .declared_value_names
-                                .insert(name.text.clone(), ty_expr.clone());
-                        }
-                    }
-                }
-                if !self.unify_type_pattern(
-                    impl_file,
-                    &decl.lifetimes,
-                    &decl.ty,
-                    target_ty,
-                    &mut bindings,
-                )? {
+                let Some(bindings) =
+                    self.impl_pattern_matches(impl_file, &decl, target_ty, target_expr)?
+                else {
                     continue;
-                }
+                };
                 if bindings.type_params.len() != bindings.declared_type_names.len()
                     || bindings.value_params.len() != bindings.declared_value_names.len()
                 {
@@ -896,6 +982,7 @@ impl Expansion {
                                         BoundRequirement {
                                             owner: impl_file,
                                             ty: concrete_ty,
+                                            target_expr: bindings.type_exprs.get(&param_name.text),
                                             param_name,
                                             bound,
                                             offset: if offset != 0 {
@@ -953,6 +1040,7 @@ impl Expansion {
                 if !self.instantiated_impls.contains(&(interface, target_ty)) {
                     self.instantiated_impls.push((interface, target_ty));
                 }
+                self.record_impl_pattern(interface, target_ty, impl_file, &decl);
                 self.implementation_with(impl_file, &decl, Some(target_ty), Some(&impl_env))?;
             } else if concrete_exists && !self.instantiated_impls.contains(&(interface, target_ty))
             {
@@ -971,6 +1059,7 @@ impl Expansion {
         impl_lifetimes: &[Token],
         pattern: &TypeExpr,
         target_ty: Type,
+        target_expr: Option<&TypeExpr>,
         bindings: &mut ImplBindings,
     ) -> Result<bool> {
         match &pattern.kind {
@@ -982,6 +1071,11 @@ impl Expansion {
                     bindings
                         .type_params
                         .insert(pattern.token.text.clone(), target_ty);
+                    if let Some(expr) = target_expr {
+                        bindings
+                            .type_exprs
+                            .insert(pattern.token.text.clone(), expr.clone());
+                    }
                     return Ok(true);
                 }
                 let Ok(concrete) = self.types.resolve(&self.project, impl_file, pattern) else {
@@ -989,7 +1083,11 @@ impl Expansion {
                 };
                 Ok(concrete == target_ty)
             }
-            TypeKind::Reference { inner, mutable, .. } => {
+            TypeKind::Reference {
+                inner,
+                mutable,
+                lifetime,
+            } => {
                 let Type::Aggregate(key) = target_ty else {
                     return Ok(false);
                 };
@@ -1003,7 +1101,43 @@ impl Expansion {
                 if *mutable != target_mut {
                     return Ok(false);
                 }
-                self.unify_type_pattern(impl_file, impl_lifetimes, inner, target_inner, bindings)
+                if let Some(lt) = lifetime {
+                    if lt.text != "'static"
+                        && !impl_lifetimes.iter().any(|decl_lt| decl_lt.text == lt.text)
+                    {
+                        return Err(Diagnostic::new(
+                            lt.offset,
+                            "undeclared lifetime parameter in implementation target",
+                        ));
+                    }
+                    if lt.text == "'static" {
+                        let is_static = matches!(
+                            target_expr.map(|e| &e.kind),
+                            Some(TypeKind::Reference {
+                                lifetime: Some(target_lt),
+                                ..
+                            }) if target_lt.text == "'static"
+                        );
+                        if !is_static {
+                            return Ok(false);
+                        }
+                    }
+                }
+                let target_inner_expr = target_expr.and_then(|e| {
+                    if let TypeKind::Reference { inner, .. } = &e.kind {
+                        Some(inner.as_ref())
+                    } else {
+                        None
+                    }
+                });
+                self.unify_type_pattern(
+                    impl_file,
+                    impl_lifetimes,
+                    inner,
+                    target_inner,
+                    target_inner_expr,
+                    bindings,
+                )
             }
             TypeKind::Tuple(elements) => {
                 let Type::Aggregate(key) = target_ty else {
@@ -1016,8 +1150,22 @@ impl Expansion {
                 if elements.len() != target_elems.len() {
                     return Ok(false);
                 }
-                for (pat, elem) in elements.iter().zip(target_elems) {
-                    if !self.unify_type_pattern(impl_file, impl_lifetimes, pat, elem, bindings)? {
+                let target_elems_expr = target_expr.and_then(|e| {
+                    if let TypeKind::Tuple(items) = &e.kind {
+                        Some(items.as_slice())
+                    } else {
+                        None
+                    }
+                });
+                for (index, (pat, elem)) in elements.iter().zip(target_elems).enumerate() {
+                    if !self.unify_type_pattern(
+                        impl_file,
+                        impl_lifetimes,
+                        pat,
+                        elem,
+                        target_elems_expr.and_then(|items| items.get(index)),
+                        bindings,
+                    )? {
                         return Ok(false);
                     }
                 }
@@ -1032,11 +1180,19 @@ impl Expansion {
                 else {
                     return Ok(false);
                 };
+                let target_elem_expr = target_expr.and_then(|e| {
+                    if let TypeKind::Array(inner, _) = &e.kind {
+                        Some(inner.as_ref())
+                    } else {
+                        None
+                    }
+                });
                 if !self.unify_type_pattern(
                     impl_file,
                     impl_lifetimes,
                     elem_pat,
                     element,
+                    target_elem_expr,
                     bindings,
                 )? {
                     return Ok(false);
@@ -1101,11 +1257,19 @@ impl Expansion {
                     else {
                         return Ok(false);
                     };
+                    let target_opt_expr = target_expr.and_then(|e| {
+                        if let TypeKind::Applied(args) = &e.kind {
+                            args.first()
+                        } else {
+                            None
+                        }
+                    });
                     return self.unify_type_pattern(
                         impl_file,
                         impl_lifetimes,
                         &pat_args[0],
                         elems[0],
+                        target_opt_expr,
                         bindings,
                     );
                 }
@@ -1139,24 +1303,33 @@ impl Expansion {
                     else {
                         return Ok(false);
                     };
+                    let target_res_args = target_expr.and_then(|e| {
+                        if let TypeKind::Applied(args) = &e.kind {
+                            Some(args.as_slice())
+                        } else {
+                            None
+                        }
+                    });
                     return Ok(self.unify_type_pattern(
                         impl_file,
                         impl_lifetimes,
                         &pat_args[0],
                         ok_e[0],
+                        target_res_args.and_then(|args| args.first()),
                         bindings,
                     )? && self.unify_type_pattern(
                         impl_file,
                         impl_lifetimes,
                         &pat_args[1],
                         err_e[0],
+                        target_res_args.and_then(|args| args.get(1)),
                         bindings,
                     )?);
                 }
                 let Type::Aggregate(key) = target_ty else {
                     return Ok(false);
                 };
-                let Some((inst_file, inst_name, inst_args)) =
+                let Some((inst_file, inst_name, inst_lifetimes, inst_args)) =
                     self.types.instantiated_from.get(&key.c_name()).cloned()
                 else {
                     return Ok(false);
@@ -1180,7 +1353,21 @@ impl Expansion {
                 if leading_lifetimes != 0 && leading_lifetimes != decl_lifetimes_len {
                     return Ok(false);
                 }
-                for lt in &pat_args[..leading_lifetimes] {
+                let target_args = target_expr.and_then(|e| {
+                    if let TypeKind::Applied(args) = &e.kind {
+                        Some(args.as_slice())
+                    } else {
+                        None
+                    }
+                });
+                let target_leading = target_args.map_or(0, |args| {
+                    args.iter()
+                        .take_while(|a| {
+                            matches!(a.kind, TypeKind::Name) && a.token.text.starts_with('\'')
+                        })
+                        .count()
+                });
+                for (index, lt) in pat_args[..leading_lifetimes].iter().enumerate() {
                     if lt.token.text != "'static"
                         && !impl_lifetimes
                             .iter()
@@ -1191,12 +1378,24 @@ impl Expansion {
                             "undeclared lifetime parameter in implementation target",
                         ));
                     }
+                    if lt.token.text == "'static" {
+                        let is_static = if let Some(args) = target_args {
+                            index < target_leading && args[index].token.text == "'static"
+                        } else {
+                            inst_lifetimes
+                                .get(index)
+                                .is_some_and(|target_lt| target_lt == "'static")
+                        };
+                        if !is_static {
+                            return Ok(false);
+                        }
+                    }
                 }
                 let pat_rest = &pat_args[leading_lifetimes..];
                 if pat_rest.len() != inst_args.len() || pat_rest.len() != decl_params.len() {
                     return Ok(false);
                 }
-                for (pat_arg, inst_arg) in pat_rest.iter().zip(inst_args) {
+                for (index, (pat_arg, inst_arg)) in pat_rest.iter().zip(inst_args).enumerate() {
                     match inst_arg {
                         crate::aggregate::InstanceArg::Type(concrete_arg_ty) => {
                             if !self.unify_type_pattern(
@@ -1204,6 +1403,7 @@ impl Expansion {
                                 impl_lifetimes,
                                 pat_arg,
                                 concrete_arg_ty,
+                                target_args.and_then(|args| args.get(target_leading + index)),
                                 bindings,
                             )? {
                                 return Ok(false);

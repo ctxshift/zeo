@@ -423,16 +423,15 @@ impl Emitter<'_> {
         self.line(&format!("zeo_frame->pc = {label}; zeo_resume_{label}: ;"));
         let mut ready = Vec::new();
         for (id, child) in ids.iter().zip(&children) {
-            ready.push(self.temporary(
+            let done = self.temporary(
                 Type::Bool,
                 &format!("{}_poll(&{child})", self.program.functions[*id].symbol),
+            );
+            self.line(&format!(
+                "if ({done} && {child}.result.tag == 1) *((bool *)&{}->requested) = true;",
+                values[count]
             ));
-            if ready.len() == 1 {
-                self.line(&format!(
-                    "if ({} && {child}.result.tag == 1) *((bool *)&{}->requested) = true;",
-                    ready[0], values[count]
-                ));
-            }
+            ready.push(done);
         }
         self.line(&format!(
             "if ({}) return false;",
