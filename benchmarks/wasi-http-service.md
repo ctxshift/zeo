@@ -23,8 +23,7 @@ in KiB, rate in requests per second):
 | WSL iteration | 1.368 / 0.640 | 93,070 / 85,131 | 0.052 / 0.052 | 34,396 / 24,192 | 30,826 / 29,850 |
 | WSL shipping | 1.278 / 0.638 | 84,058 / 84,052 | 0.052 / 0.052 | 24,320 / 24,576 | 32,152 / 33,345 |
 
-Raw [Windows](reports/a5db9c2cca1e42de6938dcc89d1f4da07fd2b86abd0f4e13af1acafd1f963710.json)
-and [WSL](reports/bffd24946446b71fe18c0683383e9e2980fe4bce814a6dc37df50a7dacfa0b04.json)
+Raw Windows (`a5db9c2cca1e`) and WSL (`bffd24946446`)
 reports retain all six rates per host. WSL used `/mnt/c` NTFS. This minimal
 fixture measures a static reply through Wasmtime, not the full stdlib HTTP
 service, POST bodies, or network-bound latency. Its rates are substantially

@@ -276,7 +276,9 @@ def render(history=DEFAULT_HISTORY, output=None):
             label += " (partial run)" if run["partial"] else ""
             revision = (run["compiler_revision"] or "unknown")[:12]
             measured = run["measured_utc"] or "unknown"
-            lines.append(f"| {measured} | [{label}]({run['report']}) | {revision} | {len(values)} / {len(observation['samples'])} | "
+            report_path = history.parent / run["report"]
+            run_cell = f"[{label}]({run['report']})" if report_path.exists() else f"{label} (`{run['report_sha256'][:12]}`)"
+            lines.append(f"| {measured} | {run_cell} | {revision} | {len(values)} / {len(observation['samples'])} | "
                          + (f"{median:.4f} | {min(values):.4f}–{max(values):.4f}" if values else "unavailable | unavailable") + f" | {delta} |")
             if median is not None:
                 previous = median

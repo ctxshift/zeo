@@ -88,18 +88,18 @@ Conversions name the destination type and never silently narrow a typed value:
 
 ```text
 const n: i64 = 300;
-const checked = std.num.exact(u8, n);       // failed result
+const checked = std.num.exact(u8, n);       // Option.None
 const fallback: u8 = std.num.value_or(checked, 0);
 const low: u8 = std.num.truncate(u8, n);    // 44, low bits of the integer
-const whole = std.num.round(i32, 2.5, std.num.nearest_even); // success: 2
+const whole = std.num.round(i32, 2.5, std.num.nearest_even); // Option.Some(2)
 ```
 
 | Primitive | Contract |
 | --- | --- |
-| `std.num.exact(T, value)` | Checked result; requires an exactly representable value |
+| `std.num.exact(T, value)` | Returns `Option<T>`; requires an exactly representable value |
 | `std.num.assert_exact(T, value)` | Returns `T`; panics if exact conversion fails, even with runtime checks off |
 | `std.num.truncate(T, value)` | Integer-to-integer only; keeps destination-width low bits, with two's-complement interpretation |
-| `std.num.round(T, value, mode)` | Checked result after explicitly requested rounding; integer destinations still reject nonfinite or out-of-range results |
+| `std.num.round(T, value, mode)` | Returns `Option<T>` after explicitly requested rounding; integer destinations still reject nonfinite or out-of-range results |
 
 Rounding modes are `std.num.nearest_even`, `std.num.toward_zero`, `std.num.toward_positive`,
 and `std.num.toward_negative`. Floating destinations permit directed overflow to
@@ -107,8 +107,12 @@ infinity or the largest finite value, gradual underflow, and rounded NaNs withou
 payload identity. Exact float conversions reject NaNs and inexact values;
 infinities are preserved between float types. Floating zero sign is preserved.
 
-`std.num.is_ok` and `std.num.value_or` work with both integer and float conversion results.
-The fallback is evaluated eagerly, as with other primitive arguments. Checked numeric operations (`std.num.checked_*`, `std.num.exact`, `std.num.round`) return this inferred result alongside general `Result<T, E>` enums.
+`std.num.is_ok` and `std.num.value_or` work on any `Option<Number>`, including both
+integer and float results. The fallback is evaluated eagerly, as with other
+primitive arguments. Checked numeric operations (`std.num.checked_*`,
+`std.num.exact`, `std.num.round`) return standard `Option<T>`, so they can be
+named in signatures, stored in aggregates, and pattern-matched with `Option.Some`
+and `Option.None` alongside `std.num.is_ok` and `std.num.value_or`.
 
 Conversion of a literal examines its original exact spelling:
 `std.num.exact(f32, 0.1)` is a failed result, while `const x: f32 = 0.1;` constructs a
@@ -146,28 +150,35 @@ The compiler-provided `num` family supports `checked_`, `wrapping_`, and
 `saturating_` forms of `add`, `sub`, `mul`, `div`, `rem`, `neg`, `shl`, and `shr`.
 Wrapping discards overflowing high bits; saturating clamps to the appropriate
 bound. Both still panic on zero divisors and invalid shift counts. Checked
-operations return an inferred copyable result, including for these errors:
+operations return `Option<T>`, including for these errors:
 
 ```text
-const result = std.num.checked_add(value, 1);
+const result: Option<i32> = std.num.checked_add(value, 1);
 if std.num.is_ok(result) { return std.num.value_or(result, 0); }
 return 0;
 ```
 
-`std.num.value_or(result, fallback)` returns the value on success and the fallback
-on failure; both arguments evaluate left to right, eagerly, like ordinary calls.
-Checked-result types from `std.num.checked_*` cannot yet be named in signatures or compared; bind them with an inferred local type. A local binding or imported alias named `num` resolves only when explicitly imported as a module alias.
+`std.num.value_or(result, fallback)` returns the value on `Option.Some` and the
+fallback on `Option.None`; both arguments evaluate left to right, eagerly, like
+ordinary calls. Because checked operations return standard `Option<T>`, their
+results can also be matched with `Option.Some` / `Option.None` or named in
+function signatures. A local binding or imported alias named `num` resolves only
+when explicitly imported as a module alias.
 
 ## Bounded compile-time execution
 
-`std.comptime.eval(expression)` executes checked integer/boolean code and substitutes
-its result before C emission. Eligible functions use scalar parameters, locals,
-assignments, branches, loops, and calls to other eligible functions. Logical
-integer widths, checked arithmetic, and short-circuit evaluation match runtime
-semantics. Invalid arithmetic remains an error with runtime checks disabled.
-Floats, aggregates, references, allocation, numeric library primitives, native
-calls, and other effects are outside the initial evaluator subset. A comptime
-expression cannot capture runtime locals.
+`std.comptime.eval(expression)` executes checked integer, `f32`/`f64` float, and
+boolean code and substitutes its scalar result before C emission. Eligible
+functions use scalar parameters, locals, aggregates/options internally,
+assignments, branches, loops, deterministic `std.num.*` primitives (including
+float classification, `fma`, `to_bits`/`from_bits`, `checked_*`, `wrapping_*`,
+`saturating_*`, `exact`, `assert_exact`, `truncate`, `round`, `is_ok`, and
+`value_or`), and calls to other eligible functions. Logical integer widths,
+checked arithmetic, IEEE floating-point arithmetic, and short-circuit evaluation
+match runtime semantics. Invalid arithmetic remains an error with runtime checks
+disabled. Returning non-scalar aggregates directly from `std.comptime.eval`,
+references, allocation, native calls, and other effects remain outside the
+evaluator subset. A comptime expression cannot capture runtime locals.
 
 `std.comptime.pointer_bits()` exposes the selected pointer width. The
 `--target-pointer-bits 16|32|64` option controls `usize`/`isize` checking and defaults
@@ -487,14 +498,20 @@ Here `release` is an explicitly implemented function. Existing owners need
 `move` when passed by value, returned, or placed into another aggregate. Fresh
 values can transfer directly. Reads, borrows, and repeated transfers of moved
 storage are rejected. Static fields of ordinary aggregates can move separately;
-designated resources transfer whole. Replacing a live owner requires discharging
+inside a `resource struct`'s defining module, module-private field moves are also
+permitted (allowing destructuring or releasing inner resource fields), while
+outside the defining module designated resources must be transferred whole.
+Replacing a live owner requires discharging
 the previous obligation first. Arrays require static indices for owner transfers
 and assignments, and repetition cannot duplicate or discard owners.
 
 An unconditional deferred transfer reserves that place immediately, while its
 move executes only during cleanup. `errdefer` permits success transfer and
 releases on error; an error path that would read an already moved place is
-rejected. Partial construction tracks only initialized fields. New owners must
+rejected. When an `errdefer` transfers resource ownership, returning an unbranched
+non-variant `Result` expression (such as `return helper();` or `return res;`) is
+rejected unless you propagate with `try` or `match` it before returning
+`Result.Ok(...)` or `Result.Err(...)`. Partial construction tracks only initialized fields. New owners must
 be resolved before a loop repeats; a break may carry an owner out of the loop.
 Moved outer storage must be reinitialized before another iteration. Loop
 conditions cannot consume existing outer owners; express that decision inside
@@ -660,9 +677,9 @@ std.region.reset(&mut session); // Both views have reached their last use.
 returns `AllocError.OutOfMemory` without changing it. Zero-length allocations
 are allowed. There is no heap allocation or per-allocation header. Each view
 holds a pointer and length; the compiler tracks its session dependency and
-disjointness. Slice views and Results containing exclusive views require
-explicit moves. Such Results may cross function boundaries but cannot be
-embedded in user aggregates in this slice.
+disjointness. Slice views and `Result`s containing exclusive views require
+explicit moves and can cross function boundaries or be stored in `Option`,
+`struct`, `enum`, and tuple containers.
 
 Reset and end require all dependent views to have reached their last use.
 `std.region.end(move session)` consumes the session and resets its arena;

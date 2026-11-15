@@ -64,9 +64,12 @@ The aggregate shows medians and maxima, not a statistical confidence claim.
 
 `mise run bench` and `mise run bench:acceptance` preserve each produced report,
 including failed acceptance runs, in the append-only
-[history](history.jsonl) and refresh the [trend tables](history.md). Raw reports
-are archived by SHA-256 under `benchmarks/reports/`; newer results never replace
-older measurements. Commit the history and reports with the change measured.
+[history](history.jsonl) and refresh the [trend tables](history.md). Raw
+hash-named JSON reports are written locally under `benchmarks/reports/` (and
+ignored via `.gitignore` so transient dumps stay untracked); commit
+`benchmarks/history.jsonl`, `benchmarks/history.md`, and any named baseline
+reports (such as `benchmarks/reports/cpp-interop-*.json` or
+`benchmarks/results/*.json`) with the change measured.
 
 Record an existing report or refresh the tables with:
 

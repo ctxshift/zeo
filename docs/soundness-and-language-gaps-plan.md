@@ -117,4 +117,4 @@ Beyond immediate bug fixes, several hardcoded restrictions create expressiveness
    - Respect explicit `'static` lifetime requirements on `TypeKind::Reference` in `unify_type_pattern`, include lifetimes in `instantiated_from` equivalence checks, and preserve `instantiate_impls` across recursive calls in `check_type_bounds_with_impls`.
 7. **Float results in `std.comptime.eval` and `Option<T>` unification for checked arithmetic (`src/semantic/check/calls.rs`, `src/semantic/comptime.rs`, `src/semantic/check/ir.rs`, `src/semantic/aggregate/shapes.rs`, `src/codegen/c/`)**:
    - Support `Type::Float(_)` results in `std.comptime.eval`.
-   - Replace `Type::Checked(Number)` with standard `Option<T>` for `std.num.checked_*` and `std.num.exact` while keeping `std.num.is_valid` and `std.num.value_or` working on `Option<Number>`.
+   - Replace `Type::Checked(Number)` with standard `Option<T>` for `std.num.checked_*` and `std.num.exact` while keeping `std.num.is_ok` and `std.num.value_or` working on `Option<Number>`.

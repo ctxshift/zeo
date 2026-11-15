@@ -1,6 +1,6 @@
 # Zeo Source Grammar
 
-This document describes the concrete source grammar currently parsed by `src/syntax.rs`. For the historical pre-implementation Q78 proposal, see [the v0.1 grammar draft](archive/source-grammar-v0.1-draft.md).
+This document describes the concrete source grammar currently parsed by `src/frontend/syntax/`. For the historical pre-implementation Q78 proposal, see [the v0.1 grammar draft](archive/source-grammar-v0.1-draft.md).
 
 ## Lexical conventions
 

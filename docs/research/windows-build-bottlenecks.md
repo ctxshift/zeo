@@ -22,8 +22,9 @@ four frozen workloads from meeting the two-second private-edit target.
 ## Current-head small fixture
 
 The current compiler at checkout `d2bfa34` was measured on the Windows reference
-workstation with three iteration-profile samples per case. The raw report is
-[preserved in benchmark history](../../benchmarks/reports/bef5a8d603387268ad2c35525a21c2867df4f4f774746e59602434fefed3d5ab.json).
+workstation with three iteration-profile samples per case. The run is
+[preserved in benchmark history](../../benchmarks/history.md) (report `bef5a8d60338`,
+raw hash-named JSON dumps under `benchmarks/reports/` are gitignored).
 The editor and Codex were open, the Balanced power plan was active, and the
 samples are observations rather than confidence intervals.
 
@@ -51,7 +52,7 @@ remaining scan is nearly the entire unchanged time for a small project.
 The latest complete frozen-corpus run predates the editor changes at current
 head, but the relevant cache implementation differs only in the comptime settings
 value used for the checked-program key. Its
-[raw report](../../benchmarks/reports/9186c0747f3caf34a5a708c9258a2c3ac9830af429f88809be6ba5da60ad4008.json)
+[benchmark history](../../benchmarks/history.md) entry (report `9186c0747f3c`)
 contains three independently restored-cache samples per warm case.
 
 The table reports median compiler seconds. `Residual` is total time minus the
@@ -82,14 +83,14 @@ than aggregate bytes.
 The following work has no dedicated phase timer today:
 
 - Every unit reads its generated C file in full to compare it with the newly
-  emitted text ([cache.rs](../../src/cache.rs#L214)).
+  emitted text ([cache.rs](../../src/workspace/cache.rs)).
 - Every unit reads and deserializes an observation JSON record before cache-hit
-  status is known ([cache.rs](../../src/cache.rs#L132)). These records explain why
+  status is known ([cache.rs](../../src/workspace/cache.rs)). These records explain why
   inputs changed; they do not authorize reuse.
 - `verified` hashes each cached object and reads its integrity sidecar
-  ([cache.rs](../../src/cache.rs#L502)).
+  ([cache.rs](../../src/workspace/cache.rs)).
 - Immediately afterward, every object is hashed again to build the final link
-  input list ([cache.rs](../../src/cache.rs#L285)).
+  input list ([cache.rs](../../src/workspace/cache.rs)).
 - Final image reads/publication and several JSON/key serializations are also
   outside named phases.
 
@@ -109,7 +110,7 @@ items as separately quantified facts.
 
 MSVC compilation is the clean-build critical path. The compiler already submits
 independent inputs in one response-file batch with `/MP8`
-([toolchain.rs](../../src/toolchain.rs#L86)). Further improvement likely needs
+([toolchain.rs](../../src/workspace/toolchain.rs)). Further improvement likely needs
 fewer translation units or cold-build sharding/unity compilation, not another
 process scheduler. Any grouping design must retain fine-grained object reuse for
 ordinary edits.
@@ -134,8 +135,8 @@ ordinary edits.
    cache tests before allowing unchanged C/object reuse across compiler revisions.
 4. **Reduce the toolchain floor.** The current implementation hashes every file
    below all `INCLUDE` and `LIB` roots before and after native work
-   ([toolchain.rs](../../src/toolchain.rs#L58),
-   [fingerprint.rs](../../src/fingerprint.rs#L28)). Model the actual compiler,
+   ([toolchain.rs](../../src/workspace/toolchain.rs),
+   [fingerprint.rs](../../src/workspace/fingerprint.rs)). Model the actual compiler,
    header, library, and linker dependency closure so fewer files need content
    validation. A timestamp-only shortcut would lose the existing same-size,
    restored-timestamp protection.
@@ -163,7 +164,7 @@ the history does not merge incomparable runs.
 
 The frozen container fixture was measured again with compiler SHA-256
 `e2e92a3a841208c2c704065a3902eac739ed9e8d7d8a33f7972f214b3320a108`.
-The [timed report](../../benchmarks/reports/31549a3d0d736b54c6056a05a028fcdc5102a00c2e540fc60cad4d47d233106e.json)
+The timed run ([benchmark history](../../benchmarks/history.md), report `31549a3d0d73`)
 retains three independently primed, restarted-compiler samples for only the
 unchanged and private cases. It uses the frozen variant-4 serializer oracle,
 iteration profile, runtime checks on, unchanged source/native inputs, and the
@@ -190,7 +191,7 @@ phase read and published one 4,071,424-byte executable. The final publication
 outliers and the remaining uninstrumented total need more samples before they
 can be treated as stable costs.
 
-The matching [untimed report](../../benchmarks/reports/4d5b09289beef1d0eeb7fe7dbcb8825396cf43195679e4081282e8bdf046393d.json)
+The matching untimed run ([benchmark history](../../benchmarks/history.md), report `4d5b09289bee`)
 uses the same compiler, fixture, profile, checks, native inputs, serializer oracle,
 and immediate-prime/restarted-compiler method. Its three compiler times are
 7.059, 3.805, and 4.457 seconds, versus 4.099, 7.565, and 5.221 seconds with
@@ -221,7 +222,7 @@ content digest in one pass; the link key consumes that digest directly. Generate
 C and per-object observation files are opened only after an object miss, where
 they are needed to compile and explain the invalidation.
 
-The [focused result](../../benchmarks/reports/ad60e3a3894a3017da5d8e636d7fa85a81c94920bd1f47b45e3922991cc306a2.json)
+The focused run ([benchmark history](../../benchmarks/history.md), report `ad60e3a3894a`)
 uses the same frozen 241-file, 2,491-unit container serializer, variant 4,
 iteration profile, runtime checks, three independently primed persistent caches,
 120-second timeout, and restarted compiler method as the attribution run. The
@@ -275,9 +276,8 @@ and `cf5ea8acc2dbd819097e8441adf12703dca05d80309d8ad2b839b46ec1339fd9`.
 The median observation decreased by 0.282 seconds (28.5%). Three samples do not
 establish statistical confidence. Raw commands, explanations, artifact changes,
 phase counters, environment details, and failures are preserved in the
-[baseline](../../benchmarks/reports/114b2d0d2aaa87d850191ced6afe0970d63d046ff4599c1f506d79abb54b553a.json)
-and [changed](../../benchmarks/reports/be56f82f4aa06976101e46a401edca4a75bd5c1a7da3f8202ea382708bc6186b.json)
-reports and the append-only benchmark history.
+baseline (`114b2d0d2aaa`) and changed (`be56f82f4aa0`) runs in the append-only
+[benchmark history](../../benchmarks/history.md).
 
 ## MSVC closure validation
 
@@ -315,9 +315,8 @@ time fell from 0.625 to 0.461 seconds and median edit-to-launch time from 0.684
 to 0.525 seconds, despite the conservative relink. The new validation probed
 and read 182 files (136.8 MB) during reuse instead of visiting
 11,876 paths. The raw
-[baseline](../../benchmarks/reports/89011839cdefc0196c2514d617f5b34a846c286b390981fd4e9efef1a2e6f8f8.json)
-and [final changed](../../benchmarks/reports/e76216fc5902604f9d964ea56abc9de7f2bbaa306192fca6977fd3af451eb50e.json)
-reports retain the compiler hashes, per-sample ranges, counters, and exit-42
+baseline (`89011839cdef`) and final changed (`e76216fc5902`) runs in
+[benchmark history](../../benchmarks/history.md) retain the compiler hashes, per-sample ranges, counters, and exit-42
 oracle. The OS filesystem cache was not flushed; true OS-cold behavior remains
 unavailable rather than being approximated by an empty Zeo cache.
 
@@ -331,7 +330,7 @@ reconstructs the minimal project view needed by C emission. Any missing,
 malformed, incomplete, unknown-schema, or inconsistent record falls back to the
 ordinary deterministic loader and checker; mtimes are not an authority.
 
-The [focused VM report](../../benchmarks/reports/8b1e1aef98633233c3f468d729b378b55f7a77c4c69f0e86ec1156d9ae15da28.json)
+The focused VM run ([benchmark history](../../benchmarks/history.md), report `8b1e1aef9863`)
 uses a newly generated 150-module, size-48 fixture with 301 source files and
 69,165 generated lines. Each of three iteration-profile samples independently
 primed a persistent cache, restarted the compiler, kept runtime checks on, and

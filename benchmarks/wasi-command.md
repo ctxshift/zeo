@@ -29,8 +29,7 @@ startup (milliseconds); sizes are bytes and peak memory is KiB.
 | WSL iteration | 5.597 / 1.580 / 5.756 | 0.344 / 0.332 / 0.340 | 801,301 / 277,639 | 15.4 / 10.1 | 19,220 / 19,328 |
 | WSL shipping | 3.971 / 1.569 / 3.999 | 0.333 / 0.344 / 0.333 | 525,124 / 277,639 | 12.6 / 9.7 | 19,328 / 19,200 |
 
-Raw [Windows](reports/e140a884a778664685de064c6911bffe3e0c329e7ec7ab49f2a6a319744966fd.json)
-and [WSL](reports/914e0ff22303306493913a0920c3c9004b63087b207781212f2ad0a91e9835e1.json)
+Raw Windows (`e140a884a778`) and WSL (`914e0ff22303`)
 reports preserve all samples and hashes. These are single-machine medians, not
 confidence intervals; host startup and memory include the Wasmtime runtime.
 
@@ -52,8 +51,7 @@ cache, but the WASM backend compiles every C unit and links the component again.
 The raw reports' "reuses its cache" shorthand refers only to the front end;
 the harness now records this distinction explicitly.
 Startup includes Wasmtime process creation but excludes compilation. The raw
-[Windows](reports/57fc7f9a00fbc7ef80aae98090f427db5f2ea953accc48c468e878c4851b4095.json)
-and [WSL](reports/1e1d85c3d8998661b9b419aab558ba55ed10e2bc1ec0c2eef16d4c94d504efe0.json)
+Windows (`57fc7f9a00fb`) and WSL (`1e1d85c3d899`)
 reports retain every sample, source/lock/compiler/tool hashes, commands, and
 artifact hashes. Both hosts used wasi-sdk 34.0, Wasmtime 49.0.1, and
 wasm-tools 1.259.0.
@@ -78,8 +76,7 @@ An unchanged build now republishes the cached, validated component.
 | WSL iteration | 4.710 s | 1.318 s | 4.844 s |
 | WSL shipping | 3.352 s | 1.309 s | 3.456 s |
 
-The cached [Windows](reports/9f093772619fda896498f015e94d9dd64884f3347d3321ee33a10bbdfc579d92.json)
-and [WSL](reports/97ea69d2eaed23fdd4dae5250b4edf5b9328d8285600ceba684349e6b45155c5.json)
+The cached Windows (`9f093772619f`) and WSL (`97ea69d2eaed`)
 reports preserve the complete comparison. WSL's remaining unchanged-build cost
 is measured on `/mnt/c`; its cause and a numeric budget still need separate
 work.

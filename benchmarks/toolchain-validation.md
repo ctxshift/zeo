@@ -155,10 +155,9 @@ The changed runs probed and content-hashed 182 closure files
 baseline. Both objects were reused in every measured build; the image was
 relinked for the documented incomplete-linker-report reason. Raw reports,
 commands, source and harness hashes, counters, explanations, and environment
-notes are preserved in
-the [baseline](reports/89011839cdefc0196c2514d617f5b34a846c286b390981fd4e9efef1a2e6f8f8.json)
-and [final replay-bracketed](reports/e76216fc5902604f9d964ea56abc9de7f2bbaa306192fca6977fd3af451eb50e.json)
-reports and append-only history.
+notes are preserved in the
+baseline (`89011839cdef`) and final replay-bracketed (`e76216fc5902`)
+entries in the append-only [benchmark history](history.md).
 
 No supported OS cache-flush or reboot measurement was available during this
 run. The filesystem cache was not flushed, so these samples are warm/unknown

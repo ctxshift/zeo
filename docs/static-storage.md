@@ -12,13 +12,14 @@ pub static TOTAL: AtomicI32 = std.atomic.i32(0);
 static mut DEVICE_FLAGS: u32 = 0;
 ```
 
-The compiler evaluates integer/boolean expressions and eligible scalar function
-calls using its bounded comptime evaluator. Structured literals, array repeats,
-enum payloads, floating literals, and atomic/cell constructors can contain
+The compiler evaluates integer, boolean, and `f32`/`f64` float expressions,
+deterministic `std.num.*` primitives, and eligible scalar function calls using
+its bounded comptime evaluator. Structured literals, array repeats, enum
+payloads, floating literals, and atomic/cell constructors can contain
 compile-time values. Array repeats are limited to one million elements; their
-expanded data also counts against the comptime memory limit. Floating
-arithmetic, reading other statics, references in initializers, native calls,
-allocation and execution storage are not supported in static initializers.
+expanded data also counts against the comptime memory limit. Reading other
+statics, references in initializers, native calls, allocation and execution
+storage are not supported in static initializers.
 The emitted C uses data initializers, including brace initialization for wide
 integers. No language startup constructors or shutdown destructors run.
 

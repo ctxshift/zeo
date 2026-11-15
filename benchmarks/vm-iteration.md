@@ -12,7 +12,7 @@ shipping generated C files were byte-identical for all 301 units in the baseline
 Shipping uses `/GL` and `/LTCG`; iteration does not. The difference in this
 experiment is therefore native optimization and linking. The baseline frozen VM
 runtime medians were 0.164121 s iteration and 0.098214 s shipping in the
-[five-sample report](reports/3e72811db4bc9e0398758a79b44d0df5eb5b691e5e24ae3a1f0d6525c01ab565.json).
+five-sample run (report `3e72811db4bc`).
 Alternating those existing binaries later reproduced the large gap.
 
 We also tried `/OPT:ICF` alongside `/OPT:REF`. It did not reduce the VM image
@@ -43,11 +43,9 @@ individual times, and execution order.
 
 All four ratios meet the provisional 1.05 ceiling in this run. The VM result
 has little margin, and repeated short runs do vary with system load. The
-individual five-sample build/runtime reports are archived for
-[parser](reports/aecbf84440533ae2f0de7e5a691709dcdcf55faf8bc329c9249dc766dbad811b.json),
-[serializer](reports/c3ebc98cec80b1a1380a4f246168f89bee7a0bfba82a54b279e03994a569a3d0.json),
-[services](reports/9b04490a1fbda4a93b10c708dea0d7792924b16947152eeb79f9929a606bd786.json),
-and [VM](reports/7318220d9c2fc5b2af33d97539805d991025c63f8735ac1995881def12025187.json).
+individual five-sample build/runtime reports were recorded for
+parser (`aecbf8444053`), serializer (`c3ebc98cec80`),
+services (`9b04490a1fbd`), and VM (`7318220d9c2f`).
 The serializer report uses runtime variant 4, the frozen serialization case.
 
 ## Private edits
@@ -59,12 +57,12 @@ All still miss the separate two-second edit-to-launch goal. Linker time is a
 small part of each result; native dependency validation and toolchain identity
 are the larger cost.
 
-| Workload | Edit to launch | Native link | Toolchain identity | Raw report |
+| Workload | Edit to launch | Native link | Toolchain identity | Report |
 | --- | ---: | ---: | ---: | --- |
-| Parser | 13.939 s | 0.575 s | 11.914 s | [raw](reports/200f5383c817e0b0dc56dbdda8e7b8d560730256caac7a341a181c0ca5a5c2b3.json) |
-| Serializer | 12.381 s | 0.491 s | 9.798 s | [raw](reports/12ada8ae17ba49f7720666a80245be06d1e683a04b01b480a1dad7e73e6b76c1.json) |
-| Services | 29.037 s | 0.551 s | 25.988 s | [raw](reports/d788b51e23db87025cb4bb200598a6474ef2a8e8ea3eb5d26b3991031e188805.json) |
-| VM | 15.593 s | 1.432 s | 11.849 s | [raw](reports/3d5c9673755b5a81177ebc735b67820f28396620bed4998ad255a581ed88d43e.json) |
+| Parser | 13.939 s | 0.575 s | 11.914 s | [history](history.md) (`200f5383c817`) |
+| Serializer | 12.381 s | 0.491 s | 9.798 s | [history](history.md) (`12ada8ae17ba`) |
+| Services | 29.037 s | 0.551 s | 25.988 s | [history](history.md) (`d788b51e23db`) |
+| VM | 15.593 s | 1.432 s | 11.849 s | [history](history.md) (`3d5c9673755b`) |
 
 The frozen VM and serializer private-edit metadata predate explicit `std.num`
 imports and generate an invalid unqualified call. For these two edit runs only,

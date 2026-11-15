@@ -147,15 +147,15 @@ mise run test -- --test analysis
 
 Current interfaces provide a useful starting point:
 
-- `src/project.rs` loads modules through a shared source provider. The analysis
+- `src/workspace/project/` (and `src/workspace/project.rs`) loads modules through a shared source provider. The analysis
   layer combines disk content with versioned editor buffers without saving them.
-- `src/check.rs` shares checking between the CLI and analysis. Optional signature
+- `src/semantic/check/` (and `src/semantic/check.rs`) shares checking between the CLI and analysis. Optional signature
   collection retains partial semantic information; an optional reference index
   records the checker's resolved identities for editor navigation.
 - `src/diagnostics.rs` already records byte ranges, related locations, codes,
   notes, and suggested edits. Map those byte ranges from the exact analyzed
   snapshot to LSP positions; terminal display columns are not protocol positions.
-- `src/comptime/config.rs` defines owned settings. Project snapshots carry their
+- `src/semantic/comptime/config.rs` defines owned settings. Project snapshots carry their
   own settings and each evaluation creates its own bounded state.
 
 Start with debounced project analysis and immutable snapshots. Add dependency

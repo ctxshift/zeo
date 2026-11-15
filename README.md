@@ -34,7 +34,7 @@ For an illustrated walkthrough of the implemented language, see the
   resolver, typechecker, reference/lifetime and resource-ownership analyzer,
   bounded compile-time evaluator, C11 code generator, and native/WASM build
   driver.
-- **C Runtime (`src/runtime/`):** Minimal C11 support routines for checked math,
+- **C Runtime (`src/codegen/runtime/`):** Minimal C11 support routines for checked math,
   floating-point helpers, UTF-8 text validation, arenas/allocators, closures,
   async tasks, and caller-owned CPU worker slots.
 - **Language Server & Editor (`src/bin/zeo-lsp.rs`, `editors/vscode/`):**
@@ -167,7 +167,7 @@ mise run clippy      # clippy with -D warnings
 Pass Cargo filter arguments after `--`:
 
 ```powershell
-mise run test -- --test cli_tests
+mise run test -- --test cli_help
 ```
 
 To run arbitrary commands under the discovered MSVC x64 toolchain environment:
@@ -192,7 +192,7 @@ mise run bench -- ...
 ### Language and semantics
 
 - [Language Tour](docs/language-tour.md) — walkthrough of implemented syntax, generics, ownership, references, memory, and text
-- [Source Grammar](docs/source-grammar.md) — lexical structure and parser grammar matching `src/syntax.rs`
+- [Source Grammar](docs/source-grammar.md) — lexical structure and parser grammar matching `src/frontend/syntax/`
 - [Closures](docs/closures.md) — capture rules, closure types, and calling conventions
 - [Text and UTF-8](docs/text.md) — `Text` slices, validation, copying, and C string helpers
 - [Interior Mutability](docs/interior-mutability.md) — `Cell`-style patterns and synchronization boundaries
