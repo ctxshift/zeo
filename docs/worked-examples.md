@@ -101,9 +101,9 @@ For many resources, an explicit owning collection stores the handles and provide
 
 [`examples/region_owners.zeo`](../examples/region_owners.zeo) implements these
 transfers with typed caller-owned storage. Create an array with
-`[region.storage(File); N]`, borrow it with `arena.owners(&mut backing)`, and
-start its session with `arena.begin(&mut arena)`. The slot type determines the
-resource type, so `region.reserve_owner(&session)` needs no explicit type
+`[std.region.storage(File); N]`, borrow it with `std.arena.owners(&mut backing)`, and
+start its session with `std.arena.begin(&mut arena)`. The slot type determines the
+resource type, so `std.region.reserve_owner(&session)` needs no explicit type
 argument. This narrow typed-arena API keeps C alignment and active object types
 well-defined; the separate byte-arena API does not cast byte storage to arbitrary
 resource objects. Neither API uses a hidden heap.

@@ -5,7 +5,7 @@ a value to another thread. Shared-access permission (`Sync`) allows concurrent
 access through shared references. They are compiler safety properties, not
 ordinary interfaces that application code can implement to bypass checking.
 
-`thread.require_send(&value)` and `thread.require_sync(&value)` assert these
+`std.thread.require_send(&value)` and `std.thread.require_sync(&value)` assert these
 properties during checking. They evaluate their argument once and produce no
 runtime synchronization. They do not schedule work or make a value thread-safe.
 Unsafe blocks do not disable these checks or ordinary aliasing checks.

@@ -10,29 +10,29 @@ are rejected. Empty input and embedded zero bytes are valid text.
 
 | Operation | Result and behavior |
 | --- | --- |
-| `text.validate(bytes)` | `Result<Text, TextError>`; accepts an immutable `Slice` or shared `&[u8; N]`, scans without copying |
-| `text.bytes(value)` | Immutable `Slice` of the validated bytes |
-| `text.len(value)` | `usize` byte length |
-| `text.copy(&mut allocator, value)` | `Result<OwnedString, TextError>`; copies into explicitly supplied `FixedAllocator` storage |
-| `text.view(&owner)` | Borrows an `OwnedString` as `Text` |
-| `text.c_string(&mut allocator, value)` | `Result<CString, TextError>`; copies text and appends one zero byte |
-| `text.c_bytes(&owner)` | Borrows a `CString` as an immutable `Slice`, including its terminator |
-| `text.c_ptr(&owner)` | Exposes a `CString`'s data as `RawPointer` |
-| `text.release(move owner)` | Consumes an `OwnedString` or `CString`, releasing its allocator reservation |
+| `std.text.validate(bytes)` | `Result<Text, TextError>`; accepts an immutable `Slice` or shared `&[u8; N]`, scans without copying |
+| `std.text.bytes(value)` | Immutable `Slice` of the validated bytes |
+| `std.text.len(value)` | `usize` byte length |
+| `std.text.copy(&mut allocator, value)` | `Result<OwnedString, TextError>`; copies into explicitly supplied `FixedAllocator` storage |
+| `std.text.view(&owner)` | Borrows an `OwnedString` as `Text` |
+| `std.text.c_string(&mut allocator, value)` | `Result<CString, TextError>`; copies text and appends one zero byte |
+| `std.text.c_bytes(&owner)` | Borrows a `CString` as an immutable `Slice`, including its terminator |
+| `std.text.c_ptr(&owner)` | Exposes a `CString`'s data as `RawPointer` |
+| `std.text.release(move owner)` | Consumes an `OwnedString` or `CString`, releasing its allocator reservation |
 
-`mem.subslice(value, start, length)` forms an immutable borrowed `Slice` from
+`std.mem.subslice(value, start, length)` forms an immutable borrowed `Slice` from
 another immutable `Slice`. `start` and `length` are byte counts; the operation
 checks that the requested range is within the source even when runtime checks
 are off, and panics on an invalid range. The result retains the source storage
 borrow. To form a smaller `Text`, validate the resulting bytes with
-`text.validate`; a range that starts or ends inside a multibyte scalar fails
+`std.text.validate`; a range that starts or ends inside a multibyte scalar fails
 UTF-8 validation rather than becoming malformed Text.
 
-`mem.subslice_mut(value, start, length)` forms a mutable checked slice with the
-same bounds rule. `mem.copy(destination, source)` copies all source bytes into
+`std.mem.subslice_mut(value, start, length)` forms a mutable checked slice with the
+same bounds rule. `std.mem.copy(destination, source)` copies all source bytes into
 a `SliceMut`, panicking if the destination is too small. It handles overlapping
 slices like `memmove` and performs the copy without a Zeo byte loop.
-`unsafe { mem.raw_slice(source) }` exposes an immutable slice's address to a C
+`unsafe { std.mem.raw_slice(source) }` exposes an immutable slice's address to a C
 boundary. The caller must keep the slice's owner alive until native code stops
 using that address and must not write through the resulting pointer.
 
@@ -68,10 +68,10 @@ one outstanding allocation and never falls back to a heap.
 
 An empty owned string reserves zero bytes and still requires release. An empty
 C string needs one byte for its terminator. Releasing the owner permits allocator
-reuse; `mem.end(move allocator)` ends the allocator after owners and views end.
+reuse; `std.mem.end(move allocator)` ends the allocator after owners and views end.
 Read [`examples/text.zeo`](../examples/text.zeo) for a complete executable example.
 
-Raw pointers carry no checked lifetime. Code using `text.c_ptr` must keep the
+Raw pointers carry no checked lifetime. Code using `std.text.c_ptr` must keep the
 owner alive throughout every raw read or foreign call, and must not mutate or
 free its bytes through that pointer. A foreign callee must not retain the pointer
 beyond the owner's lifetime. Raw dereference and foreign calls require `unsafe`;

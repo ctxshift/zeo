@@ -5,8 +5,10 @@ initializer. They follow the ordinary module, `pub`, and `private` visibility
 rules. Local bindings can shadow their names.
 
 ```zeo
+use std;
+
 static TABLE: [i32; 3] = [20, 21, 42];
-pub static TOTAL: AtomicI32 = atomic.i32(0);
+pub static TOTAL: AtomicI32 = std.atomic.i32(0);
 static mut DEVICE_FLAGS: u32 = 0;
 ```
 
@@ -22,7 +24,7 @@ integers. No language startup constructors or shutdown destructors run.
 
 Ordinary statics must permit concurrent shared access. Immutable plain data can
 be read or borrowed; checked shared mutation uses primitives such as
-`atomic.load`, `atomic.store` and `atomic.wrapping_fetch_add`. A shared `CellI32`
+`std.atomic.load`, `std.atomic.store` and `std.atomic.wrapping_fetch_add`. A shared `CellI32`
 or thread-affine record is rejected. An aggregate containing atomics retains
 writable physical storage for their implementation while checked code cannot
 replace the aggregate or move a non-copy primitive out of it.

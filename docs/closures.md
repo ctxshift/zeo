@@ -4,11 +4,13 @@ A closure stores an explicit capture list as an ordinary value. The initial synt
 binds captures to the leading parameters of a named, concrete Zeo function:
 
 ```zeo
+use std;
+
 fn add(base: &i32, delta: i32) -> i32 { return *base + delta; }
 fn main() -> i32 {
     const base = 40;
     const plus = closure [&base] add;
-    return closure.call(plus, 2);
+    return std.closure.call(plus, 2);
 }
 ```
 
@@ -21,11 +23,11 @@ anonymous bodies and generic body specialization syntax are not implemented yet.
 
 A closure is copyable exactly when its captures are copyable. Shared borrows and
 ordinary values permit repeated copies/calls. Exclusive borrows and resource
-owners require explicit movement. `closure.call(move action, arguments...)`
+owners require explicit movement. `std.closure.call(move action, arguments...)`
 consumes those captures, so this initial interface is one-shot for exclusive or
 owning captures. The body must release or return owning parameters under normal
 resource rules. The compiler rejects unconsumed resource closures; explicit
-`defer closure.call(move cleanup)` also works on normal and error exits.
+`defer std.closure.call(move cleanup)` also works on normal and error exits.
 
 A borrowed closure keeps each captured origin alive, rejects conflicting writes,
 and cannot escape local storage. `Closure<'a, body, capture_count>` spells a

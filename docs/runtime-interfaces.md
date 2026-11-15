@@ -85,12 +85,12 @@ its allocator/release contract are a separate operation.
 
 `dyn own Interface(move owner)` consumes a `RegionOwner<T>` and produces an
 `OwnedView<Interface, AssociatedTypes...>`. Allocate a typed slot explicitly with
-`region.reserve_owner` and initialize it with `region.place` first. Erasure itself
+`std.region.reserve_owner` and initialize it with `std.region.place` first. Erasure itself
 allocates nothing. The interface must declare `fn release(value: Self) -> void`;
 its checked implementation must discharge the concrete resource obligations.
 
-Use `view.borrow(&owner)` to create a shared `View`, then
-`view.release(move owner)` to consume the owner, return its slot, and run that
+Use `std.view.borrow(&owner)` to create a shared `View`, then
+`std.view.release(move owner)` to consume the owner, return its slot, and run that
 concrete release implementation. The release operation is explicit: there is no
 implicit destructor. `defer` and `errdefer` can schedule it, with ordinary scope
 and ownership checks. A deferred release must not remain active across a later

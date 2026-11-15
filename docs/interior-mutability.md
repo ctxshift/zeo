@@ -8,8 +8,8 @@ while another thread updates it. Read the contained integer through the API.
 
 | API | Operations | Permissions |
 | --- | --- | --- |
-| `atomic.i32(value)` → `AtomicI32` | `atomic.load(&cell)`, `atomic.store(&cell, value)`, `atomic.wrapping_fetch_add(&cell, delta)` | Transfer and concurrent shared access |
-| `cell.i32(value)` → `CellI32` | `cell.get(&cell)`, `cell.set(&cell, value)` | Transfer ownership; no concurrent sharing |
+| `std.atomic.i32(value)` → `AtomicI32` | `std.atomic.load(&cell)`, `std.atomic.store(&cell, value)`, `std.atomic.wrapping_fetch_add(&cell, delta)` | Transfer and concurrent shared access |
+| `std.cell.i32(value)` → `CellI32` | `std.cell.get(&cell)`, `std.cell.set(&cell, value)` | Transfer ownership; no concurrent sharing |
 
 All values and deltas are `i32`. Atomic operations are sequentially consistent.
 `wrapping_fetch_add` returns the previous value and explicitly wraps modulo 2³².

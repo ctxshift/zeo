@@ -1,20 +1,20 @@
 # Explicit CPU workers
 
 The bootstrap hosted executor has one worker slot per caller-provided storage
-value. `cpu.storage(job)` creates `CpuStorage<job>`, containing the job's concrete
+value. `std.cpu.storage(job)` creates `CpuStorage<job>`, containing the job's concrete
 frame and worker metadata. It does not start a thread. Providing two storage
 values permits two jobs to run concurrently; no hidden pool or queue grows.
 
-`cpu.start(&mut storage, future)` checks the unstarted task's transfer permission
+`std.cpu.start(&mut storage, future)` checks the unstarted task's transfer permission
 and returns `Result<CpuTask<job>, Task<job>>`. On success the task runs on a new
 hosted thread. On admission failure the error contains the original unstarted
 task, including all owning captures. The caller must execute it elsewhere or
 explicitly dispose of non-owning captures. Failure never discards an owner.
 
-`await cpu.join(move worker)` suspends the awaiting task until the job has produced
+`await std.cpu.join(move worker)` suspends the awaiting task until the job has produced
 its result, then joins the OS thread before returning that result. At a synchronous
-boundary, `cpu.run(move worker)` blocks until the same completion. Owning results
-retain their normal cleanup obligations. `cpu.shutdown(&mut storage)` confirms
+boundary, `std.cpu.run(move worker)` blocks until the same completion. Owning results
+retain their normal cleanup obligations. `std.cpu.shutdown(&mut storage)` confirms
 the slot is inactive; it neither cancels nor joins a live worker. The slot can be
 reused for another job after completion.
 
@@ -30,7 +30,7 @@ inputs, unsafely shared cells, and nonportable nested task frames are rejected.
 This API explicitly requests OS thread creation. Caller-provided storage holds
 all Zeo task and executor state; the OS/CRT allocates the native thread stack and
 thread bookkeeping. This is not a heap-free OS-thread claim or a microcontroller
-executor. CPU workers are selected by calling `cpu.start`; ordinary `await` does
+executor. CPU workers are selected by calling `std.cpu.start`; ordinary `await` does
 not choose them. Current workers poll a job until completion, with no I/O reactor,
 work stealing, thread affinity control, or implicit cancellation.
 
