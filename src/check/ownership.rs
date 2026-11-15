@@ -55,12 +55,19 @@ impl Checker<'_> {
                 "cannot move a non-copy value out of borrowed storage",
             ));
         }
+        let origins = self.place_origins(&place);
         self.check_access(
-            &self.place_origins(&place),
+            &origins,
             place.borrowed.as_ref(),
             borrow::Access::Write,
             value.token.offset,
         )?;
+        self.record_loop_access(
+            &origins,
+            borrow::Access::Write,
+            place.borrowed.is_some().then_some(place.binding.id),
+            value.token.offset,
+        );
         let Place {
             expression,
             binding,

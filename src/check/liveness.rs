@@ -49,7 +49,16 @@ fn before(statement: &S, mut live: Names, frame: &LoopNames) -> Names {
                 expression(value, &mut live);
             }
         }
-        S::Expression(value) => expression(value, &mut live),
+        S::Expression(value) => {
+            if let E::Assign(left, right) = &value.kind
+                && matches!(left.kind, E::Name)
+            {
+                live.remove(&left.token.text);
+                expression(right, &mut live);
+            } else {
+                expression(value, &mut live);
+            }
+        }
         S::Block(body) | S::Unsafe(body) => {
             let entry = boundaries(body, &live, frame).remove(0);
             // Declarations inside the child scope cannot kill names that

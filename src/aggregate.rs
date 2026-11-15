@@ -92,6 +92,12 @@ pub struct Definition {
     pub shape: Shape,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum InstanceArg {
+    Type(Type),
+    Value(String),
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Types {
     pub definitions: Vec<Definition>,
@@ -103,62 +109,168 @@ pub struct Types {
     pub(crate) resolving_tasks: Vec<String>,
     #[serde(skip)]
     pub(crate) abstract_tasks: std::collections::BTreeMap<Key, crate::tasks::Task>,
+    #[serde(default)]
+    pub(crate) instantiated_from:
+        std::collections::BTreeMap<String, (usize, String, Vec<InstanceArg>)>,
 }
 
 #[derive(Clone, Copy)]
-enum Declaration<'a> {
+pub(crate) enum Declaration<'a> {
     Record(&'a crate::syntax::Record),
     Enumeration(&'a crate::syntax::Enumeration),
 }
 
-impl Declaration<'_> {
-    fn name(&self) -> &Token {
+impl<'a> Declaration<'a> {
+    pub(crate) fn name(&self) -> &Token {
         match self {
             Self::Record(r) => &r.name,
             Self::Enumeration(e) => &e.name,
         }
     }
-    fn visibility(self) -> Visibility {
+    pub(crate) fn visibility(self) -> Visibility {
         match self {
             Self::Record(r) => r.visibility,
             Self::Enumeration(e) => e.visibility,
         }
     }
+    pub(crate) fn lifetimes(self) -> &'a [Token] {
+        match self {
+            Self::Record(r) => &r.lifetimes,
+            Self::Enumeration(e) => &e.lifetimes,
+        }
+    }
+    pub(crate) fn generics(self) -> &'a [crate::syntax::GenericParameter] {
+        match self {
+            Self::Record(r) => &r.generics,
+            Self::Enumeration(e) => &e.generics,
+        }
+    }
 }
 
-fn specialize_type(expression: &TypeExpr, bindings: &[(&str, Type)]) -> TypeExpr {
+pub(crate) type DeclarationLookup<'a> = (
+    Vec<(usize, Declaration<'a>)>,
+    Option<(usize, Declaration<'a>)>,
+);
+
+pub(crate) fn lookup_declaration<'a>(
+    project: &'a Project,
+    file: usize,
+    token: &Token,
+) -> DeclarationLookup<'a> {
+    let source = &project.sources[file];
+    let (module, name, imported) = if let Some((alias, name)) = token.text.rsplit_once('.') {
+        (source.imports.get(alias).map(String::as_str), name, true)
+    } else {
+        (Some(source.module.as_str()), token.text.as_str(), false)
+    };
+    let mut candidates = Vec::new();
+    let mut inaccessible = None;
+    for (other_file, other) in project.sources.iter().enumerate() {
+        if Some(other.module.as_str()) != module {
+            continue;
+        }
+        for declaration in other
+            .unit
+            .records
+            .iter()
+            .map(Declaration::Record)
+            .chain(other.unit.enumerations.iter().map(Declaration::Enumeration))
+        {
+            if declaration.name().text != name {
+                continue;
+            }
+            let visible = if imported {
+                declaration.visibility() == Visibility::Public
+            } else {
+                declaration.visibility() != Visibility::Private
+                    || other_file == file
+                    || crate::project::paired_unit_test(project, file, other_file)
+            };
+            if visible {
+                candidates.push((other_file, declaration));
+            } else if inaccessible.is_none() {
+                inaccessible = Some((other_file, declaration));
+            }
+        }
+    }
+    if candidates
+        .iter()
+        .any(|(_, r)| r.visibility() == Visibility::Private)
+    {
+        candidates.retain(|(_, r)| r.visibility() == Visibility::Private);
+    }
+    (candidates, inaccessible)
+}
+
+fn specialize_type(
+    expression: &TypeExpr,
+    bindings: &[(&str, Type)],
+    values: &[(&str, &str)],
+    lifetimes: &[(&str, &str)],
+) -> TypeExpr {
     let mut expression = expression.clone();
-    if let Some((_, ty)) = bindings.iter().find(|(name, _)| {
-        matches!(expression.kind, TypeKind::Name) && *name == expression.token.text
-    }) {
-        expression.kind = TypeKind::Resolved(*ty);
-        return expression;
+    if matches!(expression.kind, TypeKind::Name) {
+        if let Some((_, ty)) = bindings
+            .iter()
+            .find(|(name, _)| *name == expression.token.text)
+        {
+            expression.kind = TypeKind::Resolved(*ty);
+            return expression;
+        }
+        if let Some((_, value)) = values
+            .iter()
+            .find(|(name, _)| *name == expression.token.text)
+        {
+            expression.token.text = (*value).into();
+            return expression;
+        }
+        if expression.token.text.starts_with('\'')
+            && let Some((_, lifetime)) = lifetimes
+                .iter()
+                .find(|(name, _)| *name == expression.token.text)
+        {
+            expression.token.text = (*lifetime).into();
+            return expression;
+        }
     }
     expression.kind = match expression.kind {
         TypeKind::Applied(arguments) => TypeKind::Applied(
             arguments
                 .iter()
-                .map(|argument| specialize_type(argument, bindings))
+                .map(|argument| specialize_type(argument, bindings, values, lifetimes))
                 .collect(),
         ),
         TypeKind::Tuple(elements) => TypeKind::Tuple(
             elements
                 .iter()
-                .map(|element| specialize_type(element, bindings))
+                .map(|element| specialize_type(element, bindings, values, lifetimes))
                 .collect(),
         ),
-        TypeKind::Array(element, count) => {
-            TypeKind::Array(Box::new(specialize_type(&element, bindings)), count)
+        TypeKind::Array(element, mut count) => {
+            if let Some((_, value)) = values.iter().find(|(name, _)| *name == count.text) {
+                count.text = (*value).into();
+            }
+            TypeKind::Array(
+                Box::new(specialize_type(&element, bindings, values, lifetimes)),
+                count,
+            )
         }
         TypeKind::Reference {
             inner,
             mutable,
-            lifetime,
-        } => TypeKind::Reference {
-            inner: Box::new(specialize_type(&inner, bindings)),
-            mutable,
-            lifetime,
-        },
+            mut lifetime,
+        } => {
+            if let Some(lt) = &mut lifetime
+                && let Some((_, target)) = lifetimes.iter().find(|(name, _)| *name == lt.text)
+            {
+                lt.text = (*target).into();
+            }
+            TypeKind::Reference {
+                inner: Box::new(specialize_type(&inner, bindings, values, lifetimes)),
+                mutable,
+                lifetime,
+            }
+        }
         other => other,
     };
     expression
@@ -167,27 +279,37 @@ fn specialize_type(expression: &TypeExpr, bindings: &[(&str, Type)]) -> TypeExpr
 fn specialize_fields(
     fields: &[(Token, TypeExpr, Visibility)],
     bindings: &[(&str, Type)],
+    values: &[(&str, &str)],
+    lifetimes: &[(&str, &str)],
 ) -> Vec<(Token, TypeExpr, Visibility)> {
     fields
         .iter()
-        .map(|(name, ty, visibility)| (name.clone(), specialize_type(ty, bindings), *visibility))
+        .map(|(name, ty, visibility)| {
+            (
+                name.clone(),
+                specialize_type(ty, bindings, values, lifetimes),
+                *visibility,
+            )
+        })
         .collect()
 }
 
 fn specialize_payload(
     payload: &crate::syntax::Payload,
     bindings: &[(&str, Type)],
+    values: &[(&str, &str)],
+    lifetimes: &[(&str, &str)],
 ) -> crate::syntax::Payload {
     match payload {
         crate::syntax::Payload::Unit => crate::syntax::Payload::Unit,
         crate::syntax::Payload::Tuple(elements) => crate::syntax::Payload::Tuple(
             elements
                 .iter()
-                .map(|element| specialize_type(element, bindings))
+                .map(|element| specialize_type(element, bindings, values, lifetimes))
                 .collect(),
         ),
         crate::syntax::Payload::Record(fields) => {
-            crate::syntax::Payload::Record(specialize_fields(fields, bindings))
+            crate::syntax::Payload::Record(specialize_fields(fields, bindings, values, lifetimes))
         }
     }
 }
@@ -450,9 +572,6 @@ impl Types {
         for (name, ty) in [("Ok", success), ("Err", error)] {
             let payload = if ty == Type::Void {
                 None
-            } else if self.exclusive_reference(ty) && !self.is_reference(ty) {
-                let shape = Shape::Tuple(vec![ty]);
-                Some(self.insert(&serde_json::to_vec(&shape).unwrap(), shape))
             } else {
                 Some(self.tuple(vec![ty], token)?)
             };
@@ -598,7 +717,11 @@ impl Types {
             Shape::Reference { mutable, .. } => *mutable,
             Shape::View(view) => view.mutable,
             Shape::Memory(kind) => *kind == crate::memory::Kind::SliceMut,
+            Shape::Record { fields, .. } => fields
+                .iter()
+                .any(|field| self.exclusive_reference(field.ty)),
             Shape::Tuple(fields) => fields.iter().any(|ty| self.exclusive_reference(*ty)),
+            Shape::Array { element, .. } => self.exclusive_reference(*element),
             Shape::Enumeration { variants, .. } => variants.iter().any(|variant| {
                 variant
                     .payload
@@ -623,12 +746,6 @@ impl Types {
             return Err(Diagnostic::new(
                 token.offset,
                 "storing borrowed runtime views in aggregates is not supported yet",
-            ));
-        }
-        if self.exclusive_reference(ty) && !self.is_reference(ty) {
-            return Err(Diagnostic::new(
-                token.offset,
-                "storing exclusive slices in aggregates is not supported in this slice",
             ));
         }
         if ty == Type::Void || self.is_reference(ty) {
@@ -761,11 +878,13 @@ impl Types {
                     ("Option", 1) | ("Result", 2)
                 ) || !Self::builtin_generic(project, file, &token.text)
                 {
-                    let arguments = arguments
-                        .iter()
-                        .map(|argument| self.resolve(project, file, argument))
-                        .collect::<Result<Vec<_>>>()?;
-                    return self.named_instantiated(project, file, token, Some(&arguments));
+                    return self.named_instantiated_with(
+                        project,
+                        file,
+                        token,
+                        Some(arguments),
+                        &[],
+                    );
                 }
                 let element = self.resolve(project, file, &arguments[0])?;
                 if token.text == "Result" {
@@ -837,49 +956,78 @@ impl Types {
         token: &Token,
         arguments: Option<&[Type]>,
     ) -> Result<Type> {
-        let source = &project.sources[file];
-        let (module, name, imported) = if let Some((alias, name)) = token.text.rsplit_once('.') {
-            (source.imports.get(alias).map(String::as_str), name, true)
-        } else {
-            (Some(source.module.as_str()), token.text.as_str(), false)
-        };
-        let mut candidates = Vec::new();
-        let mut inaccessible = None;
-        for (other_file, other) in project.sources.iter().enumerate() {
-            if Some(other.module.as_str()) != module {
-                continue;
-            }
-            for declaration in other
-                .unit
-                .records
-                .iter()
-                .map(Declaration::Record)
-                .chain(other.unit.enumerations.iter().map(Declaration::Enumeration))
-            {
-                if declaration.name().text != name {
-                    continue;
-                }
-                let visible = if imported {
-                    declaration.visibility() == Visibility::Public
-                } else {
-                    declaration.visibility() != Visibility::Private
-                        || other_file == file
-                        || crate::project::paired_unit_test(project, file, other_file)
-                };
-                if visible {
-                    candidates.push((other_file, declaration));
-                } else if inaccessible.is_none() {
-                    inaccessible = Some((other_file, declaration));
-                }
-            }
+        let converted = arguments.map(|args| {
+            args.iter()
+                .map(|ty| TypeExpr {
+                    token: token.clone(),
+                    kind: TypeKind::Resolved(*ty),
+                })
+                .collect::<Vec<_>>()
+        });
+        self.named_instantiated_with(project, file, token, converted.as_deref(), &[])
+    }
+
+    pub(crate) fn resolve_comptime_type_arg(
+        project: &Project,
+        file: usize,
+        arg: &TypeExpr,
+        expected: Type,
+    ) -> Result<String> {
+        if !matches!(arg.kind, TypeKind::Name) {
+            return Err(Diagnostic::new(
+                arg.token.offset,
+                "comptime type arguments must be constant literals or constant names",
+            ));
         }
-        // File-private declarations shadow module declarations, as functions do.
-        if candidates
-            .iter()
-            .any(|(_, r)| r.visibility() == Visibility::Private)
-        {
-            candidates.retain(|(_, r)| r.visibility() == Visibility::Private);
+        if let Some(constant) = crate::constants::lookup(project, file, &arg.token)? {
+            return match (expected, constant.ty, &constant.data) {
+                (
+                    Type::Bool,
+                    crate::constants::Kind::Scalar(Type::Bool),
+                    crate::constants::Data::Bool(value),
+                ) => Ok(if *value { "true" } else { "false" }.into()),
+                (
+                    Type::Integer(target),
+                    crate::constants::Kind::Scalar(Type::Integer(_)),
+                    crate::constants::Data::Integer(value),
+                ) => crate::check::integer(&value.to_string(), arg.token.offset, target),
+                _ => Err(Diagnostic::new(
+                    arg.token.offset,
+                    "comptime type argument does not match parameter type",
+                )),
+            };
         }
+        match expected {
+            Type::Bool => match arg.token.text.as_str() {
+                "true" | "false" => Ok(arg.token.text.clone()),
+                _ => Err(Diagnostic::new(
+                    arg.token.offset,
+                    "comptime type argument does not match bool",
+                )),
+            },
+            Type::Integer(target) => {
+                crate::check::integer(&arg.token.text, arg.token.offset, target)
+            }
+            _ => Err(Diagnostic::new(
+                arg.token.offset,
+                "comptime value parameters currently require bool or integer types",
+            )),
+        }
+    }
+
+    pub(crate) fn named_instantiated_with(
+        &mut self,
+        project: &Project,
+        file: usize,
+        token: &Token,
+        arguments: Option<&[TypeExpr]>,
+        extra_types: &[(&str, Type)],
+    ) -> Result<Type> {
+        let (candidates, inaccessible) = lookup_declaration(project, file, token);
+        let name = token
+            .text
+            .rsplit_once('.')
+            .map_or(token.text.as_str(), |(_, n)| n);
         let [(record_file, record)] = candidates.as_slice() else {
             if candidates.is_empty()
                 && let Some((other_file, declaration)) = inaccessible
@@ -907,11 +1055,27 @@ impl Types {
             .end(token.end));
         };
         let owner = &project.sources[*record_file];
-        let parameters = match record {
-            Declaration::Record(record) => &record.generics,
-            Declaration::Enumeration(enumeration) => &enumeration.generics,
-        };
-        if parameters.len() != arguments.map_or(0, <[Type]>::len) {
+        let lifetime_params = record.lifetimes();
+        let parameters = record.generics();
+        let all_arguments = arguments.unwrap_or(&[]);
+        let leading_lifetimes = all_arguments
+            .iter()
+            .take_while(|arg| {
+                matches!(arg.kind, TypeKind::Name) && arg.token.text.starts_with('\'')
+            })
+            .count();
+        if leading_lifetimes != 0 && leading_lifetimes != lifetime_params.len() {
+            return Err(Diagnostic::new(
+                token.offset,
+                format!(
+                    "type '{}' expects {} lifetime arguments",
+                    name,
+                    lifetime_params.len()
+                ),
+            ));
+        }
+        let rest_arguments = &all_arguments[leading_lifetimes..];
+        if parameters.len() != rest_arguments.len() {
             return Err(Diagnostic::new(
                 token.offset,
                 format!(
@@ -921,10 +1085,38 @@ impl Types {
                 ),
             ));
         }
-        let bindings: Vec<_> = parameters
+        let lifetime_bindings: Vec<(&str, &str)> = if leading_lifetimes == lifetime_params.len() {
+            lifetime_params
+                .iter()
+                .zip(&all_arguments[..leading_lifetimes])
+                .map(|(param, arg)| (param.text.as_str(), arg.token.text.as_str()))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut type_bindings: Vec<(&str, Type)> = extra_types.to_vec();
+        let mut owned_values: Vec<(&str, String)> = Vec::new();
+        let mut instance_args: Vec<InstanceArg> = Vec::new();
+        for (parameter, argument) in parameters.iter().zip(rest_arguments) {
+            match parameter {
+                crate::syntax::GenericParameter::Type(param_name, _) => {
+                    let ty = self.resolve(project, file, argument)?;
+                    type_bindings.push((param_name.text.as_str(), ty));
+                    instance_args.push(InstanceArg::Type(ty));
+                }
+                crate::syntax::GenericParameter::Value(param_name, param_ty_expr) => {
+                    let param_ty_expr = specialize_type(param_ty_expr, &type_bindings, &[], &[]);
+                    let expected_ty = self.resolve(project, *record_file, &param_ty_expr)?;
+                    let value =
+                        Self::resolve_comptime_type_arg(project, file, argument, expected_ty)?;
+                    owned_values.push((param_name.text.as_str(), value.clone()));
+                    instance_args.push(InstanceArg::Value(value));
+                }
+            }
+        }
+        let value_bindings: Vec<(&str, &str)> = owned_values
             .iter()
-            .zip(arguments.unwrap_or(&[]))
-            .map(|(parameter, ty)| (parameter.text.as_str(), *ty))
+            .map(|(name, value)| (*name, value.as_str()))
             .collect();
         if project.symbols.is_some() {
             let kind = match record {
@@ -944,11 +1136,20 @@ impl Types {
         } else {
             &owner.module
         };
-        let key = if let Some(arguments) = arguments {
-            Key(Sha256::digest(serde_json::to_vec(&(identity, name, arguments)).unwrap()).into())
+        let key = if !instance_args.is_empty() {
+            Key(
+                Sha256::digest(serde_json::to_vec(&(identity, name, &instance_args)).unwrap())
+                    .into(),
+            )
         } else {
             Key(Sha256::digest(format!("record\0{identity}\0{name}").as_bytes()).into())
         };
+        if !instance_args.is_empty() || !record.lifetimes().is_empty() {
+            self.instantiated_from.insert(
+                key.c_name(),
+                (*record_file, record.name().text.clone(), instance_args),
+            );
+        }
         if self.resolving.contains(&key) {
             return Err(
                 Diagnostic::new(token.offset, "recursive value type has no finite layout")
@@ -959,7 +1160,12 @@ impl Types {
             self.resolving.push(key);
             let result = (|| match record {
                 Declaration::Record(record) => {
-                    let fields = specialize_fields(&record.fields, &bindings);
+                    let fields = specialize_fields(
+                        &record.fields,
+                        &type_bindings,
+                        &value_bindings,
+                        &lifetime_bindings,
+                    );
                     let mut shape = self.record_shape(project, *record_file, &fields)?;
                     if let Shape::Record {
                         resource, local, ..
@@ -973,7 +1179,12 @@ impl Types {
                 Declaration::Enumeration(enumeration) => {
                     let mut variants: Vec<Variant> = Vec::new();
                     for (name, payload) in &enumeration.variants {
-                        let payload = specialize_payload(payload, &bindings);
+                        let payload = specialize_payload(
+                            payload,
+                            &type_bindings,
+                            &value_bindings,
+                            &lifetime_bindings,
+                        );
                         if variants.iter().any(|v| v.name == name.text) {
                             return Err(Diagnostic::new(name.offset, "duplicate enum variant"));
                         }
@@ -997,8 +1208,8 @@ impl Types {
                                 Some(
                                     self.insert(
                                         format!(
-                                            "variant\0{identity}\0{}\0{}",
-                                            enumeration.name.text, name.text
+                                            "variant\0{identity}\0{}\0{}\0{:?}",
+                                            enumeration.name.text, name.text, key.0
                                         )
                                         .as_bytes(),
                                         shape,

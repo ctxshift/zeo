@@ -25,6 +25,20 @@ pub(super) fn lifetime<'a>(
     types: &mut Types,
     ty: &'a crate::syntax::TypeExpr,
 ) -> Result<Option<LifetimeUse<'a>>> {
+    if ty.token.text.starts_with('\'') {
+        return Ok(Some(LifetimeUse::Named(&ty.token)));
+    }
+    if matches!(ty.kind, TypeKind::Name)
+        && (matches!(ty.token.text.as_str(), "true" | "false")
+            || ty
+                .token
+                .text
+                .as_bytes()
+                .first()
+                .is_some_and(|b| b.is_ascii_digit() || *b == b'-'))
+    {
+        return Ok(None);
+    }
     if (ty.token.text == "Closure" || crate::tasks::Kind::parse(&ty.token.text).is_some())
         && Types::builtin_generic(project, file, &ty.token.text)
     {
@@ -102,6 +116,12 @@ pub(super) fn lifetime<'a>(
                 ));
             }
             result = Some(found);
+        }
+    }
+    if result.is_none() {
+        let resolved = types.resolve(project, file, ty)?;
+        if types.carries_borrow(resolved) {
+            result = Some(LifetimeUse::Elided);
         }
     }
     Ok(result)

@@ -328,8 +328,8 @@ fn rejects_invalid_memory_lifetimes_and_raw_access() {
             "borrowed assignment requires a plain value",
         ),
         (
-            "fn replace<'a>(one: Slice<'a>, two: Slice<'a>) -> void { var value = one; value = two; }",
-            "capability reassignment",
+            "fn replace<'a>(one: Slice<'a>) -> Slice<'a> { var bytes: [u8; 4] = [0; 4]; var buffer = std.mem.fixed(&mut bytes); var allocated = std.mem.allocate_or_panic(&mut buffer, 2, 0); const local = std.mem.slice(&allocated); var value = one; value = local; std.mem.release(move allocated); std.mem.end(move buffer); return value; }",
+            "live borrow",
         ),
         (
             "fn bad<'a>(p: &'a mut i32) -> Buffer<'a> { var bytes: [u8; 8] = [0; 8]; var allocator = std.mem.fixed(&mut bytes); return std.mem.allocate_or_panic(&mut allocator, 4, 0); }",

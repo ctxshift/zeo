@@ -1,6 +1,87 @@
 use super::*;
 
 impl Expansion {
+    fn abstract_environment(
+        &mut self,
+        prefix: &str,
+        file: usize,
+        generics: &[P],
+        forbidden: &[&Token],
+        extra_params: Option<&mut Vec<(Token, TypeExpr)>>,
+    ) -> Result<Environment> {
+        let mut env = Environment::default();
+        let mut names = HashSet::new();
+        let mut extra_params = extra_params;
+        for parameter in generics {
+            let name = match parameter {
+                P::Type(name, _) | P::Value(name, _) => name,
+            };
+            if !names.insert(&name.text) || forbidden.iter().any(|n| n.text == name.text) {
+                return Err(Diagnostic::new(name.offset, "duplicate generic parameter"));
+            }
+            match parameter {
+                P::Type(name, bounds) => {
+                    let expression = self.opaque(file, name, &format!("{prefix}_{}", name.text))?;
+                    let TypeKind::Resolved(ty) = expression.kind else {
+                        unreachable!()
+                    };
+                    env.types.insert(name.text.clone(), expression.clone());
+                    if self.project.symbols.is_some() {
+                        env.type_origins
+                            .insert(name.text.clone(), (file, name.clone()));
+                    }
+                    for bound in bounds {
+                        if bound.text == "AsyncTask" {
+                            let output =
+                                self.opaque(file, name, &format!("{prefix}_{}.Output", name.text))?;
+                            let TypeKind::Resolved(result) = output.kind else {
+                                unreachable!()
+                            };
+                            let Type::Aggregate(task_key) = ty else {
+                                unreachable!()
+                            };
+                            self.types.abstract_tasks.insert(
+                                task_key,
+                                crate::tasks::Task {
+                                    function: format!("$abstract_task_{prefix}_{}", name.text),
+                                    parameters: Vec::new(),
+                                    result,
+                                },
+                            );
+                            env.types.insert(format!("{}.Output", name.text), output);
+                            continue;
+                        }
+                        let interface = self.interface(file, bound)?;
+                        env.bounds.push((ty, interface));
+                        let contract = self.abstract_contract(
+                            interface,
+                            &expression,
+                            &format!("bound_{prefix}_{}_{interface}", name.text),
+                            false,
+                        )?;
+                        interfaces::merge_contract(&mut env, contract, &name.text, bound)?;
+                    }
+                }
+                P::Value(name, ty) => {
+                    if !matches!(
+                        Type::parse(&ty.token, self.project.settings.pointer_bits),
+                        Ok(Type::Bool | Type::Integer(_))
+                    ) {
+                        return Err(Diagnostic::new(
+                            ty.token.offset,
+                            "comptime value parameters currently require bool or integer types",
+                        ));
+                    }
+                    if let Some(params) = extra_params.as_deref_mut() {
+                        params.push((name.clone(), ty.clone()));
+                    }
+                    env.value_types.insert(name.text.clone(), ty.clone());
+                }
+            }
+        }
+        Ok(env)
+    }
+
     pub(super) fn validate_templates(&mut self) -> std::result::Result<(), Failure> {
         let mut abstracted = Self {
             project: self.project.clone(),
@@ -8,6 +89,10 @@ impl Expansion {
             templates: self.templates.clone(),
             interfaces: self.interfaces.clone(),
             implementations: self.implementations.clone(),
+            generic_implementations: self.generic_implementations.clone(),
+            instantiated_impls: Vec::new(),
+            checking_impls: Vec::new(),
+            checking_types: HashSet::new(),
             specializations: HashMap::new(),
             abstract_mode: true,
             bindings: HashMap::new(),
@@ -27,85 +112,103 @@ impl Expansion {
             })();
             result.map_err(|e| self.project.sources[file].diagnostic(e))?;
         }
+        for (file, source) in self.project.sources.iter().enumerate() {
+            for record in &source.unit.records {
+                if record.generics.is_empty() && record.lifetimes.is_empty() {
+                    continue;
+                }
+                let result = (|| -> Result<()> {
+                    validate_lifetimes(&record.lifetimes)?;
+                    let env = abstracted.abstract_environment(
+                        &format!("record_{file}_{}", record.name.text),
+                        file,
+                        &record.generics,
+                        &[],
+                        None,
+                    )?;
+                    for (_, field_ty, _) in &record.fields {
+                        check_declared_lifetimes_in_type(field_ty, &record.lifetimes)?;
+                        let mut ty = field_ty.clone();
+                        abstracted.rewrite_ty(file, &mut ty, &env)?;
+                        abstracted.types.resolve(&abstracted.project, file, &ty)?;
+                    }
+                    Ok(())
+                })();
+                result.map_err(|e| self.project.sources[file].diagnostic(e))?;
+            }
+            for enumeration in &source.unit.enumerations {
+                if enumeration.generics.is_empty() && enumeration.lifetimes.is_empty() {
+                    continue;
+                }
+                let result = (|| -> Result<()> {
+                    validate_lifetimes(&enumeration.lifetimes)?;
+                    let env = abstracted.abstract_environment(
+                        &format!("enum_{file}_{}", enumeration.name.text),
+                        file,
+                        &enumeration.generics,
+                        &[],
+                        None,
+                    )?;
+                    for (_, payload) in &enumeration.variants {
+                        let tys: Vec<&TypeExpr> = match payload {
+                            crate::syntax::Payload::Unit => Vec::new(),
+                            crate::syntax::Payload::Tuple(elements) => elements.iter().collect(),
+                            crate::syntax::Payload::Record(fields) => {
+                                fields.iter().map(|(_, ty, _)| ty).collect()
+                            }
+                        };
+                        for field_ty in tys {
+                            check_declared_lifetimes_in_type(field_ty, &enumeration.lifetimes)?;
+                            let mut ty = field_ty.clone();
+                            abstracted.rewrite_ty(file, &mut ty, &env)?;
+                            abstracted.types.resolve(&abstracted.project, file, &ty)?;
+                        }
+                    }
+                    Ok(())
+                })();
+                result.map_err(|e| self.project.sources[file].diagnostic(e))?;
+            }
+        }
+        for (id, (file, declaration)) in self.generic_implementations.iter().enumerate() {
+            let result = (|| -> Result<()> {
+                validate_lifetimes(&declaration.lifetimes)?;
+                let env = abstracted.abstract_environment(
+                    &format!("impl_{id}"),
+                    *file,
+                    &declaration.generics,
+                    &[],
+                    None,
+                )?;
+                check_declared_lifetimes_in_type(&declaration.ty, &declaration.lifetimes)?;
+                let mut target_ty_expr = declaration.ty.clone();
+                rewrite::ty_preserving_abstract_values(
+                    &mut target_ty_expr,
+                    &env,
+                    &abstracted.project,
+                    *file,
+                );
+                abstracted.check_type_bounds_only(*file, &target_ty_expr, &env)?;
+                rewrite::substitute_abstract_values_in(&mut target_ty_expr, &env);
+                let target_ty =
+                    abstracted
+                        .types
+                        .resolve(&abstracted.project, *file, &target_ty_expr)?;
+                abstracted.implementation_with(*file, declaration, Some(target_ty), Some(&env))?;
+                Ok(())
+            })();
+            result.map_err(|e| self.project.sources[*file].diagnostic(e))?;
+        }
         for (id, (file, template)) in self.templates.iter().enumerate() {
             let result = (|| -> Result<()> {
-                let mut env = Environment::default();
                 let mut function = template.clone();
-                let mut names = HashSet::new();
-                for parameter in &template.generics {
-                    let name = match parameter {
-                        P::Type(name, _) | P::Value(name, _) => name,
-                    };
-                    if !names.insert(&name.text)
-                        || template.parameters.iter().any(|(n, _)| n.text == name.text)
-                    {
-                        return Err(Diagnostic::new(name.offset, "duplicate generic parameter"));
-                    }
-                    match parameter {
-                        P::Type(name, bounds) => {
-                            let expression = abstracted.opaque(
-                                *file,
-                                name,
-                                &format!("template_{id}_{}", name.text),
-                            )?;
-                            let TypeKind::Resolved(ty) = expression.kind else {
-                                unreachable!()
-                            };
-                            env.types.insert(name.text.clone(), expression.clone());
-                            if self.project.symbols.is_some() {
-                                env.type_origins
-                                    .insert(name.text.clone(), (*file, name.clone()));
-                            }
-                            for bound in bounds {
-                                if bound.text == "AsyncTask" {
-                                    let output = abstracted.opaque(
-                                        *file,
-                                        name,
-                                        &format!("template_{id}_{}.Output", name.text),
-                                    )?;
-                                    let TypeKind::Resolved(result) = output.kind else {
-                                        unreachable!()
-                                    };
-                                    let Type::Aggregate(task_key) = ty else {
-                                        unreachable!()
-                                    };
-                                    abstracted.types.abstract_tasks.insert(
-                                        task_key,
-                                        crate::tasks::Task {
-                                            function: format!("$abstract_task_{id}_{}", name.text),
-                                            parameters: Vec::new(),
-                                            result,
-                                        },
-                                    );
-                                    env.types.insert(format!("{}.Output", name.text), output);
-                                    continue;
-                                }
-                                let interface = abstracted.interface(*file, bound)?;
-                                env.bounds.push((ty, interface));
-                                let contract = abstracted.abstract_contract(
-                                    interface,
-                                    &expression,
-                                    &format!("bound_{id}_{}_{interface}", name.text),
-                                    false,
-                                )?;
-                                interfaces::merge_contract(&mut env, contract, &name.text, bound)?;
-                            }
-                        }
-                        P::Value(name, ty) => {
-                            if !matches!(
-                                Type::parse(&ty.token, self.project.settings.pointer_bits),
-                                Ok(Type::Bool | Type::Integer(_))
-                            ) {
-                                return Err(Diagnostic::new(
-                                    ty.token.offset,
-                                    "comptime value parameters currently require bool or integer types",
-                                ));
-                            }
-                            function.parameters.push((name.clone(), ty.clone()));
-                            env.value_types.insert(name.text.clone(), ty.clone());
-                        }
-                    }
-                }
+                let forbidden: Vec<&Token> = template.parameters.iter().map(|(n, _)| n).collect();
+                let env = abstracted.abstract_environment(
+                    &format!("template_{id}"),
+                    *file,
+                    &template.generics,
+                    &forbidden,
+                    Some(&mut function.parameters),
+                )?;
                 function.generics.clear();
                 function.name.text = format!("$abstract_{id}");
                 abstracted.rewrite_function(*file, &mut function, &env)?;
@@ -121,4 +224,55 @@ impl Expansion {
         self.bindings = program.dispatch_bindings;
         Ok(())
     }
+}
+
+fn validate_lifetimes(lifetimes: &[Token]) -> Result<()> {
+    let mut seen = HashSet::new();
+    for name in lifetimes {
+        if name.text == "'static" {
+            return Err(Diagnostic::new(
+                name.offset,
+                "'static is a built-in lifetime",
+            ));
+        }
+        if !seen.insert(&name.text) {
+            return Err(Diagnostic::new(name.offset, "duplicate lifetime parameter"));
+        }
+    }
+    Ok(())
+}
+
+fn check_declared_lifetimes_in_type(expr: &TypeExpr, lifetimes: &[Token]) -> Result<()> {
+    match &expr.kind {
+        TypeKind::Name => {
+            if expr.token.text.starts_with('\'')
+                && expr.token.text != "'static"
+                && !lifetimes.iter().any(|l| l.text == expr.token.text)
+            {
+                return Err(Diagnostic::new(
+                    expr.token.offset,
+                    "undeclared lifetime parameter",
+                ));
+            }
+        }
+        TypeKind::Reference {
+            inner, lifetime, ..
+        } => {
+            if let Some(lt) = lifetime
+                && lt.text != "'static"
+                && !lifetimes.iter().any(|l| l.text == lt.text)
+            {
+                return Err(Diagnostic::new(lt.offset, "undeclared lifetime parameter"));
+            }
+            check_declared_lifetimes_in_type(inner, lifetimes)?;
+        }
+        TypeKind::Applied(items) | TypeKind::Tuple(items) => {
+            for item in items {
+                check_declared_lifetimes_in_type(item, lifetimes)?;
+            }
+        }
+        TypeKind::Array(inner, _) => check_declared_lifetimes_in_type(inner, lifetimes)?,
+        TypeKind::Resolved(_) => {}
+    }
+    Ok(())
 }

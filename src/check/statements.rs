@@ -24,12 +24,18 @@ impl<'a> Checker<'a> {
             .extend(self.bindings_for_names(&shadowed));
         self.scopes.push(HashMap::new());
         let result = self.statements(statements);
-        for binding in self.scopes.pop().unwrap().values() {
+        let popped: Vec<_> = self.scopes.pop().unwrap().into_values().collect();
+        for binding in &popped {
             self.borrowed.remove(&binding.id);
             self.constant_values.remove(&binding.id);
+            self.binding_lifetimes.remove(&binding.id);
         }
         self.pinned_bindings = pinned;
-        result
+        let (body, exits) = result?;
+        if !exits {
+            self.check_scope_escape(&popped)?;
+        }
+        Ok((body, exits))
     }
 
     pub(super) fn statements(
@@ -77,12 +83,24 @@ impl<'a> Checker<'a> {
                     ty,
                     value,
                 } => {
-                    if let Some(ty) = ty { self.lifetimes.validate_local(self.project, self.file, self.types, ty)?; }
                     let expected = ty.as_ref().map(|t| self.resolve_local_type(t)).transpose()?;
+                    if let Some(ty) = ty {
+                        let mut resolved_ty = ty.clone();
+                        self.replace_local_lengths(&mut resolved_ty)?;
+                        self.lifetimes.validate_local(
+                            self.project,
+                            self.file,
+                            self.types,
+                            &resolved_ty,
+                        )?;
+                    }
                     let Some(value) = value else {
                         let expected = expected.ok_or_else(|| Diagnostic::new(name.offset, "uninitialized local requires an explicit type"))?;
                         self.types.value_type(expected, name)?;
                         let id = self.bind(name, expected, *mutable, ty.as_ref().unwrap().token.offset)?;
+                        if let Some(token) = ty {
+                            self.binding_lifetimes.insert(id, token.clone());
+                        }
                         checked.push(Statement::Uninitialized(id, expected));
                         continue;
                     };
@@ -107,8 +125,10 @@ impl<'a> Checker<'a> {
                             *mutable,
                             ty.as_ref().map_or(name.offset, |token| token.token.offset),
                         )?;
+                    if let Some(token) = ty {
+                        self.binding_lifetimes.insert(id, token.clone());
+                    }
                     if self.types.carries_borrow(value.ty) {
-                        if *mutable && self.types.is_reference(value.ty) { return Err(Diagnostic::new(name.offset, "reference bindings must use const; mutate the pointee through an exclusive reference")); }
                         let root = self.reference_origin(&value).expect("local borrow origin");
                         self.borrowed.insert(id, root);
                         self.active_bindings.insert(id);
@@ -144,35 +164,75 @@ impl<'a> Checker<'a> {
                 S::If(condition, yes, no) => {
                     let condition = self.condition(condition)?;
                     let before = self.flow.clone();
+                    let before_borrowed = self.borrowed.clone();
                     let (yes, yes_returns) = self.block(yes)?;
                     let after_yes = self.flow.clone();
+                    let after_yes_borrowed = self.borrowed.clone();
                     self.flow = before;
+                    self.borrowed = before_borrowed.clone();
                     let (no, no_returns) = self.block(no)?;
                     self.flow = match (yes_returns, no_returns) {
                         (true, false) => self.flow.clone(),
                         (false, true) => after_yes,
                         _ => after_yes.merge(&self.flow),
                     };
+                    match (yes_returns, no_returns) {
+                        (true, false) => {}
+                        (false, true) => self.borrowed = after_yes_borrowed,
+                        (false, false) => {
+                            let after_no_borrowed = std::mem::take(&mut self.borrowed);
+                            self.merge_borrowed(vec![after_yes_borrowed, after_no_borrowed]);
+                        }
+                        (true, true) => self.borrowed = before_borrowed,
+                    }
                     exits = yes_returns && no_returns;
                     Statement::If(condition, yes, no)
                 }
                 S::While(condition, body) => {
+                    let condition_offset = condition.token.offset;
                     let after_loop = self.live_names.clone();
                     let header = liveness::loop_header(condition, body, &after_loop);
                     let before_condition = self.flow.clone();
-                    let condition = self.condition(condition)?;
+                    self.pending_loop_accesses.push(Vec::new());
+                    let condition_result = self.condition(condition);
+                    let condition_accesses = self.pending_loop_accesses.pop().unwrap();
+                    let condition = condition_result?;
                     if let Some(binding) = self.scopes.iter().flat_map(|scope| scope.values()).find(|binding| self.flow.has_new_move(&before_condition, binding.id, binding.ty, self.types)) {
                         return Err(Diagnostic::new(binding.offset, "loop condition cannot consume an outer resource; use a loop body with explicit break"));
                     }
                     let before = self.flow.clone();
-                    self.loops.push(Loop { live: liveness::LoopNames { on_break: after_loop.clone(), on_continue: header.clone() }, locals: self.next_local, cleanup_depth: self.cleanups.len(), scope_depth: self.scopes.len(), entry: before.clone(), breaks: Vec::new() });
+                    let before_borrowed = self.borrowed.clone();
+                    self.loops.push(Loop {
+                        live: liveness::LoopNames { on_break: after_loop.clone(), on_continue: header.clone() },
+                        locals: self.next_local,
+                        cleanup_depth: self.cleanups.len(),
+                        scope_depth: self.scopes.len(),
+                        entry: before.clone(),
+                        breaks: Vec::new(),
+                        before_borrowed: before_borrowed.clone(),
+                        break_borrowed: Vec::new(),
+                        accesses: condition_accesses,
+                    });
                     self.live_names = header;
                     let (body, exits) = self.block(body)?;
                     self.live_names = after_loop;
-                    if !exits { self.check_loop_obligations()?; }
+                    if !exits {
+                        self.check_loop_obligations()?;
+                        self.check_loop_borrows(condition_offset)?;
+                    }
                     let frame = self.loops.pop().unwrap();
                     self.flow = if exits { before } else { before.merge(&self.flow) };
                     for exit in frame.breaks { self.flow = self.flow.merge(&exit); }
+                    let mut borrowed_branches = frame.break_borrowed;
+                    if !exits {
+                        borrowed_branches.push(self.borrowed.clone());
+                    }
+                    if !borrowed_branches.is_empty() {
+                        borrowed_branches.push(before_borrowed);
+                        self.merge_borrowed(borrowed_branches);
+                    } else {
+                        self.borrowed = before_borrowed;
+                    }
                     Statement::While(condition, body)
                 }
                 S::Break(token) | S::Continue(token) => {
@@ -184,8 +244,16 @@ impl<'a> Checker<'a> {
                     let scope_depth = self.loops.last().unwrap().scope_depth;
                     let mut cleanup = self.exit_cleanup(depth, false)?;
                     self.check_exit_obligations(scope_depth)?;
-                    if matches!(statement, S::Continue(_)) { self.check_loop_obligations()?; }
-                    else { self.loops.last_mut().unwrap().breaks.push(self.flow.clone()); }
+                    if matches!(statement, S::Continue(_)) {
+                        self.check_loop_obligations()?;
+                        self.check_loop_borrows(token.offset)?;
+                    } else {
+                        self.check_loop_break_borrows(token.offset)?;
+                        let borrowed = self.borrowed.clone();
+                        let frame = self.loops.last_mut().unwrap();
+                        frame.breaks.push(self.flow.clone());
+                        frame.break_borrowed.push(borrowed);
+                    }
                     cleanup.push(if matches!(statement, S::Break(_)) { Statement::Break } else { Statement::Continue });
                     Statement::Block(cleanup)
                 }
@@ -204,13 +272,16 @@ impl<'a> Checker<'a> {
                     }
                     let variants = self.types.variants(checked.ty, &value.token)?.len();
                     let before = self.flow.clone();
+                    let before_borrowed = self.borrowed.clone();
                     let mut after: Option<flow::State> = None;
+                    let mut after_borrowed: Vec<HashMap<usize, borrow::Loan>> = Vec::new();
                     let mut covered = vec![false; variants];
                     let mut result = Vec::new();
                     for arm in arms {
                         let pinned = self.pinned_bindings.clone();
                         self.pinned_bindings.extend(self.bindings_for_names(&self.live_names));
                         self.flow = before.clone();
+                        self.borrowed = before_borrowed.clone();
                         self.scopes.push(HashMap::new());
                         self.complete_expression(&syntax::Expression {
                             token: arm.name.clone(),
@@ -239,12 +310,18 @@ impl<'a> Checker<'a> {
                         self.active_bindings.extend(match_bindings.iter().copied());
                         let guard = arm.guard.as_ref().map(|g| self.condition(g)).transpose()?;
                         let (body, exits) = self.statements(&arm.body)?;
-                        for binding in self.scopes.pop().unwrap().values() {
+                        let popped: Vec<_> = self.scopes.pop().unwrap().into_values().collect();
+                        for binding in &popped {
                             self.borrowed.remove(&binding.id);
                             self.constant_values.remove(&binding.id);
+                            self.binding_lifetimes.remove(&binding.id);
                         }
                         self.pinned_bindings = pinned;
-                        if !exits { after = Some(after.map_or_else(|| self.flow.clone(), |state| state.merge(&self.flow))); }
+                        if !exits {
+                            self.check_scope_escape(&popped)?;
+                            after = Some(after.map_or_else(|| self.flow.clone(), |state| state.merge(&self.flow)));
+                            after_borrowed.push(self.borrowed.clone());
+                        }
                         if guard.is_none() {
                             if let Some(tag) = tag { covered[tag] = true; } else { covered.fill(true); }
                         }
@@ -253,6 +330,11 @@ impl<'a> Checker<'a> {
                     if covered.iter().any(|c| !c) { return Err(Diagnostic::new(value.token.offset, "non-exhaustive match: cover every variant or add an unguarded fallback").end(value.token.end)); }
                     exits = after.is_none();
                     self.flow = after.unwrap_or(before);
+                    if !after_borrowed.is_empty() {
+                        self.merge_borrowed(after_borrowed);
+                    } else {
+                        self.borrowed = before_borrowed;
+                    }
                     Statement::Match(checked, result)
                 }
                 S::Expression(value) => {

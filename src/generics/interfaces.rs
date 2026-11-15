@@ -21,7 +21,7 @@ impl Expansion {
             ));
         };
         let mut ty = ty.clone();
-        rewrite::ty(&mut ty, env, &self.project, file);
+        self.rewrite_ty(file, &mut ty, env)?;
         let ty = self.types.resolve(&self.project, file, &ty)?;
         let selected = if self.abstract_mode && env.bounds.contains(&(ty, interface)) {
             env.candidates
@@ -29,6 +29,7 @@ impl Expansion {
                 .find(|m| m.receiver == ty && m.interface == interface && m.name == method)
                 .map(|m| m.target.clone())
         } else {
+            self.ensure_implementation(ty, interface, target.offset, Some(env))?;
             self.implementations
                 .iter()
                 .find(|i| i.interface == interface && i.ty == ty)
@@ -49,8 +50,22 @@ impl Expansion {
         file: usize,
         declaration: &syntax::Implementation,
     ) -> Result<()> {
+        self.implementation_with(file, declaration, None, None)
+    }
+
+    pub(super) fn implementation_with(
+        &mut self,
+        file: usize,
+        declaration: &syntax::Implementation,
+        target_ty: Option<Type>,
+        impl_env: Option<&Environment>,
+    ) -> Result<()> {
         let interface = self.interface(file, &declaration.interface)?;
-        let ty = self.types.resolve(&self.project, file, &declaration.ty)?;
+        let ty = if let Some(ty) = target_ty {
+            ty
+        } else {
+            self.types.resolve(&self.project, file, &declaration.ty)?
+        };
         self.check_owner(file, interface, ty, &declaration.interface)?;
         if self
             .implementations
@@ -110,17 +125,23 @@ impl Expansion {
                 .types
                 .iter()
                 .find(|t| t.name.text == item.name.text);
-            let (owner, value) = actual
+            let (owner, value, from_impl) = actual
                 .and_then(|t| t.value.as_ref())
-                .map(|t| (file, t))
-                .or_else(|| item.value.as_ref().map(|t| (contract.file, t)))
+                .map(|t| (file, t, true))
+                .or_else(|| item.value.as_ref().map(|t| (contract.file, t, false)))
                 .ok_or_else(|| {
                     Diagnostic::new(
                         declaration.interface.offset,
                         format!("missing associated type '{}'", item.name.text),
                     )
                 })?;
-            let resolved = self.types.resolve(&self.project, owner, value)?;
+            let mut value = value.clone();
+            if from_impl && let Some(impl_env) = impl_env {
+                self.rewrite_ty(owner, &mut value, impl_env)?;
+            } else {
+                self.rewrite_ty(owner, &mut value, &env)?;
+            }
+            let resolved = self.types.resolve(&self.project, owner, &value)?;
             if resolved == Type::Void
                 || self.types.carries_borrow(resolved)
                 || self.types.contains_result(resolved)
@@ -164,10 +185,10 @@ impl Expansion {
                 .constants
                 .iter()
                 .find(|c| c.name.text == constant.name.text);
-            let (owner, value) = actual
+            let (owner, value, from_impl) = actual
                 .and_then(|c| c.value.as_ref())
-                .map(|v| (file, v))
-                .or_else(|| constant.value.as_ref().map(|v| (contract.file, v)))
+                .map(|v| (file, v, true))
+                .or_else(|| constant.value.as_ref().map(|v| (contract.file, v, false)))
                 .ok_or_else(|| {
                     Diagnostic::new(declaration.interface.offset, "missing associated constant")
                 })?;
@@ -180,8 +201,44 @@ impl Expansion {
                     "associated constant type does not match interface",
                 ));
             }
-            let value = literal(value, &constant.ty, self.project.settings.pointer_bits)?;
             let name = self.implementation_name(interface, ty, &constant.name.text);
+            let substituted = if from_impl
+                && let Some(impl_env) = impl_env
+                && matches!(value.kind, E::Name)
+            {
+                if let Some(found) = impl_env.values.get(&value.token.text) {
+                    Some(Some(found.clone()))
+                } else if self.abstract_mode
+                    && let Some(actual_ty) = impl_env.value_types.get(&value.token.text)
+                {
+                    if Type::parse(&actual_ty.token, self.project.settings.pointer_bits)?
+                        != Type::parse(&constant.ty.token, self.project.settings.pointer_bits)?
+                    {
+                        return Err(Diagnostic::new(
+                            value.token.offset,
+                            "associated constant type does not match interface",
+                        ));
+                    }
+                    Some(None)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let const_value = match substituted {
+                Some(None) => None,
+                Some(Some(expr)) => Some(literal(
+                    &expr,
+                    &constant.ty,
+                    self.project.settings.pointer_bits,
+                )?),
+                None => Some(literal(
+                    value,
+                    &constant.ty,
+                    self.project.settings.pointer_bits,
+                )?),
+            };
             self.project.sources[owner]
                 .unit
                 .functions
@@ -189,11 +246,18 @@ impl Expansion {
                     actual.map_or(&constant.name, |item| &item.name),
                     &name,
                     &constant.ty,
-                    Some(value),
+                    const_value,
                 ));
             implementation
                 .constants
                 .insert(constant.name.text.clone(), (owner, name));
+        }
+        let mut sig_env = impl_env.cloned().unwrap_or_default();
+        for (k, v) in &env.types {
+            sig_env.types.insert(k.clone(), v.clone());
+        }
+        for (k, v) in &env.type_origins {
+            sig_env.type_origins.insert(k.clone(), v.clone());
         }
         for method in &declaration.methods {
             if !contract
@@ -208,15 +272,16 @@ impl Expansion {
                 ));
             }
         }
+        let mut deferred_bodies: Vec<(usize, Function, bool)> = Vec::new();
         for method in &contract.declaration.methods {
             let actual = declaration
                 .methods
                 .iter()
                 .find(|m| m.name.text == method.name.text);
-            let (owner, mut actual) = if let Some(actual) = actual {
-                (file, actual.clone())
+            let (owner, mut actual, from_impl) = if let Some(actual) = actual {
+                (file, actual.clone(), true)
             } else if !method.signature_only {
-                (contract.file, method.clone())
+                (contract.file, method.clone(), false)
             } else {
                 return Err(Diagnostic::new(
                     declaration.interface.offset,
@@ -231,7 +296,11 @@ impl Expansion {
             }
             let mut required = method.clone();
             rewrite::signature(&mut required, &env, &self.project, contract.file);
-            rewrite::signature(&mut actual, &env, &self.project, owner);
+            if from_impl {
+                self.rewrite_signature(owner, &mut actual, &sig_env)?;
+            } else {
+                rewrite::signature(&mut actual, &env, &self.project, owner);
+            }
             let signature = |types: &mut Types, owner, function: &Function| -> Result<Vec<Type>> {
                 function
                     .parameters
@@ -250,6 +319,17 @@ impl Expansion {
                     "implementation signature does not match its interface",
                 ));
             }
+            if from_impl {
+                for lt in &declaration.lifetimes {
+                    if !actual
+                        .lifetimes
+                        .iter()
+                        .any(|existing| existing.text == lt.text)
+                    {
+                        actual.lifetimes.push(lt.clone());
+                    }
+                }
+            }
             let name = self.implementation_name(interface, ty, &method.name.text);
             actual.name.text.clone_from(&name);
             actual.visibility = Visibility::Public;
@@ -263,12 +343,73 @@ impl Expansion {
             ) {
                 implementation.candidates.push(candidate);
             }
-            self.project.sources[owner].unit.functions.push(actual);
+            if impl_env.is_some() {
+                deferred_bodies.push((owner, actual, from_impl));
+            } else {
+                self.project.sources[owner].unit.functions.push(actual);
+            }
             implementation
                 .methods
                 .insert(method.name.text.clone(), (owner, name));
         }
+        let body_env_base = if let Some(impl_env) = impl_env {
+            let mut body_env = impl_env.clone();
+            let self_env = implementation.environment("Self", &declaration.interface);
+            for (k, v) in self_env.types {
+                body_env.types.insert(k, v);
+            }
+            for (k, v) in self_env.type_origins {
+                body_env.type_origins.insert(k, v);
+            }
+            for (k, v) in self_env.methods {
+                body_env.methods.insert(k, v);
+            }
+            for (k, v) in self_env.constants {
+                body_env.constants.insert(k, v);
+            }
+            for candidate in &self_env.candidates {
+                body_env.methods.insert(
+                    format!("Self.{}", candidate.qualification),
+                    candidate.target.clone(),
+                );
+            }
+            body_env.candidates.extend(self_env.candidates);
+            Some(body_env)
+        } else {
+            None
+        };
         self.implementations.push(implementation);
+        if let Some(body_env) = body_env_base {
+            for (owner, mut actual, from_impl) in deferred_bodies {
+                if self.abstract_mode {
+                    actual.signature_only = false;
+                    if from_impl {
+                        for parameter in &declaration.generics {
+                            if let P::Value(name, param_ty) = parameter {
+                                actual.parameters.push((name.clone(), param_ty.clone()));
+                            }
+                        }
+                    }
+                    self.rewrite_function(owner, &mut actual, &body_env)?;
+                } else {
+                    self.rewrite_function(owner, &mut actual, &body_env)?;
+                    if from_impl && let Some(impl_env) = impl_env {
+                        for (name, value) in &impl_env.values {
+                            actual.body.insert(
+                                0,
+                                S::Local {
+                                    name: renamed(&value.token, name.clone()),
+                                    mutable: false,
+                                    ty: Some(impl_env.value_types[name].clone()),
+                                    value: Some(value.clone()),
+                                },
+                            );
+                        }
+                    }
+                }
+                self.project.sources[owner].unit.functions.push(actual);
+            }
+        }
         Ok(())
     }
 
@@ -305,6 +446,12 @@ impl Expansion {
         if package(file) == package(self.interfaces[interface].file) {
             return Ok(());
         }
+        if let Type::Aggregate(key) = ty
+            && let Some((owner, _, _)) = self.types.instantiated_from.get(&key.c_name())
+            && package(*owner) == package(file)
+        {
+            return Ok(());
+        }
         let declarations: Vec<_> = self
             .project
             .sources
@@ -315,12 +462,14 @@ impl Expansion {
                     .unit
                     .records
                     .iter()
+                    .filter(|r| r.generics.is_empty() && r.lifetimes.is_empty())
                     .map(move |r| (file, r.name.clone()))
                     .chain(
                         source
                             .unit
                             .enumerations
                             .iter()
+                            .filter(|e| e.generics.is_empty() && e.lifetimes.is_empty())
                             .map(move |e| (file, e.name.clone())),
                     )
             })
@@ -373,6 +522,7 @@ impl Expansion {
                 local: false,
                 representation: None,
                 name: token.clone(),
+                lifetimes: Vec::new(),
                 generics: Vec::new(),
                 visibility: Visibility::Private,
                 fields: Vec::new(),
@@ -632,6 +782,498 @@ fn receiver_method(
         binding: None,
         operator: (interface == "Add" && method.name.text == "add").then(|| "+".into()),
     })
+}
+
+#[derive(Default)]
+struct ImplBindings {
+    declared_type_names: HashSet<String>,
+    declared_value_names: BTreeMap<String, TypeExpr>,
+    type_params: BTreeMap<String, Type>,
+    value_params: BTreeMap<String, (TypeExpr, String)>,
+}
+
+impl Expansion {
+    pub(super) fn ensure_all_matching_implementations(
+        &mut self,
+        target_ty: Type,
+        parent_env: &Environment,
+    ) -> Result<()> {
+        let interfaces: Vec<usize> = self
+            .generic_implementations
+            .iter()
+            .filter_map(|(file, decl)| self.interface(*file, &decl.interface).ok())
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        for interface in interfaces {
+            self.ensure_implementation(target_ty, interface, 0, Some(parent_env))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn ensure_implementation(
+        &mut self,
+        target_ty: Type,
+        interface: usize,
+        offset: usize,
+        parent_env: Option<&Environment>,
+    ) -> Result<()> {
+        if self.instantiated_impls.contains(&(interface, target_ty)) {
+            return Ok(());
+        }
+        if self.checking_impls.contains(&(interface, target_ty)) {
+            return Ok(());
+        }
+        let concrete_exists = self
+            .implementations
+            .iter()
+            .any(|i| i.interface == interface && i.ty == target_ty);
+        self.checking_impls.push((interface, target_ty));
+        let result = (|| -> Result<()> {
+            let candidates = self.generic_implementations.clone();
+            let mut matched: Option<(usize, syntax::Implementation, Environment)> = None;
+            for (impl_file, decl) in candidates {
+                let Ok(decl_interface) = self.interface(impl_file, &decl.interface) else {
+                    continue;
+                };
+                if decl_interface != interface {
+                    continue;
+                }
+                let mut bindings = ImplBindings::default();
+                for param in &decl.generics {
+                    match param {
+                        P::Type(name, _) => {
+                            bindings.declared_type_names.insert(name.text.clone());
+                        }
+                        P::Value(name, ty_expr) => {
+                            bindings
+                                .declared_value_names
+                                .insert(name.text.clone(), ty_expr.clone());
+                        }
+                    }
+                }
+                if !self.unify_type_pattern(
+                    impl_file,
+                    &decl.lifetimes,
+                    &decl.ty,
+                    target_ty,
+                    &mut bindings,
+                )? {
+                    continue;
+                }
+                if bindings.type_params.len() != bindings.declared_type_names.len()
+                    || bindings.value_params.len() != bindings.declared_value_names.len()
+                {
+                    return Err(Diagnostic::new(
+                        decl.interface.offset,
+                        "generic implementation parameters must all be constrained by the target type",
+                    ));
+                }
+                let mut impl_env = Environment::default();
+                let fallback_parent = Environment::default();
+                let parent = parent_env.unwrap_or(&fallback_parent);
+                let mut bounds_ok = true;
+                for param in &decl.generics {
+                    match param {
+                        P::Type(param_name, bounds) => {
+                            let concrete_ty = bindings.type_params[&param_name.text];
+                            impl_env.types.insert(
+                                param_name.text.clone(),
+                                TypeExpr {
+                                    token: param_name.clone(),
+                                    kind: TypeKind::Resolved(concrete_ty),
+                                },
+                            );
+                            if self.project.symbols.is_some() {
+                                impl_env.type_origins.insert(
+                                    param_name.text.clone(),
+                                    (impl_file, param_name.clone()),
+                                );
+                            }
+                            for bound in bounds {
+                                if self
+                                    .check_bound_requirement(
+                                        BoundRequirement {
+                                            owner: impl_file,
+                                            ty: concrete_ty,
+                                            param_name,
+                                            bound,
+                                            offset: if offset != 0 {
+                                                offset
+                                            } else {
+                                                decl.interface.offset
+                                            },
+                                        },
+                                        parent,
+                                        &mut impl_env,
+                                    )
+                                    .is_err()
+                                {
+                                    bounds_ok = false;
+                                    break;
+                                }
+                            }
+                            if !bounds_ok {
+                                break;
+                            }
+                        }
+                        P::Value(param_name, _) => {
+                            let (val_ty, val_text) = &bindings.value_params[&param_name.text];
+                            impl_env.values.insert(
+                                param_name.text.clone(),
+                                Expression {
+                                    token: renamed(param_name, val_text.clone()),
+                                    kind: E::Literal,
+                                },
+                            );
+                            impl_env
+                                .value_types
+                                .insert(param_name.text.clone(), val_ty.clone());
+                        }
+                    }
+                }
+                if !bounds_ok {
+                    continue;
+                }
+                if matched.is_some() {
+                    return Err(Diagnostic::new(
+                        decl.interface.offset,
+                        "overlapping interface implementation",
+                    ));
+                }
+                matched = Some((impl_file, decl, impl_env));
+            }
+            if let Some((impl_file, decl, impl_env)) = matched {
+                if concrete_exists {
+                    return Err(Diagnostic::new(
+                        decl.interface.offset,
+                        "overlapping interface implementation",
+                    ));
+                }
+                if !self.instantiated_impls.contains(&(interface, target_ty)) {
+                    self.instantiated_impls.push((interface, target_ty));
+                }
+                self.implementation_with(impl_file, &decl, Some(target_ty), Some(&impl_env))?;
+            } else if concrete_exists && !self.instantiated_impls.contains(&(interface, target_ty))
+            {
+                self.instantiated_impls.push((interface, target_ty));
+            }
+            Ok(())
+        })();
+        self.checking_impls
+            .retain(|entry| *entry != (interface, target_ty));
+        result
+    }
+
+    fn unify_type_pattern(
+        &mut self,
+        impl_file: usize,
+        impl_lifetimes: &[Token],
+        pattern: &TypeExpr,
+        target_ty: Type,
+        bindings: &mut ImplBindings,
+    ) -> Result<bool> {
+        match &pattern.kind {
+            TypeKind::Name => {
+                if bindings.declared_type_names.contains(&pattern.token.text) {
+                    if let Some(&prev) = bindings.type_params.get(&pattern.token.text) {
+                        return Ok(prev == target_ty);
+                    }
+                    bindings
+                        .type_params
+                        .insert(pattern.token.text.clone(), target_ty);
+                    return Ok(true);
+                }
+                let Ok(concrete) = self.types.resolve(&self.project, impl_file, pattern) else {
+                    return Ok(false);
+                };
+                Ok(concrete == target_ty)
+            }
+            TypeKind::Reference { inner, mutable, .. } => {
+                let Type::Aggregate(key) = target_ty else {
+                    return Ok(false);
+                };
+                let crate::aggregate::Shape::Reference {
+                    inner: target_inner,
+                    mutable: target_mut,
+                } = self.types.get(key).clone()
+                else {
+                    return Ok(false);
+                };
+                if *mutable != target_mut {
+                    return Ok(false);
+                }
+                self.unify_type_pattern(impl_file, impl_lifetimes, inner, target_inner, bindings)
+            }
+            TypeKind::Tuple(elements) => {
+                let Type::Aggregate(key) = target_ty else {
+                    return Ok(false);
+                };
+                let crate::aggregate::Shape::Tuple(target_elems) = self.types.get(key).clone()
+                else {
+                    return Ok(false);
+                };
+                if elements.len() != target_elems.len() {
+                    return Ok(false);
+                }
+                for (pat, elem) in elements.iter().zip(target_elems) {
+                    if !self.unify_type_pattern(impl_file, impl_lifetimes, pat, elem, bindings)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            TypeKind::Array(elem_pat, size_tok) => {
+                let Type::Aggregate(key) = target_ty else {
+                    return Ok(false);
+                };
+                let crate::aggregate::Shape::Array { element, length } =
+                    self.types.get(key).clone()
+                else {
+                    return Ok(false);
+                };
+                if !self.unify_type_pattern(
+                    impl_file,
+                    impl_lifetimes,
+                    elem_pat,
+                    element,
+                    bindings,
+                )? {
+                    return Ok(false);
+                }
+                if let Some(param_ty) = bindings.declared_value_names.get(&size_tok.text).cloned() {
+                    let expected_ty = self.types.resolve(&self.project, impl_file, &param_ty)?;
+                    let val_expr = TypeExpr {
+                        token: renamed(size_tok, length.to_string()),
+                        kind: TypeKind::Name,
+                    };
+                    let Ok(val_str) = Types::resolve_comptime_type_arg(
+                        &self.project,
+                        impl_file,
+                        &val_expr,
+                        expected_ty,
+                    ) else {
+                        return Ok(false);
+                    };
+                    if let Some((_, prev)) = bindings.value_params.get(&size_tok.text) {
+                        return Ok(*prev == val_str);
+                    }
+                    bindings
+                        .value_params
+                        .insert(size_tok.text.clone(), (param_ty, val_str));
+                    return Ok(true);
+                }
+                let len = crate::constants::length(&self.project, impl_file, size_tok)?;
+                Ok(len == length)
+            }
+            TypeKind::Applied(pat_args) => {
+                if let Some(kind) = crate::memory::Kind::parse(&pattern.token.text)
+                    && kind.borrows()
+                    && Types::builtin_generic(&self.project, impl_file, &pattern.token.text)
+                {
+                    return Ok(target_ty == self.types.memory(kind));
+                }
+                if pattern.token.text == "Option"
+                    && pat_args.len() == 1
+                    && Types::builtin_generic(&self.project, impl_file, "Option")
+                {
+                    let Type::Aggregate(key) = target_ty else {
+                        return Ok(false);
+                    };
+                    let crate::aggregate::Shape::Enumeration {
+                        kind: crate::aggregate::EnumerationKind::Option,
+                        variants,
+                    } = self.types.get(key).clone()
+                    else {
+                        return Ok(false);
+                    };
+                    let Some(Some(payload)) = variants
+                        .iter()
+                        .find(|v| v.name == "Some")
+                        .map(|v| v.payload)
+                    else {
+                        return Ok(false);
+                    };
+                    let Type::Aggregate(tuple_key) = payload else {
+                        return Ok(false);
+                    };
+                    let crate::aggregate::Shape::Tuple(elems) = self.types.get(tuple_key).clone()
+                    else {
+                        return Ok(false);
+                    };
+                    return self.unify_type_pattern(
+                        impl_file,
+                        impl_lifetimes,
+                        &pat_args[0],
+                        elems[0],
+                        bindings,
+                    );
+                }
+                if pattern.token.text == "Result"
+                    && pat_args.len() == 2
+                    && Types::builtin_generic(&self.project, impl_file, "Result")
+                {
+                    let Type::Aggregate(key) = target_ty else {
+                        return Ok(false);
+                    };
+                    let crate::aggregate::Shape::Enumeration {
+                        kind: crate::aggregate::EnumerationKind::Result,
+                        variants,
+                    } = self.types.get(key).clone()
+                    else {
+                        return Ok(false);
+                    };
+                    let (Some(Some(ok_p)), Some(Some(err_p))) = (
+                        variants.iter().find(|v| v.name == "Ok").map(|v| v.payload),
+                        variants.iter().find(|v| v.name == "Err").map(|v| v.payload),
+                    ) else {
+                        return Ok(false);
+                    };
+                    let (Type::Aggregate(ok_k), Type::Aggregate(err_k)) = (ok_p, err_p) else {
+                        return Ok(false);
+                    };
+                    let (
+                        crate::aggregate::Shape::Tuple(ok_e),
+                        crate::aggregate::Shape::Tuple(err_e),
+                    ) = (self.types.get(ok_k).clone(), self.types.get(err_k).clone())
+                    else {
+                        return Ok(false);
+                    };
+                    return Ok(self.unify_type_pattern(
+                        impl_file,
+                        impl_lifetimes,
+                        &pat_args[0],
+                        ok_e[0],
+                        bindings,
+                    )? && self.unify_type_pattern(
+                        impl_file,
+                        impl_lifetimes,
+                        &pat_args[1],
+                        err_e[0],
+                        bindings,
+                    )?);
+                }
+                let Type::Aggregate(key) = target_ty else {
+                    return Ok(false);
+                };
+                let Some((inst_file, inst_name, inst_args)) =
+                    self.types.instantiated_from.get(&key.c_name()).cloned()
+                else {
+                    return Ok(false);
+                };
+                let (candidates, _) =
+                    crate::aggregate::lookup_declaration(&self.project, impl_file, &pattern.token);
+                let [(decl_file, decl)] = candidates.as_slice() else {
+                    return Ok(false);
+                };
+                if *decl_file != inst_file || decl.name().text != inst_name {
+                    return Ok(false);
+                }
+                let decl_lifetimes_len = decl.lifetimes().len();
+                let decl_params = decl.generics().to_vec();
+                let leading_lifetimes = pat_args
+                    .iter()
+                    .take_while(|a| {
+                        matches!(a.kind, TypeKind::Name) && a.token.text.starts_with('\'')
+                    })
+                    .count();
+                if leading_lifetimes != 0 && leading_lifetimes != decl_lifetimes_len {
+                    return Ok(false);
+                }
+                for lt in &pat_args[..leading_lifetimes] {
+                    if lt.token.text != "'static"
+                        && !impl_lifetimes
+                            .iter()
+                            .any(|decl_lt| decl_lt.text == lt.token.text)
+                    {
+                        return Err(Diagnostic::new(
+                            lt.token.offset,
+                            "undeclared lifetime parameter in implementation target",
+                        ));
+                    }
+                }
+                let pat_rest = &pat_args[leading_lifetimes..];
+                if pat_rest.len() != inst_args.len() || pat_rest.len() != decl_params.len() {
+                    return Ok(false);
+                }
+                for (pat_arg, inst_arg) in pat_rest.iter().zip(inst_args) {
+                    match inst_arg {
+                        crate::aggregate::InstanceArg::Type(concrete_arg_ty) => {
+                            if !self.unify_type_pattern(
+                                impl_file,
+                                impl_lifetimes,
+                                pat_arg,
+                                concrete_arg_ty,
+                                bindings,
+                            )? {
+                                return Ok(false);
+                            }
+                        }
+                        crate::aggregate::InstanceArg::Value(concrete_val_str) => {
+                            if matches!(pat_arg.kind, TypeKind::Name)
+                                && let Some(param_ty) = bindings
+                                    .declared_value_names
+                                    .get(&pat_arg.token.text)
+                                    .cloned()
+                            {
+                                let expected_ty =
+                                    self.types.resolve(&self.project, impl_file, &param_ty)?;
+                                let val_expr = TypeExpr {
+                                    token: renamed(&pat_arg.token, concrete_val_str.clone()),
+                                    kind: TypeKind::Name,
+                                };
+                                let Ok(val_str) = Types::resolve_comptime_type_arg(
+                                    &self.project,
+                                    impl_file,
+                                    &val_expr,
+                                    expected_ty,
+                                ) else {
+                                    return Ok(false);
+                                };
+                                if let Some((_, prev)) =
+                                    bindings.value_params.get(&pat_arg.token.text)
+                                {
+                                    if *prev != val_str {
+                                        return Ok(false);
+                                    }
+                                } else {
+                                    bindings
+                                        .value_params
+                                        .insert(pat_arg.token.text.clone(), (param_ty, val_str));
+                                }
+                            } else {
+                                let expected_ty = self.types.resolve(
+                                    &self.project,
+                                    impl_file,
+                                    match &decl_params[pat_rest
+                                        .iter()
+                                        .position(|p| std::ptr::eq(p, pat_arg))
+                                        .unwrap()]
+                                    {
+                                        P::Value(_, ty_expr) => ty_expr,
+                                        P::Type(..) => return Ok(false),
+                                    },
+                                )?;
+                                let Ok(pat_val) = Types::resolve_comptime_type_arg(
+                                    &self.project,
+                                    impl_file,
+                                    pat_arg,
+                                    expected_ty,
+                                ) else {
+                                    return Ok(false);
+                                };
+                                if pat_val != concrete_val_str {
+                                    return Ok(false);
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(true)
+            }
+            TypeKind::Resolved(concrete) => Ok(*concrete == target_ty),
+        }
+    }
 }
 
 fn constant_function(

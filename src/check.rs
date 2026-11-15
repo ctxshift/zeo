@@ -267,6 +267,9 @@ struct Loop {
     scope_depth: usize,
     entry: flow::State,
     breaks: Vec<flow::State>,
+    before_borrowed: HashMap<usize, borrow::Loan>,
+    break_borrowed: Vec<HashMap<usize, borrow::Loan>>,
+    accesses: Vec<borrow::LoopAccess>,
 }
 
 struct Checker<'a> {
@@ -306,6 +309,8 @@ struct Checker<'a> {
     unsafe_depth: usize,
     deferred_moves: Vec<ownership::Move>,
     lifetimes: lifetimes::Contract,
+    binding_lifetimes: HashMap<usize, syntax::TypeExpr>,
+    pending_loop_accesses: Vec<Vec<borrow::LoopAccess>>,
 }
 
 pub fn check(project: &Project) -> std::result::Result<Program, crate::diagnostics::Failure> {
@@ -465,7 +470,7 @@ fn check_expanded_collect(
             }
         }
         for record in &source.unit.records {
-            if !record.generics.is_empty() {
+            if !record.generics.is_empty() || !record.lifetimes.is_empty() {
                 continue;
             }
             types
@@ -473,7 +478,7 @@ fn check_expanded_collect(
                 .map_err(|e| source.diagnostic(e))?;
         }
         for enumeration in &source.unit.enumerations {
-            if !enumeration.generics.is_empty() {
+            if !enumeration.generics.is_empty() || !enumeration.lifetimes.is_empty() {
                 continue;
             }
             types
@@ -776,6 +781,8 @@ fn check_expanded_collect(
                 unsafe_depth: 0,
                 deferred_moves: Vec::new(),
                 lifetimes: signature.lifetimes.clone(),
+                binding_lifetimes: HashMap::new(),
+                pending_loop_accesses: Vec::new(),
                 project,
                 signatures: &visible,
                 forbidden: &forbidden,
@@ -1063,7 +1070,7 @@ impl Checker<'_> {
                 "record construction must initialize every field",
             ));
         }
-        Ok(Expression {
+        self.reference_value(Expression {
             ty,
             kind: ExpressionKind::Aggregate(values),
         })
@@ -1122,10 +1129,10 @@ impl Checker<'_> {
                     values.push((index, checked));
                 }
             }
-            Some(Box::new(Expression {
+            Some(Box::new(self.reference_value(Expression {
                 ty: payload,
                 kind: ExpressionKind::Aggregate(values),
-            }))
+            })?))
         } else {
             if !args.is_empty() {
                 return Err(Diagnostic::new(
@@ -1339,6 +1346,18 @@ impl Checker<'_> {
         }
         let place = self.place(value)?;
         self.check_place_read(&place, value.token.offset)?;
+        let access = if self.types.exclusive_reference(place.expression.ty) {
+            borrow::Access::Write
+        } else {
+            borrow::Access::Read
+        };
+        let origins = self.place_origins(&place);
+        self.record_loop_access(
+            &origins,
+            access,
+            place.borrowed.is_some().then_some(place.binding.id),
+            value.token.offset,
+        );
         if consume && self.types.noncopy(place.expression.ty) {
             return Err(Diagnostic::new(value.token.offset, "non-copy resource or exclusive reference transfer requires explicit move or reborrow").local(place.binding.offset, "binding declared here"));
         }
@@ -2465,7 +2484,12 @@ impl Checker<'_> {
                     return self.assign_borrowed(target_place, value, &target.token);
                 }
                 let origins = self.place_origins(&target_place);
+                let through_binding = target_place
+                    .borrowed
+                    .is_some()
+                    .then_some(target_place.binding.id);
                 self.check_access(&origins, None, borrow::Access::Write, offset)?;
+                self.record_loop_access(&origins, borrow::Access::Write, through_binding, offset);
                 let Place {
                     expression: place,
                     binding,
@@ -2473,12 +2497,6 @@ impl Checker<'_> {
                     dynamic,
                     ..
                 } = target_place;
-                if self.types.carries_borrow(place.ty) {
-                    return Err(Diagnostic::new(
-                        offset,
-                        "reference or memory capability reassignment is not supported",
-                    ));
-                }
                 if !binding.mutable
                     && (self.static_index(binding.id).is_some()
                         || dynamic
@@ -2497,8 +2515,10 @@ impl Checker<'_> {
                     self.check_moved(binding, &path, offset)?;
                 }
                 let protected_depth = self.protected_loans.len();
-                let protected_loan = self.new_loan(origins.clone(), false, Default::default());
-                self.protected_loans.push(protected_loan);
+                if !path.is_empty() || dynamic {
+                    let protected_loan = self.new_loan(origins.clone(), false, Default::default());
+                    self.protected_loans.push(protected_loan);
+                }
                 let checked = self.expression_with(value, Some(place.ty));
                 self.protected_loans.truncate(protected_depth);
                 let checked = checked?;
@@ -2508,6 +2528,35 @@ impl Checker<'_> {
                     self.check_moved(binding, &path, offset)?;
                 }
                 self.check_access(&origins, None, borrow::Access::Write, offset)?;
+                self.record_loop_access(&origins, borrow::Access::Write, through_binding, offset);
+                if self.types.carries_borrow(checked.ty) {
+                    if dynamic {
+                        return Err(Diagnostic::new(
+                            offset,
+                            "assigning borrowed values through dynamic indexing is not supported",
+                        ));
+                    }
+                    let loan = self
+                        .reference_origin(&checked)
+                        .expect("reassigned borrow origin");
+                    if path.is_empty()
+                        && let Some(declared) = self.binding_lifetimes.get(&binding.id).cloned()
+                    {
+                        self.check_local_lifetime(&declared, &checked)?;
+                    }
+                    let combined = if path.is_empty() {
+                        loan
+                    } else if let Some(existing) = self.borrowed.get(&binding.id).cloned() {
+                        self.combine_loans(
+                            vec![existing, loan],
+                            self.types.exclusive_reference(binding.ty),
+                        )
+                    } else {
+                        loan
+                    };
+                    self.borrowed.insert(binding.id, combined);
+                    self.active_bindings.insert(binding.id);
+                }
                 if self
                     .flow
                     .has_result(binding.id, &path, binding.ty, self.types)

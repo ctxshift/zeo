@@ -5511,3 +5511,237 @@ fn main() -> i32 {
     );
     assert_eq!(workspace.run().code(), Some(0));
 }
+
+#[test]
+fn rebinds_local_references_and_views_across_control_flow() {
+    let workspace = Workspace::new();
+    let source = workspace.source(
+        r#"
+use std;
+fn pick<'a>(first: &'a i32, second: &'a i32, choose_second: bool) -> &'a i32 {
+    var current: &'a i32 = first;
+    if choose_second {
+        current = second;
+    }
+    return current;
+}
+fn main() -> i32 {
+    var a: i32 = 10;
+    var b: i32 = 32;
+    var r = &a;
+    if *r != 10 { return 1; }
+    r = &b;
+    a = 1;
+    if *r != 32 { return 2; }
+    var m = &mut a;
+    *m = 5;
+    m = &mut b;
+    *m = 37;
+    a = 4;
+    if *m != 37 { return 3; }
+    if a != 4 || b != 37 { return 3; }
+
+    var storage_a: [u8; 8] = [0; 8];
+    var storage_b: [u8; 8] = [0; 8];
+    var alloc_a = std.mem.fixed(&mut storage_a);
+    defer std.mem.end(move alloc_a);
+    var alloc_b = std.mem.fixed(&mut storage_b);
+    defer std.mem.end(move alloc_b);
+    var buf_a = std.mem.allocate_or_panic(&mut alloc_a, 4, 0);
+    var buf_b = std.mem.allocate_or_panic(&mut alloc_b, 4, 0);
+    {
+        const ma = std.mem.slice_mut(&mut buf_a);
+        ma[0] = 10;
+        ma[1] = 20;
+        ma[2] = 30;
+        ma[3] = 40;
+    }
+    var ok: bool = true;
+    var view = std.mem.slice(&buf_a);
+    var i: usize = 0;
+    while i < 2 {
+        view = std.mem.subslice(view, 1, std.mem.len(view) - 1);
+        i = i + 1;
+    }
+    if view[0] != 30 { ok = false; }
+    view = std.mem.slice(&buf_b);
+    std.mem.release(move buf_a);
+    if std.mem.len(view) != 4 { ok = false; }
+    var mut_view = std.mem.slice_mut(&mut buf_b);
+    mut_view = std.mem.subslice_mut(move mut_view, 1, 2);
+    mut_view[0] = 12;
+    std.mem.release(move buf_b);
+    if !ok { return 4; }
+
+    var text: Text = "first";
+    text = "second";
+    if std.text.len(text) != 6 { return 6; }
+
+    const chosen = pick(&a, &b, true);
+    return *chosen + 5;
+}
+"#,
+    );
+    let build = workspace.build(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run().code(), Some(42));
+}
+
+#[test]
+fn rejects_unsound_local_reference_reassignment() {
+    let cases = [
+        (
+            "fn bad() -> i32 { var a: i32 = 1; var r = &a; { var b: i32 = 2; r = &b; } return *r; }",
+            "outlive",
+        ),
+        (
+            "fn bad() -> i32 { var a: i32 = 1; var i: i32 = 0; var r = &a; while i < 1 { var b: i32 = 2; r = &b; break; } return *r; }",
+            "outlive",
+        ),
+        (
+            "fn bad(flag: bool) -> i32 { var a: i32 = 1; var b: i32 = 2; var r = &a; if flag { r = &b; } b = 9; return *r; }",
+            "live borrow",
+        ),
+        (
+            "fn bad() -> i32 { var a: i32 = 1; var b: i32 = 2; var r = &a; var i: i32 = 0; while i < 2 { const prev = *r; b = 9; r = &b; i = i + 1; } return 0; }",
+            "live borrow",
+        ),
+        (
+            "fn bad<'a>(p: &'a i32) -> &'a i32 { var r: &'a i32 = p; var local: i32 = 1; r = &local; return r; }",
+            "local initializer",
+        ),
+        (
+            "fn bad() -> i32 { var a: i32 = 1; var b: i32 = 2; var r = &a; r = &b; b = 9; return *r; }",
+            "live borrow",
+        ),
+    ];
+    for (body, expected) in cases {
+        let workspace = Workspace::new();
+        let source = workspace.source(&format!("{body} fn main() -> i32 {{ return 0; }}"));
+        let emit = Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("emit-c")
+            .arg(source)
+            .arg("-o")
+            .arg(workspace.0.join("bad.c"))
+            .output()
+            .unwrap();
+        let diagnostic = String::from_utf8_lossy(&emit.stderr);
+        assert!(
+            !emit.status.success() && diagnostic.contains(expected),
+            "{body}\nExpected {expected}: {diagnostic}"
+        );
+    }
+}
+
+#[test]
+fn stores_borrows_in_options_structs_enums_and_tuples() {
+    let workspace = Workspace::new();
+    let source = workspace.source(
+        r#"
+use std;
+struct SlicePair {
+    head: Slice,
+    label: Text,
+}
+enum EitherView {
+    Bytes(Slice),
+    Empty,
+}
+enum MutView {
+    Writable(SliceMut),
+    Done,
+}
+fn main() -> i32 {
+    var storage: [u8; 16] = [0; 16];
+    var alloc = std.mem.fixed(&mut storage);
+    var buf = std.mem.allocate_or_panic(&mut alloc, 4, 0);
+    {
+        const s = std.mem.slice_mut(&mut buf);
+        s[0] = 20;
+        s[1] = 22;
+    }
+    const opt: Option<Slice> = Option.Some(std.mem.slice(&buf));
+    const pair = new SlicePair { head: std.mem.slice(&buf), label: "ok" };
+    const tuple: (Slice, Text) = (pair.head, pair.label);
+    const either: EitherView = EitherView.Bytes(tuple.0);
+    var total: i32 = 0;
+    var ok: bool = true;
+    match opt {
+        Option.Some(s) => { total = total + std.num.assert_exact(i32, s[0]); }
+        Option.None => { ok = false; }
+    }
+    match either {
+        EitherView.Bytes(s) => { total = total + std.num.assert_exact(i32, s[1]); }
+        EitherView.Empty => { ok = false; }
+    }
+    if std.text.len(tuple.1) != 2 { ok = false; }
+
+    const wrapped: Option<SliceMut> = Option.Some(std.mem.slice_mut(&mut buf));
+    match move wrapped {
+        Option.Some(mut_s) => { mut_s[2] = 42; }
+        Option.None => { ok = false; }
+    }
+    const tagged = MutView.Writable(std.mem.slice_mut(&mut buf));
+    match move tagged {
+        MutView.Writable(mut_s) => {
+            if mut_s[2] != 42 { ok = false; }
+        }
+        MutView.Done => { ok = false; }
+    }
+    std.mem.release(move buf);
+    std.mem.end(move alloc);
+    if !ok { return 1; }
+    return total;
+}
+"#,
+    );
+    let build = workspace.build(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run().code(), Some(42));
+}
+
+#[test]
+fn rejects_aliasing_and_escape_through_borrow_containers() {
+    let cases = [
+        (
+            "fn bad() -> void { var storage: [u8; 8] = [0; 8]; var alloc = std.mem.fixed(&mut storage); var buf = std.mem.allocate_or_panic(&mut alloc, 4, 0); const opt: Option<Slice> = Option.Some(std.mem.slice(&buf)); std.mem.release(move buf); match opt { Option.Some(s) => { const _x = s[0]; } Option.None => {} } std.mem.end(move alloc); }",
+            "live borrow",
+        ),
+        (
+            "struct BoxedSlice { slice: Slice } fn bad() -> void { var storage: [u8; 8] = [0; 8]; var alloc = std.mem.fixed(&mut storage); var buf = std.mem.allocate_or_panic(&mut alloc, 4, 0); const boxed = new BoxedSlice { slice: std.mem.slice(&buf) }; std.mem.release(move buf); const _x = boxed.slice[0]; std.mem.end(move alloc); }",
+            "live borrow",
+        ),
+        (
+            "struct MutBox { slice: SliceMut } fn bad() -> void { var storage: [u8; 8] = [0; 8]; var alloc = std.mem.fixed(&mut storage); var buf = std.mem.allocate_or_panic(&mut alloc, 4, 0); const boxed = new MutBox { slice: std.mem.slice_mut(&mut buf) }; const other = std.mem.slice(&buf); const _y = other[0]; const _x = boxed.slice[0]; std.mem.release(move buf); std.mem.end(move alloc); }",
+            "live borrow",
+        ),
+        (
+            "fn bad<'a>(p: &'a i32) -> Option<Slice<'a>> { var storage: [u8; 8] = [0; 8]; var alloc = std.mem.fixed(&mut storage); var buf = std.mem.allocate_or_panic(&mut alloc, 4, 0); const opt = Option.Some(std.mem.slice(&buf)); std.mem.release(move buf); std.mem.end(move alloc); return opt; }",
+            "live borrow",
+        ),
+    ];
+    for (body, expected) in cases {
+        let workspace = Workspace::new();
+        let source = workspace.source(&format!("use std; {body} fn main() -> i32 {{ return 0; }}"));
+        let emit = Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("emit-c")
+            .arg(source)
+            .arg("-o")
+            .arg(workspace.0.join("bad.c"))
+            .output()
+            .unwrap();
+        let diagnostic = String::from_utf8_lossy(&emit.stderr);
+        assert!(
+            !emit.status.success() && diagnostic.contains(expected),
+            "{body}\nExpected {expected}: {diagnostic}"
+        );
+    }
+}

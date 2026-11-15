@@ -49,6 +49,14 @@ pub(super) enum Access {
     Write,
 }
 
+#[derive(Clone)]
+pub(super) struct LoopAccess {
+    pub origins: Vec<Origin>,
+    pub access: Access,
+    pub through_binding: Option<usize>,
+    pub offset: usize,
+}
+
 impl Checker<'_> {
     pub(super) fn bindings_for_names(&self, names: &liveness::Names) -> BTreeSet<usize> {
         names
@@ -175,7 +183,7 @@ impl Checker<'_> {
                     .iter()
                     .filter_map(|value| self.reference_origin(value))
                     .collect();
-                self.combine_loans(loans, false)
+                self.combine_loans(loans, self.types.exclusive_reference(expression.ty))
             }
             ExpressionKind::Deref(inner)
             | ExpressionKind::Try(inner, _, _, _)
@@ -349,12 +357,10 @@ impl Checker<'_> {
             ));
         }
         let origins = self.place_origins(&place);
-        self.check_access(
-            &origins,
-            place.borrowed.as_ref(),
-            if mutable { Access::Write } else { Access::Read },
-            token.offset,
-        )?;
+        let through_binding = place.borrowed.is_some().then_some(place.binding.id);
+        let access = if mutable { Access::Write } else { Access::Read };
+        self.check_access(&origins, place.borrowed.as_ref(), access, token.offset)?;
+        self.record_loop_access(&origins, access, through_binding, token.offset);
         let mut ancestors = BTreeSet::new();
         if let Some(parent) = &place.borrowed {
             ancestors.insert(parent.id);
@@ -430,12 +436,14 @@ impl Checker<'_> {
         }
         self.check_place_read(&place, token.offset)?;
         let origins = self.place_origins(&place);
+        let through_binding = place.borrowed.is_some().then_some(place.binding.id);
         self.check_access(
             &origins,
             place.borrowed.as_ref(),
             Access::Write,
             token.offset,
         )?;
+        self.record_loop_access(&origins, Access::Write, through_binding, token.offset);
         if self.types.owns_resources(place.expression.ty)
             || self.types.contains_result(place.expression.ty)
             || self.types.carries_borrow(place.expression.ty)
@@ -459,10 +467,153 @@ impl Checker<'_> {
             Access::Write,
             token.offset,
         )?;
+        self.record_loop_access(&origins, Access::Write, through_binding, token.offset);
         Ok(Expression {
             ty: Type::Void,
             kind: ExpressionKind::Assign(Box::new(place.expression), Box::new(value)),
         })
+    }
+
+    pub(super) fn record_loop_access(
+        &mut self,
+        origins: &[Origin],
+        access: Access,
+        through_binding: Option<usize>,
+        offset: usize,
+    ) {
+        if self.validating_deferred
+            || (self.loops.is_empty() && self.pending_loop_accesses.is_empty())
+        {
+            return;
+        }
+        let entry = LoopAccess {
+            origins: origins.to_vec(),
+            access,
+            through_binding,
+            offset,
+        };
+        for frame in &mut self.loops {
+            frame.accesses.push(entry.clone());
+        }
+        if let Some(pending) = self.pending_loop_accesses.last_mut() {
+            pending.push(entry);
+        }
+    }
+
+    pub(super) fn merge_borrowed(&mut self, branches: Vec<HashMap<usize, Loan>>) {
+        let mut ids = BTreeSet::new();
+        for branch in &branches {
+            ids.extend(branch.keys().copied());
+        }
+        let mut merged = HashMap::new();
+        for id in ids {
+            if self.binding_by_id(id).is_none() {
+                continue;
+            }
+            let loans: Vec<_> = branches
+                .iter()
+                .filter_map(|branch| branch.get(&id).cloned())
+                .collect();
+            if loans.len() == 1 {
+                merged.insert(id, loans.into_iter().next().unwrap());
+            } else if !loans.is_empty() {
+                let exclusive = self
+                    .binding_by_id(id)
+                    .is_some_and(|binding| self.types.exclusive_reference(binding.ty));
+                merged.insert(id, self.combine_loans(loans, exclusive));
+            }
+        }
+        self.borrowed = merged;
+    }
+
+    pub(super) fn check_scope_escape(&self, popped: &[Binding]) -> Result<()> {
+        if popped.is_empty() {
+            return Ok(());
+        }
+        let popped_ids: BTreeSet<usize> = popped.iter().map(|binding| binding.id).collect();
+        for (holder_id, loan) in &self.borrowed {
+            if popped_ids.contains(holder_id) || self.binding_by_id(*holder_id).is_none() {
+                continue;
+            }
+            if loan
+                .origins
+                .iter()
+                .any(|origin| matches!(origin.root, Root::Local(id) if popped_ids.contains(&id)))
+            {
+                let offset = self
+                    .binding_by_id(*holder_id)
+                    .map_or(popped[0].offset, |binding| binding.offset);
+                return Err(Diagnostic::new(
+                    offset,
+                    "reassigned borrow cannot outlive its referent scope",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_loop_break_borrows(&self, offset: usize) -> Result<()> {
+        let Some(frame) = self.loops.last() else {
+            return Ok(());
+        };
+        for (holder_id, loan) in &self.borrowed {
+            if *holder_id < frame.locals
+                && loan
+                    .origins
+                    .iter()
+                    .any(|origin| matches!(origin.root, Root::Local(id) if id >= frame.locals))
+            {
+                return Err(Diagnostic::new(
+                    offset,
+                    "reassigned borrow cannot outlive its referent scope",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_loop_borrows(&self, offset: usize) -> Result<()> {
+        self.check_loop_break_borrows(offset)?;
+        let Some(frame) = self.loops.last() else {
+            return Ok(());
+        };
+        let live = self.bindings_for_names(&frame.live.on_continue);
+        for (holder_id, after_loan) in &self.borrowed {
+            if *holder_id >= frame.locals || !live.contains(holder_id) {
+                continue;
+            }
+            let before_origins = frame
+                .before_borrowed
+                .get(holder_id)
+                .map(|loan| loan.origins.as_slice())
+                .unwrap_or(&[]);
+            for origin in &after_loan.origins {
+                let covered = before_origins.iter().any(|old| {
+                    old.root == origin.root
+                        && old.path == origin.path
+                        && old.region_slot == origin.region_slot
+                        && (!old.shared || origin.shared)
+                });
+                if covered {
+                    continue;
+                }
+                for entry in &frame.accesses {
+                    if entry.through_binding == Some(*holder_id) {
+                        continue;
+                    }
+                    if entry.origins.iter().any(|req| {
+                        (matches!(entry.access, Access::Write) || !origin.shared)
+                            && access_conflicts_with_origin(req, origin, entry.access)
+                    }) {
+                        return Err(Diagnostic::new(
+                            entry.offset,
+                            "access conflicts with a live borrow",
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }
 

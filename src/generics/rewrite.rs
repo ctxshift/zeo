@@ -1,6 +1,62 @@
 use super::*;
 
 pub(super) fn ty(value: &mut TypeExpr, env: &Environment, project: &Project, file: usize) {
+    ty_inner(value, env, project, file, true);
+}
+
+pub(super) fn ty_preserving_abstract_values(
+    value: &mut TypeExpr,
+    env: &Environment,
+    project: &Project,
+    file: usize,
+) {
+    ty_inner(value, env, project, file, false);
+}
+
+fn dummy_comptime_value(ty: &TypeExpr) -> String {
+    if ty.token.text == "bool" {
+        "false".into()
+    } else {
+        "1".into()
+    }
+}
+
+pub(super) fn substitute_abstract_values_in(value: &mut TypeExpr, env: &Environment) {
+    match &mut value.kind {
+        TypeKind::Applied(values) => {
+            for arg in values {
+                if matches!(arg.kind, TypeKind::Name)
+                    && let Some(expected_ty) = env.value_types.get(&arg.token.text)
+                {
+                    arg.token.text = dummy_comptime_value(expected_ty);
+                } else {
+                    substitute_abstract_values_in(arg, env);
+                }
+            }
+        }
+        TypeKind::Tuple(values) => {
+            for arg in values {
+                substitute_abstract_values_in(arg, env);
+            }
+        }
+        TypeKind::Reference { inner, .. } => substitute_abstract_values_in(inner, env),
+        TypeKind::Array(inner, size) => {
+            substitute_abstract_values_in(inner, env);
+            if let Some(expected_ty) = env.value_types.get(&size.text) {
+                size.text = dummy_comptime_value(expected_ty);
+            }
+        }
+        TypeKind::Name | TypeKind::Resolved(_) => {}
+    }
+}
+
+fn ty_inner(
+    value: &mut TypeExpr,
+    env: &Environment,
+    project: &Project,
+    file: usize,
+    subst_abstract_values: bool,
+) {
     if matches!(value.kind, TypeKind::Name)
         && let Some(replacement) = env.types.get(&value.token.text)
     {
@@ -20,13 +76,40 @@ pub(super) fn ty(value: &mut TypeExpr, env: &Environment, project: &Project, fil
         return;
     }
     match &mut value.kind {
-        TypeKind::Applied(values) | TypeKind::Tuple(values) => {
-            for value in values {
-                ty(value, env, project, file);
+        TypeKind::Applied(values) => {
+            for arg in values {
+                if matches!(arg.kind, TypeKind::Name) {
+                    if let Some(val) = env.values.get(&arg.token.text) {
+                        arg.token.text.clone_from(&val.token.text);
+                        continue;
+                    }
+                    if subst_abstract_values
+                        && let Some(expected_ty) = env.value_types.get(&arg.token.text)
+                    {
+                        arg.token.text = dummy_comptime_value(expected_ty);
+                        continue;
+                    }
+                }
+                ty_inner(arg, env, project, file, subst_abstract_values);
             }
         }
-        TypeKind::Reference { inner, .. } | TypeKind::Array(inner, _) => {
-            ty(inner, env, project, file)
+        TypeKind::Tuple(values) => {
+            for arg in values {
+                ty_inner(arg, env, project, file, subst_abstract_values);
+            }
+        }
+        TypeKind::Reference { inner, .. } => {
+            ty_inner(inner, env, project, file, subst_abstract_values);
+        }
+        TypeKind::Array(inner, size) => {
+            ty_inner(inner, env, project, file, subst_abstract_values);
+            if let Some(val) = env.values.get(&size.text) {
+                size.text.clone_from(&val.token.text);
+            } else if subst_abstract_values
+                && let Some(expected_ty) = env.value_types.get(&size.text)
+            {
+                size.text = dummy_comptime_value(expected_ty);
+            }
         }
         _ => {}
     }
@@ -45,6 +128,33 @@ pub(super) fn signature(
 }
 
 impl Expansion {
+    pub(super) fn rewrite_ty(
+        &mut self,
+        file: usize,
+        value: &mut TypeExpr,
+        env: &Environment,
+    ) -> Result<()> {
+        ty_preserving_abstract_values(value, env, &self.project, file);
+        self.check_type_bounds(file, value, env)?;
+        if self.abstract_mode {
+            substitute_abstract_values_in(value, env);
+        }
+        Ok(())
+    }
+
+    pub(super) fn rewrite_signature(
+        &mut self,
+        file: usize,
+        function: &mut Function,
+        env: &Environment,
+    ) -> Result<()> {
+        for (_, value) in &mut function.parameters {
+            self.rewrite_ty(file, value, env)?;
+        }
+        self.rewrite_ty(file, &mut function.result, env)?;
+        Ok(())
+    }
+
     pub(super) fn rewrite_function(
         &mut self,
         file: usize,
@@ -56,7 +166,7 @@ impl Expansion {
         } else {
             Vec::new()
         };
-        signature(function, env, &self.project, file);
+        self.rewrite_signature(file, function, env)?;
         self.statements(file, &mut function.body, env)
     }
 
@@ -78,7 +188,7 @@ impl Expansion {
                         ));
                     }
                     if let Some(annotation) = annotation {
-                        ty(annotation, env, &self.project, file);
+                        self.rewrite_ty(file, annotation, env)?;
                     }
                     if let Some(value) = value {
                         self.expression(file, value, env)?;
@@ -238,7 +348,7 @@ impl Expansion {
                         "ordinary generics cannot construct unknown fields",
                     ));
                 }
-                ty(name, env, &self.project, file);
+                self.rewrite_ty(file, name, env)?;
                 for (_, field) in fields {
                     self.expression(file, field, env)?;
                 }

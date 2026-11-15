@@ -83,6 +83,8 @@ pub struct AssociatedConstant {
 
 #[derive(Clone, serde::Serialize)]
 pub struct Implementation {
+    pub lifetimes: Vec<Token>,
+    pub generics: Vec<GenericParameter>,
     pub interface: Token,
     pub ty: TypeExpr,
     pub methods: Vec<Function>,
@@ -115,7 +117,8 @@ pub struct Record {
     pub local: bool,
     pub representation: Option<Representation>,
     pub name: Token,
-    pub generics: Vec<Token>,
+    pub lifetimes: Vec<Token>,
+    pub generics: Vec<GenericParameter>,
     pub visibility: Visibility,
     pub fields: Vec<(Token, TypeExpr, Visibility)>,
     pub resource: bool,
@@ -136,7 +139,8 @@ pub struct Representation {
 #[derive(Clone, serde::Serialize)]
 pub struct Enumeration {
     pub name: Token,
-    pub generics: Vec<Token>,
+    pub lifetimes: Vec<Token>,
+    pub generics: Vec<GenericParameter>,
     pub visibility: Visibility,
     pub variants: Vec<(Token, Payload)>,
 }
@@ -647,12 +651,14 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                     parser.take();
                 }
                 let name = parser.name()?;
-                let generics = parser.type_parameters()?;
+                let (lifetimes, generics) =
+                    parser.generic_parameters_named("duplicate type parameter")?;
                 let fields = parser.fields()?;
                 records.push(Record {
                     local,
                     representation,
                     name,
+                    lifetimes,
                     generics,
                     visibility,
                     fields,
@@ -669,7 +675,8 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
             if parser.at("enum") {
                 parser.take();
                 let name = parser.name()?;
-                let generics = parser.type_parameters()?;
+                let (lifetimes, generics) =
+                    parser.generic_parameters_named("duplicate type parameter")?;
                 parser.expect("{")?;
                 let mut variants = Vec::new();
                 while !parser.at("}") {
@@ -698,6 +705,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                 parser.expect("}")?;
                 enumerations.push(Enumeration {
                     name,
+                    lifetimes,
                     generics,
                     visibility,
                     variants,
@@ -730,6 +738,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                 });
             } else if parser.at("impl") {
                 parser.take();
+                let (lifetimes, generics) = parser.generic_parameters()?;
                 let interface = parser.path()?;
                 parser.expect("for")?;
                 let ty = parser.type_expr()?;
@@ -754,6 +763,8 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                 }
                 parser.expect("}")?;
                 implementations.push(Implementation {
+                    lifetimes,
+                    generics,
                     interface,
                     ty,
                     methods,
@@ -1328,40 +1339,7 @@ impl Parser {
         }
         self.expect("fn")?;
         let name = self.name()?;
-        let mut lifetimes = Vec::new();
-        let mut generics = Vec::new();
-        if self.at("<") {
-            self.take();
-            loop {
-                if self.tokens[self.index].text.starts_with('\'') {
-                    lifetimes.push(self.lifetime()?);
-                } else if self.at("comptime") {
-                    self.take();
-                    let name = self.name()?;
-                    self.expect(":")?;
-                    generics.push(GenericParameter::Value(name, self.type_expr()?));
-                } else {
-                    let name = self.name()?;
-                    let mut bounds = Vec::new();
-                    if self.at(":") {
-                        self.take();
-                        loop {
-                            bounds.push(self.path()?);
-                            if !self.at("+") {
-                                break;
-                            }
-                            self.take();
-                        }
-                    }
-                    generics.push(GenericParameter::Type(name, bounds));
-                }
-                if self.at_angle_close() {
-                    self.expect_angle_close()?;
-                    break;
-                }
-                self.expect(",")?;
-            }
-        }
+        let (lifetimes, generics) = self.generic_parameters()?;
         if asynchronous && requirement {
             return Err(Diagnostic::new(
                 name.offset,
@@ -1454,28 +1432,67 @@ impl Parser {
         self.expect("}")?;
         Ok(fields)
     }
-    fn type_parameters(&mut self) -> Result<Vec<Token>> {
+    fn generic_parameters(&mut self) -> Result<(Vec<Token>, Vec<GenericParameter>)> {
+        self.generic_parameters_named("duplicate generic parameter")
+    }
+    fn generic_parameters_named(
+        &mut self,
+        duplicate_error: &str,
+    ) -> Result<(Vec<Token>, Vec<GenericParameter>)> {
+        let mut lifetimes = Vec::new();
+        let mut generics = Vec::new();
         if !self.at("<") {
-            return Ok(Vec::new());
+            return Ok((lifetimes, generics));
         }
         self.take();
-        let mut parameters: Vec<Token> = Vec::new();
         loop {
-            let parameter = self.name()?;
-            if parameters.iter().any(|old| old.text == parameter.text) {
-                return Err(Diagnostic::new(
-                    parameter.offset,
-                    "duplicate type parameter",
-                ));
+            if self.tokens[self.index].text.starts_with('\'') {
+                let name = self.lifetime()?;
+                if lifetimes.iter().any(|old: &Token| old.text == name.text) {
+                    return Err(Diagnostic::new(name.offset, "duplicate lifetime parameter"));
+                }
+                lifetimes.push(name);
+            } else if self.at("comptime") {
+                self.take();
+                let name = self.name()?;
+                if generics.iter().any(|old| match old {
+                    GenericParameter::Type(old, _) | GenericParameter::Value(old, _) => {
+                        old.text == name.text
+                    }
+                }) {
+                    return Err(Diagnostic::new(name.offset, duplicate_error));
+                }
+                self.expect(":")?;
+                generics.push(GenericParameter::Value(name, self.type_expr()?));
+            } else {
+                let name = self.name()?;
+                if generics.iter().any(|old| match old {
+                    GenericParameter::Type(old, _) | GenericParameter::Value(old, _) => {
+                        old.text == name.text
+                    }
+                }) {
+                    return Err(Diagnostic::new(name.offset, duplicate_error));
+                }
+                let mut bounds = Vec::new();
+                if self.at(":") {
+                    self.take();
+                    loop {
+                        bounds.push(self.path()?);
+                        if !self.at("+") {
+                            break;
+                        }
+                        self.take();
+                    }
+                }
+                generics.push(GenericParameter::Type(name, bounds));
             }
-            parameters.push(parameter);
             if self.at_angle_close() {
+                self.expect_angle_close()?;
                 break;
             }
             self.expect(",")?;
         }
-        self.expect_angle_close()?;
-        Ok(parameters)
+        Ok((lifetimes, generics))
     }
 
     fn length_token(&mut self) -> Result<Token> {
@@ -1491,6 +1508,21 @@ impl Parser {
 
     fn type_expr(&mut self) -> Result<TypeExpr> {
         let mut token = self.tokens[self.index].clone();
+        if token.text == "-"
+            && self
+                .tokens
+                .get(self.index + 1)
+                .is_some_and(|next| next.text.starts_with(|c: char| c.is_ascii_digit()))
+        {
+            self.take();
+            let digits = self.take();
+            token.text = format!("-{}", digits.text);
+            token.end = digits.end;
+            return Ok(TypeExpr {
+                token,
+                kind: TypeKind::Name,
+            });
+        }
         if token.text.starts_with(|c: char| c.is_ascii_digit()) {
             self.take();
             return Ok(TypeExpr {
@@ -1548,7 +1580,17 @@ impl Parser {
                 self.take();
                 let mut arguments = Vec::new();
                 loop {
-                    arguments.push(self.type_expr()?);
+                    if self.at("comptime") {
+                        self.take();
+                    }
+                    if self.at("true") || self.at("false") {
+                        arguments.push(TypeExpr {
+                            token: self.take(),
+                            kind: TypeKind::Name,
+                        });
+                    } else {
+                        arguments.push(self.type_expr()?);
+                    }
                     if self.at_angle_close() {
                         break;
                     }
