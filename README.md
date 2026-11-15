@@ -26,7 +26,9 @@ Key language and compiler properties include:
   ([C++ interop](docs/cpp-interop.md)), and incremental C11/native caching.
 
 For an illustrated walkthrough of the implemented language, see the
-[Language Tour](docs/language-tour.md).
+[Language Tour](docs/language-tour.md),
+[Generics, Interfaces, and Compile-Time Execution](docs/generics-and-comptime.md),
+and [Memory, Byte Buffers, and Typed Regions](docs/memory-and-regions.md).
 
 ## Architecture
 
@@ -191,7 +193,9 @@ mise run bench -- ...
 
 ### Language and semantics
 
-- [Language Tour](docs/language-tour.md) — walkthrough of implemented syntax, generics, ownership, references, memory, and text
+- [Language Tour](docs/language-tour.md) — walkthrough of implemented syntax, primitives, structs/enums, errors, ownership, references, and text
+- [Generics, Interfaces, and Compile-Time Execution](docs/generics-and-comptime.md) — `std.comptime.eval`, reflection builders, constrained generics, methods, and associated items
+- [Memory, Byte Buffers, and Typed Regions](docs/memory-and-regions.md) — `Buffer`, `FixedAllocator`, `VectorStorage`, `Region`, and typed owner slots
 - [Source Grammar](docs/source-grammar.md) — lexical structure and parser grammar matching `src/frontend/syntax/`
 - [Closures](docs/closures.md) — capture rules, closure types, and calling conventions
 - [Text and UTF-8](docs/text.md) — `Text` slices, validation, copying, and C string helpers
@@ -218,7 +222,7 @@ mise run bench -- ...
 - [Language Server](docs/language-server.md) — `zeo-lsp` protocol coverage, caching, and workspace handling
 - [VS Code Extension](editors/vscode/README.md) — editor installation, configuration, and supported host targets
 - [Testing Guide](docs/testing.md) and [Testing Model](docs/testing-model.md) — compiler test harness, C11 validation, and testing strategy
-- [Documentation Alignment Plan](docs/documentation-alignment-plan.md) — active documentation alignment checklist
+- [Documentation Alignment Plan](docs/documentation-alignment-plan.md) — completed documentation alignment checklist
 
 ### Architecture decisions, research, and archive
 

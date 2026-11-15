@@ -1,6 +1,6 @@
 # Documentation alignment and reorganization plan
 
-Status: active Phase 2 documentation plan (Phase 1 Sections 1–3 completed; Phase 2 post-modularization alignment active). This document catalogs discrepancies between current compiler behavior and repository documentation, along with a structural plan to keep `README.md` and `docs/` concise and navigable.
+Status: completed. Phase 1 (Sections 1–3) and Phase 2 (Section 4) documentation alignment, post-modularization path updates, language-tour split, and archive status labeling are complete. This document records the resolved discrepancies between compiler behavior and repository documentation, along with the structural cleanup applied across `README.md` and `docs/`.
 
 ## 1. Bare intrinsic calls in `docs/` that fail with `E0302`
 

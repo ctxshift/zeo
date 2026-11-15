@@ -1,6 +1,6 @@
 # Codebase modularization and file size plan
 
-Status: active Phase 2 refactoring plan (Phase 1 Sections 1–3 completed; Phase 2 remaining >800-line splits and subsystem decoupling active). This document defines concrete module splits and directory organization to keep Rust source files and integration test suites maintainable, navigable, and under ~800 lines per file.
+Status: active Phase 2 refactoring plan (Phase 1 Sections 1–3 completed and landed; Phase 2 Section 5 remaining >800-line splits and subsystem decoupling remain open). This document defines concrete module splits and directory organization to keep Rust source files and integration test suites maintainable, navigable, and under ~800 lines per file.
 
 ## 1. Oversized compiler modules in `src/`
 

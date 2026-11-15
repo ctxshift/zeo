@@ -1,0 +1,190 @@
+# Generics, Interfaces, and Compile-Time Execution
+
+This guide covers bounded compile-time evaluation, compile-time reflection and
+code generation, constrained generics, methods, operators, and associated items
+in Zeo. See the [Language Tour](language-tour.md) for core types, ownership,
+and error handling, and the [Source Grammar](source-grammar.md) for syntax
+details.
+
+## Bounded compile-time execution
+
+`std.comptime.eval(expression)` executes checked integer, `f32`/`f64` float, and
+boolean code and substitutes its scalar result before C emission. Eligible
+functions use scalar parameters, locals, aggregates/options internally,
+assignments, branches, loops, deterministic `std.num.*` primitives (including
+float classification, `fma`, `to_bits`/`from_bits`, `checked_*`, `wrapping_*`,
+`saturating_*`, `exact`, `assert_exact`, `truncate`, `round`, `is_ok`, and
+`value_or`), and calls to other eligible functions. Logical integer widths,
+checked arithmetic, IEEE floating-point arithmetic, and short-circuit evaluation
+match runtime semantics. Invalid arithmetic remains an error with runtime checks
+disabled. Returning non-scalar aggregates directly from `std.comptime.eval`,
+references, allocation, native calls, and other effects remain outside the
+evaluator subset. A comptime expression cannot capture runtime locals.
+
+`std.comptime.pointer_bits()` exposes the selected pointer width. The
+`--target-pointer-bits 16|32|64` option controls `usize`/`isize` checking and defaults
+to the bootstrap host width. Generated C using pointer-sized types asserts that
+the C target agrees; this option alone does not configure a cross C toolchain.
+
+Declare an integer or boolean input file with `--comptime-input NAME=FILE`, then
+read its value with `std.comptime.input.NAME()`. Each file is limited to 4096 bytes.
+The compiler snapshots declared file contents before checking; contents, target
+width, and evaluator limits participate in checked-cache keys. Ambient file,
+environment, and native-tool access are unavailable to evaluated code.
+
+Limits apply across evaluations in a compilation:
+
+- `--comptime-steps N`: statement/expression steps (default 100000).
+- `--comptime-memory N`: conservative cumulative allocation charge in bytes
+  (default 16777216; each evaluator step charges 1024 bytes, without refunds).
+- `--comptime-ms N`: wall-clock time (default 1000 milliseconds).
+- Calls have an additional fixed depth limit of 128.
+
+A zero limit disables evaluation by making it fail immediately. Limit failures
+produce a source diagnostic and publish no successful checked result or executable.
+
+### Reflected schemas and record generation
+
+A schema is a compile-time list of named, typed record fields. It carries no
+runtime metadata. `reflect.fields(Type)` inspects a concrete record in the
+schema declaration's scope; every reflected field must be visible there.
+`reflect.select(schema, field)` selects a named field, and `reflect.record(schema)`
+constructs a new nominal record declaration:
+
+```text
+struct Source { x: i32, y: i32 }
+schema Shape = reflect.fields(Source);
+comptime struct Generated = reflect.record(Shape);
+```
+
+Generated fields are public, retain their concrete types, and use ordinary
+construction, layout, ownership, and field-access checks. Resource classification
+is preserved, including when selecting a subset of fields. Forward dependencies
+are resolved before checking; cyclic generators are errors.
+
+A defining module may intentionally export a `pub schema` for selected private
+fields. Consumers use that authorized schema through their import; direct
+reflection of the original private fields is still rejected. These generators
+operate on typed declarations, never source-text macros. Ordinary generic
+functions still cannot inspect unknown fields of unconstrained parameters.
+Reflection applies the configured step, allocation, and time budgets separately
+to each top-level schema, record generator, or function builder. Nested schema
+and type dependencies share that root's budget and dependency-depth limit;
+adding independent generators does not consume another generator's allowance.
+The allocation budget conservatively charges work within each root, rather than
+measuring total compiler memory. Timing counters still report project-wide work.
+
+### Typed function builders
+
+A concrete function signature can receive a body from an authorized schema:
+
+```text
+comptime fn total(value: &Generated) -> i32 = reflect.sum(Shape);
+comptime fn first(value: &Generated) -> i32 = reflect.project(Shape, x);
+comptime fn view<'a>(value: &'a Generated) -> &'a i32 = reflect.borrow(Shape, x);
+```
+
+The initial builders accept one concrete record parameter (or a reference),
+with at most 128 schema fields. `sum` adds nonempty numeric fields in schema
+order using typed temporaries. `project` returns a selected field value, and
+`borrow` returns its shared reference. Field names and types must agree with
+the parameter, and normal field visibility still applies at the function's
+own declaration. An exported schema does not grant access to private values.
+
+Generated operations pass through ordinary signature, lifetime, ownership,
+and arithmetic checks before C emission. Borrowing a temporary or copying a
+resource remains invalid. Bodies contain no runtime reflection. Generated
+functions use the same independently reusable native artifacts as generic
+specializations; schema and builder changes recheck code and rebuild changed
+outputs. Generic function builders and arbitrary statement-builder APIs remain
+outside this initial contract.
+
+## Constrained generic functions
+
+Ordinary generic functions declare their required operations through interfaces.
+Their bodies are checked even when never called. Explicit type arguments use
+`function::<Type>(arguments)`; `comptime` value arguments specialize a function
+on an integer or boolean literal, or a forwarded comptime parameter.
+
+```text
+interface Measure { fn measure(value: &Self) -> i32; }
+impl Measure for i32 {
+    fn measure(value: &Self) -> i32 { return *value; }
+}
+fn score<T: Measure, comptime Bonus: i32>(value: &T) -> i32 {
+    return T.measure(value) + Bonus;
+}
+fn main() -> i32 {
+    const value = 41;
+    return score::<i32, comptime 1>(&value);
+}
+```
+
+Implementations must match the interface's parameter, result, and lifetime
+contracts. Their package must own either the interface or the implementing
+type; overlapping implementations are errors. Calls select concrete functions
+with static dispatch, without an interface allocation or runtime method table.
+Nested generic calls retain the defining function's lookup and privacy context.
+
+Unknown type parameters are conservatively treated as non-copy values: transfer
+them with `move`, or borrow them using `&T` and `&mut T`. Their fields and numeric
+operations are unavailable without an interface operation. Concrete type
+arguments can be scalars, aggregates, or borrow-bearing `Slice`, `SliceMut`, and `Text` values, but cannot currently contain raw `&T`/`&mut T` fields or pending Results. Lifetime parameters on types, implementations, and functions are supported and inferred at calls.
+
+The subset supports function templates, generic `struct` and `enum` types, and generic `impl` blocks. Interface bounds (`T: Measure`), `comptime` value parameters (`comptime N: usize`), and lifetime parameters (`'a`) are supported symmetrically on `fn`, `struct`, `enum`, and `impl` declarations. Generic interface methods, arbitrary comptime expressions, and value-dependent types remain outside this subset. Comptime parameters keep their declared types inside specialized bodies. Generic-parameter shadowing is rejected, and each compilation is limited to 256 concrete specializations.
+
+Value declarations accept type, bound, comptime, and lifetime parameters: `struct Pair<T, U> { first: T, second: U }`, `struct Fixed<T, comptime N: usize>`, `struct RefBox<'a, T: Measure>`, and `enum Maybe<T> { None, Some(T) }`. Instantiate a record with `new Pair<i32, bool> { first: 42, second: true }`. Enum variants use the expected instantiated type, for example `const value: Maybe<i32> = Maybe.Some(42);`. Every specialization has its own layout, and a generic type without its arguments is an error.
+
+### Methods and operators
+
+A method whose first parameter is `Self` or a reference to `Self` also supports
+receiver syntax: `value.method(arguments)`. The receiver must have the exact
+parameter type; use `(&value).method()` when borrowing is required. Calls keep
+ordinary move, borrow, lifetime, and argument evaluation rules.
+
+Different types can provide methods with the same name. If a type implements
+multiple visible interfaces with that name, qualify the call as
+`Interface.method::<Type>(receiver, arguments)`. Inside a constrained generic
+function, `T.Interface.method(receiver, arguments)` selects a declared bound.
+Free functions allow only one signature per name in each scope.
+
+The initial custom operator is `+`, using the explicit contract
+`interface Add { fn add(left: Self, right: Self) -> Self; }`. A generic body
+with `T: Add` binds `left + right` to that contract before specialization.
+Ordinary concrete integer and float arithmetic retains its primitive semantics.
+Operators do not search for conversions. Other custom operators and inherent
+method declarations are outside the current subset.
+
+### Associated items and defaults
+
+Interfaces can declare associated types, integer or boolean constants, and
+default methods. Implementations supply required items and can override defaults:
+
+```text
+interface Source {
+    type Item = i32;
+    const OFFSET: i32 = 1;
+    fn get(value: &Self) -> Self.Item;
+    fn consume(value: Self.Item) -> i32;
+    fn score(value: &Self) -> i32 {
+        return Self.consume(Self.get(value)) + Self.OFFSET;
+    }
+}
+```
+
+An implementation defines an associated type with `type Item = Type;` and a
+constant with `const OFFSET: i32 = 2;`. A constrained function names the items
+through its type parameter, such as `T.Item` or `T.OFFSET`. Associated types are
+opaque while checking a generic body, including when the interface supplies a
+default type. Default method bodies are checked independently of concrete uses.
+
+Default methods and default associated types resolve names in the interface's
+defining file and module. Overrides resolve names in their implementation's
+defining file and module. Import order and caller declarations cannot change
+that lookup. A package can implement a foreign interface for its own wrapper
+around a foreign type; it cannot implement a foreign interface directly for a
+foreign type. Two implementations of the same interface and type are rejected.
+
+Associated type definitions currently require concrete types without embedded
+borrows or pending Results; they cannot depend on another associated item.
+Associated constants currently require integer or boolean literals.

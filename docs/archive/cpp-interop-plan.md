@@ -1,6 +1,6 @@
 # Direct C++ interoperability plan
 
-Status: implementation plan. This develops the [C++ interop research](../research/cpp-interop-design-comparison.md) and [C++ binding ADR](../adr/0036-cached-cpp-bindings-with-explicit-contracts.md). It extends the accepted [C boundary](../adr/0003-c-boundary-for-cpp.md) with optional automatic tooling.
+Status: completed / archived implementation plan — see [C++ interop](../cpp-interop.md) for the current implemented guide. This document originally developed the [C++ interop research](../research/cpp-interop-design-comparison.md) and [C++ binding ADR](../adr/0036-cached-cpp-bindings-with-explicit-contracts.md), extending the accepted [C boundary](../adr/0003-c-boundary-for-cpp.md) with optional automatic tooling.
 
 ## Developer experience
 

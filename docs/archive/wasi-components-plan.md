@@ -1,8 +1,6 @@
 # WASI component developer experience (proposal)
 
-Status: approved direction, 2026-09-25. This is a product and implementation
-plan, not a claim that Zeo can produce WebAssembly today. The [WASI 0.3 research
-note](../research/wasi-03-landscape.md) cites the current specifications and tools.
+Status: completed / archived proposal (2026-09-25) — see [WASI components](../wasi-components.md) for the current implemented guide. This historical document captured the approved product and implementation direction alongside the [WASI 0.3 research note](../research/wasi-03-landscape.md).
 Compiler, component tooling, and developer-loop work is tracked in this
 repository; target-aware Core, std, and HTTP backends are tracked in the
 companion `zeo-stdlib` repository.

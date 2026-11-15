@@ -1,6 +1,6 @@
 # Compiler soundness and language consistency plan
 
-Status: active Phase 2 remediation plan (Phase 1 Sections 1–4 and 5.1–5.3 implemented; Phase 2 second-pass items and Section 5.4 active). This document captures the concrete soundness bugs, semantic edge cases, parser/codegen defects, and language orthogonality gaps identified during architectural reviews of the compiler in `src/`.
+Status: completed. Phase 1 (Sections 1–4 and 5.1–5.3) and Phase 2 (Section 5.4 and Section 6 items 1–7) remediation items have been implemented and verified in `src/` and `tests/`. This document records the soundness bugs, semantic edge cases, parser/codegen defects, and language orthogonality gaps resolved across the compiler.
 
 ## 1. Deferred cleanup soundness bypass (`defer` / `errdefer`)
 
