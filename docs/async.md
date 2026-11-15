@@ -167,8 +167,9 @@ requirements rebuilds allocating callers. This is a compiler-controlled native
 layout, not a stable external ABI or a frame-size optimization claim. The initial
 lowering retains every local and temporary rather than optimizing their storage.
 
-The current async surface accepts concrete standalone functions. Recursive
-caller-owned frame layouts require explicit indirection and are rejected. Generic
-async declarations, async interface methods, and async C boundaries are not yet
+The current async surface accepts concrete standalone functions and generic async
+functions specialized at concrete calls via `AsyncTask`. Recursive
+caller-owned frame layouts require explicit indirection and are rejected. Async
+interface methods and async C boundaries are not yet
 supported. [The executable example](../examples/async_frames.zeo) moves a task
 before start and keeps a reference to a frame local across a nested await.

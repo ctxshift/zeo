@@ -13,7 +13,7 @@ From a normal Windows shell:
 ```powershell
 git clone https://github.com/bytecodealliance/wac.git ../wac-map
 git -C ../wac-map checkout 700ef6a32dddf6834ad4e6817010905fb3409be6
-git -C ../wac-map apply ../chalk/scripts/wac-map.patch
+git -C ../wac-map apply ../zeo/scripts/wac-map.patch
 cargo build --manifest-path ../wac-map/Cargo.toml --locked --release -p wac-cli
 $env:ZEO_WAC = (Resolve-Path ../wac-map/target/release/wac.exe).Path
 mise run test -- --test wasi_component zeo_and_c_components_interoperate_wit_scalar_maps

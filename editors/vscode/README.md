@@ -140,6 +140,4 @@ code --extensionDevelopmentPath=editors/vscode examples/generics_comptime.zeo
 ```
 
 The grammar intentionally treats apostrophes as lifetime prefixes and follows
-the compiler's non-nested block comments. Strings and character literals are
-not part of the current lexer. Keep the grammar in sync with `src/syntax.rs`
-when adding language syntax.
+the compiler's non-nested block comments. Text (`"..."`), byte-string (`b"..."`), and byte-character (`b'...'`) literals are supported in `src/syntax.rs`. Keep the grammar in sync with `src/syntax.rs` when adding language syntax.

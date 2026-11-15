@@ -247,8 +247,10 @@ mise run run "path with spaces/main.zeo" --profile iteration
 The task refreshes the release build of the Zeo compiler, compiles the file to
 `build/run/program.exe` (or `build/run/program` on Unix), and runs it only if both
 builds succeed. It returns the program's exit code, so the minimal example returns
-42 and mise reports that nonzero status. Zeo defaults to the debug profile here;
-`--profile iteration` or `--profile shipping` selects optimized builds. Runtime
+42 and mise reports that nonzero status. `mise run run` defaults to the `debug`
+profile; direct `zeo build`, `zeo run`, and `zeo serve` commands default to
+`iteration` (including single-file builds), while `zeo emit-c` and `zeo test`
+default to `debug`. `--profile iteration` or `--profile shipping` selects optimized builds. Runtime
 checks stay enabled. On Windows the task loads an installed x64 Visual Studio C++
 toolchain automatically when needed; on Unix it uses `CC` or the default `cc`.
 Run one invocation at a time because the task shares its output executable.
@@ -383,17 +385,21 @@ lto = "off"
 
 | Profile | Optimization | Debug information | Cross-unit optimization |
 | --- | --- | --- | --- |
-| `debug` (default) | `/Od` or `-O0` | On | Separate units, LTO off |
-| `iteration` | `/O2` or `-O2` | On | Separate units, LTO off |
+| `debug` | `/Od` or `-O0` | On | Separate units, LTO off |
+| `iteration` (default for `build`/`run`/`serve`) | `/O2` or `-O2` | On | Separate units, LTO off |
 | `shipping` | `/O2` or `-O3` | Off | `/GL` + `/LTCG`, or `-flto` |
 
 Profile sections are optional and default to this table. Each supports
 `debug-info`; shipping additionally supports `lto = "off"` instead of `"auto"`.
 The optimization spellings are `none`, `speed`, and `maximum`, respectively;
 cross-unit-inlining is `explicit` for debug/iteration and `allowed` for shipping.
-Unsupported keys, profile names, conflicting profile boundaries, non-executable
-targets, and unknown manifest versions fail explicitly. Build scripts and machine
-targets remain future work. `--profile` also works for direct source inputs.
+Unsupported keys, profile names, conflicting profile boundaries, and unknown
+manifest versions fail explicitly. Manifests support `executable`,
+`static-library`, `shared-library`, and `component` targets, `[dependencies]`,
+`package.lock`, and `[build-steps]` (`docs/host-build-steps.md`); arbitrary
+build scripts and freestanding machine targets remain future work. `--profile`
+also works for direct source inputs (`zeo emit-c` defaults to `debug`; `zeo build`
+defaults to `iteration`).
 
 WASI component targets have a distinct `component` kind, an inferred
 `wasm32-wasip3` platform, and an exactly versioned WIT world. For example:
@@ -405,12 +411,14 @@ root-module = "app"
 world = "wasi:cli/command@0.3.1"
 ```
 
-`zeo init hello --template wasi-command` creates this target with a pinned
-`zeo-std` 0.2.2 dependency, a console command, a named test, and a README for
-setup, fetch, run, test, and shipping builds. The 0.2.2 Core and std archives
-are published as immutable private releases in `ctxshift/zeo-stdlib`.
-Authenticate with `gh auth login` for that repository, then `zeo fetch`
-downloads them without a registry override.
+`zeo init hello --template wasi-command` creates a `wasi:cli/command@0.3.1`
+target with a pinned `zeo-std` 0.2.4 dependency, a console command, a named test,
+and a README for setup, fetch, run, test, and shipping builds (`--template
+wasi-http-command` creates an HTTP client command targeting
+`zeo:http/command@0.3.1` with `zeo-std` 0.2.4 and `zeo-http` 0.2.5). The Core
+and std archives are published as immutable private releases in
+`ctxshift/zeo-stdlib`. Authenticate with `gh auth login` for that repository,
+then `zeo fetch` downloads them without a registry override.
 
 `zeo check` applies 32-bit pointer and no-shared-atomics target semantics.
 Run `zeo setup wasm` once to download the pinned WASI SDK 34.0, Wasmtime
@@ -502,9 +510,8 @@ the component boundary. The initial 0.3.1 map binding accepts
 keys at the generated C boundary. Zeo and independent C components using this
 map compose and run with independent C producer and consumer components on
 Windows and WSL using the [pinned WAC map patch](docs/wac-map-tooling.md) and
-Wasmtime's `component-model-map` feature. Other map key/value types and the
-default 0.3.1 project template remain open. Unsupported combinations report
-their WIT source.
+Wasmtime's `component-model-map` feature. Other map key/value types remain
+open. Unsupported combinations report their WIT source.
 Plain-named interface imports and exports use their WIT labels as Zeo function
 prefixes, so `import one: store` exposes `wit.one_get(...)`. The generated
 component retains the interface's `implements` identity and any `@external-id`
@@ -527,10 +534,11 @@ locations. An imported `math` interface with `record pair` generates
 implements an exported `math` interface function. Generated variants map to
 Zeo enums; options and results use Zeo's `Option` and `Result` types. The C
 adapters convert cases explicitly and trap on invalid Zeo discriminants.
-Nested lists, `list<char>`, lists of variants or resources, and async
-future/stream values are still pending. Owned and borrowed WIT resource
-handles and scalar async WIT functions have independent C peer coverage;
-see [remaining async work](docs/wasi-async-open-issues.md).
+Nested lists, `list<char>`, lists of variants or resources, and arbitrary
+async future/stream element types remain pending (while `future<u32>`,
+`future<result<u32, u32>>`, and `stream<u8>` are supported). Owned and borrowed
+WIT resource handles and scalar async WIT functions have independent C peer
+coverage; see [remaining async work](docs/wasi-async-open-issues.md).
 
 All profiles run the same compile-time semantic checks. Optimizations alone do
 not disable runtime safety checks. Set `runtime-checks = false` in any profile,
@@ -702,9 +710,8 @@ Logical identities include the published source/name/version or the editable
 package's name and relative source relationship. Content hashes remain separate:
 ordinary editable source changes require no lock update and preserve declaration
 identities and unobserving caller objects. Two published versions have different
-symbol identities even when their declarations have the same names. Nominal user
-types are not implemented yet; they will use these package-qualified identities
-when their language slices land. Native symbols and artifact filenames use stable
+symbol identities even when their declarations have the same names. Nominal user types (`struct`, `resource struct`, `enum`, and `interface`) use these package-qualified identities. Native symbols and artifact filenames use stable
+
 SHA-256 encodings of logical declaration identities, independent of cache paths.
 
 ### Source diagnostics
@@ -808,9 +815,8 @@ NaN payload identity is not promised. `std.num.fma(a, b, c)` explicitly requests
 single-rounding fused multiply-add. `std.num.is_nan`, `std.num.is_inf`, and `std.num.signbit`
 classify values. Ordinary multiplication/addition does not implicitly fuse.
 
-The current float backend validates hosted x86-64 with IEEE binary32/binary64,
-hardware subnormals, and no excess evaluation precision. Other targets fail
-explicitly; software floating point and embedded ports remain future work.
+The current float backend validates hosted x86-64 and `wasm32-wasip3` with IEEE binary32/binary64, hardware subnormals, and no excess evaluation precision. Other targets fail explicitly; software floating point and embedded ports remain future work.
+
 Functions that use floats establish nearest/even and disable flush-to-zero at
 entry, rather than around each arithmetic operation. They replace the incoming
 floating environment; foreign-call preservation/entry wrappers remain future
@@ -849,8 +855,7 @@ payload identity. Exact float conversions reject NaNs and inexact values;
 infinities are preserved between float types. Floating zero sign is preserved.
 
 `std.num.is_ok` and `std.num.value_or` work with both integer and float conversion results.
-The fallback is evaluated eagerly, as with other primitive arguments. General
-language `Result` construction and matching remain a later slice.
+The fallback is evaluated eagerly, as with other primitive arguments. Checked numeric operations (`std.num.checked_*`, `std.num.exact`, `std.num.round`) return this inferred result alongside general `Result<T, E>` enums.
 
 Conversion of a literal examines its original exact spelling:
 `std.num.exact(f32, 0.1)` is a failed result, while `const x: f32 = 0.1;` constructs a
@@ -865,8 +870,7 @@ magnitudes, avoiding double rounding through `f64` and invalid C numeric casts.
 Logical integer width controls the value range, overflow and shift checks,
 independently of storage size. Widths through 64 use a suitable native C carrier;
 65–128-bit values use two 64-bit limbs with portable helpers, including long
-division. No C `__int128` extension is required. An `i7` is not implicitly packed
-into seven storage bits; packed records and layout APIs remain later work.
+division. No C `__int128` extension is required. An `i7` is not implicitly packed into seven storage bits; layout attributes like `repr(C, packed)` and `repr(C, align(N))` control C ABI struct packing and alignment (see the [C interoperability guide](docs/c-interop.md)), while arbitrary packed bitfields remain later work.
 
 `isize` and `usize` are distinct from fixed-width types. The current host build
 supports the host's index width and validates it against C `uintptr_t` with a
@@ -899,10 +903,7 @@ return 0;
 
 `std.num.value_or(result, fallback)` returns the value on success and the fallback
 on failure; both arguments evaluate left to right, eagerly, like ordinary calls.
-These inspection spellings are provisional until general variants and typed
-errors land. Checked-result types cannot yet be named in signatures or compared;
-bind them with an inferred local type. A local binding or imported alias named
-`num` resolves only when explicitly imported as a module alias.
+Checked-result types from `std.num.checked_*` cannot yet be named in signatures or compared; bind them with an inferred local type. A local binding or imported alias named `num` resolves only when explicitly imported as a module alias.
 
 ## Bounded compile-time execution
 
@@ -1023,23 +1024,11 @@ Nested generic calls retain the defining function's lookup and privacy context.
 Unknown type parameters are conservatively treated as non-copy values: transfer
 them with `move`, or borrow them using `&T` and `&mut T`. Their fields and numeric
 operations are unavailable without an interface operation. Concrete type
-arguments can be scalars or aggregates, but cannot currently contain checked
-borrows or pending Results. Lifetime parameters on function references remain
-supported and are inferred at calls.
+arguments can be scalars, aggregates, or borrow-bearing `Slice`, `SliceMut`, and `Text` values, but cannot currently contain raw `&T`/`&mut T` fields or pending Results. Lifetime parameters on types, implementations, and functions are supported and inferred at calls.
 
-The initial subset supports function templates, generic value records and enums,
-and concrete implementations. Generic implementations, generic interface methods,
-arbitrary comptime expressions and value-dependent
-types remain outside this subset. Comptime parameters keep their declared types
-inside specialized bodies. Generic-parameter shadowing is rejected, and each
-compilation is limited to 256 concrete specializations.
+The subset supports function templates, generic `struct` and `enum` types, and generic `impl` blocks. Interface bounds (`T: Measure`), `comptime` value parameters (`comptime N: usize`), and lifetime parameters (`'a`) are supported symmetrically on `fn`, `struct`, `enum`, and `impl` declarations. Generic interface methods, arbitrary comptime expressions, and value-dependent types remain outside this subset. Comptime parameters keep their declared types inside specialized bodies. Generic-parameter shadowing is rejected, and each compilation is limited to 256 concrete specializations.
 
-Value declarations accept type parameters: `struct Pair<T, U> { first: T,
-second: U }` and `enum Maybe<T> { None, Some(T) }`. Instantiate a record with
-`new Pair<i32, bool> { first: 42, second: true }`. Enum variants use the
-expected instantiated type, for example `const value: Maybe<i32> =
-Maybe.Some(42);`. Every specialization has its own layout. Type parameters
-have no bounds yet, and a generic type without its arguments is an error.
+Value declarations accept type, bound, comptime, and lifetime parameters: `struct Pair<T, U> { first: T, second: U }`, `struct Fixed<T, comptime N: usize>`, `struct RefBox<'a, T: Measure>`, and `enum Maybe<T> { None, Some(T) }`. Instantiate a record with `new Pair<i32, bool> { first: 42, second: true }`. Enum variants use the expected instantiated type, for example `const value: Maybe<i32> = Maybe.Some(42);`. Every specialization has its own layout, and a generic type without its arguments is an error.
 
 ### Methods and operators
 
@@ -1178,7 +1167,7 @@ The bootstrap provides `Option<T>` with `Option.Some(value)` and `Option.None()`
 `Some` can infer `T` from its argument; `None` requires context. Nested options,
 record/array payloads, and copies through function boundaries are supported.
 A visible declaration or module alias named `Option` shadows the bootstrap
-name. Stored references remain later work;
+name. `Option`, `struct`, `enum`, and tuples can hold borrow-bearing `Slice`, `SliceMut`, and `Text` values (raw `&T`/`&mut T` fields remain restricted);
 resource payloads follow the explicit ownership rules below.
 
 Lowering uses a tag and a C union with naturally aligned payloads. No native tag
@@ -1222,7 +1211,6 @@ return from the enclosing function, break an enclosing loop, or suspend.
 Loops inside cleanup may use their own break and continue. Panic invokes the
 non-returning hosted handler with no cleanup unwinding. Result selection,
 propagation, and explicit cleanup remain active with runtime safety checks off.
-General borrowing is the next implementation slice.
 
 ## Resource ownership and explicit moves
 
@@ -1307,11 +1295,7 @@ are rejected. Static fields and array indices can be borrowed independently;
 dynamic indices conservatively overlap the entire indexed storage. A parent
 exclusive reference remains unavailable while a conflicting child is live.
 
-This bootstrap slice supports references in parameters, returns, and initialized
-`const` locals. Reference reassignment, references stored inside aggregates, and
-nested reference types remain unsupported. Assignment through a reference
-currently accepts plain values; replacing resource owners or pending Results
-requires a future explicit replacement operation.
+This slice supports references in parameters, returns, and `const` or `var` locals (including rebinding `var` references and `Slice`/`SliceMut`/`Text` views across branches and loops with escape and conflict checks). `Option`, `struct`, `enum`, and tuples can store `Slice`, `SliceMut`, and `Text` borrows; storing raw `&T`/`&mut T` references inside aggregates and nested reference types remain unsupported. Assignment through a reference currently accepts plain values; replacing resource owners or pending Results requires a future explicit replacement operation.
 
 ## Explicit byte buffers
 
@@ -1393,10 +1377,8 @@ and returns a `Buffer`. The assertion performs no initialization or validation.
 Raw pointers carry no checked lifetime; auditing raw accesses remains the
 caller's responsibility. These unsafe requirements remain with checks off.
 
-Current limits: byte storage only, initialized bindings for memory capabilities,
-no reassignment of values carrying lifetime dependencies, and no exclusive
-slices inside aggregates. Compound memory types at function boundaries use one
-common lifetime. Buffers contain allocator/data pointers and a length; slices
+Current limits: byte storage only, initialized bindings for memory capabilities, and no raw `&T`/`&mut T` fields inside aggregates. Local `var` rebinding of `Slice`, `SliceMut`, and `Text` views is supported, and `Option`, `struct`, `enum`, and tuples can store `Slice`, `SliceMut`, and `Text` values. Compound memory types at function boundaries use one common lifetime. Buffers contain
+allocator/data pointers and a length; slices
 contain a data pointer and length, without per-allocation headers. On MSVC the
 allocation helper remains out of line to avoid an observed MSVC 19.44 `/O2`
 miscompilation covered by the runtime-input tests. Other compilers may inline it.
@@ -1483,7 +1465,9 @@ That executable example also provides a concrete two-entry owning collection:
 `insert` returns the collection on success, or both the collection and the
 uninserted owner on failure; `drain` explicitly takes and closes each owner.
 Its ordinary tuple/Option implementation requires no special collection
-operation in the compiler. General generic collections remain later work.
+operation in the compiler. General generic `struct`, `enum`, and `impl`
+collections with interface bounds, `comptime` parameters, and lifetimes are
+supported.
 
 Typed slots use a reservation flag and an aligned C union. Reservation scans
 for a vacant slot; take/cancel vacate one slot; reset/end scan the array.

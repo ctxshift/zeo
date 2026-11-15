@@ -1,172 +1,190 @@
-# Proposed source grammar for 0.1
+# Zeo Source Grammar
 
-## Status
-
-This is the concrete source proposal authorized by Q78. Accepted spellings from Q56/Q74 are retained. Additional keywords, intrinsic names, and library names below are proposed for review. This is a language-design grammar, not a generated or tested parser, formal soundness proof, or promise that every library already exists. [The specification](language-spec-draft.md) controls semantics.
+This document describes the concrete source grammar currently parsed by `src/syntax.rs`. For the historical pre-implementation Q78 proposal, see [the v0.1 grammar draft](archive/source-grammar-v0.1-draft.md).
 
 ## Lexical conventions
 
-Propose UTF-8 source files, case-sensitive ASCII identifiers initially, `//` line comments, and non-nesting `/* ... */` comments. Unicode is supported in string contents. A BOM may occur only at the start. Whitespace separates tokens but carries no block meaning. Statements use semicolons; blocks use braces. Trailing commas are accepted in comma-separated lists.
+Source files are UTF-8, with an optional leading BOM (`U+FEFF`). Whitespace separates tokens and carries no indentation or block meaning. Line comments use `//` to end of line; block comments use non-nesting `/* ... */`.
 
-Integers use decimal, `0x`, `0o`, or `0b` spelling with underscores between digits. Floating literals use decimal fractions and/or decimal exponents; hexadecimal floating spelling is deferred. A leading minus is a unary operator, not part of a literal token. Context checks the complete signed constant so `-128` can initialize `i8` without first materializing positive `128` as `i8`. Untyped numeric literals have exact comptime values until a runtime type is selected. Under accepted Q80, a contextually typed floating literal explicitly constructs its value by rounding once with nearest/ties-even; out-of-range finite literal initialization is rejected. Lossy conversions of already-typed values remain explicit. Exact conversion of a literal checks its original exact value, not a contextually rounded intermediate.
+- **Identifiers**: `[A-Za-z_][A-Za-z0-9_]*`, case-sensitive, excluding reserved keywords.
+- **Reserved keywords**: `fn`, `const`, `var`, `return`, `if`, `else`, `while`, `break`, `continue`, `true`, `false`, `pub`, `private`, `use`, `cpp`, `import`, `from`, `as`, `type`, `static`, `mut`, `resource`, `struct`, `enum`, `interface`, `impl`, `for`, `in`, `comptime`, `unsafe`, `async`, `where`, `extern`, `yield`, `match`, `defer`, `errdefer`, `move`, `try`, `await`, `new`, `ref`, `dyn`, `closure`.
+  - `for` and `yield` are reserved keywords not currently active in statements.
+  - `c`, `export`, `repr`, `local`, `portable`, `test`, `own`, `macro`, `C`, `packed`, and `align` are contextual keywords recognized in their declaration or expression positions.
+  - `comptime`, `test`, and `closure` are permitted as segment names after `.` in qualified paths and field accesses (for example, `std.comptime.eval` or `std.closure.call`).
+- **Lifetimes**: `'name` (`'` followed by `[A-Za-z_][A-Za-z0-9_]*`).
+- **Numeric literals**:
+  - Integer literals: decimal digits or `0x`, `0o`, `0b` prefixed digits, with `_` separators.
+  - Floating-point literals: decimal digits with `.digits` and/or `e`/`E` exponent (with optional `+`/`-`).
+  - A unary `-` immediately preceding a numeric literal in expression or type-argument position folds into that literal token so boundary values such as `-128` for `i8` are checked at full precision.
+- **String and byte literals**:
+  - `"..."`: UTF-8 `Text` literal. Supports escapes `\0`, `\n`, `\r`, `\t`, `\"`, `\'`, `\\`, `\xNN`, and `\u{...}` (1 to 6 hex digits). Unescaped newlines are rejected.
+  - `b"..."`: `Slice` byte literal. Supports ASCII bytes and the byte escapes above (except `\u{...}`).
+  - `b'...'`: `u8` byte character literal using the same byte escapes, decoding to exactly one byte.
+- **Multi-character operators**: `->`, `=>`, `==`, `!=`, `<=`, `>=`, `&&`, `||`, `<<`, `>>` (and `::` in `::<`).
 
-`"text"` denotes an immutable UTF-8 view of static storage, with no allocation. `b"bytes"` denotes a byte view; byte strings support `\xNN`. Text strings additionally support `\u{...}` Unicode scalar escapes. Both support escaped quote/backslash, newline, carriage return, tab, and zero. Raw/multiline/interpolated string sugar is deferred. There is no implicit C terminator in either view. Lifetime names such as `'a` are distinct tokens; character-literal sugar is deferred.
+## Notation
 
-Keywords appearing in the productions below are reserved. Built-in type names include `bool`, `void`, `never`, `type`, `i1` through `i128`, `u1` through `u128`, `isize`, `usize`, `f32`, and `f64`. `Result`, `Option`, and container names are library declarations. `true` and `false` are boolean literals. Context-dependent inference must yield one type; no arbitrary overload search resolves an ambiguous literal or call.
+`?` denotes optional, `*` denotes zero or more, `+` denotes one or more, `|` denotes alternatives, and quoted text is a terminal token. `list(X)` denotes zero or more comma-separated `X` items with an optional trailing comma (`)` / `]` / `}` terminates the list). `generic_params`, `generic_args`, `::<...>`, and `closure[...]` lists require commas between items without a trailing comma; nested closing `>>` tokens in generic parameter and argument lists are automatically split into two `>` closers.
 
 ## Declaration grammar
 
-Notation: `?` means optional, `*` means repeated, `|` means alternatives, and quoted text is a terminal. `list(X)` means a possibly empty comma-separated list with an optional trailing comma. `nonempty(X)` requires at least one element. Lexical names and literals follow the conventions above.
-
 ```ebnf
-unit          = (import | cpp-import | declaration)* ;
-import        = "use" path ("as" name)? ";" ;
-cpp-import    = "cpp" "import" name "from" string "{" cpp-selection+ "}" ;
-cpp-selection = qualified-cpp-name ("as" name)? ";" ;
-qualified-cpp-name = cpp-identifier ("::" cpp-identifier)* cpp-template-args? ;
-cpp-template-args = "<" nonempty(qualified-cpp-name) ">" ;
-path          = name ("." name)* ;
-visibility    = "pub" | "private" ;
-attribute     = "@" name ("(" list(expression) ")")? ;
-declaration   = attribute* visibility? (function | record | enumeration |
-                interface | implementation | alias | constant | static_decl | foreign_block) ;
-alias         = "type" name generic_params? "=" type_expr ";" ;
-constant      = "const" name (":" type_expr)? "=" expression ";" ;
-static_decl   = "static" "mut"? name ":" type_expr "=" expression ";" ;
-record        = "resource"? "struct" name generic_params? where_clause?
-                "{" list(field) "}" ;
-field         = visibility? name ":" type_expr ;
-enumeration   = "enum" name generic_params? where_clause?
-                "{" list(variant) "}" ;
-variant       = name ("(" nonempty(type_expr) ")" | "{" list(field) "}")? ;
-function      = "comptime"? "unsafe"? "async"? "fn" name generic_params?
-                "(" list(parameter) ")" "->" type_expr where_clause?
-                (block | ";") ;
-parameter     = name ":" type_expr ;
-generic_params = "<" nonempty(generic_param) ">" ;
-generic_param = lifetime | name (":" bounds)? |
-                "comptime" name ":" type_expr ;
-bounds        = type_expr ("+" type_expr)* ;
-where_clause  = "where" nonempty(constraint) ;
-constraint    = type_expr ":" bounds | lifetime ":" lifetime |
-                type_expr "=" type_expr ;
-interface     = "interface" name generic_params? where_clause?
-                "{" interface_member* "}" ;
-interface_member = "type" name (":" bounds)? ("=" type_expr)? ";" |
-                "const" name ":" type_expr ("=" expression)? ";" |
-                "static"? function ;
-implementation = "impl" generic_params? type_expr ("for" type_expr)?
-                 where_clause? "{" implementation_member* "}" ;
-implementation_member = alias | constant | attribute* visibility? function ;
-foreign_block = "extern" string "{" (foreign_function | foreign_global)* "}" ;
-foreign_function = "unsafe"? "fn" name "(" list(parameter) ")"
-                   "->" type_expr ";" ;
-foreign_global = "var" name ":" type_expr ";" ;
+unit            = top_item* ;
+top_item        = import_decl | c_import | cpp_import | test_decl |
+                  visibility? (const_decl | static_decl | schema_decl |
+                  comptime_struct | comptime_fn | foreign_decl |
+                  struct_decl | enum_decl | interface_decl | impl_decl |
+                  fn_decl) ;
+
+import_decl     = "use" path ("as" name)? ";" ;
+c_import        = "c" "import" name "from" string "{" c_selection+ "}" ;
+c_selection     = "macro"? name ("as" name)? ";" ;
+cpp_import      = "cpp" "import" name "from" string
+                  (";" | "{" cpp_selection+ "}") ;
+cpp_selection   = "macro"? cpp_name ("as" name)? ";" ;
+test_decl       = "test" string block ;
+
+visibility      = "pub" | "private" ;
+path            = name ("." (name | "comptime" | "test" | "closure"))* ;
+
+const_decl      = "const" name ":" type_expr "=" expression ";" ;
+static_decl     = "static" "mut"? name ":" type_expr "=" expression ";" ;
+schema_decl     = "schema" name "=" expression ";" ;
+comptime_struct = "comptime" "struct" name "=" expression ";" ;
+comptime_fn     = "comptime" "fn" name generic_params? "(" list(parameter) ")"
+                  "->" type_expr where_clause? "=" expression ";" ;
+foreign_decl    = ("extern" | "export") "C" "fn" name "(" list(parameter) ")"
+                  "->" type_expr where_clause? (";" | block) ;
+
+repr_attr       = "repr" "(" "C" ("," ("packed" | "align" "(" integer ")"))? ")" ;
+struct_decl     = repr_attr? "local"? "resource"? "struct" name generic_params?
+                  "{" list(field) "}" ;
+field           = visibility? name ":" type_expr ;
+
+enum_decl       = "enum" name generic_params? "{" list(variant) "}" ;
+variant         = name ("(" list(type_expr) ")" | "{" list(field) "}")? ;
+
+interface_decl  = "interface" name "{" interface_member* "}" ;
+interface_member = "type" name ("=" type_expr)? ";" |
+                   "const" name ":" type_expr ("=" expression)? ";" |
+                   fn_signature (";" | block) ;
+
+impl_decl       = "impl" generic_params? path "for" type_expr
+                  "{" impl_member* "}" ;
+impl_member     = "type" name "=" type_expr ";" |
+                  "const" name ":" type_expr "=" expression ";" |
+                  fn_decl ;
+
+fn_decl         = "portable"? "async"? fn_signature block ;
+fn_signature    = "fn" name generic_params? "(" list(parameter) ")"
+                  "->" type_expr where_clause? ;
+parameter       = name ":" type_expr ;
+
+generic_params  = "<" generic_param ("," generic_param)* ">" ;
+generic_param   = lifetime |
+                  "comptime" name ":" type_expr |
+                  name (":" path ("+" path)*)? ;
+where_clause    = "where" lifetime ":" lifetime ("," lifetime ":" lifetime)* ;
 ```
 
-`resource` explicitly designates cleanup obligations; aggregates also inherit field obligations. It is not a destructor declaration. A module may hide an owner's representation while exposing safe release functions. Primitive release/ownership assertions needed to implement those functions belong to audited unsafe code.
+Notes on declarations:
 
-An inherent `impl Type` holds named methods. `impl Interface for Type` supplies an explicit interface implementation under package coherence. A receiver is an ordinary named parameter, conventionally `self: &Self`, `self: &mut Self`, or `self: Self`. `static` in an interface means **excluded from the dynamic view**, including generic or concrete-Self-dependent methods; it does not declare storage. Implementations repeat the compatible signature, not the `static` marker.
-
-All dynamically callable methods take an erased shared or mutable receiver in this initial proposal. Consuming erased receivers need an explicit owned wrapper API. Bare native `async fn` interface methods are static-only; a dynamically callable ordinary method can return a specified erased task handle backed by explicit storage. Associated constants do not enter the vtable automatically. A default method can use them because its implementation is specialized for the concrete receiver.
-
-Bodies omitted with `;` are allowed only in interface requirements, foreign declarations, and documentation API contracts, not as unresolved executable definitions. Proposed attributes include `@repr("C")`, `@packed`, `@align(N)`, `@inline`, and `@export("C", "symbol")`. Unknown attributes are errors. `@inline` explicitly permits observing a body across compilation units; it does not force an optimizer to inline. Other attribute semantics need explicit specification before use.
+- `extern C fn ...;` requires a semicolon without a body; `export C fn ... { ... }` requires a body block. Neither allows generic parameters.
+- `repr(C, align(N))` requires `N` to be a decimal power of two up to `8192`. `packed` and `align(N)` cannot be combined.
+- `local` applies only to `struct` or `resource struct` declarations.
+- `portable` applies only to `async fn` declarations. `async` is rejected on interface requirements and `impl` methods.
+- Generic parameters (`<...>`), including interface bounds (`T: Bound1 + Bound2`), `comptime` value parameters (`comptime N: usize`), and lifetime parameters (`'a`), are supported symmetrically on `fn`, `struct`, `enum`, and `impl` declarations.
+- `impl` always implements a named interface for a target type (`impl ... Interface for Type`); standalone inherent `impl Type` blocks are not part of the grammar.
 
 ## Type grammar
 
 ```ebnf
-type_expr     = named_type | reference | raw_pointer | slice | array |
-                tuple_type | function_type | dynamic_type ;
-named_type    = path generic_args? ;
-generic_args  = "<" nonempty(type_arg) ">" ;
-type_arg      = lifetime | type_expr | "comptime" expression |
-                name "=" type_expr ;
-reference     = "&" lifetime? "mut"? type_expr ;
-raw_pointer   = "*" ("const" | "mut") type_expr ;
-slice         = "[" type_expr "]" ;
-array         = "[" type_expr ";" expression "]" ;
-tuple_type    = "(" type_expr "," list(type_expr) ")" ;
-function_type = "unsafe"? "fn" "(" list(type_expr) ")" "->" type_expr ;
-dynamic_type  = "dyn" named_type ;
+type_expr       = array_type | tuple_type | reference_type | applied_type |
+                  integer_token | lifetime ;
+array_type      = "[" type_expr ";" length_token "]" ;
+length_token    = path | numeric_literal ;
+tuple_type      = "(" type_expr "," list(type_expr) ")" ;
+reference_type  = "&" lifetime? "mut"? type_expr ;
+applied_type    = path ("<" type_arg ("," type_arg)* ">")? ;
+type_arg        = "comptime"? ("true" | "false" | type_expr) ;
 ```
 
-Array lengths are comptime nonnegative integers. Type arguments for value parameters carry a `comptime` prefix, for example `Ring<u8, comptime 256>`. Associated-type binding uses `dyn Reader<Error = IoError>`. Nested `>>` closes nested type arguments in type context.
+Notes on types:
 
-Slices and dynamic interface types have no standalone by-value representation; use references or an explicit owning wrapper. Reference lifetimes can be omitted where inferable. Sized ordinary type parameters are the default in this proposal. Function-pointer types have fixed code-pointer representation and no hidden closure environment. Capturing closures have anonymous concrete value types; erasure requires an explicit interface adapter.
-
-`'a: 'b` means that `'a` outlives `'b`. Returned borrows must be justified by signature relationships. A shared reborrow can shorten a lifetime, and an exclusive reborrow prevents conflicting use of its parent while live. No lifetime erasure at the FFI boundary makes a raw pointer safe automatically.
+- Primitive types are `bool`, `void`, `i1`–`i128`, `u1`–`u128`, `isize`, `usize`, `f32`, and `f64`.
+- Integer tokens (including negative `-digits` tokens) and `lifetime` tokens are valid in `type_expr` so `comptime` value arguments (such as `Fixed<i32, comptime 8>` or `Fixed<i32, 8>`) and lifetimes (such as `Closure<'a, add, 1>` or `RefBox<'a, T>`) parse uniformly inside `<...>`.
+- Slices (`Slice`, `SliceMut`), UTF-8 text (`Text`), raw pointers (`RawPointer`), closures (`Closure<...>`), and dynamic interface views (`View<...>`, `ViewMut<...>`, `OwnedView<...>`) are written as named/applied types rather than separate `*const T`, `[T]`, or `dyn Interface` type syntax.
+- `Option`, `Result`, `Slice`, `SliceMut`, and `Text` support borrow-bearing payloads and fields inside `struct`, `enum`, and tuple containers.
 
 ## Statements and expressions
 
 ```ebnf
-block         = "{" statement* "}" ;
-statement     = local | return_stmt | "yield" expression ";" | if_stmt | while_stmt | for_stmt |
-                match_stmt | defer_stmt | "break" ";" | "continue" ";" |
-                block | expression ";" ;
-local         = ("const" | "var") name (":" type_expr)? ("=" expression)? ";" ;
-return_stmt   = "return" expression? ";" ;
-if_stmt       = "if" expression block ("else" (block | if_stmt))? ;
-while_stmt    = "while" expression block ;
-for_stmt      = "for" name "in" expression block ;
-match_stmt    = "match" expression "{" match_arm* "}" ;
-match_arm     = pattern ("if" expression)? "=>" block ","? ;
-defer_stmt    = ("defer" | "errdefer") (block | expression ";") ;
-expression    = assignment ;
-assignment    = binary ("=" assignment)? ;
-binary        = prefix (binary_operator prefix)* ;
-prefix        = ("!" | "~" | "-" | "&" "mut"? | "*" |
-                 "move" | "try" | "await") prefix | postfix ;
-postfix       = primary ("(" list(expression) ")" |
-                "." name | "[" expression "]" |
-                "[" expression? ".." expression? "]" |
-                "::<" nonempty(type_arg) ">")* ;
-primary       = literal | "(" ")" | name | "(" expression ")" | tuple_value |
-                array_value | record_value | closure | "unsafe" block |
-                "comptime" block ;
-tuple_value   = "(" expression "," list(expression) ")" ;
-array_value   = "[" list(expression) "]" | "[" expression ";" expression "]" ;
-record_value  = "new" named_type "{" list(name ":" expression) "}" ;
-closure       = "async"? "[" list(capture) "]" "|" list(parameter_or_name)
-                "|" block ;
-capture       = "move" name | "&" "mut"? name ;
-parameter_or_name = name (":" type_expr)? ;
-pattern       = "_" | name | "move" name | "ref" "mut"? name | literal |
-                path ("(" list(pattern) ")" | "{" list(name ":" pattern) "}")? |
-                "(" pattern "," list(pattern) ")" ;
+block           = "{" statement* "}" ;
+statement       = "unsafe" block |
+                  ("defer" | "errdefer") (block | expression ";") |
+                  ("const" | "var") name (":" type_expr)? ("=" expression)? ";" |
+                  "return" expression? ";" |
+                  "if" expression block ("else" (block | if_stmt))? |
+                  "while" expression block |
+                  "match" expression "{" match_arm* "}" |
+                  "break" ";" |
+                  "continue" ";" |
+                  block |
+                  expression ";" ;
+
+match_arm       = path pattern_args? ("if" expression)? "=>" block ","? ;
+pattern_args    = "(" list(name) ")" | "{" list(name ":" name) "}" ;
+
+expression      = assignment ;
+assignment      = binary ("=" assignment)? ;
+binary          = prefix (binary_op prefix)* ;
+prefix          = closure_expr | dyn_expr |
+                  ("try" | "move" | "await" | "&" "mut"? | "*" | "!" | "-" | "~") prefix |
+                  postfix ;
+closure_expr    = "closure" "[" (capture ("," capture)*)? "]" path ;
+capture         = ("&" "mut"? | "move") expression ;
+dyn_expr        = "dyn" "own"? path "(" expression ")" ;
+
+postfix         = primary ( "." (name | integer | "comptime" | "test" | "closure") |
+                            "::<" specialize_arg ("," specialize_arg)* ">" |
+                            "[" expression "]" |
+                            "(" list(expression) ")" )* ;
+specialize_arg  = "comptime" prefix | type_expr ;
+
+primary         = "new" type_expr "{" list(name ":" expression) "}" |
+                  "[" list(expression) "]" |
+                  "[" expression ";" length_token "]" |
+                  "(" ")" |
+                  "(" expression ")" |
+                  "(" expression "," list(expression) ")" |
+                  literal |
+                  name |
+                  "comptime" ;
 ```
 
-The `binary` production is resolved using this precedence table, from tightest to loosest. Binary operators are left-associative except comparisons, which do not chain. Assignment is right-associative. Prefix operators bind inside binary expressions and outside postfix expressions. `new` makes record literals unambiguous next to control-flow blocks.
+### Operator precedence
 
-| Precedence | Operators |
-| --- | --- |
-| Multiplicative | `* / %` |
-| Additive | `+ -` |
-| Shift | `<< >>` |
-| Bitwise AND / XOR / OR | `&`, then `^`, then `\|` |
-| Comparison | `== != < <= > >=` |
-| Logical AND / OR | `&&`, then `\|\|` |
-| Assignment | `=` |
+From tightest to loosest:
 
-Logical operators short-circuit and require booleans. Assignment produces `void`. Compound assignment and implicit conversion operators are omitted initially. An expression statement producing an owning value must consume or transfer it; merely omitting a binding does not satisfy cleanup.
+| Precedence | Operators | Associativity |
+| --- | --- | --- |
+| Postfix | `.` `::<...>` `[]` `()` | Left |
+| Prefix | `try` `move` `await` `&` `&mut` `*` `!` `-` `~` | Right |
+| Multiplicative | `*` `/` `%` | Left |
+| Additive | `+` `-` | Left |
+| Shift | `<<` `>>` | Left |
+| Bitwise AND | `&` | Left |
+| Bitwise XOR | `^` | Left |
+| Bitwise OR | `\|` | Left |
+| Comparison | `==` `!=` `<` `<=` `>` `>=` | Non-chaining |
+| Logical AND | `&&` | Left (short-circuiting) |
+| Logical OR | `\|\|` | Left (short-circuiting) |
+| Assignment | `=` | Right |
 
-`const` means a non-reassignable binding, not necessarily comptime execution. `var` permits reassignment. Locals without initializers require an explicit type and definite initialization before use. A module-level `const` initializer is comptime. The proposed `static` declaration spells Q79's accepted separate storage facility: its initializer must execute at comptime, and it has no startup constructor or shutdown destructor. Safe shared access must satisfy the type's sharing contract; shared mutation uses explicit synchronization/interior mutability. `static mut` requires unsafe access and still imposes aliasing/concurrency obligations. Initial-language statics cannot silently acquire resource-release obligations; owned application state remains explicitly initialized and shut down by the entry point.
+Notes on statements and expressions:
 
-Normal function blocks use explicit `return`; reaching their end yields `void` only. `()` is the value of type `void`. `unsafe { ... }` and `comptime { ... }` expressions use `yield` to produce a block value; `return` continues to target the enclosing function. `yield` is valid only within a value-producing block. Deferred blocks cannot use control flow to escape to an enclosing context; nested functions keep their own control flow. Defers run in reverse registration order along structured exits; errdefer runs only on error return, including typed cancellation, not panic.
-
-`move` consumes an existing non-copy place. Fresh temporaries transfer directly. Fields can move separately when the remaining field obligations are tracked. Assignment cannot overwrite a live owner. An unconditional deferred use reserves the required owner through cleanup; deferred `move` occurs when cleanup executes. An error-only deferred use must be valid on every subsequent error path.
-
-`match move value` consumes the subject; every owning payload must be bound/consumed on the selected arm. `_` cannot discard an owner. `match &value` and `match &mut value` borrow, with `ref`/`ref mut` payload bindings. Plain names bind immutable copies of copyable payloads; they do not implicitly consume owners. The initial executable variant slice supports these copy bindings, unit/positional/named variant patterns, and `_` fallbacks; consuming and borrowing patterns follow with ownership and lifetime checking. Guard-false paths do not consume payloads; an owning move occurs only after its guard succeeds. Guarded cases do not count toward exhaustiveness. `for` consumes its iterable only when explicitly passed with `move`; the initial standard iterators over references yield borrows.
-
-## Comptime and primitive operations
-
-Ordinary functions can execute at comptime when all executed operations are eligible. `comptime` parameters specialize on values; generic type parameters name types. `comptime { ... }` requires evaluation there rather than relying on optimizer constant folding. Target layouts and widths follow the selected target, not the compiler host.
-
-`comptime fn` explicitly marks a generator whose concrete reflected/generated operations are checked per relevant instantiation. An ordinary constrained generic cannot gain undeclared capabilities by invoking reflection on its unknown type. Generator functions cannot be `unsafe` or `async` in this initial controlled evaluator. Comptime can construct types and functions; execution must still terminate within configured resource limits.
-
-Propose compiler-provided `meta` operations for visible fields/declarations, type construction, and typed function construction. Like existing intrinsic families, they must live under an explicitly imported `core` or `std` namespace. These consume/produce structured semantic values, not source text or runtime reflection objects. A type constructor such as `core.meta.record(fields)` returns a type. A function builder produces checked typed operations with definition-site lookup; splicing arbitrary text is not supported. Their exhaustive API is a compiler-library design follow-up, and no undocumented builder operation is implied by examples.
-
-Named primitive families make exceptional behavior explicit under an imported package namespace, such as `std.num.checked_add`, `std.num.wrapping_add`, `std.num.saturating_add`, `std.num.exact`, `std.num.assert_exact`, `std.num.truncate`, `std.num.round`, and `std.num.fma` after `use std;`. Core uses `use core;` and `core.num.*`. A bare `num.*` is a compile error. `std.num.round` takes an explicit rounding mode. `std.num.to_bits(value)` returns the exact `u32` bits of an `f32` or `u64` bits of an `f64`; `std.num.from_bits(f32, bits)` and `std.num.from_bits(f64, bits)` are their exact inverses. They preserve signed zero, infinities, and NaN payloads without numeric conversion. Packed fields use value reads/writes; obtaining an aligned reference requires proof of alignment. Raw pointer dereference, uninitialized-storage assertions, foreign calls without safe contracts, and source-local unchecked arithmetic require specific unsafe operations. Separately, an explicit unchecked build may omit implicit dynamic guards throughout the source dependency graph under [ADR-0035](adr/0035-explicit-unchecked-builds.md); it does not relax compile-time restrictions on raw pointer or foreign operations.
-
-## Deliberate limits of this draft
-
-This grammar describes the proposed core, not every future convenience. It does not introduce classes, inheritance, exceptions, runtime reflection, macros, hidden allocators, arbitrary higher-kinded types, or unrestricted overload resolution. Foreign variadics, inline assembly syntax, thread-local definitions, and interrupt attributes need platform-specific contracts before being exposed. They remain explicit follow-up work; C wrappers provide an initial route where appropriate. The worked examples and conformance cases are the next review surface for semantic gaps.
+- Comparisons cannot be chained (`a < b < c` is a syntax error); use parentheses or `&&`.
+- `closure[...]` requires every capture expression to start with `&` (including `&mut`) or `move`.
+- `std.closure.call(...)` and `std.comptime.eval(...)` parse through qualified path lookup (`closure.` and `comptime` are accepted in name/postfix positions).
+- Local `var` bindings of `&T`, `&mut T`, `Slice`, `SliceMut`, and `Text` support reassignment across branches and loops under borrow-origin tracking.
+- All 18 compiler intrinsic families (`mem`, `num`, `arena`, `region`, `storage`, `text`, `atomic`, `cell`, `cpu`, `thread`, `cancel`, `task`, `view`, `ffi`, `ownership`, `closure`, `comptime`, `test`) must be accessed through an explicit `use std;` or `use core;` namespace (for example, `std.mem.len(slice)` or `core.num.wrapping_add(a, b)`).

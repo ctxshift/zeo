@@ -191,8 +191,7 @@ provenance with vendored assets.
 
 Selected names are fully qualified, and a concrete template specialization
 such as `demo::Box<int>` may be selected. A class imported as `Box` exposes an
-opaque owner `Box`, `Box_new`, `Box_release`, and public methods as `Box_METHOD`.
-Public scalar fields can be selected alongside the owner:
+opaque owner `Box`, direct constructor/destructor/method calls (`Box(...)`, `destroy(move box)`, and `box.METHOD(...)`), as well as `Box_new`, `Box_release`, and `Box_METHOD`. Public scalar fields can be selected alongside the owner:
 `cpp import native from "box.hpp" { demo::Box as Box; demo::Box::value; }`.
 This exposes `Box_value(&owner)` and `Box_set_value(&mut owner, value)`;
 `const` fields have only a getter. These raw operations require `unsafe` and
