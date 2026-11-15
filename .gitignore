@@ -10,3 +10,4 @@ __pycache__/
 /benchmarks/history.jsonl.lock
 /benchmarks/.history-*.tmp
 /benchmarks/reports/.history-*.tmp
+/benchmarks/reports/[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*.json
