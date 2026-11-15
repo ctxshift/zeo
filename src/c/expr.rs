@@ -1,0 +1,652 @@
+use super::*;
+
+impl Emitter<'_> {
+    pub(super) fn expression(&mut self, expression: &Expression) -> String {
+        match &expression.kind {
+            E::Static(id) => self.program.statics[*id].symbol.clone(),
+            E::Permission { value, .. } => {
+                self.expression(value);
+                String::new()
+            }
+            E::Interior(op, args) => self.interior_operation(*op, args, expression.ty),
+            E::Cpu(op, args, _) => self.cpu_operation(*op, args, expression.ty),
+            E::TaskCreate(id, args) => self.create_task(*id, args, expression.ty),
+            E::Cancellation(op, args) => self.cancellation_operation(*op, args, expression.ty),
+            E::Task(op, args) => self.task_operation(*op, args, expression.ty),
+            E::ScopedTasks(args) => self.scoped_tasks(args, expression.ty),
+            E::Await(value) => self.await_task(value, expression.ty),
+            E::Yield => self.yield_task(),
+            E::Closure(captures) => {
+                let mut fields = Vec::new();
+                for capture in captures {
+                    let value = self.expression(capture);
+                    fields.push(self.temporary(capture.ty, &value));
+                }
+                if fields.is_empty() {
+                    fields.push("0".into());
+                }
+                self.temporary(expression.ty, &format!("{{ {} }}", fields.join(", ")))
+            }
+            E::ClosureCall {
+                function,
+                environment,
+                arguments,
+            } => {
+                let value = self.expression(environment);
+                let value = self.temporary(environment.ty, &value);
+                let captures = self
+                    .program
+                    .types
+                    .closure(environment.ty)
+                    .unwrap()
+                    .captures
+                    .len();
+                let mut values: Vec<_> = (0..captures).map(|i| format!("{value}.f{i}")).collect();
+                for argument in arguments {
+                    let value = self.expression(argument);
+                    values.push(self.temporary(argument.ty, &value));
+                }
+                let call = format!(
+                    "{}({})",
+                    self.program.functions[*function].symbol,
+                    values.join(", ")
+                );
+                if expression.ty == Type::Void {
+                    self.line(&format!("{call};"));
+                    String::new()
+                } else {
+                    self.temporary(expression.ty, &call)
+                }
+            }
+            E::OwnView {
+                data,
+                view,
+                methods,
+                release,
+            } => {
+                let value = self.expression(data);
+                let value = self.temporary(data.ty, &value);
+                let table = self.table_name(*view, methods);
+                let release = self.release_name(*release);
+                self.temporary(
+                    expression.ty,
+                    &format!(
+                        "{{ &{value}.slot->payload.value, {value}.slot, &{table}, {release} }}"
+                    ),
+                )
+            }
+            E::BorrowView(data) => {
+                let value = self.expression(data);
+                let value = self.temporary(data.ty, &value);
+                self.temporary(
+                    expression.ty,
+                    &format!("{{ {value}->data, {value}->table }}"),
+                )
+            }
+            E::ReleaseView(data) => {
+                let value = self.expression(data);
+                let value = self.temporary(data.ty, &value);
+                self.line(&format!("{value}.release({value}.slot);"));
+                String::new()
+            }
+            E::View { data, methods } => {
+                let name = self.table_name(expression.ty, methods);
+                let data = self.expression(data);
+                self.temporary(
+                    expression.ty,
+                    &format!("({}){{ {data}, &{name} }}", c_type(expression.ty)),
+                )
+            }
+            E::DynamicCall {
+                view,
+                slot,
+                arguments,
+            } => {
+                let value = self.expression(view);
+                let value = self.temporary(view.ty, &value);
+                let mut values = vec![format!("{value}.data")];
+                for argument in arguments {
+                    let value = self.expression(argument);
+                    values.push(self.temporary(argument.ty, &value));
+                }
+                let call = format!("{value}.table->m{slot}({})", values.join(", "));
+                if expression.ty == Type::Void {
+                    self.line(&format!("{call};"));
+                    String::new()
+                } else {
+                    self.temporary(expression.ty, &call)
+                }
+            }
+            E::FunctionPointer(id) => format!("&{}", self.program.functions[*id].symbol),
+            E::Reference(value, _) => self.expression(value),
+            E::Try(value, result, cleanup, location) => {
+                let checked = self.expression(value);
+                let checked = self.temporary(value.ty, &checked);
+                self.line(&format!("if ({checked}.tag == 1) {{"));
+                if let Some(location) = location {
+                    let message = format!("Zeo test failure at {location}\n");
+                    let encoded: String = message
+                        .bytes()
+                        .map(|byte| format!("\\{byte:03o}"))
+                        .collect();
+                    self.line(&format!("fputs(\"{encoded}\", stderr); fflush(stderr);"));
+                }
+                let failure = self.storage(*result);
+                self.line(&format!("{failure}.tag = 1;"));
+                if self.program.types.result_parts(*result).unwrap().1 == Type::Void {
+                    self.line(&format!("{failure}.payload.zeo_empty = 0;"));
+                } else {
+                    self.line(&format!("{failure}.payload.v1 = {checked}.payload.v1;"));
+                }
+                self.statements(cleanup);
+                self.finish_task_or_return(&failure);
+                self.line("}");
+                if expression.ty == Type::Void {
+                    String::new()
+                } else {
+                    format!("{checked}.payload.v0.f0")
+                }
+            }
+            E::Discard(value) => {
+                let value = self.expression(value);
+                if !value.is_empty() {
+                    self.line(&format!("(void)({value});"));
+                }
+                String::new()
+            }
+            E::Variant(tag, payload) => {
+                let result = self.storage(expression.ty);
+                self.line(&format!("{result}.tag = {tag};"));
+                if let Some(payload) = payload {
+                    let value = self.expression(payload);
+                    self.line(&format!("{result}.payload.v{tag} = {value};"));
+                } else {
+                    self.line(&format!("{result}.payload.zeo_empty = 0;"));
+                }
+                result
+            }
+            E::Aggregate(fields) => {
+                let result = self.storage(expression.ty);
+                let Type::Aggregate(key) = expression.ty else {
+                    unreachable!()
+                };
+                let array = matches!(
+                    self.program.types.get(key),
+                    crate::aggregate::Shape::Array { .. }
+                );
+                if fields.is_empty() {
+                    self.line(&format!("{result}.zeo_empty = 0;"));
+                }
+                for (i, field) in fields {
+                    let value = self.expression(field);
+                    let member = if array {
+                        format!("items[{i}]")
+                    } else {
+                        self.member(expression.ty, *i)
+                    };
+                    self.line(&format!("{result}.{member} = {value};"));
+                }
+                result
+            }
+            E::Repeat(value, length) => {
+                let result = self.storage(expression.ty);
+                let initial = self.expression(value);
+                let initial = self.temporary(value.ty, &initial);
+                if *length == 0 {
+                    self.line(&format!("{result}.zeo_empty = 0;"));
+                } else {
+                    self.line(&format!("for (uintptr_t zeo_i = 0; zeo_i < {length}; ++zeo_i) {result}.items[zeo_i] = {initial};"));
+                }
+                result
+            }
+            E::Field(_, _) | E::Index(_, _, _) | E::SliceIndex(_, _) => {
+                self.place(expression, false)
+            }
+            E::Memory(op, arguments) => self.memory(*op, arguments, expression.ty),
+            E::Borrow(place) => {
+                let place = self.place(
+                    place,
+                    self.program.types.reference_parts(expression.ty).unwrap().1,
+                );
+                format!("&({place})")
+            }
+            E::Deref(value) => {
+                let value = self.expression(value);
+                format!("(*({value}))")
+            }
+            E::Comptime(..) => unreachable!("comptime must finish before C emission"),
+            E::Bool(value) => value.to_string(),
+            E::Integer(value) => {
+                let Type::Integer(integer) = expression.ty else {
+                    unreachable!()
+                };
+                integer.literal(value)
+            }
+            E::Float(value) => {
+                let Type::Float(bits) = expression.ty else {
+                    unreachable!()
+                };
+                let bits = bits.bits();
+                format!("zeo_f{bits}_literal(UINT{bits}_C({value}))")
+            }
+            E::String(bytes) => {
+                let encoded: String = bytes.iter().map(|byte| format!("\\{byte:03o}")).collect();
+                self.temporary(
+                    expression.ty,
+                    &format!("{{(uint8_t const*)\"{encoded}\", {}}}", bytes.len()),
+                )
+            }
+            E::Void => String::new(),
+            E::Local(id) => self.local_name(*id),
+            E::Not(inner) => {
+                let inner = self.expression(inner);
+                format!("(!({inner}))")
+            }
+            E::Unary(op, inner) => {
+                let operand = self.expression(inner);
+                if let Type::Float(bits) = inner.ty {
+                    let bits = bits.bits();
+                    return self.temporary(inner.ty, &format!("zeo_f{bits}_neg({operand})"));
+                }
+                let op = if op == "-" { "neg" } else { op };
+                self.integer_operation(op, inner.ty, &operand, Type::I32, "0")
+            }
+            E::Binary(op, left, right) => {
+                let left_value = self.expression(left);
+                let left_value = self.temporary(left.ty, &left_value);
+                if op == "&&" || op == "||" {
+                    let condition = if op == "&&" {
+                        left_value.clone()
+                    } else {
+                        format!("!{left_value}")
+                    };
+                    self.line(&format!("if ({condition}) {{"));
+                    let right = self.expression(right);
+                    self.line(&format!("{left_value} = {right};"));
+                    self.line("}");
+                    left_value
+                } else {
+                    let right_type = right.ty;
+                    let constant_shift = match &right.kind {
+                        E::Integer(value) => value.parse::<u8>().ok(),
+                        _ => None,
+                    };
+                    let right = self.expression(right);
+                    let right = self.temporary(right_type, &right);
+                    if let Type::Float(bits) = left.ty {
+                        let bits = bits.bits();
+                        let (kind, operation) = match op.as_str() {
+                            "==" => ("compare", 0),
+                            "!=" => ("compare", 1),
+                            "<" => ("compare", 2),
+                            "<=" => ("compare", 3),
+                            ">" => ("compare", 4),
+                            ">=" => ("compare", 5),
+                            op => ("binary", crate::arithmetic::integer::operation(op)),
+                        };
+                        return self.temporary(
+                            expression.ty,
+                            &format!("zeo_f{bits}_{kind}({operation}, {left_value}, {right})"),
+                        );
+                    }
+                    if expression.ty == Type::Bool {
+                        let comparison = if let Type::Integer(integer) = left.ty
+                            && integer.bits > 64
+                        {
+                            format!(
+                                "(zeo_wide_compare({left_value}, {right}, {}, {}) {op} 0)",
+                                integer.bits, integer.signed
+                            )
+                        } else {
+                            format!("({left_value} {op} {right})")
+                        };
+                        self.temporary(Type::Bool, &comparison)
+                    } else {
+                        if op == ">>"
+                            && let Type::Integer(integer) = left.ty
+                            && !integer.signed
+                            && matches!(integer.bits, 8 | 16 | 32 | 64)
+                            && constant_shift.is_some_and(|count| count < integer.bits)
+                        {
+                            return self.temporary(left.ty, &format!("({left_value} >> {right})"));
+                        }
+                        self.integer_operation(op, left.ty, &left_value, right_type, &right)
+                    }
+                }
+            }
+            E::Call(id, arguments) => {
+                let mut values = Vec::new();
+                for argument in arguments {
+                    let value = self.expression(argument);
+                    values.push(self.temporary(argument.ty, &value));
+                }
+                let call = format!(
+                    "{}({})",
+                    self.program.functions[*id].symbol,
+                    values.join(", ")
+                );
+                if expression.ty == Type::Void {
+                    self.line(&format!("{call};"));
+                    String::new()
+                } else {
+                    self.temporary(expression.ty, &call)
+                }
+            }
+            E::TestExpect(condition, location) => {
+                let value = self.expression(condition);
+                let value = self.temporary(condition.ty, &value);
+                let message = format!("Zeo test assertion failed at {location}\n");
+                let encoded: String = message
+                    .bytes()
+                    .map(|byte| format!("\\{byte:03o}"))
+                    .collect();
+                self.line(&format!(
+                    "if (!{value}) {{ fputs(\"{encoded}\", stderr); fflush(stderr); _Exit(101); }}"
+                ));
+                String::new()
+            }
+            E::ConvertedLiteral(mode, value, error) => {
+                let number = crate::arithmetic::convert::Number::from_type(value.ty).unwrap();
+                let value = self.expression(value);
+                let value = self.temporary(number.ty(), &value);
+                if mode.checked() {
+                    let bits = match number {
+                        crate::arithmetic::convert::Number::Integer(integer)
+                            if integer.bits > 64 =>
+                        {
+                            value.clone()
+                        }
+                        crate::arithmetic::convert::Number::Integer(integer) => {
+                            format!("((uint64_t){value} & zeo_mask({}))", integer.bits)
+                        }
+                        crate::arithmetic::convert::Number::Float(_) => {
+                            format!("{}_bits({value})", number.runtime())
+                        }
+                    };
+                    self.temporary(expression.ty, &format!("{{{bits}, {}}}", u8::from(*error)))
+                } else {
+                    if *mode == crate::arithmetic::convert::Mode::Assert {
+                        self.line(&format!("zeo_require_conversion({});", u8::from(*error)));
+                    }
+                    value
+                }
+            }
+            E::Convert(mode, target, value) => {
+                use crate::arithmetic::convert::{Mode, Number};
+                let source = Number::from_type(value.ty).unwrap();
+                let value = self.expression(value);
+                let value = self.temporary(source.ty(), &value);
+                if let (Number::Integer(source), Number::Integer(target)) = (source, *target)
+                    && *mode == Mode::Truncate
+                    && !source.signed
+                    && !target.signed
+                    && matches!(source.bits, 8 | 16 | 32 | 64)
+                    && matches!(target.bits, 8 | 16 | 32 | 64)
+                {
+                    return self
+                        .temporary(expression.ty, &format!("(({}){value})", target.c_type()));
+                }
+                if let (Number::Integer(source), Number::Integer(target)) = (source, *target)
+                    && *mode == Mode::Assert
+                    && source.signed
+                    && !target.signed
+                    && source.bits == target.bits
+                    && source.bits <= 64
+                {
+                    self.line(&format!("zeo_require_conversion({value} < 0);"));
+                    return self
+                        .temporary(expression.ty, &format!("(({}){value})", target.c_type()));
+                }
+                let call =
+                    if let (Number::Integer(source), Number::Integer(target)) = (source, *target) {
+                        format!(
+                            "zeo_convert_integer({}, {}, {}, {}, {}, {})",
+                            source.operand(&value, true),
+                            source.bits,
+                            source.signed,
+                            target.bits,
+                            target.signed,
+                            *mode == Mode::Truncate
+                        )
+                    } else {
+                        let input = match source {
+                            Number::Integer(integer) => format!(
+                                "zeo_conversion_integer({}, {}, {})",
+                                integer.operand(&value, true),
+                                integer.bits,
+                                integer.signed
+                            ),
+                            Number::Float(format) => format!(
+                                "zeo_conversion_float((uint64_t){}_bits({value}), {})",
+                                source.runtime(),
+                                format.bits()
+                            ),
+                        };
+                        let rounding = if let Mode::Round(rounding) = mode {
+                            rounding.code()
+                        } else {
+                            0
+                        };
+                        format!(
+                            "zeo_convert_number({input}, {}, {}, {}, {}, {rounding})",
+                            target.width(),
+                            target.signed(),
+                            matches!(target, Number::Float(_)),
+                            !matches!(mode, Mode::Round(_))
+                        )
+                    };
+                let converted = self.temporary_c("zeo_wide_number", &call);
+                let bits = if target.wide() {
+                    format!("{converted}.bits")
+                } else {
+                    format!("{converted}.bits.lo")
+                };
+                if mode.checked() {
+                    self.temporary(expression.ty, &format!("{{{bits}, {converted}.error}}"))
+                } else {
+                    if *mode == Mode::Assert {
+                        self.line(&format!("zeo_require_conversion({converted}.error);"));
+                    }
+                    self.temporary(expression.ty, &target.decode(&bits))
+                }
+            }
+            E::Numeric(name, arguments) => {
+                let mut values = Vec::new();
+                for argument in arguments {
+                    let value = self.expression(argument);
+                    values.push(self.temporary(argument.ty, &value));
+                }
+                if name == "to_bits" {
+                    let Type::Float(format) = arguments[0].ty else {
+                        unreachable!()
+                    };
+                    return self.temporary(
+                        expression.ty,
+                        &format!("zeo_f{}_bits({})", format.bits(), values[0]),
+                    );
+                }
+                if name == "from_bits" {
+                    let Type::Float(format) = expression.ty else {
+                        unreachable!()
+                    };
+                    return self.temporary(
+                        expression.ty,
+                        &format!("zeo_f{}_literal({})", format.bits(), values[0]),
+                    );
+                }
+                if let Type::Float(bits) = arguments[0].ty {
+                    let bits = bits.bits();
+                    let call = if name == "fma" {
+                        format!("zeo_f{bits}_fma({})", values.join(", "))
+                    } else {
+                        let op = match name.as_str() {
+                            "is_nan" => 0,
+                            "is_inf" => 1,
+                            "signbit" => 2,
+                            _ => unreachable!(),
+                        };
+                        format!("zeo_f{bits}_classify({op}, {})", values[0])
+                    };
+                    return self.temporary(expression.ty, &call);
+                }
+                if name == "is_ok" {
+                    self.temporary(Type::Bool, &format!("({}.error == 0)", values[0]))
+                } else if name == "value_or" {
+                    let number =
+                        crate::arithmetic::convert::Number::from_type(expression.ty).unwrap();
+                    self.temporary(
+                        expression.ty,
+                        &format!(
+                            "({}.error == 0 ? {} : {})",
+                            values[0],
+                            number.decode(&format!("{}.bits", values[0])),
+                            values[1]
+                        ),
+                    )
+                } else {
+                    let Type::Integer(integer) = arguments[0].ty else {
+                        unreachable!()
+                    };
+                    let (mode, op) = name.split_once('_').unwrap();
+                    let symbol = match op {
+                        "add" => "+",
+                        "sub" => "-",
+                        "mul" => "*",
+                        "div" => "/",
+                        "rem" => "%",
+                        "shl" => "<<",
+                        "shr" => ">>",
+                        "neg" => "neg",
+                        _ => unreachable!(),
+                    };
+                    let mode = match mode {
+                        "checked" => 0,
+                        "wrapping" => 1,
+                        "saturating" => 2,
+                        _ => unreachable!(),
+                    };
+                    let right_type = match arguments.get(1).map(|arg| arg.ty).unwrap_or(Type::I32) {
+                        Type::Integer(integer) => integer,
+                        _ => unreachable!(),
+                    };
+                    let runtime = integer.runtime();
+                    let call = format!(
+                        "{runtime}_number_mode({}, {}, {}, {}, {}, {mode})",
+                        crate::arithmetic::integer::operation(symbol),
+                        integer.operand(&values[0], integer.bits > 64),
+                        right_type
+                            .operand(values.get(1).map_or("0", String::as_str), integer.bits > 64),
+                        integer.bits,
+                        integer.signed
+                    );
+                    if mode == 0 {
+                        self.temporary(expression.ty, &call)
+                    } else {
+                        self.temporary(
+                            expression.ty,
+                            &integer.decode(&format!("{runtime}_require_number({call})")),
+                        )
+                    }
+                }
+            }
+            E::Assign(place, value) => {
+                let value = self.expression(value);
+                let value = self.temporary(place.ty, &value);
+                let target = self.place(place, true);
+                let target =
+                    self.temporary_c(&format!("{} *", c_type(place.ty)), &format!("&({target})"));
+                self.line(&format!("*{target} = {value};"));
+                String::new()
+            }
+        }
+    }
+
+    pub(super) fn place(&mut self, expression: &Expression, mutable: bool) -> String {
+        match &expression.kind {
+            E::SliceIndex(base, index) => {
+                let value = self.expression(base);
+                let value = self.temporary(base.ty, &value);
+                let index_value = self.expression(index);
+                let index_value = self.temporary(index.ty, &index_value);
+                if self.runtime_checks {
+                    self.line(&format!("if ({index_value} >= {value}.length) zeo_memory_panic(\"Zeo panic: slice index out of bounds\\n\");"));
+                }
+                format!("{value}.data[{index_value}]")
+            }
+            E::Field(base, index) => {
+                let member = self.member(base.ty, *index);
+                let base = self.place(base, mutable);
+                format!("({base}).{member}")
+            }
+            E::Index(base, index, length) => {
+                let base_type = base.ty;
+                let base = self.place(base, mutable);
+                let qualifier = if mutable { "" } else { "const " };
+                let base = self.temporary_c(
+                    &format!("{} {qualifier}*", c_type(base_type)),
+                    &format!("&({base})"),
+                );
+                let value = self.expression(index);
+                let value = self.temporary(index.ty, &value);
+                let Type::Integer(integer) = index.ty else {
+                    unreachable!()
+                };
+                if self.runtime_checks {
+                    let invalid = if integer.bits > 64 {
+                        format!("{value}.hi != 0 || {value}.lo >= UINT64_C({length})")
+                    } else {
+                        format!("(uint64_t){value} >= UINT64_C({length})")
+                    };
+                    self.line(&format!("if ({invalid}) zeo_bounds_failure();"));
+                }
+                let value = if integer.bits > 64 {
+                    format!("{value}.lo")
+                } else {
+                    value
+                };
+                // No valid element exists here. The guard always exits in checked
+                // builds; unchecked invalid indexing has no defined result.
+                if *length == 0 {
+                    format!(
+                        "(({} {qualifier}*)(void const *){base})[(uintptr_t){value}]",
+                        c_type(expression.ty)
+                    )
+                } else {
+                    format!("({base})->items[(uintptr_t){value}]")
+                }
+            }
+            _ => self.expression(expression),
+        }
+    }
+
+    fn integer_operation(
+        &mut self,
+        op: &str,
+        ty: Type,
+        left: &str,
+        right_type: Type,
+        right: &str,
+    ) -> String {
+        let Type::Integer(integer) = ty else {
+            unreachable!()
+        };
+        let Type::Integer(right_type) = right_type else {
+            unreachable!()
+        };
+        let runtime = integer.runtime();
+        let arguments = format!(
+            "{}, {}, {}, {}, {}",
+            crate::arithmetic::integer::operation(op),
+            integer.operand(left, integer.bits > 64),
+            right_type.operand(right, integer.bits > 64),
+            integer.bits,
+            integer.signed
+        );
+        let call = if self.runtime_checks {
+            format!("{runtime}_require_number({runtime}_calculate({arguments}))")
+        } else {
+            format!("{runtime}_unchecked_calculate({arguments}).bits")
+        };
+        self.temporary(ty, &integer.decode(&call))
+    }
+}

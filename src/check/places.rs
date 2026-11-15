@@ -1,0 +1,417 @@
+use super::*;
+
+impl Checker<'_> {
+    pub(super) fn is_place(value: &syntax::Expression) -> bool {
+        match &value.kind {
+            E::Name | E::Deref(_) => true,
+            E::Field(base, _) | E::Index(base, _) => Self::is_place(base),
+            _ => false,
+        }
+    }
+
+    pub(super) fn place(&mut self, value: &syntax::Expression) -> Result<Place> {
+        match &value.kind {
+            E::Name => {
+                if let Some(place) = self.static_place(value)? {
+                    return Ok(place);
+                }
+                let mut names = value.token.text.split('.');
+                let name = Token {
+                    text: names.next().unwrap().into(),
+                    ..value.token.clone()
+                };
+                let binding = self.lookup(&name).ok_or_else(|| {
+                    self.unknown(
+                        &name,
+                        "binding",
+                        self.scopes
+                            .iter()
+                            .flat_map(|scope| scope.keys().map(String::as_str)),
+                    )
+                })?;
+                if self.project.symbols.is_some() && !name.text.starts_with('$') {
+                    let reference = Token {
+                        end: name.offset + name.text.len(),
+                        ..name.clone()
+                    };
+                    let target = self.project.source_token(self.file, binding.offset);
+                    self.project.record_symbol(
+                        self.file,
+                        &reference,
+                        (self.file, &target),
+                        crate::analysis::SymbolKind::Variable,
+                        self.project.display_type(&self.types.name(binding.ty)),
+                    );
+                }
+                let mut place = Expression {
+                    ty: binding.ty,
+                    kind: ExpressionKind::Local(binding.id),
+                };
+                let mut path = Vec::new();
+                for (component, name) in names.enumerate() {
+                    let token = self
+                        .project
+                        .source_component(self.file, &value.token, component + 1)
+                        .unwrap_or_else(|| Token {
+                            text: name.into(),
+                            ..value.token.clone()
+                        });
+                    let (index, ty) = self
+                        .types
+                        .field(self.project, self.file, place.ty, &token)
+                        .map_err(|mut error| {
+                            error.offset = value.token.offset;
+                            error
+                        })?;
+                    path.push(index);
+                    place = Expression {
+                        ty,
+                        kind: ExpressionKind::Field(Box::new(place), index),
+                    };
+                }
+                Ok(Place {
+                    expression: place,
+                    binding,
+                    path,
+                    dynamic: false,
+                    borrowed: None,
+                })
+            }
+            E::Field(base, token) => {
+                let Place {
+                    expression: base,
+                    binding,
+                    mut path,
+                    dynamic,
+                    mut borrowed,
+                } = self.place(base)?;
+                let (index, ty) = self.types.field(self.project, self.file, base.ty, token)?;
+                if !dynamic {
+                    path.push(index);
+                }
+                if let Some(loan) = &mut borrowed {
+                    loan.project(Some(index));
+                }
+                Ok(Place {
+                    expression: Expression {
+                        ty,
+                        kind: ExpressionKind::Field(Box::new(base), index),
+                    },
+                    binding,
+                    path,
+                    dynamic,
+                    borrowed,
+                })
+            }
+            E::Index(base, index) => {
+                if self.hint(base).is_some_and(|ty| {
+                    matches!(
+                        self.types.memory_kind(ty),
+                        Some(crate::memory::Kind::Slice | crate::memory::Kind::SliceMut)
+                    )
+                }) {
+                    return self.slice_place(base, index, &value.token);
+                }
+                let Place {
+                    expression: base,
+                    binding,
+                    mut path,
+                    dynamic,
+                    mut borrowed,
+                } = self.place(base)?;
+                let (ty, length) = self.array_element(base.ty, &value.token)?;
+                let index = self.index(index, length)?;
+                let constant = if let ExpressionKind::Integer(text) = &index.kind {
+                    text.parse::<usize>().ok()
+                } else {
+                    None
+                };
+                if !dynamic && let Some(index) = constant {
+                    path.push(index);
+                }
+                if let Some(loan) = &mut borrowed {
+                    loan.project(constant);
+                }
+                Ok(Place {
+                    expression: Expression {
+                        ty,
+                        kind: ExpressionKind::Index(Box::new(base), Box::new(index), length),
+                    },
+                    binding,
+                    path,
+                    dynamic: dynamic || constant.is_none(),
+                    borrowed,
+                })
+            }
+            E::Deref(inner) => {
+                let inner = if Self::is_place(inner) {
+                    let inner = self.read_place(inner, false)?;
+                    self.reference_value(inner)?
+                } else {
+                    self.expression(inner)?
+                };
+                let (ty, _) = self.types.reference_parts(inner.ty).ok_or_else(|| {
+                    Diagnostic::new(
+                        value.token.offset,
+                        "dereference requires a checked reference",
+                    )
+                })?;
+                let loan = self
+                    .reference_origin(&inner)
+                    .expect("checked dereference origin");
+                let first = &loan.origins[0];
+                let (id, parameter) = match first.root {
+                    borrow::Root::Local(id) => (id, false),
+                    borrow::Root::Parameter(id) => (id, true),
+                    borrow::Root::Static(id) => (statics::binding_id(id), false),
+                };
+                let mut binding = self.binding_by_id(id).ok_or_else(|| {
+                    Diagnostic::new(value.token.offset, "borrow outlives its local storage")
+                })?;
+                if parameter {
+                    binding.ty = self.types.reference_parts(binding.ty).unwrap().0;
+                }
+                let path = first.path.clone().unwrap_or_default();
+                let dynamic = first.path.is_none();
+                Ok(Place {
+                    expression: Expression {
+                        ty,
+                        kind: ExpressionKind::Deref(Box::new(inner)),
+                    },
+                    binding,
+                    path,
+                    dynamic,
+                    borrowed: Some(loan),
+                })
+            }
+            _ => Err(Diagnostic::new(
+                value.token.offset,
+                "assignment or borrow requires a local place",
+            )),
+        }
+    }
+
+    pub(super) fn read_place(
+        &mut self,
+        value: &syntax::Expression,
+        consume: bool,
+    ) -> Result<Expression> {
+        if matches!(value.kind, E::Name)
+            && let Some(constant) = self.module_constant(&value.token)?
+        {
+            return Ok(constant);
+        }
+        let place = self.place(value)?;
+        self.check_place_read(&place, value.token.offset)?;
+        let access = if self.types.exclusive_reference(place.expression.ty) {
+            borrow::Access::Write
+        } else {
+            borrow::Access::Read
+        };
+        let origins = self.place_origins(&place);
+        self.record_loop_access(
+            &origins,
+            access,
+            place.borrowed.is_some().then_some(place.binding.id),
+            value.token.offset,
+        );
+        if consume && self.types.noncopy(place.expression.ty) {
+            return Err(Diagnostic::new(
+                value.token.offset,
+                "non-copy resource or exclusive reference transfer requires explicit move or reborrow",
+            )
+            .local(place.binding.offset, "binding declared here"));
+        }
+        if consume && self.types.contains_result(place.expression.ty) {
+            self.handle_result_read(&place);
+        }
+        Ok(place.expression)
+    }
+
+    pub(super) fn constant_length(&self, token: &Token) -> Result<usize> {
+        let first = token.text.split('.').next().unwrap_or("");
+        if let Some(binding) = self.scopes.iter().rev().find_map(|scope| scope.get(first)) {
+            let Some(crate::constants::Data::Integer(value)) =
+                self.constant_values.get(&binding.id)
+            else {
+                return Err(Diagnostic::new(
+                    token.offset,
+                    "array length requires a compile-time integer constant",
+                ));
+            };
+            if first != token.text {
+                return Err(Diagnostic::new(
+                    token.offset,
+                    "array length cannot access fields of a local constant",
+                ));
+            }
+            return crate::constants::integer_length(
+                &value.to_string(),
+                token,
+                self.project.settings.pointer_bits,
+            );
+        }
+        crate::constants::length(self.project, self.file, token)
+    }
+
+    pub(super) fn resolve_local_type(&mut self, ty: &syntax::TypeExpr) -> Result<Type> {
+        let mut ty = ty.clone();
+        self.replace_local_lengths(&mut ty)?;
+        self.types.resolve(self.project, self.file, &ty)
+    }
+
+    pub(super) fn replace_local_lengths(&self, ty: &mut syntax::TypeExpr) -> Result<()> {
+        match &mut ty.kind {
+            syntax::TypeKind::Array(element, count) => {
+                self.replace_local_lengths(element)?;
+                count.text = self.constant_length(count)?.to_string();
+            }
+            syntax::TypeKind::Applied(arguments) | syntax::TypeKind::Tuple(arguments) => {
+                for argument in arguments {
+                    self.replace_local_lengths(argument)?;
+                }
+            }
+            syntax::TypeKind::Reference { inner, .. } => self.replace_local_lengths(inner)?,
+            syntax::TypeKind::Name | syntax::TypeKind::Resolved(_) => {}
+        }
+        Ok(())
+    }
+
+    pub(super) fn array_element(&self, ty: Type, token: &Token) -> Result<(Type, usize)> {
+        if let Type::Aggregate(key) = ty
+            && let crate::aggregate::Shape::Array { element, length } = self.types.get(key)
+        {
+            return Ok((*element, *length));
+        }
+        Err(Diagnostic::new(token.offset, "indexing requires an array"))
+    }
+
+    pub(super) fn index(
+        &mut self,
+        value: &syntax::Expression,
+        length: usize,
+    ) -> Result<Expression> {
+        let checked = self.expression_with(
+            value,
+            Some(Type::Integer(Integer {
+                signed: false,
+                bits: self.project.settings.pointer_bits,
+                index: true,
+            })),
+        )?;
+        if !matches!(checked.ty, Type::Integer(_)) {
+            return Err(Diagnostic::new(
+                value.token.offset,
+                "array index must be an integer",
+            ));
+        }
+        if let ExpressionKind::Integer(text) = &checked.kind
+            && text.parse::<usize>().ok().is_none_or(|i| i >= length)
+        {
+            return Err(
+                Diagnostic::new(value.token.offset, "array index is out of bounds")
+                    .end(value.token.end),
+            );
+        }
+        Ok(checked)
+    }
+
+    pub(super) fn module_constant(&mut self, token: &Token) -> Result<Option<Expression>> {
+        if self
+            .scopes
+            .iter()
+            .any(|scope| scope.contains_key(token.text.split('.').next().unwrap_or("")))
+        {
+            return Ok(None);
+        }
+        let Some(constant) = crate::constants::lookup(self.project, self.file, token)? else {
+            return Ok(None);
+        };
+        if self.project.symbols.is_some() {
+            let target = self.project.source_token(constant.file, constant.offset);
+            self.project.record_symbol(
+                self.file,
+                token,
+                (constant.file, &target),
+                crate::analysis::SymbolKind::Static,
+                constant.ty.name(),
+            );
+        }
+        let (ty, kind) = match (constant.ty, constant.data) {
+            (crate::constants::Kind::Scalar(ty), crate::constants::Data::Integer(value)) => {
+                (ty, ExpressionKind::Integer(value.to_string()))
+            }
+            (crate::constants::Kind::Scalar(ty), crate::constants::Data::Bool(value)) => {
+                (ty, ExpressionKind::Bool(value))
+            }
+            (crate::constants::Kind::Scalar(ty), crate::constants::Data::Float(value)) => {
+                (ty, ExpressionKind::Float(value))
+            }
+            (crate::constants::Kind::Text, crate::constants::Data::Text(value)) => (
+                self.types.memory(crate::memory::Kind::Text),
+                ExpressionKind::String(value),
+            ),
+            _ => unreachable!(),
+        };
+        Ok(Some(Expression { ty, kind }))
+    }
+}
+
+pub(super) fn edit_distance(left: &str, right: &str) -> usize {
+    let mut row: Vec<_> = (0..=right.len()).collect();
+    for (i, a) in left.bytes().enumerate() {
+        let mut previous = row[0];
+        row[0] = i + 1;
+        for (j, b) in right.bytes().enumerate() {
+            let old = row[j + 1];
+            row[j + 1] = (previous + usize::from(a != b))
+                .min(row[j] + 1)
+                .min(old + 1);
+            previous = old;
+        }
+    }
+    row[right.len()]
+}
+
+pub(crate) fn integer(text: &str, offset: usize, ty: Integer) -> Result<String> {
+    let (negative, digits) = text
+        .strip_prefix('-')
+        .map_or((false, text), |digits| (true, digits));
+    let (radix, digits) = if let Some(digits) = digits.strip_prefix("0x") {
+        (16, digits)
+    } else if let Some(digits) = digits.strip_prefix("0o") {
+        (8, digits)
+    } else if let Some(digits) = digits.strip_prefix("0b") {
+        (2, digits)
+    } else {
+        (10, digits)
+    };
+    if digits.is_empty()
+        || digits.starts_with('_')
+        || digits.ends_with('_')
+        || digits.contains("__")
+        || !digits.chars().all(|c| c == '_' || c.is_digit(radix))
+    {
+        return Err(Diagnostic::new(offset, "malformed integer literal"));
+    }
+    let outside = || {
+        Diagnostic::new(
+            offset,
+            format!("integer literal is outside {} range", ty.name()),
+        )
+    };
+    let magnitude = u128::from_str_radix(&digits.replace('_', ""), radix).map_err(|_| outside())?;
+    let limit = if negative && ty.signed {
+        1_u128 << (ty.bits - 1)
+    } else {
+        ty.max()
+    };
+    if magnitude > limit || (negative && !ty.signed && magnitude != 0) {
+        return Err(outside());
+    }
+    Ok(if negative && magnitude != 0 {
+        format!("-{magnitude}")
+    } else {
+        magnitude.to_string()
+    })
+}

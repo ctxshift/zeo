@@ -365,4 +365,209 @@ impl<'a> Checker<'a> {
         checked.extend(self.finish_cleanup(returns)?);
         Ok((checked, returns))
     }
+
+    pub(super) fn require(
+        &self,
+        actual: Type,
+        expected: Type,
+        span: std::ops::Range<usize>,
+    ) -> Result<()> {
+        if actual == expected {
+            Ok(())
+        } else {
+            Err(Diagnostic::new(
+                span.start,
+                format!(
+                    "expected {}, found {}",
+                    self.types.name(expected),
+                    self.types.name(actual)
+                ),
+            )
+            .end(span.end)
+            .code("E0301"))
+        }
+    }
+
+    fn pattern_bindings(
+        &mut self,
+        arm: &syntax::Arm,
+        payload: Option<Type>,
+    ) -> Result<Vec<(usize, usize, Type)>> {
+        use crate::aggregate::Shape;
+        use syntax::PatternBindings;
+        let invalid = || {
+            Diagnostic::new(
+                arm.name.offset,
+                "pattern bindings do not match the variant payload",
+            )
+        };
+        let fields = match (&arm.bindings, payload) {
+            (PatternBindings::Unit, None) => return Ok(Vec::new()),
+            (PatternBindings::Tuple(names), Some(Type::Aggregate(key))) => {
+                let Shape::Tuple(types) = self.types.get(key) else {
+                    return Err(invalid());
+                };
+                if names.len() != types.len() {
+                    return Err(invalid());
+                }
+                names
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| (name, i, types[i]))
+                    .collect::<Vec<_>>()
+            }
+            (PatternBindings::Record(names), Some(ty @ Type::Aggregate(key))) => {
+                if !matches!(self.types.get(key), Shape::Record { .. }) {
+                    return Err(invalid());
+                }
+                let mut fields = Vec::new();
+                for (field, name) in names {
+                    let (index, ty) = self.types.field(self.project, self.file, ty, field)?;
+                    if fields.iter().any(|(_, i, _)| *i == index) {
+                        return Err(Diagnostic::new(field.offset, "duplicate pattern field"));
+                    }
+                    fields.push((name, index, ty));
+                }
+                if (0..self.types.children(ty).0).any(|i| {
+                    self.types.owns_resources(self.types.child(ty, i))
+                        && !fields.iter().any(|(_, field, _)| *field == i)
+                }) {
+                    return Err(Diagnostic::new(
+                        arm.name.offset,
+                        "pattern must bind every owning payload field",
+                    ));
+                }
+                if (0..self.types.children(ty).0).any(|i| {
+                    self.types.contains_result(self.types.child(ty, i))
+                        && !fields.iter().any(|(_, field, _)| *field == i)
+                }) {
+                    return Err(Diagnostic::new(
+                        arm.name.offset,
+                        "pattern must handle or explicitly discard every Result field",
+                    ));
+                }
+                fields
+            }
+            _ => return Err(invalid()),
+        };
+        let mut bindings = Vec::new();
+        for (name, field, ty) in fields {
+            if name.text == "_" {
+                if self.types.owns_resources(ty) {
+                    return Err(Diagnostic::new(
+                        name.offset,
+                        "cannot discard an owning payload; bind and release or transfer it",
+                    ));
+                }
+                continue;
+            }
+            let id = self.bind(name, ty, false, name.offset)?;
+            self.flow.initialize(id, &[], ty, self.types);
+            bindings.push((id, field, ty));
+        }
+        Ok(bindings)
+    }
+
+    pub(super) fn unknown<'b>(
+        &self,
+        token: &Token,
+        kind: &str,
+        names: impl Iterator<Item = &'b str>,
+    ) -> Diagnostic {
+        let mut diagnostic =
+            Diagnostic::new(token.offset, format!("unknown {kind} '{}'", token.text))
+                .end(token.end)
+                .code("E0201");
+        let mut candidates: Vec<_> = names
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .filter_map(|name| {
+                if token.text.len() > 128 || name.len() > 128 {
+                    return None;
+                }
+                let distance = places::edit_distance(&token.text, name);
+                (distance <= 2).then_some((distance, name))
+            })
+            .collect();
+        candidates.sort();
+        if let Some(&(distance, name)) = candidates.first()
+            && candidates.get(1).is_none_or(|next| next.0 > distance)
+        {
+            diagnostic = diagnostic.suggestion(
+                token.offset,
+                token.end,
+                name,
+                &format!(
+                    "If you meant '{name}', replace '{}' with '{name}'.",
+                    token.text
+                ),
+            );
+        } else {
+            diagnostic = diagnostic.note(format!(
+                "Check the spelling and ensure the {kind} is declared and visible in this scope."
+            ));
+        }
+        diagnostic
+    }
+
+    pub(super) fn bind(
+        &mut self,
+        name: &Token,
+        ty: Type,
+        mutable: bool,
+        type_offset: usize,
+    ) -> Result<usize> {
+        let scope = self.scopes.last_mut().unwrap();
+        if let Some(previous) = scope.get(&name.text) {
+            return Err(
+                Diagnostic::new(name.offset, "duplicate binding in this scope")
+                    .code("E0202")
+                    .local(previous.offset, "first binding declared here"),
+            );
+        }
+        let id = self.next_local;
+        self.next_local += 1;
+        scope.insert(
+            name.text.clone(),
+            Binding {
+                id,
+                ty,
+                mutable,
+                offset: name.offset,
+                type_offset,
+            },
+        );
+        if self.project.symbols.is_some() && !name.text.starts_with('$') {
+            self.project.record_symbol(
+                self.file,
+                name,
+                (self.file, name),
+                crate::analysis::SymbolKind::Variable,
+                format!(
+                    "{}: {}",
+                    name.text,
+                    self.project.display_type(&self.types.name(ty))
+                ),
+            );
+        }
+        Ok(id)
+    }
+
+    pub(super) fn lookup(&self, name: &Token) -> Option<Binding> {
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(&name.text).copied())
+            .or_else(|| {
+                self.static_name(&name.text)
+                    .filter(|(_, fields)| fields.is_empty())
+                    .and_then(|(id, _)| self.static_binding(id))
+            })
+    }
+
+    pub(super) fn condition(&mut self, value: &syntax::Expression) -> Result<Expression> {
+        let checked = self.expression(value)?;
+        self.require(checked.ty, Type::Bool, value.span())?;
+        Ok(checked)
+    }
 }

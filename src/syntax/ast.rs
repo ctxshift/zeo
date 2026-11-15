@@ -1,0 +1,331 @@
+pub use crate::diagnostics::Diagnostic;
+
+pub type Result<T> = std::result::Result<T, Diagnostic>;
+
+#[derive(Clone, serde::Serialize)]
+pub struct Token {
+    pub text: String,
+    pub offset: usize,
+    pub end: usize,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct Function {
+    pub asynchronous: bool,
+    pub portable: bool,
+    pub boundary: Option<Boundary>,
+    pub link_name: Option<String>,
+    pub unsafe_call: bool,
+    pub name: Token,
+    pub visibility: Visibility,
+    pub parameters: Vec<(Token, TypeExpr)>,
+    pub result: TypeExpr,
+    pub body: Vec<Statement>,
+    pub lifetimes: Vec<Token>,
+    pub outlives: Vec<(Token, Token)>,
+    pub generics: Vec<GenericParameter>,
+    pub signature_only: bool,
+    pub methods: Vec<Method>,
+    pub generator: Option<Expression>,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct NamedTest {
+    pub name: String,
+    pub offset: usize,
+    pub function: Function,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct Method {
+    pub interface: usize,
+    pub receiver: crate::check::Type,
+    pub name: String,
+    pub target: (usize, String),
+    pub qualification: String,
+    pub binding: Option<String>,
+    pub operator: Option<String>,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub enum GenericParameter {
+    Type(Token, Vec<Token>),
+    Value(Token, TypeExpr),
+}
+
+#[derive(Clone, serde::Serialize)]
+pub enum GenericArgument {
+    Type(TypeExpr),
+    Value(Expression),
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct Interface {
+    pub name: Token,
+    pub visibility: Visibility,
+    pub methods: Vec<Function>,
+    pub types: Vec<AssociatedType>,
+    pub constants: Vec<AssociatedConstant>,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct AssociatedType {
+    pub name: Token,
+    pub value: Option<TypeExpr>,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct AssociatedConstant {
+    pub name: Token,
+    pub ty: TypeExpr,
+    pub value: Option<Expression>,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct Implementation {
+    pub lifetimes: Vec<Token>,
+    pub generics: Vec<GenericParameter>,
+    pub interface: Token,
+    pub ty: TypeExpr,
+    pub methods: Vec<Function>,
+    pub types: Vec<AssociatedType>,
+    pub constants: Vec<AssociatedConstant>,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct TypeExpr {
+    pub token: Token,
+    pub kind: TypeKind,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub enum TypeKind {
+    Resolved(crate::check::Type),
+    Name,
+    Applied(Vec<TypeExpr>),
+    Tuple(Vec<TypeExpr>),
+    Array(Box<TypeExpr>, Token),
+    Reference {
+        inner: Box<TypeExpr>,
+        mutable: bool,
+        lifetime: Option<Token>,
+    },
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct Record {
+    pub local: bool,
+    pub representation: Option<Representation>,
+    pub name: Token,
+    pub lifetimes: Vec<Token>,
+    pub generics: Vec<GenericParameter>,
+    pub visibility: Visibility,
+    pub fields: Vec<(Token, TypeExpr, Visibility)>,
+    pub resource: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Boundary {
+    Import,
+    Export,
+}
+
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct Representation {
+    pub packed: bool,
+    pub alignment: Option<usize>,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct Enumeration {
+    pub name: Token,
+    pub lifetimes: Vec<Token>,
+    pub generics: Vec<GenericParameter>,
+    pub visibility: Visibility,
+    pub variants: Vec<(Token, Payload)>,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub enum Payload {
+    Unit,
+    Tuple(Vec<TypeExpr>),
+    Record(Vec<(Token, TypeExpr, Visibility)>),
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct Arm {
+    pub name: Token,
+    pub bindings: PatternBindings,
+    pub guard: Option<Expression>,
+    pub body: Vec<Statement>,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub enum PatternBindings {
+    Unit,
+    Tuple(Vec<Token>),
+    Record(Vec<(Token, Token)>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Visibility {
+    Module,
+    Public,
+    Private,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct Import {
+    pub path: Token,
+    pub alias: Token,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct CppImport {
+    pub alias: Token,
+    pub header: Token,
+    pub selections: Vec<CppSelection>,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct CImport {
+    pub alias: Token,
+    pub header: Token,
+    pub selections: Vec<CppSelection>,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct CppSelection {
+    pub name: Token,
+    pub alias: Option<Token>,
+    pub macro_constant: bool,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct Static {
+    pub name: Token,
+    pub mutable: bool,
+    pub visibility: Visibility,
+    pub initializer: String,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct Constant {
+    pub name: Token,
+    pub visibility: Visibility,
+    pub ty: TypeExpr,
+    pub value: Expression,
+}
+
+#[derive(Clone, Default, serde::Serialize)]
+pub struct Unit {
+    pub tests: Vec<NamedTest>,
+    pub constants: Vec<Constant>,
+    pub statics: Vec<Static>,
+    pub runtime_implementations: Vec<RuntimeImplementation>,
+    pub imports: Vec<Import>,
+    pub cpp_imports: Vec<CppImport>,
+    pub c_imports: Vec<CImport>,
+    pub functions: Vec<Function>,
+    pub records: Vec<Record>,
+    pub enumerations: Vec<Enumeration>,
+    pub interfaces: Vec<Interface>,
+    pub implementations: Vec<Implementation>,
+    pub methods: Vec<Method>,
+    pub schemas: Vec<Generator>,
+    pub generated_records: Vec<Generator>,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct RuntimeImplementation {
+    pub interface_file: usize,
+    pub interface_name: String,
+    pub concrete: crate::check::Type,
+    pub associated: Vec<crate::check::Type>,
+    pub methods: std::collections::BTreeMap<String, (usize, String)>,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct Generator {
+    pub name: Token,
+    pub visibility: Visibility,
+    pub expression: Expression,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub enum Statement {
+    Local {
+        name: Token,
+        mutable: bool,
+        ty: Option<TypeExpr>,
+        value: Option<Expression>,
+    },
+    Return(Token, Option<Expression>),
+    If(Expression, Vec<Statement>, Vec<Statement>),
+    While(Expression, Vec<Statement>),
+    Break(Token),
+    Continue(Token),
+    Block(Vec<Statement>),
+    Unsafe(Vec<Statement>),
+    Expression(Expression),
+    Match(Expression, Vec<Arm>),
+    Defer {
+        token: Token,
+        error_only: bool,
+        body: Vec<Statement>,
+    },
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct Expression {
+    pub token: Token,
+    pub kind: ExpressionKind,
+}
+
+impl Expression {
+    pub fn span(&self) -> std::ops::Range<usize> {
+        match &self.kind {
+            ExpressionKind::Binary(left, right) | ExpressionKind::Assign(left, right) => {
+                left.span().start..right.span().end
+            }
+            ExpressionKind::Call(callee, _)
+            | ExpressionKind::Field(callee, _)
+            | ExpressionKind::Index(callee, _) => callee.span().start..self.token.end,
+            ExpressionKind::Not(inner)
+            | ExpressionKind::Unary(inner)
+            | ExpressionKind::Deref(inner) => self.token.offset..inner.span().end,
+            ExpressionKind::Borrow { inner, .. } => self.token.offset..inner.span().end,
+            ExpressionKind::Try(inner)
+            | ExpressionKind::Await(inner)
+            | ExpressionKind::Move(inner) => self.token.offset..inner.span().end,
+            _ => self.token.offset..self.token.end,
+        }
+    }
+}
+
+#[derive(Clone, serde::Serialize)]
+pub enum ExpressionKind {
+    Literal,
+    Name,
+    Void,
+    Not(Box<Expression>),
+    Unary(Box<Expression>),
+    Binary(Box<Expression>, Box<Expression>),
+    Call(Box<Expression>, Vec<Expression>),
+    Specialize(Box<Expression>, Vec<GenericArgument>),
+    Assign(Box<Expression>, Box<Expression>),
+    Record(TypeExpr, Vec<(Token, Expression)>),
+    Tuple(Vec<Expression>),
+    Array(Vec<Expression>),
+    Repeat(Box<Expression>, Token),
+    Field(Box<Expression>, Token),
+    Index(Box<Expression>, Box<Expression>),
+    Borrow {
+        inner: Box<Expression>,
+        mutable: bool,
+    },
+    Deref(Box<Expression>),
+    Try(Box<Expression>),
+    Await(Box<Expression>),
+    Move(Box<Expression>),
+}

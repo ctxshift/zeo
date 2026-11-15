@@ -1,0 +1,594 @@
+use super::*;
+
+pub struct Unit {
+    pub threads: bool,
+    pub identity: String,
+    pub specialization: bool,
+    pub code: String,
+    pub cached_digest: Option<String>,
+    pub floating: bool,
+}
+
+impl Unit {
+    pub fn digest(&self) -> String {
+        self.cached_digest
+            .clone()
+            .unwrap_or_else(|| crate::fingerprint::bytes(self.code.as_bytes()))
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Features {
+    pub(super) statics: std::collections::BTreeSet<usize>,
+    pub(super) threads: bool,
+    pub(super) atomic: bool,
+    pub(super) frames: std::collections::BTreeSet<usize>,
+    pub(super) tables: Vec<dynamic::Table>,
+    pub(super) releases: std::collections::BTreeSet<usize>,
+    pub(super) memory: bool,
+    pub(super) heap: bool,
+    pub(super) buffer_ops: bool,
+    pub(super) text: bool,
+    pub(super) indices: bool,
+    pub(super) floating: bool,
+    pub(super) conversions: bool,
+    pub(super) aggregates: std::collections::BTreeSet<crate::aggregate::Key>,
+    pub(super) bounds: bool,
+    pub(super) assertions: bool,
+}
+
+impl Features {
+    pub(super) fn observe(&mut self, ty: Type) {
+        if let Type::Aggregate(key) = ty {
+            self.aggregates.insert(key);
+        }
+        self.indices |= ty.is_index();
+        self.floating |= matches!(
+            ty,
+            Type::Float(_) | Type::Checked(crate::arithmetic::convert::Number::Float(_))
+        );
+    }
+
+    pub(super) fn expand(&mut self, types: &crate::aggregate::Types) {
+        let mut pending: Vec<_> = self.aggregates.iter().copied().collect();
+        while let Some(key) = pending.pop() {
+            let children: Vec<_> = match types.get(key) {
+                crate::aggregate::Shape::Interior(kind) => {
+                    self.atomic |= *kind == crate::interior::Kind::Atomic;
+                    vec![]
+                }
+                crate::aggregate::Shape::Cancellation(_) => vec![],
+                crate::aggregate::Shape::Task { kind, task } => {
+                    self.threads |= matches!(
+                        kind,
+                        crate::tasks::Kind::Worker | crate::tasks::Kind::WorkerStorage
+                    );
+                    self.atomic |= self.threads;
+                    task.parameters
+                        .iter()
+                        .copied()
+                        .chain([task.result])
+                        .collect()
+                }
+                crate::aggregate::Shape::Closure(c) => c.captures.clone(),
+                crate::aggregate::Shape::OwnedView(view) => vec![*view],
+                crate::aggregate::Shape::View(view) => view
+                    .methods
+                    .iter()
+                    .flat_map(|method| method.parameters.iter().copied().chain([method.result]))
+                    .collect(),
+                crate::aggregate::Shape::Callback { parameters, result } => {
+                    parameters.iter().copied().chain([*result]).collect()
+                }
+                crate::aggregate::Shape::Object { kind, element } => {
+                    self.memory = true;
+                    self.indices = true;
+                    if *kind == crate::memory::objects::Kind::Storage {
+                        vec![*element]
+                    } else {
+                        vec![types.object_storage(*element)]
+                    }
+                }
+                crate::aggregate::Shape::Memory(_) => {
+                    self.memory = true;
+                    self.indices = true;
+                    Vec::new()
+                }
+                crate::aggregate::Shape::Record { fields, .. } => {
+                    fields.iter().map(|f| f.ty).collect()
+                }
+                crate::aggregate::Shape::Tuple(elements) => elements.clone(),
+                crate::aggregate::Shape::Array { element, .. }
+                | crate::aggregate::Shape::Reference { inner: element, .. } => vec![*element],
+                crate::aggregate::Shape::Enumeration { variants, .. } => {
+                    variants.iter().filter_map(|v| v.payload).collect()
+                }
+            };
+            for ty in children {
+                if let Type::Aggregate(key) = ty
+                    && !self.aggregates.contains(&key)
+                {
+                    pending.push(key);
+                }
+                self.observe(ty);
+            }
+        }
+    }
+}
+
+pub fn emit(
+    program: &Program,
+    project: &crate::project::Project,
+    runtime_checks: bool,
+    artifacts: bool,
+    cache: Option<&crate::cache::Cache>,
+) -> Result<Vec<Unit>, crate::diagnostics::Failure> {
+    let frame_phase = crate::metrics::phase("emit_frames");
+    let frames = tasks::frames(program, runtime_checks);
+    drop(frame_phase);
+    let separate = artifacts
+        && program
+            .functions
+            .iter()
+            .any(|function| function.specialization);
+    // Private closure bodies can escape as concrete callable values. Their C
+    // symbols need cross-unit linkage while Zeo visibility stays private.
+    let mut cross_unit = std::collections::BTreeSet::new();
+    for function in &program.functions {
+        let mut calls = std::collections::BTreeSet::new();
+        collect_statements(&function.body, &mut calls, &mut Features::default());
+        cross_unit.extend(
+            calls
+                .into_iter()
+                .filter(|id| program.functions[*id].file != function.file),
+        );
+    }
+    let groups: Vec<(usize, Vec<usize>, bool, bool)> = if separate {
+        let mut groups = Vec::new();
+        for file in 0..project.sources.len() {
+            // Reflection-generated functions share their source declaration
+            // inputs and invalidate with that source. Group them with ordinary
+            // functions instead of exploding one schema into per-function
+            // native artifacts. True generic specializations retain their own
+            // stable reusable artifacts.
+            let source_members = program
+                .functions
+                .iter()
+                .enumerate()
+                .filter(|(_, function)| {
+                    function.file == file && (!function.specialization || function.generated)
+                })
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>();
+            if !source_members.is_empty() {
+                let generated = source_members
+                    .iter()
+                    .any(|id| program.functions[*id].generated);
+                groups.push((file, source_members, false, generated));
+            }
+            groups.extend(
+                program
+                    .functions
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, function)| {
+                        function.file == file && function.specialization && !function.generated
+                    })
+                    .map(|(id, _)| (file, vec![id], true, true)),
+            );
+        }
+        groups
+    } else {
+        (0..project.sources.len())
+            .map(|file| {
+                (
+                    file,
+                    program
+                        .functions
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, function)| function.file == file)
+                        .map(|(id, _)| id)
+                        .collect(),
+                    false,
+                    false,
+                )
+            })
+            .collect()
+    };
+    let declarations: Vec<_> = program
+        .functions
+        .iter()
+        .map(|function| {
+            (
+                function.portable,
+                function.transfer,
+                function.task,
+                function.boundary,
+                &function.symbol,
+                function.file,
+                function.private,
+                function.specialization,
+                function.generated,
+                &function.parameters,
+                function.result,
+            )
+        })
+        .collect();
+    let statics: Vec<_> = program
+        .statics
+        .iter()
+        .map(|value| {
+            (
+                &value.name,
+                &value.symbol,
+                value.file,
+                value.mutable,
+                value.visibility,
+                value.ty,
+                value.initializer,
+            )
+        })
+        .collect();
+    let global_input = crate::fingerprint::bytes(
+        &serde_json::to_vec(&(
+            "zeo-c-input-v1",
+            &program.types,
+            &declarations,
+            &statics,
+            program.main,
+            &project.settings,
+            project.kind,
+            &project.entry,
+            runtime_checks,
+            separate,
+            &cross_unit,
+            cache.map(crate::cache::Cache::compiler_id),
+        ))
+        .expect("checked codegen inputs serialize"),
+    );
+    let body_inputs: Vec<_> = program
+        .functions
+        .iter()
+        .map(|function| {
+            crate::fingerprint::bytes(
+                &serde_json::to_vec(&function.body).expect("checked body serializes"),
+            )
+        })
+        .collect();
+    let source_inputs: Vec<_> = project
+        .sources
+        .iter()
+        .map(|source| {
+            crate::fingerprint::bytes(
+                &serde_json::to_vec(&(&source.path, &source.text))
+                    .expect("source location serializes"),
+            )
+        })
+        .collect();
+    groups.into_iter().map(|(file, members, standalone, specialization)| {
+        let _unit_phase = crate::metrics::phase("emit_unit");
+        let identity = if standalone { format!("{}#{}", project.sources[file].logical, program.functions[members[0]].symbol) } else { project.sources[file].logical.clone() };
+        let unit_input = |frame_ids: &[usize]| {
+            frame_ids.iter().all(|id| *id < body_inputs.len()).then(|| {
+                crate::fingerprint::bytes(
+                    &serde_json::to_vec(&(
+                        &global_input,
+                        &source_inputs[file],
+                        members.iter().map(|id| &body_inputs[*id]).collect::<Vec<_>>(),
+                        frame_ids.iter().map(|id| &body_inputs[*id]).collect::<Vec<_>>(),
+                    ))
+                    .expect("codegen unit input serializes"),
+                )
+            })
+        };
+        if let Some(saved) = cache.and_then(|cache| cache.cached_codegen(&identity))
+            && unit_input(&saved.frames).as_deref() == Some(saved.input.as_str())
+        {
+            crate::metrics::count("c_units_reused", 1);
+            return Ok(Unit { threads: saved.threads, identity, specialization, code: String::new(), cached_digest: Some(saved.digest), floating: saved.floating });
+        }
+        let mut needed = std::collections::BTreeSet::new();
+        let mut features = Features::default();
+        for &id in &members {
+            let function = &program.functions[id];
+            needed.insert(id);
+            if function.task.is_some() { features.frames.insert(id); }
+            collect_statements(&function.body, &mut needed, &mut features);
+        }
+        let mut needed: Vec<_> = needed.into_iter().collect();
+        needed.sort_by_key(|&id| &program.functions[id].symbol);
+        for &id in &needed {
+            let function = &program.functions[id];
+            features.observe(function.result);
+            if let Some(task) = function.task {features.observe(task);}
+            for (_, ty) in &function.parameters { features.observe(*ty); }
+        }
+        for (id, value) in program.statics.iter().enumerate() { if members.contains(&value.initializer) { features.statics.insert(id); features.observe(value.ty); } }
+        features.expand(&program.types);
+        tasks::expand_frames(&mut features, program, &frames);
+        let frame_ids: Vec<_> = features.frames.iter().copied().collect();
+        let input = unit_input(&frame_ids).expect("checked frame ids");
+        crate::metrics::count("c_units_emitted", 1);
+        let mut emitter = Emitter { output: String::from("#include <stdbool.h>\n#include <stdint.h>\n#include <limits.h>\n#include <string.h>\n_Static_assert(INT_MAX >= INT32_MAX, \"host requires at least 32-bit int\");\n"), next: 0, program, mapping: String::new(), runtime_checks, task_state: None };
+        emitter.output.push_str(&crate::arithmetic::integer::helpers(runtime_checks));
+        if features.indices {
+            emitter.line(&format!("_Static_assert(sizeof(uintptr_t) * CHAR_BIT == {}, \"unsupported C target index width: selected Zeo and C target must agree\");", project.settings.pointer_bits));
+        }
+        if features.floating { emitter.output.push_str(crate::arithmetic::float::helpers()); }
+        if features.conversions { emitter.output.push_str(crate::arithmetic::convert::helpers()); if features.floating { emitter.output.push_str(crate::arithmetic::convert::float_helpers()); } }
+        if features.assertions { emitter.line("#include <stdio.h>\n#include <stdlib.h>"); }
+        if features.bounds && runtime_checks { emitter.line("static inline void zeo_bounds_failure(void) { fputs(\"Zeo panic: array index out of bounds\\n\", stderr); fflush(stderr); _Exit(101); }"); }
+        if features.atomic { emitter.output.push_str(include_str!("../runtime/atomic.c")); }
+        if features.threads { emitter.output.push_str(include_str!("../runtime/cpu.c")); }
+        if features.memory { emitter.output.push_str(include_str!("../runtime/memory.c")); }
+        if features.buffer_ops { emitter.output.push_str(include_str!("../runtime/buffer.c")); }
+        if features.heap { emitter.output.push_str(include_str!("../runtime/heap.c")); }
+        if features.text { emitter.output.push_str(include_str!("../runtime/utf8.c")); emitter.output.push_str(include_str!("../runtime/text.c")); }
+        emitter.task_definitions(&features, &frames).map_err(|id| project.sources[program.functions[id].file].diagnostic(crate::syntax::Diagnostic::new(program.functions[id].offset,"recursive caller-owned async frames require an explicit indirection and are not supported")))?;
+        emitter.statics(&features, &members);
+        let shared = project.kind == crate::config::ArtifactKind::SharedLibrary;
+        emitter.line(if shared { "#if defined(_WIN32)\n#define ZEO_EXPORT __declspec(dllexport)\n#else\n#define ZEO_EXPORT __attribute__((visibility(\"default\")))\n#endif" } else { "#define ZEO_EXPORT" });
+        for id in needed { if program.statics.iter().any(|value| value.initializer == id) { continue; } emitter.line(&format!("{};", signature(&program.functions[id], separate || cross_unit.contains(&id)))); }
+        for &id in &features.frames { emitter.line(&format!("bool {}_poll({}_frame *zeo_frame);", program.functions[id].symbol, program.functions[id].symbol)); }
+        if features.threads { for &id in &features.frames { emitter.worker_adapter(id); } }
+        for table in &features.tables { emitter.view_table(table); }
+        for release in &features.releases { emitter.view_release_adapter(*release); }
+        for &id in &members {
+            let function = &program.functions[id];
+            emitter.next = 0;
+            if function.boundary == Some(crate::syntax::Boundary::Import) || program.statics.iter().any(|value| value.initializer == id) { continue; }
+            let source = &project.sources[file];
+            let line = source.text[..function.offset].bytes().filter(|&b| b == b'\n').count() + 1;
+            let path = std::path::absolute(&source.path).unwrap_or_else(|_| source.path.clone());
+            let path = path.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\r', "\\r");
+            emitter.mapping = format!("#line {line} \"{path}\"\n");
+            emitter.line(&format!("{} {{", signature(function, separate || cross_unit.contains(&id))));
+            let mut function_features = Features::default();
+            collect_statements(&function.body, &mut std::collections::BTreeSet::new(), &mut function_features);
+            function_features.observe(function.result);
+            for (_, ty) in &function.parameters { function_features.observe(*ty); }
+            function_features.expand(&program.types);
+            if function_features.floating { emitter.line("zeo_float_environment();"); }
+            if function.task.is_some() { emitter.task_constructor(function); } else { emitter.statements(&function.body); }
+            emitter.line("}");
+            if let Some(frame) = frames.get(&id) { emitter.output.push_str(&frame.code); }
+        }
+        if let Some(main) = program.main && members.contains(&main) {
+            emitter.mapping = "#line 1 \"<zeo-generated>\"\n".into();
+            if project.test_entry.is_some() {
+                emitter.line(&format!(
+                    "int main(void) {{ {} result = {}(); if (result.tag != 0) {{ fprintf(stderr, \"Zeo test error code: %d\\n\", (int)result.payload.v1.f0); return 101; }} return 0; }}",
+                    c_type(program.functions[main].result), program.functions[main].symbol
+                ));
+            } else {
+                emitter.line(&format!("int main(void) {{ return (int){}(); }}", program.functions[main].symbol));
+            }
+        }
+        if let Some(cache) = cache {
+            cache.record_codegen(&identity, &input, &crate::fingerprint::bytes(emitter.output.as_bytes()), frame_ids, features.threads, features.floating)?;
+        }
+        Ok(Unit { threads: features.threads, identity, specialization, code: emitter.output, cached_digest: None, floating: features.floating })
+    }).collect()
+}
+
+/// Reuse the exact C layout selected for Zeo aggregates in generated component
+/// adapters. The adapter still checks the peer WIT layout before converting.
+pub(crate) fn emit_type_definitions(
+    program: &Program,
+    values: &[Type],
+    frames: &[usize],
+) -> Result<String, String> {
+    let mut features = Features::default();
+    for value in values {
+        features.observe(*value);
+    }
+    features.expand(&program.types);
+    features.frames.extend(frames.iter().copied());
+    let task_frames = tasks::frames(program, true);
+    tasks::expand_frames(&mut features, program, &task_frames);
+    let mut emitter = Emitter {
+        program,
+        output: String::new(),
+        next: 0,
+        mapping: String::new(),
+        runtime_checks: true,
+        task_state: None,
+    };
+    emitter
+        .task_definitions(&features, &task_frames)
+        .map_err(|_| {
+            "recursive WIT component task frames need an explicit indirection".to_owned()
+        })?;
+    Ok(emitter.output)
+}
+
+pub(super) fn collect_statements(
+    statements: &[S],
+    calls: &mut std::collections::BTreeSet<usize>,
+    features: &mut Features,
+) {
+    for statement in statements {
+        match statement {
+            S::Local(_, value) | S::Expression(value) => collect_expression(value, calls, features),
+            S::Uninitialized(_, ty) => features.observe(*ty),
+            S::Return { value, cleanup } => {
+                if let Some(value) = value {
+                    collect_expression(value, calls, features);
+                }
+                collect_statements(&cleanup.normal, calls, features);
+                collect_statements(&cleanup.error, calls, features);
+            }
+            S::If(value, yes, no) => {
+                collect_expression(value, calls, features);
+                collect_statements(yes, calls, features);
+                collect_statements(no, calls, features);
+            }
+            S::While(value, body) => {
+                collect_expression(value, calls, features);
+                collect_statements(body, calls, features);
+            }
+            S::Block(body) => collect_statements(body, calls, features),
+            S::Match(value, arms) => {
+                collect_expression(value, calls, features);
+                for arm in arms {
+                    for (_, _, ty) in &arm.bindings {
+                        features.observe(*ty);
+                    }
+                    if let Some(guard) = &arm.guard {
+                        collect_expression(guard, calls, features);
+                    }
+                    collect_statements(&arm.body, calls, features);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_expression(
+    expression: &Expression,
+    calls: &mut std::collections::BTreeSet<usize>,
+    features: &mut Features,
+) {
+    features.observe(expression.ty);
+    match &expression.kind {
+        E::Static(id) => {
+            features.statics.insert(*id);
+        }
+        E::Closure(captures) => {
+            for capture in captures {
+                collect_expression(capture, calls, features);
+            }
+        }
+        E::ClosureCall {
+            function,
+            environment,
+            arguments,
+        } => {
+            calls.insert(*function);
+            collect_expression(environment, calls, features);
+            for argument in arguments {
+                collect_expression(argument, calls, features);
+            }
+        }
+        E::OwnView {
+            data,
+            view,
+            methods,
+            release,
+        } => {
+            let table = dynamic::Table {
+                view: *view,
+                methods: methods.clone(),
+            };
+            if !features.tables.contains(&table) {
+                features.tables.push(table);
+            }
+            features.releases.insert(*release);
+            calls.insert(*release);
+            calls.extend(methods);
+            collect_expression(data, calls, features);
+        }
+        E::BorrowView(data) | E::ReleaseView(data) => collect_expression(data, calls, features),
+        E::View { data, methods } => {
+            let table = dynamic::Table {
+                view: expression.ty,
+                methods: methods.clone(),
+            };
+            if !features.tables.contains(&table) {
+                features.tables.push(table);
+            }
+            calls.extend(methods);
+            collect_expression(data, calls, features);
+        }
+        E::DynamicCall {
+            view, arguments, ..
+        } => {
+            collect_expression(view, calls, features);
+            for argument in arguments {
+                collect_expression(argument, calls, features);
+            }
+        }
+        E::FunctionPointer(id) => {
+            calls.insert(*id);
+        }
+        E::Memory(op, args) => {
+            features.text |= matches!(op, crate::memory::Operation::Text(_));
+            features.heap |= matches!(op, crate::memory::Operation::HeapAllocate { .. });
+            features.buffer_ops |= matches!(
+                op,
+                crate::memory::Operation::Resize | crate::memory::Operation::Release
+            );
+            features.memory = true;
+            for argument in args {
+                collect_expression(argument, calls, features);
+            }
+        }
+        E::String(_) => {
+            features.memory = true;
+        }
+        E::TestExpect(value, _) => {
+            features.assertions = true;
+            collect_expression(value, calls, features);
+        }
+        E::SliceIndex(base, index) => {
+            features.memory = true;
+            collect_expression(base, calls, features);
+            collect_expression(index, calls, features);
+        }
+        E::TaskCreate(id, args) | E::Call(id, args) => {
+            calls.insert(*id);
+            for arg in args {
+                collect_expression(arg, calls, features);
+            }
+        }
+        E::Cpu(_, args, _)
+        | E::Interior(_, args)
+        | E::ScopedTasks(args)
+        | E::Cancellation(_, args)
+        | E::Task(_, args)
+        | E::Numeric(_, args) => {
+            for arg in args {
+                collect_expression(arg, calls, features);
+            }
+        }
+        E::Convert(_, _, value) | E::ConvertedLiteral(_, value, _) => {
+            features.conversions = true;
+            collect_expression(value, calls, features);
+        }
+        E::Permission { value, .. }
+        | E::Await(value)
+        | E::Not(value)
+        | E::Reference(value, _)
+        | E::Discard(value)
+        | E::Unary(_, value)
+        | E::Repeat(value, _)
+        | E::Field(value, _)
+        | E::Borrow(value)
+        | E::Deref(value) => collect_expression(value, calls, features),
+        E::Binary(_, left, right) | E::Assign(left, right) => {
+            collect_expression(left, calls, features);
+            collect_expression(right, calls, features);
+        }
+        E::Index(base, index, _) => {
+            features.bounds = true;
+            features.indices = true;
+            collect_expression(base, calls, features);
+            collect_expression(index, calls, features);
+        }
+        E::Aggregate(fields) => {
+            for (_, field) in fields {
+                collect_expression(field, calls, features);
+            }
+        }
+        E::Variant(_, Some(payload)) => collect_expression(payload, calls, features),
+        E::Try(value, result, cleanup, location) => {
+            features.assertions |= location.is_some();
+            features.observe(*result);
+            collect_expression(value, calls, features);
+            collect_statements(cleanup, calls, features);
+        }
+        _ => {}
+    }
+}

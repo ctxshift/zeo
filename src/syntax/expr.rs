@@ -1,0 +1,343 @@
+use super::lexer::reserved;
+use super::parser::Parser;
+use super::{Diagnostic, Expression, ExpressionKind, GenericArgument, Result, Token};
+
+impl Parser {
+    pub(super) fn expression(&mut self, minimum: u8) -> Result<Expression> {
+        let mut left = self.prefix()?;
+        let mut compared = false;
+        loop {
+            let precedence = match self.tokens[self.index].text.as_str() {
+                "=" => 1,
+                "||" => 2,
+                "&&" => 3,
+                "==" | "!=" | "<" | "<=" | ">" | ">=" => 4,
+                "|" => 5,
+                "^" => 6,
+                "&" => 7,
+                "<<" | ">>" => 8,
+                "+" | "-" => 9,
+                "*" | "/" | "%" => 10,
+                _ => break,
+            };
+            if precedence < minimum {
+                break;
+            }
+            let token = self.take();
+            if precedence == 4 && compared {
+                return Err(Diagnostic::new(
+                    token.offset,
+                    "comparisons cannot chain; use parentheses",
+                ));
+            }
+            compared |= precedence == 4;
+            let right = self.expression(if precedence == 1 { 1 } else { precedence + 1 })?;
+            let kind = if token.text == "=" {
+                ExpressionKind::Assign(Box::new(left), Box::new(right))
+            } else {
+                ExpressionKind::Binary(Box::new(left), Box::new(right))
+            };
+            left = Expression { token, kind };
+        }
+        Ok(left)
+    }
+
+    fn prefix(&mut self) -> Result<Expression> {
+        let token = self.take();
+        let mut expression = match token.text.as_str() {
+            "closure" | "test" if self.at(".") => Expression {
+                token,
+                kind: ExpressionKind::Name,
+            },
+            "closure" => {
+                self.expect("[")?;
+                let mut captures = Vec::new();
+                while !self.at("]") {
+                    if !self.at("&") && !self.at("move") {
+                        return Err(Diagnostic::new(
+                            self.tokens[self.index].offset,
+                            "captures require explicit & or move",
+                        ));
+                    }
+                    captures.push(self.expression(0)?);
+                    if !self.at(",") {
+                        break;
+                    }
+                    self.take();
+                }
+                self.expect("]")?;
+                let mut function = self.path()?;
+                function.text = format!("$closure.{}", function.text);
+                Expression {
+                    token,
+                    kind: ExpressionKind::Call(
+                        Box::new(Expression {
+                            token: function,
+                            kind: ExpressionKind::Name,
+                        }),
+                        captures,
+                    ),
+                }
+            }
+            "dyn" => {
+                let owned = self.at("own");
+                if owned {
+                    self.take();
+                }
+                let mut interface = self.path()?;
+                interface.text = format!(
+                    "${}.{}",
+                    if owned { "owner_view" } else { "view" },
+                    interface.text
+                );
+                self.expect("(")?;
+                let value = self.expression(0)?;
+                self.expect(")")?;
+                Expression {
+                    token,
+                    kind: ExpressionKind::Call(
+                        Box::new(Expression {
+                            token: interface,
+                            kind: ExpressionKind::Name,
+                        }),
+                        vec![value],
+                    ),
+                }
+            }
+            "try" => Expression {
+                token,
+                kind: ExpressionKind::Try(Box::new(self.prefix()?)),
+            },
+            "move" => Expression {
+                token,
+                kind: ExpressionKind::Move(Box::new(self.prefix()?)),
+            },
+            "await" => Expression {
+                token,
+                kind: ExpressionKind::Await(Box::new(self.prefix()?)),
+            },
+            "&" => {
+                let mutable = self.at("mut");
+                if mutable {
+                    self.take();
+                }
+                Expression {
+                    token,
+                    kind: ExpressionKind::Borrow {
+                        inner: Box::new(self.prefix()?),
+                        mutable,
+                    },
+                }
+            }
+            "*" => Expression {
+                token,
+                kind: ExpressionKind::Deref(Box::new(self.prefix()?)),
+            },
+            "new" => {
+                let name = self.type_expr()?;
+                self.expect("{")?;
+                let mut fields = Vec::new();
+                while !self.at("}") {
+                    let field = self.name()?;
+                    self.expect(":")?;
+                    fields.push((field, self.expression(0)?));
+                    if !self.comma()? {
+                        break;
+                    }
+                }
+                let end = self.expect("}")?.end;
+                Expression {
+                    token: Token { end, ..token },
+                    kind: ExpressionKind::Record(name, fields),
+                }
+            }
+            "[" => {
+                let mut values = Vec::new();
+                while !self.at("]") {
+                    values.push(self.expression(0)?);
+                    if values.len() == 1 && self.at(";") {
+                        break;
+                    }
+                    if !self.comma()? {
+                        break;
+                    }
+                }
+                let kind = if self.at(";") {
+                    self.take();
+                    ExpressionKind::Repeat(Box::new(values.pop().unwrap()), self.length_token()?)
+                } else {
+                    ExpressionKind::Array(values)
+                };
+                let end = self.expect("]")?.end;
+                Expression {
+                    token: Token { end, ..token },
+                    kind,
+                }
+            }
+            "!" => Expression {
+                token,
+                kind: ExpressionKind::Not(Box::new(self.prefix()?)),
+            },
+            "-" if self.tokens[self.index]
+                .text
+                .starts_with(|c: char| c.is_ascii_digit()) =>
+            {
+                let number = self.take();
+                if !number.text.starts_with(|c: char| c.is_ascii_digit()) {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        "runtime negation is not supported in the bootstrap",
+                    ));
+                }
+                Expression {
+                    token: Token {
+                        text: format!("-{}", number.text),
+                        offset: token.offset,
+                        end: number.end,
+                    },
+                    kind: ExpressionKind::Literal,
+                }
+            }
+            "-" | "~" => Expression {
+                token,
+                kind: ExpressionKind::Unary(Box::new(self.prefix()?)),
+            },
+            "(" => {
+                let mut inner = if self.at(")") {
+                    Expression {
+                        token,
+                        kind: ExpressionKind::Void,
+                    }
+                } else {
+                    self.expression(0)?
+                };
+                if self.at(",") {
+                    self.take();
+                    let mut values = vec![inner];
+                    while !self.at(")") {
+                        values.push(self.expression(0)?);
+                        if !self.comma()? {
+                            break;
+                        }
+                    }
+                    inner = Expression {
+                        token: self.tokens[self.index].clone(),
+                        kind: ExpressionKind::Tuple(values),
+                    };
+                }
+                let close = self.expect(")")?;
+                if matches!(inner.kind, ExpressionKind::Void | ExpressionKind::Tuple(_)) {
+                    inner.token.end = close.end;
+                }
+                inner
+            }
+            "true" | "false" => Expression {
+                token,
+                kind: ExpressionKind::Literal,
+            },
+            text if text.starts_with('"') || text.starts_with("b\"") || text.starts_with("b'") => {
+                Expression {
+                    token,
+                    kind: ExpressionKind::Literal,
+                }
+            }
+            text if text.starts_with(|c: char| c.is_ascii_digit()) => Expression {
+                token,
+                kind: ExpressionKind::Literal,
+            },
+            text if text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && (!reserved(text) || text == "comptime") =>
+            {
+                Expression {
+                    token,
+                    kind: ExpressionKind::Name,
+                }
+            }
+            _ => return Err(Diagnostic::new(token.offset, "expected expression").end(token.end)),
+        };
+        loop {
+            if self.at(".") {
+                self.take();
+                let next = if self.tokens[self.index]
+                    .text
+                    .starts_with(|c: char| c.is_ascii_digit())
+                    || matches!(
+                        self.tokens[self.index].text.as_str(),
+                        "comptime" | "test" | "closure"
+                    ) {
+                    self.take()
+                } else {
+                    self.name()?
+                };
+                if matches!(expression.kind, ExpressionKind::Name) {
+                    expression.token.text.push('.');
+                    expression.token.text.push_str(&next.text);
+                    expression.token.end = next.end;
+                } else {
+                    for part in next.text.split('.') {
+                        let field = Token {
+                            text: part.into(),
+                            ..next.clone()
+                        };
+                        expression = Expression {
+                            token: field.clone(),
+                            kind: ExpressionKind::Field(Box::new(expression), field),
+                        };
+                    }
+                }
+            } else if self.at(":")
+                && self
+                    .tokens
+                    .get(self.index + 1)
+                    .is_some_and(|t| t.text == ":")
+            {
+                self.take();
+                self.take();
+                self.expect("<")?;
+                let mut arguments = Vec::new();
+                loop {
+                    arguments.push(if self.at("comptime") {
+                        self.take();
+                        GenericArgument::Value(self.prefix()?)
+                    } else {
+                        GenericArgument::Type(self.type_expr()?)
+                    });
+                    if self.at_angle_close() {
+                        self.expect_angle_close()?;
+                        break;
+                    }
+                    self.expect(",")?;
+                }
+                expression = Expression {
+                    token: expression.token.clone(),
+                    kind: ExpressionKind::Specialize(Box::new(expression), arguments),
+                };
+            } else if self.at("[") {
+                let mut token = self.take();
+                let index = self.expression(0)?;
+                token.end = self.expect("]")?.end;
+                expression = Expression {
+                    token,
+                    kind: ExpressionKind::Index(Box::new(expression), Box::new(index)),
+                };
+            } else if self.at("(") {
+                let mut token = self.take();
+                let mut arguments = Vec::new();
+                while !self.at(")") {
+                    arguments.push(self.expression(0)?);
+                    if !self.comma()? {
+                        break;
+                    }
+                }
+                token.end = self.expect(")")?.end;
+                expression = Expression {
+                    token,
+                    kind: ExpressionKind::Call(Box::new(expression), arguments),
+                };
+            } else {
+                break;
+            }
+        }
+        Ok(expression)
+    }
+}

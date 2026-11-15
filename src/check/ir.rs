@@ -1,0 +1,200 @@
+use crate::arithmetic::convert::Number;
+use crate::arithmetic::integer::Integer;
+use crate::syntax::{self, Diagnostic, Result, Token};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Type {
+    Bool,
+    Integer(Integer),
+    Checked(Number),
+    Float(crate::arithmetic::float::Format),
+    Void,
+    Aggregate(crate::aggregate::Key),
+}
+
+impl Type {
+    pub const I32: Self = Self::Integer(Integer {
+        signed: true,
+        bits: 32,
+        index: false,
+    });
+    pub(crate) fn parse(token: &Token, pointer_bits: u8) -> Result<Self> {
+        match token.text.as_str() {
+            "bool" => Ok(Self::Bool),
+            "f32" => Ok(Self::Float(crate::arithmetic::float::Format::F32)),
+            "f64" => Ok(Self::Float(crate::arithmetic::float::Format::F64)),
+            text if Integer::parse(text, pointer_bits).is_some() => {
+                Ok(Self::Integer(Integer::parse(text, pointer_bits).unwrap()))
+            }
+            "void" => Ok(Self::Void),
+            _ => Err(
+                Diagnostic::new(token.offset, format!("unsupported type '{}'", token.text))
+                    .end(token.end),
+            ),
+        }
+    }
+
+    pub fn name(self) -> String {
+        match self {
+            Self::Bool => "bool".into(),
+            Self::Integer(integer) => integer.name(),
+            Self::Checked(integer) => format!("checked {}", integer.name()),
+            Self::Float(format) => format.name().into(),
+            Self::Void => "void".into(),
+            Self::Aggregate(_) => "structured value".into(),
+        }
+    }
+    pub fn is_index(self) -> bool {
+        matches!(
+            self,
+            Self::Integer(Integer { index: true, .. })
+                | Self::Checked(Number::Integer(Integer { index: true, .. }))
+        )
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Program {
+    pub statics: Vec<crate::statics::Static>,
+    pub types: crate::aggregate::Types,
+    pub functions: Vec<Function>,
+    pub main: Option<usize>,
+    #[serde(skip)]
+    pub dispatch_bindings: HashMap<(usize, usize), DispatchBinding>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct DispatchBinding {
+    pub method: String,
+    pub receiver: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Function {
+    pub portable: bool,
+    pub transfer: bool,
+    pub task: Option<Type>,
+    pub boundary: Option<syntax::Boundary>,
+    pub offset: usize,
+    pub symbol: String,
+    pub file: usize,
+    pub private: bool,
+    #[serde(default)]
+    pub public: bool,
+    pub specialization: bool,
+    #[serde(default)]
+    pub generated: bool,
+    pub parameters: Vec<(usize, Type)>,
+    pub result: Type,
+    pub body: Vec<Statement>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub enum Statement {
+    Local(usize, Expression),
+    Uninitialized(usize, Type),
+    Return {
+        value: Option<Expression>,
+        cleanup: ExitCleanup,
+    },
+    If(Expression, Vec<Statement>, Vec<Statement>),
+    While(Expression, Vec<Statement>),
+    Break,
+    Continue,
+    Block(Vec<Statement>),
+    Expression(Expression),
+    Match(Expression, Vec<Arm>),
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct ExitCleanup {
+    pub normal: Vec<Statement>,
+    pub error: Vec<Statement>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Arm {
+    pub tag: Option<usize>,
+    pub bindings: Vec<(usize, usize, Type)>,
+    pub guard: Option<Expression>,
+    pub body: Vec<Statement>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Expression {
+    pub ty: Type,
+    pub kind: ExpressionKind,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub enum ExpressionKind {
+    Static(usize),
+    Cpu(crate::cpu::Operation, Vec<Expression>, usize),
+    Interior(crate::interior::Operation, Vec<Expression>),
+    Permission {
+        shared: bool,
+        ty: Type,
+        offset: usize,
+        value: Box<Expression>,
+    },
+    TaskCreate(usize, Vec<Expression>),
+    Task(crate::tasks::Operation, Vec<Expression>),
+    Cancellation(crate::cancellation::Operation, Vec<Expression>),
+    Await(Box<Expression>),
+    ScopedTasks(Vec<Expression>),
+    Yield,
+    Closure(Vec<Expression>),
+    ClosureCall {
+        function: usize,
+        environment: Box<Expression>,
+        arguments: Vec<Expression>,
+    },
+    View {
+        data: Box<Expression>,
+        methods: Vec<usize>,
+    },
+    OwnView {
+        data: Box<Expression>,
+        view: Type,
+        methods: Vec<usize>,
+        release: usize,
+    },
+    BorrowView(Box<Expression>),
+    ReleaseView(Box<Expression>),
+    DynamicCall {
+        view: Box<Expression>,
+        slot: usize,
+        arguments: Vec<Expression>,
+    },
+    FunctionPointer(usize),
+    Bool(bool),
+    Integer(String),
+    Float(u64),
+    String(Vec<u8>),
+    Comptime(Box<Expression>, usize),
+    Void,
+    Local(usize),
+    Not(Box<Expression>),
+    Unary(String, Box<Expression>),
+    Binary(String, Box<Expression>, Box<Expression>),
+    Call(usize, Vec<Expression>),
+    Numeric(String, Vec<Expression>),
+    TestExpect(Box<Expression>, String),
+    Convert(crate::arithmetic::convert::Mode, Number, Box<Expression>),
+    ConvertedLiteral(crate::arithmetic::convert::Mode, Box<Expression>, bool),
+    Assign(Box<Expression>, Box<Expression>),
+    Aggregate(Vec<(usize, Expression)>),
+    Repeat(Box<Expression>, usize),
+    Field(Box<Expression>, usize),
+    Index(Box<Expression>, Box<Expression>, usize),
+    Borrow(Box<Expression>),
+    Deref(Box<Expression>),
+    Variant(usize, Option<Box<Expression>>),
+    Try(Box<Expression>, Type, Vec<Statement>, Option<String>),
+    Discard(Box<Expression>),
+    Reference(Box<Expression>, #[serde(skip)] usize),
+    Memory(crate::memory::Operation, Vec<Expression>),
+    SliceIndex(Box<Expression>, Box<Expression>),
+}

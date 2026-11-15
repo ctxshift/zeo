@@ -1,0 +1,8 @@
+//! Nominal records and interned structural types shared by checking and C lowering.
+mod layout;
+mod resolve;
+mod shapes;
+
+pub use layout::literal_length;
+pub(crate) use resolve::{Declaration, lookup_declaration};
+pub use shapes::*;

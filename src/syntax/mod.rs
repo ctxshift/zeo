@@ -1,0 +1,500 @@
+mod ast;
+mod expr;
+mod lexer;
+mod parser;
+
+pub use ast::*;
+pub(crate) use lexer::{decode_byte_character, decode_string, is_identifier, lex};
+
+use parser::Parser;
+
+pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
+    let tokens = match lex(source) {
+        Ok(tokens) => tokens,
+        Err(error) => {
+            let (unit, _) = parse_recover(&source[..error.offset]);
+            return (unit, vec![error]);
+        }
+    };
+    let mut parser = Parser { tokens, index: 0 };
+    let mut functions = Vec::new();
+    let mut tests = Vec::new();
+    let mut constants = Vec::new();
+    let mut statics = Vec::new();
+    let mut imports = Vec::new();
+    let mut cpp_imports = Vec::new();
+    let mut c_imports = Vec::new();
+    let mut records = Vec::new();
+    let mut enumerations = Vec::new();
+    let mut interfaces = Vec::new();
+    let mut implementations = Vec::new();
+    let mut schemas = Vec::new();
+    let mut generated_records = Vec::new();
+    let mut errors = Vec::new();
+    while !parser.at("") {
+        let start = parser.index;
+        let result = (|| -> Result<()> {
+            if parser.at("cpp") {
+                cpp_imports.push(parser.cpp_import()?);
+                return Ok(());
+            }
+            if parser.at("c") {
+                c_imports.push(parser.c_import()?);
+                return Ok(());
+            }
+            if parser.at("use") {
+                parser.take();
+                let path = parser.path()?;
+                let alias = if parser.at("as") {
+                    parser.take();
+                    parser.name()?
+                } else {
+                    Token {
+                        text: path.text.rsplit('.').next().unwrap().into(),
+                        offset: parser.tokens[parser.index - 1].offset,
+                        end: path.end,
+                    }
+                };
+                parser.expect(";")?;
+                imports.push(Import { path, alias });
+                return Ok(());
+            }
+            if parser.at("test") {
+                parser.take();
+                let label = parser.take();
+                if !label.text.starts_with('"') {
+                    return Err(Diagnostic::new(label.offset, "test requires a quoted name"));
+                }
+                let name = String::from_utf8(decode_string(&label)?)
+                    .map_err(|_| Diagnostic::new(label.offset, "test name must be valid UTF-8"))?;
+                if name.is_empty() {
+                    return Err(Diagnostic::new(label.offset, "test name must not be empty"));
+                }
+                if name.chars().any(char::is_control) {
+                    return Err(Diagnostic::new(
+                        label.offset,
+                        "test name must not contain control characters",
+                    ));
+                }
+                let mut body = parser.block()?;
+                let result_token = Token {
+                    text: "Result.Ok".into(),
+                    offset: label.offset,
+                    end: label.offset,
+                };
+                body.push(Statement::Return(
+                    result_token.clone(),
+                    Some(Expression {
+                        token: result_token,
+                        kind: ExpressionKind::Name,
+                    }),
+                ));
+                tests.push(NamedTest {
+                    name,
+                    offset: label.offset,
+                    function: Function {
+                        asynchronous: false,
+                        portable: false,
+                        boundary: None,
+                        link_name: None,
+                        unsafe_call: false,
+                        name: Token {
+                            text: "main".into(),
+                            offset: label.offset,
+                            end: label.end,
+                        },
+                        visibility: Visibility::Module,
+                        parameters: Vec::new(),
+                        result: TypeExpr {
+                            token: Token {
+                                text: "Result".into(),
+                                offset: label.offset,
+                                end: label.end,
+                            },
+                            kind: TypeKind::Applied(vec![
+                                TypeExpr {
+                                    token: Token {
+                                        text: "void".into(),
+                                        offset: label.offset,
+                                        end: label.end,
+                                    },
+                                    kind: TypeKind::Name,
+                                },
+                                TypeExpr {
+                                    token: Token {
+                                        text: "i32".into(),
+                                        offset: label.offset,
+                                        end: label.end,
+                                    },
+                                    kind: TypeKind::Name,
+                                },
+                            ]),
+                        },
+                        body,
+                        lifetimes: Vec::new(),
+                        outlives: Vec::new(),
+                        generics: Vec::new(),
+                        signature_only: false,
+                        methods: Vec::new(),
+                        generator: None,
+                    },
+                });
+                return Ok(());
+            }
+            let visibility = if parser.at("pub") {
+                parser.take();
+                Visibility::Public
+            } else if parser.at("private") {
+                parser.take();
+                Visibility::Private
+            } else {
+                Visibility::Module
+            };
+            if parser.at("const") {
+                parser.take();
+                let name = parser.name()?;
+                parser.expect(":")?;
+                let ty = parser.type_expr()?;
+                parser.expect("=")?;
+                let value = parser.expression(0)?;
+                parser.expect(";")?;
+                constants.push(Constant {
+                    name,
+                    visibility,
+                    ty,
+                    value,
+                });
+                return Ok(());
+            }
+            if parser.at("static") {
+                parser.take();
+                let mutable = if parser.at("mut") {
+                    parser.take();
+                    true
+                } else {
+                    false
+                };
+                let name = parser.name()?;
+                parser.expect(":")?;
+                let result = parser.type_expr()?;
+                parser.expect("=")?;
+                let value = parser.expression(0)?;
+                parser.expect(";")?;
+                let initializer = format!("$static_{}", name.text);
+                functions.push(Function {
+                    asynchronous: false,
+                    portable: false,
+                    boundary: None,
+                    link_name: None,
+                    unsafe_call: false,
+                    name: Token {
+                        text: initializer.clone(),
+                        ..name.clone()
+                    },
+                    visibility: Visibility::Private,
+                    parameters: Vec::new(),
+                    result,
+                    body: vec![Statement::Return(name.clone(), Some(value))],
+                    lifetimes: Vec::new(),
+                    outlives: Vec::new(),
+                    generics: Vec::new(),
+                    signature_only: false,
+                    methods: Vec::new(),
+                    generator: None,
+                });
+                statics.push(Static {
+                    name,
+                    mutable,
+                    visibility,
+                    initializer,
+                });
+                return Ok(());
+            }
+            if parser.at("schema") || parser.at("comptime") {
+                let schema = parser.take().text == "schema";
+                if !schema && parser.at("fn") {
+                    functions.push(parser.function(visibility, false, true)?);
+                    return Ok(());
+                }
+                if !schema {
+                    parser.expect("struct")?;
+                }
+                let name = parser.name()?;
+                parser.expect("=")?;
+                let expression = parser.expression(0)?;
+                parser.expect(";")?;
+                let generator = Generator {
+                    name,
+                    visibility,
+                    expression,
+                };
+                if schema {
+                    schemas.push(generator);
+                } else {
+                    generated_records.push(generator);
+                }
+                return Ok(());
+            }
+            if parser.at("extern") || parser.at("export") {
+                let boundary = if parser.take().text == "extern" {
+                    Boundary::Import
+                } else {
+                    Boundary::Export
+                };
+                parser.expect("C")?;
+                let mut function =
+                    parser.function(visibility, boundary == Boundary::Import, false)?;
+                if boundary == Boundary::Import && !function.signature_only {
+                    return Err(Diagnostic::new(
+                        function.name.offset,
+                        "extern C declarations require a semicolon, without a body",
+                    ));
+                }
+                if !function.generics.is_empty() {
+                    return Err(Diagnostic::new(
+                        function.name.offset,
+                        "C boundaries cannot have generic parameters",
+                    ));
+                }
+                function.boundary = Some(boundary);
+                functions.push(function);
+                return Ok(());
+            }
+            let representation = if parser.at("repr") {
+                parser.take();
+                parser.expect("(")?;
+                parser.expect("C")?;
+                let mut representation = Representation {
+                    packed: false,
+                    alignment: None,
+                };
+                while parser.at(",") {
+                    parser.take();
+                    let option = parser.take();
+                    match option.text.as_str() {
+                        "packed" if !representation.packed => representation.packed = true,
+                        "align" if representation.alignment.is_none() => {
+                            parser.expect("(")?;
+                            let value = parser.take();
+                            let alignment: usize = value.text.parse().map_err(|_| {
+                                Diagnostic::new(
+                                    value.offset,
+                                    "alignment must be a decimal power of two",
+                                )
+                            })?;
+                            if !alignment.is_power_of_two() || alignment > 8192 {
+                                return Err(Diagnostic::new(
+                                    value.offset,
+                                    "alignment must be a power of two up to 8192",
+                                ));
+                            }
+                            representation.alignment = Some(alignment);
+                            parser.expect(")")?;
+                        }
+                        _ => {
+                            return Err(Diagnostic::new(
+                                option.offset,
+                                "unknown or duplicate C representation option",
+                            ));
+                        }
+                    }
+                }
+                parser.expect(")")?;
+                if representation.packed && representation.alignment.is_some() {
+                    return Err(Diagnostic::new(
+                        parser.tokens[parser.index - 1].offset,
+                        "packed and explicit alignment cannot be combined",
+                    ));
+                }
+                if !parser.at("struct") {
+                    return Err(Diagnostic::new(
+                        parser.tokens[parser.index].offset,
+                        "repr(C) requires a struct",
+                    ));
+                }
+                Some(representation)
+            } else {
+                None
+            };
+            let local = parser.at("local");
+            if local {
+                parser.take();
+            }
+            if parser.at("struct") || parser.at("resource") {
+                let resource = parser.at("resource");
+                if resource {
+                    parser.take();
+                    parser.expect("struct")?;
+                } else {
+                    parser.take();
+                }
+                let name = parser.name()?;
+                let (lifetimes, generics) =
+                    parser.generic_parameters_named("duplicate type parameter")?;
+                let fields = parser.fields()?;
+                records.push(Record {
+                    local,
+                    representation,
+                    name,
+                    lifetimes,
+                    generics,
+                    visibility,
+                    fields,
+                    resource,
+                });
+                return Ok(());
+            }
+            if local {
+                return Err(Diagnostic::new(
+                    parser.tokens[parser.index].offset,
+                    "local requires a struct declaration",
+                ));
+            }
+            if parser.at("enum") {
+                parser.take();
+                let name = parser.name()?;
+                let (lifetimes, generics) =
+                    parser.generic_parameters_named("duplicate type parameter")?;
+                parser.expect("{")?;
+                let mut variants = Vec::new();
+                while !parser.at("}") {
+                    let name = parser.name()?;
+                    let payload = if parser.at("(") {
+                        parser.take();
+                        let mut elements = Vec::new();
+                        while !parser.at(")") {
+                            elements.push(parser.type_expr()?);
+                            if !parser.comma()? {
+                                break;
+                            }
+                        }
+                        parser.expect(")")?;
+                        Payload::Tuple(elements)
+                    } else if parser.at("{") {
+                        Payload::Record(parser.fields()?)
+                    } else {
+                        Payload::Unit
+                    };
+                    variants.push((name, payload));
+                    if !parser.comma()? {
+                        break;
+                    }
+                }
+                parser.expect("}")?;
+                enumerations.push(Enumeration {
+                    name,
+                    lifetimes,
+                    generics,
+                    visibility,
+                    variants,
+                });
+                return Ok(());
+            }
+            if parser.at("interface") {
+                parser.take();
+                let name = parser.name()?;
+                parser.expect("{")?;
+                let mut methods = Vec::new();
+                let mut types = Vec::new();
+                let mut constants = Vec::new();
+                while !parser.at("}") {
+                    if parser.at("type") {
+                        types.push(parser.associated_type(true)?);
+                    } else if parser.at("const") {
+                        constants.push(parser.associated_constant(true)?);
+                    } else {
+                        methods.push(parser.function(Visibility::Public, true, false)?);
+                    }
+                }
+                parser.expect("}")?;
+                interfaces.push(Interface {
+                    name,
+                    visibility,
+                    methods,
+                    types,
+                    constants,
+                });
+            } else if parser.at("impl") {
+                parser.take();
+                let (lifetimes, generics) = parser.generic_parameters()?;
+                let interface = parser.path()?;
+                parser.expect("for")?;
+                let ty = parser.type_expr()?;
+                parser.expect("{")?;
+                let mut methods = Vec::new();
+                let mut types = Vec::new();
+                let mut constants = Vec::new();
+                while !parser.at("}") {
+                    if parser.at("type") {
+                        types.push(parser.associated_type(false)?);
+                    } else if parser.at("const") {
+                        constants.push(parser.associated_constant(false)?);
+                    } else {
+                        if parser.at("async") {
+                            return Err(Diagnostic::new(
+                                parser.tokens[parser.index].offset,
+                                "async interface implementations require an explicit task-storage contract and are not supported yet",
+                            ));
+                        }
+                        methods.push(parser.function(Visibility::Module, false, false)?);
+                    }
+                }
+                parser.expect("}")?;
+                implementations.push(Implementation {
+                    lifetimes,
+                    generics,
+                    interface,
+                    ty,
+                    methods,
+                    types,
+                    constants,
+                });
+            } else {
+                functions.push(parser.function(visibility, false, false)?);
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            errors.push(error);
+            if errors.len() == crate::diagnostics::LIMIT {
+                break;
+            }
+            if parser.index == start {
+                parser.take();
+            }
+            while !parser.at("")
+                && !parser.at("fn")
+                && !parser.at("test")
+                && !parser.at("pub")
+                && !parser.at("private")
+                && !parser.at("struct")
+                && !parser.at("enum")
+                && !parser.at("static")
+                && !parser.at("const")
+                && !parser.at("cpp")
+            {
+                parser.take();
+            }
+        }
+    }
+    (
+        Unit {
+            tests,
+            constants,
+            statics,
+            runtime_implementations: Vec::new(),
+            imports,
+            cpp_imports,
+            c_imports,
+            functions,
+            records,
+            enumerations,
+            interfaces,
+            implementations,
+            methods: Vec::new(),
+            schemas,
+            generated_records,
+        },
+        errors,
+    )
+}

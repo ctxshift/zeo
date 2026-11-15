@@ -1,0 +1,741 @@
+use super::*;
+
+impl Checker<'_> {
+    pub(super) fn intrinsic_name<'a>(&self, name: &'a str) -> std::borrow::Cow<'a, str> {
+        crate::intrinsics::qualified(name, &self.project.sources[self.file].imports)
+    }
+
+    pub(super) fn intrinsic_shadowed(&self, namespace: &str, token: &Token) -> bool {
+        if self.intrinsic_name(&token.text) != token.text {
+            return false;
+        }
+        self.lookup(&Token {
+            text: namespace.into(),
+            ..token.clone()
+        })
+        .is_some()
+    }
+
+    pub(super) fn reject_bare_intrinsic(&self, token: &Token) -> Result<()> {
+        let Some((namespace, _)) = token.text.split_once('.') else {
+            return Ok(());
+        };
+        if !crate::intrinsics::is_namespace(namespace)
+            || self.project.sources[self.file]
+                .imports
+                .contains_key(namespace)
+            || self
+                .lookup(&Token {
+                    text: namespace.into(),
+                    ..token.clone()
+                })
+                .is_some()
+        {
+            return Ok(());
+        }
+        let package = if self.project.sources[self.file].imports.contains_key("core") {
+            "core"
+        } else {
+            "std"
+        };
+        Err(Diagnostic::new(
+            token.offset,
+            format!(
+                "unqualified intrinsic namespace '{namespace}'; write 'use {package};' and call '{package}.{}'",
+                token.text
+            ),
+        )
+        .end(token.end)
+        .code("E0302"))
+    }
+
+    pub(super) fn intrinsic_call(
+        &mut self,
+        callee: &syntax::Expression,
+        arguments: &[syntax::Expression],
+        value_token: &Token,
+        expected: Option<Type>,
+    ) -> Result<Option<Expression>> {
+        let offset = value_token.offset;
+        let intrinsic = self.intrinsic_name(&callee.token.text);
+        if let Some(operation) = intrinsic.strip_prefix("text.")
+            && crate::aggregate::Types::builtin_generic(self.project, self.file, "text")
+            && !self.intrinsic_shadowed("text", &callee.token)
+        {
+            return Ok(Some(self.text_operation(
+                operation,
+                arguments,
+                &callee.token,
+            )?));
+        }
+        if let Some((namespace, operation)) = intrinsic.split_once('.')
+            && matches!(namespace, "atomic" | "cell")
+            && crate::aggregate::Types::builtin_generic(self.project, self.file, namespace)
+            && !self.intrinsic_shadowed(namespace, &callee.token)
+        {
+            return Ok(Some(self.interior_operation(
+                if namespace == "atomic" {
+                    crate::interior::Kind::Atomic
+                } else {
+                    crate::interior::Kind::Cell
+                },
+                operation,
+                arguments,
+                &callee.token,
+            )?));
+        }
+        if let Some(operation) = intrinsic.strip_prefix("cpu.")
+            && crate::aggregate::Types::builtin_generic(self.project, self.file, "cpu")
+            && !self.intrinsic_shadowed("cpu", &callee.token)
+        {
+            return Ok(Some(self.cpu_operation(
+                operation,
+                arguments,
+                &callee.token,
+                false,
+            )?));
+        }
+        if let Some(operation) = intrinsic.strip_prefix("thread.")
+            && crate::aggregate::Types::builtin_generic(self.project, self.file, "thread")
+            && !self.intrinsic_shadowed("thread", &callee.token)
+        {
+            return Ok(Some(self.permission(
+                operation,
+                arguments,
+                &callee.token,
+            )?));
+        }
+        if let Some(operation) = intrinsic.strip_prefix("cancel.")
+            && crate::aggregate::Types::builtin_generic(self.project, self.file, "cancel")
+            && !self.intrinsic_shadowed("cancel", &callee.token)
+        {
+            return Ok(Some(self.cancellation_operation(
+                operation,
+                arguments,
+                &callee.token,
+            )?));
+        }
+        if let Some(operation) = intrinsic.strip_prefix("task.")
+            && crate::aggregate::Types::builtin_generic(self.project, self.file, "task")
+            && !self.intrinsic_shadowed("task", &callee.token)
+        {
+            return Ok(Some(self.task_operation(
+                operation,
+                arguments,
+                &callee.token,
+                expected,
+            )?));
+        }
+        if let Some(function) = callee.token.text.strip_prefix("$closure.") {
+            return Ok(Some(self.make_closure(
+                &Token {
+                    text: function.into(),
+                    ..callee.token.clone()
+                },
+                arguments,
+            )?));
+        }
+        if intrinsic == "closure.call" {
+            return Ok(Some(self.call_closure(arguments, &callee.token)?));
+        }
+        if let Some(interface) = callee.token.text.strip_prefix("$owner_view.") {
+            return Ok(Some(self.owned_dynamic_view(
+                &Token {
+                    text: interface.into(),
+                    ..callee.token.clone()
+                },
+                arguments,
+            )?));
+        }
+        if let Some(operation) = intrinsic.strip_prefix("view.")
+            && crate::aggregate::Types::builtin_generic(self.project, self.file, "view")
+            && !self.intrinsic_shadowed("view", &callee.token)
+        {
+            return Ok(Some(self.owned_view_operation(
+                operation,
+                arguments,
+                &callee.token,
+            )?));
+        }
+        if let Some(interface) = callee.token.text.strip_prefix("$view.") {
+            return Ok(Some(self.dynamic_view(
+                &Token {
+                    text: interface.into(),
+                    ..callee.token.clone()
+                },
+                arguments,
+            )?));
+        }
+        if intrinsic == "comptime.pointer_bits" || intrinsic.starts_with("comptime.input.") {
+            if !arguments.is_empty() {
+                return Err(Diagnostic::new(
+                    offset,
+                    "comptime property expects no arguments",
+                ));
+            }
+            let text = if intrinsic == "comptime.pointer_bits" {
+                self.project.settings.pointer_bits.to_string()
+            } else {
+                let name = &intrinsic[15..];
+                self.project
+                    .settings
+                    .inputs
+                    .get(name)
+                    .ok_or_else(|| {
+                        Diagnostic::new(
+                            offset,
+                            format!(
+                                "undeclared comptime input '{name}'; declare it with --comptime-input NAME=FILE"
+                            ),
+                        )
+                    })?
+                    .trim()
+                    .to_owned()
+            };
+            return Ok(Some(self.expression_with(
+                &syntax::Expression {
+                    token: Token {
+                        text,
+                        ..value_token.clone()
+                    },
+                    kind: E::Literal,
+                },
+                expected,
+            )?));
+        }
+        if intrinsic == "comptime.eval" {
+            if arguments.len() != 1 {
+                return Err(Diagnostic::new(
+                    offset,
+                    "comptime.eval expects one expression",
+                ));
+            }
+            let inner = self.expression_with(&arguments[0], expected)?;
+            if !matches!(inner.ty, Type::Bool | Type::Integer(_)) {
+                return Err(Diagnostic::new(
+                    offset,
+                    "comptime currently returns an integer or boolean",
+                ));
+            }
+            return Ok(Some(Expression {
+                ty: inner.ty,
+                kind: ExpressionKind::Comptime(Box::new(inner), offset),
+            }));
+        }
+        if let Some(name) = intrinsic.strip_prefix("arena.")
+            && self.project.sources[self.file]
+                .imports
+                .get("arena")
+                .is_none_or(|module| module.starts_with("builtin:"))
+        {
+            return Ok(Some(self.region_operation(
+                true,
+                name,
+                arguments,
+                value_token,
+            )?));
+        }
+        if let Some(name) = intrinsic.strip_prefix("region.")
+            && self.project.sources[self.file]
+                .imports
+                .get("region")
+                .is_none_or(|module| module.starts_with("builtin:"))
+        {
+            return Ok(Some(self.region_operation(
+                false,
+                name,
+                arguments,
+                value_token,
+            )?));
+        }
+        if let Some(name) = intrinsic.strip_prefix("mem.")
+            && self.project.sources[self.file]
+                .imports
+                .get("mem")
+                .is_none_or(|module| module.starts_with("builtin:"))
+        {
+            return Ok(Some(self.memory_operation(name, arguments, value_token)?));
+        }
+        if let Some(name) = intrinsic.strip_prefix("storage.")
+            && self.project.sources[self.file]
+                .imports
+                .get("storage")
+                .is_none_or(|module| module.starts_with("builtin:"))
+        {
+            return Ok(Some(self.vector_operation(
+                name,
+                arguments,
+                value_token,
+                expected,
+            )?));
+        }
+        Ok(None)
+    }
+
+    pub(super) fn function_call(
+        &mut self,
+        callee: &syntax::Expression,
+        arguments: &[syntax::Expression],
+        offset: usize,
+        expected: Option<Type>,
+    ) -> Result<Expression> {
+        let intrinsic = self.intrinsic_name(&callee.token.text);
+        if !matches!(callee.kind, E::Name)
+            || self
+                .lookup(&Token {
+                    text: callee.token.text.split('.').next().unwrap().into(),
+                    offset: callee.token.offset,
+                    end: callee.token.end,
+                })
+                .is_some()
+        {
+            return Err(
+                Diagnostic::new(callee.token.offset, "expected a function name")
+                    .end(callee.token.end),
+            );
+        }
+        if intrinsic == "test.expect"
+            && !self.project.sources[self.file].imports.contains_key("test")
+        {
+            return self.test_expect(arguments, &callee.token);
+        }
+        if self.numeric_builtins
+            && let Some(name) = intrinsic.strip_prefix("num.")
+        {
+            return self.numeric(name, arguments, expected, &callee.token);
+        }
+        if crate::aggregate::Types::builtin_generic(self.project, self.file, "ffi")
+            && intrinsic == "ffi.callback"
+        {
+            return self.callback(arguments, &callee.token);
+        }
+        if crate::aggregate::Types::builtin_generic(self.project, self.file, "ownership")
+            && let Some(name) = intrinsic.strip_prefix("ownership.")
+        {
+            return self.ownership_operation(name, arguments, &callee.token);
+        }
+        if !self.signatures.contains_key(&callee.token.text)
+            && let Some(value) = self.variant_call(&callee.token, arguments, expected)?
+        {
+            return Ok(value);
+        }
+        let signature = self.signatures.get(&callee.token.text).ok_or_else(|| {
+            if let Some((message, file, offset, label)) = self.forbidden.get(&callee.token.text) {
+                Diagnostic::new(callee.token.offset, message.clone())
+                    .end(callee.token.end)
+                    .code("E0203")
+                    .related(self.project.sources[*file].label(*offset, label))
+            } else {
+                self.unknown(
+                    &callee.token,
+                    "function",
+                    self.signatures.keys().map(String::as_str),
+                )
+            }
+        })?;
+        if self.project.symbols.is_some() {
+            let target = self.project.source_token(signature.file, signature.offset);
+            self.project.record_symbol(
+                self.file,
+                &callee.token,
+                (signature.file, &target),
+                crate::analysis::SymbolKind::Function,
+                self.project.function_detail(
+                    signature.file,
+                    signature.offset,
+                    &signature
+                        .parameters
+                        .iter()
+                        .map(|ty| self.types.name(*ty))
+                        .collect::<Vec<_>>(),
+                    &self.types.name(signature.result),
+                ),
+            );
+        }
+        if (signature.boundary == Some(syntax::Boundary::Import) || signature.unsafe_call)
+            && self.unsafe_depth == 0
+        {
+            return Err(Diagnostic::new(
+                callee.token.offset,
+                "foreign calls require an unsafe block and a reviewed C safety contract",
+            ));
+        }
+        if arguments.len() != signature.parameters.len() {
+            return Err(Diagnostic::new(
+                offset,
+                format!(
+                    "expected {} arguments, found {}",
+                    signature.parameters.len(),
+                    arguments.len()
+                ),
+            )
+            .code("E0302")
+            .related(
+                self.project.sources[signature.file]
+                    .label(signature.offset, "function declared here"),
+            ));
+        }
+        let mut checked = Vec::new();
+        for (index, (argument, &ty)) in arguments.iter().zip(&signature.parameters).enumerate() {
+            let value = self.expression_with(argument, Some(ty))?;
+            self.require(value.ty, ty, argument.span()).map_err(|e| {
+                e.related(self.project.sources[signature.file].label(
+                    signature.parameter_offsets[index],
+                    "parameter type declared here",
+                ))
+            })?;
+            checked.push(value);
+        }
+        if let Some(task) = signature.task {
+            return self.task_value(task, signature.id, checked);
+        }
+        Ok(Expression {
+            ty: signature.result,
+            kind: ExpressionKind::Call(signature.id, checked),
+        })
+    }
+
+    pub(super) fn variant_call(
+        &mut self,
+        name: &Token,
+        args: &[syntax::Expression],
+        expected: Option<Type>,
+    ) -> Result<Option<Expression>> {
+        let inferred = if name.text == "Option.Some"
+            && expected.is_none()
+            && args.len() == 1
+            && crate::aggregate::Types::builtin_generic(self.project, self.file, "Option")
+        {
+            let value = self.expression(&args[0])?;
+            let ty = self.types.optional(value.ty, name)?;
+            Some((ty, value))
+        } else {
+            None
+        };
+        let Some((ty, tag, variant)) = self.types.variant(
+            self.project,
+            self.file,
+            name,
+            expected.or(inferred.as_ref().map(|(ty, _)| *ty)),
+        )?
+        else {
+            return Ok(None);
+        };
+        let payload = if let Some(payload) = variant.payload {
+            let Type::Aggregate(key) = payload else {
+                unreachable!()
+            };
+            let crate::aggregate::Shape::Tuple(types) = self.types.get(key) else {
+                return Err(Diagnostic::new(
+                    name.offset,
+                    "named variant payload requires new Type.Variant { fields }",
+                ));
+            };
+            let types = types.clone();
+            if args.len() != types.len() {
+                return Err(Diagnostic::new(
+                    name.offset,
+                    "wrong number of variant payload arguments",
+                ));
+            }
+            let mut values = Vec::new();
+            if let Some((_, value)) = inferred {
+                values.push((0, value));
+            } else {
+                for (index, (value, ty)) in args.iter().zip(types).enumerate() {
+                    let checked = self.expression_with(value, Some(ty))?;
+                    self.require(checked.ty, ty, value.span())?;
+                    values.push((index, checked));
+                }
+            }
+            Some(Box::new(self.reference_value(Expression {
+                ty: payload,
+                kind: ExpressionKind::Aggregate(values),
+            })?))
+        } else {
+            if !args.is_empty() {
+                return Err(Diagnostic::new(
+                    name.offset,
+                    "unit variant does not take payload arguments",
+                ));
+            }
+            None
+        };
+        Ok(Some(Expression {
+            ty,
+            kind: ExpressionKind::Variant(tag, payload),
+        }))
+    }
+
+    pub(super) fn test_expect(
+        &mut self,
+        arguments: &[syntax::Expression],
+        token: &Token,
+    ) -> Result<Expression> {
+        if arguments.len() != 1 {
+            return Err(Diagnostic::new(
+                token.offset,
+                format!("expected 1 argument, found {}", arguments.len()),
+            ));
+        }
+        let condition = self.condition(&arguments[0])?;
+        let label = self.project.sources[self.file].label(token.offset, "assertion failed");
+        Ok(Expression {
+            ty: Type::Void,
+            kind: ExpressionKind::TestExpect(
+                Box::new(condition),
+                format!("{}:{}:{}", label.path, label.line, label.column),
+            ),
+        })
+    }
+
+    pub(super) fn numeric(
+        &mut self,
+        name: &str,
+        args: &[syntax::Expression],
+        expected: Option<Type>,
+        token: &Token,
+    ) -> Result<Expression> {
+        let invalid = |message: &str| {
+            Diagnostic::new(token.offset, message)
+                .end(token.end)
+                .code("E0302")
+        };
+        if name == "to_bits" {
+            if args.len() != 1 {
+                return Err(invalid("to_bits expects one floating value"));
+            }
+            let value = self.expression(&args[0])?;
+            let Type::Float(format) = value.ty else {
+                return Err(invalid("to_bits requires f32 or f64"));
+            };
+            return Ok(Expression {
+                ty: Type::Integer(Integer {
+                    signed: false,
+                    bits: format.bits(),
+                    index: false,
+                }),
+                kind: ExpressionKind::Numeric(name.into(), vec![value]),
+            });
+        }
+        if name == "from_bits" {
+            if args.len() != 2 || !matches!(args[0].kind, E::Name) {
+                return Err(invalid(
+                    "from_bits expects f32 or f64 and its unsigned bits",
+                ));
+            }
+            let Type::Float(format) =
+                Type::parse(&args[0].token, self.project.settings.pointer_bits)?
+            else {
+                return Err(invalid("from_bits destination must be f32 or f64"));
+            };
+            let bits = Type::Integer(Integer {
+                signed: false,
+                bits: format.bits(),
+                index: false,
+            });
+            let value = self.expression_with(&args[1], Some(bits))?;
+            self.require(value.ty, bits, args[1].span())?;
+            return Ok(Expression {
+                ty: Type::Float(format),
+                kind: ExpressionKind::Numeric(name.into(), vec![value]),
+            });
+        }
+        if let Some(mut mode) = Mode::parse(name) {
+            let arity = if name == "round" { 3 } else { 2 };
+            if args.len() != arity {
+                return Err(invalid(
+                    "conversion expects a destination type, a value, and an explicit mode for round",
+                ));
+            }
+            if !matches!(args[0].kind, E::Name) {
+                return Err(invalid("conversion destination must be a numeric type"));
+            }
+            let target = Number::from_type(Type::parse(
+                &args[0].token,
+                self.project.settings.pointer_bits,
+            )?)
+            .ok_or_else(|| invalid("numeric conversion destination required"))?;
+            if name == "round" {
+                if !matches!(args[2].kind, E::Name) {
+                    return Err(invalid("explicit rounding mode required"));
+                }
+                self.reject_bare_intrinsic(&args[2].token)?;
+                mode = Mode::Round(
+                    Rounding::parse(&self.intrinsic_name(&args[2].token.text))
+                        .ok_or_else(|| invalid("unknown rounding mode"))?,
+                );
+            }
+            if let Some(spelling) = literal_spelling(&args[1]) {
+                let (value, error) = crate::arithmetic::number_literal::convert(
+                    &spelling, target, mode,
+                )
+                .map_err(|message| {
+                    Diagnostic::new(args[1].token.offset, message).end(args[1].token.end)
+                })?;
+                return Ok(Expression {
+                    ty: if mode.checked() {
+                        Type::Checked(target)
+                    } else {
+                        target.ty()
+                    },
+                    kind: ExpressionKind::ConvertedLiteral(mode, Box::new(value), error),
+                });
+            }
+            let value = self.expression(&args[1])?;
+            let source = Number::from_type(value.ty)
+                .ok_or_else(|| invalid("numeric conversion source required"))?;
+            if mode == Mode::Truncate
+                && (!matches!(source, Number::Integer(_)) || !matches!(target, Number::Integer(_)))
+            {
+                return Err(invalid("truncate requires integer source and destination"));
+            }
+            return Ok(Expression {
+                ty: if mode.checked() {
+                    Type::Checked(target)
+                } else {
+                    target.ty()
+                },
+                kind: ExpressionKind::Convert(mode, target, Box::new(value)),
+            });
+        }
+        if matches!(name, "fma" | "is_nan" | "is_inf" | "signbit") {
+            let arity = if name == "fma" { 3 } else { 1 };
+            if args.len() != arity {
+                return Err(invalid(&format!(
+                    "expected {arity} arguments, found {}",
+                    args.len()
+                )));
+            }
+            let context = args
+                .iter()
+                .find_map(|arg| self.hint(arg))
+                .or(expected.filter(|ty| matches!(ty, Type::Float(_))))
+                .unwrap_or(Type::Float(crate::arithmetic::float::Format::F64));
+            let Type::Float(_) = context else {
+                return Err(invalid("floating operands required"));
+            };
+            let mut checked = Vec::new();
+            for arg in args {
+                let value = self.expression_with(arg, Some(context))?;
+                self.require(value.ty, context, arg.span())?;
+                checked.push(value);
+            }
+            return Ok(Expression {
+                ty: if name == "fma" { context } else { Type::Bool },
+                kind: ExpressionKind::Numeric(name.into(), checked),
+            });
+        }
+        let arity = if name == "is_ok" || name.ends_with("_neg") {
+            1
+        } else {
+            2
+        };
+        let operation = name.split_once('_');
+        if !matches!(name, "is_ok" | "value_or")
+            && !operation.is_some_and(|(mode, op)| {
+                matches!(mode, "checked" | "wrapping" | "saturating")
+                    && matches!(
+                        op,
+                        "add" | "sub" | "mul" | "div" | "rem" | "neg" | "shl" | "shr"
+                    )
+            })
+        {
+            return Err(invalid("unknown numeric primitive"));
+        }
+        if args.len() != arity {
+            return Err(invalid(&format!(
+                "expected {arity} arguments, found {}",
+                args.len()
+            )));
+        }
+        if matches!(name, "is_ok" | "value_or") {
+            let context = if name == "value_or" {
+                self.hint(&args[1])
+                    .or(expected)
+                    .and_then(Number::from_type)
+                    .map(Type::Checked)
+            } else {
+                None
+            };
+            let value = self.expression_with(&args[0], context)?;
+            let Type::Checked(number) = value.ty else {
+                return Err(invalid("expected a checked numeric result"));
+            };
+            let mut checked = vec![value];
+            let ty = if name == "is_ok" {
+                Type::Bool
+            } else {
+                let fallback = self.expression_with(&args[1], Some(number.ty()))?;
+                self.require(fallback.ty, number.ty(), args[1].span())?;
+                checked.push(fallback);
+                number.ty()
+            };
+            return Ok(Expression {
+                ty,
+                kind: ExpressionKind::Numeric(name.into(), checked),
+            });
+        }
+        let shift = name.ends_with("_shl") || name.ends_with("_shr");
+        let context = self
+            .hint(&args[0])
+            .or_else(|| {
+                if shift {
+                    None
+                } else {
+                    args.get(1).and_then(|arg| self.hint(arg))
+                }
+            })
+            .or(expected.map(|ty| match ty {
+                Type::Checked(number) => number.ty(),
+                ty => ty,
+            }));
+        let first = self.expression_with(&args[0], context)?;
+        let Type::Integer(integer) = first.ty else {
+            return Err(invalid("integer operands required"));
+        };
+        let mut checked = vec![first];
+        if let Some(arg) = args.get(1) {
+            let second = self.expression_with(
+                arg,
+                if shift {
+                    None
+                } else {
+                    Some(Type::Integer(integer))
+                },
+            )?;
+            if !matches!(second.ty, Type::Integer(_)) {
+                return Err(invalid("integer operands required"));
+            }
+            if !shift {
+                self.require(second.ty, Type::Integer(integer), arg.span())?;
+            }
+            checked.push(second);
+        }
+        Ok(Expression {
+            ty: if name.starts_with("checked_") {
+                Type::Checked(Number::Integer(integer))
+            } else {
+                Type::Integer(integer)
+            },
+            kind: ExpressionKind::Numeric(name.into(), checked),
+        })
+    }
+}
+
+fn literal_spelling(value: &syntax::Expression) -> Option<String> {
+    match &value.kind {
+        E::Literal if value.token.text.starts_with(|c: char| c.is_ascii_digit()) => {
+            Some(value.token.text.clone())
+        }
+        E::Unary(inner) if value.token.text == "-" => {
+            let spelling = literal_spelling(inner)?;
+            Some(
+                spelling
+                    .strip_prefix('-')
+                    .map_or_else(|| format!("-{spelling}"), str::to_owned),
+            )
+        }
+        _ => None,
+    }
+}
