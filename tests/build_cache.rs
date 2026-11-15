@@ -1,5 +1,4 @@
 mod common;
-mod support;
 use common::Workspace;
 use std::path::Path;
 use std::process::Command;
@@ -19,7 +18,7 @@ fn imported_constant_lengths_invalidate_cached_builds() {
         String::from_utf8_lossy(&build.stderr)
     );
     assert_eq!(workspace.run_exe().code(), Some(42));
-    support::write(&constant, "pub const SIZE: usize = 3;").unwrap();
+    common::write_source(&constant, "pub const SIZE: usize = 3;").unwrap();
     let build = workspace.build_program(&workspace.0.join("app"));
     assert!(
         build.status.success(),
@@ -27,7 +26,7 @@ fn imported_constant_lengths_invalidate_cached_builds() {
         String::from_utf8_lossy(&build.stderr)
     );
     assert_eq!(workspace.run_exe().code(), Some(43));
-    support::write(constant, "private const SIZE: usize = 3;").unwrap();
+    common::write_source(constant, "private const SIZE: usize = 3;").unwrap();
     let build = workspace.build_program(&workspace.0.join("app"));
     assert!(!build.status.success());
     assert!(String::from_utf8_lossy(&build.stderr).contains("compile-time constant"));
@@ -103,7 +102,7 @@ fn reuses_objects_across_restart_and_rejects_stale_artifacts() {
     assert_eq!(workspace.run_exe().code(), Some(43));
     for invalid in ["{", "{\"digest\":\"incorrect\",\"program\":\"{}\"}"] {
         for entry in std::fs::read_dir(cache.join("checked")).unwrap() {
-            support::write(entry.unwrap().path(), invalid).unwrap();
+            common::write_source(entry.unwrap().path(), invalid).unwrap();
         }
         let repaired = build(&cache);
         assert!(repaired.contains("check: checked"), "{repaired}");
@@ -117,7 +116,7 @@ fn reuses_objects_across_restart_and_rejects_stale_artifacts() {
                 if missing {
                     std::fs::remove_file(path).unwrap();
                 } else {
-                    support::write(path, "incorrect").unwrap();
+                    common::write_source(path, "incorrect").unwrap();
                 }
             }
         }
@@ -131,7 +130,7 @@ fn reuses_objects_across_restart_and_rejects_stale_artifacts() {
     for entry in std::fs::read_dir(cache.join("objects")).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().is_some_and(|e| e == "obj") {
-            support::write(path, "corrupt").unwrap();
+            common::write_source(path, "corrupt").unwrap();
         }
     }
     let repaired = build(&cache);
@@ -282,7 +281,7 @@ fn source_manifest_skips_parsing_and_invalidates_exact_inputs() {
         String::from("{\"schema\":\"unknown\",\"digest\":\"x\",\"payload\":\"{}\"}"),
         String::from("{\"schema\":\"zeo-source-manifest-v1\"}"),
     ] {
-        support::write(&app_manifest, invalid).unwrap();
+        common::write_source(&app_manifest, invalid).unwrap();
         let rebuilt = emit("app", &[]);
         assert_eq!(count(&rebuilt, "source_manifest_misses"), 1);
         assert_eq!(count(&rebuilt, "checker_invocations"), 1);
@@ -294,7 +293,7 @@ fn source_manifest_skips_parsing_and_invalidates_exact_inputs() {
     assert_eq!(count(&artifact, "source_manifest_misses"), 1);
 
     for entry in std::fs::read_dir(cache.join("checked")).unwrap() {
-        support::write(
+        common::write_source(
             entry.unwrap().path(),
             "{\"schema\":\"zeo-checked-artifact-v1\"}",
         )
@@ -727,7 +726,7 @@ fn invalidates_objects_when_an_observed_c_header_changes() {
     build();
     assert_eq!(workspace.run_exe().code(), Some(42));
     // A same-size header edit with its timestamp restored must invalidate objects.
-    support::write(&header, header_text.replace("? 42 :", "? 41 :")).unwrap();
+    common::write_source(&header, header_text.replace("? 42 :", "? 41 :")).unwrap();
     std::fs::File::options()
         .write(true)
         .open(&header)

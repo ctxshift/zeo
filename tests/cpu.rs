@@ -1,5 +1,4 @@
 mod common;
-mod support;
 use common::Workspace;
 use std::process::Command;
 #[test]
@@ -91,7 +90,7 @@ fn failed_worker_admission_returns_the_original_owning_task() {
     let path = work.0.join("output.c");
     let c = std::fs::read_to_string(&path).unwrap();
     assert!(c.contains("if (zeo_worker_start("));
-    support::write(
+    common::write_source(
         &path,
         c.replace("if (zeo_worker_start(", "if (false && zeo_worker_start("),
     )

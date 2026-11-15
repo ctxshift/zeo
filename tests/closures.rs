@@ -1,5 +1,4 @@
 mod common;
-mod support;
 use common::Workspace;
 #[test]
 fn executes_explicit_shared_exclusive_and_owned_captures() {
@@ -103,7 +102,7 @@ fn closes_owned_captures_on_success_and_error_exits() {
 fn resolves_closure_types_across_modules_and_rejects_recursive_signatures() {
     let work = Workspace::new("zeo-closures");
     std::fs::create_dir(work.0.join("api")).unwrap();
-    support::write(work.0.join("api/api.zeo"), "pub fn add(x:&i32,y:i32)->i32{return *x+y;} private fn hidden(x:&i32,y:i32)->i32{return *x+y;} pub fn private_body<'a>(x:&'a i32)->Closure<'a,hidden,1>{return closure [move x] hidden;} pub fn make<'a>(x:&'a i32)->Closure<'a,add,1>{return closure [move x] add;}").unwrap();
+    common::write_source(work.0.join("api/api.zeo"), "pub fn add(x:&i32,y:i32)->i32{return *x+y;} private fn hidden(x:&i32,y:i32)->i32{return *x+y;} pub fn private_body<'a>(x:&'a i32)->Closure<'a,hidden,1>{return closure [move x] hidden;} pub fn make<'a>(x:&'a i32)->Closure<'a,add,1>{return closure [move x] add;}").unwrap();
     work.run_program("use api; fn main()->i32{const x=40; const c:Closure<api.add,1> =api.make(&x); if std.closure.call(c,2)!=42{return 1;} const opaque=api.private_body(&x); return std.closure.call(opaque,2);}");
     let output = work.program_command(
         "fn recurse(c:Closure<recurse,1>)->i32{return 42;} fn main()->i32{return 42;}",

@@ -1,0 +1,543 @@
+use crate::common::{self, Workspace};
+use crate::{InteropExt, success};
+use std::path::Path;
+use std::process::Command;
+
+#[test]
+fn builds_transitive_native_c_sources_from_manifests() {
+    let work = Workspace::new("zeo-interop");
+    let app = work.0.join("app");
+    let native = work.0.join("native");
+    std::fs::create_dir_all(app.join("src/app")).unwrap();
+    std::fs::create_dir_all(native.join("src/native")).unwrap();
+    common::write_source(
+        app.join("package.toml"),
+        "manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[dependencies]\nnative = { path = '../native' }\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n[targets.test_native]\nkind = 'executable'\nroot-module = 'tests.native'\n",
+    ).unwrap();
+    common::write_source(
+        native.join("package.toml"),
+        "manifest-version = 1\nnative-sources = ['src/native/answer.c']\n[package]\nname = 'native'\nversion = '0.1.0'\nsource-root = 'src'\n",
+    ).unwrap();
+    common::write_source(
+        app.join("src/app/main.zeo"),
+        "extern C fn answer() -> i32; fn main() -> i32 { unsafe { return answer(); } }",
+    )
+    .unwrap();
+    std::fs::create_dir_all(app.join("src/tests/native")).unwrap();
+    common::write_source(app.join("src/tests/native/main.zeo"), "extern C fn answer() -> i32; fn main() -> i32 { unsafe { if answer() == 42 { return 0; } return 1; } }").unwrap();
+    common::write_source(native.join("src/native/answer.h"), "#define ANSWER 42\n").unwrap();
+    common::write_source(
+        native.join("src/native/answer.c"),
+        "#include \"answer.h\"\nint answer(void) { return ANSWER; }\n",
+    )
+    .unwrap();
+    let manifest = app.join("package.toml");
+    success(
+        &common::zeo_bin()
+            .arg("lock")
+            .arg(&manifest)
+            .output()
+            .unwrap(),
+    );
+    let output = work
+        .0
+        .join(format!("program{}", std::env::consts::EXE_SUFFIX));
+    let build = || {
+        common::zeo_bin()
+            .arg("build")
+            .arg(&manifest)
+            .arg("-o")
+            .arg(&output)
+            .args(["--target", "app", "--locked", "--explain"])
+            .output()
+            .unwrap()
+    };
+    success(&build());
+    assert_eq!(Command::new(&output).status().unwrap().code(), Some(42));
+    let warm = build();
+    success(&warm);
+    if cfg!(windows) {
+        assert!(
+            String::from_utf8_lossy(&warm.stderr).contains("link: reused"),
+            "{}",
+            String::from_utf8_lossy(&warm.stderr)
+        );
+    }
+    success(
+        &common::zeo_bin()
+            .arg("test")
+            .arg(&manifest)
+            .args(["--target", "test_native", "--locked"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        common::zeo_bin()
+            .arg("run")
+            .arg(&manifest)
+            .args(["--target", "app", "--locked"])
+            .status()
+            .unwrap()
+            .code(),
+        Some(42)
+    );
+    common::write_source(native.join("src/native/answer.h"), "#define ANSWER 43\n").unwrap();
+    success(&build());
+    assert_eq!(Command::new(&output).status().unwrap().code(), Some(43));
+}
+
+#[test]
+fn selects_and_verifies_published_host_native_assets() {
+    let work = Workspace::new("zeo-interop");
+    let app = work.0.join("app");
+    let store = work.0.join("store");
+    let native = store.join("team/native/0.1.0");
+    std::fs::create_dir_all(app.join("src/app")).unwrap();
+    std::fs::create_dir_all(native.join("src/native")).unwrap();
+    let host = if cfg!(windows) {
+        "windows-x64"
+    } else {
+        "linux-x64"
+    };
+    let extension = if cfg!(windows) { "obj" } else { "o" };
+    let source = native.join("src/native/answer.c");
+    let object = native.join(format!("src/native/answer.{extension}"));
+    common::write_source(&source, "int answer(void) { return 42; }\n").unwrap();
+    let compiler =
+        std::env::var_os("CC").unwrap_or_else(|| if cfg!(windows) { "cl" } else { "cc" }.into());
+    let mut compile = Command::new(compiler);
+    if cfg!(windows) {
+        compile
+            .args(["/nologo", "/std:c11", "/c"])
+            .arg(&source)
+            .arg(format!("/Fo{}", object.display()));
+    } else {
+        compile
+            .args(["-std=c11", "-c"])
+            .arg(&source)
+            .arg("-o")
+            .arg(&object);
+    }
+    success(&compile.output().unwrap());
+    common::write_source(
+        native.join("package.toml"),
+        format!("manifest-version = 1\n[native-assets.{host}]\nlink-inputs = ['src/native/answer.{extension}']\n[package]\nname = 'native'\nversion = '0.1.0'\nsource-root = 'src'\n"),
+    ).unwrap();
+    common::write_source(
+        app.join("package.toml"),
+        "manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[dependencies]\nnative = { registry = 'team', package = 'native', version = '0.1.0' }\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n",
+    ).unwrap();
+    common::write_source(
+        app.join("src/app/main.zeo"),
+        "extern C fn answer() -> i32; fn main() -> i32 { unsafe { return answer(); } }",
+    )
+    .unwrap();
+    let manifest = app.join("package.toml");
+    success(
+        &common::zeo_bin()
+            .arg("lock")
+            .arg(&manifest)
+            .arg("--package-cache")
+            .arg(&store)
+            .output()
+            .unwrap(),
+    );
+    let output = work
+        .0
+        .join(format!("program{}", std::env::consts::EXE_SUFFIX));
+    let build = || {
+        common::zeo_bin()
+            .arg("build")
+            .arg(&manifest)
+            .arg("-o")
+            .arg(&output)
+            .args(["--target", "app", "--locked"])
+            .arg("--package-cache")
+            .arg(&store)
+            .output()
+            .unwrap()
+    };
+    success(&build());
+    assert_eq!(Command::new(&output).status().unwrap().code(), Some(42));
+    common::write_source(&object, b"damaged").unwrap();
+    let invalid = build();
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("integrity"));
+}
+
+#[test]
+#[cfg(windows)]
+fn reuses_validated_msvc_image_and_relinks_changed_native_input() {
+    let compiler = std::env::var_os("CC").unwrap_or_else(|| "cl".into());
+    if Path::new(&compiler)
+        .file_stem()
+        .is_none_or(|name| !name.eq_ignore_ascii_case("cl"))
+    {
+        return;
+    }
+    let work = Workspace::new("zeo-interop");
+    let source = work.0.join("main.zeo");
+    common::write_source(&source, "fn main() -> i32 { return 42; }\n").unwrap();
+    let c = work.0.join("extra.c");
+    let object = work.0.join("extra.obj");
+    let output = work.0.join("app.exe");
+    let compile = |value| {
+        common::write_source(&c, format!("int extra(void) {{ return {value}; }}\n")).unwrap();
+        success(
+            &Command::new(&compiler)
+                .args(["/nologo", "/c"])
+                .arg(&c)
+                .arg(format!("/Fo{}", object.display()))
+                .output()
+                .unwrap(),
+        );
+    };
+    let build = || {
+        let result = work.build(&source, &output, "executable", &[&object]);
+        success(&result);
+        String::from_utf8(result.stderr).unwrap()
+    };
+    compile(1);
+    assert!(build().contains("link: linked"));
+    let warm = build();
+    assert!(warm.contains("link: reused"), "{warm}");
+    compile(2);
+    let changed = build();
+    assert!(changed.contains("link: linked"), "{changed}");
+    let warm = build();
+    assert!(warm.contains("link: reused"), "{warm}");
+}
+
+#[test]
+#[cfg(windows)]
+fn relinks_when_an_implicit_msvc_library_changes() {
+    let compiler = std::env::var_os("CC").unwrap_or_else(|| "cl".into());
+    if Path::new(&compiler)
+        .file_stem()
+        .is_none_or(|name| !name.eq_ignore_ascii_case("cl"))
+    {
+        return;
+    }
+    let work = Workspace::new("zeo-interop");
+    let source = work.0.join("main.zeo");
+    common::write_source(&source, "fn main() -> i32 { return 42; }\n").unwrap();
+    let caller = work.0.join("caller.c");
+    let caller_object = work.0.join("caller.obj");
+    common::write_source(
+        &caller,
+        "#pragma comment(lib, \"external.lib\")\nextern int external(void); int call_external(void) { return external(); }\n",
+    )
+    .unwrap();
+    success(
+        &Command::new(&compiler)
+            .args(["/nologo", "/c"])
+            .arg(&caller)
+            .arg(format!("/Fo{}", caller_object.display()))
+            .output()
+            .unwrap(),
+    );
+    let library_source = work.0.join("external.c");
+    let library_object = work.0.join("external.obj");
+    let library = work.0.join("external.lib");
+    let write_library = |value| {
+        common::write_source(
+            &library_source,
+            format!("int external(void) {{ return {value}; }}\n"),
+        )
+        .unwrap();
+        success(
+            &Command::new(&compiler)
+                .args(["/nologo", "/c"])
+                .arg(&library_source)
+                .arg(format!("/Fo{}", library_object.display()))
+                .output()
+                .unwrap(),
+        );
+        let archiver = Path::new(&compiler).with_file_name("lib.exe");
+        success(
+            &Command::new(archiver)
+                .arg("/NOLOGO")
+                .arg(format!("/OUT:{}", library.display()))
+                .arg(&library_object)
+                .output()
+                .unwrap(),
+        );
+    };
+    let output = work.0.join("app.exe");
+    let library_path = std::env::join_paths(std::iter::once(work.0.clone()).chain(
+        std::env::split_paths(&std::env::var_os("LIB").unwrap_or_default()),
+    ))
+    .unwrap();
+    let build = || {
+        let result = common::zeo_bin()
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(&output)
+            .arg("--link-input")
+            .arg(&caller_object)
+            .arg("--explain")
+            .env("LIB", &library_path)
+            .output()
+            .unwrap();
+        success(&result);
+        String::from_utf8(result.stderr).unwrap()
+    };
+    write_library(1);
+    assert!(build().contains("link: linked"));
+    let warm = build();
+    assert!(warm.contains("link: reused"), "{warm}");
+    write_library(2);
+    let changed = build();
+    assert!(changed.contains("link: linked"), "{changed}");
+    let warm = build();
+    assert!(warm.contains("link: reused"), "{warm}");
+}
+
+#[test]
+fn builds_static_and_shared_libraries_with_explicit_exports() {
+    let work = Workspace::new("zeo-interop");
+    let source = work.0.join("library.zeo");
+    common::write_source(
+        &source,
+        r#"
+fn identity<T>(value: T) -> T { return move value; }
+export C fn answer_a() -> i32 { return identity::<i32>(20); }
+export C fn answer_b() -> i32 { return identity::<i32>(22); }
+"#,
+    )
+    .unwrap();
+    let c = work.0.join("consumer.c");
+    common::write_source(&c, "#include <stdint.h>\nint32_t answer_a(void); int32_t answer_b(void);\nint main(void) { return answer_a() + answer_b(); }\n").unwrap();
+    for (kind, extension) in [
+        ("static-library", if cfg!(windows) { "lib" } else { "a" }),
+        ("shared-library", if cfg!(windows) { "dll" } else { "so" }),
+    ] {
+        let library = work.0.join(format!("answers.{extension}"));
+        for _ in 0..2 {
+            let output = work.build(&source, &library, kind, &[]);
+            success(&output);
+            let log = String::from_utf8_lossy(&output.stdout).to_string()
+                + &String::from_utf8_lossy(&output.stderr);
+            assert_eq!(
+                log.lines()
+                    .filter(|line| line.starts_with("specialization "))
+                    .count(),
+                1,
+                "{log}"
+            );
+        }
+        let link_library = if cfg!(windows) && kind == "shared-library" {
+            library.with_extension("lib")
+        } else {
+            library.clone()
+        };
+        assert!(link_library.is_file());
+        let consumer = work.native(&[&c, &link_library], false);
+        assert_eq!(Command::new(consumer).status().unwrap().code(), Some(42));
+        let shipping = common::zeo_bin()
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(&library)
+            .args(["--kind", kind, "--profile", "shipping"])
+            .output()
+            .unwrap();
+        success(&shipping);
+        let consumer = work.native(&[&c, &link_library], true);
+        assert_eq!(Command::new(consumer).status().unwrap().code(), Some(42));
+        if kind == "static-library" {
+            let zeo = work.0.join("consumer.zeo");
+            common::write_source(&zeo, "extern C fn answer_a() -> i32; extern C fn answer_b() -> i32; fn main() -> i32 { unsafe { return answer_a() + answer_b(); } }").unwrap();
+            let executable = work
+                .0
+                .join(format!("zeo-consumer{}", std::env::consts::EXE_SUFFIX));
+            success(&work.build(&zeo, &executable, "executable", &[&library]));
+            assert_eq!(Command::new(&executable).status().unwrap().code(), Some(42));
+            common::write_source(&source, "export C fn answer_a() -> i32 { return 21; } export C fn answer_b() -> i32 { return 22; }").unwrap();
+            success(&work.build(&source, &library, kind, &[]));
+            success(&work.build(&zeo, &executable, "executable", &[&library]));
+            assert_eq!(Command::new(executable).status().unwrap().code(), Some(43));
+            common::write_source(&source, "fn identity<T>(value: T) -> T { return move value; } export C fn answer_a() -> i32 { return identity::<i32>(20); } export C fn answer_b() -> i32 { return identity::<i32>(22); }").unwrap();
+        }
+    }
+}
+
+#[test]
+fn translates_cpp_exceptions_inside_a_native_wrapper() {
+    let work = Workspace::new("zeo-interop");
+    let cpp = work.0.join("wrapper.cpp");
+    common::write_source(
+        &cpp,
+        r#"
+#include <stdint.h>
+struct Outcome { bool ok; int32_t value; };
+extern "C" Outcome cpp_calculate(int32_t value) noexcept {
+    try { if (value < 0) throw value; return Outcome{true, value}; }
+    catch (...) { return Outcome{false, 0}; }
+}
+"#,
+    )
+    .unwrap();
+    let compiler =
+        std::env::var_os("CXX").unwrap_or_else(|| if cfg!(windows) { "cl" } else { "c++" }.into());
+    let object = work.0.join(if cfg!(windows) {
+        "wrapper.obj"
+    } else {
+        "wrapper.o"
+    });
+    let mut compile = Command::new(&compiler);
+    compile.current_dir(&work.0);
+    if cfg!(windows) {
+        compile
+            .args(["/nologo", "/EHsc", "/TP", "/c"])
+            .arg(format!("/Fo{}", object.display()));
+    } else {
+        compile.args(["-std=c++11", "-c"]).arg("-o").arg(&object);
+    }
+    success(&compile.arg(&cpp).output().unwrap());
+    let source = work.0.join("wrapper.zeo");
+    common::write_source(&source, r#"
+repr(C) struct Outcome { pub ok: bool, pub value: i32 }
+extern C fn cpp_calculate(value: i32) -> Outcome;
+fn checked(value: i32) -> Result<i32, i32> {
+    // C++ catches every exception and returns a fully initialized outcome.
+    unsafe { const result = cpp_calculate(value); if result.ok { return Result.Ok(result.value); } return Result.Err(7); }
+}
+export C fn translated(value: i32) -> i32 {
+    match checked(value) { Result.Ok(answer) => { return answer; } Result.Err(code) => { return 0 - code; } }
+}
+"#).unwrap();
+    let library = work.0.join(if cfg!(windows) {
+        "translated.lib"
+    } else {
+        "translated.a"
+    });
+    success(&work.build(&source, &library, "static-library", &[&object]));
+    let driver = work.0.join("consumer.cpp");
+    common::write_source(&driver, "#include <stdint.h>\nextern \"C\" int32_t translated(int32_t);\nint main() { return translated(-1) == -7 ? translated(42) : 1; }\n").unwrap();
+    let executable = work
+        .0
+        .join(format!("cpp-consumer{}", std::env::consts::EXE_SUFFIX));
+    let mut link = Command::new(compiler);
+    link.current_dir(&work.0);
+    if cfg!(windows) {
+        link.args(["/nologo", "/EHsc"])
+            .arg(format!("/Fe{}", executable.display()));
+    } else {
+        link.arg("-o").arg(&executable);
+    }
+    success(&link.arg(driver).arg(library).output().unwrap());
+    assert_eq!(Command::new(executable).status().unwrap().code(), Some(42));
+}
+
+#[test]
+fn validates_library_kind_and_link_inputs() {
+    let work = Workspace::new("zeo-interop");
+    let source = work.0.join("input.zeo");
+    common::write_source(&source, "fn helper() -> i32 { return 42; }").unwrap();
+    let library = work.0.join("empty.lib");
+    let result = work.build(&source, &library, "static-library", &[]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("at least one export C"));
+    assert!(!library.exists());
+    common::write_source(&source, "export C fn answer() -> i32 { return 42; }").unwrap();
+    success(&work.build(&source, &library, "static-library", &[]));
+    let result = work.build(&source, &library, "executable", &[]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("missing entry point"));
+    let result = work.build(&source, &library, "static-library", &[&source]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("requires an object"));
+}
+
+#[test]
+fn artifact_kind_changes_invalidate_native_artifacts() {
+    let work = Workspace::new("zeo-interop");
+    let source = work.0.join("input.zeo");
+    common::write_source(&source, "export C fn answer() -> i32 { return 42; }").unwrap();
+    let static_library = work.0.join("answer.lib");
+    success(&work.build(&source, &static_library, "static-library", &[]));
+    let shared_library = work.0.join(if cfg!(windows) {
+        "answer.dll"
+    } else {
+        "answer.so"
+    });
+    let changed = work.build(&source, &shared_library, "shared-library", &[]);
+    success(&changed);
+    let changed = String::from_utf8(changed.stderr).unwrap();
+    assert!(
+        changed.contains("object /input.zeo: artifact kind changed"),
+        "{changed}"
+    );
+    assert!(changed.contains("object /input.zeo: compiled"), "{changed}");
+    assert!(changed.contains("link: artifact kind changed"), "{changed}");
+    assert!(changed.contains("link: linked"), "{changed}");
+}
+
+#[cfg(windows)]
+#[test]
+fn restores_import_library_when_the_dll_is_locked() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let work = Workspace::new("zeo-interop");
+    let source = work.0.join("library.zeo");
+    let library = work.0.join("api.dll");
+    common::write_source(&source, "export C fn original() -> i32 { return 42; }").unwrap();
+    success(&work.build(&source, &library, "shared-library", &[]));
+    let previous_import = std::fs::read(library.with_extension("lib")).unwrap();
+    let previous_dll = std::fs::read(&library).unwrap();
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&library)
+        .unwrap();
+    common::write_source(&source, "export C fn replacement() -> i32 { return 43; }").unwrap();
+    let result = work.build(&source, &library, "shared-library", &[]);
+    assert!(!result.status.success());
+    assert_eq!(
+        std::fs::read(library.with_extension("lib")).unwrap(),
+        previous_import
+    );
+    drop(lock);
+    assert_eq!(std::fs::read(library).unwrap(), previous_dll);
+}
+
+#[test]
+fn emits_a_manifest_library_and_rejects_a_conflicting_cli_kind() {
+    let work = Workspace::new("zeo-interop");
+    std::fs::create_dir(work.0.join("src")).unwrap();
+    common::write_source(
+        work.0.join("src/api.zeo"),
+        "export C fn answer() -> i32 { return 42; }",
+    )
+    .unwrap();
+    let manifest = work.0.join("package.toml");
+    common::write_source(&manifest, "manifest-version = 1\n[package]\nname = 'api'\nversion = '1.0.0'\nsource-root = 'src'\n[targets.api]\nkind = 'shared-library'\nroot-module = ''\n").unwrap();
+    let output = work.0.join("generated");
+    success(
+        &common::zeo_bin()
+            .arg("emit-c")
+            .arg(&manifest)
+            .arg("-o")
+            .arg(&output)
+            .output()
+            .unwrap(),
+    );
+    let generated = std::fs::read_to_string(
+        std::fs::read_dir(output)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path(),
+    )
+    .unwrap();
+    assert!(generated.contains("ZEO_EXPORT int32_t answer(void)"));
+    assert!(!generated.contains("int main(void)"));
+    let result = work.build(&manifest, &work.0.join("bad.exe"), "executable", &[]);
+    assert!(!result.status.success());
+    assert!(
+        String::from_utf8_lossy(&result.stderr)
+            .contains("conflicts with the selected manifest target")
+    );
+}

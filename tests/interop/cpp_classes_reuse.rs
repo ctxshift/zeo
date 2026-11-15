@@ -1,0 +1,427 @@
+use crate::common::{self, Workspace};
+use crate::success;
+use std::process::Command;
+
+#[test]
+fn reuses_package_cpp_objects_without_libclang() {
+    let work = Workspace::new("zeo-interop");
+    std::fs::create_dir_all(work.0.join("src/app")).unwrap();
+    std::fs::create_dir_all(work.0.join("src/native")).unwrap();
+    common::write_source(
+        work.0.join("package.toml"),
+        "manifest-version = 1\n[package]\nname = 'cpp-app'\nversion = '0.1.0'\nsource-root = 'src'\n[cpp]\nsources = ['src/native/math.cpp']\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n",
+    )
+    .unwrap();
+    let zeo = work.0.join("src/app/main.zeo");
+    let header = work.0.join("src/native/math.hpp");
+    common::write_source(&header, "#define ANSWER 40\n").unwrap();
+    common::write_source(
+        work.0.join("src/native/math.cpp"),
+        "#include \"math.hpp\"\nextern \"C\" int answer() { return ANSWER; }\n",
+    )
+    .unwrap();
+    common::write_source(
+        &zeo,
+        "extern C fn answer() -> i32; fn main() -> i32 { unsafe { return answer(); } }",
+    )
+    .unwrap();
+    let output = work
+        .0
+        .join(format!("cpp-cache{}", std::env::consts::EXE_SUFFIX));
+    let build = || {
+        let result = common::zeo_bin()
+            .arg("build")
+            .arg(work.0.join("package.toml"))
+            .args(["--target", "app", "-o"])
+            .arg(&output)
+            .arg("--timings")
+            .output()
+            .unwrap();
+        success(&result);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        let timings = stderr
+            .lines()
+            .find(|line| line.contains("\"kind\":\"zeo.timings.v1\""))
+            .unwrap();
+        serde_json::from_str::<serde_json::Value>(timings).unwrap()["counts"].clone()
+    };
+    assert_eq!(build()["cpp_source_objects_compiled"], 1);
+    std::thread::scope(|scope| {
+        for index in 0..4 {
+            let manifest = work.0.join("package.toml");
+            let output = work
+                .0
+                .join(format!("parallel-{index}{}", std::env::consts::EXE_SUFFIX));
+            scope.spawn(move || {
+                let result = common::zeo_bin()
+                    .arg("build")
+                    .arg(manifest)
+                    .args(["--target", "app", "-o"])
+                    .arg(output)
+                    .arg("--timings")
+                    .output()
+                    .unwrap();
+                success(&result);
+                assert!(
+                    String::from_utf8_lossy(&result.stderr).contains("cpp_source_objects_reused")
+                );
+            });
+        }
+    });
+    common::write_source(
+        &zeo,
+        "extern C fn answer() -> i32; fn main() -> i32 { unsafe { return answer() + 1; } }",
+    )
+    .unwrap();
+    assert_eq!(build()["cpp_source_objects_reused"], 1);
+    common::write_source(&header, "#define ANSWER 41\n").unwrap();
+    assert_eq!(build()["cpp_source_objects_compiled"], 1);
+    assert_eq!(Command::new(&output).status().unwrap().code(), Some(42));
+    for entry in std::fs::read_dir(work.0.join(".zeo-cache/cpp-source-objects")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|extension| extension == "obj") {
+            std::fs::write(path, b"corrupt").unwrap();
+        }
+    }
+    assert_eq!(build()["cpp_source_objects_compiled"], 1);
+}
+
+#[test]
+fn translates_imported_cpp_exceptions_without_unwinding() {
+    let work = Workspace::new("zeo-interop");
+    common::write_source(
+        work.0.join("math.hpp"),
+        "#include <new>\n#include <stdexcept>\nnamespace demo { inline int answer(int code) { if (code == 1) throw std::bad_alloc(); if (code == 2) throw std::runtime_error(\"failure\"); if (code == 3) throw 7; return 42; } inline void ping(int code) { if (code) throw std::runtime_error(\"failure\"); } }\n",
+    )
+    .unwrap();
+    let source = work.0.join("main.zeo");
+    common::write_source(
+        &source,
+        "cpp import math from \"math.hpp\" { demo::answer; demo::ping; }\nfn main() -> i32 {\n    unsafe {\n        match math.answer(0) { Result.Ok(value) => { if value != 42 { return 1; } } _ => { return 2; } }\n        match math.answer(1) { Result.Err(error) => { match error { math.CppError.AllocationFailure => {} _ => { return 3; } } } _ => { return 6; } }\n        match math.answer(2) { Result.Err(error) => { match error { math.CppError.StandardException => {} _ => { return 4; } } } _ => { return 7; } }\n        match math.answer(3) { Result.Err(error) => { match error { math.CppError.UnknownException => {} _ => { return 5; } } } _ => { return 8; } }\n        match math.ping(0) { Result.Ok => {} _ => { return 9; } }\n        match math.ping(1) { Result.Err(_) => {} _ => { return 10; } }\n    }\n    return 0;\n}\n",
+    )
+    .unwrap();
+    let output = work
+        .0
+        .join(format!("cpp-exceptions{}", std::env::consts::EXE_SUFFIX));
+    let build = || {
+        common::zeo_bin()
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(&output)
+            .output()
+            .unwrap()
+    };
+    let result = build();
+    if String::from_utf8_lossy(&result.stderr).contains("requires libclang") {
+        assert!(!result.status.success());
+        return;
+    }
+    success(&result);
+    assert_eq!(Command::new(&output).status().unwrap().code(), Some(0));
+    common::write_source(
+        &source,
+        "cpp import math from \"math.hpp\" { demo::answer; }\nfn main() -> i32 { const result = math.answer(0); _ = result; return 0; }\n",
+    )
+    .unwrap();
+    let error = build();
+    assert!(!error.status.success());
+    assert!(
+        String::from_utf8_lossy(&error.stderr).contains("foreign calls require an unsafe block"),
+        "{}",
+        String::from_utf8_lossy(&error.stderr)
+    );
+}
+
+#[test]
+fn calls_a_selected_cpp_template_specialization() {
+    let work = Workspace::new("zeo-interop");
+    common::write_source(
+        work.0.join("math.hpp"),
+        "namespace demo { template<class T> T twice(T value) noexcept { return value + value; } }\n",
+    )
+    .unwrap();
+    let source = work.0.join("main.zeo");
+    common::write_source(
+        &source,
+        "cpp import math from \"math.hpp\" { demo::twice<int> as twice; }\nfn main() -> i32 { unsafe { return math.twice(21); } }\n",
+    )
+    .unwrap();
+    let executable = work
+        .0
+        .join(format!("cpp-template{}", std::env::consts::EXE_SUFFIX));
+    let build = || {
+        common::zeo_bin()
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(&executable)
+            .output()
+            .unwrap()
+    };
+    let result = build();
+    if String::from_utf8_lossy(&result.stderr).contains("requires libclang") {
+        assert!(!result.status.success());
+        return;
+    }
+    success(&result);
+    assert_eq!(Command::new(&executable).status().unwrap().code(), Some(42));
+    common::write_source(
+        &source,
+        "cpp import math from \"math.hpp\" { demo::missing<int> as twice; }\nfn main() -> i32 { return 0; }\n",
+    )
+    .unwrap();
+    let error = build();
+    assert!(!error.status.success());
+    assert!(
+        String::from_utf8_lossy(&error.stderr).contains("not found or is unsupported"),
+        "{}",
+        String::from_utf8_lossy(&error.stderr)
+    );
+    let column = "cpp import math from \"math.hpp\" { demo::missing<int> as twice; }"
+        .find("demo::missing")
+        .unwrap()
+        + 1;
+    assert!(
+        String::from_utf8_lossy(&error.stderr).contains(&format!(":1:{column}:")),
+        "{}",
+        String::from_utf8_lossy(&error.stderr)
+    );
+}
+
+#[test]
+fn owns_and_calls_a_cpp_class() {
+    let work = Workspace::new("zeo-interop");
+    common::write_source(
+        work.0.join("counter.hpp"),
+        "namespace demo { struct Counter { int value; Counter(int initial) : value(initial) {} ~Counter() noexcept {} int add(int amount) noexcept { value += amount; return value; } int read() const noexcept { return value; } int fail() { throw 1; } static int constant() noexcept { return 42; } }; }\n",
+    )
+    .unwrap();
+    let source = work.0.join("main.zeo");
+    common::write_source(
+        &source,
+        r#"cpp import counter from "counter.hpp" { demo::Counter as Counter; }
+fn main() -> i32 {
+  unsafe {
+    const opened = counter.Counter_new(40);
+    match move opened {
+      Result.Ok(owner) => {
+        var counter_value = move owner;
+        defer counter.Counter_release(move counter_value);
+        const before = counter.Counter_read(&counter_value);
+        if counter.Counter_constant() != 42 { return 1; }
+        const failed = counter.Counter_fail(&mut counter_value);
+        match failed {
+          Result.Err(_) => {}
+          Result.Ok(_) => { return 1; }
+        }
+        return counter.Counter_add(&mut counter_value, 2) + before - 40;
+      }
+      Result.Err(_) => { return 1; }
+    }
+  }
+}
+
+"#,
+    )
+    .unwrap();
+    let executable = work
+        .0
+        .join(format!("cpp-class{}", std::env::consts::EXE_SUFFIX));
+    let result = common::zeo_bin()
+        .arg("build")
+        .arg(&source)
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .unwrap();
+    if String::from_utf8_lossy(&result.stderr).contains("requires libclang") {
+        assert!(!result.status.success());
+        return;
+    }
+    success(&result);
+    assert_eq!(Command::new(&executable).status().unwrap().code(), Some(42));
+    common::write_source(
+        &source,
+        "cpp import counter from \"counter.hpp\" { demo::Counter as Counter; }\nfn main() -> i32 { unsafe { const opened = counter.Counter_new(40); match move opened { Result.Ok(owner) => { counter.Counter_release(move owner); return counter.Counter_read(&owner); } Result.Err(_) => { return 1; } } } }\n",
+    )
+    .unwrap();
+    let moved = common::zeo_bin()
+        .arg("check")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(!moved.status.success());
+    assert!(
+        String::from_utf8_lossy(&moved.stderr).contains("moved"),
+        "{}",
+        String::from_utf8_lossy(&moved.stderr)
+    );
+    common::write_source(
+        &source,
+        "cpp import counter from \"counter.hpp\" { demo::Counter as Counter; }\nfn main() -> i32 { const opened = counter.Counter_new(40); return 0; }\n",
+    )
+    .unwrap();
+    let safe_call = common::zeo_bin()
+        .arg("check")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(!safe_call.status.success());
+    assert!(
+        String::from_utf8_lossy(&safe_call.stderr).contains("unsafe"),
+        "{}",
+        String::from_utf8_lossy(&safe_call.stderr)
+    );
+}
+
+#[test]
+fn owns_an_implicit_cpp_class_template() {
+    let work = Workspace::new("zeo-interop");
+    common::write_source(
+        work.0.join("box.hpp"),
+        "namespace demo { template<class T> struct Box { Box(T value) : value(value) {} T get() const noexcept { return value; } T value; }; }\n",
+    )
+    .unwrap();
+    let source = work.0.join("main.zeo");
+    common::write_source(
+        &source,
+        "cpp import boxes from \"box.hpp\" { demo::Box<int> as Box; }\nfn main() -> i32 { unsafe { match boxes.Box_new(42) { Result.Ok(owner) => { const value = boxes.Box_get(&owner); boxes.Box_release(move owner); return value; } Result.Err(_) => { return 1; } } } }\n",
+    )
+    .unwrap();
+    let executable = work
+        .0
+        .join(format!("cpp-box{}", std::env::consts::EXE_SUFFIX));
+    let result = common::zeo_bin()
+        .arg("build")
+        .arg(&source)
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .unwrap();
+    if String::from_utf8_lossy(&result.stderr).contains("requires libclang") {
+        assert!(!result.status.success());
+        return;
+    }
+    success(&result);
+    assert_eq!(Command::new(executable).status().unwrap().code(), Some(42));
+}
+
+#[test]
+fn reviewed_cpp_wrapper_can_be_safe() {
+    let work = Workspace::new("zeo-interop");
+    common::write_source(
+        work.0.join("counter.hpp"),
+        "namespace demo { struct Counter { int value; Counter(int initial) : value(initial) {} int read() const noexcept { return value; } }; }\n",
+    )
+    .unwrap();
+    let source = work.0.join("main.zeo");
+    common::write_source(
+        &source,
+        "cpp import native from \"counter.hpp\" { demo::Counter as Counter; }\nfn create(value: i32) -> Result<native.Counter, native.CppError> { unsafe { return native.Counter_new(value); } }\nfn read(value: &native.Counter) -> i32 { unsafe { return native.Counter_read(value); } }\nfn close(value: native.Counter) -> void { unsafe { native.Counter_release(move value); } }\nfn main() -> i32 { match create(42) { Result.Ok(owner) => { const answer = read(&owner); close(move owner); return answer; } Result.Err(_) => { return 1; } } }\n",
+    )
+    .unwrap();
+    let executable = work
+        .0
+        .join(format!("cpp-safe{}", std::env::consts::EXE_SUFFIX));
+    let build = || {
+        common::zeo_bin()
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(&executable)
+            .output()
+            .unwrap()
+    };
+    let result = build();
+    if String::from_utf8_lossy(&result.stderr).contains("requires libclang") {
+        assert!(!result.status.success());
+        return;
+    }
+    success(&result);
+    assert_eq!(Command::new(&executable).status().unwrap().code(), Some(42));
+    common::write_source(
+        &source,
+        "cpp import native from \"counter.hpp\" { demo::Counter as Counter; }\nfn main() -> i32 { unsafe { match native.Counter_new(42) { Result.Ok(owner) => { const borrowed = &owner; native.Counter_release(move owner); return native.Counter_read(borrowed); } Result.Err(_) => { return 1; } } } }\n",
+    )
+    .unwrap();
+    let error = build();
+    assert!(!error.status.success());
+    assert!(String::from_utf8_lossy(&error.stderr).contains("borrow"));
+    common::write_source(
+        &source,
+        "use std; cpp import native from \"counter.hpp\" { demo::Counter as Counter; }\nfn main() -> i32 { unsafe { match native.Counter_new(42) { Result.Ok(owner) => { std.thread.require_send(&owner); native.Counter_release(move owner); return 0; } Result.Err(_) => { return 1; } } } }\n",
+    )
+    .unwrap();
+    let error = build();
+    assert!(!error.status.success());
+    assert!(String::from_utf8_lossy(&error.stderr).contains("thread-affine"));
+}
+
+#[test]
+fn reuses_cpp_declarations_after_a_zeo_body_edit() {
+    let work = Workspace::new("zeo-interop");
+    let header = work.0.join("math.hpp");
+    common::write_source(
+        &header,
+        "namespace demo { int answer() noexcept { return 40; } }\n",
+    )
+    .unwrap();
+    let source = work.0.join("main.zeo");
+    let executable = work
+        .0
+        .join(format!("cpp-cache{}", std::env::consts::EXE_SUFFIX));
+    let build = || {
+        common::zeo_bin()
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(&executable)
+            .arg("--timings")
+            .output()
+            .unwrap()
+    };
+    let counts = |output: &std::process::Output| {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let timings = stderr
+            .lines()
+            .find(|line| line.contains("\"kind\":\"zeo.timings.v1\""))
+            .unwrap_or_else(|| panic!("missing timings: {stderr}"));
+        serde_json::from_str::<serde_json::Value>(timings).unwrap()["counts"].clone()
+    };
+    common::write_source(&source, "cpp import math from \"math.hpp\" { demo::answer; }\nfn main() -> i32 { unsafe { return math.answer(); } }\n").unwrap();
+    let first = build();
+    if String::from_utf8_lossy(&first.stderr).contains("requires libclang") {
+        assert!(!first.status.success());
+        return;
+    }
+    success(&first);
+    assert_eq!(counts(&first)["cpp_import_cache_misses"], 1);
+    assert_eq!(counts(&first)["cpp_adapter_objects_compiled"], 1);
+    common::write_source(&source, "cpp import math from \"math.hpp\" { demo::answer; }\nfn main() -> i32 { unsafe { return math.answer() + 1; } }\n").unwrap();
+    let second = build();
+    success(&second);
+    assert_eq!(counts(&second)["cpp_import_cache_hits"], 1);
+    assert!(counts(&second)["cpp_import_cache_misses"].is_null());
+    assert_eq!(counts(&second)["cpp_adapter_objects_reused"], 1);
+    assert!(counts(&second)["cpp_adapter_objects_compiled"].is_null());
+    common::write_source(
+        &header,
+        "namespace demo { int answer() noexcept { return 41; } }\n",
+    )
+    .unwrap();
+    let third = build();
+    success(&third);
+    assert_eq!(counts(&third)["cpp_import_cache_misses"], 1);
+    assert_eq!(counts(&third)["cpp_adapter_objects_compiled"], 1);
+    let objects = work.0.join(".zeo-cache/cpp-objects");
+    for entry in std::fs::read_dir(objects).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|extension| extension == "obj") {
+            std::fs::write(path, b"corrupt").unwrap();
+        }
+    }
+    let fourth = build();
+    success(&fourth);
+    assert_eq!(counts(&fourth)["cpp_adapter_objects_compiled"], 1);
+}

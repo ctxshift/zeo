@@ -1,5 +1,4 @@
 mod common;
-mod support;
 use common::Workspace;
 #[test]
 fn derives_permissions_for_records_closures_and_async_tasks() {
@@ -49,7 +48,7 @@ fn permission_changes_recheck_callers_without_changing_c_layout() {
     );
     assert_eq!(before, std::fs::read(work.0.join("output.c")).unwrap());
     let build = |text: &str| {
-        support::write(work.0.join("input.zeo"), text).unwrap();
+        common::write_source(work.0.join("input.zeo"), text).unwrap();
         let output = common::zeo_bin()
             .arg("build")
             .arg(work.0.join("input.zeo"))

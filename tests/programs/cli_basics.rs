@@ -1,5 +1,4 @@
 use crate::common::{self, Workspace};
-use crate::support;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -309,7 +308,7 @@ fn preserves_scopes_literals_and_recursive_calls() {
 fn build_failure_preserves_existing_output() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source("fn main() -> i32 { return 0; }");
-    support::write(workspace.executable(), "existing output").unwrap();
+    crate::common::write_source(workspace.executable(), "existing output").unwrap();
     let build = common::zeo_bin()
         .arg("build")
         .arg(source)
@@ -468,7 +467,7 @@ fn reports_both_compiler_output_streams_and_preserves_existing_output() {
     } else {
         "failing-cc"
     });
-    support::write(&compiler, if cfg!(windows) {
+    crate::common::write_source(&compiler, if cfg!(windows) {
         "@echo off\r\necho compiler stdout diagnostic\r\necho compiler stderr diagnostic 1>&2\r\nexit /b 17\r\n"
     } else {
         "#!/bin/sh\necho compiler stdout diagnostic\necho compiler stderr diagnostic >&2\nexit 17\n"
@@ -479,7 +478,7 @@ fn reports_both_compiler_output_streams_and_preserves_existing_output() {
         std::fs::set_permissions(&compiler, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
     let source = workspace.source("fn main() -> i32 { return 0; }");
-    support::write(workspace.executable(), "existing output").unwrap();
+    crate::common::write_source(workspace.executable(), "existing output").unwrap();
     let build = common::zeo_bin()
         .arg("build")
         .arg(source)

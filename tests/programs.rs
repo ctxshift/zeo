@@ -1,8 +1,7 @@
 mod common;
-mod support;
 
-#[path = "programs/borrows_resources.rs"]
-mod borrows_resources;
+#[path = "programs/borrows.rs"]
+mod borrows;
 #[path = "programs/cli_basics.rs"]
 mod cli_basics;
 #[path = "programs/floats_conversions.rs"]
@@ -11,6 +10,8 @@ mod floats_conversions;
 mod integers;
 #[path = "programs/modules_packages.rs"]
 mod modules_packages;
+#[path = "programs/resources.rs"]
+mod resources;
 #[path = "programs/results_defer.rs"]
 mod results_defer;
 #[path = "programs/variants_aggregates.rs"]

@@ -1,5 +1,4 @@
 mod common;
-mod support;
 use common::Workspace;
 use std::path::PathBuf;
 use std::process::Output;
@@ -21,7 +20,7 @@ fn fixture_write(
         // Append the import so existing source line and column expectations remain stable.
         contents.extend_from_slice(b"\nuse testing;\n");
     }
-    support::write(path, contents)
+    common::write_source(path, contents)
 }
 
 fn init_trial() -> Workspace {

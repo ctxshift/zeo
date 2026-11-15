@@ -1,18 +1,18 @@
-use std::process::Command;
+mod common;
+
+use common::Workspace;
 
 #[test]
 fn reports_success_and_failure_without_changing_artifacts() {
-    let root = std::env::temp_dir().join(format!("zeo metrics {}", std::process::id()));
-    std::fs::create_dir_all(&root).unwrap();
-    let source = root.join("main.zeo");
-    std::fs::write(&source, "fn main() -> i32 { return 42; }").unwrap();
+    let workspace = Workspace::new("zeo-metrics");
+    let source = workspace.write_file("main.zeo", "fn main() -> i32 { return 42; }");
     for timed in [false, true] {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_zeo"));
+        let mut command = common::zeo_bin();
         command
             .arg("emit-c")
             .arg(&source)
             .arg("-o")
-            .arg(root.join(format!("{timed}.c")));
+            .arg(workspace.join(format!("{timed}.c")));
         if timed {
             command.arg("--timings");
         }
@@ -29,15 +29,15 @@ fn reports_success_and_failure_without_changing_artifacts() {
         }
     }
     assert_eq!(
-        std::fs::read(root.join("false.c")).unwrap(),
-        std::fs::read(root.join("true.c")).unwrap()
+        std::fs::read(workspace.join("false.c")).unwrap(),
+        std::fs::read(workspace.join("true.c")).unwrap()
     );
     std::fs::write(&source, "fn main() -> i32 { return false; }").unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let output = common::zeo_bin()
         .arg("emit-c")
         .arg(&source)
         .arg("-o")
-        .arg(root.join("bad.c"))
+        .arg(workspace.join("bad.c"))
         .arg("--timings")
         .output()
         .unwrap();
@@ -45,30 +45,26 @@ fn reports_success_and_failure_without_changing_artifacts() {
     let stderr = String::from_utf8(output.stderr).unwrap();
     let report: serde_json::Value = serde_json::from_str(stderr.lines().next().unwrap()).unwrap();
     assert_eq!(report["success"], false);
-    assert!(!root.join("bad.c").exists());
-    std::fs::remove_dir_all(root).unwrap();
+    assert!(!workspace.join("bad.c").exists());
 }
 
 fn warm_cache_metrics(
     label: &str,
     force_unvalidated: bool,
 ) -> (serde_json::Value, Vec<u8>, Vec<u8>) {
-    let root =
-        std::env::temp_dir().join(format!("zeo cache metrics {label} {}", std::process::id()));
-    std::fs::create_dir_all(&root).unwrap();
-    let source = root.join("main.zeo");
-    let cache = root.join("cache");
-    std::fs::write(&source, "fn main() -> i32 { return 42; }").unwrap();
+    let workspace = Workspace::new(&format!("zeo-cache-metrics-{label}"));
+    let source = workspace.write_file("main.zeo", "fn main() -> i32 { return 42; }");
+    let cache = workspace.join("cache");
     let extension = if cfg!(windows) { ".exe" } else { "" };
     let unvalidated_include = (force_unvalidated && cfg!(windows)).then(|| {
         let mut paths: Vec<_> =
             std::env::split_paths(&std::env::var_os("INCLUDE").unwrap_or_default()).collect();
-        paths.push(root.join("missing include directory"));
+        paths.push(workspace.join("missing include directory"));
         std::env::join_paths(paths).unwrap()
     });
     let build = |name: &str, timed: bool| {
-        let image = root.join(format!("{name}{extension}"));
-        let mut command = Command::new(env!("CARGO_BIN_EXE_zeo"));
+        let image = workspace.join(format!("{name}{extension}"));
+        let mut command = common::zeo_bin();
         command
             .arg("build")
             .arg(&source)
@@ -121,11 +117,13 @@ fn warm_cache_metrics(
     let (untimed_image, untimed_stderr) = build("untimed", false);
     assert!(untimed_stderr.is_empty());
     for image in [&timed_image, &untimed_image] {
-        assert_eq!(Command::new(image).status().unwrap().code(), Some(42));
+        assert_eq!(
+            std::process::Command::new(image).status().unwrap().code(),
+            Some(42)
+        );
     }
     let timed_bytes = std::fs::read(timed_image).unwrap();
     let untimed_bytes = std::fs::read(untimed_image).unwrap();
-    std::fs::remove_dir_all(root).unwrap();
     (warm, timed_bytes, untimed_bytes)
 }
 

@@ -1,0 +1,366 @@
+use crate::common::{self, Workspace};
+use crate::{Client, LspWorkspaceExt};
+use serde_json::json;
+
+#[test]
+fn core_module_same_file_navigation_and_call_help() {
+    let project = Workspace::new("zeo lsp ü");
+    project.write("package.toml", &format!("manifest-version = 1\n[package]\nname = 'zeo-core'\nversion = '0.1.0'\nsource-root = 'src'\nnamespace = 'core'\nminimum-compiler-version = '{}'\n[targets.test_core]\nkind = 'executable'\nroot-module = 'tests.core'\nintegration-test = true\n", env!("CARGO_PKG_VERSION")));
+    project.write("src/testing/testing.zeo", "pub fn expect(value: bool) -> Result<void, i32> { if !value { return Result.Err(1); } return Result.Ok; }");
+    let source = "use core;\npub fn is_digit(byte: u8) -> bool { return byte >= b'0' && byte <= b'9'; }\ntest \"digit\" { try core.testing.expect(is_digit(b'7')); }\n";
+    project.write("src/ascii/ascii.zeo", source);
+    let uri = project.uri("src/ascii/ascii.zeo");
+    let mut client = Client::initialize(json!({"capabilities":{},"rootUri":project.uri("")}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":source}}),
+    );
+    assert_eq!(client.diagnostics(&uri, 1), json!([]));
+    let call = json!({"textDocument":{"uri":uri},"position":{"line":2,"character":source.lines().nth(2).unwrap().find("is_digit").unwrap()+2}});
+    let definition = client.request("textDocument/definition", call.clone());
+    assert_eq!(definition["result"]["uri"], uri, "{definition}");
+    assert_eq!(definition["result"]["range"]["start"]["line"], 1);
+    let expect_call = json!({"textDocument":{"uri":uri},"position":{"line":2,"character":source.lines().nth(2).unwrap().find("expect").unwrap()+2}});
+    let expect_definition = client.request("textDocument/definition", expect_call.clone());
+    assert_eq!(
+        expect_definition["result"]["uri"],
+        project.uri("src/testing/testing.zeo"),
+        "{expect_definition}"
+    );
+    let expect_hover = client.request("textDocument/hover", expect_call);
+    assert!(
+        expect_hover["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains("fn expect(value: bool)"),
+        "{expect_hover}"
+    );
+    let hover = client.request("textDocument/hover", call);
+    assert!(
+        hover["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains("is_digit(byte: u8) -> bool"),
+        "{hover}"
+    );
+    let declaration_hover = client.request(
+        "textDocument/hover",
+        json!({"textDocument":{"uri":uri},"position":{"line":1,"character":9}}),
+    );
+    assert!(
+        declaration_hover["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains("is_digit(byte: u8) -> bool"),
+        "{declaration_hover}"
+    );
+    let parameter_hover = client.request(
+        "textDocument/hover",
+        json!({"textDocument":{"uri":uri},"position":{"line":1,"character":17}}),
+    );
+    assert!(
+        parameter_hover["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains("byte: u8"),
+        "{parameter_hover}"
+    );
+    let signature = client.request("textDocument/signatureHelp", json!({"textDocument":{"uri":uri},"position":{"line":2,"character":source.lines().nth(2).unwrap().find("b'7'").unwrap()}}));
+    assert!(
+        signature["result"]["signatures"][0]["label"]
+            .as_str()
+            .unwrap_or("")
+            .contains("is_digit(byte: u8) -> bool"),
+        "{signature}"
+    );
+    client.shutdown();
+}
+
+#[test]
+fn editor_rejects_bare_intrinsics_and_accepts_explicit_std() {
+    let project = Workspace::new("zeo lsp ü");
+    let uri = project.uri("main.zeo");
+    let mut client = Client::new();
+    let bare =
+        "fn main() -> i32 { const data = b\"X\"; if mem.len(data) == 1 { return 42; } return 0; }";
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":bare}}),
+    );
+    let diagnostics = client.diagnostics(&uri, 1);
+    assert!(
+        diagnostics
+            .to_string()
+            .contains("unqualified intrinsic namespace 'mem'"),
+        "{diagnostics}"
+    );
+    let qualified = "use std; fn main() -> i32 { const data = b\"X\"; if std.mem.len(data) == 1 { return 42; } return 0; }";
+    client.notify(
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":qualified}]}),
+    );
+    assert_eq!(client.diagnostics(&uri, 2), json!([]));
+    client.shutdown();
+}
+
+#[test]
+fn package_namespace_navigation_and_completion_respect_visibility() {
+    let project = Workspace::new("zeo lsp ü");
+    project.write(
+        "src/main.zeo",
+        "use std; fn main() -> i32 { return std.testing.expect(); }",
+    );
+    let dependency = Workspace::new("zeo lsp ü");
+    dependency.write("package.toml", "manifest-version = 1\n[package]\nname = 'std'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.lib]\nkind = 'static-library'\nroot-module = ''\n");
+    dependency.write(
+        "src/testing/testing.zeo",
+        "pub fn expect() -> i32 { return 42; } private fn hidden() -> i32 { return 0; }",
+    );
+    project.write("package.toml", &format!("manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = ''\n[dependencies.std]\npath = {}\n", serde_json::to_string(&dependency.0).unwrap()));
+    let output = common::zeo_bin()
+        .arg("lock")
+        .arg(project.0.join("package.toml"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let uri = project.uri("src/main.zeo");
+    let mut client = Client::new();
+    let source = "use std; fn main() -> i32 { return std.testing.expect(); }";
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":source}}),
+    );
+    assert_eq!(client.diagnostics(&uri, 1), json!([]));
+    let position = json!({"line":0,"character":source.find("expect").unwrap()+2});
+    let params = json!({"textDocument":{"uri":uri},"position":position});
+    let definition = client.request("textDocument/definition", params.clone());
+    assert_eq!(
+        definition["result"]["uri"],
+        dependency.uri("src/testing/testing.zeo"),
+        "{definition}"
+    );
+    assert_eq!(definition["result"]["range"]["start"]["character"], 7);
+    let hover = client.request("textDocument/hover", params);
+    assert!(
+        hover["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains("i32"),
+        "{hover}"
+    );
+    let source = "use std; fn main() -> i32 { return std.testing.ex; }";
+    client.notify(
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":source}]}),
+    );
+    client.diagnostics(&uri, 2);
+    let completion = client.request("textDocument/completion", json!({"textDocument":{"uri":uri},"position":{"line":0,"character":source.find("ex;").unwrap()+2}}));
+    let items = completion["result"]["items"].as_array().unwrap();
+    assert!(
+        items.iter().any(|item| item["label"] == "expect"),
+        "{completion}"
+    );
+    assert!(
+        !items.iter().any(|item| item["label"] == "hidden"),
+        "{completion}"
+    );
+    for (version, member) in [(3, "hidden"), (4, "missing")] {
+        let source = format!("use std; fn main() -> i32 {{ return std.testing.{member}(); }}");
+        client.notify("textDocument/didChange", json!({"textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":source}]}));
+        let diagnostics = client.diagnostics(&uri, version);
+        assert!(!diagnostics.as_array().unwrap().is_empty(), "{diagnostics}");
+        let definition = client.request("textDocument/definition", json!({"textDocument":{"uri":uri},"position":{"line":0,"character":source.find(member).unwrap()+2}}));
+        assert!(definition["result"].is_null(), "{definition}");
+    }
+    let source = "use std; fn main() -> i32 { return std.testing.added(); }";
+    client.notify(
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri,"version":5},"contentChanges":[{"text":source}]}),
+    );
+    client.notify("textDocument/didOpen", json!({"textDocument":{"uri":dependency.uri("src/testing/testing.zeo"),"version":1,"text":"pub fn expect() -> i32 { return 42; } private fn hidden() -> i32 { return 0; } pub fn added() -> i32 { return 1; }"}}));
+    assert_eq!(client.diagnostics(&uri, 5), json!([]));
+    let definition = client.request("textDocument/definition", json!({"textDocument":{"uri":uri},"position":{"line":0,"character":source.find("added").unwrap()+2}}));
+    assert_eq!(
+        definition["result"]["uri"],
+        dependency.uri("src/testing/testing.zeo"),
+        "{definition}"
+    );
+    assert_eq!(definition["result"]["range"]["start"]["character"], 86);
+    client.shutdown();
+}
+
+#[test]
+fn std_namespace_completion_and_intrinsic_navigation() {
+    let project = Workspace::new("zeo lsp ü");
+    let dependency = Workspace::new("zeo lsp ü");
+    dependency.write("package.toml", &format!("manifest-version = 1\n[package]\nname = 'zeo-std'\nversion = '0.1.0'\nsource-root = 'src'\nnamespace = 'std'\nminimum-compiler-version = '{}'\n[targets.lib]\nkind = 'static-library'\nroot-module = ''\n", env!("CARGO_PKG_VERSION")));
+    dependency.write(
+        "src/testing/testing.zeo",
+        "pub fn expect() -> i32 { return 42; }",
+    );
+    dependency.write(
+        "src/console/console.zeo",
+        "pub fn print() -> i32 { return 0; }",
+    );
+    project.write("package.toml", &format!("manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = ''\n[dependencies.std]\npath = {}\n", serde_json::to_string(&dependency.0).unwrap()));
+    let output = common::zeo_bin()
+        .arg("lock")
+        .arg(project.0.join("package.toml"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let source = "use std; fn main() -> i32 { const data = b\"X\"; unsafe { const pointer = std.mem.raw_slice(data); } return 0; }";
+    let uri = project.uri("src/main.zeo");
+    project.write("src/main.zeo", source);
+    let mut client = Client::new();
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":source}}),
+    );
+    assert_eq!(client.diagnostics(&uri, 1), json!([]));
+    let complete = |client: &mut Client, offset| {
+        client.request(
+            "textDocument/completion",
+            json!({"textDocument":{"uri":uri},"position":{"line":0,"character":offset}}),
+        )
+    };
+    let root = complete(&mut client, source.find("std.mem").unwrap() + 4);
+    let root_items = root["result"]["items"].as_array().unwrap();
+    for name in ["mem", "testing", "console"] {
+        assert!(
+            root_items.iter().any(|item| item["label"] == name),
+            "{root}"
+        );
+    }
+    let mem = complete(&mut client, source.find("raw_slice").unwrap());
+    let raw = mem["result"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["label"] == "raw_slice")
+        .unwrap();
+    assert_eq!(
+        raw["detail"],
+        "unsafe fn raw_slice(source: Slice) -> RawPointer"
+    );
+    let request = |client: &mut Client, method, offset| {
+        client.request(
+            method,
+            json!({"textDocument":{"uri":uri},"position":{"line":0,"character":offset}}),
+        )
+    };
+    let package = request(
+        &mut client,
+        "textDocument/definition",
+        source.find("use std").unwrap() + 5,
+    );
+    assert_eq!(
+        package["result"]["uri"],
+        dependency.uri("package.toml"),
+        "{package}"
+    );
+    let namespace = request(
+        &mut client,
+        "textDocument/definition",
+        source.find("std.mem").unwrap() + 5,
+    );
+    let intrinsic = request(
+        &mut client,
+        "textDocument/definition",
+        source.find("raw_slice").unwrap() + 2,
+    );
+    assert_eq!(
+        namespace["result"]["uri"], intrinsic["result"]["uri"],
+        "{namespace} {intrinsic}"
+    );
+    let reference = url::Url::parse(intrinsic["result"]["uri"].as_str().unwrap())
+        .unwrap()
+        .to_file_path()
+        .unwrap();
+    assert!(
+        std::fs::read_to_string(reference)
+            .unwrap()
+            .contains("fn raw_slice(source: Slice)")
+    );
+    let hover = request(
+        &mut client,
+        "textDocument/hover",
+        source.find("raw_slice").unwrap() + 2,
+    );
+    assert_eq!(
+        hover["result"]["contents"]["value"],
+        "unsafe fn raw_slice(source: Slice) -> RawPointer"
+    );
+    let module_source = "use std; fn main() -> i32 { return std.testing.expect(); }";
+    client.notify(
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":module_source}]}),
+    );
+    assert_eq!(client.diagnostics(&uri, 2), json!([]));
+    let module = request(
+        &mut client,
+        "textDocument/definition",
+        module_source.find("testing").unwrap() + 2,
+    );
+    assert_eq!(
+        module["result"]["uri"],
+        dependency.uri("src/testing/testing.zeo"),
+        "{module}"
+    );
+    client.shutdown();
+}
+
+#[test]
+fn locked_registry_package_namespace_navigates_to_cached_source() {
+    let project = Workspace::new("zeo lsp ü");
+    project.write("package.toml", "manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = ''\n[dependencies.std]\nregistry = 'team'\npackage = 'std'\nversion = '1.0.0'\n");
+    project.write(
+        "src/main.zeo",
+        "use std; fn main() -> i32 { return std.testing.expect(); }",
+    );
+    project.write(
+        "packages/team/std/1.0.0/package.toml",
+        "manifest-version = 1\n[package]\nname = 'std'\nversion = '1.0.0'\nsource-root = 'src'\n",
+    );
+    project.write(
+        "packages/team/std/1.0.0/src/testing/testing.zeo",
+        "pub fn expect() -> i32 { return 42; }",
+    );
+    let cache = project.0.join("packages");
+    let output = common::zeo_bin()
+        .arg("lock")
+        .arg(project.0.join("package.toml"))
+        .arg("--package-cache")
+        .arg(&cache)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let uri = project.uri("src/main.zeo");
+    let mut client = Client::initialize(
+        json!({"capabilities":{},"rootUri":project.uri(""),"initializationOptions":{"packageCache":"packages"}}),
+    );
+    client.notify("textDocument/didOpen", json!({"textDocument":{"uri":uri,"version":1,"text":"use std; fn main() -> i32 { return std.testing.expect(); }"}}));
+    assert_eq!(client.diagnostics(&uri, 1), json!([]));
+    let definition = client.request(
+        "textDocument/definition",
+        json!({"textDocument":{"uri":uri},"position":{"line":0,"character":51}}),
+    );
+    assert_eq!(
+        definition["result"]["uri"],
+        project.uri("packages/team/std/1.0.0/src/testing/testing.zeo"),
+        "{definition}"
+    );
+    client.shutdown();
+}

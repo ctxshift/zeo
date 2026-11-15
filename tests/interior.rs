@@ -1,5 +1,4 @@
 mod common;
-mod support;
 use common::Workspace;
 #[test]
 fn accesses_shared_atomics_and_local_cells() {
@@ -41,7 +40,7 @@ fn rejects_cell_sharing_state_copies_and_aliasing_even_in_unsafe() {
 fn rejects_missing_target_capabilities_without_lock_fallback() {
     let work = Workspace::new("zeo-interior");
     let input = work.0.join("input.zeo");
-    support::write(&input, include_str!("../examples/atomics.zeo")).unwrap();
+    common::write_source(&input, include_str!("../examples/atomics.zeo")).unwrap();
     let output = common::zeo_bin()
         .arg("emit-c")
         .arg(&input)
@@ -54,7 +53,7 @@ fn rejects_missing_target_capabilities_without_lock_fallback() {
         !output.status.success()
             && String::from_utf8_lossy(&output.stderr).contains("lock-free 32-bit")
     );
-    support::write(
+    common::write_source(
         &input,
         "fn main()->i32{const value=std.cell.i32(42);return std.cell.get(&value);}",
     )

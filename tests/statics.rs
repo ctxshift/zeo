@@ -1,5 +1,4 @@
 mod common;
-mod support;
 use common::Workspace;
 use std::process::{Command, Output};
 
@@ -205,9 +204,9 @@ fn shares_one_static_across_modules_and_invalidates_initializer_changes() {
     let workspace = Workspace::new("zeo-static");
     std::fs::create_dir(workspace.0.join("state")).unwrap();
     let state = workspace.0.join("state/data.zeo");
-    support::write(&state, "pub static VALUE: AtomicI32 = std.atomic.i32(20); pub fn read() -> i32 { return std.atomic.load(&VALUE); }").unwrap();
+    common::write_source(&state, "pub static VALUE: AtomicI32 = std.atomic.i32(20); pub fn read() -> i32 { return std.atomic.load(&VALUE); }").unwrap();
     workspace.run("use state; fn main() -> i32 { _ = std.atomic.wrapping_fetch_add(&state.VALUE, 22); return state.read(); }");
-    support::write(&state, "pub static VALUE: AtomicI32 = std.atomic.i32(21); pub fn read() -> i32 { return std.atomic.load(&VALUE); }").unwrap();
+    common::write_source(&state, "pub static VALUE: AtomicI32 = std.atomic.i32(21); pub fn read() -> i32 { return std.atomic.load(&VALUE); }").unwrap();
     workspace.run("use state; fn main() -> i32 { _ = std.atomic.wrapping_fetch_add(&state.VALUE, 21); return state.read(); }");
 }
 

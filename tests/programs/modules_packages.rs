@@ -1,5 +1,4 @@
 use crate::common::{self, Workspace};
-use crate::support;
 use std::path::Path;
 use std::process::Command;
 
@@ -101,7 +100,7 @@ fn resolves_locked_package_namespaces_without_root_sources() {
         ),
         ("dep.tools.math.absent()", "unknown function"),
     ] {
-        support::write(
+        crate::common::write_source(
             &app,
             format!("use dep; fn main() -> i32 {{ return {call}; }}"),
         )

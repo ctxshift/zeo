@@ -1,5 +1,4 @@
 mod common;
-mod support;
 use common::Workspace;
 use std::process::Command;
 #[test]
@@ -282,10 +281,10 @@ fn invalidates_allocating_callers_only_when_observed_frame_changes() {
     let work = Workspace::new("zeo-async");
     let app = work.0.join("app");
     std::fs::create_dir(&app).unwrap();
-    support::write(app.join("main.zeo"),"fn main()->i32{const future=work();var slot=std.task.storage(work);const running=std.task.start(&mut slot,move future);return std.task.run(move running)+other();}").unwrap();
-    support::write(app.join("other.zeo"), "fn other()->i32{return 0;}").unwrap();
+    common::write_source(app.join("main.zeo"),"fn main()->i32{const future=work();var slot=std.task.storage(work);const running=std.task.start(&mut slot,move future);return std.task.run(move running)+other();}").unwrap();
+    common::write_source(app.join("other.zeo"), "fn other()->i32{return 0;}").unwrap();
     let helper = app.join("helper.zeo");
-    support::write(
+    common::write_source(
         &helper,
         "async fn work()->i32{await std.task.suspend();return 42;}",
     )
@@ -317,7 +316,7 @@ fn invalidates_allocating_callers_only_when_observed_frame_changes() {
         warm.contains("check: reused") && warm.contains("object /main.zeo: reused"),
         "{warm}"
     );
-    support::write(
+    common::write_source(
         &helper,
         "async fn work()->i32{await std.task.suspend();return 43;}",
     )
@@ -327,7 +326,7 @@ fn invalidates_allocating_callers_only_when_observed_frame_changes() {
         body.contains("object /main.zeo: reused") && body.contains("object /helper.zeo: compiled"),
         "{body}"
     );
-    support::write(
+    common::write_source(
         &helper,
         "async fn work()->i32{const extra=[40,0];await std.task.suspend();return extra[0]+2;}",
     )

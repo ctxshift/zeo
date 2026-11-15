@@ -1,5 +1,4 @@
 mod common;
-mod support;
 use common::Workspace;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -23,7 +22,7 @@ impl SemanticCacheExt for Workspace {
     fn write(&self, relative: &str, text: &str) {
         let path = self.0.join(relative);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        support::write(path, text).unwrap();
+        common::write_source(path, text).unwrap();
     }
 
     fn emit(&self, run: usize) -> Output {
@@ -137,7 +136,7 @@ fn write_state(path: &Path, schema: &[u8], state: &serde_json::Value) {
     encoded.extend_from_slice(digest.as_bytes());
     encoded.push(b'\n');
     encoded.extend_from_slice(&state);
-    support::write(path, encoded).unwrap();
+    common::write_source(path, encoded).unwrap();
 }
 
 fn rewrite_edge_digest(state: &mut serde_json::Value) {
@@ -198,7 +197,7 @@ fn reuses_unchanged_c_units_without_reading_generated_c() {
         .unwrap()
         .unwrap()
         .path();
-    support::write(codegen, "corrupt metadata").unwrap();
+    common::write_source(codegen, "corrupt metadata").unwrap();
     let repaired_metadata = workspace.build(6);
     assert!(
         repaired_metadata.status.success(),
@@ -217,7 +216,7 @@ fn reuses_unchanged_c_units_without_reading_generated_c() {
     assert_eq!(workspace.run(3), Some(43));
 
     for entry in std::fs::read_dir(workspace.0.join("cache/generated")).unwrap() {
-        support::write(entry.unwrap().path(), "corrupt C").unwrap();
+        common::write_source(entry.unwrap().path(), "corrupt C").unwrap();
     }
     let intact_objects = workspace.build(4);
     assert!(
@@ -233,7 +232,7 @@ fn reuses_unchanged_c_units_without_reading_generated_c() {
     for entry in std::fs::read_dir(workspace.0.join("cache/objects")).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().is_some_and(|extension| extension == "obj") {
-            support::write(path, "corrupt object").unwrap();
+            common::write_source(path, "corrupt object").unwrap();
         }
     }
     let repaired = workspace.build(5);
@@ -364,7 +363,7 @@ fn private_edit_rechecks_real_function_units_and_reuses_unrelated_bodies() {
     let schema = std::str::from_utf8(fields.next().unwrap()).unwrap();
     let digest = std::str::from_utf8(fields.next().unwrap()).unwrap();
     let payload = std::str::from_utf8(fields.next().unwrap()).unwrap();
-    support::write(
+    common::write_source(
         &checked,
         serde_json::to_vec(&serde_json::json!({
             "schema": schema,
@@ -585,7 +584,7 @@ fn malformed_and_stale_semantic_facts_fail_closed_across_semantic_categories() {
             Damage::Truncated => {
                 let mut bytes = std::fs::read(&path).unwrap();
                 bytes.truncate(bytes.len() / 2);
-                support::write(&path, bytes).unwrap();
+                common::write_source(&path, bytes).unwrap();
             }
             Damage::MissingUnit => {
                 state["units"].as_array_mut().unwrap().pop();

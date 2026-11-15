@@ -1,5 +1,4 @@
 mod common;
-mod support;
 use common::Workspace;
 use std::process::Command;
 
@@ -18,7 +17,7 @@ impl InterfacesExt for Workspace {
             .unwrap()
             .trim_end_matches(';');
         let driver = self.0.join("manual.c");
-        support::write(&driver, format!(r#"
+        common::write_source(&driver, format!(r#"
 #define main zeo_run
 #include "output.c"
 #undef main
@@ -210,7 +209,7 @@ fn rejects_view_escapes_conflicts_unbound_types_and_static_only_calls() {
 fn preserves_runtime_interfaces_across_module_boundaries() {
     let work = Workspace::new("zeo-interfaces");
     std::fs::create_dir(work.0.join("api")).unwrap();
-    support::write(
+    common::write_source(
         work.0.join("api/api.zeo"),
         r#"
 pub interface Read { fn read(value: &Self) -> i32; }
