@@ -35,16 +35,30 @@ impl FieldMask {
         ty: Type,
         types: &Types,
         relevant: fn(&Types, Type) -> bool,
+        intrinsic_resource: bool,
     ) -> bool {
         if let Some((first, rest)) = path.split_first() {
             return self
                 .fields
                 .get(first)
                 .unwrap_or(&Self::uniform(self.whole))
-                .has(rest, types.child(ty, *first), types, relevant);
+                .has(
+                    rest,
+                    types.child(ty, *first),
+                    types,
+                    relevant,
+                    intrinsic_resource,
+                );
         }
         if self.fields.is_empty() {
             return self.whole && relevant(types, ty);
+        }
+        if intrinsic_resource
+            && self.whole
+            && types.is_resource(ty)
+            && !types.has_resource_fields(ty)
+        {
+            return true;
         }
         let (count, element) = types.children(ty);
         if let Some(element) = element {
@@ -52,13 +66,13 @@ impl FieldMask {
                 || self
                     .fields
                     .values()
-                    .any(|v| v.has(&[], element, types, relevant))
+                    .any(|v| v.has(&[], element, types, relevant, intrinsic_resource))
         } else {
             (0..count).any(|i| {
                 self.fields
                     .get(&i)
                     .unwrap_or(&Self::uniform(self.whole))
-                    .has(&[], types.child(ty, i), types, relevant)
+                    .has(&[], types.child(ty, i), types, relevant, intrinsic_resource)
             })
         }
     }
@@ -263,7 +277,7 @@ impl State {
     pub fn has_result(&self, root: usize, path: &[usize], ty: Type, types: &Types) -> bool {
         self.pending_results
             .get(&root)
-            .is_some_and(|p| p.has(path, ty, types, Types::contains_result))
+            .is_some_and(|p| p.has(path, ty, types, Types::contains_result, false))
     }
 
     pub fn has_new_result(&self, before: &Self, root: usize, ty: Type, types: &Types) -> bool {
@@ -276,20 +290,20 @@ impl State {
                         .unwrap_or(&FieldMask::default()),
                     |a, b| a && !b,
                 )
-                .has(&[], ty, types, Types::contains_result)
+                .has(&[], ty, types, Types::contains_result, false)
         })
     }
 
     pub fn has_owner(&self, root: usize, path: &[usize], ty: Type, types: &Types) -> bool {
         self.owners
             .get(&root)
-            .is_some_and(|p| p.has(path, ty, types, Types::owns_resources))
+            .is_some_and(|p| p.has(path, ty, types, Types::owns_resources, true))
     }
 
     pub fn is_moved(&self, root: usize, path: &[usize], ty: Type, types: &Types) -> bool {
         self.moved
             .get(&root)
-            .is_some_and(|p| p.has(path, ty, types, |_, _| true))
+            .is_some_and(|p| p.has(path, ty, types, |_, _| true, false))
     }
 
     pub fn move_out(&mut self, root: usize, path: &[usize]) {
@@ -307,7 +321,7 @@ impl State {
                     before.owners.get(&root).unwrap_or(&FieldMask::default()),
                     |a, b| a && !b,
                 )
-                .has(&[], ty, types, Types::owns_resources)
+                .has(&[], ty, types, Types::owns_resources, true)
         })
     }
 
@@ -318,7 +332,7 @@ impl State {
                     before.moved.get(&root).unwrap_or(&FieldMask::default()),
                     |a, b| a && !b,
                 )
-                .has(&[], ty, types, |_, _| true)
+                .has(&[], ty, types, |_, _| true, false)
         })
     }
 }

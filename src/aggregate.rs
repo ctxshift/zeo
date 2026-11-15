@@ -1245,6 +1245,34 @@ impl Types {
         }
     }
 
+    pub fn resource_record_file(&self, ty: Type) -> Option<usize> {
+        let Type::Aggregate(key) = ty else {
+            return None;
+        };
+        match self.get(key) {
+            Shape::Record {
+                file,
+                resource: true,
+                ..
+            } => Some(*file),
+            _ => None,
+        }
+    }
+
+    pub fn has_resource_fields(&self, ty: Type) -> bool {
+        let Type::Aggregate(key) = ty else {
+            return false;
+        };
+        match self.get(key) {
+            Shape::Record {
+                resource: true,
+                fields,
+                ..
+            } => fields.iter().any(|field| self.owns_resources(field.ty)),
+            _ => false,
+        }
+    }
+
     pub fn is_resource(&self, ty: Type) -> bool {
         matches!(ty, Type::Aggregate(key) if matches!(self.get(key), Shape::Record { resource: true, .. }))
             || self.owned_view(ty).is_some()

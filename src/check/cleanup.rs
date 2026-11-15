@@ -242,7 +242,11 @@ impl<'a> Checker<'a> {
         Ok(checked)
     }
 
-    pub(super) fn return_cleanup(&mut self, value: Option<&Expression>) -> Result<ExitCleanup> {
+    pub(super) fn return_cleanup(
+        &mut self,
+        offset: usize,
+        value: Option<&Expression>,
+    ) -> Result<ExitCleanup> {
         let protected_depth = self.protected_loans.len();
         if let Some(loan) = value.and_then(|value| self.reference_origin(value)) {
             self.protected_loans.push(loan);
@@ -264,24 +268,43 @@ impl<'a> Checker<'a> {
         } else {
             Some(false)
         };
-        let normal = if known != Some(true) {
-            let body = self.exit_cleanup(0, false)?;
-            self.check_exit_obligations(0)?;
-            body
+        let has_errdefer = self.cleanups.iter().flatten().any(|d| d.error_only);
+        let normal_result = if known != Some(true) {
+            (|| -> Result<Vec<Statement>> {
+                let body = self.exit_cleanup(0, false)?;
+                self.check_exit_obligations(0)?;
+                Ok(body)
+            })()
         } else {
-            Vec::new()
+            Ok(Vec::new())
         };
         self.flow = state.clone();
-        let error = if known != Some(false) {
-            let body = self.exit_cleanup(0, true)?;
-            self.check_exit_obligations(0)?;
-            body
+        let error_result = if known != Some(false) {
+            (|| -> Result<Vec<Statement>> {
+                let body = self.exit_cleanup(0, true)?;
+                self.check_exit_obligations(0)?;
+                Ok(body)
+            })()
         } else {
-            Vec::new()
+            Ok(Vec::new())
         };
         self.flow = state;
         self.protected_loans.truncate(protected_depth);
-        Ok(ExitCleanup { normal, error })
+        if known.is_none() && has_errdefer {
+            match (&normal_result, &error_result) {
+                (Err(_), Ok(_)) | (Ok(_), Err(_)) => {
+                    return Err(Diagnostic::new(
+                        offset,
+                        "cannot return an unbranched Result while errdefer transfers resource ownership; propagate with try or match before returning Result.Ok(...) or Result.Err(...)",
+                    ));
+                }
+                _ => {}
+            }
+        }
+        Ok(ExitCleanup {
+            normal: normal_result?,
+            error: error_result?,
+        })
     }
 
     pub(super) fn finish_cleanup(&mut self, exits: bool) -> Result<Vec<Statement>> {

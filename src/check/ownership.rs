@@ -83,19 +83,23 @@ impl Checker<'_> {
             ));
         }
         self.check_moved(binding, &path, value.token.offset)?;
-        if !self.types.owns_resources(expression.ty) {
-            self.flow.move_out(binding.id, &path);
-            return Ok(expression);
-        }
         let mut ty = binding.ty;
         for field in &path {
-            if self.types.is_resource(ty) {
+            if self.types.is_resource(ty)
+                && !self.types.resource_record_file(ty).is_some_and(|owner| {
+                    self.project.sources[owner].module == self.project.sources[self.file].module
+                })
+            {
                 return Err(Diagnostic::new(
                     value.token.offset,
                     "designated resource must be transferred whole; use a non-resource aggregate for partial field moves",
                 ));
             }
             ty = self.types.child(ty, *field);
+        }
+        if !self.types.owns_resources(expression.ty) {
+            self.flow.move_out(binding.id, &path);
+            return Ok(expression);
         }
         let transfer = Move {
             binding,

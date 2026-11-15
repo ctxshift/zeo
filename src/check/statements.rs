@@ -138,7 +138,7 @@ impl<'a> Checker<'a> {
                     self.pending_values.clear();
                     self.temporary_loans.clear();
                     if let Some(value) = &value { self.check_return_borrow(value, token.offset)?; }
-                    let cleanup = self.return_cleanup(value.as_ref())?;
+                    let cleanup = self.return_cleanup(token.offset, value.as_ref())?;
                     Statement::Return { value, cleanup }
                 }
                 S::If(condition, yes, no) => {

@@ -5310,3 +5310,149 @@ fn main() -> i32 {
     );
     assert_eq!(workspace.run().code(), Some(42));
 }
+
+#[test]
+fn releases_composite_resource_structs_and_non_literal_errdefer_returns() {
+    let workspace = Workspace::new();
+    let source = workspace.source(
+        r#"
+resource struct Inner { id: i32 }
+fn release_inner(inner: Inner) -> i32 {
+    const id = inner.id;
+    unsafe { std.ownership.assume_released(move inner); }
+    return id;
+}
+resource struct Wrapper {
+    first: Inner,
+    second: Inner,
+    tag: i32,
+}
+fn close_wrapper(w: Wrapper) -> i32 {
+    return release_inner(move w.first) + release_inner(move w.second) + w.tag;
+}
+resource struct Outer {
+    wrapper: Wrapper,
+    extra: Inner,
+}
+fn close_outer(o: Outer) -> i32 {
+    return release_inner(move o.wrapper.first)
+        + release_inner(move o.wrapper.second)
+        + release_inner(move o.extra)
+        + o.wrapper.tag;
+}
+fn helper(fail: bool) -> Result<i32, i32> {
+    if fail { return Result.Err(7); }
+    return Result.Ok(10);
+}
+fn forward(fail: bool, err_count: &mut i32) -> Result<i32, i32> {
+    errdefer { *err_count = *err_count + 1; }
+    return helper(fail);
+}
+fn checked_ok(fail: bool) -> Result<i32, i32> {
+    const h = new Inner { id: 5 };
+    errdefer { _ = release_inner(move h); }
+    const v = try helper(fail);
+    return Result.Ok(v + release_inner(move h));
+}
+fn main() -> i32 {
+    var err_count = 0;
+    var ok_val = 0;
+    match forward(false, &mut err_count) {
+        Result.Ok(v) => { ok_val = v; }
+        Result.Err(_) => { return 100; }
+    }
+    if err_count != 0 { return 101; }
+    match forward(true, &mut err_count) {
+        Result.Ok(_) => { return 102; }
+        Result.Err(code) => { ok_val = ok_val + code; }
+    }
+    if err_count != 1 { return 103; }
+    match checked_ok(true) {
+        Result.Err(_) => {}
+        Result.Ok(_) => { return 104; }
+    }
+    var checked = 0;
+    match checked_ok(false) {
+        Result.Ok(v) => { checked = v; }
+        Result.Err(_) => { return 105; }
+    }
+    const w = new Wrapper {
+        first: new Inner { id: 3 },
+        second: new Inner { id: 4 },
+        tag: 2,
+    };
+    const o = new Outer {
+        wrapper: new Wrapper {
+            first: new Inner { id: 5 },
+            second: new Inner { id: 6 },
+            tag: 7,
+        },
+        extra: new Inner { id: 8 },
+    };
+    return close_wrapper(move w) + close_outer(move o) + ok_val + checked - 25;
+}
+"#,
+    );
+    let build = workspace.build(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run().code(), Some(42));
+}
+
+#[test]
+fn rejects_incomplete_composite_resource_release_and_split_errdefer_return() {
+    let prefix = "resource struct Inner { id: i32 }\nfn release_inner(inner: Inner) -> void { unsafe { std.ownership.assume_released(move inner); } }\nresource struct Pair { a: Inner, b: Inner }\nfn helper() -> Result<i32, i32> { return Result.Ok(1); }\n";
+    for (body, expected) in [
+        (
+            "fn bad(p: Pair) -> void { release_inner(move p.a); } fn main() -> i32 { return 0; }",
+            "unreleased resource owner",
+        ),
+        (
+            "fn bad(p: Pair) -> void { release_inner(move p.a); unsafe { std.ownership.assume_released(move p); } } fn main() -> i32 { return 0; }",
+            "moved value",
+        ),
+        (
+            "fn bad() -> Result<i32, i32> { const h = new Inner { id: 1 }; errdefer release_inner(move h); return helper(); } fn main() -> i32 { return 0; }",
+            "unbranched Result",
+        ),
+        (
+            "fn bad() -> Result<i32, i32> { const h = new Inner { id: 1 }; errdefer release_inner(move h); release_inner(move h); return helper(); } fn main() -> i32 { return 0; }",
+            "unbranched Result",
+        ),
+    ] {
+        let workspace = Workspace::new();
+        let source = workspace.source(&format!("{prefix}{body}"));
+        let emit = Command::new(env!("CARGO_BIN_EXE_zeo"))
+            .arg("emit-c")
+            .arg(source)
+            .arg("-o")
+            .arg(workspace.0.join("bad.c"))
+            .output()
+            .unwrap();
+        let diagnostic = String::from_utf8_lossy(&emit.stderr);
+        assert!(
+            !emit.status.success() && diagnostic.contains(expected),
+            "{body}\nExpected {expected}: {diagnostic}"
+        );
+    }
+
+    let workspace = Workspace::new();
+    workspace.write(
+        "app/lib/wrapper.zeo",
+        "pub resource struct Inner { pub id: i32 }\npub resource struct Wrapper { pub inner: Inner }\npub fn release_inner(i: Inner) -> void { unsafe { std.ownership.assume_released(move i); } }\npub fn make() -> Wrapper { return new Wrapper { inner: new Inner { id: 1 } }; }\n",
+    );
+    let source = workspace.write(
+        "app/main.zeo",
+        "use lib;\nfn main() -> i32 { const w = lib.make(); lib.release_inner(move w.inner); return 0; }\n",
+    );
+    let build = workspace.build(&source);
+    let diagnostic = String::from_utf8_lossy(&build.stderr);
+    assert!(
+        !build.status.success()
+            && diagnostic.contains("designated resource must be transferred whole"),
+        "{diagnostic}"
+    );
+}
