@@ -88,7 +88,7 @@ impl Checker<'_> {
                     item.file,
                     &self.project.source_token(item.file, item.offset),
                 ),
-                crate::analysis::SymbolKind::Static,
+                crate::symbols::SymbolKind::Static,
                 self.project.display_type(&self.types.name(item.ty)),
             );
         }

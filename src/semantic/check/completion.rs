@@ -1,5 +1,5 @@
 use super::*;
-use crate::analysis::{Completion, SymbolKind};
+use crate::symbols::{Completion, SymbolKind};
 
 impl Checker<'_> {
     pub(super) fn complete_expression(&mut self, value: &syntax::Expression) {

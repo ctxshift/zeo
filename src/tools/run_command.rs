@@ -1,4 +1,4 @@
-use crate::{component_inspect, config, diagnostics, project, wasm_toolchain};
+use crate::{component_inspect, config, diagnostics, wasm_toolchain};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -385,7 +385,7 @@ fn run_mode(args: &[OsString], serve: bool) -> Result<(), diagnostics::Failure> 
             "--allow-dir, --allow-env, and --allow-net require a WASI component target".into(),
         );
     }
-    let executable = default_output(&source, &output_name, artifact_kind);
+    let executable = config::default_output(&source, &output_name, artifact_kind);
     let build_directory = executable.parent().unwrap();
     std::fs::create_dir_all(build_directory)
         .map_err(|error| format!("{}: {error}", build_directory.display()))?;
@@ -435,30 +435,4 @@ fn run_mode(args: &[OsString], serve: bool) -> Result<(), diagnostics::Failure> 
     } else {
         Err("program terminated without an exit code".into())
     }
-}
-
-pub(crate) fn default_output(source: &Path, name: &str, kind: config::ArtifactKind) -> PathBuf {
-    let safe_name = if !name.is_empty()
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
-    {
-        name.to_owned()
-    } else {
-        project::symbol(name)
-    };
-    let filename = match kind {
-        config::ArtifactKind::Executable if cfg!(windows) => format!("{safe_name}.exe"),
-        config::ArtifactKind::Executable => safe_name,
-        config::ArtifactKind::StaticLibrary if cfg!(windows) => format!("{safe_name}.lib"),
-        config::ArtifactKind::StaticLibrary => format!("lib{safe_name}.a"),
-        config::ArtifactKind::SharedLibrary if cfg!(windows) => format!("{safe_name}.dll"),
-        config::ArtifactKind::SharedLibrary => format!("lib{safe_name}.so"),
-        config::ArtifactKind::Component => format!("{safe_name}.wasm"),
-    };
-    source
-        .parent()
-        .unwrap_or(Path::new("."))
-        .join("build")
-        .join(filename)
 }

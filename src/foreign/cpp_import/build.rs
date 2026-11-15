@@ -93,10 +93,10 @@ pub fn compile_source(
     defines: &BTreeMap<String, String>,
     optimized: bool,
 ) -> Result<Vec<PathBuf>, String> {
-    let source = crate::analysis::lexical_key(source).map_err(|error| error.to_string())?;
+    let source = crate::project::lexical_key(source).map_err(|error| error.to_string())?;
     let include_dirs = include_dirs
         .iter()
-        .map(|directory| crate::analysis::lexical_key(directory).map_err(|error| error.to_string()))
+        .map(|directory| crate::project::lexical_key(directory).map_err(|error| error.to_string()))
         .collect::<Result<Vec<_>, _>>()?;
     #[cfg(windows)]
     let environment = crate::toolchain_env::msvc()?;

@@ -16,7 +16,7 @@ pub fn adapter(binding: &Binding) -> Result<String, String> {
         .map(|index| format!("p{index}"))
         .collect::<Vec<_>>()
         .join(", ");
-    let header = crate::analysis::lexical_key(&binding.header)
+    let header = crate::project::lexical_key(&binding.header)
         .map_err(|error| error.to_string())?
         .display()
         .to_string()
@@ -66,7 +66,7 @@ pub fn adapter(binding: &Binding) -> Result<String, String> {
 }
 
 fn class_adapter(binding: &Binding, operation: &ClassOperation) -> Result<String, String> {
-    let header = crate::analysis::lexical_key(&binding.header)
+    let header = crate::project::lexical_key(&binding.header)
         .map_err(|error| error.to_string())?
         .display()
         .to_string()

@@ -1,6 +1,6 @@
 # Codebase modularization and file size plan
 
-Status: active Phase 2 refactoring plan (Phase 1 Sections 1–3 completed and landed; Phase 2 Section 5 remaining >800-line splits and subsystem decoupling remain open). This document defines concrete module splits and directory organization to keep Rust source files and integration test suites maintainable, navigable, and under ~800 lines per file.
+Status: completed (Phase 1 Sections 1–3 and Phase 2 Section 5 modularization and subsystem decoupling completed). This document records the module splits and directory organization keeping Rust source files and integration test suites maintainable, navigable, and under ~800 lines per file.
 
 ## 1. Oversized compiler modules in `src/`
 
@@ -52,20 +52,20 @@ Every modularization step must be a pure behavior-preserving refactor:
 2. Keep `src/lib.rs` public exports compatible with `zeo`, `zeo-lsp`, and integration tests.
 3. Pass `mise run precommit` and the relevant `mise run test` targets at each commit boundary.
 
-## 5. Phase 2 remaining >800-line splits and subsystem decoupling
+## 5. Phase 2 remaining >800-line splits and subsystem decoupling (completed)
 
-Phase 1 (Sections 1–3) split the original 8 monolithic `src/*.rs` files, grouped `src/` into `frontend/`, `semantic/`, `codegen/`, `foreign/`, `workspace/`, and `tools/`, extracted `tests/common/`, and split `tests/wasi_component.rs` and `tests/programs.rs`. Follow-up Phase 2 tasks:
+Phase 1 (Sections 1–3) split the original 8 monolithic `src/*.rs` files, grouped `src/` into `frontend/`, `semantic/`, `codegen/`, `foreign/`, `workspace/`, and `tools/`, extracted `tests/common/`, and split `tests/wasi_component.rs` and `tests/programs.rs`. Phase 2 completed the remaining splits and subsystem decoupling:
 
 1. **Split the remaining seven `src/` modules over 800 lines**:
-   - `src/workspace/toolchain/closure.rs` (extract `mod.rs`, `exec.rs`, and `tests.rs` / `trace_tests.rs`, reusing `crate::Scratch`)
-   - `src/frontend/generics/interfaces.rs` (split into `interfaces/mod.rs`, `contracts.rs`, `generic_impls.rs`)
-   - `src/semantic/comptime.rs` (split into `comptime/mod.rs`, `eval.rs`, `numeric.rs` alongside `comptime/config.rs`)
-   - `src/frontend/generics.rs` (extract `generics/specialize.rs` and `generics/bounds.rs`)
-   - `src/workspace/cache/native.rs` (split into `native/mod.rs`, `objects.rs`, `link.rs`, `publish.rs`, `tests.rs`)
-   - `src/workspace/config.rs` (split into `config/mod.rs`, `validate.rs`, `tests.rs`)
-   - `src/workspace/project/loader.rs` (move `SourceProvider`/`Disk` to `project/source.rs` and extract `project/snapshot.rs`)
-2. **Split the remaining five test suites over 800 lines and remove duplicate test support**:
-   - Split `tests/generics.rs`, `tests/interop.rs`, `tests/lsp.rs`, `tests/memory.rs`, and `tests/programs/borrows_resources.rs` using `#[path = "..."]` sub-modules.
-   - Remove `tests/support/mod.rs` and migrate callers (`tests/metrics.rs`, `tests/lsp.rs`, and the 16 `tests/support` users) to `tests/common/mod.rs`.
-3. **Decouple downward subsystem dependencies on `tools/`**:
-   - Move `lexical_key`, shared symbol/index types (`SymbolKind`, `Completion`, `Location`, `symbols::Index`), and `run_command::default_output` out of `tools/` into lower shared modules so `frontend/`, `semantic/`, `foreign/`, and `workspace/` no longer import downward from `tools/`.
+   - `src/workspace/toolchain/closure/` (`mod.rs`, `exec.rs`, `include_scan.rs`, `tests.rs`, `trace_tests.rs`, reusing `crate::Scratch`)
+   - `src/frontend/generics/interfaces/` (`mod.rs`, `contracts.rs`, `generic_impls.rs`)
+   - `src/semantic/comptime/` (`mod.rs`, `eval.rs`, `numeric.rs` alongside `config.rs`)
+   - `src/frontend/generics.rs` (extracted `generics/specialize.rs` and `generics/bounds.rs`)
+   - `src/workspace/cache/native/` (`mod.rs`, `objects.rs`, `link.rs`, `publish.rs`, `tests.rs`)
+   - `src/workspace/config/` (`mod.rs`, `validate.rs`, `tests.rs`)
+   - `src/workspace/project/loader.rs` (moved `SourceProvider`/`Disk` to `project/source.rs` and extracted `project/snapshot.rs`)
+2. **Split the remaining five test suites over 800 lines and removed duplicate test support**:
+   - Split `tests/generics.rs`, `tests/interop.rs`, `tests/lsp.rs`, `tests/memory.rs`, and `tests/programs/borrows_resources.rs` (`borrows.rs` + `resources.rs`) using `#[path = "..."]` sub-modules.
+   - Removed `tests/support/mod.rs` and migrated callers (`tests/metrics.rs`, `tests/lsp.rs`, and the 16 `tests/support` users) to `tests/common/mod.rs`.
+3. **Decoupled downward subsystem dependencies on `tools/`**:
+   - Moved `lexical_key` to `workspace/project/source.rs`, shared symbol/index types (`SymbolKind`, `Completion`, `Location`, `symbols::Index`, etc.) to crate-level `src/symbols.rs` (preserving `crate::analysis` re-exports), and `default_output` to `workspace/config/mod.rs` so `frontend/`, `semantic/`, `foreign/`, and `workspace/` no longer import downward from `tools/`.

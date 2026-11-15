@@ -142,8 +142,7 @@ impl Graph {
                         ));
                     }
                 }
-                inputs
-                    .push(crate::analysis::lexical_key(&path).map_err(|error| error.to_string())?);
+                inputs.push(crate::project::lexical_key(&path).map_err(|error| error.to_string())?);
             }
         }
         Ok(inputs)
@@ -213,7 +212,7 @@ impl Graph {
                     ));
                 }
                 sources.push(NativeSource {
-                    path: crate::analysis::lexical_key(&path).map_err(|error| error.to_string())?,
+                    path: crate::project::lexical_key(&path).map_err(|error| error.to_string())?,
                     input_hash: input_hash.clone(),
                 });
             }

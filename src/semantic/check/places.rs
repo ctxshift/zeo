@@ -39,7 +39,7 @@ impl Checker<'_> {
                         self.file,
                         &reference,
                         (self.file, &target),
-                        crate::analysis::SymbolKind::Variable,
+                        crate::symbols::SymbolKind::Variable,
                         self.project.display_type(&self.types.name(binding.ty)),
                     );
                 }
@@ -337,7 +337,7 @@ impl Checker<'_> {
                 self.file,
                 token,
                 (constant.file, &target),
-                crate::analysis::SymbolKind::Static,
+                crate::symbols::SymbolKind::Static,
                 constant.ty.name(),
             );
         }

@@ -380,3 +380,29 @@ pub fn module_path(module: &str) -> Result<PathBuf, String> {
     }
     Ok(PathBuf::from(module.replace('.', "/")))
 }
+
+pub(crate) fn default_output(source: &Path, name: &str, kind: ArtifactKind) -> PathBuf {
+    let safe_name = if !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+    {
+        name.to_owned()
+    } else {
+        crate::project::symbol(name)
+    };
+    let filename = match kind {
+        ArtifactKind::Executable if cfg!(windows) => format!("{safe_name}.exe"),
+        ArtifactKind::Executable => safe_name,
+        ArtifactKind::StaticLibrary if cfg!(windows) => format!("{safe_name}.lib"),
+        ArtifactKind::StaticLibrary => format!("lib{safe_name}.a"),
+        ArtifactKind::SharedLibrary if cfg!(windows) => format!("{safe_name}.dll"),
+        ArtifactKind::SharedLibrary => format!("lib{safe_name}.so"),
+        ArtifactKind::Component => format!("{safe_name}.wasm"),
+    };
+    source
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join("build")
+        .join(filename)
+}

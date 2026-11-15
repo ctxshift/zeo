@@ -4,6 +4,7 @@ mod diagnostics;
 mod foreign;
 mod frontend;
 mod semantic;
+pub(crate) mod symbols;
 mod tools;
 mod workspace;
 

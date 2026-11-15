@@ -339,7 +339,7 @@ impl Checker<'_> {
                 self.file,
                 &callee.token,
                 (signature.file, &target),
-                crate::analysis::SymbolKind::Function,
+                crate::symbols::SymbolKind::Function,
                 self.project.function_detail(
                     signature.file,
                     signature.offset,

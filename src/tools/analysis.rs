@@ -1,8 +1,8 @@
 //! Compiler analysis without native compilation or persistent build-cache writes.
-pub(crate) mod symbols;
+pub(crate) use crate::symbols;
 use crate::{
     check,
-    project::{Disk, Project, SourceProvider},
+    project::{Disk, Project, SourceProvider, lexical_key},
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -11,37 +11,6 @@ pub use symbols::{Completion, Location, Reference, Symbol, SymbolKind};
 
 pub use crate::comptime::config::Settings;
 pub use crate::diagnostics::Failure;
-
-// Normalize Windows verbatim paths without consulting the filesystem.
-pub(crate) fn lexical_key(path: &Path) -> std::io::Result<PathBuf> {
-    let absolute = std::path::absolute(path)?;
-    #[cfg(windows)]
-    {
-        use std::path::{Component, Prefix};
-        let mut components = absolute.components();
-        let prefix = match components.next() {
-            Some(Component::Prefix(prefix)) => prefix.kind(),
-            _ => return Ok(absolute),
-        };
-        let mut normalized = match prefix {
-            Prefix::VerbatimDisk(letter) => PathBuf::from(format!("{}:", char::from(letter))),
-            Prefix::VerbatimUNC(server, share) => {
-                let mut prefix = std::ffi::OsString::from("\\\\");
-                prefix.push(server);
-                prefix.push("\\");
-                prefix.push(share);
-                PathBuf::from(prefix)
-            }
-            _ => return Ok(absolute),
-        };
-        for component in components {
-            normalized.push(component.as_os_str());
-        }
-        Ok(normalized)
-    }
-    #[cfg(not(windows))]
-    Ok(absolute)
-}
 
 fn document_key(path: &Path) -> std::io::Result<PathBuf> {
     let absolute = std::path::absolute(path)?;

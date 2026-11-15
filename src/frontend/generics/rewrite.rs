@@ -65,7 +65,7 @@ fn ty_inner(
                 file,
                 &value.token,
                 (*owner, token),
-                crate::analysis::SymbolKind::Type,
+                crate::symbols::SymbolKind::Type,
                 format!("type {}", token.text),
             );
         }

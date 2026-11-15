@@ -1,6 +1,5 @@
 use crate::config;
 use crate::diagnostics;
-use crate::run_command;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
@@ -170,7 +169,7 @@ pub(super) fn build_args(args: &[OsString]) -> Result<Vec<OsString>, diagnostics
         let artifact_kind = selected
             .as_ref()
             .map_or(kind.unwrap_or_default(), |(_, kind)| *kind);
-        run_command::default_output(&source, name, artifact_kind)
+        config::default_output(&source, name, artifact_kind)
     });
     let mut normalized = vec![
         OsString::from("build"),

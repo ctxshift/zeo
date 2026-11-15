@@ -73,7 +73,7 @@ fn selected_component(
         }
     }
     Ok((
-        crate::run_command::default_output(manifest, &name, config::ArtifactKind::Component),
+        config::default_output(manifest, &name, config::ArtifactKind::Component),
         world,
         expected_exports,
     ))

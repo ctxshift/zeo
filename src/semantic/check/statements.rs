@@ -561,7 +561,7 @@ impl<'a> Checker<'a> {
                 self.file,
                 name,
                 (self.file, name),
-                crate::analysis::SymbolKind::Variable,
+                crate::symbols::SymbolKind::Variable,
                 format!(
                     "{}: {}",
                     name.text,

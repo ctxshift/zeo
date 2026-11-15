@@ -121,8 +121,8 @@ impl Types {
             .collect();
         if project.symbols.is_some() {
             let kind = match record {
-                Declaration::Record(_) => crate::analysis::SymbolKind::Record,
-                Declaration::Enumeration(_) => crate::analysis::SymbolKind::Enumeration,
+                Declaration::Record(_) => crate::symbols::SymbolKind::Record,
+                Declaration::Enumeration(_) => crate::symbols::SymbolKind::Enumeration,
             };
             project.record_symbol(
                 file,
@@ -276,7 +276,7 @@ impl Types {
                     project,
                     file,
                     name,
-                    crate::analysis::SymbolKind::Field,
+                    crate::symbols::SymbolKind::Field,
                     project.display_type(&self.name(ty)),
                 );
             }
@@ -448,7 +448,7 @@ impl Types {
                             file,
                             token,
                             (*owner, target),
-                            crate::analysis::SymbolKind::Field,
+                            crate::symbols::SymbolKind::Field,
                             project.display_type(&self.name(field.ty)),
                         );
                     }
