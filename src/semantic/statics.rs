@@ -101,7 +101,7 @@ pub fn validate(program: &Program, project: &Project) -> Result<(), Failure> {
 
 fn storage_type(types: &Types, ty: Type) -> bool {
     let Type::Aggregate(key) = ty else {
-        return ty != Type::Void && !matches!(ty, Type::Checked(_));
+        return ty != Type::Void;
     };
     match types.get(key) {
         Shape::Interior(_) => true,

@@ -227,7 +227,7 @@ fn establishes_float_state_at_function_entry_for_runtime_inputs() {
     let code = std::fs::read_to_string(&generated).unwrap();
     let function = |ty: &str| {
         code.lines()
-            .find_map(|line| line.strip_prefix(ty))
+            .find_map(|line| line.strip_prefix(ty).filter(|rest| rest.contains('(')))
             .unwrap()
             .split('(')
             .next()
@@ -449,7 +449,10 @@ fn executes_numeric_conversions_with_runtime_inputs() {
     let code = std::fs::read_to_string(&generated).unwrap();
     let wide = code
         .lines()
-        .find_map(|line| line.strip_prefix("float "))
+        .find_map(|line| {
+            line.strip_prefix("float ")
+                .filter(|rest| rest.contains('('))
+        })
         .unwrap()
         .split('(')
         .next()
@@ -457,7 +460,10 @@ fn executes_numeric_conversions_with_runtime_inputs() {
     let narrow = code
         .lines()
         .filter(|line| line.contains("(double "))
-        .find_map(|line| line.strip_prefix("int32_t "))
+        .find_map(|line| {
+            line.strip_prefix("int32_t ")
+                .filter(|rest| rest.contains('('))
+        })
         .unwrap()
         .split('(')
         .next()

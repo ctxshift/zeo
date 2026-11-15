@@ -1989,3 +1989,120 @@ fn main() -> i32 {
         Some(42)
     );
 }
+
+#[test]
+fn unifies_checked_numeric_results_with_option_and_float_comptime() {
+    let workspace = Workspace::new("zeo-generics");
+    let output = workspace.compile(
+        r#"
+static OPT_OK: Option<i32> = std.num.checked_add(10, 5);
+static OPT_OVERFLOW: Option<u8> = std.num.checked_add(255, 1);
+
+fn scale_f64(x: f64, y: f64) -> f64 {
+    return std.num.fma(x, y, 0.25);
+}
+
+fn scale_f32(x: f32) -> f32 {
+    return x * 2.0 + 0.5;
+}
+
+fn match_opt(opt: Option<i32>) -> i32 {
+    match opt {
+        Option.Some(v) => { return v; }
+        Option.None => { return -1; }
+    }
+}
+
+fn comptime_match(a: u8, b: u8) -> i32 {
+    var sum: Option<u8> = std.num.checked_add(a, b);
+    match sum {
+        Option.Some(v) => { return std.num.assert_exact(i32, v); }
+        Option.None => { return 9; }
+    }
+}
+
+fn main() -> i32 {
+    const cf64: f64 = std.comptime.eval(scale_f64(1.5, 2.5));
+    const cf32: f32 = std.comptime.eval(scale_f32(1.25));
+    const cmatch: i32 = std.comptime.eval(comptime_match(250, 10) + comptime_match(3, 4));
+    if cf64 != 4.0 || cf32 != 3.0 || cmatch != 16 {
+        return 1;
+    }
+
+    if !std.num.is_ok(OPT_OK) || std.num.is_ok(OPT_OVERFLOW) {
+        return 2;
+    }
+    if match_opt(OPT_OK) != 15 || std.num.value_or(OPT_OK, 0) != 15 {
+        return 3;
+    }
+
+    var x: i32 = 20;
+    var y: i32 = 0;
+    var ok_add: Option<i32> = std.num.checked_add(x, 7);
+    if match_opt(ok_add) != 27 || match_opt(std.num.checked_div(x, y)) != -1 {
+        return 4;
+    }
+
+    var explicit_some: Option<i32> = Option.Some(8);
+    var explicit_none: Option<i32> = Option.None;
+    if !std.num.is_ok(explicit_some) || std.num.is_ok(explicit_none) {
+        return 5;
+    }
+    if std.num.value_or(explicit_some, 0) != 8 || std.num.value_or(explicit_none, 6) != 6 {
+        return 6;
+    }
+
+    var conv_ok: Option<f64> = std.num.exact(f64, x);
+    var conv_bad: Option<u8> = std.num.exact(u8, -1);
+    var rounded: Option<i32> = std.num.round(i32, 3.75, std.num.toward_zero);
+    var conv_sum: i32 = 0;
+    match conv_ok {
+        Option.Some(f) => {
+            if f != 20.0 {
+                return 7;
+            }
+        }
+        Option.None => { return 8; }
+    }
+    match conv_bad {
+        Option.Some(_) => { return 9; }
+        Option.None => { conv_sum = conv_sum + 1; }
+    }
+    match rounded {
+        Option.Some(n) => { conv_sum = conv_sum + n; }
+        Option.None => { return 10; }
+    }
+    if conv_sum != 4 {
+        return 11;
+    }
+
+    return 42;
+}
+"#,
+        "build",
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        Command::new(workspace.0.join("out.exe"))
+            .status()
+            .unwrap()
+            .code(),
+        Some(42)
+    );
+
+    let rejected = workspace.compile(
+        "fn main() -> i32 { const bad = std.comptime.eval(std.num.checked_add(1, 2)); return 0; }",
+        "emit-c",
+    );
+    assert!(
+        !rejected.status.success()
+            && String::from_utf8_lossy(&rejected.stderr)
+                .contains("comptime currently returns an integer, float, or boolean"),
+        "{}",
+        String::from_utf8_lossy(&rejected.stderr)
+    );
+}

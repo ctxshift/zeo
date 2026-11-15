@@ -211,10 +211,10 @@ impl Checker<'_> {
                 ));
             }
             let inner = self.expression_with(&arguments[0], expected)?;
-            if !matches!(inner.ty, Type::Bool | Type::Integer(_)) {
+            if !matches!(inner.ty, Type::Bool | Type::Integer(_) | Type::Float(_)) {
                 return Err(Diagnostic::new(
                     offset,
-                    "comptime currently returns an integer or boolean",
+                    "comptime currently returns an integer, float, or boolean",
                 ));
             }
             return Ok(Some(Expression {
@@ -575,7 +575,7 @@ impl Checker<'_> {
                 })?;
                 return Ok(Expression {
                     ty: if mode.checked() {
-                        Type::Checked(target)
+                        self.types.optional(target.ty(), &args[0].token)?
                     } else {
                         target.ty()
                     },
@@ -592,7 +592,7 @@ impl Checker<'_> {
             }
             return Ok(Expression {
                 ty: if mode.checked() {
-                    Type::Checked(target)
+                    self.types.optional(target.ty(), &args[0].token)?
                 } else {
                     target.ty()
                 },
@@ -654,12 +654,17 @@ impl Checker<'_> {
                 self.hint(&args[1])
                     .or(expected)
                     .and_then(Number::from_type)
-                    .map(Type::Checked)
+                    .map(|number| self.types.optional(number.ty(), &args[0].token))
+                    .transpose()?
             } else {
                 None
             };
             let value = self.expression_with(&args[0], context)?;
-            let Type::Checked(number) = value.ty else {
+            let Some(number) = self
+                .types
+                .option_parts(value.ty)
+                .and_then(Number::from_type)
+            else {
                 return Err(invalid("expected a checked numeric result"));
             };
             let mut checked = vec![value];
@@ -686,10 +691,7 @@ impl Checker<'_> {
                     args.get(1).and_then(|arg| self.hint(arg))
                 }
             })
-            .or(expected.map(|ty| match ty {
-                Type::Checked(number) => number.ty(),
-                ty => ty,
-            }));
+            .or(expected.map(|ty| self.types.option_parts(ty).unwrap_or(ty)));
         let first = self.expression_with(&args[0], context)?;
         let Type::Integer(integer) = first.ty else {
             return Err(invalid("integer operands required"));
@@ -714,7 +716,8 @@ impl Checker<'_> {
         }
         Ok(Expression {
             ty: if name.starts_with("checked_") {
-                Type::Checked(Number::Integer(integer))
+                self.types
+                    .optional(Type::Integer(integer), &args[0].token)?
             } else {
                 Type::Integer(integer)
             },

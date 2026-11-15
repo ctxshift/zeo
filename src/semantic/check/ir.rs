@@ -8,7 +8,6 @@ use std::collections::HashMap;
 pub enum Type {
     Bool,
     Integer(Integer),
-    Checked(Number),
     Float(crate::arithmetic::float::Format),
     Void,
     Aggregate(crate::aggregate::Key),
@@ -40,18 +39,13 @@ impl Type {
         match self {
             Self::Bool => "bool".into(),
             Self::Integer(integer) => integer.name(),
-            Self::Checked(integer) => format!("checked {}", integer.name()),
             Self::Float(format) => format.name().into(),
             Self::Void => "void".into(),
             Self::Aggregate(_) => "structured value".into(),
         }
     }
     pub fn is_index(self) -> bool {
-        matches!(
-            self,
-            Self::Integer(Integer { index: true, .. })
-                | Self::Checked(Number::Integer(Integer { index: true, .. }))
-        )
+        matches!(self, Self::Integer(Integer { index: true, .. }))
     }
 }
 

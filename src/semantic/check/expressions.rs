@@ -149,26 +149,34 @@ impl Checker<'_> {
                                 )
                                 .ok()?,
                             )?;
-                            return Some(if mode.checked() {
-                                Type::Checked(target)
+                            return if mode.checked() {
+                                self.types.find_optional(target.ty())
                             } else {
-                                target.ty()
-                            });
+                                Some(target.ty())
+                            };
                         }
                         if matches!(name, "is_ok" | "is_nan" | "is_inf" | "signbit") {
                             return Some(Type::Bool);
+                        }
+                        if name == "value_or" {
+                            return args
+                                .first()
+                                .and_then(|arg| {
+                                    self.hint(arg)
+                                        .and_then(|ty| self.types.option_parts(ty))
+                                        .or_else(|| self.checked_numeric_hint(arg))
+                                })
+                                .or_else(|| args.get(1).and_then(|arg| self.hint(arg)));
                         }
                         let ty = if name.ends_with("_shl") || name.ends_with("_shr") {
                             args.first().and_then(|arg| self.hint(arg))
                         } else {
                             args.iter().find_map(|arg| self.hint(arg))
                         }?;
-                        match (name, ty) {
-                            ("value_or", Type::Checked(number)) => Some(number.ty()),
-                            (name, Type::Integer(integer)) if name.starts_with("checked_") => {
-                                Some(Type::Checked(Number::Integer(integer)))
-                            }
-                            (_, ty) => Some(ty),
+                        if name.starts_with("checked_") {
+                            self.types.find_optional(ty)
+                        } else {
+                            Some(ty)
                         }
                     } else {
                         None
@@ -184,6 +192,28 @@ impl Checker<'_> {
             E::Unary(inner) => self.hint(inner),
             _ => None,
         }
+    }
+
+    fn checked_numeric_hint(&self, value: &syntax::Expression) -> Option<Type> {
+        let syntax::ExpressionKind::Call(callee, args) = &value.kind else {
+            return None;
+        };
+        let intrinsic = self.intrinsic_name(&callee.token.text);
+        let name = intrinsic.strip_prefix("num.")?;
+        if let Some(mode) = Mode::parse(name)
+            && mode.checked()
+        {
+            return Type::parse(&args.first()?.token, self.project.settings.pointer_bits).ok();
+        }
+        if name.starts_with("checked_") {
+            let shift = name.ends_with("_shl") || name.ends_with("_shr");
+            return if shift {
+                args.first().and_then(|arg| self.hint(arg))
+            } else {
+                args.iter().find_map(|arg| self.hint(arg))
+            };
+        }
+        None
     }
 
     pub(super) fn expression_with(

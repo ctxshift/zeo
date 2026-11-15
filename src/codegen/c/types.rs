@@ -4,7 +4,6 @@ pub(super) fn c_type(ty: Type) -> String {
     match ty {
         Type::Bool => "bool".into(),
         Type::Integer(integer) => integer.c_type(),
-        Type::Checked(integer) => format!("{}_number", integer.runtime()),
         Type::Float(format) => format.c_type().into(),
         Type::Void => "void".into(),
         Type::Aggregate(key) => key.c_name(),

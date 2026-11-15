@@ -43,10 +43,7 @@ impl Features {
             self.aggregates.insert(key);
         }
         self.indices |= ty.is_index();
-        self.floating |= matches!(
-            ty,
-            Type::Float(_) | Type::Checked(crate::arithmetic::convert::Number::Float(_))
-        );
+        self.floating |= matches!(ty, Type::Float(_));
     }
 
     pub(super) fn expand(&mut self, types: &crate::aggregate::Types) {

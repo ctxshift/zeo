@@ -350,20 +350,17 @@ impl Emitter<'_> {
                 let value = self.expression(value);
                 let value = self.temporary(number.ty(), &value);
                 if mode.checked() {
-                    let bits = match number {
-                        crate::arithmetic::convert::Number::Integer(integer)
-                            if integer.bits > 64 =>
-                        {
-                            value.clone()
-                        }
-                        crate::arithmetic::convert::Number::Integer(integer) => {
-                            format!("((uint64_t){value} & zeo_mask({}))", integer.bits)
-                        }
-                        crate::arithmetic::convert::Number::Float(_) => {
-                            format!("{}_bits({value})", number.runtime())
-                        }
-                    };
-                    self.temporary(expression.ty, &format!("{{{bits}, {}}}", u8::from(*error)))
+                    let result = self.storage(expression.ty);
+                    if *error {
+                        self.line(&format!(
+                            "{result}.tag = 0; {result}.payload.zeo_empty = 0;"
+                        ));
+                    } else {
+                        self.line(&format!(
+                            "{result}.tag = 1; {result}.payload.v1.f0 = {value};"
+                        ));
+                    }
+                    result
                 } else {
                     if *mode == crate::arithmetic::convert::Mode::Assert {
                         self.line(&format!("zeo_require_conversion({});", u8::from(*error)));
@@ -442,7 +439,12 @@ impl Emitter<'_> {
                     format!("{converted}.bits.lo")
                 };
                 if mode.checked() {
-                    self.temporary(expression.ty, &format!("{{{bits}, {converted}.error}}"))
+                    let result = self.storage(expression.ty);
+                    self.line(&format!(
+                        "if ({converted}.error) {{ {result}.tag = 0; {result}.payload.zeo_empty = 0; }} else {{ {result}.tag = 1; {result}.payload.v1.f0 = {}; }}",
+                        target.decode(&bits)
+                    ));
+                    result
                 } else {
                     if *mode == Mode::Assert {
                         self.line(&format!("zeo_require_conversion({converted}.error);"));
@@ -490,17 +492,13 @@ impl Emitter<'_> {
                     return self.temporary(expression.ty, &call);
                 }
                 if name == "is_ok" {
-                    self.temporary(Type::Bool, &format!("({}.error == 0)", values[0]))
+                    self.temporary(Type::Bool, &format!("({}.tag == 1)", values[0]))
                 } else if name == "value_or" {
-                    let number =
-                        crate::arithmetic::convert::Number::from_type(expression.ty).unwrap();
                     self.temporary(
                         expression.ty,
                         &format!(
-                            "({}.error == 0 ? {} : {})",
-                            values[0],
-                            number.decode(&format!("{}.bits", values[0])),
-                            values[1]
+                            "({}.tag == 1 ? {}.payload.v1.f0 : {})",
+                            values[0], values[0], values[1]
                         ),
                     )
                 } else {
@@ -540,7 +538,13 @@ impl Emitter<'_> {
                         integer.signed
                     );
                     if mode == 0 {
-                        self.temporary(expression.ty, &call)
+                        let outcome = self.temporary_c(&format!("{runtime}_number"), &call);
+                        let result = self.storage(expression.ty);
+                        self.line(&format!(
+                            "if ({outcome}.error) {{ {result}.tag = 0; {result}.payload.zeo_empty = 0; }} else {{ {result}.tag = 1; {result}.payload.v1.f0 = {}; }}",
+                            integer.decode(&format!("{outcome}.bits"))
+                        ));
+                        result
                     } else {
                         self.temporary(
                             expression.ty,

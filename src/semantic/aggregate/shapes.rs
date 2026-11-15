@@ -338,6 +338,34 @@ impl Types {
         Ok(self.insert(&serde_json::to_vec(&shape).unwrap(), shape))
     }
 
+    pub fn find_optional(&self, element: Type) -> Option<Type> {
+        self.definitions.iter().find_map(|definition| {
+            if let Shape::Enumeration {
+                kind: EnumerationKind::Option,
+                variants,
+            } = &definition.shape
+                && self.variant_value(&variants[1]) == element
+            {
+                Some(Type::Aggregate(definition.key))
+            } else {
+                None
+            }
+        })
+    }
+
+    pub fn option_parts(&self, ty: Type) -> Option<Type> {
+        if let Type::Aggregate(key) = ty
+            && let Shape::Enumeration {
+                kind: EnumerationKind::Option,
+                variants,
+            } = self.get(key)
+        {
+            Some(self.variant_value(&variants[1]))
+        } else {
+            None
+        }
+    }
+
     fn variant_value(&self, variant: &Variant) -> Type {
         variant
             .payload

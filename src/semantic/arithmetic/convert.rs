@@ -21,9 +21,6 @@ impl Number {
             Self::Float(format) => Type::Float(format),
         }
     }
-    pub fn name(self) -> String {
-        self.ty().name()
-    }
     pub fn runtime(self) -> &'static str {
         match self {
             Self::Integer(integer) => integer.runtime(),

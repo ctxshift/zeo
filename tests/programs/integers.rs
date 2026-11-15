@@ -223,7 +223,10 @@ fn executes_emitted_integer_code_with_runtime_inputs() {
         let code = std::fs::read_to_string(&generated).unwrap();
         let function = code
             .lines()
-            .find_map(|line| line.strip_prefix("int64_t "))
+            .find_map(|line| {
+                line.strip_prefix("int64_t ")
+                    .filter(|rest| rest.contains('('))
+            })
             .and_then(|line| line.split('(').next())
             .unwrap();
         let driver = workspace.write_file(

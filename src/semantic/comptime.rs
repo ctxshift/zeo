@@ -17,7 +17,7 @@ use std::time::Instant;
 enum Value {
     Integer(BigInt),
     Float(Format, u64),
-    Checked(Box<Value>, bool),
+    Option(Option<Box<Value>>),
     Bool(bool),
     Void,
 }
@@ -226,16 +226,54 @@ impl Evaluator<'_> {
                 vec![self.static_value(&args[0])?],
             ),
             E::Float(bits) => E::Float(*bits),
-            _ => match self.expression(value, &mut BTreeMap::new())? {
-                Value::Integer(value) => E::Integer(value.to_string()),
-                Value::Float(_, bits) => E::Float(bits),
-                Value::Bool(value) => E::Bool(value),
-                Value::Checked(_, _) | Value::Void => {
-                    return Err("static storage requires a value".into());
-                }
-            },
+            _ => {
+                let evaluated = self.expression(value, &mut BTreeMap::new())?;
+                self.static_from_value(value.ty, evaluated)?
+            }
         };
         Ok(Expression { ty: value.ty, kind })
+    }
+
+    fn static_from_value(&self, ty: Type, value: Value) -> Result<E, String> {
+        Ok(match value {
+            Value::Integer(value) => E::Integer(value.to_string()),
+            Value::Float(_, bits) => E::Float(bits),
+            Value::Bool(value) => E::Bool(value),
+            Value::Option(None) => E::Variant(0, None),
+            Value::Option(Some(inner)) => {
+                let elem_ty = self
+                    .program
+                    .types
+                    .option_parts(ty)
+                    .ok_or("static storage requires an Option type")?;
+                let Type::Aggregate(key) = ty else {
+                    return Err("static storage requires an Option aggregate".into());
+                };
+                let crate::aggregate::Shape::Enumeration { variants, .. } =
+                    self.program.types.get(key)
+                else {
+                    return Err("static storage requires an Option enumeration".into());
+                };
+                let payload_ty = variants[1]
+                    .payload
+                    .ok_or("Option.Some missing payload type")?;
+                let inner_kind = self.static_from_value(elem_ty, *inner)?;
+                E::Variant(
+                    1,
+                    Some(Box::new(Expression {
+                        ty: payload_ty,
+                        kind: E::Aggregate(vec![(
+                            0,
+                            Expression {
+                                ty: elem_ty,
+                                kind: inner_kind,
+                            },
+                        )]),
+                    })),
+                )
+            }
+            Value::Void => return Err("static storage requires a value".into()),
+        })
     }
 
     fn tick(&mut self) -> Result<(), String> {
@@ -321,7 +359,7 @@ impl Evaluator<'_> {
                     Value::Integer(value) => E::Integer(value.to_string()),
                     Value::Float(_, bits) => E::Float(bits),
                     Value::Bool(value) => E::Bool(value),
-                    Value::Checked(_, _) | Value::Void => {
+                    Value::Option(_) | Value::Void => {
                         return Err((*offset, "comptime needs a value".into()));
                     }
                 };
@@ -417,10 +455,25 @@ impl Evaluator<'_> {
                 let right = self.expression(right, locals)?;
                 self.binary(operator, left, right, operand_type)?
             }
+            E::Variant(tag, inner)
+                if self.program.types.option_parts(expression.ty).is_some() =>
+            {
+                if *tag == 0 {
+                    Value::Option(None)
+                } else if *tag == 1
+                    && let Some(inner) = inner
+                    && let E::Aggregate(fields) = &inner.kind
+                    && fields.len() == 1
+                {
+                    Value::Option(Some(Box::new(self.expression(&fields[0].1, locals)?)))
+                } else {
+                    return Err("invalid comptime Option variant".into());
+                }
+            }
             E::ConvertedLiteral(mode, inner, error) => {
                 let value = self.expression(inner, locals)?;
                 if mode.checked() {
-                    Value::Checked(Box::new(value), *error)
+                    Value::Option(if *error { None } else { Some(Box::new(value)) })
                 } else if *mode == Mode::Assert && *error {
                     return Err("comptime numeric conversion failed".into());
                 } else {
@@ -444,8 +497,11 @@ impl Evaluator<'_> {
                 if self.depth >= 128 { return Err("comptime call depth limit exceeded (128)".into()); }
                 let function = &self.program.functions[*id];
                 if function.boundary == Some(crate::syntax::Boundary::Import) { return Err("foreign calls are unavailable during comptime evaluation".into()); }
-                if !matches!(function.result, Type::Bool | Type::Integer(_) | Type::Float(_) | Type::Checked(_) | Type::Void)
-                    || function.parameters.iter().any(|(_, ty)| !matches!(ty, Type::Bool | Type::Integer(_) | Type::Float(_) | Type::Checked(_)))
+                if !is_comptime_value(&self.program.types, function.result, true)
+                    || function
+                        .parameters
+                        .iter()
+                        .any(|(_, ty)| !is_comptime_value(&self.program.types, *ty, false))
                 {
                     return Err("comptime function requires scalar parameters and result".into());
                 }
@@ -638,16 +694,14 @@ impl Evaluator<'_> {
                 _ => Err("fma requires matching float operands".into()),
             },
             "is_ok" => match values.as_slice() {
-                [Value::Checked(_, error)] => Ok(Value::Bool(!error)),
-                _ => Err("is_ok requires a checked numeric value".into()),
+                [Value::Option(value)] => Ok(Value::Bool(value.is_some())),
+                _ => Err("is_ok requires an Option numeric value".into()),
             },
             "value_or" => match values.as_slice() {
-                [Value::Checked(value, error), fallback] => Ok(if *error {
-                    fallback.clone()
-                } else {
-                    (**value).clone()
-                }),
-                _ => Err("value_or requires a checked numeric value".into()),
+                [Value::Option(value), fallback] => Ok(value
+                    .as_ref()
+                    .map_or_else(|| fallback.clone(), |value| (**value).clone())),
+                _ => Err("value_or requires an Option numeric value".into()),
             },
             _ => {
                 let (mode, op) = name
@@ -734,10 +788,11 @@ impl Evaluator<'_> {
                 match mode {
                     "checked" => {
                         let wrapped = wrap_integer(&raw, integer);
-                        Ok(Value::Checked(
-                            Box::new(Value::Integer(wrapped)),
-                            error != 0,
-                        ))
+                        Ok(Value::Option(if error == 0 {
+                            Some(Box::new(Value::Integer(wrapped)))
+                        } else {
+                            None
+                        }))
                     }
                     "wrapping" | "saturating" => {
                         if error == 2 {
@@ -916,7 +971,11 @@ impl Evaluator<'_> {
         };
 
         if mode.checked() {
-            Ok(Value::Checked(Box::new(result), error))
+            Ok(Value::Option(if error {
+                None
+            } else {
+                Some(Box::new(result))
+            }))
         } else if mode == Mode::Assert && error {
             Err("comptime numeric conversion failed".into())
         } else {
@@ -972,10 +1031,44 @@ impl Evaluator<'_> {
                     }
                     Flow::Next
                 }
+                S::Match(value, arms) => {
+                    let Value::Option(subject) = self.expression(value, locals)? else {
+                        return Err(
+                            "statement is not eligible for scalar comptime execution".into()
+                        );
+                    };
+                    let mut result = Flow::Next;
+                    for arm in arms {
+                        let matched = match arm.tag {
+                            None => true,
+                            Some(0) => subject.is_none(),
+                            Some(1) => subject.is_some(),
+                            Some(_) => false,
+                        };
+                        if !matched {
+                            continue;
+                        }
+                        if let Some(inner) = &subject {
+                            for (id, field, _) in &arm.bindings {
+                                if *field != 0 {
+                                    return Err("invalid comptime Option binding".into());
+                                }
+                                locals.insert(*id, (**inner).clone());
+                            }
+                        }
+                        if let Some(guard) = &arm.guard
+                            && !self.boolean(guard, locals)?
+                        {
+                            continue;
+                        }
+                        result = self.statements(&arm.body, locals)?;
+                        break;
+                    }
+                    result
+                }
                 S::Block(body) => self.statements(body, locals)?,
                 S::Break => Flow::Break,
                 S::Continue => Flow::Continue,
-                _ => return Err("statement is not eligible for scalar comptime execution".into()),
             };
             if !matches!(flow, Flow::Next) {
                 return Ok(flow);
@@ -1059,4 +1152,12 @@ fn round_shift(
         quotient += 1_u8;
     }
     (quotient, inexact)
+}
+
+fn is_comptime_value(types: &crate::aggregate::Types, ty: Type, allow_void: bool) -> bool {
+    (allow_void && ty == Type::Void)
+        || matches!(ty, Type::Bool | Type::Integer(_) | Type::Float(_))
+        || types
+            .option_parts(ty)
+            .is_some_and(|inner| matches!(inner, Type::Bool | Type::Integer(_) | Type::Float(_)))
 }
