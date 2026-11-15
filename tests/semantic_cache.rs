@@ -1,8 +1,9 @@
+mod common;
 mod support;
+use common::Workspace;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(serde::Deserialize, serde::Serialize)]
 struct SavedEdge {
@@ -10,21 +11,15 @@ struct SavedEdge {
     kind: String,
 }
 
-static NEXT: AtomicUsize = AtomicUsize::new(0);
+trait SemanticCacheExt {
+    fn write(&self, relative: &str, text: &str);
+    fn emit(&self, run: usize) -> Output;
+    fn build(&self, run: usize) -> Output;
+    fn run(&self, run: usize) -> Option<i32>;
+    fn timing(&self, run: usize) -> serde_json::Value;
+}
 
-struct Workspace(PathBuf);
-
-impl Workspace {
-    fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "zeo semantic cache {} {}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-
+impl SemanticCacheExt for Workspace {
     fn write(&self, relative: &str, text: &str) {
         let path = self.0.join(relative);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -32,7 +27,7 @@ impl Workspace {
     }
 
     fn emit(&self, run: usize) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_zeo"))
+        common::zeo_bin()
             .arg("emit-c")
             .arg(self.0.join("app/package.toml"))
             .arg("-o")
@@ -47,7 +42,7 @@ impl Workspace {
     }
 
     fn build(&self, run: usize) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_zeo"))
+        common::zeo_bin()
             .arg("build")
             .arg(self.0.join("app/package.toml"))
             .arg("-o")
@@ -84,13 +79,6 @@ impl Workspace {
             .unwrap()
     }
 }
-
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn count(timing: &serde_json::Value, name: &str) -> u64 {
     timing["counts"][name].as_u64().unwrap_or_default()
 }
@@ -181,7 +169,7 @@ fn manifest(workspace: &Workspace) {
 
 #[test]
 fn reuses_unchanged_c_units_without_reading_generated_c() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-semantic-cache");
     manifest(&workspace);
     workspace.write("app/main.zeo", "fn main() -> i32 { return answer() + 22; }");
     workspace.write("app/helper.zeo", "fn answer() -> i32 { return 20; }");
@@ -256,7 +244,7 @@ fn reuses_unchanged_c_units_without_reading_generated_c() {
 
 #[test]
 fn invalidates_codegen_for_global_contracts_and_external_frames() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-semantic-cache");
     manifest(&workspace);
     workspace.write(
         "app/main.zeo",
@@ -288,7 +276,7 @@ fn invalidates_codegen_for_global_contracts_and_external_frames() {
     assert_eq!(count(&timing(&layout), "c_units_emitted"), 2);
     assert_eq!(workspace.run(2), Some(42));
 
-    let options = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let options = common::zeo_bin()
         .arg("build")
         .arg(workspace.0.join("app/package.toml"))
         .arg("-o")
@@ -314,7 +302,7 @@ fn invalidates_codegen_for_global_contracts_and_external_frames() {
 
 #[test]
 fn invalidates_specialized_and_comptime_codegen() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-semantic-cache");
     manifest(&workspace);
     workspace.write(
         "app/main.zeo",
@@ -349,7 +337,7 @@ fn invalidates_specialized_and_comptime_codegen() {
 
 #[test]
 fn private_edit_rechecks_real_function_units_and_reuses_unrelated_bodies() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-semantic-cache");
     manifest(&workspace);
     workspace.write(
         "app/main.zeo",
@@ -401,7 +389,7 @@ fn private_edit_rechecks_real_function_units_and_reuses_unrelated_bodies() {
 
 #[test]
 fn private_implementation_body_edit_rechecks_its_generated_unit() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-semantic-cache");
     manifest(&workspace);
     workspace.write(
         "app/main.zeo",
@@ -432,7 +420,7 @@ fn generic_validation_rechecks_changed_lookup_and_default_body_inputs() {
             "expected i32, found bool",
         ),
     ] {
-        let workspace = Workspace::new();
+        let workspace = Workspace::new("zeo-semantic-cache");
         manifest(&workspace);
         workspace.write("app/main.zeo", initial);
         workspace.timing(0);
@@ -455,7 +443,7 @@ fn generic_validation_rechecks_changed_lookup_and_default_body_inputs() {
 
 #[test]
 fn shifted_generic_dispatch_bindings_match_cold_runtime_behavior() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-semantic-cache");
     manifest(&workspace);
     let source = "interface Add{fn add(left:Self,right:Self)->Self;}impl Add for i32{fn add(left:Self,right:Self)->Self{return left+right+1;}}fn sum<T:Add>(left:T,right:T)->T{return move left+move right;}fn main()->i32{return sum::<i32>(20,21);}";
     workspace.write("app/main.zeo", source);
@@ -477,7 +465,7 @@ fn shifted_generic_dispatch_bindings_match_cold_runtime_behavior() {
 
 #[test]
 fn contract_changes_and_incomplete_dependency_edges_fail_closed() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-semantic-cache");
     manifest(&workspace);
     workspace.write(
         "app/main.zeo",
@@ -586,7 +574,7 @@ fn malformed_and_stale_semantic_facts_fail_closed_across_semantic_categories() {
         ),
     ];
     for (index, (name, initial, invalid, expected, damage)) in cases.into_iter().enumerate() {
-        let workspace = Workspace::new();
+        let workspace = Workspace::new("zeo-semantic-cache");
         manifest(&workspace);
         workspace.write("app/main.zeo", initial);
         workspace.timing(index * 3);
@@ -642,7 +630,7 @@ fn malformed_and_stale_semantic_facts_fail_closed_across_semantic_categories() {
 
 #[test]
 fn incremental_diagnostics_keep_content_order_and_source_locations() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-semantic-cache");
     manifest(&workspace);
     workspace.write("app/main.zeo", "fn main() -> i32 { return answer(); }");
     workspace.write("app/answer.zeo", "fn answer() -> i32 { return 42; }");

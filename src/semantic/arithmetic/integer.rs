@@ -167,8 +167,8 @@ pub fn helpers(runtime_checks: bool) -> String {
             "unchecked_calculate"
         };
         code.push_str(&format!("#define ZEO_CHECKED {}\n#define ZEO_CHECK(expression) {}\n#define ZEO_CALCULATE zeo_{suffix}\n#define ZEO_WIDE_CALCULATE zeo_wide_{suffix}\n", u8::from(checked), if checked { "(expression)" } else { "0" }));
-        code.push_str(include_str!("../runtime/integer.c"));
-        code.push_str(include_str!("../runtime/wide_integer.c"));
+        code.push_str(include_str!("../../codegen/runtime/integer.c"));
+        code.push_str(include_str!("../../codegen/runtime/wide_integer.c"));
         code.push_str("#undef ZEO_CHECKED\n#undef ZEO_CHECK\n#undef ZEO_CALCULATE\n#undef ZEO_WIDE_CALCULATE\n");
     }
     code

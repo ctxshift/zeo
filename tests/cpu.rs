@@ -1,71 +1,15 @@
+mod common;
 mod support;
-use std::path::PathBuf;
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicUsize, Ordering};
-static NEXT: AtomicUsize = AtomicUsize::new(0);
-struct Workspace(PathBuf);
-impl Workspace {
-    fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "zeo cpu {} {}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-    fn command(&self, source: &str, build: bool) -> Output {
-        let path = self.0.join("input.zeo");
-        support::write(&path, source).unwrap();
-        Command::new(env!("CARGO_BIN_EXE_zeo"))
-            .arg(if build { "build" } else { "emit-c" })
-            .arg(path)
-            .arg("-o")
-            .arg(self.0.join(if build {
-                if cfg!(windows) {
-                    "program.exe"
-                } else {
-                    "program"
-                }
-            } else {
-                "output.c"
-            }))
-            .output()
-            .unwrap()
-    }
-    fn run(&self, source: &str) {
-        let output = self.command(source, true);
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert_eq!(
-            Command::new(
-                self.0
-                    .join(format!("program{}", std::env::consts::EXE_SUFFIX))
-            )
-            .status()
-            .unwrap()
-            .code(),
-            Some(42)
-        );
-    }
-}
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
+use common::Workspace;
+use std::process::Command;
 #[test]
 fn executes_parallel_jobs_on_explicit_worker_storage() {
-    Workspace::new().run(include_str!("../examples/parallel.zeo"));
+    Workspace::new("zeo-cpu").run_program(include_str!("../examples/parallel.zeo"));
 }
 
 #[test]
 fn awaits_worker_completion_and_preserves_owning_results() {
-    Workspace::new().run(r#"
+    Workspace::new("zeo-cpu").run_program(r#"
         resource struct File{id:i32}
         fn close(file:File)->void{unsafe{std.ownership.assume_released(move file);}}
         portable async fn job(file:File)->File{await std.task.suspend();return move file;}
@@ -98,7 +42,7 @@ fn rejects_affine_inputs_leaks_and_premature_shutdown() {
             .find("            match std.cpu.start(&mut right")
             .unwrap();
         let bad = format!("{}{replacement}}}}}}}", &source[..start]);
-        let output = Workspace::new().command(&bad, false);
+        let output = Workspace::new("zeo-cpu").program_command(&bad, false);
         let error = String::from_utf8_lossy(&output.stderr);
         assert!(
             !output.status.success()
@@ -112,7 +56,7 @@ fn rejects_affine_inputs_leaks_and_premature_shutdown() {
         "local struct Handle{id:i32}async fn job(h:Handle)->i32{return h.id;}fn main()->i32{var executor=std.cpu.storage(job);match std.cpu.start(&mut executor,job(new Handle{id:42})){Result.Ok(w)=>{return std.cpu.run(move w);}Result.Err(f)=>{std.task.discard(move f);return 1;}}}",
         "async fn job(value:&CellI32)->i32{return std.cell.get(value);}fn main()->i32{const c=std.cell.i32(42);var executor=std.cpu.storage(job);match std.cpu.start(&mut executor,job(&c)){Result.Ok(w)=>{return std.cpu.run(move w);}Result.Err(f)=>{std.task.discard(move f);return 1;}}}",
     ] {
-        let output = Workspace::new().command(source, false);
+        let output = Workspace::new("zeo-cpu").program_command(source, false);
         assert!(
             !output.status.success()
                 && String::from_utf8_lossy(&output.stderr).contains("thread-affine"),
@@ -124,7 +68,7 @@ fn rejects_affine_inputs_leaks_and_premature_shutdown() {
 
 #[test]
 fn failed_worker_admission_returns_the_original_owning_task() {
-    let work = Workspace::new();
+    let work = Workspace::new("zeo-cpu");
     let source = r#"
         resource struct File{id:i32}
         fn close(file:File)->void{unsafe{std.ownership.assume_released(move file);}}
@@ -138,7 +82,7 @@ fn failed_worker_admission_returns_the_original_owning_task() {
         }
         fn main()->i32{var slot=std.task.storage(launch);const running=std.task.start(&mut slot,launch());return std.task.run(move running);}
     "#;
-    let output = work.command(source, false);
+    let output = work.program_command(source, false);
     assert!(
         output.status.success(),
         "{}",

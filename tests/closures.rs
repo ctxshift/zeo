@@ -1,69 +1,12 @@
+mod common;
 mod support;
-use std::path::PathBuf;
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicUsize, Ordering};
-static NEXT: AtomicUsize = AtomicUsize::new(0);
-struct Workspace(PathBuf);
-impl Workspace {
-    fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "zeo closures {} {}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-    fn command(&self, source: &str, build: bool) -> Output {
-        let path = self.0.join("input.zeo");
-        support::write(&path, source).unwrap();
-        Command::new(env!("CARGO_BIN_EXE_zeo"))
-            .arg(if build { "build" } else { "emit-c" })
-            .arg(path)
-            .arg("-o")
-            .arg(self.0.join(if build {
-                if cfg!(windows) {
-                    "program.exe"
-                } else {
-                    "program"
-                }
-            } else {
-                "output.c"
-            }))
-            .output()
-            .unwrap()
-    }
-    fn run(&self, source: &str) {
-        let output = self.command(source, true);
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert_eq!(
-            Command::new(
-                self.0
-                    .join(format!("program{}", std::env::consts::EXE_SUFFIX))
-            )
-            .status()
-            .unwrap()
-            .code(),
-            Some(42)
-        );
-    }
-}
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
+use common::Workspace;
 #[test]
 fn executes_explicit_shared_exclusive_and_owned_captures() {
-    let work = Workspace::new();
+    let work = Workspace::new("zeo-closures");
     let source = include_str!("../examples/closures.zeo");
-    work.run(source);
-    let output = work.command(source, false);
+    work.run_program(source);
+    let output = work.program_command(source, false);
     assert!(
         output.status.success(),
         "{}",
@@ -112,7 +55,8 @@ fn rejects_capture_escapes_copies_conflicts_and_missing_cleanup() {
         ),
     ];
     for (body, expected) in cases {
-        let output = Workspace::new().command(&format!("{prefix} {body}"), false);
+        let output =
+            Workspace::new("zeo-closures").program_command(&format!("{prefix} {body}"), false);
         let error = String::from_utf8_lossy(&output.stderr);
         let diagnostics = error
             .lines()
@@ -129,7 +73,7 @@ fn rejects_capture_escapes_copies_conflicts_and_missing_cleanup() {
 #[test]
 fn retains_capture_borrows_while_evaluating_call_arguments() {
     let source = "fn add(x: &i32, y: i32) -> i32 { return *x + y; } fn change(x: &mut i32) -> i32 {*x=0; return 2;} fn main() -> i32 {var x=40; const c=closure [&x] add; return std.closure.call(c, change(&mut x));}";
-    let output = Workspace::new().command(source, false);
+    let output = Workspace::new("zeo-closures").program_command(source, false);
     assert!(!output.status.success());
     assert!(
         String::from_utf8_lossy(&output.stderr).contains("access conflicts with a live borrow")
@@ -138,7 +82,7 @@ fn retains_capture_borrows_while_evaluating_call_arguments() {
 
 #[test]
 fn closes_owned_captures_on_success_and_error_exits() {
-    Workspace::new().run(r#"
+    Workspace::new("zeo-closures").run_program(r#"
         resource struct Token { id: i32 }
         fn release(value: Token) -> void { unsafe {std.ownership.assume_released(move value);} }
         fn attempt(fail: bool) -> Result<i32, i32> {
@@ -157,11 +101,11 @@ fn closes_owned_captures_on_success_and_error_exits() {
 
 #[test]
 fn resolves_closure_types_across_modules_and_rejects_recursive_signatures() {
-    let work = Workspace::new();
+    let work = Workspace::new("zeo-closures");
     std::fs::create_dir(work.0.join("api")).unwrap();
     support::write(work.0.join("api/api.zeo"), "pub fn add(x:&i32,y:i32)->i32{return *x+y;} private fn hidden(x:&i32,y:i32)->i32{return *x+y;} pub fn private_body<'a>(x:&'a i32)->Closure<'a,hidden,1>{return closure [move x] hidden;} pub fn make<'a>(x:&'a i32)->Closure<'a,add,1>{return closure [move x] add;}").unwrap();
-    work.run("use api; fn main()->i32{const x=40; const c:Closure<api.add,1> =api.make(&x); if std.closure.call(c,2)!=42{return 1;} const opaque=api.private_body(&x); return std.closure.call(opaque,2);}");
-    let output = work.command(
+    work.run_program("use api; fn main()->i32{const x=40; const c:Closure<api.add,1> =api.make(&x); if std.closure.call(c,2)!=42{return 1;} const opaque=api.private_body(&x); return std.closure.call(opaque,2);}");
+    let output = work.program_command(
         "fn recurse(c:Closure<recurse,1>)->i32{return 42;} fn main()->i32{return 42;}",
         false,
     );

@@ -1,10 +1,7 @@
-use std::process::Command;
+mod common;
 
 fn run(args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_zeo"))
-        .args(args)
-        .output()
-        .unwrap()
+    common::zeo_bin().args(args).output().unwrap()
 }
 
 #[test]
@@ -26,10 +23,7 @@ fn lists_current_commands_and_version() {
     );
     let compiler = run(&["--build-info"]);
     assert!(compiler.status.success());
-    let server = Command::new(env!("CARGO_BIN_EXE_zeo-lsp"))
-        .arg("--build-info")
-        .output()
-        .unwrap();
+    let server = common::zeo_lsp_bin().arg("--build-info").output().unwrap();
     assert!(server.status.success());
     let compiler = String::from_utf8(compiler.stdout).unwrap();
     let server = String::from_utf8(server.stdout).unwrap();
@@ -77,7 +71,7 @@ fn gives_command_options_and_identifies_unknown_commands() {
 #[test]
 fn wasm_doctor_explains_a_missing_explicit_installation() {
     let missing = std::env::temp_dir().join(format!("zeo-missing-wasm-{}", std::process::id()));
-    let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let output = common::zeo_bin()
         .args(["doctor", "wasm"])
         .env("ZEO_WASM_TOOLCHAIN_DIR", missing)
         .output()

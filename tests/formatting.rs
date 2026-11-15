@@ -1,40 +1,9 @@
-use std::path::PathBuf;
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicUsize, Ordering};
-
-static NEXT: AtomicUsize = AtomicUsize::new(0);
-
-struct Trial(PathBuf);
-
-impl Trial {
-    fn new() -> Self {
-        let directory = std::env::temp_dir().join(format!(
-            "zeo-fmt-test-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&directory).unwrap();
-        Self(directory)
-    }
-
-    fn zeo(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_zeo"))
-            .current_dir(&self.0)
-            .args(args)
-            .output()
-            .unwrap()
-    }
-}
-
-impl Drop for Trial {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
+mod common;
+use common::Workspace;
+use std::process::Command;
 #[test]
 fn formats_a_package_without_changing_program_behavior() {
-    let trial = Trial::new();
+    let trial = Workspace::new("zeo-fmt-test");
     assert!(trial.zeo(&["init"]).status.success());
     let manifest = trial.0.join("package.toml");
     let text = std::fs::read_to_string(&manifest).unwrap();
@@ -71,7 +40,7 @@ fn formats_a_package_without_changing_program_behavior() {
     } else {
         "build/app"
     });
-    let build = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let build = common::zeo_bin()
         .current_dir(&trial.0)
         .arg("build")
         .arg("package.toml")
@@ -90,7 +59,7 @@ fn formats_a_package_without_changing_program_behavior() {
 
 #[test]
 fn preserves_crlf_and_comments_in_a_direct_file() {
-    let trial = Trial::new();
+    let trial = Workspace::new("zeo-fmt-test");
     let source = trial.0.join("one.zeo");
     std::fs::write(
         &source,
@@ -111,7 +80,7 @@ fn preserves_crlf_and_comments_in_a_direct_file() {
 
 #[test]
 fn formats_named_test_declarations() {
-    let trial = Trial::new();
+    let trial = Workspace::new("zeo-fmt-test");
     let source = trial.0.join("named.zeo");
     std::fs::write(
         &source,
@@ -132,7 +101,7 @@ fn formats_named_test_declarations() {
 
 #[test]
 fn formats_cpp_imports_without_silently_accepting_unbound_calls() {
-    let trial = Trial::new();
+    let trial = Workspace::new("zeo-fmt-test");
     let source = trial.0.join("cpp.zeo");
     std::fs::write(trial.0.join("math.hpp"), "").unwrap();
     std::fs::write(
@@ -182,7 +151,7 @@ fn formats_cpp_imports_without_silently_accepting_unbound_calls() {
 
 #[test]
 fn locates_cpp_headers_before_importing_declarations() {
-    let trial = Trial::new();
+    let trial = Workspace::new("zeo-fmt-test");
     std::fs::write(
         trial.0.join("cpp.zeo"),
         "cpp import math from \"missing.hpp\" { demo::answer; }",
@@ -197,7 +166,7 @@ fn locates_cpp_headers_before_importing_declarations() {
 
 #[test]
 fn rejects_malformed_cpp_imports_at_the_declaration() {
-    let trial = Trial::new();
+    let trial = Workspace::new("zeo-fmt-test");
     let source = trial.0.join("invalid.zeo");
     for (text, expected) in [
         (
@@ -228,7 +197,7 @@ fn rejects_malformed_cpp_imports_at_the_declaration() {
 
 #[test]
 fn formats_wrapped_lists_records_and_match_arms() {
-    let trial = Trial::new();
+    let trial = Workspace::new("zeo-fmt-test");
     let source = trial.0.join("layout.zeo");
     std::fs::write(
         &source,
@@ -260,7 +229,7 @@ fn formats_wrapped_lists_records_and_match_arms() {
 
 #[test]
 fn keeps_comments_and_indents_code_after_them() {
-    let trial = Trial::new();
+    let trial = Workspace::new("zeo-fmt-test");
     let source = trial.0.join("comments.zeo");
     std::fs::write(&source, "fn main() -> i32 { // keep this\nreturn 0; }\n").unwrap();
     let result = trial.zeo(&["fmt", "comments.zeo"]);
@@ -283,7 +252,7 @@ fn keeps_comments_and_indents_code_after_them() {
 
 #[test]
 fn keeps_array_types_inline_and_wraps_long_record_values() {
-    let trial = Trial::new();
+    let trial = Workspace::new("zeo-fmt-test");
     let source = trial.0.join("records.zeo");
     std::fs::write(
         &source,
@@ -316,7 +285,7 @@ fn keeps_array_types_inline_and_wraps_long_record_values() {
 
 #[test]
 fn wraps_a_signature_whose_result_was_on_the_next_line() {
-    let trial = Trial::new();
+    let trial = Workspace::new("zeo-fmt-test");
     let source = trial.0.join("signature.zeo");
     std::fs::write(
         &source,
@@ -341,7 +310,7 @@ fn wraps_a_signature_whose_result_was_on_the_next_line() {
 
 #[test]
 fn keeps_specialization_and_keyword_parentheses_together() {
-    let trial = Trial::new();
+    let trial = Workspace::new("zeo-fmt-test");
     let source = trial.0.join("spacing.zeo");
     std::fs::write(
         &source,
@@ -367,7 +336,7 @@ fn keeps_specialization_and_keyword_parentheses_together() {
 
 #[test]
 fn preserves_byte_character_literals() {
-    let trial = Trial::new();
+    let trial = Workspace::new("zeo-fmt-test");
     let source = trial.0.join("bytes.zeo");
     std::fs::write(
         &source,

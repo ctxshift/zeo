@@ -1,22 +1,16 @@
-mod support;
-use std::path::PathBuf;
+mod common;
+use common::Workspace;
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicUsize, Ordering};
-static NEXT: AtomicUsize = AtomicUsize::new(0);
-struct Workspace(PathBuf);
-impl Workspace {
-    fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "zeo text {} {}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
+
+trait TextExt {
+    fn compile(&self, source: &str, build: bool, checks: bool) -> Output;
+    fn run(&self, source: &str, checks: bool);
+}
+
+impl TextExt for Workspace {
     fn compile(&self, source: &str, build: bool, checks: bool) -> Output {
-        support::write(self.0.join("input.zeo"), source).unwrap();
-        Command::new(env!("CARGO_BIN_EXE_zeo"))
+        self.write_file("input.zeo", source);
+        common::zeo_bin()
             .arg(if build { "build" } else { "emit-c" })
             .arg(self.0.join("input.zeo"))
             .arg("-o")
@@ -43,11 +37,6 @@ impl Workspace {
         );
     }
 }
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 #[test]
 fn string_literals_have_static_storage_and_checked_escapes() {
@@ -64,7 +53,7 @@ fn string_literals_have_static_storage_and_checked_escapes() {
             return 42;
         }
     "#;
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-text");
     workspace.run(source, true);
     workspace.run(source, false);
 }
@@ -97,7 +86,7 @@ fn string_literals_reject_malformed_escapes_and_invalid_utf8() {
             "unterminated string literal",
         ),
     ] {
-        let output = Workspace::new().compile(source, false, true);
+        let output = Workspace::new("zeo-text").compile(source, false, true);
         assert!(!output.status.success(), "accepted {source}");
         assert!(
             String::from_utf8_lossy(&output.stderr).contains(reason),
@@ -106,14 +95,14 @@ fn string_literals_reject_malformed_escapes_and_invalid_utf8() {
         );
     }
     let borrowed = "fn bad<'a>(value: Text<'a>) -> Text<'static> { return value; } fn main() -> i32 { return 0; }";
-    let output = Workspace::new().compile(borrowed, false, true);
+    let output = Workspace::new("zeo-text").compile(borrowed, false, true);
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("returned borrow is not justified"));
 }
 
 #[test]
 fn byte_character_literals_have_u8_type_and_checked_escapes() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-text");
     let source = r#"
         fn main() -> i32 {
             const a: u8 = b'A';
@@ -133,7 +122,7 @@ fn byte_character_literals_have_u8_type_and_checked_escapes() {
         ("b'A", "unterminated byte character literal"),
     ] {
         let source = format!("fn main() -> i32 {{ const value = {literal}; return 0; }}");
-        let output = Workspace::new().compile(&source, false, true);
+        let output = Workspace::new("zeo-text").compile(&source, false, true);
         assert!(!output.status.success(), "accepted {literal}");
         assert!(
             String::from_utf8_lossy(&output.stderr).contains(reason),
@@ -141,7 +130,7 @@ fn byte_character_literals_have_u8_type_and_checked_escapes() {
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    let output = Workspace::new().compile(
+    let output = Workspace::new("zeo-text").compile(
         "fn main() -> i32 { const value: i32 = b'A'; return value; }",
         false,
         true,
@@ -181,14 +170,14 @@ fn validates_utf8_boundaries_even_without_runtime_checks() {
         source.push_str(&format!("{{ const bytes: [u8; {}] = {:?}; match std.text.validate(&bytes) {{ Result.Ok(value) => {{ if {} {{ return 1; }} if std.text.len(value) != {} {{ return 2; }} }} Result.Err(error) => {{ if {} {{ return 3; }} match error {{ TextError.InvalidUtf8 => {{}} _ => {{ return 4; }} }} }} }} }}", bytes.len(), bytes, !valid, bytes.len(), valid));
     }
     source.push_str("return 42; }");
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-text");
     workspace.run(&source, true);
     workspace.run(&source, false);
 }
 
 #[test]
 fn validates_borrowed_buffer_slices_without_allocating() {
-    Workspace::new().run(
+    Workspace::new("zeo-text").run(
         r#"
         fn main() -> i32 {
             var storage: [u8; 3] = [0; 3];
@@ -217,7 +206,7 @@ fn validates_borrowed_buffer_slices_without_allocating() {
 
 #[test]
 fn copies_text_and_c_strings_with_explicit_allocator_cleanup() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-text");
     for checks in [true, false] {
         workspace.run(include_str!("../examples/text.zeo"), checks);
     }
@@ -225,7 +214,7 @@ fn copies_text_and_c_strings_with_explicit_allocator_cleanup() {
 
 #[test]
 fn handles_empty_text_capacity_failure_and_independent_owned_storage() {
-    Workspace::new().run(r#"
+    Workspace::new("zeo-text").run(r#"
         fn copy<'a>(allocator: &'a mut FixedAllocator) -> Result<OwnedString<'a>, TextError> {
             const source: [u8; 2] = [65, 66];
             match std.text.validate(&source) {
@@ -288,7 +277,7 @@ fn handles_empty_text_capacity_failure_and_independent_owned_storage() {
 
 #[test]
 fn permits_user_types_to_shadow_text_names() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-text");
     for name in ["Text", "OwnedString", "CString", "TextError"] {
         let source = format!(
             "struct {name} {{ value: i32 }} fn make() -> {name} {{ return new {name} {{ value: 42 }}; }} fn main() -> i32 {{ const value = make(); return value.value; }}"
@@ -304,7 +293,7 @@ fn permits_user_types_to_shadow_text_names() {
 
 #[test]
 fn rejects_text_aliasing_escapes_and_unreleased_owners() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-text");
     let cases = [
         (
             "fn escape() -> Text { const bytes: [u8; 1] = [65]; match std.text.validate(&bytes) { Result.Ok(value) => { return value; } Result.Err(error) => { return escape(); } } } fn main() -> i32 { return 42; }",

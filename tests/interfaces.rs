@@ -1,11 +1,13 @@
+mod common;
 mod support;
-use std::path::PathBuf;
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use common::Workspace;
+use std::process::Command;
 
-static NEXT: AtomicUsize = AtomicUsize::new(0);
-struct Workspace(PathBuf);
-impl Workspace {
+trait InterfacesExt {
+    fn compare_manual_table(&self, generated: &str);
+}
+
+impl InterfacesExt for Workspace {
     fn compare_manual_table(&self, generated: &str) {
         let view = generated
             .lines()
@@ -64,59 +66,7 @@ int main(void) {{ int32_t first = 20, second = 19; ManualView a = {{ &first, &fi
         );
         assert_eq!(Command::new(output).status().unwrap().code(), Some(42));
     }
-    fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "zeo interfaces {} {}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-    fn command(&self, source: &str, build: bool) -> Output {
-        let path = self.0.join("input.zeo");
-        support::write(&path, source).unwrap();
-        Command::new(env!("CARGO_BIN_EXE_zeo"))
-            .arg(if build { "build" } else { "emit-c" })
-            .arg(path)
-            .arg("-o")
-            .arg(self.0.join(if build {
-                if cfg!(windows) {
-                    "program.exe"
-                } else {
-                    "program"
-                }
-            } else {
-                "output.c"
-            }))
-            .output()
-            .unwrap()
-    }
-    fn run(&self, source: &str) {
-        let output = self.command(source, true);
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert_eq!(
-            Command::new(
-                self.0
-                    .join(format!("program{}", std::env::consts::EXE_SUFFIX))
-            )
-            .status()
-            .unwrap()
-            .code(),
-            Some(42)
-        );
-    }
 }
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 const READERS: &str = r#"
 interface Reader {
     type Output;
@@ -141,7 +91,7 @@ impl Reader for Second {
 
 #[test]
 fn selects_borrowed_implementations_with_bound_types_and_constant_accessors() {
-    let work = Workspace::new();
+    let work = Workspace::new("zeo-interfaces");
     let source = format!(
         "{READERS}{}",
         r#"
@@ -157,8 +107,8 @@ fn main() -> i32 {
 }
 "#
     );
-    work.run(&source);
-    let output = work.command(&source, false);
+    work.run_program(&source);
+    let output = work.program_command(&source, false);
     assert!(
         output.status.success(),
         "{}",
@@ -175,8 +125,8 @@ fn main() -> i32 {
 
 #[test]
 fn invokes_exclusive_views_without_copying_or_allocating() {
-    let work = Workspace::new();
-    work.run(
+    let work = Workspace::new("zeo-interfaces");
+    work.run_program(
         r#"
 interface Counter {
     fn add(value: &mut Self, amount: i32) -> void;
@@ -245,8 +195,8 @@ fn rejects_view_escapes_conflicts_unbound_types_and_static_only_calls() {
             "does not implement",
         ),
     ] {
-        let work = Workspace::new();
-        let output = work.command(&format!("{READERS}{body}"), false);
+        let work = Workspace::new("zeo-interfaces");
+        let output = work.program_command(&format!("{READERS}{body}"), false);
         assert!(!output.status.success(), "accepted {body}");
         let diagnostic = String::from_utf8_lossy(&output.stderr);
         assert!(
@@ -258,7 +208,7 @@ fn rejects_view_escapes_conflicts_unbound_types_and_static_only_calls() {
 
 #[test]
 fn preserves_runtime_interfaces_across_module_boundaries() {
-    let work = Workspace::new();
+    let work = Workspace::new("zeo-interfaces");
     std::fs::create_dir(work.0.join("api")).unwrap();
     support::write(
         work.0.join("api/api.zeo"),
@@ -269,7 +219,7 @@ impl Read for Number { fn read(value: &Self) -> i32 { return (*value).value; } }
 "#,
     )
     .unwrap();
-    work.run(r#"
+    work.run_program(r#"
 use api;
 fn read(view: View<api.Read>) -> i32 { return view.read(); }
 fn main() -> i32 { const number = new api.Number { value: 42 }; return read(dyn api.Read(&number)); }
@@ -278,8 +228,8 @@ fn main() -> i32 { const number = new api.Number { value: 42 }; return read(dyn 
 
 #[test]
 fn keeps_a_dynamic_receiver_live_while_checking_arguments() {
-    let work = Workspace::new();
-    let output = work.command(
+    let work = Workspace::new("zeo-interfaces");
+    let output = work.program_command(
         r#"
 interface Sink { fn consume(value: &Self, amount: i32) -> i32; }
 struct Number { value: i32 }
@@ -303,7 +253,7 @@ fn main() -> i32 {
 
 #[test]
 fn respects_user_types_shadowing_view_names() {
-    Workspace::new().run(
+    Workspace::new("zeo-interfaces").run_program(
         r#"
         struct View { value: i32 }
         struct ViewMut { value: i32 }
@@ -327,10 +277,10 @@ fn respects_user_types_shadowing_view_names() {
 
 #[test]
 fn owns_runtime_interfaces_in_explicit_storage_and_cleans_result_paths() {
-    let work = Workspace::new();
+    let work = Workspace::new("zeo-interfaces");
     let source = include_str!("../examples/owned_interfaces.zeo");
-    work.run(source);
-    let output = work.command(source, false);
+    work.run_program(source);
+    let output = work.program_command(source, false);
     assert!(
         output.status.success(),
         "{}",
@@ -392,7 +342,7 @@ fn rejects_erased_owner_copies_drops_and_live_borrow_release() {
         ),
     ];
     for (source, message) in cases {
-        let output = Workspace::new().command(&source, false);
+        let output = Workspace::new("zeo-interfaces").program_command(&source, false);
         let diagnostic = String::from_utf8_lossy(&output.stderr);
         assert!(
             !output.status.success() && diagnostic.contains(message),

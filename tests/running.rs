@@ -1,61 +1,20 @@
-use std::path::PathBuf;
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicUsize, Ordering};
+mod common;
+use common::Workspace;
+use std::process::Command;
 
-static NEXT: AtomicUsize = AtomicUsize::new(0);
-
-struct Trial(PathBuf);
-
-impl Trial {
-    fn new() -> Self {
-        let directory = std::env::temp_dir().join(format!(
-            "zeo-run-test-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&directory).unwrap();
-        let init = Command::new(env!("CARGO_BIN_EXE_zeo"))
-            .current_dir(&directory)
-            .arg("init")
-            .output()
-            .unwrap();
-        assert!(
-            init.status.success(),
-            "{}",
-            String::from_utf8_lossy(&init.stderr)
-        );
-        let manifest = directory.join("package.toml");
-        let text = std::fs::read_to_string(&manifest).unwrap();
-        let dependencies = text.find("[dependencies]\n").unwrap();
-        let targets = text.find("[targets.app]").unwrap();
-        std::fs::write(
-            &manifest,
-            format!("{}{}", &text[..dependencies], &text[targets..]),
-        )
-        .unwrap();
-        std::fs::write(directory.join("src/app/main.zeo"), "use app.math as math;\nfn main() -> i32 { if math.answer() == 42 { return 0; } return 1; }\n").unwrap();
-        Self(directory)
-    }
-
-    fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_zeo"))
-            .current_dir(&self.0)
-            .args(args)
-            .output()
-            .unwrap()
-    }
+fn init_trial() -> Workspace {
+    let trial = common::init_minimal_app("zeo-run-test");
+    std::fs::write(
+        trial.join("src/app/main.zeo"),
+        "use app.math as math;\nfn main() -> i32 { if math.answer() == 42 { return 0; } return 1; }\n",
+    )
+    .unwrap();
+    trial
 }
-
-impl Drop for Trial {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 fn build_uses_project_defaults_and_requires_a_choice_between_apps() {
-    let trial = Trial::new();
-    let built = trial.run(&["build", "--explain"]);
+    let trial = init_trial();
+    let built = trial.zeo(&["build", "--explain"]);
     assert!(
         built.status.success(),
         "{}",
@@ -84,10 +43,10 @@ fn build_uses_project_defaults_and_requires_a_choice_between_apps() {
         "fn main() -> i32 { return 0; }",
     )
     .unwrap();
-    let ambiguous = trial.run(&["build"]);
+    let ambiguous = trial.zeo(&["build"]);
     assert!(!ambiguous.status.success());
     assert!(String::from_utf8_lossy(&ambiguous.stderr).contains("--target NAME"));
-    let selected = trial.run(&["build", "--target", "other"]);
+    let selected = trial.zeo(&["build", "--target", "other"]);
     assert!(
         selected.status.success(),
         "{}",
@@ -109,7 +68,7 @@ fn build_uses_project_defaults_and_requires_a_choice_between_apps() {
         "fn main() -> i32 { return 0; }",
     )
     .unwrap();
-    let standalone = trial.run(&["build", "standalone.zeo"]);
+    let standalone = trial.zeo(&["build", "standalone.zeo"]);
     assert!(
         standalone.status.success(),
         "{}",
@@ -129,7 +88,7 @@ fn build_uses_project_defaults_and_requires_a_choice_between_apps() {
 
 #[test]
 fn compiles_selected_named_tests_without_a_written_main() {
-    let trial = Trial::new();
+    let trial = init_trial();
     std::fs::write(
         trial.0.join("src/app/main.zeo"),
         "test \"passes with spaces\" { if 2 + 2 != 4 { return Result.Err(1); } }\n\
@@ -142,7 +101,7 @@ fn compiles_selected_named_tests_without_a_written_main() {
         "build/named"
     };
     let build = |name: &str| {
-        trial.run(&[
+        trial.zeo(&[
             "build",
             "package.toml",
             "-o",
@@ -168,7 +127,7 @@ fn compiles_selected_named_tests_without_a_written_main() {
     let missing = build("missing");
     assert!(!missing.status.success());
     assert!(String::from_utf8_lossy(&missing.stderr).contains("expected exactly one named test"));
-    let without_main = trial.run(&[
+    let without_main = trial.zeo(&[
         "build",
         "package.toml",
         "-o",
@@ -187,7 +146,7 @@ fn compiles_selected_named_tests_without_a_written_main() {
          test \"type error\" { const invalid: bool = 1; }\n",
     )
     .unwrap();
-    let ordinary = trial.run(&[
+    let ordinary = trial.zeo(&[
         "build",
         "package.toml",
         "-o",
@@ -216,8 +175,8 @@ fn compiles_selected_named_tests_without_a_written_main() {
 
 #[test]
 fn runs_a_standalone_package_with_profiles_and_persistent_cache() {
-    let trial = Trial::new();
-    let iteration = trial.run(&["run", "--profile", "iteration"]);
+    let trial = init_trial();
+    let iteration = trial.zeo(&["run", "--profile", "iteration"]);
     assert!(
         iteration.status.success(),
         "{}",
@@ -234,7 +193,7 @@ fn runs_a_standalone_package_with_profiles_and_persistent_cache() {
             .exists()
     );
     assert!(trial.0.join("build/.zeo-cache").exists());
-    let shipping = trial.run(&["run", "--profile", "shipping", "--", "arg with spaces"]);
+    let shipping = trial.zeo(&["run", "--profile", "shipping", "--", "arg with spaces"]);
     assert!(
         shipping.status.success(),
         "{}",
@@ -244,13 +203,13 @@ fn runs_a_standalone_package_with_profiles_and_persistent_cache() {
 
 #[test]
 fn propagates_program_status_and_never_runs_stale_output() {
-    let trial = Trial::new();
+    let trial = init_trial();
     let source = trial.0.join("src/app/main.zeo");
     std::fs::write(&source, "fn main() -> i32 { return 42; }\n").unwrap();
-    let result = trial.run(&["run"]);
+    let result = trial.zeo(&["run"]);
     assert_eq!(result.status.code(), Some(42));
     std::fs::write(&source, "fn main() -> i32 { return false; }\n").unwrap();
-    let result = trial.run(&["run"]);
+    let result = trial.zeo(&["run"]);
     assert_eq!(result.status.code(), Some(1));
     let error = String::from_utf8_lossy(&result.stderr);
     assert!(error.contains("expected i32, found bool"), "{error}");
@@ -260,9 +219,9 @@ fn propagates_program_status_and_never_runs_stale_output() {
 #[test]
 #[cfg(windows)]
 fn explains_cold_warm_edit_and_profile_builds() {
-    let trial = Trial::new();
+    let trial = init_trial();
     let build = |profile| {
-        let result = trial.run(&[
+        let result = trial.zeo(&[
             "build",
             "package.toml",
             "-o",

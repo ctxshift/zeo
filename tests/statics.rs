@@ -1,22 +1,17 @@
+mod common;
 mod support;
-use std::path::PathBuf;
+use common::Workspace;
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicUsize, Ordering};
-static NEXT: AtomicUsize = AtomicUsize::new(0);
-struct Workspace(PathBuf);
-impl Workspace {
-    fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "zeo static {} {}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
+
+trait StaticsExt {
+    fn command(&self, source: &str, build: bool) -> Output;
+    fn run(&self, source: &str);
+}
+
+impl StaticsExt for Workspace {
     fn command(&self, source: &str, build: bool) -> Output {
-        support::write(self.0.join("input.zeo"), source).unwrap();
-        Command::new(env!("CARGO_BIN_EXE_zeo"))
+        self.write_file("input.zeo", source);
+        common::zeo_bin()
             .arg(if build { "build" } else { "emit-c" })
             .arg(self.0.join("input.zeo"))
             .arg("-o")
@@ -42,15 +37,10 @@ impl Workspace {
         );
     }
 }
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 #[test]
 fn initializes_static_tables_and_atomics_with_explicit_application_owners() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-static");
     let source = include_str!("../examples/static-state.zeo");
     workspace.run(source);
     let output = workspace.command(source, false);
@@ -66,7 +56,7 @@ fn initializes_static_tables_and_atomics_with_explicit_application_owners() {
 
 #[test]
 fn module_constants_inline_into_values_and_array_lengths() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-static");
     let source = "const CAPACITY: usize = 3; const DOUBLE: usize = CAPACITY * 2; \
         const LETTER: u8 = b'A'; const ENABLED: bool = true && !false; const MIN: i8 = -128; \
         fn main() -> i32 { var values: [u8; DOUBLE] = [0; DOUBLE]; \
@@ -107,7 +97,7 @@ fn module_constants_reject_cycles_runtime_values_and_bad_lengths() {
             "duplicate compile-time constant",
         ),
     ] {
-        let output = Workspace::new().command(source, false);
+        let output = Workspace::new("zeo-static").command(source, false);
         assert!(!output.status.success(), "accepted {source}");
         assert!(
             String::from_utf8_lossy(&output.stderr).contains(expected),
@@ -119,7 +109,7 @@ fn module_constants_reject_cycles_runtime_values_and_bad_lengths() {
 
 #[test]
 fn local_compile_time_values_drive_array_types_and_repetitions() {
-    Workspace::new().run(
+    Workspace::new("zeo-static").run(
         "const CAPACITY: usize = 8; fn main() -> i32 { \
         const HALF: usize = CAPACITY / 2 - 1; const CAPACITY: usize = HALF * 2; \
         var values: [u8; CAPACITY] = [0; CAPACITY]; values[5] = b'*'; \
@@ -143,7 +133,7 @@ fn local_lengths_reject_runtime_mutable_and_out_of_scope_values() {
             "compile-time constant",
         ),
     ] {
-        let output = Workspace::new().command(source, false);
+        let output = Workspace::new("zeo-static").command(source, false);
         assert!(!output.status.success(), "accepted {source}");
         assert!(
             String::from_utf8_lossy(&output.stderr).contains(expected),
@@ -155,7 +145,7 @@ fn local_lengths_reject_runtime_mutable_and_out_of_scope_values() {
 
 #[test]
 fn raw_mutable_static_access_still_checks_aliasing() {
-    Workspace::new().run("static mut VALUE: i32 = 20; fn main() -> i32 { unsafe { VALUE = VALUE + 22; return VALUE; } }");
+    Workspace::new("zeo-static").run("static mut VALUE: i32 = 20; fn main() -> i32 { unsafe { VALUE = VALUE + 22; return VALUE; } }");
     let cases = [
         (
             "extern C fn read() -> i32; fn fetch() -> i32 { unsafe { return read(); } } static VALUE: i32 = fetch(); fn main() -> i32 { return VALUE; }",
@@ -198,7 +188,7 @@ fn raw_mutable_static_access_still_checks_aliasing() {
             "unsafe",
         ),
     ];
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-static");
     for (source, message) in cases {
         let output = workspace.command(source, false);
         assert!(!output.status.success(), "accepted: {source}");
@@ -212,7 +202,7 @@ fn raw_mutable_static_access_still_checks_aliasing() {
 
 #[test]
 fn shares_one_static_across_modules_and_invalidates_initializer_changes() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-static");
     std::fs::create_dir(workspace.0.join("state")).unwrap();
     let state = workspace.0.join("state/data.zeo");
     support::write(&state, "pub static VALUE: AtomicI32 = std.atomic.i32(20); pub fn read() -> i32 { return std.atomic.load(&VALUE); }").unwrap();
@@ -223,12 +213,12 @@ fn shares_one_static_across_modules_and_invalidates_initializer_changes() {
 
 #[test]
 fn initializes_structured_and_wide_data_without_runtime_calls() {
-    Workspace::new().run("struct Data { count: i128, fraction: f32 } static VALUE: Data = new Data { count: -42, fraction: 0.5 }; static COPIES: [i32; 3] = [14; 3]; fn main() -> i32 { if VALUE.count != -42 || VALUE.fraction != 0.5 { return 1; } return COPIES[0] + COPIES[1] + COPIES[2]; }");
+    Workspace::new("zeo-static").run("struct Data { count: i128, fraction: f32 } static VALUE: Data = new Data { count: -42, fraction: 0.5 }; static COPIES: [i32; 3] = [14; 3]; fn main() -> i32 { if VALUE.count != -42 || VALUE.fraction != 0.5 { return 1; } return COPIES[0] + COPIES[1] + COPIES[2]; }");
 }
 
 #[test]
 fn lends_static_origins_through_named_lifetimes_and_async_workers() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-static");
     workspace.run("static VALUE: i32 = 42; fn choose<'a>(input: &'a i32) -> &'a i32 { const result: &'a i32 = &VALUE; return result; } fn main() -> i32 { const value = 1; return *choose(&value); }");
     workspace.run(r#"
         static VALUE: i32 = 20;

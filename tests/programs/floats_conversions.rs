@@ -1,0 +1,660 @@
+use crate::common::{self, Workspace};
+use std::process::Command;
+
+#[test]
+fn executes_strict_floating_arithmetic_across_profiles() {
+    let workspace = Workspace::new("zeo-programs");
+    let source = workspace.source(
+        "fn single(a: f32, b: f32) -> bool {
+        const c: f32 = 0.1;
+        return a + b == 3.5 && a - b == 0.5 && a * b == 3.0 && a / b > 1.3333
+            && -a < 0.0 && c == 0.100000001490116119384765625;
+    }
+    fn double(a: f64, b: f64) -> bool {
+        return a + b == 3.5 && a - b == 0.5 && a * b == 3.0 && a / b > 1.3333333333333;
+    }
+    fn main() -> i32 { if single(2.0, 1.5) && double(2.0, 1.5) { return 42; } return 1; }",
+    );
+    for profile in ["debug", "iteration", "shipping"] {
+        let build = common::zeo_bin()
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(workspace.executable())
+            .args(["--profile", profile])
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        assert_eq!(workspace.run_exe().code(), Some(42), "{profile}");
+    }
+}
+
+#[test]
+fn preserves_float_rounding_special_values_and_explicit_fma() {
+    let workspace = Workspace::new("zeo-programs");
+    let source = workspace.source("fn single(n: f32, tiny: f32, maximum: f32, a: f32, b: f32) -> bool {
+        const zero: f32 = 0.0;
+        const nan = zero / zero;
+        return n + 1.0 == n && (n + 1.0) - n == 0.0 && n + 3.0 == 16777220.0
+            && tiny > zero && tiny * 0.5 == zero && tiny * 1.5 == tiny + tiny
+            && std.num.signbit(-zero) && !std.num.signbit(zero) && std.num.signbit(-tiny * 0.5)
+            && std.num.is_nan(nan) && nan != nan && !(nan < zero) && !(nan >= zero)
+            && std.num.is_inf(maximum * 2.0) && std.num.is_inf(1.0 / zero) && std.num.signbit(-1.0 / zero)
+            && a * b - 1.0 == zero && std.num.fma(a, b, -1.0) == -1.4210854715202004e-14;
+    }
+    fn double(n: f64, tiny: f64, maximum: f64, a: f64, b: f64) -> bool {
+        const zero: f64 = 0.0;
+        return n + 1.0 == n && n + 3.0 == 9007199254740996.0
+            && tiny > zero && tiny * 0.5 == zero && std.num.signbit(-zero)
+            && std.num.is_inf(maximum * 2.0) && std.num.is_nan(zero / zero)
+            && a * b - 1.0 == zero && std.num.fma(a, b, -1.0) == -4.930380657631324e-32;
+    }
+    fn main() -> i32 {
+        if single(16777216.0, 1.401298464324817e-45, 340282346638528859811704183484516925440.0, 1.00000011920928955078125, 0.99999988079071044921875)
+            && double(9007199254740992.0, 4.9406564584124654e-324, 1.7976931348623157e308, 1.0000000000000002220446049250313080847263336181640625, 0.9999999999999997779553950749686919152736663818359375) { return 42; } return 1;
+    }");
+    for profile in ["debug", "iteration", "shipping"] {
+        let build = common::zeo_bin()
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(workspace.executable())
+            .args(["--profile", profile])
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        assert_eq!(workspace.run_exe().code(), Some(42), "{profile}");
+    }
+}
+
+#[test]
+fn preserves_exact_float_bits_across_profiles() {
+    let workspace = Workspace::new("zeo-programs");
+    let source = workspace.source(
+        r#"use std;
+fn f32_bits(value: f32) -> u32 { return std.num.to_bits(value); }
+fn f64_bits(value: f64) -> u64 { return std.num.to_bits(value); }
+fn main() -> i32 {
+    if std.num.to_bits(std.num.from_bits(f32, 0x80000000)) != 0x80000000 { return 1; }
+    if std.num.to_bits(std.num.from_bits(f64, 0x8000000000000000)) != 0x8000000000000000 { return 2; }
+    if f32_bits(std.num.from_bits(f32, 1)) != 1 { return 3; }
+    if f64_bits(std.num.from_bits(f64, 1)) != 1 { return 4; }
+    if f32_bits(std.num.from_bits(f32, 0x7f7fffff)) != 0x7f7fffff { return 5; }
+    if f64_bits(std.num.from_bits(f64, 0x7fefffffffffffff)) != 0x7fefffffffffffff { return 6; }
+    if !std.num.is_inf(std.num.from_bits(f64, 0x7ff0000000000000)) { return 7; }
+    if f64_bits(std.num.from_bits(f64, 0x7ff8000000001234)) != 0x7ff8000000001234 { return 8; }
+    if std.num.to_bits(-0.0) != 0x8000000000000000 { return 9; }
+    return 42;
+}"#,
+    );
+    for profile in ["debug", "iteration", "shipping"] {
+        let build = common::zeo_bin()
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(workspace.executable())
+            .args(["--profile", profile])
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        assert_eq!(workspace.run_exe().code(), Some(42), "{profile}");
+    }
+}
+
+#[test]
+fn zeo_source_helper_bootstraps_without_its_native_counterpart() {
+    let workspace = Workspace::new("zeo-programs");
+    let manifest = workspace.write_file(
+        "package.toml",
+        "manifest-version = 1\n[package]\nname = 'bootstrap'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n",
+    );
+    workspace.write_file(
+        "src/app/main.zeo",
+        "use ascii; fn main() -> i32 { const bytes = [b'4', b'2']; if ascii.digits(bytes) { return 42; } return 1; }",
+    );
+    workspace.write_file(
+        "src/ascii/ascii.zeo",
+        "pub fn digits(bytes: [u8; 2]) -> bool { var i: usize = 0; while i < 2 { if bytes[i] < b'0' || bytes[i] > b'9' { return false; } i = i + 1; } return true; }",
+    );
+    let built = workspace.build_program(&manifest);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    assert_eq!(workspace.run_exe().code(), Some(42));
+
+    let output = workspace.0.join("emitted");
+    let emitted = common::zeo_bin()
+        .args(["emit-c"])
+        .arg(&manifest)
+        .arg("-o")
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(
+        emitted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&emitted.stderr)
+    );
+    let code = std::fs::read_dir(output)
+        .unwrap()
+        .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap_or_default())
+        .collect::<String>();
+    assert!(code.contains("ascii.zeo"));
+    assert!(!code.contains("zeo_text_valid("));
+
+    workspace.write_file(
+        "src/ascii/ascii.zeo",
+        "pub fn digits(bytes: [u8; 2]) -> bool { return false; }",
+    );
+    let rebuilt = workspace.build_program(&manifest);
+    assert!(
+        rebuilt.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rebuilt.stderr)
+    );
+    assert_eq!(workspace.run_exe().code(), Some(1));
+}
+
+#[test]
+fn rejects_invalid_floating_literals_and_implicit_conversions() {
+    let workspace = Workspace::new("zeo-programs");
+    for (body, expected) in [
+        (
+            "const x: f32 = 340282346638528859811704183484516925441.0;",
+            "outside f32 finite range",
+        ),
+        ("const x: f32 = 1e100;", "outside f32 finite range"),
+        ("const x: f64 = 1e309;", "outside f64 finite range"),
+        ("const x: f32 = 1e_2;", "malformed floating literal"),
+        (
+            "const x: f64 = 1.0; const y: f32 = x;",
+            "expected f32, found f64",
+        ),
+        ("const x = 1; const y: f32 = x;", "expected f32, found i32"),
+        ("const x: u8 = 1.0;", "expected u8, found f64"),
+        (
+            "const x = std.num.to_bits(1);",
+            "to_bits requires f32 or f64",
+        ),
+        (
+            "const x = std.num.from_bits(f32, 0x8000000000000000);",
+            "outside u32 range",
+        ),
+    ] {
+        let source = workspace.source(&format!("use std; fn main() -> i32 {{ {body} return 0; }}"));
+        let output = common::zeo_bin()
+            .arg("emit-c")
+            .arg(source)
+            .arg("-o")
+            .arg(workspace.0.join("invalid.c"))
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{body}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(expected),
+            "{output:?}"
+        );
+    }
+}
+
+#[test]
+fn establishes_float_state_at_function_entry_for_runtime_inputs() {
+    let workspace = Workspace::new("zeo-programs");
+    let source = workspace.source("pub fn single(a: f32, b: f32) -> f32 { return a + b; } pub fn double(a: f64, b: f64) -> f64 { return a + b; } fn main() -> i32 { return 0; }");
+    let generated = workspace.0.join("generated.c");
+    let output = common::zeo_bin()
+        .arg("emit-c")
+        .arg(source)
+        .arg("-o")
+        .arg(&generated)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let code = std::fs::read_to_string(&generated).unwrap();
+    let function = |ty: &str| {
+        code.lines()
+            .find_map(|line| line.strip_prefix(ty))
+            .unwrap()
+            .split('(')
+            .next()
+            .unwrap()
+    };
+    let driver = workspace.write_file(
+        "driver.c",
+        &format!(
+            r#"
+        #define main zeo_test_entry
+        #include "generated.c"
+        #undef main
+        #include <inttypes.h>
+        int main(int argc, char **argv) {{
+            if (argc != 4) return 2;
+            uint64_t a = strtoull(argv[2], NULL, 10), b = strtoull(argv[3], NULL, 10), bits;
+            fesetround(FE_UPWARD);
+            _mm_setcsr(_mm_getcsr() | 0x8040);
+            if (argv[1][0] == 's') {{
+                uint32_t aa = (uint32_t)a, bb = (uint32_t)b, result;
+                float x, y, z; memcpy(&x, &aa, 4); memcpy(&y, &bb, 4);
+                z = {single}(x, y); memcpy(&result, &z, 4); bits = result;
+            }} else {{
+                double x, y, z; memcpy(&x, &a, 8); memcpy(&y, &b, 8);
+                z = {double}(x, y); memcpy(&bits, &z, 8);
+            }}
+            printf("%" PRIu64 "\n", bits); return 0;
+        }}
+    "#,
+            single = function("float "),
+            double = function("double ")
+        ),
+    );
+    for optimized in [false, true] {
+        let build = crate::compile_float_driver(&workspace, &driver, optimized);
+        assert!(build.status.success(), "{build:?}");
+        for (ty, a, b, expected) in [
+            ("s", 0x4b800000_u64, 0x3f800000_u64, 0x4b800000_u64),
+            ("s", 1, 0, 1),
+            ("s", 0x80000000, 0x80000000, 0x80000000),
+            (
+                "d",
+                0x4340000000000000,
+                0x3ff0000000000000,
+                0x4340000000000000,
+            ),
+            ("d", 1, 0, 1),
+            (
+                "d",
+                0x8000000000000000,
+                0x8000000000000000,
+                0x8000000000000000,
+            ),
+        ] {
+            let result = Command::new(workspace.executable())
+                .args([ty, &a.to_string(), &b.to_string()])
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{result:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&result.stdout).trim(),
+                expected.to_string()
+            );
+        }
+    }
+    // State setup belongs at the emitted function entry, not each arithmetic helper.
+    assert!(
+        !code
+            .split_once("#line ")
+            .unwrap()
+            .0
+            .contains("zeo_float_environment();")
+    );
+}
+
+#[test]
+fn rejects_c_targets_and_modes_without_strict_float_support() {
+    let workspace = Workspace::new("zeo-programs");
+    let source = workspace
+        .source("fn main() -> i32 { const x: f32 = 0.1; if x > 0.0 { return 42; } return 0; }");
+    let generated = workspace.0.join("generated.c");
+    let output = common::zeo_bin()
+        .arg("emit-c")
+        .arg(source)
+        .arg("-o")
+        .arg(&generated)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    for (prefix, expected) in [
+        (
+            "#include <stdio.h>\n#include <stdlib.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <limits.h>\n#include <float.h>\n#include <fenv.h>\n#include <string.h>\n#include <math.h>\n#include <xmmintrin.h>\n#undef __x86_64__\n#undef _M_X64\n",
+            "validated x86-64 or WASI wasm32 target",
+        ),
+        ("#define __FAST_MATH__ 1\n", "requires fast-math"),
+        ("#define _M_FP_FAST 1\n", "requires fast-math"),
+        ("#define _M_FP_CONTRACT 1\n", "requires fast-math"),
+    ] {
+        let driver =
+            workspace.write_file("driver.c", &format!("{prefix}\n#include \"generated.c\"\n"));
+        let build = crate::compile_float_driver(&workspace, &driver, true);
+        let messages = format!(
+            "{}{}",
+            String::from_utf8_lossy(&build.stdout),
+            String::from_utf8_lossy(&build.stderr)
+        );
+        assert!(!build.status.success(), "{prefix}");
+        assert!(messages.contains(expected), "{messages}");
+    }
+}
+
+#[test]
+fn converts_integer_values_explicitly_across_logical_widths() {
+    let workspace = Workspace::new("zeo-programs");
+    let source = workspace.source(
+        "fn convert(a: i128, b: u128) -> bool {
+        const small = std.num.exact(i7, a);
+        var positive: i32 = 42;
+        return std.num.is_ok(small) && std.num.value_or(small, 0) == -64
+            && !std.num.is_ok(std.num.exact(u7, a))
+            && !std.num.is_ok(std.num.exact(i64, b))
+            && std.num.assert_exact(i128, std.num.assert_exact(i8, a)) == a
+            && std.num.truncate(u8, a) == 192
+            && std.num.truncate(i8, b) == -1
+            && std.num.assert_exact(u32, positive) == 42
+            && std.num.assert_exact(u128, std.num.assert_exact(u64, b)) == b;
+    } fn main() -> i32 { if convert(-64, 18446744073709551615) { return 42; } return 1; }",
+    );
+    for checks in ["on", "off"] {
+        let build = common::zeo_bin()
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(workspace.executable())
+            .args(["--runtime-checks", checks])
+            .output()
+            .unwrap();
+        assert!(build.status.success(), "{build:?}");
+        assert_eq!(workspace.run_exe().code(), Some(42));
+    }
+}
+
+#[test]
+fn converts_floats_with_explicit_rounding_and_range_errors() {
+    let workspace = Workspace::new("zeo-programs");
+    let source = workspace.source(
+        "fn convert(x: f64, large: u128) -> bool {
+        const narrowed = std.num.exact(f32, x);
+        const rounded = std.num.round(f32, x, std.num.nearest_even);
+        const nan: f64 = 0.0 / 0.0;
+        const infinity: f64 = 1.0 / 0.0;
+        const negative_zero: f64 = -0.0;
+        return !std.num.is_ok(narrowed) && std.num.is_ok(rounded)
+            && std.num.value_or(rounded, 0.0) == 0.1
+            && std.num.value_or(std.num.round(i8, -1.5, std.num.nearest_even), 0) == -2
+            && std.num.value_or(std.num.round(i8, 2.5, std.num.nearest_even), 0) == 2
+            && std.num.value_or(std.num.round(i8, -1.5, std.num.toward_zero), 0) == -1
+            && std.num.value_or(std.num.round(i8, -1.5, std.num.toward_positive), 0) == -1
+            && std.num.value_or(std.num.round(i8, -1.5, std.num.toward_negative), 0) == -2
+            && !std.num.is_ok(std.num.round(u8, -1.0, std.num.nearest_even))
+            && !std.num.is_ok(std.num.round(i128, infinity, std.num.nearest_even))
+            && !std.num.is_ok(std.num.exact(f64, nan))
+            && !std.num.is_ok(std.num.round(i8, nan, std.num.toward_zero))
+            && !std.num.is_ok(std.num.round(i8, 127.5, std.num.nearest_even))
+            && std.num.signbit(std.num.assert_exact(f32, negative_zero))
+            && std.num.is_ok(std.num.exact(f64, large))
+            && std.num.assert_exact(u128, std.num.assert_exact(f64, large)) == large;
+    } fn main() -> i32 { if convert(0.1, 18446744073709551616) { return 42; } return 1; }",
+    );
+    for profile in ["debug", "shipping"] {
+        let build = common::zeo_bin()
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(workspace.executable())
+            .args(["--profile", profile])
+            .output()
+            .unwrap();
+        assert!(build.status.success(), "{build:?}");
+        assert_eq!(workspace.run_exe().code(), Some(42));
+    }
+}
+
+#[test]
+fn converts_original_exact_literals_before_contextual_rounding() {
+    let workspace = Workspace::new("zeo-programs");
+    let source = workspace.source("fn main() -> i32 {
+        const rounded: f32 = 0.1;
+        if std.num.is_ok(std.num.exact(f32, 0.1)) || std.num.is_ok(std.num.exact(f64, 0.1)) || std.num.is_ok(std.num.exact(f64, -(0.1))) { return 1; }
+        if !std.num.is_ok(std.num.exact(f64, rounded)) { return 2; }
+        if std.num.is_ok(std.num.exact(f64, 9007199254740993)) { return 3; }
+        if std.num.assert_exact(u128, 340282366920938463463374607431768211455) != 340282366920938463463374607431768211455 { return 4; }
+        if std.num.truncate(u8, 0x100000000000000000000000000000000ff) != 255 { return 5; }
+        if std.num.is_ok(std.num.exact(i8, 127.000000000000000000000000000001)) { return 6; }
+        if std.num.value_or(std.num.round(i8, 2.500000000000000000000000000001, std.num.nearest_even), 0) != 3 { return 7; }
+        if !std.num.is_inf(std.num.value_or(std.num.round(f32, 1e100, std.num.nearest_even), 0.0)) { return 8; }
+        if std.num.value_or(std.num.round(f64, 1e-99999999999999999999, std.num.toward_positive), 0.0) != 4.9406564584124654e-324 { return 9; }
+        if !std.num.signbit(std.num.assert_exact(f32, -0.0)) { return 10; }
+        return 42;
+    }");
+    let build = workspace.build_program(&source);
+    assert!(build.status.success(), "{build:?}");
+    assert_eq!(workspace.run_exe().code(), Some(42));
+}
+
+#[test]
+fn executes_numeric_conversions_with_runtime_inputs() {
+    let workspace = Workspace::new("zeo-programs");
+    let source = workspace.source("pub fn wide(x: u128, floor: bool) -> f32 { if floor { return std.num.value_or(std.num.round(f32, x, std.num.toward_zero), 0.0); } return std.num.value_or(std.num.round(f32, x, std.num.nearest_even), 0.0); } pub fn narrow(x: f64) -> i32 { return std.num.value_or(std.num.round(i32, x, std.num.nearest_even), -1); } fn main() -> i32 { return 0; }");
+    let generated = workspace.0.join("generated.c");
+    let emit = common::zeo_bin()
+        .arg("emit-c")
+        .arg(source)
+        .arg("-o")
+        .arg(&generated)
+        .output()
+        .unwrap();
+    assert!(emit.status.success(), "{emit:?}");
+    let code = std::fs::read_to_string(&generated).unwrap();
+    let wide = code
+        .lines()
+        .find_map(|line| line.strip_prefix("float "))
+        .unwrap()
+        .split('(')
+        .next()
+        .unwrap();
+    let narrow = code
+        .lines()
+        .filter(|line| line.contains("(double "))
+        .find_map(|line| line.strip_prefix("int32_t "))
+        .unwrap()
+        .split('(')
+        .next()
+        .unwrap();
+    let driver = workspace.write_file("driver.c", &format!(r#"
+        #define main zeo_test_entry
+        #include "generated.c"
+        #undef main
+        #include <inttypes.h>
+        int main(int argc, char **argv) {{
+            if (argc != 5) return 2;
+            uint64_t hi = strtoull(argv[3], NULL, 10), lo = strtoull(argv[4], NULL, 10);
+            if (argv[1][0] == 'w') {{
+                zeo_wide x = {{lo, hi}}; float value = {wide}(x, argv[2][0] == '1');
+                uint32_t bits; memcpy(&bits, &value, 4); printf("%" PRIu32 "\n", bits);
+            }} else {{ double value; memcpy(&value, &lo, 8); printf("%" PRId32 "\n", {narrow}(value)); }}
+            return 0;
+        }}
+    "#));
+    for optimized in [false, true] {
+        let build = crate::compile_float_driver(&workspace, &driver, optimized);
+        assert!(build.status.success(), "{build:?}");
+        for (mode, floor, high, low, expected) in [
+            ("w", "0", 0x8000008000000000_u64, 1_u64, "2130706433"),
+            ("w", "0", u64::MAX, u64::MAX, "2139095040"),
+            ("w", "1", u64::MAX, u64::MAX, "2139095039"),
+            ("n", "0", 0, 2.5_f64.to_bits(), "2"),
+            ("n", "0", 0, 3.5_f64.to_bits(), "4"),
+            ("n", "0", 0, (-1.5_f64).to_bits(), "-2"),
+            ("n", "0", 0, f64::NAN.to_bits(), "-1"),
+            ("n", "0", 0, f64::INFINITY.to_bits(), "-1"),
+            ("n", "0", 0, 2147483648_f64.to_bits(), "-1"),
+        ] {
+            let result = Command::new(workspace.executable())
+                .args([mode, floor, &high.to_string(), &low.to_string()])
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{result:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&result.stdout).trim(),
+                expected,
+                "{mode} {high} {low}"
+            );
+        }
+    }
+}
+
+#[test]
+fn converts_all_integer_widths_without_losing_sign_or_range() {
+    let workspace = Workspace::new("zeo-programs");
+    let mut source = String::new();
+    let mut calls = Vec::new();
+    for bits in 1..=128 {
+        let unsigned_max = if bits == 128 {
+            u128::MAX
+        } else {
+            (1_u128 << bits) - 1
+        };
+        let sign = 1_u128 << (bits - 1);
+        source.push_str(&format!(
+            "fn width_{bits}(a: u128, b: i128) -> bool {{
+            const u = std.num.exact(u{bits}, a); const s = std.num.exact(i{bits}, b);
+            return std.num.is_ok(u) && std.num.is_ok(s)
+                && std.num.assert_exact(u128, std.num.value_or(u, 0)) == a
+                && std.num.assert_exact(i128, std.num.value_or(s, 0)) == b
+                && !std.num.is_ok(std.num.exact(u{bits}, b))
+                && !std.num.is_ok(std.num.exact(i{bits}, {sign}))
+                && std.num.truncate(i{bits}, a) == -1;
+        }}\n"
+        ));
+        calls.push(format!(
+            "if !width_{bits}({unsigned_max}, -{sign}) {{ return 1; }}\n"
+        ));
+    }
+    source.push_str(&format!(
+        "fn main() -> i32 {{ {} return 42; }}",
+        calls.join("")
+    ));
+    let build = workspace.build_program(&workspace.source(&source));
+    assert!(build.status.success(), "{build:?}");
+    assert_eq!(workspace.run_exe().code(), Some(42));
+}
+
+#[test]
+fn preserves_asserted_conversion_failures_and_rejects_invalid_conversion_requests() {
+    let workspace = Workspace::new("zeo-programs");
+    for body in [
+        "const n: i128 = 256; const x = std.num.assert_exact(u8, n);",
+        "var n: i32 = -1; const x = std.num.assert_exact(u32, n);",
+        "const x = std.num.assert_exact(f32, 0.1);",
+    ] {
+        let source = workspace.source(&format!("fn main() -> i32 {{ {body} return 0; }}"));
+        let build = common::zeo_bin()
+            .arg("build")
+            .arg(source)
+            .arg("-o")
+            .arg(workspace.executable())
+            .args(["--runtime-checks", "off"])
+            .output()
+            .unwrap();
+        assert!(build.status.success(), "{build:?}");
+        assert_eq!(workspace.run_exe().code(), Some(101));
+    }
+    for (body, expected) in [
+        (
+            "const x = std.num.exact(bool, 1);",
+            "numeric conversion destination",
+        ),
+        (
+            "const x = std.num.truncate(i32, 1.0);",
+            "truncate requires integer",
+        ),
+        ("const x = std.num.round(i32, 1.0);", "explicit mode"),
+        (
+            "const x = std.num.round(i32, 1.0, std.num.unknown);",
+            "unknown rounding mode",
+        ),
+        (
+            "const x = std.num.exact(u8, 1__0);",
+            "malformed numeric literal",
+        ),
+        (
+            "const x = std.num.exact(u8, 1e+);",
+            "malformed numeric literal",
+        ),
+        (
+            "const x: i64 = 1; const y: i8 = x;",
+            "expected i8, found i64",
+        ),
+    ] {
+        let source = workspace.source(&format!("fn main() -> i32 {{ {body} return 0; }}"));
+        let result = common::zeo_bin()
+            .arg("emit-c")
+            .arg(source)
+            .arg("-o")
+            .arg(workspace.0.join("invalid.c"))
+            .output()
+            .unwrap();
+        assert!(!result.status.success(), "{body}");
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains(expected),
+            "{result:?}"
+        );
+    }
+}
+
+#[test]
+fn preserves_exact_ieee_bits_in_static_float_initializers() {
+    let workspace = Workspace::new("zeo-programs");
+    let source = workspace.source(
+        r#"
+struct StaticFloats {
+    neg_zero32: f32,
+    neg_zero64: f64,
+    subnormal32: f32,
+    subnormal64: f64,
+    exact64: f64,
+}
+static FLOATS: StaticFloats = new StaticFloats {
+    neg_zero32: -0.0,
+    neg_zero64: -0.0,
+    subnormal32: std.num.from_bits(f32, 0x0000_0001),
+    subnormal64: std.num.from_bits(f64, 0x0000_0000_0000_0001),
+    exact64: std.num.from_bits(f64, 0x3ff0_0000_0000_0001),
+};
+fn main() -> i32 {
+    if std.num.to_bits(FLOATS.neg_zero32) != 0x8000_0000 { return 1; }
+    if std.num.to_bits(FLOATS.neg_zero64) != 0x8000_0000_0000_0000 { return 2; }
+    if std.num.to_bits(FLOATS.subnormal32) != 0x0000_0001 { return 3; }
+    if std.num.to_bits(FLOATS.subnormal64) != 0x0000_0000_0000_0001 { return 4; }
+    if std.num.to_bits(FLOATS.exact64) != 0x3ff0_0000_0000_0001 { return 5; }
+    return 0;
+}
+"#,
+    );
+    let emit = common::zeo_bin()
+        .arg("emit-c")
+        .arg(&source)
+        .arg("-o")
+        .arg(workspace.0.join("out.c"))
+        .output()
+        .unwrap();
+    assert!(
+        emit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&emit.stderr)
+    );
+    let c_code = std::fs::read_to_string(workspace.0.join("out.c")).unwrap();
+    assert!(
+        c_code.contains("-0x0p+0f") && c_code.contains("-0x0p+0"),
+        "expected bit-preserving hex floats in C:\n{c_code}"
+    );
+    let build = workspace.build_program(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run_exe().code(), Some(0));
+}

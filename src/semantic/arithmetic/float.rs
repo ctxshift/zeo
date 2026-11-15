@@ -123,5 +123,5 @@ fn exceeds_finite_range(text: &str, format: Format) -> bool {
 }
 
 pub fn helpers() -> &'static str {
-    include_str!("../runtime/float.c")
+    include_str!("../../codegen/runtime/float.c")
 }

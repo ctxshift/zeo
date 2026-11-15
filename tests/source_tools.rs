@@ -1,63 +1,36 @@
-use std::path::PathBuf;
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicUsize, Ordering};
+mod common;
+use common::Workspace;
 use zeo::analysis::{Overlays, Session};
 
-static NEXT: AtomicUsize = AtomicUsize::new(0);
-
-struct Package(PathBuf);
-
-impl Package {
-    fn new() -> Self {
-        let directory = std::env::temp_dir().join(format!(
-            "zeo-source-tools-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&directory).unwrap();
+fn init_package() -> Workspace {
+    let workspace = Workspace::new("zeo-source-tools");
+    std::fs::write(
+        workspace.join("package.toml"),
+        "manifest-version = 1\n[package]\nname = 'checks'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n[targets.checks]\nkind = 'executable'\nroot-module = 'checks'\n",
+    )
+    .unwrap();
+    for target in ["app", "checks"] {
+        std::fs::create_dir_all(workspace.join("src").join(target)).unwrap();
         std::fs::write(
-            directory.join("package.toml"),
-            "manifest-version = 1\n[package]\nname = 'checks'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n[targets.checks]\nkind = 'executable'\nroot-module = 'checks'\n",
+            workspace.join("src").join(target).join("main.zeo"),
+            "fn main() -> i32 { return 0; }\n",
         )
         .unwrap();
-        for target in ["app", "checks"] {
-            std::fs::create_dir_all(directory.join("src").join(target)).unwrap();
-            std::fs::write(
-                directory.join("src").join(target).join("main.zeo"),
-                "fn main() -> i32 { return 0; }\n",
-            )
-            .unwrap();
-        }
-        Self(directory)
     }
-
-    fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_zeo"))
-            .current_dir(&self.0)
-            .args(args)
-            .output()
-            .unwrap()
-    }
+    workspace
 }
-
-impl Drop for Package {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 fn check_validates_all_targets_without_native_artifacts() {
-    let package = Package::new();
+    let package = init_package();
     let checks = package.0.join("src/checks/main.zeo");
     std::fs::write(&checks, "fn main() -> i32 { return false; }\n").unwrap();
-    let selected = package.run(&["check", "package.toml", "--target", "app"]);
+    let selected = package.zeo(&["check", "package.toml", "--target", "app"]);
     assert!(
         selected.status.success(),
         "{}",
         String::from_utf8_lossy(&selected.stderr)
     );
-    let all = package.run(&["check", "package.toml", "--diagnostic-format=json"]);
+    let all = package.zeo(&["check", "package.toml", "--diagnostic-format=json"]);
     assert!(!all.status.success());
     let diagnostics: serde_json::Value = serde_json::from_slice(&all.stderr).unwrap();
     assert_eq!(diagnostics["diagnostics"][0]["code"], "E0301");
@@ -67,38 +40,38 @@ fn check_validates_all_targets_without_native_artifacts() {
 
 #[test]
 fn check_and_lint_accept_options_before_the_default_manifest() {
-    let package = Package::new();
-    let locked = package.run(&["lock", "package.toml"]);
+    let package = init_package();
+    let locked = package.zeo(&["lock", "package.toml"]);
     assert!(
         locked.status.success(),
         "{}",
         String::from_utf8_lossy(&locked.stderr)
     );
     for command in ["check", "lint"] {
-        let implicit = package.run(&[command, "--locked", "--target", "app"]);
+        let implicit = package.zeo(&[command, "--locked", "--target", "app"]);
         assert!(
             implicit.status.success(),
             "{command}: {}",
             String::from_utf8_lossy(&implicit.stderr)
         );
-        let explicit = package.run(&[command, "--locked", "--target", "app", "package.toml"]);
+        let explicit = package.zeo(&[command, "--locked", "--target", "app", "package.toml"]);
         assert!(
             explicit.status.success(),
             "{command}: {}",
             String::from_utf8_lossy(&explicit.stderr)
         );
     }
-    let unknown = package.run(&["check", "--unknown"]);
+    let unknown = package.zeo(&["check", "--unknown"]);
     assert!(!unknown.status.success());
     assert!(String::from_utf8_lossy(&unknown.stderr).contains("unknown or incomplete option"));
 }
 
 #[test]
 fn missing_imports_point_to_the_source_in_local_and_dependency_modules() {
-    let package = Package::new();
+    let package = init_package();
     let app = package.0.join("src/app/main.zeo");
     std::fs::write(&app, "use absent;\nfn main() -> i32 { return 0; }\n").unwrap();
-    let check = package.run(&["check", "--target", "app", "--diagnostic-format=json"]);
+    let check = package.zeo(&["check", "--target", "app", "--diagnostic-format=json"]);
     assert!(!check.status.success());
     let report: serde_json::Value = serde_json::from_slice(&check.stderr).unwrap();
     let diagnostic = &report["diagnostics"][0];
@@ -127,13 +100,13 @@ fn missing_imports_point_to_the_source_in_local_and_dependency_modules() {
         "use std.decimal as decimal;\nfn main() -> i32 { return 0; }\n",
     )
     .unwrap();
-    let lock = package.run(&["lock", "package.toml"]);
+    let lock = package.zeo(&["lock", "package.toml"]);
     assert!(
         lock.status.success(),
         "{}",
         String::from_utf8_lossy(&lock.stderr)
     );
-    let check = package.run(&[
+    let check = package.zeo(&[
         "check",
         "--locked",
         "--target",
@@ -150,18 +123,18 @@ fn missing_imports_point_to_the_source_in_local_and_dependency_modules() {
 
 #[test]
 fn lint_reports_source_warnings_and_can_fail_ci() {
-    let package = Package::new();
+    let package = init_package();
     std::fs::write(
         package.0.join("src/app/main.zeo"),
         "fn main() -> i32 {\n\treturn 0;  \n}\n",
     )
     .unwrap();
-    let normal = package.run(&["lint", "package.toml", "--target", "app"]);
+    let normal = package.zeo(&["lint", "package.toml", "--target", "app"]);
     assert!(normal.status.success());
     let text = String::from_utf8_lossy(&normal.stderr);
     assert!(text.contains("W0001"), "{text}");
     assert!(text.contains("W0002"), "{text}");
-    let denied = package.run(&[
+    let denied = package.zeo(&[
         "lint",
         "package.toml",
         "--target",
@@ -178,7 +151,7 @@ fn lint_reports_source_warnings_and_can_fail_ci() {
 
 #[test]
 fn wit_preparation_agrees_across_emit_check_and_analysis() {
-    let package = Package::new();
+    let package = init_package();
     let manifest = package.0.join("package.toml");
     std::fs::write(
         &manifest,
@@ -201,7 +174,7 @@ fn wit_preparation_agrees_across_emit_check_and_analysis() {
     )
     .unwrap();
 
-    let check = package.run(&["check", "package.toml"]);
+    let check = package.zeo(&["check", "package.toml"]);
     assert!(
         check.status.success(),
         "{}",
@@ -209,7 +182,7 @@ fn wit_preparation_agrees_across_emit_check_and_analysis() {
     );
     for target in ["a_zeo", "b_native", "c_command"] {
         let output = format!("{target}-c");
-        let emit = package.run(&["emit-c", "package.toml", "-o", &output, "--target", target]);
+        let emit = package.zeo(&["emit-c", "package.toml", "-o", &output, "--target", target]);
         assert!(
             emit.status.success(),
             "{target}: {}",
@@ -230,7 +203,7 @@ fn wit_preparation_agrees_across_emit_check_and_analysis() {
 
     let command = package.0.join("src/checks/main.zeo");
     std::fs::write(&command, "use wit; fn main() -> i32 { return 0; }").unwrap();
-    let check = package.run(&["check", "package.toml"]);
+    let check = package.zeo(&["check", "package.toml"]);
     assert!(
         !check.status.success(),
         "generated WIT module leaked into command target"
@@ -239,13 +212,13 @@ fn wit_preparation_agrees_across_emit_check_and_analysis() {
     std::fs::write(&command, "fn main() -> i32 { return 0; }").unwrap();
 
     std::fs::write(&wit, "package demo:api@0.1.0; world hello { import sum: func(value: s32) -> s32; export run: func(value: s32) -> s32; }").unwrap();
-    let check = package.run(&["check", "package.toml", "--target", "a_zeo"]);
+    let check = package.zeo(&["check", "package.toml", "--target", "a_zeo"]);
     assert!(
         !check.status.success(),
         "WIT edit must invalidate generated Zeo checks"
     );
     assert!(String::from_utf8_lossy(&check.stderr).contains("add"));
-    let emit = package.run(&[
+    let emit = package.zeo(&[
         "emit-c",
         "package.toml",
         "-o",
@@ -270,7 +243,7 @@ fn wit_preparation_agrees_across_emit_check_and_analysis() {
         "use wit; pub fn run(value: i32) -> i32 { return wit.sum(value); }",
     )
     .unwrap();
-    let check = package.run(&["check", "package.toml"]);
+    let check = package.zeo(&["check", "package.toml"]);
     assert!(
         check.status.success(),
         "{}",

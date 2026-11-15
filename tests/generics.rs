@@ -1,27 +1,17 @@
+mod common;
 mod support;
-use std::path::PathBuf;
+use common::Workspace;
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
-static NEXT: AtomicUsize = AtomicUsize::new(0);
+trait GenericsExt {
+    fn compile(&self, source: &str, command: &str) -> Output;
+}
 
-struct Workspace(PathBuf);
-
-impl Workspace {
-    fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "zeo generics {} {}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-
+impl GenericsExt for Workspace {
     fn compile(&self, source: &str, command: &str) -> Output {
         let input = self.0.join("main.zeo");
         support::write(&input, source).unwrap();
-        Command::new(env!("CARGO_BIN_EXE_zeo"))
+        common::zeo_bin()
             .arg(command)
             .arg(input)
             .arg("-o")
@@ -34,16 +24,9 @@ impl Workspace {
             .unwrap()
     }
 }
-
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 fn specializes_generic_value_records() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-generics");
     let output = workspace.compile(
         r#"
 struct Pair<T, U> { first: T, second: U }
@@ -75,7 +58,7 @@ fn main() -> i32 {
 
 #[test]
 fn specializes_generic_value_enums() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-generics");
     let output = workspace.compile(
         r#"
 enum Maybe<T> { None, Some(T) }
@@ -119,7 +102,7 @@ fn rejects_invalid_generic_value_specializations() {
             "duplicate type parameter",
         ),
     ] {
-        let workspace = Workspace::new();
+        let workspace = Workspace::new("zeo-generics");
         let output = workspace.compile(source, "emit-c");
         assert!(!output.status.success());
         assert!(String::from_utf8_lossy(&output.stderr).contains(message));
@@ -128,7 +111,7 @@ fn rejects_invalid_generic_value_specializations() {
 
 #[test]
 fn specializes_constrained_functions_and_value_parameters() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-generics");
     let result = workspace.compile(
         r#"
 interface Measure { fn measure(value: &Self) -> i32; }
@@ -221,7 +204,7 @@ fn checks_unused_generic_bodies_and_explicit_contracts() {
             "declared comptime",
         ),
     ] {
-        let workspace = Workspace::new();
+        let workspace = Workspace::new("zeo-generics");
         let result = workspace.compile(
             &format!("{source} fn main() -> i32 {{ return 0; }}"),
             "emit-c",
@@ -236,7 +219,7 @@ fn checks_unused_generic_bodies_and_explicit_contracts() {
 
 #[test]
 fn specializes_nested_calls_with_resource_and_borrow_contracts() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-generics");
     let result = workspace.compile(
         r#"
 resource struct Handle { value: i32 }
@@ -322,7 +305,7 @@ fn rejects_unsatisfied_or_invalid_specializations() {
             "argument type",
         ),
     ] {
-        let workspace = Workspace::new();
+        let workspace = Workspace::new("zeo-generics");
         let result = workspace.compile(
             &format!("{declarations} fn main() -> i32 {{ {body} }}"),
             "emit-c",
@@ -337,7 +320,7 @@ fn rejects_unsatisfied_or_invalid_specializations() {
 
 #[test]
 fn specializes_structural_values_and_order_independent_implementations() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-generics");
     let result = workspace.compile(
         r#"
 interface I { fn get(value: &Self) -> i32; }
@@ -380,7 +363,7 @@ fn rejects_changed_capability_lifetimes_and_shadowed_comptime_parameters() {
             "shadow",
         ),
     ] {
-        let workspace = Workspace::new();
+        let workspace = Workspace::new("zeo-generics");
         let result = workspace.compile(source, "emit-c");
         let error = String::from_utf8_lossy(&result.stderr);
         assert!(
@@ -392,7 +375,7 @@ fn rejects_changed_capability_lifetimes_and_shadowed_comptime_parameters() {
 
 #[test]
 fn distinguishes_file_private_interface_identities() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-generics");
     for (file, name, number) in [("a.zeo", "one", 19), ("b.zeo", "two", 23)] {
         support::write(
             workspace.0.join(file),
@@ -412,7 +395,7 @@ fn {name}() -> i32 {{ const value = {number}; return get::<i32>(&value); }}
         "fn main() -> i32 { return one() + two(); }",
     )
     .unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let result = common::zeo_bin()
         .args(["build"])
         .arg(&workspace.0)
         .arg("-o")
@@ -435,7 +418,7 @@ fn {name}() -> i32 {{ const value = {number}; return get::<i32>(&value); }}
 
 #[test]
 fn specializes_associated_items_and_default_methods() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-generics");
     let result = workspace.compile(
         r#"
 private fn adjustment() -> i32 { return 21; }
@@ -481,7 +464,7 @@ fn main() -> i32 {
 
 #[test]
 fn keeps_default_lookup_and_coherence_across_packages() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-generics");
     let write = |path: &str, text: &str| {
         let path = workspace.0.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -534,7 +517,7 @@ fn main() -> i32 {
         &("use contracts; use models;".to_owned() + body),
     );
     let manifest = workspace.0.join("app/package.toml");
-    let lock = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let lock = common::zeo_bin()
         .arg("lock")
         .arg(&manifest)
         .output()
@@ -546,7 +529,7 @@ fn main() -> i32 {
     );
     for imports in ["use contracts; use models;", "use models; use contracts;"] {
         write("app/src/main.zeo", &(imports.to_owned() + body));
-        let result = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        let result = common::zeo_bin()
             .arg("build")
             .arg(&manifest)
             .arg("-o")
@@ -578,7 +561,7 @@ impl contracts.Source for models.Value {
 fn main() -> i32 { return 0; }
 "#,
     );
-    let rejected = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let rejected = common::zeo_bin()
         .arg("emit-c")
         .arg(&manifest)
         .arg("-o")
@@ -638,7 +621,7 @@ fn checks_associated_contracts_before_concrete_use() {
             "field",
         ),
     ] {
-        let workspace = Workspace::new();
+        let workspace = Workspace::new("zeo-generics");
         let result = workspace.compile(
             &format!("{source} fn main() -> i32 {{ return 0; }}"),
             "emit-c",
@@ -653,7 +636,7 @@ fn checks_associated_contracts_before_concrete_use() {
 
 #[test]
 fn preserves_signed_associated_constants_and_overrides() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-generics");
     let result = workspace.compile(
         r#"
 interface I { const N: i8 = -128; }
@@ -686,7 +669,7 @@ fn main() -> i32 {
 
 #[test]
 fn resolves_receiver_methods_and_qualified_ambiguity() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-generics");
     let result = workspace.compile(
         r#"
 interface Left { fn read(value: &Self) -> i32; }
@@ -723,7 +706,7 @@ fn main() -> i32 {
 
 #[test]
 fn binds_operators_to_interfaces_before_specialization() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-generics");
     let result = workspace.compile(r#"
 interface Add { fn add(left: Self, right: Self) -> Self; }
 impl Add for i32 { fn add(left: Self, right: Self) -> Self { return left + right + 1; } }
@@ -780,7 +763,7 @@ fn rejects_ambiguous_methods_and_overload_selection() {
             "expected",
         ),
     ] {
-        let workspace = Workspace::new();
+        let workspace = Workspace::new("zeo-generics");
         let result = workspace.compile(source, "emit-c");
         let error = String::from_utf8_lossy(&result.stderr);
         assert!(
@@ -792,7 +775,7 @@ fn rejects_ambiguous_methods_and_overload_selection() {
 
 #[test]
 fn resolves_chained_method_results_without_repeating_calls() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-generics");
     let result = workspace.compile(
         r#"
 interface Advance { fn advance(value: Self) -> Self; fn finish(value: Self) -> i32; }
@@ -822,12 +805,12 @@ fn main() -> i32 { return chain::<Value>(new Value { number: 40 }); }
 
 #[test]
 fn shares_specialization_artifacts_across_processes_and_source_edits() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-generics");
     let source = workspace.0.join("main.zeo");
     let text = "fn identity<T>(value: T) -> T { return move value; }\nfn other() -> i32 { return 0; }\nfn main() -> i32 { return identity::<i32>(19) + identity::<i32>(23) + other(); }";
     support::write(&source, text).unwrap();
     let command = |output: &str| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_zeo"));
+        let mut command = common::zeo_bin();
         command
             .arg("build")
             .arg(&source)
@@ -897,7 +880,7 @@ fn shares_specialization_artifacts_across_processes_and_source_edits() {
 
 #[test]
 fn invalidates_generic_dependencies_and_erases_lifetime_names() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-generics");
     for module in ["a", "b", "g"] {
         std::fs::create_dir(workspace.0.join(module)).unwrap();
     }
@@ -913,7 +896,7 @@ fn invalidates_generic_dependencies_and_erases_lifetime_names() {
     )
     .unwrap();
     let build = || {
-        let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        let output = common::zeo_bin()
             .arg("build")
             .arg(&workspace.0)
             .arg("-o")
@@ -977,7 +960,7 @@ fn invalidates_generic_dependencies_and_erases_lifetime_names() {
 
 #[test]
 fn evaluates_typed_functions_at_compile_time() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-generics");
     let result = workspace.compile(
         r#"
 fn sum(n: i32) -> i32 {
@@ -1006,13 +989,13 @@ fn main() -> i32 { return std.comptime.eval(sum(7)) + 21; }
 
 #[test]
 fn tracks_comptime_inputs_targets_and_execution_limits() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-generics");
     let source = workspace.0.join("main.zeo");
     let input = workspace.0.join("answer.txt");
     support::write(&input, "10").unwrap();
     support::write(&source, "fn calculate() -> i32 { return std.comptime.input.answer() + std.comptime.pointer_bits(); } fn main() -> i32 { return std.comptime.eval(calculate()); }").unwrap();
     let build = |bits: &str, options: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_zeo"))
+        common::zeo_bin()
             .arg("build")
             .arg(&source)
             .arg("-o")
@@ -1105,7 +1088,7 @@ fn rejects_invalid_comptime_arithmetic_and_runtime_effects() {
             "conversion failed",
         ),
     ] {
-        let workspace = Workspace::new();
+        let workspace = Workspace::new("zeo-generics");
         let output = workspace.compile(source, "emit-c");
         let error = String::from_utf8_lossy(&output.stderr);
         assert!(
@@ -1117,7 +1100,7 @@ fn rejects_invalid_comptime_arithmetic_and_runtime_effects() {
 
 #[test]
 fn preserves_comptime_integer_widths_and_short_circuiting() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-generics");
     let output = workspace.compile(
         r#"
 fn inverse(x: u8) -> u8 { return ~x; }
@@ -1154,7 +1137,7 @@ fn main() -> i32 {
 
 #[test]
 fn generates_records_from_authorized_schemas() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-generics");
     let output = workspace.compile(
         r#"
 struct Source { x: i32, y: i32 }
@@ -1183,13 +1166,13 @@ fn main() -> i32 {
 
 #[test]
 fn keeps_reflection_at_the_defining_scope_and_checks_generated_fields() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-generics");
     std::fs::create_dir(workspace.0.join("model")).unwrap();
     support::write(workspace.0.join("model/lib.zeo"), "pub struct Secret { private value: i32, private other: bool } pub schema Public = reflect.select(reflect.fields(Secret), value);").unwrap();
     let source = workspace.0.join("main.zeo");
     let compile = |body: &str| {
         support::write(&source, body).unwrap();
-        Command::new(env!("CARGO_BIN_EXE_zeo"))
+        common::zeo_bin()
             .arg("build")
             .arg(&workspace.0)
             .arg("-o")
@@ -1249,7 +1232,7 @@ fn keeps_reflection_at_the_defining_scope_and_checks_generated_fields() {
 
 #[test]
 fn resolves_forward_generators_and_preserves_nested_types() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-generics");
     let output = workspace.compile(
         r#"
 struct Inner { value: i32 }
@@ -1281,7 +1264,7 @@ fn main() -> i32 {
 
 #[test]
 fn scales_independent_reflection_roots_without_raising_limits() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-generics");
     let fields = (0..16)
         .map(|i| format!("field{i}: i32"))
         .collect::<Vec<_>>()
@@ -1304,7 +1287,7 @@ fn scales_independent_reflection_roots_without_raising_limits() {
 
 #[test]
 fn resolves_nested_generator_dependencies_and_bounds_schema_copies() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-generics");
     let nested = workspace.compile("struct Seed { x: i32 } struct Source { inner: Generated } schema S = reflect.fields(Source); comptime struct Generated = reflect.record(reflect.fields(Seed)); comptime struct View = reflect.record(S); fn main() -> i32 { const value = new View { inner: new Generated { x: 42 } }; return value.inner.x; }", "emit-c");
     assert!(
         nested.status.success(),
@@ -1320,7 +1303,7 @@ fn resolves_nested_generator_dependencies_and_bounds_schema_copies() {
         "struct Source {{ {fields} }} schema S = reflect.fields(Source); comptime struct A = reflect.record(S); comptime struct B = reflect.record(S); fn main() -> i32 {{ return 0; }}"
     );
     support::write(&source, &baseline).unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_zeo"));
+    let mut command = common::zeo_bin();
     command
         .arg("emit-c")
         .arg(&source)
@@ -1349,7 +1332,7 @@ fn resolves_nested_generator_dependencies_and_bounds_schema_copies() {
 
 #[test]
 fn bounds_work_while_resolving_shared_type_dependencies() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-generics");
     let mut source = String::from("struct T0 { value: i32 }\n");
     for i in 1..=10 {
         source.push_str(&format!(
@@ -1361,7 +1344,7 @@ fn bounds_work_while_resolving_shared_type_dependencies() {
     source.push_str("schema Shape = reflect.fields(T10); fn main() -> i32 { return 0; }");
     let input = workspace.0.join("main.zeo");
     support::write(&input, source).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let output = common::zeo_bin()
         .arg("emit-c")
         .arg(input)
         .arg("-o")
@@ -1379,7 +1362,7 @@ fn bounds_work_while_resolving_shared_type_dependencies() {
 
 #[test]
 fn generates_a_checked_function_from_a_schema() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-generics");
     let output = workspace.compile(
         r#"
 struct Source { x: i32, y: i32 }
@@ -1406,7 +1389,7 @@ fn main() -> i32 { const packet = new Packet { x: 19, y: 23 }; return total(&pac
 
 #[test]
 fn checks_generated_function_lifetimes_ownership_and_signatures() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-generics");
     let output = workspace.compile(
         r#"
 struct Data { value: i32 }
@@ -1462,12 +1445,12 @@ fn main() -> i32 { const data = new Data { value: 21 }; return *borrow(&data) + 
 
 #[test]
 fn reuses_generated_functions_and_invalidates_schema_and_builder_changes() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-generics");
     let input = workspace.0.join("main.zeo");
     let source = "struct Data { x: i32, y: i32 }\nschema Shape = reflect.fields(Data);\ncomptime fn total(value: &Data) -> i32 = reflect.sum(Shape);\nfn main() -> i32 { const value = new Data { x: 19, y: 23 }; return total(&value); }";
     let build = |source: &str| {
         support::write(&input, source).unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        let output = common::zeo_bin()
             .arg("build")
             .arg(&input)
             .arg("-o")
@@ -1518,7 +1501,7 @@ fn reuses_generated_functions_and_invalidates_schema_and_builder_changes() {
 
 #[test]
 fn bounds_generated_function_expression_depth() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-generics");
     let allowed = (0..128)
         .map(|i| format!("field{i}: i32"))
         .collect::<Vec<_>>()
@@ -1543,7 +1526,7 @@ fn bounds_generated_function_expression_depth() {
 
 #[test]
 fn runs_the_combined_generics_and_comptime_example() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-generics");
     let source = include_str!("../examples/generics_comptime.zeo");
     let output = workspace.compile(source, "build");
     assert!(
@@ -1558,7 +1541,7 @@ fn runs_the_combined_generics_and_comptime_example() {
             .code(),
         Some(42)
     );
-    let shipping = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let shipping = common::zeo_bin()
         .arg("build")
         .arg(workspace.0.join("main.zeo"))
         .arg("-o")
@@ -1582,7 +1565,7 @@ fn runs_the_combined_generics_and_comptime_example() {
 
 #[test]
 fn parses_nested_generic_angle_closers() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-generics");
     let output = workspace.compile(
         r#"
 struct Wrap<T> { value: T }
@@ -1633,7 +1616,7 @@ fn main() -> i32 {
 
 #[test]
 fn evaluates_deterministic_numeric_primitives_in_comptime() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-generics");
     let output = workspace.compile(
         r#"
 fn num_ops(a: u8, b: i8) -> i32 {
@@ -1702,7 +1685,7 @@ fn main() -> i32 {
 
 #[test]
 fn generalizes_generics_bounds_comptime_and_lifetimes_on_types_and_impls() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-generics");
     let output = workspace.compile(
         r#"
 use std;
@@ -1925,7 +1908,7 @@ fn rejects_unsatisfied_type_and_impl_generic_constraints() {
             "overlapping interface implementation",
         ),
     ] {
-        let workspace = Workspace::new();
+        let workspace = Workspace::new("zeo-generics");
         let output = workspace.compile(source, "emit-c");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(

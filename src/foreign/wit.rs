@@ -11,12 +11,12 @@ use wit_parser::{Resolve, SourceMap, UnresolvedPackageGroup, WorldId};
 const WASI_WIT_ARCHIVES: &[(&str, &[u8], &str)] = &[
     (
         "0.3.0",
-        include_bytes!("../assets/wasi-wit-0.3.0.tar.gz"),
+        include_bytes!("../../assets/wasi-wit-0.3.0.tar.gz"),
         "596182ecd79311c8d010389b78b0253d54bee596254002df504ea5cf0124b894",
     ),
     (
         "0.3.1",
-        include_bytes!("../assets/wasi-wit-0.3.1.tar.gz"),
+        include_bytes!("../../assets/wasi-wit-0.3.1.tar.gz"),
         "319d0eacc2d7abb8d5ccc44ac0e5c0d1ea0ebd8098ec83569aced46dbf9eb3e8",
     ),
 ];

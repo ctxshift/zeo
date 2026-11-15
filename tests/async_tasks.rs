@@ -1,69 +1,13 @@
+mod common;
 mod support;
-use std::path::PathBuf;
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicUsize, Ordering};
-static NEXT: AtomicUsize = AtomicUsize::new(0);
-struct Workspace(PathBuf);
-impl Workspace {
-    fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "zeo async {} {}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-    fn command(&self, source: &str, build: bool) -> Output {
-        let path = self.0.join("input.zeo");
-        support::write(&path, source).unwrap();
-        Command::new(env!("CARGO_BIN_EXE_zeo"))
-            .arg(if build { "build" } else { "emit-c" })
-            .arg(path)
-            .arg("-o")
-            .arg(self.0.join(if build {
-                if cfg!(windows) {
-                    "program.exe"
-                } else {
-                    "program"
-                }
-            } else {
-                "output.c"
-            }))
-            .output()
-            .unwrap()
-    }
-    fn run(&self, source: &str) {
-        let output = self.command(source, true);
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert_eq!(
-            Command::new(
-                self.0
-                    .join(format!("program{}", std::env::consts::EXE_SUFFIX))
-            )
-            .status()
-            .unwrap()
-            .code(),
-            Some(42)
-        );
-    }
-}
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
+use common::Workspace;
+use std::process::Command;
 #[test]
 fn suspends_and_resumes_in_stable_caller_storage() {
-    let work = Workspace::new();
+    let work = Workspace::new("zeo-async");
     let source = include_str!("../examples/async_frames.zeo");
-    work.run(source);
-    let output = work.command(source, false);
+    work.run_program(source);
+    let output = work.program_command(source, false);
     assert!(
         output.status.success(),
         "{}",
@@ -76,7 +20,7 @@ fn suspends_and_resumes_in_stable_caller_storage() {
 }
 #[test]
 fn specializes_generic_async_tasks_with_inferred_storage() {
-    Workspace::new().run(
+    Workspace::new("zeo-async").run_program(
         r#"
 use std;
 async fn identity<T>(value: T) -> T {
@@ -94,7 +38,7 @@ fn main() -> i32 {
 }
 #[test]
 fn specializes_typed_task_driver() {
-    Workspace::new().run(
+    Workspace::new("zeo-async").run_program(
         r#"
 use std;
 async fn answer() -> i32 {
@@ -126,7 +70,7 @@ fn main() -> i32 {
 }
 #[test]
 fn generic_driver_creates_root_after_opening_borrowed_state() {
-    Workspace::new().run(
+    Workspace::new("zeo-async").run_program(
         r#"
 use std;
 resource struct Loop { value: i32 }
@@ -150,7 +94,7 @@ fn main() -> i32 { return drive::<Task<root>>(); }
 
 #[test]
 fn generic_async_driver_accepts_borrowed_context_fields() {
-    Workspace::new().run(
+    Workspace::new("zeo-async").run_program(
         r#"
 use std;
 struct Paths { input: Text, output: Text }
@@ -188,7 +132,7 @@ fn main() -> i32 {
 
 #[test]
 fn generic_async_driver_preserves_borrow_conflicts() {
-    let output = Workspace::new().command(
+    let output = Workspace::new("zeo-async").program_command(
         r#"
 use std;
 struct Paths { input: Text }
@@ -239,7 +183,7 @@ fn rejects_invalid_generic_task_construction() {
             "task.storage_for requires &name",
         ),
     ] {
-        let output = Workspace::new().command(source, false);
+        let output = Workspace::new("zeo-async").program_command(source, false);
         assert!(!output.status.success(), "{source}");
         assert!(
             String::from_utf8_lossy(&output.stderr).contains(message),
@@ -276,7 +220,8 @@ fn rejects_running_frame_moves_reclamation_and_leaks() {
         ),
     ];
     for (body, expected) in cases {
-        let output = Workspace::new().command(&format!("{prefix} fn main()->i32{{{body}}}"), false);
+        let output = Workspace::new("zeo-async")
+            .program_command(&format!("{prefix} fn main()->i32{{{body}}}"), false);
         let error = String::from_utf8_lossy(&output.stderr);
         let diagnostics = error
             .lines()
@@ -292,7 +237,7 @@ fn rejects_running_frame_moves_reclamation_and_leaks() {
 
 #[test]
 fn runs_control_flow_results_and_explicit_cleanup_after_suspension() {
-    Workspace::new().run(r#"
+    Workspace::new("zeo-async").run_program(r#"
         resource struct File { id:i32 }
         fn close(file:File)->void {unsafe{std.ownership.assume_released(move file);}}
         async fn child(value:i32)->Result<i32,i32> {await std.task.suspend();if value==2{return Result.Err(42);}return Result.Ok(value);}
@@ -324,7 +269,7 @@ fn rejects_recursive_frames_and_completion_laundering() {
         ),
     ];
     for (source, expected) in cases {
-        let output = Workspace::new().command(source, false);
+        let output = Workspace::new("zeo-async").program_command(source, false);
         let error = String::from_utf8_lossy(&output.stderr);
         assert!(
             !output.status.success() && error.contains(expected),
@@ -334,7 +279,7 @@ fn rejects_recursive_frames_and_completion_laundering() {
 }
 #[test]
 fn invalidates_allocating_callers_only_when_observed_frame_changes() {
-    let work = Workspace::new();
+    let work = Workspace::new("zeo-async");
     let app = work.0.join("app");
     std::fs::create_dir(&app).unwrap();
     support::write(app.join("main.zeo"),"fn main()->i32{const future=work();var slot=std.task.storage(work);const running=std.task.start(&mut slot,move future);return std.task.run(move running)+other();}").unwrap();
@@ -346,7 +291,7 @@ fn invalidates_allocating_callers_only_when_observed_frame_changes() {
     )
     .unwrap();
     let build = || {
-        let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        let output = common::zeo_bin()
             .arg("build")
             .arg(&app)
             .arg("-o")
@@ -404,13 +349,13 @@ fn invalidates_allocating_callers_only_when_observed_frame_changes() {
 
 #[test]
 fn preserves_external_borrows_and_returns_owning_results() {
-    Workspace::new().run(r#"
+    Workspace::new("zeo-async").run_program(r#"
         resource struct File {id:i32}
         async fn work(value:&mut i32)->File {await std.task.suspend();*value=*value+2;return new File{id:*value};}
         fn main()->i32 {var value=40;const future=work(&mut value);var slot=std.task.storage(work);const handle=std.task.start(&mut slot,move future);const file=std.task.run(move handle);const answer=file.id;unsafe{std.ownership.assume_released(move file);}if value!=42{return 1;}return answer;}
     "#);
     let source = "async fn work(value:&mut i32)->i32{await std.task.suspend();*value=42;return *value;}fn main()->i32{var value=0;const future=work(&mut value);var slot=std.task.storage(work);const handle=std.task.start(&mut slot,move future);value=1;return std.task.run(move handle);}";
-    let output = Workspace::new().command(source, false);
+    let output = Workspace::new("zeo-async").program_command(source, false);
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("live borrow"));
 }

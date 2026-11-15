@@ -1,7 +1,8 @@
+mod common;
 mod support;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
@@ -15,7 +16,7 @@ impl Client {
         Self::initialize(json!({"capabilities":{}}))
     }
     fn initialize(params: Value) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_zeo-lsp"))
+        let mut child = common::zeo_lsp_bin()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -804,7 +805,7 @@ fn package_namespace_navigation_and_completion_respect_visibility() {
         "pub fn expect() -> i32 { return 42; } private fn hidden() -> i32 { return 0; }",
     );
     project.write("package.toml", &format!("manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = ''\n[dependencies.std]\npath = {}\n", serde_json::to_string(&dependency.0).unwrap()));
-    let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let output = common::zeo_bin()
         .arg("lock")
         .arg(project.0.join("package.toml"))
         .output()
@@ -894,7 +895,7 @@ fn std_namespace_completion_and_intrinsic_navigation() {
         "pub fn print() -> i32 { return 0; }",
     );
     project.write("package.toml", &format!("manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = ''\n[dependencies.std]\npath = {}\n", serde_json::to_string(&dependency.0).unwrap()));
-    let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let output = common::zeo_bin()
         .arg("lock")
         .arg(project.0.join("package.toml"))
         .output()
@@ -1022,7 +1023,7 @@ fn locked_registry_package_namespace_navigates_to_cached_source() {
         "pub fn expect() -> i32 { return 42; }",
     );
     let cache = project.0.join("packages");
-    let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let output = common::zeo_bin()
         .arg("lock")
         .arg(project.0.join("package.toml"))
         .arg("--package-cache")
@@ -1429,14 +1430,7 @@ impl Drop for Client {
 struct Project(std::path::PathBuf);
 impl Project {
     fn new() -> Self {
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "zeo lsp ü {} {}",
-            std::process::id(),
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&path).unwrap();
-        Self(path)
+        Self(common::next_temp_dir("zeo lsp ü"))
     }
     fn uri(&self, path: &str) -> String {
         url::Url::from_file_path(self.0.join(path)).unwrap().into()
@@ -1698,7 +1692,7 @@ fn an_imported_workspace_still_uses_its_own_target_settings() {
     let main = "use dep; fn main() -> i32 { return dep.value(); }";
     app.write("main.zeo", main);
     for project in [&app, &dependency] {
-        let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        let output = common::zeo_bin()
             .arg("lock")
             .arg(project.0.join("package.toml"))
             .output()

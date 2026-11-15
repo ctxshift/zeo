@@ -1,34 +1,10 @@
-use std::path::PathBuf;
-use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
-
-static NEXT: AtomicUsize = AtomicUsize::new(0);
-
-struct Trial(PathBuf);
-
-impl Trial {
-    fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "zeo-init-test-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for Trial {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
+mod common;
+use common::Workspace;
 #[test]
 fn initializes_standalone_project_with_compatible_std() {
-    let trial = Trial::new();
+    let trial = Workspace::new("zeo-init-test");
     let package = trial.0.join("Fresh Project");
-    let init = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let init = common::zeo_bin()
         .current_dir(&trial.0)
         .args(["init", "Fresh Project"])
         .output()
@@ -69,8 +45,8 @@ fn initializes_standalone_project_with_compatible_std() {
 
 #[test]
 fn fetch_uses_the_current_manifest_and_accepts_an_explicit_path() {
-    let trial = Trial::new();
-    let missing = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let trial = Workspace::new("zeo-init-test");
+    let missing = common::zeo_bin()
         .current_dir(&trial.0)
         .arg("fetch")
         .output()
@@ -86,7 +62,7 @@ fn fetch_uses_the_current_manifest_and_accepts_an_explicit_path() {
         "manifest-version = 1\n[package]\nname = 'fetch-test'\nversion = '0.1.0'\nsource-root = 'src'\n",
     )
     .unwrap();
-    let default = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let default = common::zeo_bin()
         .current_dir(&nested)
         .args(["fetch", "--package-cache", "cache"])
         .output()
@@ -98,7 +74,7 @@ fn fetch_uses_the_current_manifest_and_accepts_an_explicit_path() {
     );
     assert!(nested.join("package.lock").is_file());
 
-    let explicit = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let explicit = common::zeo_bin()
         .current_dir(&trial.0)
         .arg("fetch")
         .arg(nested.join("package.toml"))
@@ -113,12 +89,12 @@ fn fetch_uses_the_current_manifest_and_accepts_an_explicit_path() {
 
 #[test]
 fn does_not_overwrite_an_existing_project() {
-    let trial = Trial::new();
+    let trial = Workspace::new("zeo-init-test");
     let package = trial.0.join("existing");
     std::fs::create_dir(&package).unwrap();
     let manifest = package.join("package.toml");
     std::fs::write(&manifest, "keep this file").unwrap();
-    let init = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let init = common::zeo_bin()
         .arg("init")
         .arg(&package)
         .output()
@@ -130,9 +106,9 @@ fn does_not_overwrite_an_existing_project() {
 
 #[test]
 fn initializes_wasi_command_with_pinned_std_and_named_test() {
-    let trial = Trial::new();
+    let trial = Workspace::new("zeo-init-test");
     let project = trial.0.join("wasi-command");
-    let init = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let init = common::zeo_bin()
         .current_dir(&trial.0)
         .args(["init", "wasi-command", "--template", "wasi-command"])
         .output()
@@ -158,9 +134,9 @@ fn initializes_wasi_command_with_pinned_std_and_named_test() {
 
 #[test]
 fn initializes_wasi_http_command_without_c_adapter() {
-    let trial = Trial::new();
+    let trial = Workspace::new("zeo-init-test");
     let project = trial.0.join("http-command");
-    let init = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let init = common::zeo_bin()
         .args([
             "init",
             project.to_str().unwrap(),
@@ -184,7 +160,7 @@ fn initializes_wasi_http_command_without_c_adapter() {
     assert!(app.contains("client.read_some"));
     assert!(!project.join("src/native").exists());
     assert!(project.join("tests/src/app/main.zeo").exists());
-    let listed = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let listed = common::zeo_bin()
         .current_dir(&project)
         .args(["test", "--list", "--locked"])
         .output()

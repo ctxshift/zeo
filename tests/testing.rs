@@ -1,9 +1,8 @@
+mod common;
 mod support;
+use common::Workspace;
 use std::path::PathBuf;
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicUsize, Ordering};
-
-static NEXT: AtomicUsize = AtomicUsize::new(0);
+use std::process::Output;
 
 fn fixture_write(
     path: impl AsRef<std::path::Path>,
@@ -25,61 +24,51 @@ fn fixture_write(
     support::write(path, contents)
 }
 
-struct Trial(PathBuf);
+fn init_trial() -> Workspace {
+    let workspace = Workspace::new("zeo-test-runner");
+    let init = common::zeo_bin()
+        .current_dir(&workspace.0)
+        .arg("init")
+        .output()
+        .unwrap();
+    assert!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let manifest = workspace.join("package.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    let dependencies = text.find("[dependencies]\n").unwrap();
+    let targets = text.find("[targets.app]").unwrap();
+    fixture_write(
+        &manifest,
+        format!("{}{}", &text[..dependencies], &text[targets..]),
+    )
+    .unwrap();
+    fixture_write(
+        workspace.join("src/tests/smoke/main.zeo"),
+        "fn main() -> i32 { return 0; }\n",
+    )
+    .unwrap();
+    let testing = workspace.join("src/testing");
+    std::fs::create_dir_all(&testing).unwrap();
+    fixture_write(
+        testing.join("testing.zeo"),
+        include_str!("fixtures/test_layout/src/testing/testing.zeo"),
+    )
+    .unwrap();
+    workspace
+}
 
-impl Trial {
-    fn new() -> Self {
-        let directory = std::env::temp_dir().join(format!(
-            "zeo-test-runner-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&directory).unwrap();
-        let init = Command::new(env!("CARGO_BIN_EXE_zeo"))
-            .current_dir(&directory)
-            .arg("init")
-            .output()
-            .unwrap();
-        assert!(
-            init.status.success(),
-            "{}",
-            String::from_utf8_lossy(&init.stderr)
-        );
-        let manifest = directory.join("package.toml");
-        let text = std::fs::read_to_string(&manifest).unwrap();
-        let dependencies = text.find("[dependencies]\n").unwrap();
-        let targets = text.find("[targets.app]").unwrap();
-        fixture_write(
-            &manifest,
-            format!("{}{}", &text[..dependencies], &text[targets..]),
-        )
-        .unwrap();
-        // Compiler-only fixtures remove the distribution dependency above.
-        fixture_write(
-            directory.join("src/tests/smoke/main.zeo"),
-            "fn main() -> i32 { return 0; }\n",
-        )
-        .unwrap();
-        let testing = directory.join("src/testing");
-        std::fs::create_dir_all(&testing).unwrap();
-        // Keep compiler fixtures self-contained while exercising the same
-        // fallible Result shape as Core's public assertion helper.
-        fixture_write(
-            testing.join("testing.zeo"),
-            include_str!("fixtures/test_layout/src/testing/testing.zeo"),
-        )
-        .unwrap();
-        Self(directory)
-    }
+trait TestingExt {
+    fn run(&self, args: &[&str]) -> Output;
+    fn add_test(&self, name: &str, source: &str);
+}
 
+impl TestingExt for Workspace {
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_zeo"))
-            .current_dir(&self.0)
-            .args(args)
-            .output()
-            .unwrap()
+        self.zeo(args)
     }
-
     fn add_test(&self, name: &str, source: &str) {
         let manifest = self.0.join("package.toml");
         let mut text = std::fs::read_to_string(&manifest).unwrap();
@@ -92,16 +81,9 @@ impl Trial {
         fixture_write(directory.join("main.zeo"), source).unwrap();
     }
 }
-
-impl Drop for Trial {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 fn packages_with_only_integration_targets_still_run_unit_tests() {
-    let trial = Trial::new();
+    let trial = init_trial();
     let manifest = trial.0.join("package.toml");
     let source = std::fs::read_to_string(&manifest).unwrap();
     fixture_write(
@@ -129,7 +111,7 @@ fn packages_with_only_integration_targets_still_run_unit_tests() {
 
 #[test]
 fn documented_layout_fixture_builds_and_runs() {
-    let trial = Trial::new();
+    let trial = init_trial();
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/test_layout");
     for relative in [
         "package.toml",
@@ -167,7 +149,7 @@ fn documented_layout_fixture_builds_and_runs() {
 
 #[test]
 fn explicit_integration_target_sees_only_public_package_exports() {
-    let trial = Trial::new();
+    let trial = init_trial();
     fixture_write(
         trial.0.join("src/app/main.zeo"),
         "pub fn public_answer() -> i32 { return 42; }\nfn module_answer() -> i32 { return 7; }\nprivate fn private_answer() -> i32 { return 9; }\nfn main() -> i32 { return 0; }\n",
@@ -289,7 +271,7 @@ fn explicit_integration_target_sees_only_public_package_exports() {
 
 #[test]
 fn discovers_named_tests_and_reports_source_failures() {
-    let trial = Trial::new();
+    let trial = init_trial();
     trial.add_test("bad", "fn main() -> i32 { return 7; }\n");
     let result = trial.run(&["test", "--profile", "iteration"]);
     assert!(!result.status.success());
@@ -308,7 +290,7 @@ fn discovers_named_tests_and_reports_source_failures() {
 
 #[test]
 fn failed_compilation_never_launches_a_stale_test() {
-    let trial = Trial::new();
+    let trial = init_trial();
     trial.add_test("edit", "fn main() -> i32 { return 0; }\n");
     assert!(
         trial
@@ -332,7 +314,7 @@ fn failed_compilation_never_launches_a_stale_test() {
 
 #[test]
 fn discovers_filters_and_reports_named_declarations() {
-    let trial = Trial::new();
+    let trial = init_trial();
     trial.add_test(
         "named",
         "test \"passes\" { try testing.expect(3 == 3); }\n\
@@ -377,7 +359,7 @@ fn discovers_filters_and_reports_named_declarations() {
 
 #[test]
 fn legacy_test_expect_remains_a_compatibility_path() {
-    let trial = Trial::new();
+    let trial = init_trial();
     trial.add_test("legacy", "test \"legacy\" { std.test.expect(false); }\n");
     let result = trial.run(&["test", "--target", "test_legacy"]);
     assert!(!result.status.success());
@@ -391,7 +373,7 @@ fn legacy_test_expect_remains_a_compatibility_path() {
 
 #[test]
 fn fallible_named_test_reports_try_site_after_deferred_cleanup() {
-    let trial = Trial::new();
+    let trial = init_trial();
     trial.add_test(
         "fallible",
         "extern C fn putchar(code: i32) -> i32;\n\
@@ -428,7 +410,7 @@ fn fallible_named_test_reports_try_site_after_deferred_cleanup() {
 
 #[test]
 fn direct_result_error_and_unmarked_runtime_exit_have_distinct_reports() {
-    let trial = Trial::new();
+    let trial = init_trial();
     trial.add_test(
         "reasons",
         "extern C fn exit(code: i32) -> void;\n\
@@ -452,7 +434,7 @@ fn direct_result_error_and_unmarked_runtime_exit_have_distinct_reports() {
 
 #[test]
 fn report_blocks_keep_unicode_crlf_sites_and_captured_expectations() {
-    let trial = Trial::new();
+    let trial = init_trial();
     fixture_write(
         trial.0.join("src/app/main.zeo"),
         "fn main() -> i32 { return 0; }\n",
@@ -542,7 +524,7 @@ fn report_blocks_keep_unicode_crlf_sites_and_captured_expectations() {
 
 #[test]
 fn rejects_duplicate_named_tests_before_building() {
-    let trial = Trial::new();
+    let trial = init_trial();
     trial.add_test("duplicate", "test \"same\" { }\ntest \"same\" { }\n");
     let result = trial.run(&["test", "--target", "test_duplicate"]);
     assert!(!result.status.success());
@@ -551,7 +533,7 @@ fn rejects_duplicate_named_tests_before_building() {
 
 #[test]
 fn check_reports_errors_inside_named_tests() {
-    let trial = Trial::new();
+    let trial = init_trial();
     trial.add_test("broken", "test \"bad type\" { try testing.expect(42); }\n");
     let result = trial.run(&["check", "package.toml", "--target", "test_broken"]);
     assert!(!result.status.success());
@@ -562,7 +544,7 @@ fn check_reports_errors_inside_named_tests() {
 
 #[test]
 fn discovers_unit_tests_in_implementation_files() {
-    let trial = Trial::new();
+    let trial = init_trial();
     std::fs::create_dir_all(trial.0.join("tests")).unwrap();
     std::fs::write(trial.0.join("tests/package.toml"), "invalid manifest").unwrap();
     fixture_write(
@@ -607,7 +589,7 @@ fn discovers_unit_tests_in_implementation_files() {
 
 #[test]
 fn discovers_tests_in_imported_modules_and_checks_their_bodies() {
-    let trial = Trial::new();
+    let trial = init_trial();
     fixture_write(
         trial.0.join("src/app/main.zeo"),
         "use app.math as math;\nfn main() -> i32 { return math.answer(); }\n",
@@ -650,7 +632,7 @@ fn discovers_tests_in_imported_modules_and_checks_their_bodies() {
 
 #[test]
 fn discovers_paired_sibling_tests_without_building_them_normally() {
-    let trial = Trial::new();
+    let trial = init_trial();
     fixture_write(
         trial.0.join("src/app/main.zeo"),
         "private fn answer() -> i32 { return 42; }\nfn main() -> i32 { return answer(); }\n",
@@ -716,7 +698,7 @@ fn discovers_paired_sibling_tests_without_building_them_normally() {
 
 #[test]
 fn sibling_private_access_stays_with_its_exact_implementation_file() {
-    let trial = Trial::new();
+    let trial = init_trial();
     fixture_write(
         trial.0.join("src/app/main.zeo"),
         "private struct Secret { private value: i32 }\nprivate fn secret() -> i32 { return 42; }\nfn main() -> i32 { return 0; }\n",

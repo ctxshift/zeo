@@ -1,71 +1,13 @@
-mod support;
-use std::path::PathBuf;
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicUsize, Ordering};
-static NEXT: AtomicUsize = AtomicUsize::new(0);
-struct Workspace(PathBuf);
-impl Workspace {
-    fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "zeo cancellation {} {}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-    fn command(&self, source: &str, build: bool) -> Output {
-        let path = self.0.join("input.zeo");
-        support::write(&path, source).unwrap();
-        Command::new(env!("CARGO_BIN_EXE_zeo"))
-            .arg(if build { "build" } else { "emit-c" })
-            .arg(path)
-            .arg("-o")
-            .arg(self.0.join(if build {
-                if cfg!(windows) {
-                    "program.exe"
-                } else {
-                    "program"
-                }
-            } else {
-                "output.c"
-            }))
-            .output()
-            .unwrap()
-    }
-    fn run(&self, source: &str) {
-        let output = self.command(source, true);
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert_eq!(
-            Command::new(
-                self.0
-                    .join(format!("program{}", std::env::consts::EXE_SUFFIX))
-            )
-            .status()
-            .unwrap()
-            .code(),
-            Some(42)
-        );
-    }
-}
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
+mod common;
+use common::Workspace;
 #[test]
 fn cancellation_before_poll_awaits_shielded_shutdown_and_retains_request() {
-    Workspace::new().run(include_str!("../examples/cancellation.zeo"));
+    Workspace::new("zeo-cancellation").run_program(include_str!("../examples/cancellation.zeo"));
 }
 
 #[test]
 fn noncooperating_work_finishes_and_returns_its_owning_result() {
-    Workspace::new().run(r#"
+    Workspace::new("zeo-cancellation").run_program(r#"
         resource struct File { id:i32 }
         fn close(file:File)->void{unsafe{std.ownership.assume_released(move file);}}
         async fn foreign_operation(token:CancelToken, value:&mut i32)->Result<File,Cancelled>{
@@ -109,7 +51,7 @@ fn cancellation_does_not_waive_completion_or_token_lifetimes() {
         ),
     ];
     for (source, expected) in cases {
-        let output = Workspace::new().command(source, false);
+        let output = Workspace::new("zeo-cancellation").program_command(source, false);
         let error = String::from_utf8_lossy(&output.stderr);
         assert!(
             !output.status.success() && error.contains(expected),
@@ -120,7 +62,7 @@ fn cancellation_does_not_waive_completion_or_token_lifetimes() {
 
 #[test]
 fn explicit_checks_propagate_typed_errors_after_a_suspension() {
-    Workspace::new().run(
+    Workspace::new("zeo-cancellation").run_program(
         r#"
         fn token<'a>(source:&'a CancelSource)->CancelToken<'a>{return std.cancel.token(source);}
         async fn work(token:CancelToken)->Result<i32,Cancelled>{
@@ -157,7 +99,7 @@ fn mixed_task_captures_preserve_exclusive_data_access() {
             }}
         "#
         );
-        let output = Workspace::new().command(&source, false);
+        let output = Workspace::new("zeo-cancellation").program_command(&source, false);
         let error = String::from_utf8_lossy(&output.stderr);
         assert!(
             !output.status.success() && error.contains("live borrow"),
@@ -168,7 +110,7 @@ fn mixed_task_captures_preserve_exclusive_data_access() {
 
 #[test]
 fn exclusive_reborrows_of_region_storage_exclude_independent_reads() {
-    let output = Workspace::new().command(
+    let output = Workspace::new("zeo-cancellation").program_command(
         r#"fn run() -> Result<i32,AllocError> {
  var backing:[u8;4]=[0,0,0,0];
  var arena=std.arena.init(&mut backing); defer std.arena.end(move arena);

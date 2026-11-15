@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-const MEM_API: &str = include_str!("../../assets/std-mem.zeo");
+const MEM_API: &str = include_str!("../../../assets/std-mem.zeo");
 
 fn uses_std(text: &str) -> bool {
     crate::syntax::parse_recover(text)

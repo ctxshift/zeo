@@ -1,15 +1,18 @@
+mod common;
 mod support;
+use common::Workspace;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
-static NEXT: AtomicUsize = AtomicUsize::new(0);
+trait InteropExt {
+    fn build(&self, source: &Path, output: &Path, kind: &str, inputs: &[&Path]) -> Output;
+    fn emit(&self, source: &str) -> Output;
+    fn native(&self, sources: &[&Path], optimized: bool) -> PathBuf;
+}
 
-struct Workspace(PathBuf);
-
-impl Workspace {
+impl InteropExt for Workspace {
     fn build(&self, source: &Path, output: &Path, kind: &str, inputs: &[&Path]) -> Output {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_zeo"));
+        let mut command = common::zeo_bin();
         command
             .arg("build")
             .arg(source)
@@ -21,20 +24,10 @@ impl Workspace {
         }
         command.output().unwrap()
     }
-    fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "zeo interop {} {}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-
     fn emit(&self, source: &str) -> Output {
         let input = self.0.join("input.zeo");
         support::write(&input, source).unwrap();
-        Command::new(env!("CARGO_BIN_EXE_zeo"))
+        common::zeo_bin()
             .arg("emit-c")
             .arg(input)
             .arg("-o")
@@ -82,12 +75,6 @@ impl Workspace {
     }
 }
 
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn success(output: &Output) {
     assert!(
         output.status.success(),
@@ -99,7 +86,7 @@ fn success(output: &Output) {
 
 #[test]
 fn invalid_libclang_path_identifies_the_setting_and_recovery() {
-    let work = Workspace::new();
+    let work = Workspace::new("zeo-interop");
     let source = work.0.join("main.zeo");
     support::write(
         &source,
@@ -115,7 +102,7 @@ fn invalid_libclang_path_identifies_the_setting_and_recovery() {
         work.0.join("missing-directory"),
         work.0.join("missing-library.dll"),
     ] {
-        let result = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        let result = common::zeo_bin()
             .arg("check")
             .arg(&source)
             .env("LIBCLANG_PATH", &invalid)
@@ -131,7 +118,7 @@ fn invalid_libclang_path_identifies_the_setting_and_recovery() {
     let plain = work.0.join("plain.zeo");
     support::write(&plain, "fn main() -> i32 { return 0; }").unwrap();
     success(
-        &Command::new(env!("CARGO_BIN_EXE_zeo"))
+        &common::zeo_bin()
             .arg("check")
             .arg(&plain)
             .env("LIBCLANG_PATH", work.0.join("missing-directory"))
@@ -142,7 +129,7 @@ fn invalid_libclang_path_identifies_the_setting_and_recovery() {
 
 #[test]
 fn unresolved_c_symbol_points_to_the_zeo_declaration() {
-    let work = Workspace::new();
+    let work = Workspace::new("zeo-interop");
     let source = work.0.join("input.zeo");
     support::write(
         &source,
@@ -193,7 +180,7 @@ fn unresolved_c_symbol_points_to_the_zeo_declaration() {
 
 #[test]
 fn infers_cpp_declarations_used_through_import_alias() {
-    let work = Workspace::new();
+    let work = Workspace::new("zeo-interop");
     support::write(
         work.0.join("api.hpp"),
         "namespace demo { inline int answer(int value) noexcept { return value + 1; } struct Counter { int value; Counter(int initial) : value(initial) {} ~Counter() noexcept {} int read() const noexcept { return value; } }; struct Other { int read() const noexcept { return 99; } }; struct Unused { Unused(int); Unused(double); }; }\n",
@@ -203,7 +190,7 @@ fn infers_cpp_declarations_used_through_import_alias() {
     let executable = work
         .0
         .join(format!("cpp-inferred{}", std::env::consts::EXE_SUFFIX));
-    let result = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let result = common::zeo_bin()
         .arg("build")
         .arg(&source)
         .arg("-o")
@@ -217,7 +204,7 @@ fn infers_cpp_declarations_used_through_import_alias() {
     success(&result);
     assert_eq!(Command::new(executable).status().unwrap().code(), Some(41));
     support::write(&source, "cpp import api from \"api.hpp\";\nfn main() -> i32 { unsafe { match api.Counter_new(40) { Result.Ok(owner) => { defer api.Counter_release(move owner); return api.read(40); } Result.Err(_) => { return 1; } } } }\n").unwrap();
-    let invalid = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let invalid = common::zeo_bin()
         .arg("check")
         .arg(&source)
         .output()
@@ -230,7 +217,7 @@ fn infers_cpp_declarations_used_through_import_alias() {
         String::from_utf8_lossy(&invalid.stderr)
     );
     support::write(&source, "cpp import api from \"api.hpp\";\nfn read(value: &api.Counter) -> i32 { return api.read(value); }\nfn main() -> i32 { return 0; }\n").unwrap();
-    let invalid = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let invalid = common::zeo_bin()
         .arg("check")
         .arg(&source)
         .output()
@@ -243,7 +230,7 @@ fn infers_cpp_declarations_used_through_import_alias() {
     );
     support::write(work.0.join("api.hpp"), "namespace demo { inline int read(int value) noexcept { return value; } struct Counter { Counter() {} ~Counter() noexcept {} int read() const noexcept { return 40; } }; }\n").unwrap();
     support::write(&source, "cpp import api from \"api.hpp\";\nfn main() -> i32 { unsafe { match api.Counter_new() { Result.Ok(owner) => { defer api.Counter_release(move owner); return api.read(&owner); } Result.Err(_) => { return 1; } } } }\n").unwrap();
-    let invalid = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let invalid = common::zeo_bin()
         .arg("check")
         .arg(&source)
         .output()
@@ -258,7 +245,7 @@ fn infers_cpp_declarations_used_through_import_alias() {
 
 #[test]
 fn checks_selected_cpp_function_without_handwritten_signature() {
-    let work = Workspace::new();
+    let work = Workspace::new("zeo-interop");
     support::write(
         work.0.join("math.hpp"),
         "namespace demo { inline int answer(int value) noexcept { return value + 1; } }\n",
@@ -271,7 +258,7 @@ fn checks_selected_cpp_function_without_handwritten_signature() {
     )
     .unwrap();
     let check = || {
-        Command::new(env!("CARGO_BIN_EXE_zeo"))
+        common::zeo_bin()
             .arg("check")
             .arg(&source)
             .output()
@@ -287,7 +274,7 @@ fn checks_selected_cpp_function_without_handwritten_signature() {
         .0
         .join(format!("cpp-import{}", std::env::consts::EXE_SUFFIX));
     success(
-        &Command::new(env!("CARGO_BIN_EXE_zeo"))
+        &common::zeo_bin()
             .arg("build")
             .arg(&source)
             .arg("-o")
@@ -299,7 +286,7 @@ fn checks_selected_cpp_function_without_handwritten_signature() {
     let plain = work.0.join("plain.zeo");
     support::write(&plain, "fn main() -> i32 { return 0; }").unwrap();
     success(
-        &Command::new(env!("CARGO_BIN_EXE_zeo"))
+        &common::zeo_bin()
             .arg("build")
             .arg(&plain)
             .arg("-o")
@@ -339,7 +326,7 @@ fn checks_selected_cpp_function_without_handwritten_signature() {
 
 #[test]
 fn imports_selected_cpp_constants() {
-    let work = Workspace::new();
+    let work = Workspace::new("zeo-interop");
     support::write(
         work.0.join("constants.hpp"),
         "namespace demo { enum class Mode : int { Ready = 40 }; constexpr int offset = 2; constexpr double fraction = 0.5; struct Config { static constexpr bool enabled = true; }; extern const int runtime_only; }\n",
@@ -352,7 +339,7 @@ fn imports_selected_cpp_constants() {
     )
     .unwrap();
     let check = || {
-        Command::new(env!("CARGO_BIN_EXE_zeo"))
+        common::zeo_bin()
             .arg("check")
             .arg(&source)
             .output()
@@ -368,7 +355,7 @@ fn imports_selected_cpp_constants() {
         .0
         .join(format!("cpp-constants{}", std::env::consts::EXE_SUFFIX));
     success(
-        &Command::new(env!("CARGO_BIN_EXE_zeo"))
+        &common::zeo_bin()
             .arg("build")
             .arg(&source)
             .arg("-o")
@@ -390,7 +377,7 @@ fn imports_selected_cpp_constants() {
 
 #[test]
 fn accesses_selected_public_cpp_fields_through_opaque_owner() {
-    let work = Workspace::new();
+    let work = Workspace::new("zeo-interop");
     support::write(
         work.0.join("box.hpp"),
         "namespace demo { class Box { public: int value; const int fixed; int items[2]; Box(int initial) : value(initial), fixed(2), items{0, 0} {} private: int secret; }; }\n",
@@ -402,7 +389,7 @@ fn accesses_selected_public_cpp_fields_through_opaque_owner() {
     let executable = work
         .0
         .join(format!("cpp-fields{}", std::env::consts::EXE_SUFFIX));
-    let built = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let built = common::zeo_bin()
         .arg("build")
         .arg(&source)
         .arg("-o")
@@ -416,7 +403,7 @@ fn accesses_selected_public_cpp_fields_through_opaque_owner() {
     success(&built);
     assert_eq!(Command::new(executable).status().unwrap().code(), Some(42));
     support::write(&source, "cpp import native from \"box.hpp\" { demo::Box as Box; demo::Box::fixed; }\nfn main() -> i32 { unsafe { match native.Box_new(40) { Result.Ok(owner) => { var box = move owner; native.Box_set_fixed(&mut box, 2); native.Box_release(move box); return 0; } Result.Err(_) => { return 1; } } } }\n").unwrap();
-    let rejected = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let rejected = common::zeo_bin()
         .arg("check")
         .arg(&source)
         .output()
@@ -425,7 +412,7 @@ fn accesses_selected_public_cpp_fields_through_opaque_owner() {
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("Box_set_fixed"));
     for (member, expected) in [("secret", "not public"), ("items", "scalars only")] {
         support::write(&source, format!("cpp import native from \"box.hpp\" {{ demo::Box as Box; demo::Box::{member}; }}\nfn main() -> i32 {{ return 0; }}\n")).unwrap();
-        let rejected = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        let rejected = common::zeo_bin()
             .arg("check")
             .arg(&source)
             .output()
@@ -441,14 +428,14 @@ fn accesses_selected_public_cpp_fields_through_opaque_owner() {
 
 #[test]
 fn imports_only_explicit_object_like_cpp_macro_constants() {
-    let work = Workspace::new();
+    let work = Workspace::new("zeo-interop");
     support::write(work.0.join("flags.hpp"), "#define DEMO_COUNT (40 + 2)\n#define DEMO_ENABLED true\n#define DEMO_LABEL \"ready\"\n#define DEMO_HALF 0.5f\n#define DEMO_NEG (-0.5f)\n#define DEMO_CALL(x) ((x) + 1)\n#define DEMO_CONTEXT __LINE__\n#define DEMO_NESTED DEMO_CONTEXT\n#define DEMO_NUL \"a\\0b\"\n").unwrap();
     let source = work.0.join("main.zeo");
     support::write(&source, "use std; cpp import native from \"flags.hpp\" { macro DEMO_COUNT as count; macro DEMO_ENABLED as enabled; macro DEMO_LABEL as label; macro DEMO_HALF as half; macro DEMO_NEG as neg; }\nfn main() -> i32 { if std.text.len(native.label) != 5 || native.half != 0.5 || native.neg != -0.5 { return 1; } if native.enabled { return native.count; } return 2; }\n").unwrap();
     let executable = work
         .0
         .join(format!("cpp-macros{}", std::env::consts::EXE_SUFFIX));
-    let built = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let built = common::zeo_bin()
         .arg("build")
         .arg(&source)
         .arg("-o")
@@ -462,7 +449,7 @@ fn imports_only_explicit_object_like_cpp_macro_constants() {
     success(&built);
     assert_eq!(Command::new(executable).status().unwrap().code(), Some(42));
     support::write(&source, "cpp import native from \"flags.hpp\" { macro DEMO_COUNT; }\nfn main() -> i32 { const label = native.DEMO_LABEL; _ = label; return 0; }\n").unwrap();
-    let rejected = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let rejected = common::zeo_bin()
         .arg("check")
         .arg(&source)
         .output()
@@ -474,7 +461,7 @@ fn imports_only_explicit_object_like_cpp_macro_constants() {
         String::from_utf8_lossy(&rejected.stderr)
     );
     support::write(&source, "cpp import native from \"flags.hpp\" { macro DEMO_CALL; }\nfn main() -> i32 { return 0; }\n").unwrap();
-    let rejected = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let rejected = common::zeo_bin()
         .arg("check")
         .arg(&source)
         .output()
@@ -486,7 +473,7 @@ fn imports_only_explicit_object_like_cpp_macro_constants() {
         String::from_utf8_lossy(&rejected.stderr)
     );
     support::write(&source, "cpp import native from \"flags.hpp\" { macro DEMO_NESTED; }\nfn main() -> i32 { return 0; }\n").unwrap();
-    let rejected = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let rejected = common::zeo_bin()
         .arg("check")
         .arg(&source)
         .output()
@@ -498,7 +485,7 @@ fn imports_only_explicit_object_like_cpp_macro_constants() {
         String::from_utf8_lossy(&rejected.stderr)
     );
     support::write(&source, "cpp import native from \"flags.hpp\" { macro DEMO_NUL; }\nfn main() -> i32 { return 0; }\n").unwrap();
-    let rejected = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let rejected = common::zeo_bin()
         .arg("check")
         .arg(&source)
         .output()
@@ -513,7 +500,7 @@ fn imports_only_explicit_object_like_cpp_macro_constants() {
 
 #[test]
 fn cpp_manifest_defines_rebuild_imports_and_native_sources() {
-    let work = Workspace::new();
+    let work = Workspace::new("zeo-interop");
     std::fs::create_dir_all(work.0.join("src/app")).unwrap();
     std::fs::create_dir_all(work.0.join("src/native")).unwrap();
     let manifest = work.0.join("package.toml");
@@ -536,7 +523,7 @@ fn cpp_manifest_defines_rebuild_imports_and_native_sources() {
         .0
         .join(format!("cpp-defines{}", std::env::consts::EXE_SUFFIX));
     let build = || {
-        Command::new(env!("CARGO_BIN_EXE_zeo"))
+        common::zeo_bin()
             .arg("build")
             .arg(&manifest)
             .arg("--target")
@@ -560,7 +547,7 @@ fn cpp_manifest_defines_rebuild_imports_and_native_sources() {
 
 #[test]
 fn builds_package_owned_cpp_source_without_a_wrapper() {
-    let work = Workspace::new();
+    let work = Workspace::new("zeo-interop");
     std::fs::create_dir_all(work.0.join("src/app")).unwrap();
     std::fs::create_dir_all(work.0.join("src/native")).unwrap();
     support::write(
@@ -587,7 +574,7 @@ fn builds_package_owned_cpp_source_without_a_wrapper() {
     let executable = work
         .0
         .join(format!("cpp-package{}", std::env::consts::EXE_SUFFIX));
-    let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let output = common::zeo_bin()
         .arg("build")
         .arg(&manifest)
         .args(["--target", "app"])
@@ -605,7 +592,7 @@ fn builds_package_owned_cpp_source_without_a_wrapper() {
 
 #[test]
 fn imports_selected_c_header_declarations() {
-    let work = Workspace::new();
+    let work = Workspace::new("zeo-interop");
     std::fs::create_dir_all(work.0.join("src/app")).unwrap();
     std::fs::create_dir_all(work.0.join("src/native")).unwrap();
     support::write(
@@ -709,7 +696,7 @@ fn imports_selected_c_header_declarations() {
 
 #[test]
 fn reuses_package_cpp_objects_without_libclang() {
-    let work = Workspace::new();
+    let work = Workspace::new("zeo-interop");
     std::fs::create_dir_all(work.0.join("src/app")).unwrap();
     std::fs::create_dir_all(work.0.join("src/native")).unwrap();
     support::write(
@@ -734,7 +721,7 @@ fn reuses_package_cpp_objects_without_libclang() {
         .0
         .join(format!("cpp-cache{}", std::env::consts::EXE_SUFFIX));
     let build = || {
-        let result = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        let result = common::zeo_bin()
             .arg("build")
             .arg(work.0.join("package.toml"))
             .args(["--target", "app", "-o"])
@@ -758,7 +745,7 @@ fn reuses_package_cpp_objects_without_libclang() {
                 .0
                 .join(format!("parallel-{index}{}", std::env::consts::EXE_SUFFIX));
             scope.spawn(move || {
-                let result = Command::new(env!("CARGO_BIN_EXE_zeo"))
+                let result = common::zeo_bin()
                     .arg("build")
                     .arg(manifest)
                     .args(["--target", "app", "-o"])
@@ -793,7 +780,7 @@ fn reuses_package_cpp_objects_without_libclang() {
 
 #[test]
 fn translates_imported_cpp_exceptions_without_unwinding() {
-    let work = Workspace::new();
+    let work = Workspace::new("zeo-interop");
     support::write(
         work.0.join("math.hpp"),
         "#include <new>\n#include <stdexcept>\nnamespace demo { inline int answer(int code) { if (code == 1) throw std::bad_alloc(); if (code == 2) throw std::runtime_error(\"failure\"); if (code == 3) throw 7; return 42; } inline void ping(int code) { if (code) throw std::runtime_error(\"failure\"); } }\n",
@@ -809,7 +796,7 @@ fn translates_imported_cpp_exceptions_without_unwinding() {
         .0
         .join(format!("cpp-exceptions{}", std::env::consts::EXE_SUFFIX));
     let build = || {
-        Command::new(env!("CARGO_BIN_EXE_zeo"))
+        common::zeo_bin()
             .arg("build")
             .arg(&source)
             .arg("-o")
@@ -840,7 +827,7 @@ fn translates_imported_cpp_exceptions_without_unwinding() {
 
 #[test]
 fn calls_a_selected_cpp_template_specialization() {
-    let work = Workspace::new();
+    let work = Workspace::new("zeo-interop");
     support::write(
         work.0.join("math.hpp"),
         "namespace demo { template<class T> T twice(T value) noexcept { return value + value; } }\n",
@@ -856,7 +843,7 @@ fn calls_a_selected_cpp_template_specialization() {
         .0
         .join(format!("cpp-template{}", std::env::consts::EXE_SUFFIX));
     let build = || {
-        Command::new(env!("CARGO_BIN_EXE_zeo"))
+        common::zeo_bin()
             .arg("build")
             .arg(&source)
             .arg("-o")
@@ -896,7 +883,7 @@ fn calls_a_selected_cpp_template_specialization() {
 
 #[test]
 fn owns_and_calls_a_cpp_class() {
-    let work = Workspace::new();
+    let work = Workspace::new("zeo-interop");
     support::write(
         work.0.join("counter.hpp"),
         "namespace demo { struct Counter { int value; Counter(int initial) : value(initial) {} ~Counter() noexcept {} int add(int amount) noexcept { value += amount; return value; } int read() const noexcept { return value; } int fail() { throw 1; } static int constant() noexcept { return 42; } }; }\n",
@@ -933,7 +920,7 @@ fn main() -> i32 {
     let executable = work
         .0
         .join(format!("cpp-class{}", std::env::consts::EXE_SUFFIX));
-    let result = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let result = common::zeo_bin()
         .arg("build")
         .arg(&source)
         .arg("-o")
@@ -951,7 +938,7 @@ fn main() -> i32 {
         "cpp import counter from \"counter.hpp\" { demo::Counter as Counter; }\nfn main() -> i32 { unsafe { const opened = counter.Counter_new(40); match move opened { Result.Ok(owner) => { counter.Counter_release(move owner); return counter.Counter_read(&owner); } Result.Err(_) => { return 1; } } } }\n",
     )
     .unwrap();
-    let moved = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let moved = common::zeo_bin()
         .arg("check")
         .arg(&source)
         .output()
@@ -967,7 +954,7 @@ fn main() -> i32 {
         "cpp import counter from \"counter.hpp\" { demo::Counter as Counter; }\nfn main() -> i32 { const opened = counter.Counter_new(40); return 0; }\n",
     )
     .unwrap();
-    let safe_call = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let safe_call = common::zeo_bin()
         .arg("check")
         .arg(&source)
         .output()
@@ -982,7 +969,7 @@ fn main() -> i32 {
 
 #[test]
 fn owns_an_implicit_cpp_class_template() {
-    let work = Workspace::new();
+    let work = Workspace::new("zeo-interop");
     support::write(
         work.0.join("box.hpp"),
         "namespace demo { template<class T> struct Box { Box(T value) : value(value) {} T get() const noexcept { return value; } T value; }; }\n",
@@ -997,7 +984,7 @@ fn owns_an_implicit_cpp_class_template() {
     let executable = work
         .0
         .join(format!("cpp-box{}", std::env::consts::EXE_SUFFIX));
-    let result = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let result = common::zeo_bin()
         .arg("build")
         .arg(&source)
         .arg("-o")
@@ -1014,7 +1001,7 @@ fn owns_an_implicit_cpp_class_template() {
 
 #[test]
 fn reviewed_cpp_wrapper_can_be_safe() {
-    let work = Workspace::new();
+    let work = Workspace::new("zeo-interop");
     support::write(
         work.0.join("counter.hpp"),
         "namespace demo { struct Counter { int value; Counter(int initial) : value(initial) {} int read() const noexcept { return value; } }; }\n",
@@ -1030,7 +1017,7 @@ fn reviewed_cpp_wrapper_can_be_safe() {
         .0
         .join(format!("cpp-safe{}", std::env::consts::EXE_SUFFIX));
     let build = || {
-        Command::new(env!("CARGO_BIN_EXE_zeo"))
+        common::zeo_bin()
             .arg("build")
             .arg(&source)
             .arg("-o")
@@ -1065,7 +1052,7 @@ fn reviewed_cpp_wrapper_can_be_safe() {
 
 #[test]
 fn reuses_cpp_declarations_after_a_zeo_body_edit() {
-    let work = Workspace::new();
+    let work = Workspace::new("zeo-interop");
     let header = work.0.join("math.hpp");
     support::write(
         &header,
@@ -1077,7 +1064,7 @@ fn reuses_cpp_declarations_after_a_zeo_body_edit() {
         .0
         .join(format!("cpp-cache{}", std::env::consts::EXE_SUFFIX));
     let build = || {
-        Command::new(env!("CARGO_BIN_EXE_zeo"))
+        common::zeo_bin()
             .arg("build")
             .arg(&source)
             .arg("-o")
@@ -1133,7 +1120,7 @@ fn reuses_cpp_declarations_after_a_zeo_body_edit() {
 
 #[test]
 fn builds_transitive_native_c_sources_from_manifests() {
-    let work = Workspace::new();
+    let work = Workspace::new("zeo-interop");
     let app = work.0.join("app");
     let native = work.0.join("native");
     std::fs::create_dir_all(app.join("src/app")).unwrap();
@@ -1161,7 +1148,7 @@ fn builds_transitive_native_c_sources_from_manifests() {
     .unwrap();
     let manifest = app.join("package.toml");
     success(
-        &Command::new(env!("CARGO_BIN_EXE_zeo"))
+        &common::zeo_bin()
             .arg("lock")
             .arg(&manifest)
             .output()
@@ -1171,7 +1158,7 @@ fn builds_transitive_native_c_sources_from_manifests() {
         .0
         .join(format!("program{}", std::env::consts::EXE_SUFFIX));
     let build = || {
-        Command::new(env!("CARGO_BIN_EXE_zeo"))
+        common::zeo_bin()
             .arg("build")
             .arg(&manifest)
             .arg("-o")
@@ -1192,7 +1179,7 @@ fn builds_transitive_native_c_sources_from_manifests() {
         );
     }
     success(
-        &Command::new(env!("CARGO_BIN_EXE_zeo"))
+        &common::zeo_bin()
             .arg("test")
             .arg(&manifest)
             .args(["--target", "test_native", "--locked"])
@@ -1200,7 +1187,7 @@ fn builds_transitive_native_c_sources_from_manifests() {
             .unwrap(),
     );
     assert_eq!(
-        Command::new(env!("CARGO_BIN_EXE_zeo"))
+        common::zeo_bin()
             .arg("run")
             .arg(&manifest)
             .args(["--target", "app", "--locked"])
@@ -1216,7 +1203,7 @@ fn builds_transitive_native_c_sources_from_manifests() {
 
 #[test]
 fn selects_and_verifies_published_host_native_assets() {
-    let work = Workspace::new();
+    let work = Workspace::new("zeo-interop");
     let app = work.0.join("app");
     let store = work.0.join("store");
     let native = store.join("team/native/0.1.0");
@@ -1262,7 +1249,7 @@ fn selects_and_verifies_published_host_native_assets() {
     .unwrap();
     let manifest = app.join("package.toml");
     success(
-        &Command::new(env!("CARGO_BIN_EXE_zeo"))
+        &common::zeo_bin()
             .arg("lock")
             .arg(&manifest)
             .arg("--package-cache")
@@ -1274,7 +1261,7 @@ fn selects_and_verifies_published_host_native_assets() {
         .0
         .join(format!("program{}", std::env::consts::EXE_SUFFIX));
     let build = || {
-        Command::new(env!("CARGO_BIN_EXE_zeo"))
+        common::zeo_bin()
             .arg("build")
             .arg(&manifest)
             .arg("-o")
@@ -1303,7 +1290,7 @@ fn reuses_validated_msvc_image_and_relinks_changed_native_input() {
     {
         return;
     }
-    let work = Workspace::new();
+    let work = Workspace::new("zeo-interop");
     let source = work.0.join("main.zeo");
     support::write(&source, "fn main() -> i32 { return 42; }\n").unwrap();
     let c = work.0.join("extra.c");
@@ -1346,7 +1333,7 @@ fn relinks_when_an_implicit_msvc_library_changes() {
     {
         return;
     }
-    let work = Workspace::new();
+    let work = Workspace::new("zeo-interop");
     let source = work.0.join("main.zeo");
     support::write(&source, "fn main() -> i32 { return 42; }\n").unwrap();
     let caller = work.0.join("caller.c");
@@ -1397,7 +1384,7 @@ fn relinks_when_an_implicit_msvc_library_changes() {
     ))
     .unwrap();
     let build = || {
-        let result = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        let result = common::zeo_bin()
             .arg("build")
             .arg(&source)
             .arg("-o")
@@ -1424,7 +1411,7 @@ fn relinks_when_an_implicit_msvc_library_changes() {
 
 #[test]
 fn builds_static_and_shared_libraries_with_explicit_exports() {
-    let work = Workspace::new();
+    let work = Workspace::new("zeo-interop");
     let source = work.0.join("library.zeo");
     support::write(
         &source,
@@ -1463,7 +1450,7 @@ export C fn answer_b() -> i32 { return identity::<i32>(22); }
         assert!(link_library.is_file());
         let consumer = work.native(&[&c, &link_library], false);
         assert_eq!(Command::new(consumer).status().unwrap().code(), Some(42));
-        let shipping = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        let shipping = common::zeo_bin()
             .arg("build")
             .arg(&source)
             .arg("-o")
@@ -1493,7 +1480,7 @@ export C fn answer_b() -> i32 { return identity::<i32>(22); }
 
 #[test]
 fn translates_cpp_exceptions_inside_a_native_wrapper() {
-    let work = Workspace::new();
+    let work = Workspace::new("zeo-interop");
     let cpp = work.0.join("wrapper.cpp");
     support::write(
         &cpp,
@@ -1561,7 +1548,7 @@ export C fn translated(value: i32) -> i32 {
 
 #[test]
 fn validates_library_kind_and_link_inputs() {
-    let work = Workspace::new();
+    let work = Workspace::new("zeo-interop");
     let source = work.0.join("input.zeo");
     support::write(&source, "fn helper() -> i32 { return 42; }").unwrap();
     let library = work.0.join("empty.lib");
@@ -1581,7 +1568,7 @@ fn validates_library_kind_and_link_inputs() {
 
 #[test]
 fn artifact_kind_changes_invalidate_native_artifacts() {
-    let work = Workspace::new();
+    let work = Workspace::new("zeo-interop");
     let source = work.0.join("input.zeo");
     support::write(&source, "export C fn answer() -> i32 { return 42; }").unwrap();
     let static_library = work.0.join("answer.lib");
@@ -1607,7 +1594,7 @@ fn artifact_kind_changes_invalidate_native_artifacts() {
 #[test]
 fn restores_import_library_when_the_dll_is_locked() {
     use std::os::windows::fs::OpenOptionsExt;
-    let work = Workspace::new();
+    let work = Workspace::new("zeo-interop");
     let source = work.0.join("library.zeo");
     let library = work.0.join("api.dll");
     support::write(&source, "export C fn original() -> i32 { return 42; }").unwrap();
@@ -1632,7 +1619,7 @@ fn restores_import_library_when_the_dll_is_locked() {
 
 #[test]
 fn emits_a_manifest_library_and_rejects_a_conflicting_cli_kind() {
-    let work = Workspace::new();
+    let work = Workspace::new("zeo-interop");
     std::fs::create_dir(work.0.join("src")).unwrap();
     support::write(
         work.0.join("src/api.zeo"),
@@ -1643,7 +1630,7 @@ fn emits_a_manifest_library_and_rejects_a_conflicting_cli_kind() {
     support::write(&manifest, "manifest-version = 1\n[package]\nname = 'api'\nversion = '1.0.0'\nsource-root = 'src'\n[targets.api]\nkind = 'shared-library'\nroot-module = ''\n").unwrap();
     let output = work.0.join("generated");
     success(
-        &Command::new(env!("CARGO_BIN_EXE_zeo"))
+        &common::zeo_bin()
             .arg("emit-c")
             .arg(&manifest)
             .arg("-o")
@@ -1672,7 +1659,7 @@ fn emits_a_manifest_library_and_rejects_a_conflicting_cli_kind() {
 
 #[test]
 fn builds_and_reuses_a_generic_wrapper_around_platform_c() {
-    let work = Workspace::new();
+    let work = Workspace::new("zeo-interop");
     let source = work.0.join("input.zeo");
     support::write(
         &source,
@@ -1693,7 +1680,7 @@ fn main() -> i32 { return identity::<i32>(absolute(-42)); }
         .join(format!("program{}", std::env::consts::EXE_SUFFIX));
     for _ in 0..2 {
         success(
-            &Command::new(env!("CARGO_BIN_EXE_zeo"))
+            &common::zeo_bin()
                 .arg("build")
                 .arg(&source)
                 .arg("-o")
@@ -1707,7 +1694,7 @@ fn main() -> i32 { return identity::<i32>(absolute(-42)); }
 
 #[test]
 fn calls_c_with_checked_wrapper_records_packed_values_and_callback() {
-    let work = Workspace::new();
+    let work = Workspace::new("zeo-interop");
     success(&work.emit(
         r#"
 repr(C) struct Pair { pub first: u8, pub second: i32 }
@@ -1863,7 +1850,7 @@ fn rejects_invalid_c_boundaries_and_packed_references() {
         ),
         ("extern C fn main() -> i32;", "reserved"),
     ] {
-        let work = Workspace::new();
+        let work = Workspace::new("zeo-interop");
         let output = work.emit(source);
         assert!(!output.status.success(), "accepted: {source}");
         let error = String::from_utf8_lossy(&output.stderr);

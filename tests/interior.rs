@@ -1,67 +1,10 @@
+mod common;
 mod support;
-use std::path::PathBuf;
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicUsize, Ordering};
-static NEXT: AtomicUsize = AtomicUsize::new(0);
-struct Workspace(PathBuf);
-impl Workspace {
-    fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "zeo interior {} {}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-    fn command(&self, source: &str, build: bool) -> Output {
-        let path = self.0.join("input.zeo");
-        support::write(&path, source).unwrap();
-        Command::new(env!("CARGO_BIN_EXE_zeo"))
-            .arg(if build { "build" } else { "emit-c" })
-            .arg(path)
-            .arg("-o")
-            .arg(self.0.join(if build {
-                if cfg!(windows) {
-                    "program.exe"
-                } else {
-                    "program"
-                }
-            } else {
-                "output.c"
-            }))
-            .output()
-            .unwrap()
-    }
-    fn run(&self, source: &str) {
-        let output = self.command(source, true);
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert_eq!(
-            Command::new(
-                self.0
-                    .join(format!("program{}", std::env::consts::EXE_SUFFIX))
-            )
-            .status()
-            .unwrap()
-            .code(),
-            Some(42)
-        );
-    }
-}
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
+use common::Workspace;
 #[test]
 fn accesses_shared_atomics_and_local_cells() {
-    Workspace::new().run(include_str!("../examples/atomics.zeo"));
-    Workspace::new().run(
+    Workspace::new("zeo-interior").run_program(include_str!("../examples/atomics.zeo"));
+    Workspace::new("zeo-interior").run_program(
         r#"
         struct State{counter:AtomicI32}
         fn inspect(value:&AtomicI32)->i32{return std.atomic.load(value);}
@@ -89,17 +32,17 @@ fn rejects_cell_sharing_state_copies_and_aliasing_even_in_unsafe() {
         "fn main()->i32{var value=std.atomic.i32(42);const exclusive=&mut value;unsafe{std.atomic.store(&value,1);}return std.atomic.load(&*exclusive);}",
         "fn main()->i32{const value=std.atomic.i64(42);return 42;}",
     ] {
-        let output = Workspace::new().command(source, false);
+        let output = Workspace::new("zeo-interior").program_command(source, false);
         assert!(!output.status.success(), "accepted {source}");
     }
 }
 
 #[test]
 fn rejects_missing_target_capabilities_without_lock_fallback() {
-    let work = Workspace::new();
+    let work = Workspace::new("zeo-interior");
     let input = work.0.join("input.zeo");
     support::write(&input, include_str!("../examples/atomics.zeo")).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let output = common::zeo_bin()
         .arg("emit-c")
         .arg(&input)
         .arg("-o")
@@ -116,7 +59,7 @@ fn rejects_missing_target_capabilities_without_lock_fallback() {
         "fn main()->i32{const value=std.cell.i32(42);return std.cell.get(&value);}",
     )
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let output = common::zeo_bin()
         .arg("emit-c")
         .arg(&input)
         .arg("-o")
@@ -135,7 +78,7 @@ fn rejects_missing_target_capabilities_without_lock_fallback() {
 
 #[test]
 fn atomic_borrows_remain_portable_across_suspension() {
-    Workspace::new().run(
+    Workspace::new("zeo-interior").run_program(
         r#"
         portable async fn work(counter:&AtomicI32)->i32{
             await std.task.suspend();

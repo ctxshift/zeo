@@ -1,29 +1,30 @@
+mod common;
+use common::Workspace;
 use std::path::PathBuf;
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicUsize, Ordering};
-static NEXT: AtomicUsize = AtomicUsize::new(0);
-struct Workspace(PathBuf);
-impl Workspace {
-    fn new(step: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "zeo host steps {} {}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(path.join("src")).unwrap();
-        let workspace = Self(path);
-        workspace.write(
-            "src/main.zeo",
-            "use generated; fn main() -> i32 { return generated.answer(); }",
-        );
-        workspace.write("package.toml", &format!("manifest-version = 1\n[package]\nname = 'steps'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = ''\n[build-steps.generate]\n{step}"));
-        workspace
-    }
-    fn write(&self, file: &str, text: &str) {
-        std::fs::write(self.0.join(file), text).unwrap();
-    }
+
+fn steps_workspace(step: &str) -> Workspace {
+    let workspace = Workspace::new("zeo-host-steps");
+    std::fs::create_dir_all(workspace.join("src")).unwrap();
+    workspace.write_file(
+        "src/main.zeo",
+        "use generated; fn main() -> i32 { return generated.answer(); }",
+    );
+    workspace.write_file(
+        "package.toml",
+        &format!("manifest-version = 1\n[package]\nname = 'steps'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = ''\n[build-steps.generate]\n{step}"),
+    );
+    workspace
+}
+
+trait StepsExt {
+    fn build(&self, value: &str) -> Output;
+    fn success(&self, value: &str, exit: i32) -> String;
+}
+
+impl StepsExt for Workspace {
     fn build(&self, value: &str) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_zeo"))
+        common::zeo_bin()
             .arg("build")
             .arg(self.0.join("package.toml"))
             .arg("-o")
@@ -49,22 +50,16 @@ impl Workspace {
         text
     }
 }
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 const TEMPLATE: &str = "tool = 'zeo:template'\ninputs = ['main.tpl', 'value.h']\nenvironment = ['VALUE']\noutputs = { generated = 'main.tpl' }\n";
 
 #[test]
 fn caches_declared_inputs_and_revalidates_included_headers() {
-    let workspace = Workspace::new(TEMPLATE);
-    workspace.write(
+    let workspace = steps_workspace(TEMPLATE);
+    workspace.write_file(
         "main.tpl",
         "pub fn answer() -> i32 { return {{include:value.h}} + {{env:VALUE}}; }",
     );
-    workspace.write("value.h", "40");
+    workspace.write_file("value.h", "40");
     assert!(
         workspace
             .success("2", 42)
@@ -86,7 +81,7 @@ fn caches_declared_inputs_and_revalidates_included_headers() {
         }
     }
     assert!(workspace.success("2", 42).contains("check: reused"));
-    workspace.write("value.h", "39");
+    workspace.write_file("value.h", "39");
     assert!(
         workspace
             .success("2", 41)
@@ -105,14 +100,14 @@ fn caches_declared_inputs_and_revalidates_included_headers() {
 
 #[test]
 fn rejects_untracked_reads_and_unsupported_controlled_tools() {
-    let workspace = Workspace::new(TEMPLATE);
-    workspace.write("value.h", "42");
+    let workspace = steps_workspace(TEMPLATE);
+    workspace.write_file("value.h", "42");
     for (template, message) in [
         ("{{include:secret.txt}}", "untracked build read"),
         ("{{env:SECRET}}", "untracked environment read"),
         ("{{include:main.tpl}}", "include cycle"),
     ] {
-        workspace.write("main.tpl", template);
+        workspace.write_file("main.tpl", template);
         let output = workspace.build("2");
         assert!(!output.status.success());
         assert!(
@@ -121,7 +116,8 @@ fn rejects_untracked_reads_and_unsupported_controlled_tools() {
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    let workspace = Workspace::new("tool = 'external-tool'\noutputs = { generated = 'out.zeo' }\n");
+    let workspace =
+        steps_workspace("tool = 'external-tool'\noutputs = { generated = 'out.zeo' }\n");
     let output = workspace.build("2");
     assert!(!output.status.success());
     assert!(
@@ -159,7 +155,7 @@ fn host_tool() {
 #[test]
 fn reruns_uncontrolled_tools_and_publishes_complete_output_sets() {
     let tool = std::env::current_exe().unwrap();
-    let workspace = Workspace::new(&format!(
+    let workspace = steps_workspace(&format!(
         "tool = '{}'\ncache = false\nargs = ['--exact', 'host_tool']\noutputs = {{ generated = 'first.zeo', additional = 'second.zeo' }}\n",
         tool.display()
     ));
@@ -171,7 +167,7 @@ fn reruns_uncontrolled_tools_and_publishes_complete_output_sets() {
         std::fs::read_to_string(workspace.0.join("runs")).unwrap(),
         "2"
     );
-    workspace.write("fail", "");
+    workspace.write_file("fail", "");
     let failed = workspace.build("2");
     assert!(!failed.status.success());
     assert!(

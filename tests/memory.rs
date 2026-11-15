@@ -1,26 +1,19 @@
+mod common;
 mod support;
-use std::path::PathBuf;
+use common::Workspace;
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
-static NEXT: AtomicUsize = AtomicUsize::new(0);
+trait MemoryExt {
+    fn compile_driver(
+        &self,
+        driver: &std::path::Path,
+        executable: &std::path::Path,
+        optimized: bool,
+    );
+    fn emit(&self, source: &str) -> std::process::Output;
+}
 
-struct Workspace(PathBuf);
-impl Workspace {
-    fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "zeo memory {} {}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-    fn source(&self, source: &str) -> PathBuf {
-        let path = self.0.join("input.zeo");
-        support::write(&path, source).unwrap();
-        path
-    }
+impl MemoryExt for Workspace {
     fn compile_driver(
         &self,
         driver: &std::path::Path,
@@ -71,7 +64,7 @@ impl Workspace {
         );
     }
     fn emit(&self, source: &str) -> std::process::Output {
-        Command::new(env!("CARGO_BIN_EXE_zeo"))
+        common::zeo_bin()
             .arg("emit-c")
             .arg(self.source(source))
             .arg("-o")
@@ -80,15 +73,14 @@ impl Workspace {
             .unwrap()
     }
 }
-
 #[test]
 fn slice_value_type_argument_suggests_a_byte_view() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-memory");
     for name in ["Slice", "SliceMut"] {
         let source = workspace.source(&format!(
             "fn take(value: {name}<u8>) -> void {{ _ = value; }}\nfn main() -> i32 {{ return 0; }}\n"
         ));
-        let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        let output = common::zeo_bin()
             .arg("check")
             .arg(source)
             .arg("--diagnostic-format=json")
@@ -111,7 +103,7 @@ fn slice_value_type_argument_suggests_a_byte_view() {
 
 #[test]
 fn copies_checked_slices_into_mutable_subslices() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-memory");
     let source = workspace.source(
         r#"
 use std;
@@ -135,7 +127,7 @@ fn main() -> i32 {
     let executable = workspace
         .0
         .join(format!("program{}", std::env::consts::EXE_SUFFIX));
-    let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let output = common::zeo_bin()
         .arg("build")
         .arg(source)
         .arg("-o")
@@ -152,7 +144,7 @@ fn main() -> i32 {
 
 #[test]
 fn reborrows_exclusive_slices_for_sequential_helpers() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-memory");
     let source = workspace.source(
         r#"
 fn put(output: &mut SliceMut, index: usize, value: u8) -> void {
@@ -175,7 +167,7 @@ fn main() -> i32 {
     let executable = workspace
         .0
         .join(format!("program{}", std::env::consts::EXE_SUFFIX));
-    let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let output = common::zeo_bin()
         .arg("build")
         .arg(source)
         .arg("-o")
@@ -192,7 +184,7 @@ fn main() -> i32 {
 
 #[test]
 fn borrowed_mutable_slice_exposes_raw_storage() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-memory");
     let source = workspace.source(
         r#"use std;
 fn main() -> i32 {
@@ -214,7 +206,7 @@ fn main() -> i32 {
     let executable = workspace
         .0
         .join(format!("program{}", std::env::consts::EXE_SUFFIX));
-    let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let output = common::zeo_bin()
         .arg("build")
         .arg(source)
         .arg("-o")
@@ -249,7 +241,7 @@ fn rejects_overlapping_and_shared_slice_reborrows() {
         let source = format!(
             "fn main() -> i32 {{ {setup} {body} std.mem.release(move buffer); std.mem.end(move allocator); return 0; }}"
         );
-        let output = Workspace::new().emit(&source);
+        let output = Workspace::new("zeo-memory").emit(&source);
         assert!(!output.status.success(), "accepted {body}");
         assert!(
             String::from_utf8_lossy(&output.stderr).contains(expected),
@@ -307,7 +299,7 @@ fn rejects_invalid_memory_lifetimes_and_raw_access() {
             "live borrow",
         ),
     ] {
-        let workspace = Workspace::new();
+        let workspace = Workspace::new("zeo-memory");
         let source = format!(
             "fn main() -> i32 {{ var storage: [u8; 8] = [0; 8]; var allocator = std.mem.fixed(&mut storage); var buffer = std.mem.allocate_or_panic(&mut allocator, 4, 0); {body} std.mem.end(move allocator); return 0; }}"
         );
@@ -344,7 +336,7 @@ fn rejects_invalid_memory_lifetimes_and_raw_access() {
             "expected &Buffer",
         ),
     ] {
-        let workspace = Workspace::new();
+        let workspace = Workspace::new("zeo-memory");
         let output = workspace.emit(&format!("{source} fn main() -> i32 {{ return 0; }}"));
         let error = String::from_utf8_lossy(&output.stderr);
         assert!(
@@ -353,15 +345,10 @@ fn rejects_invalid_memory_lifetimes_and_raw_access() {
         );
     }
 }
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 #[test]
 fn hosted_heap_supports_multiple_owned_buffers_and_resize() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-memory");
     let source = workspace.source(
         "fn main() -> i32 { var heap = std.mem.heap(); var first = std.mem.allocate_heap_or_panic(&heap, 2, 7); var second = std.mem.allocate_heap_or_panic(&heap, 3, 9); match std.mem.resize(&mut first, 5, 4) { Result.Ok => {} Result.Err(error) => { std.mem.release(move first); std.mem.release(move second); std.mem.end(move heap); return 1; } } const left = std.mem.slice(&first); const right = std.mem.slice(&second); if std.mem.len(left) != 5 || left[0] != 7 || left[4] != 4 || right[2] != 9 { std.mem.release(move first); std.mem.release(move second); std.mem.end(move heap); return 2; } std.mem.release(move first); std.mem.release(move second); std.mem.end(move heap); return 42; }",
     );
@@ -369,7 +356,7 @@ fn hosted_heap_supports_multiple_owned_buffers_and_resize() {
         let executable = workspace
             .0
             .join(format!("program-{profile}{}", std::env::consts::EXE_SUFFIX));
-        let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        let output = common::zeo_bin()
             .arg("build")
             .arg(&source)
             .arg("-o")
@@ -385,14 +372,14 @@ fn hosted_heap_supports_multiple_owned_buffers_and_resize() {
         );
         assert_eq!(Command::new(executable).status().unwrap().code(), Some(42));
     }
-    let invalid = Workspace::new().emit("fn main() -> i32 { var heap = std.mem.heap(); var buffer = std.mem.allocate_heap_or_panic(&heap, 2, 0); std.mem.end(move heap); std.mem.release(move buffer); return 0; }");
+    let invalid = Workspace::new("zeo-memory").emit("fn main() -> i32 { var heap = std.mem.heap(); var buffer = std.mem.allocate_heap_or_panic(&heap, 2, 0); std.mem.end(move heap); std.mem.release(move buffer); return 0; }");
     assert!(!invalid.status.success());
     assert!(String::from_utf8_lossy(&invalid.stderr).contains("live borrow"));
 }
 
 #[test]
 fn typed_vector_storage_moves_values_and_grows() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-memory");
     let source = workspace.source(r#"
 fn work() -> Result<i32, AllocError> {
     var heap = std.mem.heap();
@@ -428,7 +415,7 @@ fn main() -> i32 { match work() { Result.Ok(value) => { return value; } Result.E
     let executable = workspace
         .0
         .join(format!("vector{}", std::env::consts::EXE_SUFFIX));
-    let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let output = common::zeo_bin()
         .arg("build")
         .arg(source)
         .arg("-o")
@@ -445,7 +432,7 @@ fn main() -> i32 { match work() { Result.Ok(value) => { return value; } Result.E
 
 #[test]
 fn fixed_typed_storage_returns_failed_push_values() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-memory");
     let source = workspace.source(
         r#"
 fn main() -> i32 {
@@ -470,7 +457,7 @@ fn main() -> i32 {
     let executable = workspace
         .0
         .join(format!("fixed-vector{}", std::env::consts::EXE_SUFFIX));
-    let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let output = common::zeo_bin()
         .arg("build")
         .arg(source)
         .arg("-o")
@@ -487,7 +474,7 @@ fn main() -> i32 {
 
 #[test]
 fn typed_storage_transfers_resource_owners() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-memory");
     let source = workspace.source(r#"
 resource struct Ticket { id: i32 }
 fn close(ticket: Ticket) -> i32 {
@@ -525,7 +512,7 @@ fn main() -> i32 { match work() { Result.Ok(value) => { return value; } Result.E
     let executable = workspace
         .0
         .join(format!("owners-vector{}", std::env::consts::EXE_SUFFIX));
-    let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let output = common::zeo_bin()
         .arg("build")
         .arg(source)
         .arg("-o")
@@ -542,7 +529,7 @@ fn main() -> i32 { match work() { Result.Ok(value) => { return value; } Result.E
 
 #[test]
 fn typed_storage_keeps_borrowed_values_live() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-memory");
     let output = workspace.emit("fn main() -> i32 { var backing = [std.region.storage(i32); 1]; var values = std.storage.fixed(&mut backing); const borrowed = std.storage.get(&values, 0); std.storage.end(move values); return *borrowed; }");
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("live borrow"));
@@ -550,13 +537,13 @@ fn typed_storage_keeps_borrowed_values_live() {
 
 #[test]
 fn generic_vec_uses_typed_storage() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-memory");
     let source = workspace.source(include_str!("../examples/vec_storage.zeo"));
     for profile in ["debug", "shipping"] {
         let executable = workspace
             .0
             .join(format!("vec-{profile}{}", std::env::consts::EXE_SUFFIX));
-        let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        let output = common::zeo_bin()
             .arg("build")
             .arg(&source)
             .arg("-o")
@@ -576,7 +563,7 @@ fn generic_vec_uses_typed_storage() {
 
 #[test]
 fn allocates_disjoint_region_bytes_and_resets_after_last_use() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-memory");
     let source = workspace.source(r#"
 fn work() -> Result<i32, AllocError> {
     var backing: [u8; 4] = [0; 4];
@@ -605,7 +592,7 @@ fn main() -> i32 { match work() { Result.Ok(value) => { return value; } Result.E
     let executable = workspace
         .0
         .join(format!("program{}", std::env::consts::EXE_SUFFIX));
-    let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let output = common::zeo_bin()
         .arg("build")
         .arg(source)
         .arg("-o")
@@ -622,7 +609,7 @@ fn main() -> i32 { match work() { Result.Ok(value) => { return value; } Result.E
 
 #[test]
 fn reserves_places_borrows_and_takes_region_owners() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-memory");
     let source = workspace.source(r#"
 resource struct File { id: i32 }
 fn close(file: File) -> i32 { const id = file.id; unsafe { std.ownership.assume_released(move file); } return id; }
@@ -653,7 +640,7 @@ fn main() -> i32 { match work() { Result.Ok(value) => { return value; } Result.E
     let executable = workspace
         .0
         .join(format!("program{}", std::env::consts::EXE_SUFFIX));
-    let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let output = common::zeo_bin()
         .arg("build")
         .arg(source)
         .arg("-o")
@@ -708,7 +695,7 @@ fn rejects_invalid_region_invalidation_and_view_copies() {
             "live borrow",
         ),
     ] {
-        let workspace = Workspace::new();
+        let workspace = Workspace::new("zeo-memory");
         let output = workspace.emit(&format!("fn work() -> Result<i32, AllocError> {{ var backing: [u8; 4] = [0; 4]; var arena = std.arena.init(&mut backing); errdefer std.arena.end(move arena); var session = std.arena.begin(&mut arena); errdefer std.region.end(move session); {body} }} fn main() -> i32 {{ return 0; }}"));
         let error = String::from_utf8_lossy(&output.stderr);
         assert!(
@@ -716,7 +703,7 @@ fn rejects_invalid_region_invalidation_and_view_copies() {
             "{body}: expected {expected}, got {error}"
         );
     }
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-memory");
     let output = workspace.emit("fn escape<'a>(input: &'a i32) -> Result<SliceMut<'a>, AllocError> { var backing: [u8; 4] = [0; 4]; var arena = std.arena.init(&mut backing); var session = std.arena.begin(&mut arena); defer std.region.end(move session); defer std.arena.end(move arena); return std.region.allocate(&session, 2, 0); } fn main() -> i32 { return 0; }");
     assert!(String::from_utf8_lossy(&output.stderr).contains("input lifetime relationships"));
 }
@@ -770,7 +757,7 @@ fn rejects_region_resource_loss_and_invalid_handle_access() {
             "resource temporary would be lost",
         ),
     ] {
-        let workspace = Workspace::new();
+        let workspace = Workspace::new("zeo-memory");
         let source = format!(
             "resource struct File {{ id: i32 }} fn close(file: File) -> void {{ unsafe {{ std.ownership.assume_released(move file); }} }} fn open() -> Result<File, AllocError> {{ return Result.Err(AllocError.OutOfMemory); }} fn work() -> Result<void, AllocError> {{ var backing = [std.region.storage(File); 2]; var arena = std.arena.owners(&mut backing); errdefer std.arena.end(move arena); var session = std.arena.begin(&mut arena); errdefer std.region.end(move session); const slot = try std.region.reserve_owner(&session); {body} }} fn main() -> i32 {{ return 0; }}"
         );
@@ -785,7 +772,7 @@ fn rejects_region_resource_loss_and_invalid_handle_access() {
 
 #[test]
 fn preserves_failed_collection_insertions_and_partial_owner_construction() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-memory");
     let source = workspace.source(include_str!("../examples/region_owners.zeo"));
     let executable = workspace
         .0
@@ -793,7 +780,7 @@ fn preserves_failed_collection_insertions_and_partial_owner_construction() {
     let generated = workspace.0.join("generated.c");
     let driver = workspace.0.join("driver.c");
     for checks in ["on", "off"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        let output = common::zeo_bin()
             .arg("emit-c")
             .arg(&source)
             .arg("-o")
@@ -832,7 +819,7 @@ fn preserves_failed_collection_insertions_and_partial_owner_construction() {
 
 #[test]
 fn runs_region_exhaustion_and_reuse_with_runtime_inputs() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-memory");
     let source = workspace.source(r#"
 fn scenario(length: usize) -> i32 {
     var backing: [u8; 4] = [0; 4];
@@ -870,7 +857,7 @@ fn main() -> i32 { return 0; }
         .0
         .join(format!("driver{}", std::env::consts::EXE_SUFFIX));
     for checks in ["on", "off"] {
-        let emit = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        let emit = common::zeo_bin()
             .arg("emit-c")
             .arg(&source)
             .arg("-o")
@@ -912,7 +899,7 @@ fn main() -> i32 { return 0; }
 
 #[test]
 fn checks_runtime_slice_bounds_and_explicit_allocation_panics() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-memory");
     let source = workspace.source(
         r#"
 fn scenario(index: usize, fail: bool) -> i32 {
@@ -940,7 +927,7 @@ fn main() -> i32 { return 0; }
         .0
         .join(format!("driver{}", std::env::consts::EXE_SUFFIX));
     for checks in ["on", "off"] {
-        let emit = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        let emit = common::zeo_bin()
             .arg("emit-c")
             .arg(&source)
             .arg("-o")
@@ -989,7 +976,7 @@ fn main() -> i32 { return 0; }
 
 #[test]
 fn forms_bounded_borrowed_subslices_with_checks_on_and_off() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-memory");
     let source = workspace.source(
         r#"
 fn main() -> i32 {
@@ -1020,7 +1007,7 @@ fn main() -> i32 {
     );
     for checks in ["on", "off"] {
         let executable = workspace.0.join(format!("valid-{checks}.exe"));
-        let build = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        let build = common::zeo_bin()
             .args(["build", source.to_str().unwrap(), "-o"])
             .arg(&executable)
             .args(["--runtime-checks", checks])
@@ -1050,7 +1037,7 @@ fn main() -> i32 {
     );
     for checks in ["on", "off"] {
         let executable = workspace.0.join(format!("invalid-{checks}.exe"));
-        let build = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        let build = common::zeo_bin()
             .args(["build", invalid.to_str().unwrap(), "-o"])
             .arg(&executable)
             .args(["--runtime-checks", checks])
@@ -1069,7 +1056,7 @@ fn main() -> i32 {
 
 #[test]
 fn rejects_releasing_subslice_storage_while_borrowed() {
-    let output = Workspace::new().emit(
+    let output = Workspace::new("zeo-memory").emit(
         r#"
 fn main() -> i32 {
     var storage: [u8; 2] = [0; 2];
@@ -1089,7 +1076,7 @@ fn main() -> i32 {
 
 #[test]
 fn allocates_checks_and_releases_caller_backed_bytes() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-memory");
     let source = workspace.source(
         r#"
 fn work() -> Result<i32, AllocError> {
@@ -1119,7 +1106,7 @@ fn main() -> i32 {
     let executable = workspace
         .0
         .join(format!("program{}", std::env::consts::EXE_SUFFIX));
-    let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+    let output = common::zeo_bin()
         .arg("build")
         .arg(source)
         .arg("-o")
@@ -1136,7 +1123,7 @@ fn main() -> i32 {
 
 #[test]
 fn returns_allocator_bound_owners_and_initializes_raw_storage() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-memory");
     let source = workspace.source(r#"
 fn allocate<'a>(allocator: &'a mut FixedAllocator) -> Result<Buffer<'a>, AllocError> {
     return std.mem.allocate(&mut *allocator, 2, 21);
@@ -1170,7 +1157,7 @@ fn main() -> i32 { match work() { Result.Ok(value) => { return value; } Result.E
         .0
         .join(format!("program{}", std::env::consts::EXE_SUFFIX));
     for checks in ["on", "off"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        let output = common::zeo_bin()
             .arg("build")
             .arg(&source)
             .arg("-o")
@@ -1189,7 +1176,7 @@ fn main() -> i32 { match work() { Result.Ok(value) => { return value; } Result.E
 
 #[test]
 fn resizes_owned_fixed_buffers_with_preserved_failure_state() {
-    let workspace = Workspace::new();
+    let workspace = Workspace::new("zeo-memory");
     let source = workspace.source(r#"
 fn work() -> Result<i32, AllocError> {
     var storage: [u8; 8] = [0; 8];
@@ -1218,7 +1205,7 @@ fn main() -> i32 { match work() { Result.Ok(value) => { return value; } Result.E
         .0
         .join(format!("program{}", std::env::consts::EXE_SUFFIX));
     for checks in ["on", "off"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_zeo"))
+        let output = common::zeo_bin()
             .arg("build")
             .arg(&source)
             .arg("-o")
@@ -1234,7 +1221,7 @@ fn main() -> i32 { match work() { Result.Ok(value) => { return value; } Result.E
         assert_eq!(Command::new(&executable).status().unwrap().code(), Some(42));
     }
 
-    let invalid = Workspace::new().emit("fn main() -> i32 { var storage: [u8; 8] = [0; 8]; var allocator = std.mem.fixed(&mut storage); var buffer = std.mem.allocate_or_panic(&mut allocator, 2, 1); const view = std.mem.slice(&buffer); const outcome = std.mem.resize(&mut buffer, 4, 0); const x = view[0]; std.mem.release(move buffer); std.mem.end(move allocator); return 0; }");
+    let invalid = Workspace::new("zeo-memory").emit("fn main() -> i32 { var storage: [u8; 8] = [0; 8]; var allocator = std.mem.fixed(&mut storage); var buffer = std.mem.allocate_or_panic(&mut allocator, 2, 1); const view = std.mem.slice(&buffer); const outcome = std.mem.resize(&mut buffer, 4, 0); const x = view[0]; std.mem.release(move buffer); std.mem.end(move allocator); return 0; }");
     assert!(!invalid.status.success());
     assert!(
         String::from_utf8_lossy(&invalid.stderr).contains("access conflicts with a live borrow")
