@@ -212,7 +212,11 @@ impl Checker<'_> {
         self.record_loop_access(
             &origins,
             access,
-            place.borrowed.is_some().then_some(place.binding.id),
+            place
+                .borrowed
+                .is_some()
+                .then(|| Self::holder_binding(&place.expression))
+                .flatten(),
             value.token.offset,
         );
         if consume && self.types.noncopy(place.expression.ty) {

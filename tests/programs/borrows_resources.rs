@@ -804,3 +804,139 @@ fn rejects_aliasing_and_escape_through_borrow_containers() {
         );
     }
 }
+
+#[test]
+fn validates_second_pass_assign_continue_and_defer_borrows() {
+    let workspace = Workspace::new("zeo-programs");
+    let source = workspace.source(
+        r#"
+use std;
+fn next_slice_idx(idx: &mut usize) -> u8 {
+    *idx = 2;
+    return 10;
+}
+fn main() -> i32 {
+    var x: i32 = 10;
+    var y: i32 = 20;
+    var p = &mut x;
+    *p = *p + 5;
+    if x != 15 { return 1; }
+
+    var storage: [u8; 8] = [0; 8];
+    var alloc = std.mem.fixed(&mut storage);
+    defer std.mem.end(move alloc);
+    var buf = std.mem.allocate_or_panic(&mut alloc, 4, 0);
+    defer std.mem.release(move buf);
+    const s = std.mem.slice_mut(&mut buf);
+    s[0] = 7;
+    s[1] = s[0] + 3;
+    var si: usize = 0;
+    s[si] = next_slice_idx(&mut si);
+    if s[1] != 10 || s[2] != 10 { return 2; }
+
+    var r = &x;
+    var i: i32 = 0;
+    while i < 2 {
+        if i == 0 {
+            r = &y;
+            i = i + 1;
+            continue;
+        }
+        i = i + 1;
+    }
+    if *r != 20 { return 3; }
+
+    var a: i32 = 1;
+    var b: i32 = 2;
+    var dr = &a;
+    {
+        defer { a = 9; }
+        defer { dr = &b; }
+    }
+    if a != 9 || *dr != 2 { return 4; }
+    return *r + a + std.num.assert_exact(i32, s[2]) + 3;
+}
+"#,
+    );
+    let build = workspace.build_program(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run_exe().code(), Some(42));
+}
+
+#[test]
+fn rejects_second_pass_assign_continue_and_defer_borrow_holes() {
+    let cases = [
+        (
+            "fn take_mut(r: &mut i32) -> i32 { return *r; } fn bad() -> i32 { var x = 1; var p = &mut x; *p = take_mut(move p); return 0; }",
+            "live borrow",
+        ),
+        (
+            "fn take_mut(r: &mut i32) -> i32 { return *r; } fn bad() -> i32 { var x = 1; var p = &mut x; *p = take_mut(move p); return 0; }",
+            "live borrow",
+        ),
+        (
+            "fn take_mut(r: &mut i32) -> i32 { return *r; } fn bad() -> i32 { var x = 1; const p = &mut x; *p = take_mut(&mut *p); return *p; }",
+            "live borrow",
+        ),
+        (
+            "fn take_slice(s: SliceMut) -> u8 { return s[0]; } fn bad() -> void { var storage: [u8; 8] = [0; 8]; var alloc = std.mem.fixed(&mut storage); var buf = std.mem.allocate_or_panic(&mut alloc, 4, 0); const s = std.mem.slice_mut(&mut buf); s[0] = take_slice(move s); std.mem.release(move buf); std.mem.end(move alloc); }",
+            "live borrow",
+        ),
+        (
+            "fn rebind_slice<'a>(s: &mut SliceMut<'a>, next: SliceMut<'a>) -> u8 { *s = move next; return 1; } fn bad() -> void { var st_a: [u8; 8] = [0; 8]; var st_b: [u8; 8] = [0; 8]; var al_a = std.mem.fixed(&mut st_a); var al_b = std.mem.fixed(&mut st_b); var buf_a = std.mem.allocate_or_panic(&mut al_a, 4, 0); var buf_b = std.mem.allocate_or_panic(&mut al_b, 4, 0); var s = std.mem.slice_mut(&mut buf_a); s[0] = rebind_slice(&mut s, std.mem.slice_mut(&mut buf_b)); std.mem.release(move buf_a); std.mem.release(move buf_b); std.mem.end(move al_a); std.mem.end(move al_b); }",
+            "live borrow",
+        ),
+        (
+            "fn drop_buf<'a>(b: Buffer<'a>) -> u8 { std.mem.release(move b); return 1; } fn bad() -> void { var storage: [u8; 8] = [0; 8]; var alloc = std.mem.fixed(&mut storage); var buf = std.mem.allocate_or_panic(&mut alloc, 4, 0); const s = std.mem.slice_mut(&mut buf); s[0] = drop_buf(move buf); std.mem.end(move alloc); }",
+            "live borrow",
+        ),
+        (
+            "resource struct Idx { val: usize } fn drop_idx(i: Idx) -> i32 { unsafe { std.ownership.assume_released(move i); } return 1; } fn bad() -> i32 { var arr = [0, 0]; const r = new Idx { val: 0 }; arr[r.val] = drop_idx(move r); return arr[0]; }",
+            "moved value",
+        ),
+        (
+            "fn bad() -> i32 { var x = 1; var y = 2; var r = &mut x; var i = 0; while i < 2 { if i == 0 { r = &mut y; i = i + 1; continue; } y = 9; i = i + 1; } return *r; }",
+            "live borrow",
+        ),
+        (
+            "fn bad(c: bool) -> i32 { var x = 1; var y = 2; var r = &mut x; var i = 0; while i < 2 { r = &mut y; if c { i = i + 1; continue; } else { r = &mut x; } y = 9; i = i + 1; } return *r; }",
+            "live borrow",
+        ),
+        (
+            "fn bad(c: bool) -> i32 { var a = 1; var b = 2; var r = &a; while true { if c { r = &b; continue; } break; } b = 9; return *r; }",
+            "live borrow",
+        ),
+        (
+            "fn bad() -> void { var a = 1; var b = 2; var r = &a; defer { b = 9; const _v = *r; } defer { r = &b; } }",
+            "live borrow",
+        ),
+        (
+            "fn bad() -> Result<i32, i32> { var a = 1; var b = 2; var r = &a; errdefer { a = 9; const _v = *r; } r = &b; return Result.Ok(0); }",
+            "live borrow",
+        ),
+        (
+            "fn bad() -> i32 { var a = 1; var b = 2; var r = &a; { defer { r = &b; } } b = 9; return *r; }",
+            "live borrow",
+        ),
+    ];
+    for (body, expected) in cases {
+        let workspace = Workspace::new("zeo-programs");
+        let source = workspace.source(&format!("use std; {body} fn main() -> i32 {{ return 0; }}"));
+        let emit = common::zeo_bin()
+            .arg("emit-c")
+            .arg(source)
+            .arg("-o")
+            .arg(workspace.0.join("bad.c"))
+            .output()
+            .unwrap();
+        let diagnostic = String::from_utf8_lossy(&emit.stderr);
+        assert!(
+            !emit.status.success() && diagnostic.contains(expected),
+            "{body}\nExpected {expected}: {diagnostic}"
+        );
+    }
+}

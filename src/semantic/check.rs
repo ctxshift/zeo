@@ -70,6 +70,7 @@ struct Loop {
     breaks: Vec<flow::State>,
     before_borrowed: HashMap<usize, borrow::Loan>,
     break_borrowed: Vec<HashMap<usize, borrow::Loan>>,
+    continue_borrowed: Vec<HashMap<usize, borrow::Loan>>,
     accesses: Vec<borrow::LoopAccess>,
 }
 

@@ -306,6 +306,7 @@ impl Checker<'_> {
                     ));
                 }
                 let state = self.flow.clone();
+                let borrowed = self.borrowed.clone();
                 // Propagation abandons reference temporaries from the current
                 // expression; the successful payload does not exist on Err.
                 let temporary_loans = std::mem::take(&mut self.temporary_loans);
@@ -315,6 +316,7 @@ impl Checker<'_> {
                 self.protected_loans = protected_loans;
                 self.check_exit_obligations(0)?;
                 self.flow = state;
+                self.borrowed = borrowed;
                 (
                     ty,
                     ExpressionKind::Try(
@@ -641,12 +643,10 @@ impl Checker<'_> {
                     return self.assign_borrowed(target_place, value, &target.token);
                 }
                 let origins = self.place_origins(&target_place);
-                let through_binding = target_place
-                    .borrowed
-                    .is_some()
-                    .then_some(target_place.binding.id);
+                let through_binding = None;
                 self.check_access(&origins, None, borrow::Access::Write, offset)?;
                 self.record_loop_access(&origins, borrow::Access::Write, through_binding, offset);
+                let target_reads = self.target_reads(&target_place);
                 let Place {
                     expression: place,
                     binding,
@@ -676,11 +676,13 @@ impl Checker<'_> {
                     let protected_loan = self.new_loan(origins.clone(), false, Default::default());
                     self.protected_loans.push(protected_loan);
                 }
+                self.protect_target_reads(&target_reads);
                 let checked = self.expression_with(value, Some(place.ty));
                 self.protected_loans.truncate(protected_depth);
                 let checked = checked?;
                 self.require(checked.ty, place.ty, value.span())
                     .map_err(|e| e.local(binding.type_offset, "binding type established here"))?;
+                self.verify_target_reads(&target_reads, offset)?;
                 if !path.is_empty() || dynamic {
                     self.check_moved(binding, &path, offset)?;
                 }

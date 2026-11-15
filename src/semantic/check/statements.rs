@@ -60,7 +60,13 @@ impl<'a> Checker<'a> {
             let ignored_breaks = returns.then(|| {
                 self.loops
                     .iter()
-                    .map(|frame| frame.breaks.len())
+                    .map(|frame| {
+                        (
+                            frame.breaks.len(),
+                            frame.break_borrowed.len(),
+                            frame.continue_borrowed.len(),
+                        )
+                    })
                     .collect::<Vec<_>>()
             });
             checked.push(match statement {
@@ -211,6 +217,7 @@ impl<'a> Checker<'a> {
                         breaks: Vec::new(),
                         before_borrowed: before_borrowed.clone(),
                         break_borrowed: Vec::new(),
+                        continue_borrowed: Vec::new(),
                         accesses: condition_accesses,
                     });
                     self.live_names = header;
@@ -220,10 +227,16 @@ impl<'a> Checker<'a> {
                         self.check_loop_obligations()?;
                         self.check_loop_borrows(condition_offset)?;
                     }
+                    let continue_count = self.loops.last().unwrap().continue_borrowed.len();
+                    for index in 0..continue_count {
+                        let snapshot = self.loops.last().unwrap().continue_borrowed[index].clone();
+                        self.check_loop_borrows_for(condition_offset, &snapshot)?;
+                    }
                     let frame = self.loops.pop().unwrap();
                     self.flow = if exits { before } else { before.merge(&self.flow) };
                     for exit in frame.breaks { self.flow = self.flow.merge(&exit); }
                     let mut borrowed_branches = frame.break_borrowed;
+                    borrowed_branches.extend(frame.continue_borrowed);
                     if !exits {
                         borrowed_branches.push(self.borrowed.clone());
                     }
@@ -246,7 +259,9 @@ impl<'a> Checker<'a> {
                     self.check_exit_obligations(scope_depth)?;
                     if matches!(statement, S::Continue(_)) {
                         self.check_loop_obligations()?;
-                        self.check_loop_borrows(token.offset)?;
+                        self.check_loop_break_borrows(token.offset)?;
+                        let borrowed = self.borrowed.clone();
+                        self.loops.last_mut().unwrap().continue_borrowed.push(borrowed);
                     } else {
                         self.check_loop_break_borrows(token.offset)?;
                         let borrowed = self.borrowed.clone();
@@ -346,8 +361,12 @@ impl<'a> Checker<'a> {
             });
             self.temporary_loans.clear();
             if let Some(lengths) = ignored_breaks {
-                for (frame, length) in self.loops.iter_mut().zip(lengths) {
-                    frame.breaks.truncate(length);
+                for (frame, (breaks, break_borrowed, continue_borrowed)) in
+                    self.loops.iter_mut().zip(lengths)
+                {
+                    frame.breaks.truncate(breaks);
+                    frame.break_borrowed.truncate(break_borrowed);
+                    frame.continue_borrowed.truncate(continue_borrowed);
                 }
             }
             if exits && !returns {

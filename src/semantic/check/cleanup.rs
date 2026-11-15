@@ -10,6 +10,7 @@ pub(super) struct Deferred<'a> {
     moves: Vec<ownership::Move>,
     pub(super) live_bindings: std::collections::BTreeSet<usize>,
     registration_flow: flow::State,
+    registration_borrowed: HashMap<usize, borrow::Loan>,
     exercised: bool,
 }
 
@@ -120,6 +121,7 @@ impl<'a> Checker<'a> {
                 &liveness::boundaries(body, &Default::default(), &Default::default())[0],
             ),
             registration_flow: state.clone(),
+            registration_borrowed: self.borrowed.clone(),
             exercised: false,
         };
         // Even a defer with no reachable execution must receive type checks.
@@ -127,6 +129,7 @@ impl<'a> Checker<'a> {
         let validating = self.validating_deferred;
         let binding_start = self.deferred_binding_start;
         let loan_start = self.deferred_loan_start;
+        let borrowed = self.borrowed.clone();
         self.validating_deferred = true;
         self.deferred_binding_start = Some(self.next_local);
         self.deferred_loan_start = Some(self.next_loan);
@@ -134,6 +137,7 @@ impl<'a> Checker<'a> {
         let result = self.check_cleanup(&deferred);
         deferred.moves = self.deferred_moves.split_off(move_depth);
         self.flow = state;
+        self.borrowed = borrowed;
         self.validating_deferred = validating;
         self.deferred_binding_start = binding_start;
         self.deferred_loan_start = loan_start;
@@ -143,14 +147,20 @@ impl<'a> Checker<'a> {
     }
 
     fn check_cleanup(&mut self, deferred: &Deferred<'a>) -> Result<Vec<Statement>> {
-        let active_bindings: std::collections::BTreeSet<_> = self
+        let active_bindings: std::collections::BTreeSet<_> = deferred
             .scopes
             .iter()
-            .take(deferred.scopes.len())
             .flat_map(|scope| scope.values().map(|binding| binding.id))
             .collect();
-        let borrowed = self.borrowed.clone();
-        self.borrowed.retain(|id, _| active_bindings.contains(id));
+        let mut hidden = Vec::new();
+        self.borrowed.retain(|id, loan| {
+            if active_bindings.contains(id) {
+                true
+            } else {
+                hidden.push((*id, loan.clone()));
+                false
+            }
+        });
         let scopes = std::mem::replace(&mut self.scopes, deferred.scopes.clone());
         let in_deferred = self.in_deferred;
         let unsafe_depth = self.unsafe_depth;
@@ -165,7 +175,9 @@ impl<'a> Checker<'a> {
         self.in_deferred = in_deferred;
         self.unsafe_depth = unsafe_depth;
         self.scopes = scopes;
-        self.borrowed = borrowed;
+        for (id, loan) in hidden {
+            self.borrowed.entry(id).or_insert(loan);
+        }
         checked.map(|(body, _)| body)
     }
 
@@ -252,6 +264,7 @@ impl<'a> Checker<'a> {
             self.protected_loans.push(loan);
         }
         let state = self.flow.clone();
+        let borrowed = self.borrowed.clone();
         let result = value.is_some_and(|v| self.types.result_parts(v.ty).is_some());
         let known = if result {
             value.and_then(|v| {
@@ -279,6 +292,7 @@ impl<'a> Checker<'a> {
             Ok(Vec::new())
         };
         self.flow = state.clone();
+        self.borrowed = borrowed.clone();
         let error_result = if known != Some(false) {
             (|| -> Result<Vec<Statement>> {
                 let body = self.exit_cleanup(0, true)?;
@@ -289,6 +303,7 @@ impl<'a> Checker<'a> {
             Ok(Vec::new())
         };
         self.flow = state;
+        self.borrowed = borrowed;
         self.protected_loans.truncate(protected_depth);
         if known.is_none() && has_errdefer {
             match (&normal_result, &error_result) {
@@ -322,6 +337,7 @@ impl<'a> Checker<'a> {
             let unexercised: Vec<_> = frame.into_iter().filter(|d| !d.exercised).collect();
             if !unexercised.is_empty() {
                 let state = self.flow.clone();
+                let borrowed = self.borrowed.clone();
                 let pinned = self.pinned_bindings.clone();
                 let outer: std::collections::BTreeSet<_> = self
                     .cleanups
@@ -332,6 +348,7 @@ impl<'a> Checker<'a> {
                 let mut validation = Ok(());
                 for (index, deferred) in unexercised.iter().rev().enumerate() {
                     self.flow = deferred.registration_flow.clone();
+                    self.borrowed = deferred.registration_borrowed.clone();
                     self.pinned_bindings = pinned.clone();
                     self.pinned_bindings.extend(outer.iter().copied());
                     self.pinned_bindings
@@ -346,6 +363,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 self.flow = state;
+                self.borrowed = borrowed;
                 self.pinned_bindings = pinned;
                 validation?;
             }

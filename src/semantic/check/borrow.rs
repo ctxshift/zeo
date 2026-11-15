@@ -57,6 +57,14 @@ pub(super) struct LoopAccess {
     pub offset: usize,
 }
 
+#[derive(Clone)]
+pub(super) struct TargetRead {
+    pub origin: Origin,
+    pub binding: Option<(Binding, Vec<usize>)>,
+    pub through: Option<Loan>,
+    pub protect: bool,
+}
+
 impl Checker<'_> {
     pub(super) fn bindings_for_names(&self, names: &liveness::Names) -> BTreeSet<usize> {
         names
@@ -357,7 +365,11 @@ impl Checker<'_> {
             ));
         }
         let origins = self.place_origins(&place);
-        let through_binding = place.borrowed.is_some().then_some(place.binding.id);
+        let through_binding = place
+            .borrowed
+            .is_some()
+            .then(|| Self::holder_binding(&place.expression))
+            .flatten();
         let access = if mutable { Access::Write } else { Access::Read };
         self.check_access(&origins, place.borrowed.as_ref(), access, token.offset)?;
         self.record_loop_access(&origins, access, through_binding, token.offset);
@@ -436,7 +448,11 @@ impl Checker<'_> {
         }
         self.check_place_read(&place, token.offset)?;
         let origins = self.place_origins(&place);
-        let through_binding = place.borrowed.is_some().then_some(place.binding.id);
+        let through_binding = place
+            .borrowed
+            .is_some()
+            .then(|| Self::holder_binding(&place.expression))
+            .flatten();
         self.check_access(
             &origins,
             place.borrowed.as_ref(),
@@ -453,13 +469,16 @@ impl Checker<'_> {
                 "borrowed assignment requires a plain value; resolve ownership and reference replacement explicitly",
             ));
         }
+        let target_reads = self.target_reads(&place);
         let protected_depth = self.protected_loans.len();
         let protected_loan = self.new_loan(origins.clone(), false, Default::default());
         self.protected_loans.push(protected_loan);
+        self.protect_target_reads(&target_reads);
         let value = self.expression_with(value, Some(place.expression.ty));
         self.protected_loans.truncate(protected_depth);
         let value = value?;
         self.require(value.ty, place.expression.ty, token.offset..token.end)?;
+        self.verify_target_reads(&target_reads, token.offset)?;
         self.check_place_read(&place, token.offset)?;
         self.check_access(
             &origins,
@@ -472,6 +491,268 @@ impl Checker<'_> {
             ty: Type::Void,
             kind: ExpressionKind::Assign(Box::new(place.expression), Box::new(value)),
         })
+    }
+
+    pub(super) fn holder_binding(expr: &Expression) -> Option<usize> {
+        match &expr.kind {
+            ExpressionKind::Deref(inner) | ExpressionKind::SliceIndex(inner, _) => {
+                let mut current = inner.as_ref();
+                while let ExpressionKind::Reference(inner, _) = &current.kind {
+                    current = inner.as_ref();
+                }
+                if let ExpressionKind::Local(id) = current.kind {
+                    Some(id)
+                } else {
+                    None
+                }
+            }
+            ExpressionKind::Field(base, _)
+            | ExpressionKind::Index(base, _, _)
+            | ExpressionKind::Reference(base, _) => Self::holder_binding(base),
+            _ => None,
+        }
+    }
+
+    pub(super) fn target_reads(&self, place: &Place) -> Vec<TargetRead> {
+        let mut reads = Vec::new();
+        self.collect_target_place_reads(&place.expression, None, &mut reads);
+        reads
+    }
+
+    pub(super) fn protect_target_reads(&mut self, reads: &[TargetRead]) {
+        let origins: Vec<_> = reads
+            .iter()
+            .filter(|read| read.protect)
+            .map(|read| read.origin.clone())
+            .collect();
+        if !origins.is_empty() {
+            let loan = self.new_loan(origins, false, Default::default());
+            self.protected_loans.push(loan);
+        }
+    }
+
+    pub(super) fn verify_target_reads(&self, reads: &[TargetRead], offset: usize) -> Result<()> {
+        for read in reads {
+            if let Some((binding, path)) = &read.binding {
+                if (!self.validating_deferred || self.is_deferred_local(binding.id))
+                    && !self.flow.contains(binding.id, path)
+                {
+                    return Err(Diagnostic::new(
+                        offset,
+                        "read or borrow of an uninitialized value or field",
+                    )
+                    .local(binding.offset, "storage declared here"));
+                }
+                self.check_moved(*binding, path, offset)?;
+            }
+            self.check_access(
+                std::slice::from_ref(&read.origin),
+                read.through.as_ref(),
+                Access::Read,
+                offset,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn collect_target_place_reads(
+        &self,
+        expr: &Expression,
+        through: Option<&Loan>,
+        reads: &mut Vec<TargetRead>,
+    ) {
+        match &expr.kind {
+            ExpressionKind::Local(_) | ExpressionKind::Static(_) => {}
+            ExpressionKind::Field(base, _) => {
+                self.collect_target_place_reads(base, through, reads);
+            }
+            ExpressionKind::Index(base, index, _) => {
+                self.collect_target_place_reads(base, through, reads);
+                self.collect_expression_reads(index, through, false, reads);
+            }
+            ExpressionKind::Deref(inner) => {
+                self.collect_expression_reads(inner, through, true, reads);
+            }
+            ExpressionKind::SliceIndex(base, index) => {
+                self.collect_expression_reads(base, through, true, reads);
+                self.collect_expression_reads(index, through, false, reads);
+            }
+            ExpressionKind::Reference(inner, id) => {
+                let loan = self.loans.get(id).or(through);
+                self.collect_target_place_reads(inner, loan, reads);
+            }
+            _ => {}
+        }
+    }
+
+    fn extract_place_projection(
+        &self,
+        expr: &Expression,
+        through: Option<&Loan>,
+        protect: bool,
+    ) -> Option<TargetRead> {
+        match &expr.kind {
+            ExpressionKind::Local(id) => {
+                let binding = self.binding_by_id(*id)?;
+                let root = self
+                    .static_index(*id)
+                    .map_or(Root::Local(*id), Root::Static);
+                Some(TargetRead {
+                    origin: Origin {
+                        root,
+                        path: Some(Vec::new()),
+                        opaque: false,
+                        shared: false,
+                        region_slot: None,
+                    },
+                    binding: Some((binding, Vec::new())),
+                    through: through.cloned(),
+                    protect,
+                })
+            }
+            ExpressionKind::Static(id) => Some(TargetRead {
+                origin: Origin {
+                    root: Root::Static(*id),
+                    path: Some(Vec::new()),
+                    opaque: false,
+                    shared: false,
+                    region_slot: None,
+                },
+                binding: None,
+                through: through.cloned(),
+                protect,
+            }),
+            ExpressionKind::Field(base, field) => {
+                let mut read = self.extract_place_projection(base, through, protect)?;
+                if let Some(path) = &mut read.origin.path {
+                    path.push(*field);
+                }
+                if let Some((_, path)) = &mut read.binding {
+                    path.push(*field);
+                }
+                Some(read)
+            }
+            _ => None,
+        }
+    }
+
+    fn collect_expression_reads(
+        &self,
+        expr: &Expression,
+        through: Option<&Loan>,
+        protect: bool,
+        reads: &mut Vec<TargetRead>,
+    ) {
+        if let Some(read) = self.extract_place_projection(expr, through, protect) {
+            reads.push(read);
+            return;
+        }
+        match &expr.kind {
+            ExpressionKind::Deref(inner) => {
+                if let Some(loan) = self.reference_origin(inner) {
+                    for origin in &loan.origins {
+                        reads.push(TargetRead {
+                            origin: origin.clone(),
+                            binding: None,
+                            through: Some(loan.clone()),
+                            protect,
+                        });
+                    }
+                }
+                self.collect_expression_reads(inner, through, protect, reads);
+            }
+            ExpressionKind::SliceIndex(left, right) => {
+                if let Some(loan) = self.reference_origin(left) {
+                    for origin in &loan.origins {
+                        reads.push(TargetRead {
+                            origin: origin.clone(),
+                            binding: None,
+                            through: Some(loan.clone()),
+                            protect,
+                        });
+                    }
+                }
+                self.collect_expression_reads(left, through, protect, reads);
+                self.collect_expression_reads(right, through, false, reads);
+            }
+            ExpressionKind::Reference(inner, _)
+            | ExpressionKind::Field(inner, _)
+            | ExpressionKind::Repeat(inner, _)
+            | ExpressionKind::Borrow(inner)
+            | ExpressionKind::Not(inner)
+            | ExpressionKind::Unary(_, inner)
+            | ExpressionKind::Convert(_, _, inner)
+            | ExpressionKind::ConvertedLiteral(_, inner, _)
+            | ExpressionKind::Comptime(inner, _)
+            | ExpressionKind::TestExpect(inner, _)
+            | ExpressionKind::Await(inner)
+            | ExpressionKind::BorrowView(inner)
+            | ExpressionKind::ReleaseView(inner)
+            | ExpressionKind::Discard(inner)
+            | ExpressionKind::Try(inner, _, _, _)
+            | ExpressionKind::Permission { value: inner, .. }
+            | ExpressionKind::View { data: inner, .. }
+            | ExpressionKind::OwnView { data: inner, .. } => {
+                self.collect_expression_reads(inner, through, protect, reads);
+            }
+            ExpressionKind::Binary(_, left, right)
+            | ExpressionKind::Assign(left, right)
+            | ExpressionKind::Index(left, right, _) => {
+                self.collect_expression_reads(left, through, protect, reads);
+                self.collect_expression_reads(right, through, false, reads);
+            }
+            ExpressionKind::Variant(_, payload) => {
+                if let Some(inner) = payload {
+                    self.collect_expression_reads(inner, through, protect, reads);
+                }
+            }
+            ExpressionKind::Aggregate(fields) => {
+                for (_, value) in fields {
+                    self.collect_expression_reads(value, through, protect, reads);
+                }
+            }
+            ExpressionKind::ClosureCall {
+                environment,
+                arguments,
+                ..
+            } => {
+                self.collect_expression_reads(environment, through, protect, reads);
+                for arg in arguments {
+                    self.collect_expression_reads(arg, through, protect, reads);
+                }
+            }
+            ExpressionKind::DynamicCall {
+                view, arguments, ..
+            } => {
+                self.collect_expression_reads(view, through, protect, reads);
+                for arg in arguments {
+                    self.collect_expression_reads(arg, through, protect, reads);
+                }
+            }
+            ExpressionKind::Call(_, arguments)
+            | ExpressionKind::Numeric(_, arguments)
+            | ExpressionKind::Memory(_, arguments)
+            | ExpressionKind::Cpu(_, arguments, _)
+            | ExpressionKind::Interior(_, arguments)
+            | ExpressionKind::TaskCreate(_, arguments)
+            | ExpressionKind::Task(_, arguments)
+            | ExpressionKind::Cancellation(_, arguments)
+            | ExpressionKind::ScopedTasks(arguments)
+            | ExpressionKind::Closure(arguments) => {
+                for arg in arguments {
+                    self.collect_expression_reads(arg, through, protect, reads);
+                }
+            }
+            ExpressionKind::Static(_)
+            | ExpressionKind::Yield
+            | ExpressionKind::FunctionPointer(_)
+            | ExpressionKind::Bool(_)
+            | ExpressionKind::Integer(_)
+            | ExpressionKind::Float(_)
+            | ExpressionKind::String(_)
+            | ExpressionKind::Void
+            | ExpressionKind::Local(_) => {}
+        }
     }
 
     pub(super) fn record_loop_access(
@@ -573,12 +854,20 @@ impl Checker<'_> {
     }
 
     pub(super) fn check_loop_borrows(&self, offset: usize) -> Result<()> {
-        self.check_loop_break_borrows(offset)?;
+        self.check_loop_borrows_for(offset, &self.borrowed)
+    }
+
+    pub(super) fn check_loop_borrows_for(
+        &self,
+        offset: usize,
+        borrowed: &HashMap<usize, Loan>,
+    ) -> Result<()> {
+        self.check_loop_break_borrows_for(offset, borrowed)?;
         let Some(frame) = self.loops.last() else {
             return Ok(());
         };
         let live = self.bindings_for_names(&frame.live.on_continue);
-        for (holder_id, after_loan) in &self.borrowed {
+        for (holder_id, after_loan) in borrowed {
             if *holder_id >= frame.locals || !live.contains(holder_id) {
                 continue;
             }
@@ -611,6 +900,30 @@ impl Checker<'_> {
                         ));
                     }
                 }
+            }
+        }
+        Ok(())
+    }
+
+    fn check_loop_break_borrows_for(
+        &self,
+        offset: usize,
+        borrowed: &HashMap<usize, Loan>,
+    ) -> Result<()> {
+        let Some(frame) = self.loops.last() else {
+            return Ok(());
+        };
+        for (holder_id, loan) in borrowed {
+            if *holder_id < frame.locals
+                && loan
+                    .origins
+                    .iter()
+                    .any(|origin| matches!(origin.root, Root::Local(id) if id >= frame.locals))
+            {
+                return Err(Diagnostic::new(
+                    offset,
+                    "reassigned borrow cannot outlive its referent scope",
+                ));
             }
         }
         Ok(())
