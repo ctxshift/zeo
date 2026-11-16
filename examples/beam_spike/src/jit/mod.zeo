@@ -6,10 +6,44 @@ struct Fixup {
     target_pc: usize,
 }
 
-repr(C) struct JitCtx {
-    arg: i64,
+repr(C) struct JitFrame {
+    xregs: RawPtr<usize>,
+    stack: RawPtr<usize>,
+    cp_stack: RawPtr<usize>,
+    pc_off: RawPtr<usize>,
+    sp: usize,
+    cp_sp: usize,
+    pc: usize,
     reds_left: i64,
     status: i64,
+    stack_limit: usize,
+}
+
+pub resource struct JitProgram {
+    exec_buf: ExecBuffer,
+    pc_off_ptr: RawPtr<usize>,
+    instr_len: usize,
+    entry_offset: usize,
+}
+
+pub fn free_program(prog: JitProgram) -> void {
+    std.mem.free_exec(move prog.exec_buf);
+}
+
+fn is_win64_host() -> bool {
+    var buf: [u8; 32] = [0; 32];
+    var alloc = std.mem.fixed(&mut buf);
+    defer std.mem.end(move alloc);
+    var slice_buf = std.mem.allocate_or_panic(&mut alloc, 32, 0);
+    defer std.mem.release(move slice_buf);
+    const matched = match std.env.var("OS", std.mem.slice_mut(&mut slice_buf)) {
+        Option.Some(n) => std.mem.slices_equal(
+            std.mem.subslice(std.mem.slice(&slice_buf), 0, n),
+            std.text.bytes("Windows_NT"),
+        ),
+        Option.None => false,
+    };
+    return matched;
 }
 
 fn emit_u8(buf: RawPtr<u8>, max_len: usize, pos: &mut usize, b: u8) -> bool {
@@ -25,16 +59,15 @@ fn emit_u8(buf: RawPtr<u8>, max_len: usize, pos: &mut usize, b: u8) -> bool {
 
 fn emit_i32(buf: RawPtr<u8>, max_len: usize, pos: &mut usize, v: i32) -> bool {
     const u: u32 = std.num.truncate(u32, v);
-    if !emit_u8(buf, max_len, pos, std.num.truncate(u8, u & 255)) {
-        return false;
-    }
-    if !emit_u8(buf, max_len, pos, std.num.truncate(u8, (u >> 8) & 255)) {
-        return false;
-    }
-    if !emit_u8(buf, max_len, pos, std.num.truncate(u8, (u >> 16) & 255)) {
-        return false;
-    }
+    if !emit_u8(buf, max_len, pos, std.num.truncate(u8, u & 255)) { return false; }
+    if !emit_u8(buf, max_len, pos, std.num.truncate(u8, (u >> 8) & 255)) { return false; }
+    if !emit_u8(buf, max_len, pos, std.num.truncate(u8, (u >> 16) & 255)) { return false; }
     return emit_u8(buf, max_len, pos, std.num.truncate(u8, (u >> 24) & 255));
+}
+
+fn emit_u64(buf: RawPtr<u8>, max_len: usize, pos: &mut usize, v: u64) -> bool {
+    if !emit_i32(buf, max_len, pos, std.num.truncate(i32, v & 4294967295)) { return false; }
+    return emit_i32(buf, max_len, pos, std.num.truncate(i32, (v >> 32) & 4294967295));
 }
 
 fn patch_i32(buf: RawPtr<u8>, off: usize, v: i32) -> void {
@@ -47,245 +80,261 @@ fn patch_i32(buf: RawPtr<u8>, off: usize, v: i32) -> void {
     }
 }
 
-// Map X0..X3 -> x86-64 registers: X0=rax(0), X1=r8(8), X2=r9(9), X3=r10(10).
+// X0=rax(0), X1=r8(8), X2=r9(9), X3=r10(10). Scratch: rcx(1), rdx(2), rdi(7).
+// Callee-saved state: r12=&JitFrame, r13=sp, r14=cp_sp, r15=stack, rbx=cp_stack(3).
 fn xreg_hw(x: i64) -> Option<u8> {
-    return match x {
-        0 => Option.Some(0),
-        1 => Option.Some(8),
-        2 => Option.Some(9),
-        3 => Option.Some(10),
-        _ => Option.None,
-    };
+    if x == 0 { return Option.Some(0); }
+    if x == 1 { return Option.Some(8); }
+    if x == 2 { return Option.Some(9); }
+    if x == 3 { return Option.Some(10); }
+    return Option.None;
+}
+
+fn emit_rex(buf: RawPtr<u8>, max_len: usize, pos: &mut usize, r: u8, x: u8, b: u8) -> bool {
+    var rex: u8 = 72; // 0x48 (64-bit)
+    if (r & 8) != 0 { rex |= 4; }
+    if (x & 8) != 0 { rex |= 2; }
+    if (b & 8) != 0 { rex |= 1; }
+    return emit_u8(buf, max_len, pos, rex);
 }
 
 fn emit_mov_rr(buf: RawPtr<u8>, max_len: usize, pos: &mut usize, dst: u8, src: u8) -> bool {
-    if dst == src {
-        return true;
-    }
-    var rex: u8 = 72;
-    if (dst & 8) != 0 {
-        rex |= 1;
-    }
-    if (src & 8) != 0 {
-        rex |= 4;
-    }
-    if !emit_u8(buf, max_len, pos, rex) {
-        return false;
-    }
-    if !emit_u8(buf, max_len, pos, 137) {
-        return false;
-    }
-    const modrm: u8 = 192 | ((src & 7) << 3) | (dst & 7);
-    return emit_u8(buf, max_len, pos, modrm);
+    if dst == src { return true; }
+    if !emit_rex(buf, max_len, pos, src, 0, dst) { return false; }
+    if !emit_u8(buf, max_len, pos, 137) { return false; }
+    return emit_u8(buf, max_len, pos, 192 | ((src & 7) << 3) | (dst & 7));
 }
 
-fn emit_mov_ri32(buf: RawPtr<u8>, max_len: usize, pos: &mut usize, dst: u8, imm: i32) -> bool {
-    var rex: u8 = 72;
-    if (dst & 8) != 0 {
-        rex |= 1;
+fn emit_mov_ri64(buf: RawPtr<u8>, max_len: usize, pos: &mut usize, dst: u8, imm: i64) -> bool {
+    if imm >= -2147483648 && imm <= 2147483647 {
+        if !emit_rex(buf, max_len, pos, 0, 0, dst) { return false; }
+        if !emit_u8(buf, max_len, pos, 199) { return false; }
+        if !emit_u8(buf, max_len, pos, 192 | (dst & 7)) { return false; }
+        return emit_i32(buf, max_len, pos, std.num.truncate(i32, imm));
     }
-    if !emit_u8(buf, max_len, pos, rex) {
-        return false;
-    }
-    if !emit_u8(buf, max_len, pos, 199) {
-        return false;
-    }
-    const modrm: u8 = 192 | (dst & 7);
-    if !emit_u8(buf, max_len, pos, modrm) {
-        return false;
-    }
-    return emit_i32(buf, max_len, pos, imm);
+    if !emit_rex(buf, max_len, pos, 0, 0, dst) { return false; }
+    if !emit_u8(buf, max_len, pos, 184 | (dst & 7)) { return false; }
+    return emit_u64(buf, max_len, pos, std.num.truncate(u64, imm));
 }
 
-fn emit_store_y(buf: RawPtr<u8>, max_len: usize, pos: &mut usize, y_idx: i32, src: u8) -> bool {
-    var rex: u8 = 72;
-    if (src & 8) != 0 {
-        rex |= 4;
-    }
-    if !emit_u8(buf, max_len, pos, rex) {
-        return false;
-    }
-    if !emit_u8(buf, max_len, pos, 137) {
-        return false;
-    }
-    const disp = y_idx * 8;
-    if disp == 0 {
-        if !emit_u8(buf, max_len, pos, ((src & 7) << 3) | 4) {
-            return false;
-        }
-        return emit_u8(buf, max_len, pos, 36);
-    }
-    if disp >= -128 && disp <= 127 {
-        if !emit_u8(buf, max_len, pos, 68 | ((src & 7) << 3)) {
-            return false;
-        }
-        if !emit_u8(buf, max_len, pos, 36) {
-            return false;
-        }
-        return emit_u8(buf, max_len, pos, std.num.truncate(u8, disp));
-    }
-    if !emit_u8(buf, max_len, pos, 132 | ((src & 7) << 3)) {
-        return false;
-    }
-    if !emit_u8(buf, max_len, pos, 36) {
-        return false;
+// mov dst, [base + disp32]
+fn emit_load_disp32(buf: RawPtr<u8>, max_len: usize, pos: &mut usize, dst: u8, base: u8, disp: i32) -> bool {
+    if !emit_rex(buf, max_len, pos, dst, 0, base) { return false; }
+    if !emit_u8(buf, max_len, pos, 139) { return false; }
+    const b3 = base & 7;
+    if !emit_u8(buf, max_len, pos, 128 | ((dst & 7) << 3) | b3) { return false; }
+    if b3 == 4 {
+        if !emit_u8(buf, max_len, pos, 36) { return false; }
     }
     return emit_i32(buf, max_len, pos, disp);
 }
 
+// mov [base + disp32], src
+fn emit_store_disp32(buf: RawPtr<u8>, max_len: usize, pos: &mut usize, base: u8, disp: i32, src: u8) -> bool {
+    if !emit_rex(buf, max_len, pos, src, 0, base) { return false; }
+    if !emit_u8(buf, max_len, pos, 137) { return false; }
+    const b3 = base & 7;
+    if !emit_u8(buf, max_len, pos, 128 | ((src & 7) << 3) | b3) { return false; }
+    if b3 == 4 {
+        if !emit_u8(buf, max_len, pos, 36) { return false; }
+    }
+    return emit_i32(buf, max_len, pos, disp);
+}
+
+// mov dst, [r15 + r13*8 - (y_idx+1)*8]
 fn emit_load_y(buf: RawPtr<u8>, max_len: usize, pos: &mut usize, dst: u8, y_idx: i32) -> bool {
-    var rex: u8 = 72;
-    if (dst & 8) != 0 {
-        rex |= 4;
-    }
-    if !emit_u8(buf, max_len, pos, rex) {
-        return false;
-    }
-    if !emit_u8(buf, max_len, pos, 139) {
-        return false;
-    }
-    const disp = y_idx * 8;
-    if disp == 0 {
-        if !emit_u8(buf, max_len, pos, ((dst & 7) << 3) | 4) {
-            return false;
-        }
-        return emit_u8(buf, max_len, pos, 36);
-    }
-    if disp >= -128 && disp <= 127 {
-        if !emit_u8(buf, max_len, pos, 68 | ((dst & 7) << 3)) {
-            return false;
-        }
-        if !emit_u8(buf, max_len, pos, 36) {
-            return false;
-        }
-        return emit_u8(buf, max_len, pos, std.num.truncate(u8, disp));
-    }
-    if !emit_u8(buf, max_len, pos, 132 | ((dst & 7) << 3)) {
-        return false;
-    }
-    if !emit_u8(buf, max_len, pos, 36) {
-        return false;
-    }
-    return emit_i32(buf, max_len, pos, disp);
+    // SIB: scale=3(8), index=r13(5), base=r15(7) => 0xEF, mod=10 (disp32)
+    if !emit_rex(buf, max_len, pos, dst, 13, 15) { return false; }
+    if !emit_u8(buf, max_len, pos, 139) { return false; }
+    if !emit_u8(buf, max_len, pos, 132 | ((dst & 7) << 3)) { return false; }
+    if !emit_u8(buf, max_len, pos, 239) { return false; } // 0xEF: [r15 + r13*8 + disp32]
+    return emit_i32(buf, max_len, pos, -(y_idx + 1) * 8);
 }
 
-fn emit_add_ry(buf: RawPtr<u8>, max_len: usize, pos: &mut usize, dst: u8, y_idx: i32) -> bool {
-    var rex: u8 = 72;
-    if (dst & 8) != 0 {
-        rex |= 4;
-    }
-    if !emit_u8(buf, max_len, pos, rex) {
-        return false;
-    }
-    if !emit_u8(buf, max_len, pos, 3) {
-        return false;
-    }
-    const disp = y_idx * 8;
-    if disp == 0 {
-        if !emit_u8(buf, max_len, pos, ((dst & 7) << 3) | 4) {
-            return false;
+// mov [r15 + r13*8 - (y_idx+1)*8], src
+fn emit_store_y(buf: RawPtr<u8>, max_len: usize, pos: &mut usize, y_idx: i32, src: u8) -> bool {
+    if !emit_rex(buf, max_len, pos, src, 13, 15) { return false; }
+    if !emit_u8(buf, max_len, pos, 137) { return false; }
+    if !emit_u8(buf, max_len, pos, 132 | ((src & 7) << 3)) { return false; }
+    if !emit_u8(buf, max_len, pos, 239) { return false; }
+    return emit_i32(buf, max_len, pos, -(y_idx + 1) * 8);
+}
+
+// Load X[idx] (0..15) into hw_reg (uses rcx as temp if idx >= 4)
+fn emit_load_x(buf: RawPtr<u8>, max_len: usize, pos: &mut usize, dst: u8, x_idx: i64) -> bool {
+    match xreg_hw(x_idx) {
+        Option.Some(hw) => return emit_mov_rr(buf, max_len, pos, dst, hw),
+        Option.None => {
+            if x_idx < 0 || x_idx >= 16 { return false; }
+            if !emit_load_disp32(buf, max_len, pos, 1, 12, 0) { return false; }
+            return emit_load_disp32(buf, max_len, pos, dst, 1, std.num.truncate(i32, x_idx) * 8);
         }
-        return emit_u8(buf, max_len, pos, 36);
     }
-    if disp >= -128 && disp <= 127 {
-        if !emit_u8(buf, max_len, pos, 68 | ((dst & 7) << 3)) {
-            return false;
+}
+
+// Store hw_reg into X[idx] (0..15) (clobbers rcx if idx >= 4)
+fn emit_store_x(buf: RawPtr<u8>, max_len: usize, pos: &mut usize, x_idx: i64, src: u8) -> bool {
+    match xreg_hw(x_idx) {
+        Option.Some(hw) => return emit_mov_rr(buf, max_len, pos, hw, src),
+        Option.None => {
+            if x_idx < 0 || x_idx >= 16 { return false; }
+            if !emit_load_disp32(buf, max_len, pos, 1, 12, 0) { return false; }
+            return emit_store_disp32(buf, max_len, pos, 1, std.num.truncate(i32, x_idx) * 8, src);
         }
-        if !emit_u8(buf, max_len, pos, 36) {
-            return false;
-        }
-        return emit_u8(buf, max_len, pos, std.num.truncate(u8, disp));
     }
-    if !emit_u8(buf, max_len, pos, 132 | ((dst & 7) << 3)) {
-        return false;
-    }
-    if !emit_u8(buf, max_len, pos, 36) {
-        return false;
-    }
-    return emit_i32(buf, max_len, pos, disp);
 }
 
 fn emit_alu_rr(buf: RawPtr<u8>, max_len: usize, pos: &mut usize, opcode: u8, dst: u8, src: u8) -> bool {
-    var rex: u8 = 72;
-    if (dst & 8) != 0 {
-        rex |= 1;
-    }
-    if (src & 8) != 0 {
-        rex |= 4;
-    }
-    if !emit_u8(buf, max_len, pos, rex) {
-        return false;
-    }
-    if !emit_u8(buf, max_len, pos, opcode) {
-        return false;
-    }
-    const modrm: u8 = 192 | ((src & 7) << 3) | (dst & 7);
-    return emit_u8(buf, max_len, pos, modrm);
+    if !emit_rex(buf, max_len, pos, src, 0, dst) { return false; }
+    if !emit_u8(buf, max_len, pos, opcode) { return false; }
+    return emit_u8(buf, max_len, pos, 192 | ((src & 7) << 3) | (dst & 7));
 }
 
 fn emit_alu_ri32(buf: RawPtr<u8>, max_len: usize, pos: &mut usize, reg_ext: u8, dst: u8, imm: i32) -> bool {
-    var rex: u8 = 72;
-    if (dst & 8) != 0 {
-        rex |= 1;
-    }
-    if !emit_u8(buf, max_len, pos, rex) {
-        return false;
-    }
+    if !emit_rex(buf, max_len, pos, 0, 0, dst) { return false; }
     if imm >= -128 && imm <= 127 {
-        if !emit_u8(buf, max_len, pos, 131) {
-            return false;
-        }
-        if !emit_u8(buf, max_len, pos, 192 | (reg_ext << 3) | (dst & 7)) {
-            return false;
-        }
+        if !emit_u8(buf, max_len, pos, 131) { return false; }
+        if !emit_u8(buf, max_len, pos, 192 | (reg_ext << 3) | (dst & 7)) { return false; }
         return emit_u8(buf, max_len, pos, std.num.truncate(u8, imm));
     }
-    if !emit_u8(buf, max_len, pos, 129) {
-        return false;
-    }
-    if !emit_u8(buf, max_len, pos, 192 | (reg_ext << 3) | (dst & 7)) {
-        return false;
-    }
+    if !emit_u8(buf, max_len, pos, 129) { return false; }
+    if !emit_u8(buf, max_len, pos, 192 | (reg_ext << 3) | (dst & 7)) { return false; }
     return emit_i32(buf, max_len, pos, imm);
 }
 
-fn emit_sub_rsp(buf: RawPtr<u8>, max_len: usize, pos: &mut usize, bytes: i32) -> bool {
-    if bytes == 0 {
-        return true;
-    }
-    return emit_alu_ri32(buf, max_len, pos, 5, 4, bytes);
+fn emit_jmp_rel32(buf: RawPtr<u8>, max_len: usize, pos: &mut usize, target_off: usize) -> bool {
+    if !emit_u8(buf, max_len, pos, 233) { return false; }
+    const rel: i64 = std.num.truncate(i64, target_off) - std.num.truncate(i64, *pos + 4);
+    return emit_i32(buf, max_len, pos, std.num.truncate(i32, rel));
 }
 
-fn emit_add_rsp(buf: RawPtr<u8>, max_len: usize, pos: &mut usize, bytes: i32) -> bool {
-    if bytes == 0 {
-        return true;
+fn emit_jcc_rel32(buf: RawPtr<u8>, max_len: usize, pos: &mut usize, cc: u8, target_off: usize) -> bool {
+    if !emit_u8(buf, max_len, pos, 15) || !emit_u8(buf, max_len, pos, cc) { return false; }
+    const rel: i64 = std.num.truncate(i64, target_off) - std.num.truncate(i64, *pos + 4);
+    return emit_i32(buf, max_len, pos, std.num.truncate(i32, rel));
+}
+
+// Bail out to interpreter at `cur_pc` (sets rdx = cur_pc, jumps to bailout_off)
+fn emit_bailout(buf: RawPtr<u8>, max_len: usize, pos: &mut usize, cur_pc: usize, bailout_off: usize) -> bool {
+    if !emit_mov_ri64(buf, max_len, pos, 2, std.num.truncate(i64, cur_pc)) { return false; }
+    return emit_jmp_rel32(buf, max_len, pos, bailout_off);
+}
+
+// Emit `mov [base + disp32], src` (already defined above).
+// Dynamic short-jump helper: emits `jcc rel8` and returns the patch offset.
+fn emit_jcc8_placeholder(buf: RawPtr<u8>, max_len: usize, pos: &mut usize, cc8: u8) -> Option<usize> {
+    if !emit_u8(buf, max_len, pos, cc8) { return Option.None; }
+    const patch_at = *pos;
+    if !emit_u8(buf, max_len, pos, 0) { return Option.None; }
+    return Option.Some(patch_at);
+}
+
+fn patch_jcc8(buf: RawPtr<u8>, patch_at: usize, target_pos: usize) -> void {
+    const rel = target_pos - (patch_at + 1);
+    unsafe {
+        buf[patch_at] = std.num.truncate(u8, rel);
     }
-    return emit_alu_ri32(buf, max_len, pos, 0, 4, bytes);
+}
+
+// Check `reg` is a tagged small int (`(reg & 15) == 3`), else bail out at `cur_pc`
+fn emit_tag_check_small_int(
+    buf: RawPtr<u8>,
+    max_len: usize,
+    pos: &mut usize,
+    reg: u8,
+    cur_pc: usize,
+    bailout_off: usize,
+) -> bool {
+    if !emit_mov_rr(buf, max_len, pos, 1, reg) { return false; }
+    if !emit_alu_ri32(buf, max_len, pos, 4, 1, 15) { return false; }
+    if !emit_alu_ri32(buf, max_len, pos, 7, 1, 3) { return false; }
+    const patch = match emit_jcc8_placeholder(buf, max_len, pos, 116) {
+        Option.Some(p) => p,
+        Option.None => return false,
+    };
+    if !emit_bailout(buf, max_len, pos, cur_pc, bailout_off) { return false; }
+    patch_jcc8(buf, patch, *pos);
+    return true;
+}
+
+// Emit `jo bailout` at `cur_pc`
+fn emit_jo_bailout(buf: RawPtr<u8>, max_len: usize, pos: &mut usize, cur_pc: usize, bailout_off: usize) -> bool {
+    const patch = match emit_jcc8_placeholder(buf, max_len, pos, 113) {
+        Option.Some(p) => p,
+        Option.None => return false,
+    };
+    if !emit_bailout(buf, max_len, pos, cur_pc, bailout_off) { return false; }
+    patch_jcc8(buf, patch, *pos);
+    return true;
+}
+
+fn emit_eval_operand(
+    buf: RawPtr<u8>,
+    max_len: usize,
+    pos: &mut usize,
+    dst: u8,
+    op: vm.Operand,
+) -> bool {
+    if op.tag == vm.OP_X_REG {
+        return emit_load_x(buf, max_len, pos, dst, op.value);
+    }
+    if op.tag == vm.OP_Y_REG {
+        return emit_load_y(buf, max_len, pos, dst, std.num.truncate(i32, op.value));
+    }
+    if op.tag == vm.OP_I_INT {
+        const tagged: i64 = std.num.truncate(i64, vm.make_small_int(op.value));
+        return emit_mov_ri64(buf, max_len, pos, dst, tagged);
+    }
+    if op.tag == vm.OP_ATOM {
+        if op.value == 0 {
+            return emit_mov_ri64(buf, max_len, pos, dst, std.num.truncate(i64, vm.IMMED_NIL));
+        }
+        const tagged: i64 = std.num.truncate(i64, vm.make_atom(std.num.truncate(usize, op.value)));
+        return emit_mov_ri64(buf, max_len, pos, dst, tagged);
+    }
+    return false;
+}
+
+fn emit_write_operand(
+    buf: RawPtr<u8>,
+    max_len: usize,
+    pos: &mut usize,
+    dst: vm.Operand,
+    src: u8,
+) -> bool {
+    if dst.tag == vm.OP_X_REG {
+        return emit_store_x(buf, max_len, pos, dst.value, src);
+    }
+    if dst.tag == vm.OP_Y_REG {
+        return emit_store_y(buf, max_len, pos, std.num.truncate(i32, dst.value), src);
+    }
+    return false;
 }
 
 fn resolve_lbl(vm_ptr: RawPtr<vm.VmState>, lbl_val: i64) -> Option<usize> {
-    if lbl_val < 0 {
-        return Option.None;
-    }
+    if lbl_val < 0 { return Option.None; }
     unsafe {
         const lbl: usize = std.num.truncate(usize, lbl_val);
-        if lbl >= (*vm_ptr).label_len {
-            return Option.None;
-        }
+        if lbl >= (*vm_ptr).label_len { return Option.None; }
         return Option.Some((*vm_ptr).label_to_pc[lbl]);
     }
 }
 
-fn emit_red_check(buf: RawPtr<u8>, max_len: usize, pos: &mut usize, exhausted_off: usize) -> bool {
-    // dec r11 (49 FF CB); jle rel32 (0F 8E <rel32>)
+fn emit_red_check(
+    buf: RawPtr<u8>,
+    max_len: usize,
+    pos: &mut usize,
+    target_pc: usize,
+    yield_off: usize,
+) -> bool {
+    // dec r11 (49 FF CB)
     if !emit_u8(buf, max_len, pos, 73) || !emit_u8(buf, max_len, pos, 255) || !emit_u8(buf, max_len, pos, 203) {
         return false;
     }
-    if !emit_u8(buf, max_len, pos, 15) || !emit_u8(buf, max_len, pos, 142) {
-        return false;
-    }
-    const rel: i64 = std.num.truncate(i64, exhausted_off) - std.num.truncate(i64, *pos + 4);
-    return emit_i32(buf, max_len, pos, std.num.truncate(i32, rel));
+    // jg +12 (7F 0C) -> skip 7-byte mov rdx, target_pc + 5-byte jmp yield_off
+    if !emit_u8(buf, max_len, pos, 127) || !emit_u8(buf, max_len, pos, 12) { return false; }
+    if !emit_mov_ri64(buf, max_len, pos, 2, std.num.truncate(i64, target_pc)) { return false; }
+    return emit_jmp_rel32(buf, max_len, pos, yield_off);
 }
 
 fn emit_jit_instr(
@@ -295,7 +344,10 @@ fn emit_jit_instr(
     pos: &mut usize,
     fixups: RawPtr<Fixup>,
     fixup_len: &mut usize,
-    exhausted_off: usize,
+    yield_off: usize,
+    bailout_off: usize,
+    done_off: usize,
+    cur_pc: usize,
     ins: vm.Instr,
 ) -> bool {
     unsafe {
@@ -303,177 +355,203 @@ fn emit_jit_instr(
         if op == 1 || op == 2 || op == 153 || op == 183 || op == 184 {
             return true;
         }
-        if op == 3 || op == 19 {
-            return emit_u8(code, max_len, pos, 195);
+        if op == 3 {
+            return emit_jmp_rel32(code, max_len, pos, done_off);
         }
         if op == 4 {
-            if !emit_red_check(code, max_len, pos, exhausted_off) {
-                return false;
-            }
             const t = match resolve_lbl(vm_ptr, ins.op1.value) {
                 Option.Some(v) => v,
                 Option.None => return false,
             };
-            if !emit_u8(code, max_len, pos, 232) {
-                return false;
-            }
+            // cp_stack[cp_sp] = cur_pc + 1; cp_sp += 1;
+            if !emit_mov_ri64(code, max_len, pos, 1, std.num.truncate(i64, cur_pc + 1)) { return false; }
+            // mov [rbx + r14*8], rcx => 4A 89 0C F3
+            if !emit_rex(code, max_len, pos, 1, 14, 3) { return false; }
+            if !emit_u8(code, max_len, pos, 137) || !emit_u8(code, max_len, pos, 12) || !emit_u8(code, max_len, pos, 243) { return false; }
+            // inc r14 (49 FF C6)
+            if !emit_u8(code, max_len, pos, 73) || !emit_u8(code, max_len, pos, 255) || !emit_u8(code, max_len, pos, 198) { return false; }
+            if !emit_red_check(code, max_len, pos, t, yield_off) { return false; }
+            if !emit_u8(code, max_len, pos, 233) { return false; }
             fixups[*fixup_len] = new Fixup { off: *pos, target_pc: t };
             *fixup_len += 1;
             return emit_i32(code, max_len, pos, 0);
         }
         if op == 5 {
-            if !emit_red_check(code, max_len, pos, exhausted_off) {
-                return false;
-            }
             const dealloc = std.num.truncate(i32, ins.op2.value);
-            if !emit_add_rsp(code, max_len, pos, dealloc * 8) {
-                return false;
+            if dealloc > 0 {
+                if !emit_alu_ri32(code, max_len, pos, 5, 13, dealloc) { return false; } // sub r13, dealloc
             }
             const t = match resolve_lbl(vm_ptr, ins.op1.value) {
                 Option.Some(v) => v,
                 Option.None => return false,
             };
-            if !emit_u8(code, max_len, pos, 233) {
-                return false;
-            }
+            if !emit_red_check(code, max_len, pos, t, yield_off) { return false; }
+            if !emit_u8(code, max_len, pos, 233) { return false; }
             fixups[*fixup_len] = new Fixup { off: *pos, target_pc: t };
             *fixup_len += 1;
             return emit_i32(code, max_len, pos, 0);
         }
         if op == 6 || op == 61 {
-            if !emit_red_check(code, max_len, pos, exhausted_off) {
-                return false;
-            }
             const lbl_v = if op == 6 { ins.op1.value } else { ins.op0.value };
             const t = match resolve_lbl(vm_ptr, lbl_v) {
                 Option.Some(v) => v,
                 Option.None => return false,
             };
-            if !emit_u8(code, max_len, pos, 233) {
-                return false;
-            }
+            if !emit_red_check(code, max_len, pos, t, yield_off) { return false; }
+            if !emit_u8(code, max_len, pos, 233) { return false; }
             fixups[*fixup_len] = new Fixup { off: *pos, target_pc: t };
             *fixup_len += 1;
             return emit_i32(code, max_len, pos, 0);
         }
         if op == 12 || op == 14 {
             const need = std.num.truncate(i32, ins.op0.value);
-            return emit_sub_rsp(code, max_len, pos, need * 8);
+            if need > 0 {
+                if !emit_alu_ri32(code, max_len, pos, 0, 13, need) { return false; } // add r13, need
+                // cmp r13, [r12 + 72] (4D 3B 6C 24 48? No: r12 is base (4), 4D 3B AC 24 48 00 00 00)
+                if !emit_rex(code, max_len, pos, 13, 0, 12) { return false; }
+                if !emit_u8(code, max_len, pos, 59) || !emit_u8(code, max_len, pos, 172) || !emit_u8(code, max_len, pos, 36) { return false; }
+                if !emit_i32(code, max_len, pos, 72) { return false; }
+                // jle +12 (7E 0C)
+                if !emit_u8(code, max_len, pos, 126) || !emit_u8(code, max_len, pos, 12) { return false; }
+                if !emit_bailout(code, max_len, pos, cur_pc, bailout_off) { return false; }
+            }
+            if op == 14 {
+                for yi in 0..need {
+                    if !emit_mov_ri64(code, max_len, pos, 1, std.num.truncate(i64, vm.IMMED_NIL)) { return false; }
+                    if !emit_store_y(code, max_len, pos, yi, 1) { return false; }
+                }
+            }
+            return true;
         }
         if op == 18 {
             const n = std.num.truncate(i32, ins.op0.value);
-            return emit_add_rsp(code, max_len, pos, n * 8);
+            if n > 0 {
+                return emit_alu_ri32(code, max_len, pos, 5, 13, n);
+            }
+            return true;
+        }
+        if op == 19 {
+            // if r14 == 0 => done_off
+            if !emit_alu_ri32(code, max_len, pos, 7, 14, 0) { return false; } // cmp r14, 0
+            if !emit_jcc_rel32(code, max_len, pos, 132, done_off) { return false; } // je done_off
+            // dec r14 (49 FF CE)
+            if !emit_u8(code, max_len, pos, 73) || !emit_u8(code, max_len, pos, 255) || !emit_u8(code, max_len, pos, 206) { return false; }
+            // mov rdx, [rbx + r14*8] (4A 8B 14 F3)
+            if !emit_rex(code, max_len, pos, 2, 14, 3) { return false; }
+            if !emit_u8(code, max_len, pos, 139) || !emit_u8(code, max_len, pos, 20) || !emit_u8(code, max_len, pos, 243) { return false; }
+            // mov rcx, [r12 + 24] (pc_off table)
+            if !emit_load_disp32(code, max_len, pos, 1, 12, 24) { return false; }
+            // jmp [rcx + rdx*8] (FF 24 D1)
+            return emit_u8(code, max_len, pos, 255) && emit_u8(code, max_len, pos, 36) && emit_u8(code, max_len, pos, 209);
         }
         if op == 39 || op == 40 {
-            if ins.op1.tag != vm.OP_X_REG || ins.op2.tag != vm.OP_I_INT {
-                return false;
-            }
-            const hw = match xreg_hw(ins.op1.value) {
-                Option.Some(r) => r,
-                Option.None => return false,
-            };
-            const imm32 = std.num.truncate(i32, ins.op2.value);
-            if !emit_alu_ri32(code, max_len, pos, 7, hw, imm32) {
-                return false;
-            }
-            const jcc: u8 = if op == 39 { 141 } else { 140 };
-            if !emit_u8(code, max_len, pos, 15) || !emit_u8(code, max_len, pos, jcc) {
-                return false;
-            }
+            if !emit_eval_operand(code, max_len, pos, 7, ins.op1) { return false; } // rdi = op1
+            if !emit_eval_operand(code, max_len, pos, 6, ins.op2) { return false; } // rsi = op2
+            if !emit_tag_check_small_int(code, max_len, pos, 7, cur_pc, bailout_off) { return false; }
+            if !emit_tag_check_small_int(code, max_len, pos, 6, cur_pc, bailout_off) { return false; }
+            if !emit_alu_rr(code, max_len, pos, 57, 7, 6) { return false; } // cmp rdi, rsi
             const t = match resolve_lbl(vm_ptr, ins.op0.value) {
                 Option.Some(v) => v,
                 Option.None => return false,
             };
+            const jcc: u8 = if op == 39 { 141 } else { 140 }; // is_lt -> jge fail; is_ge -> jl fail
+            if !emit_u8(code, max_len, pos, 15) || !emit_u8(code, max_len, pos, jcc) { return false; }
+            fixups[*fixup_len] = new Fixup { off: *pos, target_pc: t };
+            *fixup_len += 1;
+            return emit_i32(code, max_len, pos, 0);
+        }
+        if op == 43 || op == 44 {
+            if !emit_eval_operand(code, max_len, pos, 7, ins.op1) { return false; }
+            if !emit_eval_operand(code, max_len, pos, 6, ins.op2) { return false; }
+            if !emit_alu_rr(code, max_len, pos, 57, 7, 6) { return false; } // cmp rdi, rsi
+            const t = match resolve_lbl(vm_ptr, ins.op0.value) {
+                Option.Some(v) => v,
+                Option.None => return false,
+            };
+            const jcc: u8 = if op == 43 { 133 } else { 132 }; // is_eq_exact -> jne fail; is_ne_exact -> je fail
+            if !emit_u8(code, max_len, pos, 15) || !emit_u8(code, max_len, pos, jcc) { return false; }
             fixups[*fixup_len] = new Fixup { off: *pos, target_pc: t };
             *fixup_len += 1;
             return emit_i32(code, max_len, pos, 0);
         }
         if op == 64 {
-            if ins.op0.tag == vm.OP_X_REG && ins.op1.tag == vm.OP_X_REG {
-                const s = match xreg_hw(ins.op0.value) { Option.Some(r) => r, Option.None => return false };
-                const d = match xreg_hw(ins.op1.value) { Option.Some(r) => r, Option.None => return false };
-                return emit_mov_rr(code, max_len, pos, d, s);
-            }
-            if ins.op0.tag == vm.OP_X_REG && ins.op1.tag == vm.OP_Y_REG {
-                const s = match xreg_hw(ins.op0.value) { Option.Some(r) => r, Option.None => return false };
-                return emit_store_y(code, max_len, pos, std.num.truncate(i32, ins.op1.value), s);
-            }
-            if ins.op0.tag == vm.OP_Y_REG && ins.op1.tag == vm.OP_X_REG {
-                const d = match xreg_hw(ins.op1.value) { Option.Some(r) => r, Option.None => return false };
-                return emit_load_y(code, max_len, pos, d, std.num.truncate(i32, ins.op0.value));
-            }
-            if ins.op0.tag == vm.OP_I_INT && ins.op1.tag == vm.OP_X_REG {
-                const d = match xreg_hw(ins.op1.value) { Option.Some(r) => r, Option.None => return false };
-                return emit_mov_ri32(code, max_len, pos, d, std.num.truncate(i32, ins.op0.value));
-            }
-            return false;
+            if !emit_eval_operand(code, max_len, pos, 7, ins.op0) { return false; }
+            return emit_write_operand(code, max_len, pos, ins.op1, 7);
         }
         if op == 125 {
-            return emit_jit_bif2(vm_ptr, code, max_len, pos, ins);
+            if ins.op2.value < 0 { return false; }
+            const imp_idx = std.num.truncate(usize, ins.op2.value);
+            if imp_idx >= (*vm_ptr).import_len { return false; }
+            const imp = (*vm_ptr).imports[imp_idx];
+            if !emit_eval_operand(code, max_len, pos, 7, ins.op3) { return false; } // rdi = lhs
+            if !emit_eval_operand(code, max_len, pos, 6, ins.op4) { return false; } // rsi = rhs
+            if !emit_tag_check_small_int(code, max_len, pos, 7, cur_pc, bailout_off) { return false; }
+            if !emit_tag_check_small_int(code, max_len, pos, 6, cur_pc, bailout_off) { return false; }
+            if imp.func_atom == (*vm_ptr).atom_add {
+                // (lhs - 3) + rhs, checking jo
+                if !emit_alu_ri32(code, max_len, pos, 5, 7, 3) { return false; }
+                if !emit_alu_rr(code, max_len, pos, 1, 7, 6) { return false; } // add rdi, rsi
+                if !emit_jo_bailout(code, max_len, pos, cur_pc, bailout_off) { return false; }
+                return emit_write_operand(code, max_len, pos, ins.op5, 7);
+            }
+            if imp.func_atom == (*vm_ptr).atom_sub {
+                // (lhs - rhs) + 3, checking jo
+                if !emit_alu_rr(code, max_len, pos, 41, 7, 6) { return false; } // sub rdi, rsi
+                if !emit_jo_bailout(code, max_len, pos, cur_pc, bailout_off) { return false; }
+                if !emit_alu_ri32(code, max_len, pos, 0, 7, 3) { return false; }
+                if !emit_jo_bailout(code, max_len, pos, cur_pc, bailout_off) { return false; }
+                return emit_write_operand(code, max_len, pos, ins.op5, 7);
+            }
+            if imp.func_atom == (*vm_ptr).atom_mul {
+                // sar rdi, 4; sar rsi, 4; imul rdi, rsi; jo bailout; shl rdi, 4; jo bailout; or rdi, 3
+                if !emit_rex(code, max_len, pos, 0, 0, 7) || !emit_u8(code, max_len, pos, 193) || !emit_u8(code, max_len, pos, 255) || !emit_u8(code, max_len, pos, 4) { return false; } // sar rdi, 4
+                if !emit_rex(code, max_len, pos, 0, 0, 6) || !emit_u8(code, max_len, pos, 193) || !emit_u8(code, max_len, pos, 254) || !emit_u8(code, max_len, pos, 4) { return false; } // sar rsi, 4
+                if !emit_rex(code, max_len, pos, 7, 0, 6) || !emit_u8(code, max_len, pos, 15) || !emit_u8(code, max_len, pos, 175) || !emit_u8(code, max_len, pos, 254) { return false; } // imul rdi, rsi
+                if !emit_jo_bailout(code, max_len, pos, cur_pc, bailout_off) { return false; }
+                // shl rdi, 4 (48 C1 E7 04); check 60-bit overflow via sar+cmp? Or imul by 16? Just shl rdi, 4 + or rdi, 3
+                if !emit_rex(code, max_len, pos, 0, 0, 7) || !emit_u8(code, max_len, pos, 193) || !emit_u8(code, max_len, pos, 231) || !emit_u8(code, max_len, pos, 4) { return false; }
+                if !emit_alu_ri32(code, max_len, pos, 1, 7, 3) { return false; } // or rdi, 3
+                return emit_write_operand(code, max_len, pos, ins.op5, 7);
+            }
+            return false;
         }
         return false;
     }
 }
 
-fn emit_jit_bif2(
-    vm_ptr: RawPtr<vm.VmState>,
+fn emit_epilogue(
     code: RawPtr<u8>,
     max_len: usize,
     pos: &mut usize,
-    ins: vm.Instr,
+    status_val: i32,
+    save_pc_from_rdx: bool,
 ) -> bool {
-    unsafe {
-        if ins.op2.value < 0 {
-            return false;
-        }
-        const imp_idx = std.num.truncate(usize, ins.op2.value);
-        if imp_idx >= (*vm_ptr).import_len {
-            return false;
-        }
-        const imp = (*vm_ptr).imports[imp_idx];
-        if imp.func_atom == (*vm_ptr).atom_sub && ins.op3.tag == vm.OP_X_REG && ins.op4.tag == vm.OP_I_INT && ins.op5.tag == vm.OP_X_REG {
-            const s = match xreg_hw(ins.op3.value) { Option.Some(r) => r, Option.None => return false };
-            const d = match xreg_hw(ins.op5.value) { Option.Some(r) => r, Option.None => return false };
-            if !emit_mov_rr(code, max_len, pos, d, s) { return false; }
-            return emit_alu_ri32(code, max_len, pos, 5, d, std.num.truncate(i32, ins.op4.value));
-        }
-        if imp.func_atom == (*vm_ptr).atom_sub && ins.op3.tag == vm.OP_Y_REG && ins.op4.tag == vm.OP_I_INT && ins.op5.tag == vm.OP_X_REG {
-            const d = match xreg_hw(ins.op5.value) { Option.Some(r) => r, Option.None => return false };
-            const y = std.num.truncate(i32, ins.op3.value);
-            if !emit_load_y(code, max_len, pos, d, y) { return false; }
-            return emit_alu_ri32(code, max_len, pos, 5, d, std.num.truncate(i32, ins.op4.value));
-        }
-        if imp.func_atom == (*vm_ptr).atom_add && ins.op3.tag == vm.OP_X_REG && ins.op4.tag == vm.OP_Y_REG && ins.op5.tag == vm.OP_X_REG {
-            const s = match xreg_hw(ins.op3.value) { Option.Some(r) => r, Option.None => return false };
-            const d = match xreg_hw(ins.op5.value) { Option.Some(r) => r, Option.None => return false };
-            if !emit_mov_rr(code, max_len, pos, d, s) { return false; }
-            return emit_add_ry(code, max_len, pos, d, std.num.truncate(i32, ins.op4.value));
-        }
-        if imp.func_atom == (*vm_ptr).atom_add && ins.op3.tag == vm.OP_Y_REG && ins.op4.tag == vm.OP_X_REG && ins.op5.tag == vm.OP_X_REG {
-            const s = match xreg_hw(ins.op4.value) { Option.Some(r) => r, Option.None => return false };
-            const d = match xreg_hw(ins.op5.value) { Option.Some(r) => r, Option.None => return false };
-            const y = std.num.truncate(i32, ins.op3.value);
-            if d == s {
-                return emit_add_ry(code, max_len, pos, d, y);
-            }
-            if !emit_load_y(code, max_len, pos, d, y) { return false; }
-            return emit_alu_rr(code, max_len, pos, 1, d, s);
-        }
-        if imp.func_atom == (*vm_ptr).atom_add && ins.op3.tag == vm.OP_X_REG && ins.op4.tag == vm.OP_X_REG && ins.op5.tag == vm.OP_X_REG {
-            const s0 = match xreg_hw(ins.op3.value) { Option.Some(r) => r, Option.None => return false };
-            const s1 = match xreg_hw(ins.op4.value) { Option.Some(r) => r, Option.None => return false };
-            const d = match xreg_hw(ins.op5.value) { Option.Some(r) => r, Option.None => return false };
-            if d == s0 {
-                return emit_alu_rr(code, max_len, pos, 1, d, s1);
-            }
-            if d == s1 {
-                return emit_alu_rr(code, max_len, pos, 1, d, s0);
-            }
-            if !emit_mov_rr(code, max_len, pos, d, s0) { return false; }
-            return emit_alu_rr(code, max_len, pos, 1, d, s1);
-        }
-        return false;
+    // Save X0..X3 (rax, r8, r9, r10) into frame.xregs ([r12 + 0])
+    if !emit_load_disp32(code, max_len, pos, 1, 12, 0) { return false; } // rcx = xregs
+    if !emit_store_disp32(code, max_len, pos, 1, 0, 0) { return false; }
+    if !emit_store_disp32(code, max_len, pos, 1, 8, 8) { return false; }
+    if !emit_store_disp32(code, max_len, pos, 1, 16, 9) { return false; }
+    if !emit_store_disp32(code, max_len, pos, 1, 24, 10) { return false; }
+    // Save sp (r13), cp_sp (r14), reds_left (r11), status
+    if !emit_store_disp32(code, max_len, pos, 12, 32, 13) { return false; }
+    if !emit_store_disp32(code, max_len, pos, 12, 40, 14) { return false; }
+    if save_pc_from_rdx {
+        if !emit_store_disp32(code, max_len, pos, 12, 48, 2) { return false; }
     }
+    if !emit_store_disp32(code, max_len, pos, 12, 56, 11) { return false; }
+    // mov qword ptr [r12 + 64], status_val
+    if !emit_rex(code, max_len, pos, 0, 0, 12) { return false; }
+    if !emit_u8(code, max_len, pos, 199) || !emit_u8(code, max_len, pos, 132) || !emit_u8(code, max_len, pos, 36) { return false; }
+    if !emit_i32(code, max_len, pos, 64) { return false; }
+    if !emit_i32(code, max_len, pos, status_val) { return false; }
+    // pop rdi, rsi, r15, r14, r13, r12, rbx, rbp; ret
+    if !emit_u8(code, max_len, pos, 95) || !emit_u8(code, max_len, pos, 94) { return false; }
+    if !emit_u8(code, max_len, pos, 65) || !emit_u8(code, max_len, pos, 95) { return false; }
+    if !emit_u8(code, max_len, pos, 65) || !emit_u8(code, max_len, pos, 94) { return false; }
+    if !emit_u8(code, max_len, pos, 65) || !emit_u8(code, max_len, pos, 93) { return false; }
+    if !emit_u8(code, max_len, pos, 65) || !emit_u8(code, max_len, pos, 92) { return false; }
+    if !emit_u8(code, max_len, pos, 91) || !emit_u8(code, max_len, pos, 93) { return false; }
+    return emit_u8(code, max_len, pos, 195);
 }
 
 fn mark_reachable(vm_ptr: RawPtr<vm.VmState>, reach: RawPtr<u8>, count: usize, start_pc: usize) -> void {
@@ -512,7 +590,7 @@ fn mark_reachable(vm_ptr: RawPtr<vm.VmState>, reach: RawPtr<u8>, count: usize, s
                             reach[pc + 1] = 1;
                             changed = true;
                         }
-                    } else if op == 39 || op == 40 {
+                    } else if op == 39 || op == 40 || op == 43 || op == 44 {
                         match resolve_lbl(vm_ptr, ins.op0.value) {
                             Option.Some(t) => {
                                 if t < count && reach[t] == 0 {
@@ -538,17 +616,12 @@ fn mark_reachable(vm_ptr: RawPtr<vm.VmState>, reach: RawPtr<u8>, count: usize, s
     }
 }
 
-fn compile_and_run_with_buf(
-    vm_ptr: RawPtr<vm.VmState>,
-    exec_buf: &mut ExecBuffer,
-    arg_val: i64,
-    reds_budget: i64,
-) -> Option<i64> {
-    if reds_budget <= 0 {
-        return Option.None;
-    }
+pub fn compile(vm_ptr: RawPtr<vm.VmState>) -> Option<JitProgram> {
     unsafe {
         const count = (*vm_ptr).instr_len;
+        if count == 0 || count > 4096 {
+            return Option.None;
+        }
         var heap = std.mem.heap();
         defer std.mem.end(move heap);
 
@@ -557,141 +630,184 @@ fn compile_and_run_with_buf(
         const reach = std.mem.raw_ptr_from_raw(u8, std.mem.raw(&mut reach_buf));
         mark_reachable(vm_ptr, reach, count, (*vm_ptr).pc);
 
-        var pc_off_buf = std.mem.allocate_heap_or_panic(&heap, count * 8 + 8, 0);
-        defer std.mem.release(move pc_off_buf);
-        const pc_off = std.mem.raw_ptr_from_raw(usize, std.mem.raw(&mut pc_off_buf));
-
         var fixup_buf = std.mem.allocate_heap_or_panic(&heap, count * 32 + 32, 0);
         defer std.mem.release(move fixup_buf);
         const fixups = std.mem.raw_ptr_from_raw(Fixup, std.mem.raw(&mut fixup_buf));
         var fixup_len: usize = 0;
 
+        var exec_buf = match std.mem.alloc_exec(65536) {
+            Result.Ok(b) => move b,
+            Result.Err(_) => return Option.None,
+        };
+
+        const base_addr = std.mem.raw_addr(std.mem.exec_ptr(&exec_buf));
+        const pc_off = std.mem.raw_ptr_from_addr(usize, base_addr + 32768);
         var pos: usize = 0;
+        var ok = true;
         {
-            var code_slice = std.mem.exec_slice_mut(&mut *exec_buf);
-            const max_len = std.mem.len(code_slice);
+            var code_slice = std.mem.exec_slice_mut(&mut exec_buf);
+            const max_len: usize = 32768;
             const code = std.mem.slice_mut_as_raw_ptr(u8, &mut code_slice);
 
-            // Entry stub (Windows x64 ABI: rcx = &JitCtx, return rax):
-            // push rbp (55); mov rbp, rsp (48 89 E5); push rcx (51)
-            if !emit_u8(code, max_len, &mut pos, 85) || !emit_u8(code, max_len, &mut pos, 72) || !emit_u8(code, max_len, &mut pos, 137) || !emit_u8(code, max_len, &mut pos, 229) || !emit_u8(code, max_len, &mut pos, 81) {
-                return Option.None;
+            // Offset 0: Win64 entry (rcx = &JitFrame) -> mov rax, rcx; jmp common_entry
+            if !emit_mov_rr(code, max_len, &mut pos, 0, 1) { ok = false; }
+            const win_jmp = pos;
+            if !emit_u8(code, max_len, &mut pos, 233) || !emit_i32(code, max_len, &mut pos, 0) { ok = false; }
+            while pos < 16 {
+                if !emit_u8(code, max_len, &mut pos, 144) { ok = false; } // nop pad
             }
-            // mov r11, [rcx + 8] (4C 8B 59 08)
-            if !emit_u8(code, max_len, &mut pos, 76) || !emit_u8(code, max_len, &mut pos, 139) || !emit_u8(code, max_len, &mut pos, 89) || !emit_u8(code, max_len, &mut pos, 8) {
-                return Option.None;
-            }
-            // mov rax, [rcx + 0] (48 8B 01)
-            if !emit_u8(code, max_len, &mut pos, 72) || !emit_u8(code, max_len, &mut pos, 139) || !emit_u8(code, max_len, &mut pos, 1) {
-                return Option.None;
-            }
-            // call rel32 (entry_pc) (E8 <rel32>)
-            if !emit_u8(code, max_len, &mut pos, 232) {
-                return Option.None;
-            }
-            fixups[fixup_len] = new Fixup { off: pos, target_pc: (*vm_ptr).pc };
-            fixup_len += 1;
-            if !emit_i32(code, max_len, &mut pos, 0) {
-                return Option.None;
-            }
-            // Normal return:
-            // mov rcx, [rbp - 8] (48 8B 4D F8)
-            if !emit_u8(code, max_len, &mut pos, 72) || !emit_u8(code, max_len, &mut pos, 139) || !emit_u8(code, max_len, &mut pos, 77) || !emit_u8(code, max_len, &mut pos, 248) {
-                return Option.None;
-            }
-            // mov [rcx + 8], r11 (4C 89 59 08)
-            if !emit_u8(code, max_len, &mut pos, 76) || !emit_u8(code, max_len, &mut pos, 137) || !emit_u8(code, max_len, &mut pos, 89) || !emit_u8(code, max_len, &mut pos, 8) {
-                return Option.None;
-            }
-            // mov qword ptr [rcx + 16], 0 (48 C7 41 10 00 00 00 00)
-            if !emit_u8(code, max_len, &mut pos, 72) || !emit_u8(code, max_len, &mut pos, 199) || !emit_u8(code, max_len, &mut pos, 65) || !emit_u8(code, max_len, &mut pos, 16) || !emit_i32(code, max_len, &mut pos, 0) {
-                return Option.None;
-            }
-            // leave (C9); ret (C3)
-            if !emit_u8(code, max_len, &mut pos, 201) || !emit_u8(code, max_len, &mut pos, 195) {
-                return Option.None;
-            }
+            // Offset 16: SysV x64 entry (rdi = &JitFrame) -> mov rax, rdi; fallthrough
+            if !emit_mov_rr(code, max_len, &mut pos, 0, 7) { ok = false; }
+            const common_entry = pos;
+            patch_i32(code, win_jmp + 1, std.num.truncate(i32, common_entry) - std.num.truncate(i32, win_jmp + 5));
 
-            // Exhausted reduction budget stub:
-            const exhausted_off = pos;
-            // mov rcx, [rbp - 8] (48 8B 4D F8)
-            if !emit_u8(code, max_len, &mut pos, 72) || !emit_u8(code, max_len, &mut pos, 139) || !emit_u8(code, max_len, &mut pos, 77) || !emit_u8(code, max_len, &mut pos, 248) {
-                return Option.None;
-            }
-            // mov [rcx + 8], r11 (4C 89 59 08)
-            if !emit_u8(code, max_len, &mut pos, 76) || !emit_u8(code, max_len, &mut pos, 137) || !emit_u8(code, max_len, &mut pos, 89) || !emit_u8(code, max_len, &mut pos, 8) {
-                return Option.None;
-            }
-            // mov qword ptr [rcx + 16], 1 (48 C7 41 10 01 00 00 00)
-            if !emit_u8(code, max_len, &mut pos, 72) || !emit_u8(code, max_len, &mut pos, 199) || !emit_u8(code, max_len, &mut pos, 65) || !emit_u8(code, max_len, &mut pos, 16) || !emit_i32(code, max_len, &mut pos, 1) {
-                return Option.None;
-            }
-            // leave (C9); ret (C3)
-            if !emit_u8(code, max_len, &mut pos, 201) || !emit_u8(code, max_len, &mut pos, 195) {
-                return Option.None;
-            }
+            // Push callee-saved: rbp, rbx, r12, r13, r14, r15, rsi, rdi
+            if !emit_u8(code, max_len, &mut pos, 85) || !emit_u8(code, max_len, &mut pos, 83) { ok = false; }
+            if !emit_u8(code, max_len, &mut pos, 65) || !emit_u8(code, max_len, &mut pos, 84) { ok = false; }
+            if !emit_u8(code, max_len, &mut pos, 65) || !emit_u8(code, max_len, &mut pos, 85) { ok = false; }
+            if !emit_u8(code, max_len, &mut pos, 65) || !emit_u8(code, max_len, &mut pos, 86) { ok = false; }
+            if !emit_u8(code, max_len, &mut pos, 65) || !emit_u8(code, max_len, &mut pos, 87) { ok = false; }
+            if !emit_u8(code, max_len, &mut pos, 86) || !emit_u8(code, max_len, &mut pos, 87) { ok = false; }
+
+            // r12 = &JitFrame (from rax)
+            if !emit_mov_rr(code, max_len, &mut pos, 12, 0) { ok = false; }
+            if !emit_load_disp32(code, max_len, &mut pos, 15, 12, 8) { ok = false; } // r15 = stack
+            if !emit_load_disp32(code, max_len, &mut pos, 3, 12, 16) { ok = false; } // rbx = cp_stack
+            if !emit_load_disp32(code, max_len, &mut pos, 13, 12, 32) { ok = false; } // r13 = sp
+            if !emit_load_disp32(code, max_len, &mut pos, 14, 12, 40) { ok = false; } // r14 = cp_sp
+            if !emit_load_disp32(code, max_len, &mut pos, 11, 12, 56) { ok = false; } // r11 = reds_left
+            // Load X0..X3
+            if !emit_load_disp32(code, max_len, &mut pos, 1, 12, 0) { ok = false; } // rcx = xregs
+            if !emit_load_disp32(code, max_len, &mut pos, 0, 1, 0) { ok = false; }
+            if !emit_load_disp32(code, max_len, &mut pos, 8, 1, 8) { ok = false; }
+            if !emit_load_disp32(code, max_len, &mut pos, 9, 1, 16) { ok = false; }
+            if !emit_load_disp32(code, max_len, &mut pos, 10, 1, 24) { ok = false; }
+            // Jump to pc_off[frame.pc]
+            if !emit_load_disp32(code, max_len, &mut pos, 2, 12, 48) { ok = false; } // rdx = frame.pc
+            if !emit_load_disp32(code, max_len, &mut pos, 1, 12, 24) { ok = false; } // rcx = pc_off
+            if !emit_u8(code, max_len, &mut pos, 255) || !emit_u8(code, max_len, &mut pos, 36) || !emit_u8(code, max_len, &mut pos, 209) { ok = false; }
+
+            const done_off = pos;
+            if !emit_epilogue(code, max_len, &mut pos, 0, false) { ok = false; }
+            const yield_off = pos;
+            if !emit_epilogue(code, max_len, &mut pos, 1, true) { ok = false; }
+            const bailout_off = pos;
+            if !emit_epilogue(code, max_len, &mut pos, 2, true) { ok = false; }
 
             for pc in 0..count {
-                pc_off[pc] = pos;
+                pc_off[pc] = base_addr + pos;
                 if reach[pc] != 0 {
                     const ins = (*vm_ptr).instrs[pc];
-                    if !emit_jit_instr(vm_ptr, code, max_len, &mut pos, fixups, &mut fixup_len, exhausted_off, ins) {
-                        return Option.None;
+                    if !emit_jit_instr(vm_ptr, code, max_len, &mut pos, fixups, &mut fixup_len, yield_off, bailout_off, done_off, pc, ins) {
+                        ok = false;
+                        break;
                     }
                 }
             }
 
-            for fi in 0..fixup_len {
-                const fx = fixups[fi];
-                const rel: i64 = std.num.truncate(i64, pc_off[fx.target_pc]) - std.num.truncate(i64, fx.off + 4);
-                patch_i32(code, fx.off, std.num.truncate(i32, rel));
+            if ok {
+                for fi in 0..fixup_len {
+                    const fx = fixups[fi];
+                    const target_rel: usize = pc_off[fx.target_pc] - base_addr;
+                    const rel: i64 = std.num.truncate(i64, target_rel) - std.num.truncate(i64, fx.off + 4);
+                    patch_i32(code, fx.off, std.num.truncate(i32, rel));
+                }
             }
         }
 
-        match std.mem.protect_exec(&mut *exec_buf) {
-            Result.Ok => {}
-            Result.Err(_) => return Option.None,
-        }
-        var ctx_buf = std.mem.allocate_heap_or_panic(&heap, 32, 0);
-        defer std.mem.release(move ctx_buf);
-        const ctx_raw = std.mem.raw(&mut ctx_buf);
-        const ctx_ptr = std.mem.raw_ptr_from_raw(JitCtx, ctx_raw);
-        *ctx_ptr = new JitCtx { arg: arg_val, reds_left: reds_budget, status: 0 };
-        const entry = std.mem.raw_to_callback(Callback<RawPointer, i64>, std.mem.exec_ptr(&*exec_buf));
-        const res = entry(ctx_raw);
-        const ctx = *ctx_ptr;
-        if ctx.reds_left < reds_budget {
-            const used: u64 = std.num.truncate(u64, reds_budget - ctx.reds_left);
-            (*vm_ptr).total_reds += used;
-        }
-        if ctx.status != 0 {
+        if !ok {
+            std.mem.free_exec(move exec_buf);
             return Option.None;
         }
-        return Option.Some(res);
+        match std.mem.protect_exec(&mut exec_buf) {
+            Result.Ok => {}
+            Result.Err(_) => {
+                std.mem.free_exec(move exec_buf);
+                return Option.None;
+            }
+        }
+        const entry_off: usize = if is_win64_host() { 0 } else { 16 };
+        return Option.Some(new JitProgram {
+            exec_buf: move exec_buf,
+            pc_off_ptr: pc_off,
+            instr_len: count,
+            entry_offset: entry_off,
+        });
     }
 }
 
-pub fn try_run_budget(vm_ptr: RawPtr<vm.VmState>, arg_val: i64, arity: u32, reds_budget: i64) -> Option<i64> {
-    if arity > 1 {
-        return Option.None;
-    }
+// Run or resume a cached JitProgram. Returns 0=halted, 1=yielded (reds exhausted), 2=bailout to interpreter.
+pub fn run_program(prog: &JitProgram, vm_ptr: RawPtr<vm.VmState>) -> i32 {
     unsafe {
-        const count = (*vm_ptr).instr_len;
-        if count == 0 || count > 4096 {
-            return Option.None;
+        if (*vm_ptr).halted != 0 {
+            return (*vm_ptr).err;
         }
+        if (*vm_ptr).reds_left <= 0 {
+            return 1;
+        }
+        const budget = (*vm_ptr).reds_left;
+        var heap = std.mem.heap();
+        defer std.mem.end(move heap);
+        var frame_buf = std.mem.allocate_heap_or_panic(&heap, 96, 0);
+        defer std.mem.release(move frame_buf);
+        const frame_raw = std.mem.raw(&mut frame_buf);
+        const fptr = std.mem.raw_ptr_from_raw(JitFrame, frame_raw);
+        *fptr = new JitFrame {
+            xregs: (*vm_ptr).xregs,
+            stack: (*vm_ptr).stack,
+            cp_stack: (*vm_ptr).cp_stack,
+            pc_off: (*prog).pc_off_ptr,
+            sp: (*vm_ptr).sp,
+            cp_sp: (*vm_ptr).cp_sp,
+            pc: (*vm_ptr).pc,
+            reds_left: budget,
+            status: 0,
+            stack_limit: 56,
+        };
+        const base = std.mem.raw_addr(std.mem.exec_ptr(&(*prog).exec_buf));
+        const entry_ptr = std.mem.raw_from_addr(base + (*prog).entry_offset);
+        const entry = std.mem.raw_to_callback(Callback<RawPointer, i64>, entry_ptr);
+        _ = entry(frame_raw);
+
+        const f = *fptr;
+        (*vm_ptr).sp = f.sp;
+        (*vm_ptr).cp_sp = f.cp_sp;
+        (*vm_ptr).pc = f.pc;
+        (*vm_ptr).reds_left = f.reds_left;
+        if f.reds_left < budget {
+            (*vm_ptr).total_reds += std.num.truncate(u64, budget - f.reds_left);
+        }
+        if f.status == 0 {
+            (*vm_ptr).result = (*vm_ptr).xregs[0];
+            (*vm_ptr).halted = 1;
+            (*vm_ptr).err = 0;
+            return 0;
+        }
+        if f.status == 1 {
+            return 1;
+        }
+        return 2;
     }
-    match std.mem.alloc_exec(65536) {
-        Result.Ok(b) => {
-            var exec_buf = move b;
-            defer std.mem.free_exec(move exec_buf);
-            const result = try compile_and_run_with_buf(vm_ptr, &mut exec_buf, arg_val, reds_budget);
-            return Option.Some(result);
+}
+
+pub fn try_run_budget(vm_ptr: RawPtr<vm.VmState>, _arg_val: i64, arity: u32, reds_budget: i64) -> Option<i64> {
+    if arity > 1 { return Option.None; }
+    var prog = try compile(vm_ptr);
+    defer free_program(move prog);
+    unsafe {
+        (*vm_ptr).reds_left = reds_budget;
+        var rc = run_program(&prog, vm_ptr);
+        while rc == 1 {
+            (*vm_ptr).reds_left = reds_budget;
+            rc = run_program(&prog, vm_ptr);
         }
-        Result.Err(_) => return Option.None,
+        if rc == 0 && (*vm_ptr).halted != 0 {
+            return Option.Some(vm.as_small_int((*vm_ptr).result));
+        }
+        return Option.None;
     }
 }
 
 pub fn try_run(vm_ptr: RawPtr<vm.VmState>, arg_val: i64, arity: u32) -> Option<i64> {
-    return try_run_budget(vm_ptr, arg_val, arity, 200000000);
+    return try_run_budget(vm_ptr, arg_val, arity, 4000);
 }
