@@ -352,6 +352,34 @@ fn sdk_sysroot(clang: &Path) -> Result<PathBuf, String> {
     sysroot.canonicalize().map_err(|e| e.to_string())
 }
 
+fn validate_tool(name: &str, item: &Tool) -> Result<(), String> {
+    if !item.path.is_file()
+        || digest(&item.path)? != item.sha256
+        || version(&item.path)? != item.version
+    {
+        return Err(format!(
+            "{name} differs from the recorded installation at {}; run `zeo setup wasm`",
+            item.path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn validate_freestanding(selection: &Selection) -> Result<(), String> {
+    if selection.schema != 3 || selection.platform != platform()? {
+        return Err(
+            "WASI toolchain receipt has a different schema or host platform; run `zeo setup wasm`"
+                .into(),
+        );
+    }
+    validate_tool("SDK", &selection.sdk)?;
+    validate_tool("wasm-tools", &selection.validator)?;
+    if !selection.validator.version.contains(VALIDATOR_VERSION) {
+        return Err("WASI runtime or validator version differs from the tested releases".into());
+    }
+    Ok(())
+}
+
 fn validate(selection: &Selection) -> Result<(), String> {
     if selection.schema != 3 || selection.platform != platform()? {
         return Err(
@@ -366,15 +394,7 @@ fn validate(selection: &Selection) -> Result<(), String> {
         ("wasm-tools", &selection.validator),
         ("wit-bindgen", &selection.bindgen),
     ] {
-        if !item.path.is_file()
-            || digest(&item.path)? != item.sha256
-            || version(&item.path)? != item.version
-        {
-            return Err(format!(
-                "{name} differs from the recorded installation at {}; run `zeo setup wasm`",
-                item.path.display()
-            ));
-        }
+        validate_tool(name, item)?;
     }
     if sdk_sysroot(&selection.sdk.path)? != selection.sysroot {
         return Err("WASI SDK sysroot has changed; run `zeo setup wasm`".into());
@@ -411,7 +431,7 @@ fn validate(selection: &Selection) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn selected() -> Result<Selection, String> {
+fn read_selection() -> Result<Selection, String> {
     let path = root()?.join("selection.json");
     let bytes = fs::read(&path).map_err(|_| {
         format!(
@@ -419,9 +439,19 @@ pub(crate) fn selected() -> Result<Selection, String> {
             path.display()
         )
     })?;
-    let selection: Selection = serde_json::from_slice(&bytes)
-        .map_err(|e| format!("invalid WASI toolchain receipt: {e}; run `zeo setup wasm`"))?;
+    serde_json::from_slice(&bytes)
+        .map_err(|e| format!("invalid WASI toolchain receipt: {e}; run `zeo setup wasm`"))
+}
+
+pub(crate) fn selected() -> Result<Selection, String> {
+    let selection = read_selection()?;
     validate(&selection)?;
+    Ok(selection)
+}
+
+pub(crate) fn selected_freestanding() -> Result<Selection, String> {
+    let selection = read_selection()?;
+    validate_freestanding(&selection)?;
     Ok(selection)
 }
 

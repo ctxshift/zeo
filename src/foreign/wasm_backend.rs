@@ -323,7 +323,7 @@ pub(crate) fn build_freestanding(
                 .into(),
         );
     }
-    let tools = wasm_toolchain::selected()?;
+    let tools = wasm_toolchain::selected_freestanding()?;
     let optimization = optimization_flag(profile)?;
     let target_flag = target_triple_flag(platform)?;
     let unit_inputs = sources
