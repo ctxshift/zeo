@@ -214,6 +214,7 @@ impl Checker<'_> {
             }
             ExpressionKind::Binary(_, left, right)
             | ExpressionKind::Assign(left, right)
+            | ExpressionKind::CompoundAssign(_, left, right)
             | ExpressionKind::Index(left, right, _)
             | ExpressionKind::RawPtrIndex(left, right) => {
                 self.collect_expression_reads(left, through, protect, reads);

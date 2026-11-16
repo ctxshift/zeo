@@ -584,6 +584,38 @@ impl Emitter<'_> {
                 self.line(&format!("*{target} = {value};"));
                 String::new()
             }
+            E::CompoundAssign(op, place, value) => {
+                let right_type = value.ty;
+                let constant_shift = match &value.kind {
+                    E::Integer(val) => val.parse::<u8>().ok(),
+                    _ => None,
+                };
+                let rhs = self.expression(value);
+                let rhs = self.temporary(right_type, &rhs);
+                let target = self.place(place, true);
+                let target_ptr =
+                    self.temporary_c(&format!("{} *", c_type(place.ty)), &format!("&({target})"));
+                let current = self.temporary(place.ty, &format!("*{target_ptr}"));
+                let updated = if let Type::Float(bits) = place.ty {
+                    let bits = bits.bits();
+                    let operation = crate::arithmetic::integer::operation(op);
+                    self.temporary(
+                        place.ty,
+                        &format!("zeo_f{bits}_binary({operation}, {current}, {rhs})"),
+                    )
+                } else if op == ">>"
+                    && let Type::Integer(integer) = place.ty
+                    && !integer.signed
+                    && matches!(integer.bits, 8 | 16 | 32 | 64)
+                    && constant_shift.is_some_and(|count| count < integer.bits)
+                {
+                    self.temporary(place.ty, &format!("({current} >> {rhs})"))
+                } else {
+                    self.integer_operation(op, place.ty, &current, right_type, &rhs)
+                };
+                self.line(&format!("*{target_ptr} = {updated};"));
+                String::new()
+            }
         }
     }
 
@@ -665,7 +697,7 @@ impl Emitter<'_> {
         }
     }
 
-    fn integer_operation(
+    pub(super) fn integer_operation(
         &mut self,
         op: &str,
         ty: Type,

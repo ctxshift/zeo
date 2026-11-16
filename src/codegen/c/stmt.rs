@@ -157,6 +157,72 @@ impl Emitter<'_> {
                         self.line(&format!("zeo_break_{id}:;"));
                     }
                 }
+                S::For {
+                    id,
+                    targeted,
+                    var,
+                    start,
+                    end,
+                    inclusive,
+                    body,
+                } => {
+                    let Type::Integer(int) = start.ty else {
+                        unreachable!()
+                    };
+                    let start_val = self.expression(start);
+                    let iter = self.temporary(start.ty, &start_val);
+                    let end_val = self.expression(end);
+                    let end_tmp = self.temporary(end.ty, &end_val);
+                    if int.bits > 64 {
+                        let one_lit = int.literal("1");
+                        let one = self.temporary(start.ty, &one_lit);
+                        let step = self.temporary(Type::Bool, "false");
+                        self.line(&format!("for (; ; {step} = true) {{"));
+                        self.line(&format!("if ({step}) {{"));
+                        if *inclusive {
+                            self.line(&format!(
+                                "if (zeo_wide_compare({iter}, {end_tmp}, {}, {}) == 0) break;",
+                                int.bits, int.signed
+                            ));
+                        }
+                        let next = self.integer_operation("+", start.ty, &iter, start.ty, &one);
+                        self.line(&format!("{iter} = {next};"));
+                        if *inclusive {
+                            self.line(&format!(
+                                "}} else if (zeo_wide_compare({iter}, {end_tmp}, {}, {}) > 0) {{",
+                                int.bits, int.signed
+                            ));
+                            self.line("break;");
+                            self.line("}");
+                        } else {
+                            self.line("}");
+                            self.line(&format!(
+                                "if (zeo_wide_compare({iter}, {end_tmp}, {}, {}) >= 0) break;",
+                                int.bits, int.signed
+                            ));
+                        }
+                    } else if *inclusive {
+                        let step = self.temporary(Type::Bool, "false");
+                        self.line(&format!("for (; ; {step} = true) {{"));
+                        self.line(&format!("if ({step}) {{"));
+                        self.line(&format!("if ({iter} == {end_tmp}) break;"));
+                        self.line(&format!("{iter}++;"));
+                        self.line(&format!("}} else if ({iter} > {end_tmp}) {{"));
+                        self.line("break;");
+                        self.line("}");
+                    } else {
+                        self.line(&format!("for (; {iter} < {end_tmp}; {iter}++) {{"));
+                    }
+                    self.local(*var, start.ty, Some(&iter));
+                    self.statements(body);
+                    if *targeted {
+                        self.line(&format!("zeo_continue_{id}:;"));
+                    }
+                    self.line("}");
+                    if *targeted {
+                        self.line(&format!("zeo_break_{id}:;"));
+                    }
+                }
                 S::Break(None) => self.line("break;"),
                 S::Break(Some(id)) => self.line(&format!("goto zeo_break_{id};")),
                 S::Continue(None) => self.line("continue;"),

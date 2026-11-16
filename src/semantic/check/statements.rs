@@ -290,6 +290,136 @@ impl<'a> Checker<'a> {
                     }
                     Statement::While { id: frame.id, targeted: frame.targeted, condition, body }
                 }
+                S::For {
+                    label,
+                    var,
+                    start,
+                    end,
+                    inclusive,
+                    body,
+                } => {
+                    let loop_offset = var.offset;
+                    let after_loop = self.live_names.clone();
+                    let label_text = label.as_ref().map(|token| token.text.clone());
+                    let outer_frames: Vec<_> =
+                        self.loops.iter().map(|frame| frame.live.clone()).collect();
+                    let header = liveness::for_header(
+                        label_text.as_deref(),
+                        &var.text,
+                        body,
+                        &after_loop,
+                        &outer_frames,
+                    );
+                    let usize_ty = Type::Integer(Integer {
+                        signed: false,
+                        bits: self.project.settings.pointer_bits,
+                        index: true,
+                    });
+                    let context = self
+                        .hint(start)
+                        .or_else(|| self.hint(end))
+                        .or(Some(usize_ty));
+                    let start_expr = self.expression_with(start, context)?;
+                    if !matches!(start_expr.ty, Type::Integer(_)) {
+                        return Err(Diagnostic::new(
+                            start.span().start,
+                            "for loop bounds must be integers",
+                        )
+                        .end(start.span().end));
+                    }
+                    let end_expr = self.expression_with(end, Some(start_expr.ty))?;
+                    self.require(end_expr.ty, start_expr.ty, end.span())?;
+                    let before = self.flow.clone();
+                    let before_borrowed = self.borrowed.clone();
+                    let pinned = self.pinned_bindings.clone();
+                    if after_loop.contains(&var.text) {
+                        let mut shadowed = std::collections::BTreeSet::new();
+                        shadowed.insert(var.text.clone());
+                        self.pinned_bindings
+                            .extend(self.bindings_for_names(&shadowed));
+                    }
+                    self.scopes.push(HashMap::new());
+                    let var_id = self.bind(var, start_expr.ty, false, var.offset)?;
+                    self.flow
+                        .initialize(var_id, &[], start_expr.ty, self.types);
+                    let loop_id = self.next_loop_id;
+                    self.next_loop_id += 1;
+                    self.loops.push(Loop {
+                        id: loop_id,
+                        label: label_text.clone(),
+                        targeted: false,
+                        live: liveness::LoopNames {
+                            label: label_text,
+                            on_break: after_loop.clone(),
+                            on_continue: header.clone(),
+                        },
+                        locals: self.next_local,
+                        cleanup_depth: self.cleanups.len(),
+                        scope_depth: self.scopes.len(),
+                        entry: before.clone(),
+                        breaks: Vec::new(),
+                        before_borrowed: before_borrowed.clone(),
+                        break_borrowed: Vec::new(),
+                        continue_borrowed: Vec::new(),
+                        accesses: Vec::new(),
+                    });
+                    self.live_names = header;
+                    let body_result = self.block(body);
+                    self.live_names = after_loop;
+                    let (body, exits) = match body_result {
+                        Ok(result) => result,
+                        Err(err) => {
+                            self.loops.pop();
+                            self.scopes.pop();
+                            self.pinned_bindings = pinned;
+                            return Err(err);
+                        }
+                    };
+                    if !exits {
+                        self.check_loop_obligations(self.loops.len() - 1)?;
+                        self.check_loop_borrows(loop_offset)?;
+                    }
+                    let continue_count = self.loops.last().unwrap().continue_borrowed.len();
+                    for index in 0..continue_count {
+                        let snapshot =
+                            self.loops.last().unwrap().continue_borrowed[index].clone();
+                        self.check_loop_borrows_for(loop_offset, &snapshot)?;
+                    }
+                    let frame = self.loops.pop().unwrap();
+                    self.scopes.pop();
+                    self.borrowed.remove(&var_id);
+                    self.constant_values.remove(&var_id);
+                    self.binding_lifetimes.remove(&var_id);
+                    self.pinned_bindings = pinned;
+                    self.flow = if exits {
+                        before
+                    } else {
+                        before.merge(&self.flow)
+                    };
+                    for exit in frame.breaks {
+                        self.flow = self.flow.merge(&exit);
+                    }
+                    let mut borrowed_branches = frame.break_borrowed;
+                    borrowed_branches.extend(frame.continue_borrowed);
+                    if !exits {
+                        borrowed_branches.push(self.borrowed.clone());
+                    }
+                    if !borrowed_branches.is_empty() {
+                        borrowed_branches.push(before_borrowed);
+                        self.merge_borrowed(borrowed_branches);
+                    } else {
+                        self.borrowed = before_borrowed;
+                    }
+                    Statement::For {
+                        id: frame.id,
+                        targeted: frame.targeted,
+                        var: var_id,
+                        start: start_expr,
+                        end: end_expr,
+                        inclusive: *inclusive,
+                        body,
+                    }
+                }
                 S::Break(token, label) | S::Continue(token, label) => {
                     let target_idx = if let Some(lbl) = label {
                         let pos = self.loops[self.loop_boundary..]

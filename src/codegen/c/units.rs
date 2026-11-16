@@ -507,6 +507,13 @@ pub(super) fn collect_statements(
                 collect_expression(condition, calls, features);
                 collect_statements(body, calls, features);
             }
+            S::For {
+                start, end, body, ..
+            } => {
+                collect_expression(start, calls, features);
+                collect_expression(end, calls, features);
+                collect_statements(body, calls, features);
+            }
             S::Block(body) => collect_statements(body, calls, features),
             S::Match { value, arms, .. } => {
                 collect_expression(value, calls, features);
@@ -696,7 +703,7 @@ fn collect_expression(
         | E::Field(value, _)
         | E::Borrow(value)
         | E::Deref(value) => collect_expression(value, calls, features),
-        E::Binary(_, left, right) | E::Assign(left, right) => {
+        E::Binary(_, left, right) | E::Assign(left, right) | E::CompoundAssign(_, left, right) => {
             collect_expression(left, calls, features);
             collect_expression(right, calls, features);
         }

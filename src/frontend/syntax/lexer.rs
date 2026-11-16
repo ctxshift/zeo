@@ -113,9 +113,14 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>> {
             rest.bytes()
                 .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
                 .count()
-        } else if ["->", "=>", "==", "!=", "<=", ">=", "&&", "||", "<<", ">>"]
-            .iter()
-            .any(|op| rest.starts_with(op))
+        } else if ["..=", "<<=", ">>="].iter().any(|op| rest.starts_with(op)) {
+            3
+        } else if [
+            "->", "=>", "==", "!=", "<=", ">=", "&&", "||", "<<", ">>", "..", "+=", "-=", "*=",
+            "/=", "%=", "&=", "|=", "^=",
+        ]
+        .iter()
+        .any(|op| rest.starts_with(op))
         {
             2
         } else if "(){}[];:,=!<>-.+*/%~&|^".contains(char::from(byte)) {
