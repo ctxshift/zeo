@@ -1,0 +1,1126 @@
+use std;
+
+pub const TAG_IMMEDIATE: usize = 3;
+pub const IMMED_SMALL_INT: usize = 3;
+pub const IMMED_ATOM: usize = 7;
+pub const IMMED_NIL: usize = 11;
+
+pub const OP_U_IMM: u8 = 0;
+pub const OP_I_INT: u8 = 1;
+pub const OP_ATOM: u8 = 2;
+pub const OP_X_REG: u8 = 3;
+pub const OP_Y_REG: u8 = 4;
+pub const OP_LABEL: u8 = 5;
+pub const OP_OTHER: u8 = 6;
+
+pub fn make_small_int(val: i64) -> usize {
+    const u: usize = std.num.truncate(usize, val);
+    return std.num.wrapping_shl(u, 4) | IMMED_SMALL_INT;
+}
+
+pub fn as_small_int(term: usize) -> i64 {
+    const signed: isize = std.num.truncate(isize, term);
+    return std.num.truncate(i64, signed >> 4);
+}
+
+pub fn is_small_int(term: usize) -> bool {
+    return (term & 15) == IMMED_SMALL_INT;
+}
+
+pub fn make_atom(id: usize) -> usize {
+    return std.num.wrapping_shl(id, 4) | IMMED_ATOM;
+}
+
+pub fn as_atom(term: usize) -> usize {
+    return term >> 4;
+}
+
+pub fn is_atom(term: usize) -> bool {
+    return (term & 15) == IMMED_ATOM;
+}
+
+pub fn is_nil(term: usize) -> bool {
+    return term == IMMED_NIL;
+}
+
+pub repr(C) struct Operand {
+    pub tag: u8,
+    pub value: i64,
+}
+
+pub repr(C) struct Instr {
+    pub opcode: u8,
+    pub arity: u8,
+    pub op0: Operand,
+    pub op1: Operand,
+    pub op2: Operand,
+    pub op3: Operand,
+    pub op4: Operand,
+    pub op5: Operand,
+}
+
+pub repr(C) struct Import {
+    pub mod_atom: u32,
+    pub func_atom: u32,
+    pub arity: u32,
+}
+
+pub repr(C) struct VmState {
+    pub xregs: RawPtr<usize>,
+    pub stack: RawPtr<usize>,
+    pub sp: usize,
+    pub cp_stack: RawPtr<usize>,
+    pub cp_sp: usize,
+    pub pc: usize,
+    pub halted: i32,
+    pub err: i32,
+    pub result: usize,
+    pub instrs: RawPtr<Instr>,
+    pub instr_len: usize,
+    pub label_to_pc: RawPtr<usize>,
+    pub label_len: usize,
+    pub imports: RawPtr<Import>,
+    pub import_len: usize,
+    pub atom_add: u32,
+    pub atom_sub: u32,
+    pub atom_mul: u32,
+    pub atom_div: u32,
+    pub atom_rem: u32,
+    pub steps: u64,
+}
+
+pub fn op_none() -> Operand {
+    return new Operand { tag: OP_U_IMM, value: 0 };
+}
+
+pub fn op_u(val: i64) -> Operand {
+    return new Operand { tag: OP_U_IMM, value: val };
+}
+
+pub fn op_i(val: i64) -> Operand {
+    return new Operand { tag: OP_I_INT, value: val };
+}
+
+pub fn op_atom(val: i64) -> Operand {
+    return new Operand { tag: OP_ATOM, value: val };
+}
+
+pub fn op_x(reg: i64) -> Operand {
+    return new Operand { tag: OP_X_REG, value: reg };
+}
+
+pub fn op_y(reg: i64) -> Operand {
+    return new Operand { tag: OP_Y_REG, value: reg };
+}
+
+pub fn op_label(lbl: i64) -> Operand {
+    return new Operand { tag: OP_LABEL, value: lbl };
+}
+
+pub fn make_instr0(opcode: u8) -> Instr {
+    const z = op_none();
+    return new Instr { opcode: opcode, arity: 0, op0: z, op1: z, op2: z, op3: z, op4: z, op5: z };
+}
+
+pub fn make_instr1(opcode: u8, a0: Operand) -> Instr {
+    const z = op_none();
+    return new Instr { opcode: opcode, arity: 1, op0: a0, op1: z, op2: z, op3: z, op4: z, op5: z };
+}
+
+pub fn make_instr2(opcode: u8, a0: Operand, a1: Operand) -> Instr {
+    const z = op_none();
+    return new Instr { opcode: opcode, arity: 2, op0: a0, op1: a1, op2: z, op3: z, op4: z, op5: z };
+}
+
+pub fn make_instr3(opcode: u8, a0: Operand, a1: Operand, a2: Operand) -> Instr {
+    const z = op_none();
+    return new Instr { opcode: opcode, arity: 3, op0: a0, op1: a1, op2: a2, op3: z, op4: z, op5: z };
+}
+
+pub fn make_instr4(opcode: u8, a0: Operand, a1: Operand, a2: Operand, a3: Operand) -> Instr {
+    const z = op_none();
+    return new Instr { opcode: opcode, arity: 4, op0: a0, op1: a1, op2: a2, op3: a3, op4: z, op5: z };
+}
+
+pub fn make_instr5(opcode: u8, a0: Operand, a1: Operand, a2: Operand, a3: Operand, a4: Operand) -> Instr {
+    const z = op_none();
+    return new Instr { opcode: opcode, arity: 5, op0: a0, op1: a1, op2: a2, op3: a3, op4: a4, op5: z };
+}
+
+pub fn make_instr6(opcode: u8, a0: Operand, a1: Operand, a2: Operand, a3: Operand, a4: Operand, a5: Operand) -> Instr {
+    return new Instr { opcode: opcode, arity: 6, op0: a0, op1: a1, op2: a2, op3: a3, op4: a4, op5: a5 };
+}
+
+fn eval_op(s: VmState, op: Operand) -> usize {
+    unsafe {
+        if op.tag == OP_U_IMM || op.tag == OP_I_INT {
+            return make_small_int(op.value);
+        }
+        if op.tag == OP_ATOM {
+            if op.value == 0 {
+                return IMMED_NIL;
+            }
+            return make_atom(std.num.truncate(usize, op.value));
+        }
+        if op.tag == OP_X_REG {
+            const idx: isize = std.num.truncate(isize, op.value);
+            return std.mem.raw_ptr_read(std.mem.raw_ptr_offset(s.xregs, idx));
+        }
+        if op.tag == OP_Y_REG {
+            const y_idx: usize = std.num.truncate(usize, op.value);
+            const slot: isize = std.num.truncate(isize, s.sp - 1 - y_idx);
+            return std.mem.raw_ptr_read(std.mem.raw_ptr_offset(s.stack, slot));
+        }
+        return IMMED_NIL;
+    }
+}
+
+fn write_op(s: VmState, dst: Operand, val: usize) -> void {
+    unsafe {
+        if dst.tag == OP_X_REG {
+            const idx: isize = std.num.truncate(isize, dst.value);
+            std.mem.raw_ptr_write(std.mem.raw_ptr_offset(s.xregs, idx), val);
+            return;
+        }
+        if dst.tag == OP_Y_REG {
+            const y_idx: usize = std.num.truncate(usize, dst.value);
+            const slot: isize = std.num.truncate(isize, s.sp - 1 - y_idx);
+            std.mem.raw_ptr_write(std.mem.raw_ptr_offset(s.stack, slot), val);
+            return;
+        }
+    }
+}
+
+fn read_cur_instr(s: VmState) -> Instr {
+    unsafe {
+        return std.mem.raw_ptr_read(std.mem.raw_ptr_offset(s.instrs, std.num.truncate(isize, s.pc)));
+    }
+}
+
+fn fail_halt(vm_raw: RawPointer, code: i32) -> i32 {
+    unsafe {
+        const vm = std.mem.raw_ptr_from_raw(VmState, vm_raw);
+        var s = std.mem.raw_ptr_read(vm);
+        s.halted = 1;
+        s.err = code;
+        std.mem.raw_ptr_write(vm, s);
+    }
+    return code;
+}
+
+fn resolve_label(s: VmState, label_val: i64) -> Option<usize> {
+    if label_val < 0 {
+        return Option.None;
+    }
+    const lbl: usize = std.num.truncate(usize, label_val);
+    if lbl >= s.label_len {
+        return Option.None;
+    }
+    unsafe {
+        return Option.Some(std.mem.raw_ptr_read(std.mem.raw_ptr_offset(s.label_to_pc, std.num.truncate(isize, lbl))));
+    }
+}
+
+fn dispatch_next(vm_raw: RawPointer) -> i32 {
+    unsafe {
+        const vm = std.mem.raw_ptr_from_raw(VmState, vm_raw);
+        var s = std.mem.raw_ptr_read(vm);
+        if s.halted != 0 {
+            return s.err;
+        }
+        if s.pc >= s.instr_len {
+            return fail_halt(vm_raw, -2);
+        }
+        s.steps = s.steps + 1;
+        std.mem.raw_ptr_write(vm, s);
+        // Yield back to the outer run() loop every 64 instructions so unoptimized
+        // debug builds never overflow the C stack on deep recursion like fib(20).
+        if (s.steps & 63) == 0 {
+            return 0;
+        }
+        const instr = std.mem.raw_ptr_read(std.mem.raw_ptr_offset(s.instrs, std.num.truncate(isize, s.pc)));
+        const op: usize = std.num.truncate(usize, instr.opcode);
+        tail return DISPATCH[op](vm_raw);
+    }
+}
+
+fn exec_bif1(s: VmState, imp_idx_val: i64, arg0: usize) -> Option<usize> {
+    if imp_idx_val < 0 {
+        return Option.None;
+    }
+    const idx: usize = std.num.truncate(usize, imp_idx_val);
+    if idx >= s.import_len {
+        return Option.None;
+    }
+    unsafe {
+        const imp = std.mem.raw_ptr_read(std.mem.raw_ptr_offset(s.imports, std.num.truncate(isize, idx)));
+        if !is_small_int(arg0) {
+            return Option.None;
+        }
+        const a = as_small_int(arg0);
+        if imp.func_atom == s.atom_sub {
+            return Option.Some(make_small_int(-a));
+        }
+        if imp.func_atom == s.atom_add {
+            return Option.Some(arg0);
+        }
+        return Option.None;
+    }
+}
+
+fn exec_bif2(s: VmState, imp_idx_val: i64, arg0: usize, arg1: usize) -> Option<usize> {
+    if imp_idx_val < 0 {
+        return Option.None;
+    }
+    const idx: usize = std.num.truncate(usize, imp_idx_val);
+    if idx >= s.import_len {
+        return Option.None;
+    }
+    unsafe {
+        const imp = std.mem.raw_ptr_read(std.mem.raw_ptr_offset(s.imports, std.num.truncate(isize, idx)));
+        if !is_small_int(arg0) || !is_small_int(arg1) {
+            return Option.None;
+        }
+        const a = as_small_int(arg0);
+        const b = as_small_int(arg1);
+        if imp.func_atom == s.atom_add {
+            return Option.Some(make_small_int(a + b));
+        }
+        if imp.func_atom == s.atom_sub {
+            return Option.Some(make_small_int(a - b));
+        }
+        if imp.func_atom == s.atom_mul {
+            return Option.Some(make_small_int(a * b));
+        }
+        if imp.func_atom == s.atom_div {
+            if b == 0 {
+                return Option.None;
+            }
+            return Option.Some(make_small_int(a / b));
+        }
+        if imp.func_atom == s.atom_rem {
+            if b == 0 {
+                return Option.None;
+            }
+            return Option.Some(make_small_int(a % b));
+        }
+        return Option.None;
+    }
+}
+
+fn op_illegal(vm_raw: RawPointer) -> i32 {
+    return fail_halt(vm_raw, -1);
+}
+
+fn op_nop_advance(vm_raw: RawPointer) -> i32 {
+    unsafe {
+        const vm = std.mem.raw_ptr_from_raw(VmState, vm_raw);
+        var s = std.mem.raw_ptr_read(vm);
+        s.pc = s.pc + 1;
+        std.mem.raw_ptr_write(vm, s);
+    }
+    tail return dispatch_next(vm_raw);
+}
+
+fn op_func_info(vm_raw: RawPointer) -> i32 {
+    return fail_halt(vm_raw, -3);
+}
+
+fn op_int_code_end(vm_raw: RawPointer) -> i32 {
+    unsafe {
+        const vm = std.mem.raw_ptr_from_raw(VmState, vm_raw);
+        var s = std.mem.raw_ptr_read(vm);
+        s.halted = 1;
+        s.err = 0;
+        std.mem.raw_ptr_write(vm, s);
+    }
+    return 0;
+}
+
+fn op_call(vm_raw: RawPointer) -> i32 {
+    unsafe {
+        const vm = std.mem.raw_ptr_from_raw(VmState, vm_raw);
+        var s = std.mem.raw_ptr_read(vm);
+        const instr = read_cur_instr(s);
+        match resolve_label(s, instr.op1.value) {
+            Option.Some(target) => {
+                std.mem.raw_ptr_write(std.mem.raw_ptr_offset(s.cp_stack, std.num.truncate(isize, s.cp_sp)), s.pc + 1);
+                s.cp_sp = s.cp_sp + 1;
+                s.pc = target;
+                std.mem.raw_ptr_write(vm, s);
+            }
+            Option.None => {
+                return fail_halt(vm_raw, -5);
+            }
+        }
+    }
+    tail return dispatch_next(vm_raw);
+}
+
+fn op_call_last(vm_raw: RawPointer) -> i32 {
+    unsafe {
+        const vm = std.mem.raw_ptr_from_raw(VmState, vm_raw);
+        var s = std.mem.raw_ptr_read(vm);
+        const instr = read_cur_instr(s);
+        const dealloc: usize = std.num.truncate(usize, instr.op2.value);
+        if dealloc > s.sp {
+            return fail_halt(vm_raw, -6);
+        }
+        s.sp = s.sp - dealloc;
+        match resolve_label(s, instr.op1.value) {
+            Option.Some(target) => {
+                s.pc = target;
+                std.mem.raw_ptr_write(vm, s);
+            }
+            Option.None => {
+                return fail_halt(vm_raw, -5);
+            }
+        }
+    }
+    tail return dispatch_next(vm_raw);
+}
+
+fn op_call_only(vm_raw: RawPointer) -> i32 {
+    unsafe {
+        const vm = std.mem.raw_ptr_from_raw(VmState, vm_raw);
+        var s = std.mem.raw_ptr_read(vm);
+        const instr = read_cur_instr(s);
+        match resolve_label(s, instr.op1.value) {
+            Option.Some(target) => {
+                s.pc = target;
+                std.mem.raw_ptr_write(vm, s);
+            }
+            Option.None => {
+                return fail_halt(vm_raw, -5);
+            }
+        }
+    }
+    tail return dispatch_next(vm_raw);
+}
+
+fn exec_ext_call(s: VmState, arity: i64, imp_idx: i64) -> Option<usize> {
+    unsafe {
+        if arity == 1 {
+            const a0 = std.mem.raw_ptr_read(s.xregs);
+            return exec_bif1(s, imp_idx, a0);
+        }
+        if arity == 2 {
+            const a0 = std.mem.raw_ptr_read(s.xregs);
+            const a1 = std.mem.raw_ptr_read(std.mem.raw_ptr_offset(s.xregs, 1));
+            return exec_bif2(s, imp_idx, a0, a1);
+        }
+        return Option.None;
+    }
+}
+
+fn op_call_ext(vm_raw: RawPointer) -> i32 {
+    unsafe {
+        const vm = std.mem.raw_ptr_from_raw(VmState, vm_raw);
+        var s = std.mem.raw_ptr_read(vm);
+        const instr = read_cur_instr(s);
+        match exec_ext_call(s, instr.op0.value, instr.op1.value) {
+            Option.Some(res) => {
+                std.mem.raw_ptr_write(s.xregs, res);
+                s.pc = s.pc + 1;
+                std.mem.raw_ptr_write(vm, s);
+            }
+            Option.None => {
+                return fail_halt(vm_raw, -4);
+            }
+        }
+    }
+    tail return dispatch_next(vm_raw);
+}
+
+fn op_call_ext_last(vm_raw: RawPointer) -> i32 {
+    unsafe {
+        const vm = std.mem.raw_ptr_from_raw(VmState, vm_raw);
+        var s = std.mem.raw_ptr_read(vm);
+        const instr = read_cur_instr(s);
+        const dealloc: usize = std.num.truncate(usize, instr.op2.value);
+        if dealloc > s.sp {
+            return fail_halt(vm_raw, -6);
+        }
+        s.sp = s.sp - dealloc;
+        match exec_ext_call(s, instr.op0.value, instr.op1.value) {
+            Option.Some(res) => {
+                std.mem.raw_ptr_write(s.xregs, res);
+                if s.cp_sp == 0 {
+                    s.result = res;
+                    s.halted = 1;
+                    s.err = 0;
+                    std.mem.raw_ptr_write(vm, s);
+                    return 0;
+                }
+                s.cp_sp = s.cp_sp - 1;
+                s.pc = std.mem.raw_ptr_read(std.mem.raw_ptr_offset(s.cp_stack, std.num.truncate(isize, s.cp_sp)));
+                std.mem.raw_ptr_write(vm, s);
+            }
+            Option.None => {
+                return fail_halt(vm_raw, -4);
+            }
+        }
+    }
+    tail return dispatch_next(vm_raw);
+}
+
+fn op_call_ext_only(vm_raw: RawPointer) -> i32 {
+    unsafe {
+        const vm = std.mem.raw_ptr_from_raw(VmState, vm_raw);
+        var s = std.mem.raw_ptr_read(vm);
+        const instr = read_cur_instr(s);
+        match exec_ext_call(s, instr.op0.value, instr.op1.value) {
+            Option.Some(res) => {
+                std.mem.raw_ptr_write(s.xregs, res);
+                if s.cp_sp == 0 {
+                    s.result = res;
+                    s.halted = 1;
+                    s.err = 0;
+                    std.mem.raw_ptr_write(vm, s);
+                    return 0;
+                }
+                s.cp_sp = s.cp_sp - 1;
+                s.pc = std.mem.raw_ptr_read(std.mem.raw_ptr_offset(s.cp_stack, std.num.truncate(isize, s.cp_sp)));
+                std.mem.raw_ptr_write(vm, s);
+            }
+            Option.None => {
+                return fail_halt(vm_raw, -4);
+            }
+        }
+    }
+    tail return dispatch_next(vm_raw);
+}
+
+fn op_return(vm_raw: RawPointer) -> i32 {
+    unsafe {
+        const vm = std.mem.raw_ptr_from_raw(VmState, vm_raw);
+        var s = std.mem.raw_ptr_read(vm);
+        if s.cp_sp == 0 {
+            s.result = std.mem.raw_ptr_read(s.xregs);
+            s.halted = 1;
+            s.err = 0;
+            std.mem.raw_ptr_write(vm, s);
+            return 0;
+        }
+        s.cp_sp = s.cp_sp - 1;
+        s.pc = std.mem.raw_ptr_read(std.mem.raw_ptr_offset(s.cp_stack, std.num.truncate(isize, s.cp_sp)));
+        std.mem.raw_ptr_write(vm, s);
+    }
+    tail return dispatch_next(vm_raw);
+}
+
+fn op_allocate(vm_raw: RawPointer) -> i32 {
+    unsafe {
+        const vm = std.mem.raw_ptr_from_raw(VmState, vm_raw);
+        var s = std.mem.raw_ptr_read(vm);
+        const instr = read_cur_instr(s);
+        const need: usize = std.num.truncate(usize, instr.op0.value);
+        s.sp = s.sp + need;
+        s.pc = s.pc + 1;
+        std.mem.raw_ptr_write(vm, s);
+    }
+    tail return dispatch_next(vm_raw);
+}
+
+fn op_allocate_zero(vm_raw: RawPointer) -> i32 {
+    unsafe {
+        const vm = std.mem.raw_ptr_from_raw(VmState, vm_raw);
+        var s = std.mem.raw_ptr_read(vm);
+        const instr = read_cur_instr(s);
+        const need: usize = std.num.truncate(usize, instr.op0.value);
+        var i: usize = 0;
+        while i < need {
+            std.mem.raw_ptr_write(std.mem.raw_ptr_offset(s.stack, std.num.truncate(isize, s.sp + i)), IMMED_NIL);
+            i = i + 1;
+        }
+        s.sp = s.sp + need;
+        s.pc = s.pc + 1;
+        std.mem.raw_ptr_write(vm, s);
+    }
+    tail return dispatch_next(vm_raw);
+}
+
+fn op_init(vm_raw: RawPointer) -> i32 {
+    unsafe {
+        const vm = std.mem.raw_ptr_from_raw(VmState, vm_raw);
+        var s = std.mem.raw_ptr_read(vm);
+        const instr = read_cur_instr(s);
+        write_op(s, instr.op0, IMMED_NIL);
+        s.pc = s.pc + 1;
+        std.mem.raw_ptr_write(vm, s);
+    }
+    tail return dispatch_next(vm_raw);
+}
+
+fn op_deallocate(vm_raw: RawPointer) -> i32 {
+    unsafe {
+        const vm = std.mem.raw_ptr_from_raw(VmState, vm_raw);
+        var s = std.mem.raw_ptr_read(vm);
+        const instr = read_cur_instr(s);
+        const n: usize = std.num.truncate(usize, instr.op0.value);
+        if n > s.sp {
+            return fail_halt(vm_raw, -6);
+        }
+        s.sp = s.sp - n;
+        s.pc = s.pc + 1;
+        std.mem.raw_ptr_write(vm, s);
+    }
+    tail return dispatch_next(vm_raw);
+}
+
+fn op_is_lt(vm_raw: RawPointer) -> i32 {
+    unsafe {
+        const vm = std.mem.raw_ptr_from_raw(VmState, vm_raw);
+        var s = std.mem.raw_ptr_read(vm);
+        const instr = read_cur_instr(s);
+        const a = eval_op(s, instr.op1);
+        const b = eval_op(s, instr.op2);
+        var cond: bool = false;
+        if is_small_int(a) && is_small_int(b) {
+            cond = as_small_int(a) < as_small_int(b);
+        }
+        if cond {
+            s.pc = s.pc + 1;
+            std.mem.raw_ptr_write(vm, s);
+        } else {
+            match resolve_label(s, instr.op0.value) {
+                Option.Some(target) => {
+                    s.pc = target;
+                    std.mem.raw_ptr_write(vm, s);
+                }
+                Option.None => {
+                    return fail_halt(vm_raw, -5);
+                }
+            }
+        }
+    }
+    tail return dispatch_next(vm_raw);
+}
+
+fn op_is_ge(vm_raw: RawPointer) -> i32 {
+    unsafe {
+        const vm = std.mem.raw_ptr_from_raw(VmState, vm_raw);
+        var s = std.mem.raw_ptr_read(vm);
+        const instr = read_cur_instr(s);
+        const a = eval_op(s, instr.op1);
+        const b = eval_op(s, instr.op2);
+        var cond: bool = false;
+        if is_small_int(a) && is_small_int(b) {
+            cond = as_small_int(a) >= as_small_int(b);
+        }
+        if cond {
+            s.pc = s.pc + 1;
+            std.mem.raw_ptr_write(vm, s);
+        } else {
+            match resolve_label(s, instr.op0.value) {
+                Option.Some(target) => {
+                    s.pc = target;
+                    std.mem.raw_ptr_write(vm, s);
+                }
+                Option.None => {
+                    return fail_halt(vm_raw, -5);
+                }
+            }
+        }
+    }
+    tail return dispatch_next(vm_raw);
+}
+
+fn op_is_eq_exact(vm_raw: RawPointer) -> i32 {
+    unsafe {
+        const vm = std.mem.raw_ptr_from_raw(VmState, vm_raw);
+        var s = std.mem.raw_ptr_read(vm);
+        const instr = read_cur_instr(s);
+        const a = eval_op(s, instr.op1);
+        const b = eval_op(s, instr.op2);
+        if a == b {
+            s.pc = s.pc + 1;
+            std.mem.raw_ptr_write(vm, s);
+        } else {
+            match resolve_label(s, instr.op0.value) {
+                Option.Some(target) => {
+                    s.pc = target;
+                    std.mem.raw_ptr_write(vm, s);
+                }
+                Option.None => {
+                    return fail_halt(vm_raw, -5);
+                }
+            }
+        }
+    }
+    tail return dispatch_next(vm_raw);
+}
+
+fn op_is_ne_exact(vm_raw: RawPointer) -> i32 {
+    unsafe {
+        const vm = std.mem.raw_ptr_from_raw(VmState, vm_raw);
+        var s = std.mem.raw_ptr_read(vm);
+        const instr = read_cur_instr(s);
+        const a = eval_op(s, instr.op1);
+        const b = eval_op(s, instr.op2);
+        if a != b {
+            s.pc = s.pc + 1;
+            std.mem.raw_ptr_write(vm, s);
+        } else {
+            match resolve_label(s, instr.op0.value) {
+                Option.Some(target) => {
+                    s.pc = target;
+                    std.mem.raw_ptr_write(vm, s);
+                }
+                Option.None => {
+                    return fail_halt(vm_raw, -5);
+                }
+            }
+        }
+    }
+    tail return dispatch_next(vm_raw);
+}
+
+fn op_jump(vm_raw: RawPointer) -> i32 {
+    unsafe {
+        const vm = std.mem.raw_ptr_from_raw(VmState, vm_raw);
+        var s = std.mem.raw_ptr_read(vm);
+        const instr = read_cur_instr(s);
+        match resolve_label(s, instr.op0.value) {
+            Option.Some(target) => {
+                s.pc = target;
+                std.mem.raw_ptr_write(vm, s);
+            }
+            Option.None => {
+                return fail_halt(vm_raw, -5);
+            }
+        }
+    }
+    tail return dispatch_next(vm_raw);
+}
+
+fn op_move(vm_raw: RawPointer) -> i32 {
+    unsafe {
+        const vm = std.mem.raw_ptr_from_raw(VmState, vm_raw);
+        var s = std.mem.raw_ptr_read(vm);
+        const instr = read_cur_instr(s);
+        const val = eval_op(s, instr.op0);
+        write_op(s, instr.op1, val);
+        s.pc = s.pc + 1;
+        std.mem.raw_ptr_write(vm, s);
+    }
+    tail return dispatch_next(vm_raw);
+}
+
+fn op_bif0(vm_raw: RawPointer) -> i32 {
+    unsafe {
+        const vm = std.mem.raw_ptr_from_raw(VmState, vm_raw);
+        var s = std.mem.raw_ptr_read(vm);
+        const instr = read_cur_instr(s);
+        write_op(s, instr.op1, IMMED_NIL);
+        s.pc = s.pc + 1;
+        std.mem.raw_ptr_write(vm, s);
+    }
+    tail return dispatch_next(vm_raw);
+}
+
+fn op_bif1(vm_raw: RawPointer) -> i32 {
+    unsafe {
+        const vm = std.mem.raw_ptr_from_raw(VmState, vm_raw);
+        var s = std.mem.raw_ptr_read(vm);
+        const instr = read_cur_instr(s);
+        const a0 = eval_op(s, instr.op2);
+        match exec_bif1(s, instr.op1.value, a0) {
+            Option.Some(res) => {
+                write_op(s, instr.op3, res);
+                s.pc = s.pc + 1;
+                std.mem.raw_ptr_write(vm, s);
+            }
+            Option.None => {
+                return fail_halt(vm_raw, -4);
+            }
+        }
+    }
+    tail return dispatch_next(vm_raw);
+}
+
+fn op_bif2(vm_raw: RawPointer) -> i32 {
+    unsafe {
+        const vm = std.mem.raw_ptr_from_raw(VmState, vm_raw);
+        var s = std.mem.raw_ptr_read(vm);
+        const instr = read_cur_instr(s);
+        const a0 = eval_op(s, instr.op2);
+        const a1 = eval_op(s, instr.op3);
+        match exec_bif2(s, instr.op1.value, a0, a1) {
+            Option.Some(res) => {
+                write_op(s, instr.op4, res);
+                s.pc = s.pc + 1;
+                std.mem.raw_ptr_write(vm, s);
+            }
+            Option.None => {
+                return fail_halt(vm_raw, -4);
+            }
+        }
+    }
+    tail return dispatch_next(vm_raw);
+}
+
+fn op_gc_bif1(vm_raw: RawPointer) -> i32 {
+    unsafe {
+        const vm = std.mem.raw_ptr_from_raw(VmState, vm_raw);
+        var s = std.mem.raw_ptr_read(vm);
+        const instr = read_cur_instr(s);
+        const a0 = eval_op(s, instr.op3);
+        match exec_bif1(s, instr.op2.value, a0) {
+            Option.Some(res) => {
+                write_op(s, instr.op4, res);
+                s.pc = s.pc + 1;
+                std.mem.raw_ptr_write(vm, s);
+            }
+            Option.None => {
+                return fail_halt(vm_raw, -4);
+            }
+        }
+    }
+    tail return dispatch_next(vm_raw);
+}
+
+fn op_gc_bif2(vm_raw: RawPointer) -> i32 {
+    unsafe {
+        const vm = std.mem.raw_ptr_from_raw(VmState, vm_raw);
+        var s = std.mem.raw_ptr_read(vm);
+        const instr = read_cur_instr(s);
+        const a0 = eval_op(s, instr.op3);
+        const a1 = eval_op(s, instr.op4);
+        match exec_bif2(s, instr.op2.value, a0, a1) {
+            Option.Some(res) => {
+                write_op(s, instr.op5, res);
+                s.pc = s.pc + 1;
+                std.mem.raw_ptr_write(vm, s);
+            }
+            Option.None => {
+                return fail_halt(vm_raw, -4);
+            }
+        }
+    }
+    tail return dispatch_next(vm_raw);
+}
+
+fn build_dispatch() -> [Callback<RawPointer, i32>; 256] {
+    var table: [Callback<RawPointer, i32>; 256] = [op_illegal; 256];
+    table[1] = op_nop_advance;
+    table[2] = op_func_info;
+    table[3] = op_int_code_end;
+    table[4] = op_call;
+    table[5] = op_call_last;
+    table[6] = op_call_only;
+    table[7] = op_call_ext;
+    table[8] = op_call_ext_last;
+    table[9] = op_bif0;
+    table[10] = op_bif1;
+    table[11] = op_bif2;
+    table[12] = op_allocate;
+    table[14] = op_allocate_zero;
+    table[17] = op_init;
+    table[18] = op_deallocate;
+    table[19] = op_return;
+    table[39] = op_is_lt;
+    table[40] = op_is_ge;
+    table[43] = op_is_eq_exact;
+    table[44] = op_is_ne_exact;
+    table[61] = op_jump;
+    table[64] = op_move;
+    table[78] = op_call_ext_only;
+    table[124] = op_gc_bif1;
+    table[125] = op_gc_bif2;
+    table[153] = op_nop_advance;
+    table[183] = op_nop_advance;
+    table[184] = op_nop_advance;
+    return table;
+}
+
+static DISPATCH: [Callback<RawPointer, i32>; 256] = std.comptime.eval(build_dispatch());
+
+pub fn run(vm: RawPtr<VmState>) -> i32 {
+    unsafe {
+        const vm_raw = std.mem.raw_ptr_to_raw(vm);
+        while true {
+            const s = std.mem.raw_ptr_read(vm);
+            if s.halted != 0 {
+                return s.err;
+            }
+            if s.pc >= s.instr_len {
+                return fail_halt(vm_raw, -2);
+            }
+            const instr = std.mem.raw_ptr_read(std.mem.raw_ptr_offset(s.instrs, std.num.truncate(isize, s.pc)));
+            const op: usize = std.num.truncate(usize, instr.opcode);
+            const rc = DISPATCH[op](vm_raw);
+            if rc != 0 {
+                return rc;
+            }
+        }
+    }
+    return 0;
+}
+
+export C fn beam_vm_run(vm_raw: RawPointer) -> i32 {
+    unsafe {
+        return run(std.mem.raw_ptr_from_raw(VmState, vm_raw));
+    }
+}
+
+test "small int and atom tagging" {
+    const a = make_small_int(42);
+    if !is_small_int(a) || as_small_int(a) != 42 {
+        return Result.Err(1);
+    }
+    const neg = make_small_int(-17);
+    if !is_small_int(neg) || as_small_int(neg) != -17 {
+        return Result.Err(2);
+    }
+    const at = make_atom(5);
+    if !is_atom(at) || as_atom(at) != 5 || is_small_int(at) {
+        return Result.Err(3);
+    }
+    if !is_nil(IMMED_NIL) || is_small_int(IMMED_NIL) || is_atom(IMMED_NIL) {
+        return Result.Err(4);
+    }
+    return Result.Ok;
+}
+
+fn align8(addr: usize) -> usize {
+    const rem = addr % 8;
+    if rem == 0 {
+        return addr;
+    }
+    return addr + (8 - rem);
+}
+
+test "hello answer 6 * 7 == 42" {
+    var arena: [u8; 4096] = [0; 4096];
+    var allocator = std.mem.fixed(&mut arena);
+    var buf = std.mem.allocate_or_panic(&mut allocator, 3584, 0);
+    unsafe {
+        var cursor = align8(std.mem.raw_addr(std.mem.raw(&mut buf)));
+        const xptr = std.mem.raw_ptr_from_addr(usize, cursor);
+        cursor = align8(cursor + 16 * 8);
+        const sptr = std.mem.raw_ptr_from_addr(usize, cursor);
+        cursor = align8(cursor + 64 * 8);
+        const cptr = std.mem.raw_ptr_from_addr(usize, cursor);
+        cursor = align8(cursor + 64 * 8);
+        const lptr = std.mem.raw_ptr_from_addr(usize, cursor);
+        cursor = align8(cursor + 4 * 8);
+        const imptr = std.mem.raw_ptr_from_addr(Import, cursor);
+        cursor = align8(cursor + 128);
+        const iptr = std.mem.raw_ptr_from_addr(Instr, cursor);
+
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(lptr, 1), 1);
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(lptr, 2), 2);
+        std.mem.raw_ptr_write(imptr, new Import { mod_atom: 1, func_atom: 2, arity: 2 });
+
+        // 0: func_info, 1: label 1, 2: label 2, 3: gc_bif2 '*', 4: return, 5: int_code_end
+        std.mem.raw_ptr_write(iptr, make_instr3(2, op_atom(1), op_atom(3), op_u(0)));
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(iptr, 1), make_instr1(1, op_label(1)));
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(iptr, 2), make_instr1(1, op_label(2)));
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(iptr, 3), make_instr6(125, op_label(0), op_u(0), op_u(0), op_i(6), op_i(7), op_x(0)));
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(iptr, 4), make_instr0(19));
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(iptr, 5), make_instr0(3));
+
+        cursor = align8(cursor + 6 * 128);
+        const vm_ptr = std.mem.raw_ptr_from_addr(VmState, cursor);
+        std.mem.raw_ptr_write(vm_ptr, new VmState {
+            xregs: xptr,
+            stack: sptr,
+            sp: 0,
+            cp_stack: cptr,
+            cp_sp: 0,
+            pc: 2,
+            halted: 0,
+            err: 0,
+            result: IMMED_NIL,
+            instrs: iptr,
+            instr_len: 6,
+            label_to_pc: lptr,
+            label_len: 4,
+            imports: imptr,
+            import_len: 1,
+            atom_add: 10,
+            atom_sub: 11,
+            atom_mul: 2,
+            atom_div: 12,
+            atom_rem: 13,
+            steps: 0,
+        });
+        const rc = run(vm_ptr);
+        const vm = std.mem.raw_ptr_read(vm_ptr);
+        if rc != 0 || vm.halted != 1 || !is_small_int(vm.result) || as_small_int(vm.result) != 42 {
+            std.mem.release(move buf);
+            std.mem.end(move allocator);
+            return Result.Err(1);
+        }
+    }
+    std.mem.release(move buf);
+    std.mem.end(move allocator);
+    return Result.Ok;
+}
+
+test "fib(20) == 6765" {
+    var arena: [u8; 16384] = [0; 16384];
+    var allocator = std.mem.fixed(&mut arena);
+    var buf = std.mem.allocate_or_panic(&mut allocator, 14336, 0);
+    unsafe {
+        var cursor = align8(std.mem.raw_addr(std.mem.raw(&mut buf)));
+        const xptr = std.mem.raw_ptr_from_addr(usize, cursor);
+        cursor = align8(cursor + 16 * 8);
+        const sptr = std.mem.raw_ptr_from_addr(usize, cursor);
+        cursor = align8(cursor + 256 * 8);
+        const cptr = std.mem.raw_ptr_from_addr(usize, cursor);
+        cursor = align8(cursor + 256 * 8);
+        const lptr = std.mem.raw_ptr_from_addr(usize, cursor);
+        cursor = align8(cursor + 4 * 8);
+        const imptr = std.mem.raw_ptr_from_addr(Import, cursor);
+        cursor = align8(cursor + 128);
+        const iptr = std.mem.raw_ptr_from_addr(Instr, cursor);
+
+        std.mem.raw_ptr_write(xptr, make_small_int(20));
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(lptr, 1), 0);
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(lptr, 2), 1);
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(lptr, 3), 4);
+
+        // imports[0] = '-', imports[1] = '+'
+        std.mem.raw_ptr_write(imptr, new Import { mod_atom: 1, func_atom: 11, arity: 2 });
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(imptr, 1), new Import { mod_atom: 1, func_atom: 10, arity: 2 });
+
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(iptr, 0), make_instr1(1, op_label(1)));
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(iptr, 1), make_instr1(1, op_label(2)));
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(iptr, 2), make_instr3(39, op_label(3), op_x(0), op_i(2)));
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(iptr, 3), make_instr0(19));
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(iptr, 4), make_instr1(1, op_label(3)));
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(iptr, 5), make_instr1(153, op_u(1)));
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(iptr, 6), make_instr6(125, op_label(0), op_u(1), op_u(0), op_x(0), op_i(1), op_x(1)));
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(iptr, 7), make_instr2(12, op_u(1), op_u(2)));
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(iptr, 8), make_instr2(64, op_x(0), op_y(0)));
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(iptr, 9), make_instr2(64, op_x(1), op_x(0)));
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(iptr, 10), make_instr2(4, op_u(1), op_label(2)));
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(iptr, 11), make_instr6(125, op_label(0), op_u(1), op_u(0), op_y(0), op_i(2), op_x(1)));
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(iptr, 12), make_instr2(64, op_x(0), op_y(0)));
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(iptr, 13), make_instr2(64, op_x(1), op_x(0)));
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(iptr, 14), make_instr2(4, op_u(1), op_label(2)));
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(iptr, 15), make_instr6(125, op_label(0), op_u(1), op_u(1), op_y(0), op_x(0), op_x(0)));
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(iptr, 16), make_instr1(18, op_u(1)));
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(iptr, 17), make_instr0(19));
+
+        cursor = align8(cursor + 18 * 128);
+        const vm_ptr = std.mem.raw_ptr_from_addr(VmState, cursor);
+        std.mem.raw_ptr_write(vm_ptr, new VmState {
+            xregs: xptr,
+            stack: sptr,
+            sp: 0,
+            cp_stack: cptr,
+            cp_sp: 0,
+            pc: 1,
+            halted: 0,
+            err: 0,
+            result: IMMED_NIL,
+            instrs: iptr,
+            instr_len: 18,
+            label_to_pc: lptr,
+            label_len: 4,
+            imports: imptr,
+            import_len: 2,
+            atom_add: 10,
+            atom_sub: 11,
+            atom_mul: 12,
+            atom_div: 13,
+            atom_rem: 14,
+            steps: 0,
+        });
+        const rc = run(vm_ptr);
+        const vm = std.mem.raw_ptr_read(vm_ptr);
+        if rc != 0 || vm.halted != 1 || !is_small_int(vm.result) || as_small_int(vm.result) != 6765 {
+            std.mem.release(move buf);
+            std.mem.end(move allocator);
+            return Result.Err(1);
+        }
+        if vm.sp != 0 || vm.cp_sp != 0 {
+            std.mem.release(move buf);
+            std.mem.end(move allocator);
+            return Result.Err(2);
+        }
+    }
+    std.mem.release(move buf);
+    std.mem.end(move allocator);
+    return Result.Ok;
+}
+
+test "tail calls guards and comparisons" {
+    // Iterative sum(N, Acc) using call_only + is_eq_exact + is_ge + bif2
+    var arena: [u8; 8192] = [0; 8192];
+    var allocator = std.mem.fixed(&mut arena);
+    var buf = std.mem.allocate_or_panic(&mut allocator, 7168, 0);
+    unsafe {
+        var cursor = align8(std.mem.raw_addr(std.mem.raw(&mut buf)));
+        const xptr = std.mem.raw_ptr_from_addr(usize, cursor);
+        cursor = align8(cursor + 16 * 8);
+        const sptr = std.mem.raw_ptr_from_addr(usize, cursor);
+        cursor = align8(cursor + 64 * 8);
+        const cptr = std.mem.raw_ptr_from_addr(usize, cursor);
+        cursor = align8(cursor + 64 * 8);
+        const lptr = std.mem.raw_ptr_from_addr(usize, cursor);
+        cursor = align8(cursor + 4 * 8);
+        const imptr = std.mem.raw_ptr_from_addr(Import, cursor);
+        cursor = align8(cursor + 128);
+        const iptr = std.mem.raw_ptr_from_addr(Instr, cursor);
+
+        std.mem.raw_ptr_write(xptr, make_small_int(10));
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(xptr, 1), make_small_int(0));
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(lptr, 1), 0);
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(lptr, 2), 4);
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(lptr, 3), 8);
+
+        std.mem.raw_ptr_write(imptr, new Import { mod_atom: 1, func_atom: 11, arity: 2 });
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(imptr, 1), new Import { mod_atom: 1, func_atom: 10, arity: 2 });
+
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(iptr, 0), make_instr1(1, op_label(1)));
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(iptr, 1), make_instr3(43, op_label(2), op_x(0), op_i(0)));
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(iptr, 2), make_instr2(64, op_x(1), op_x(0)));
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(iptr, 3), make_instr0(19));
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(iptr, 4), make_instr1(1, op_label(2)));
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(iptr, 5), make_instr3(40, op_label(3), op_x(0), op_i(1)));
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(iptr, 6), make_instr5(11, op_label(0), op_u(1), op_x(1), op_x(0), op_x(1)));
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(iptr, 7), make_instr5(11, op_label(0), op_u(0), op_x(0), op_i(1), op_x(0)));
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(iptr, 8), make_instr2(6, op_u(2), op_label(1)));
+        std.mem.raw_ptr_write(std.mem.raw_ptr_offset(iptr, 9), make_instr0(3));
+
+        cursor = align8(cursor + 10 * 128);
+        const vm_ptr = std.mem.raw_ptr_from_addr(VmState, cursor);
+        std.mem.raw_ptr_write(vm_ptr, new VmState {
+            xregs: xptr,
+            stack: sptr,
+            sp: 0,
+            cp_stack: cptr,
+            cp_sp: 0,
+            pc: 0,
+            halted: 0,
+            err: 0,
+            result: IMMED_NIL,
+            instrs: iptr,
+            instr_len: 10,
+            label_to_pc: lptr,
+            label_len: 4,
+            imports: imptr,
+            import_len: 2,
+            atom_add: 10,
+            atom_sub: 11,
+            atom_mul: 12,
+            atom_div: 13,
+            atom_rem: 14,
+            steps: 0,
+        });
+        const rc = run(vm_ptr);
+        const vm = std.mem.raw_ptr_read(vm_ptr);
+        if rc != 0 || vm.halted != 1 || as_small_int(vm.result) != 55 {
+            std.mem.release(move buf);
+            std.mem.end(move allocator);
+            return Result.Err(1);
+        }
+    }
+    std.mem.release(move buf);
+    std.mem.end(move allocator);
+    return Result.Ok;
+}

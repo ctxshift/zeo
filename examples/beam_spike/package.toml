@@ -1,0 +1,10 @@
+manifest-version = 1
+
+[package]
+name = "beam-spike"
+version = "0.1.0"
+source-root = "src"
+
+[targets.app]
+kind = "executable"
+root-module = "app"
