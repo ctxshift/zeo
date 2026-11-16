@@ -269,6 +269,34 @@ impl Checker<'_> {
                     self.collect_expression_reads(arg, through, protect, reads);
                 }
             }
+            ExpressionKind::If {
+                condition, yes, no, ..
+            } => {
+                self.collect_expression_reads(condition, through, false, reads);
+                self.collect_statement_reads(&yes.statements, through, reads);
+                self.collect_statement_reads(&yes.cleanup, through, reads);
+                if let Some(tail) = &yes.tail {
+                    self.collect_expression_reads(tail, through, protect, reads);
+                }
+                self.collect_statement_reads(&no.statements, through, reads);
+                self.collect_statement_reads(&no.cleanup, through, reads);
+                if let Some(tail) = &no.tail {
+                    self.collect_expression_reads(tail, through, protect, reads);
+                }
+            }
+            ExpressionKind::Match { value, arms, .. } => {
+                self.collect_expression_reads(value, through, false, reads);
+                for arm in arms {
+                    if let Some(guard) = &arm.guard {
+                        self.collect_expression_reads(guard, through, false, reads);
+                    }
+                    self.collect_statement_reads(&arm.body, through, reads);
+                    self.collect_statement_reads(&arm.cleanup, through, reads);
+                    if let Some(tail) = &arm.tail {
+                        self.collect_expression_reads(tail, through, protect, reads);
+                    }
+                }
+            }
             ExpressionKind::Static(_)
             | ExpressionKind::Yield
             | ExpressionKind::FunctionPointer(_)
@@ -278,6 +306,48 @@ impl Checker<'_> {
             | ExpressionKind::String(_)
             | ExpressionKind::Void
             | ExpressionKind::Local(_) => {}
+        }
+    }
+
+    fn collect_statement_reads(
+        &self,
+        statements: &[Statement],
+        through: Option<&Loan>,
+        reads: &mut Vec<TargetRead>,
+    ) {
+        for statement in statements {
+            match statement {
+                Statement::Local(_, value) | Statement::Expression(value) => {
+                    self.collect_expression_reads(value, through, false, reads);
+                }
+                Statement::Return { value, .. } => {
+                    if let Some(value) = value {
+                        self.collect_expression_reads(value, through, false, reads);
+                    }
+                }
+                Statement::If(condition, yes, no) => {
+                    self.collect_expression_reads(condition, through, false, reads);
+                    self.collect_statement_reads(yes, through, reads);
+                    self.collect_statement_reads(no, through, reads);
+                }
+                Statement::While {
+                    condition, body, ..
+                } => {
+                    self.collect_expression_reads(condition, through, false, reads);
+                    self.collect_statement_reads(body, through, reads);
+                }
+                Statement::Block(body) => self.collect_statement_reads(body, through, reads),
+                Statement::Match { value, arms, .. } => {
+                    self.collect_expression_reads(value, through, false, reads);
+                    for arm in arms {
+                        if let Some(guard) = &arm.guard {
+                            self.collect_expression_reads(guard, through, false, reads);
+                        }
+                        self.collect_statement_reads(&arm.body, through, reads);
+                    }
+                }
+                Statement::Uninitialized(_, _) | Statement::Break(_) | Statement::Continue(_) => {}
+            }
         }
     }
 

@@ -237,6 +237,34 @@ impl Evaluator<'_> {
                 }
             }
             E::Variant(_, Some(inner)) => self.rewrite(inner)?,
+            E::If {
+                condition, yes, no, ..
+            } => {
+                self.rewrite(condition)?;
+                self.rewrite_statements(&mut yes.statements)?;
+                if let Some(tail) = &mut yes.tail {
+                    self.rewrite(tail)?;
+                }
+                self.rewrite_statements(&mut yes.cleanup)?;
+                self.rewrite_statements(&mut no.statements)?;
+                if let Some(tail) = &mut no.tail {
+                    self.rewrite(tail)?;
+                }
+                self.rewrite_statements(&mut no.cleanup)?;
+            }
+            E::Match { value, arms, .. } => {
+                self.rewrite(value)?;
+                for arm in arms {
+                    if let Some(guard) = &mut arm.guard {
+                        self.rewrite(guard)?;
+                    }
+                    self.rewrite_statements(&mut arm.body)?;
+                    if let Some(tail) = &mut arm.tail {
+                        self.rewrite(tail)?;
+                    }
+                    self.rewrite_statements(&mut arm.cleanup)?;
+                }
+            }
             E::Try(inner, _, cleanup, _) => {
                 self.rewrite(inner)?;
                 self.rewrite_statements(cleanup)?;

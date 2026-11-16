@@ -114,7 +114,7 @@ struct Checker<'a> {
     pinned_bindings: std::collections::BTreeSet<usize>,
     temporary_loans: Vec<borrow::Loan>,
     protected_loans: Vec<borrow::Loan>,
-    cleanups: Vec<Vec<cleanup::Deferred<'a>>>,
+    cleanups: Vec<Vec<cleanup::Deferred>>,
     in_deferred: bool,
     validating_deferred: bool,
     deferred_binding_start: Option<usize>,

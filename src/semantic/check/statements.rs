@@ -4,7 +4,7 @@ use super::*;
 impl<'a> Checker<'a> {
     pub(super) fn block(
         &mut self,
-        statements: &'a [syntax::Statement],
+        statements: &[syntax::Statement],
     ) -> Result<(Vec<Statement>, bool)> {
         // Continuation names refer to the enclosing scope, even if this block
         // shadows them. Preserve those binding identities through the block.
@@ -38,17 +38,98 @@ impl<'a> Checker<'a> {
         Ok((body, exits))
     }
 
+    pub(super) fn block_expr(
+        &mut self,
+        block: &syntax::Block,
+        expected: Option<Type>,
+    ) -> Result<(ExprBlock, bool)> {
+        let pinned = self.pinned_bindings.clone();
+        let shadowed = block
+            .statements
+            .iter()
+            .filter_map(|statement| {
+                if let S::Local { name, .. } = statement {
+                    Some(name.text.clone())
+                } else {
+                    None
+                }
+            })
+            .filter(|name| self.live_names.contains(name))
+            .collect();
+        self.pinned_bindings
+            .extend(self.bindings_for_names(&shadowed));
+        self.scopes.push(HashMap::new());
+        let result = self.statements_with_tail(&block.statements, block.tail.as_deref(), expected);
+        let popped: Vec<_> = self.scopes.pop().unwrap().into_values().collect();
+        for binding in &popped {
+            self.borrowed.remove(&binding.id);
+            self.constant_values.remove(&binding.id);
+            self.binding_lifetimes.remove(&binding.id);
+        }
+        self.pinned_bindings = pinned;
+        let (expr_block, exits) = result?;
+        if !exits {
+            self.check_scope_escape(&popped)?;
+            if let Some(tail) = &expr_block.tail {
+                self.check_expr_scope_escape(
+                    tail,
+                    &popped,
+                    block.tail.as_ref().map_or(0, |t| t.token.offset),
+                )?;
+            }
+        }
+        Ok((expr_block, exits))
+    }
+
+    pub(super) fn check_expr_scope_escape(
+        &self,
+        expr: &Expression,
+        popped: &[Binding],
+        offset: usize,
+    ) -> Result<()> {
+        if popped.is_empty() {
+            return Ok(());
+        }
+        let popped_ids: std::collections::BTreeSet<usize> = popped.iter().map(|b| b.id).collect();
+        if let Some(loan) = self.reference_origin(expr)
+            && loan.origins.iter().any(
+                |origin| matches!(origin.root, borrow::Root::Local(id) if popped_ids.contains(&id)),
+            )
+        {
+            return Err(Diagnostic::new(
+                offset,
+                "borrow cannot outlive its referent scope",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn statements(
         &mut self,
-        statements: &'a [syntax::Statement],
+        statements: &[syntax::Statement],
     ) -> Result<(Vec<Statement>, bool)> {
+        let (mut expr_block, exits) = self.statements_with_tail(statements, None, None)?;
+        expr_block.statements.extend(expr_block.cleanup);
+        Ok((expr_block.statements, exits))
+    }
+
+    pub(super) fn statements_with_tail(
+        &mut self,
+        statements: &[syntax::Statement],
+        tail: Option<&syntax::Expression>,
+        expected: Option<Type>,
+    ) -> Result<(ExprBlock, bool)> {
         self.cleanups.push(Vec::new());
         let mut checked = Vec::new();
         let mut returns = false;
         let mut exit_state = None;
         let continuation = self.live_names.clone();
         let loop_frames: Vec<_> = self.loops.iter().map(|frame| frame.live.clone()).collect();
-        let boundaries = liveness::boundaries(statements, &continuation, &loop_frames);
+        let mut after_statements = continuation.clone();
+        if let Some(tail) = tail {
+            liveness::expression_with_loops(tail, &mut after_statements, &loop_frames);
+        }
+        let boundaries = liveness::boundaries(statements, &after_statements, &loop_frames);
         for (index, statement) in statements.iter().enumerate() {
             self.live_names = boundaries[index + 1].clone();
             self.activate_borrows(&boundaries[index]);
@@ -75,7 +156,15 @@ impl<'a> Checker<'a> {
                     Statement::Block(body)
                 }
                 S::Defer { token, error_only, body } => {
-                    if *error_only && self.types.result_parts(self.result).is_none() { return Err(Diagnostic::new(token.offset, "errdefer requires a function returning Result")); }
+                    if *error_only
+                        && self.types.result_parts(self.result).is_none()
+                        && self.types.option_parts(self.result).is_none()
+                    {
+                        return Err(Diagnostic::new(
+                            token.offset,
+                            "errdefer requires a function returning Result or Option",
+                        ));
+                    }
                     self.register_cleanup(body, *error_only)?;
                     continue;
                 }
@@ -340,173 +429,27 @@ impl<'a> Checker<'a> {
                     Statement::Block(body)
                 }
                 S::Match { dispatch, value, arms } => {
-                    let match_bindings = self.active_bindings.clone();
-                    let checked = self.expression(value)?;
-                    self.pending_values.clear();
-                    self.temporary_loans.clear();
-                    if *dispatch && arms.iter().any(|arm| arm.guard.is_some()) {
-                        return Err(Diagnostic::new(value.token.offset, "dispatch match arms cannot have guards"));
-                    }
-                    if let Type::Integer(int) = checked.ty {
-                        if *dispatch && int.bits > 64 {
-                            return Err(Diagnostic::new(value.token.offset, "dispatch match requires an enum or integer type up to 64 bits"));
-                        }
-                        let before = self.flow.clone();
-                        let before_borrowed = self.borrowed.clone();
-                        let mut after: Option<flow::State> = None;
-                        let mut after_borrowed: Vec<HashMap<usize, borrow::Loan>> = Vec::new();
-                        let mut seen = std::collections::BTreeSet::new();
-                        let mut wildcard_covered = false;
-                        let mut result = Vec::new();
-                        let loop_frames: Vec<_> = self.loops.iter().map(|frame| frame.live.clone()).collect();
-                        for arm in arms {
-                            if wildcard_covered {
-                                return Err(Diagnostic::new(arm.name.offset, "unreachable match arm"));
-                            }
-                            let literal = if let Some(negative) = arm.integer {
-                                let raw = if negative {
-                                    format!("-{}", arm.name.text)
-                                } else {
-                                    arm.name.text.clone()
-                                };
-                                let canonical = places::integer(&raw, arm.name.offset, int)
-                                    .map_err(|e| e.end(arm.name.end))?;
-                                if !seen.insert(canonical.clone()) {
-                                    return Err(Diagnostic::new(arm.name.offset, "unreachable match arm"));
-                                }
-                                Some(canonical)
-                            } else if arm.name.text == "_" {
-                                if !matches!(arm.bindings, syntax::PatternBindings::Unit) {
-                                    return Err(Diagnostic::new(arm.name.offset, "wildcard pattern cannot have bindings"));
-                                }
-                                None
-                            } else {
-                                return Err(Diagnostic::new(arm.name.offset, "expected integer literal or '_' in integer match"));
-                            };
-                            let pinned = self.pinned_bindings.clone();
-                            self.pinned_bindings.extend(self.bindings_for_names(&self.live_names));
-                            self.flow = before.clone();
-                            self.borrowed = before_borrowed.clone();
-                            self.scopes.push(HashMap::new());
-                            let mut entry = liveness::boundaries(&arm.body, &self.live_names, &loop_frames).remove(0);
-                            if let Some(guard) = &arm.guard { liveness::expression(guard, &mut entry); }
-                            self.activate_borrows(&entry);
-                            self.active_bindings.extend(match_bindings.iter().copied());
-                            let guard = arm.guard.as_ref().map(|g| self.condition(g)).transpose()?;
-                            if *dispatch { self.dispatch_depth += 1; }
-                            let body_result = self.statements(&arm.body);
-                            if *dispatch { self.dispatch_depth -= 1; }
-                            let (body, exits) = body_result?;
-                            let popped: Vec<_> = self.scopes.pop().unwrap().into_values().collect();
-                            for binding in &popped {
-                                self.borrowed.remove(&binding.id);
-                                self.constant_values.remove(&binding.id);
-                                self.binding_lifetimes.remove(&binding.id);
-                            }
-                            self.pinned_bindings = pinned;
-                            if !exits {
-                                self.check_scope_escape(&popped)?;
-                                after = Some(after.map_or_else(|| self.flow.clone(), |state| state.merge(&self.flow)));
-                                after_borrowed.push(self.borrowed.clone());
-                            }
-                            if guard.is_none() && literal.is_none() {
-                                wildcard_covered = true;
-                            }
-                            result.push(Arm { tag: None, literal, bindings: Vec::new(), guard, body });
-                        }
-                        if !wildcard_covered {
-                            return Err(Diagnostic::new(value.token.offset, "non-exhaustive integer match: add an unguarded '_' fallback").end(value.token.end));
-                        }
-                        exits = after.is_none();
-                        self.flow = after.unwrap_or(before);
-                        if !after_borrowed.is_empty() {
-                            self.merge_borrowed(after_borrowed);
-                        } else {
-                            self.borrowed = before_borrowed;
-                        }
-                        Statement::Match { dispatch: *dispatch, value: checked, arms: result }
-                    } else {
-                        if self.types.owns_resources(checked.ty) && arms.iter().any(|arm| arm.guard.is_some() || arm.name.text == "_") {
-                            return Err(Diagnostic::new(value.token.offset, "owning match must handle every variant without guards or discarding fallback"));
-                        }
-                        let variants = self.types.variants(checked.ty, &value.token)?.len();
-                        let before = self.flow.clone();
-                        let before_borrowed = self.borrowed.clone();
-                        let mut after: Option<flow::State> = None;
-                        let mut after_borrowed: Vec<HashMap<usize, borrow::Loan>> = Vec::new();
-                        let mut covered = vec![false; variants];
-                        let mut result = Vec::new();
-                        let loop_frames: Vec<_> = self.loops.iter().map(|frame| frame.live.clone()).collect();
-                        for arm in arms {
-                            if arm.integer.is_some() {
-                                return Err(Diagnostic::new(arm.name.offset, "expected a variant of the matched type"));
-                            }
-                            let pinned = self.pinned_bindings.clone();
-                            self.pinned_bindings.extend(self.bindings_for_names(&self.live_names));
-                            self.flow = before.clone();
-                            self.borrowed = before_borrowed.clone();
-                            self.scopes.push(HashMap::new());
-                            self.complete_expression(&syntax::Expression {
-                                token: arm.name.clone(),
-                                kind: E::Name,
-                            });
-                            let (tag, payload) = if arm.name.text == "_" { (None, None) }
-                            else {
-                                let (ty, tag, variant) = self.types.variant(self.project, self.file, &arm.name, Some(checked.ty))?
-                                    .ok_or_else(|| Diagnostic::new(arm.name.offset, "expected a variant of the matched type"))?;
-                                self.require(ty, checked.ty, arm.name.offset..arm.name.end)?;
-                                (Some(tag), variant.payload)
-                            };
-                            if tag.is_some_and(|tag| covered[tag]) || covered.iter().all(|c| *c) { return Err(Diagnostic::new(arm.name.offset, "unreachable match arm")); }
-                            let bindings = self.pattern_bindings(arm, payload)?;
-                            if let Some(loan) = self.reference_origin(&checked) {
-                                for (id, _, ty) in &bindings {
-                                    if self.types.carries_borrow(*ty) { self.borrowed.insert(*id, loan.clone()); }
-                                }
-                            }
-                            let mut entry = liveness::boundaries(&arm.body, &self.live_names, &loop_frames).remove(0);
-                            if let Some(guard) = &arm.guard { liveness::expression(guard, &mut entry); }
-                            self.activate_borrows(&entry);
-                            // A false guard can proceed to another arm whose
-                            // borrows must also survive the guard's effects.
-                            self.active_bindings.extend(match_bindings.iter().copied());
-                            let guard = arm.guard.as_ref().map(|g| self.condition(g)).transpose()?;
-                            if *dispatch { self.dispatch_depth += 1; }
-                            let body_result = self.statements(&arm.body);
-                            if *dispatch { self.dispatch_depth -= 1; }
-                            let (body, exits) = body_result?;
-                            let popped: Vec<_> = self.scopes.pop().unwrap().into_values().collect();
-                            for binding in &popped {
-                                self.borrowed.remove(&binding.id);
-                                self.constant_values.remove(&binding.id);
-                                self.binding_lifetimes.remove(&binding.id);
-                            }
-                            self.pinned_bindings = pinned;
-                            if !exits {
-                                self.check_scope_escape(&popped)?;
-                                after = Some(after.map_or_else(|| self.flow.clone(), |state| state.merge(&self.flow)));
-                                after_borrowed.push(self.borrowed.clone());
-                            }
-                            if guard.is_none() {
-                                if let Some(tag) = tag { covered[tag] = true; } else { covered.fill(true); }
-                            }
-                            result.push(Arm { tag, literal: None, bindings, guard, body });
-                        }
-                        if covered.iter().any(|c| !c) { return Err(Diagnostic::new(value.token.offset, "non-exhaustive match: cover every variant or add an unguarded fallback").end(value.token.end)); }
-                        exits = after.is_none();
-                        self.flow = after.unwrap_or(before);
-                        if !after_borrowed.is_empty() {
-                            self.merge_borrowed(after_borrowed);
-                        } else {
-                            self.borrowed = before_borrowed;
-                        }
-                        Statement::Match { dispatch: *dispatch, value: checked, arms: result }
+                    let (checked, result, _, match_exits) =
+                        self.check_match(*dispatch, value, arms, None, true)?;
+                    exits = match_exits;
+                    Statement::Match {
+                        dispatch: *dispatch,
+                        value: checked,
+                        arms: result,
                     }
                 }
                 S::Expression(value) => {
                     let checked = self.expression(value)?;
-                    if self.types.owns_resources(checked.ty) { return Err(Diagnostic::new(value.token.offset, "expression leaves an unreleased resource owner")); }
-                    if self.types.contains_result(checked.ty) { return Err(Diagnostic::new(value.token.offset, "Result must be handled, propagated, or explicitly discarded with _ = value")); }
+                    if matches!(
+                        checked.kind,
+                        ExpressionKind::If { diverges: true, .. }
+                            | ExpressionKind::Match { diverges: true, .. }
+                    ) {
+                        exits = true;
+                    } else {
+                        if self.types.owns_resources(checked.ty) { return Err(Diagnostic::new(value.token.offset, "expression leaves an unreleased resource owner")); }
+                        if self.types.contains_result(checked.ty) { return Err(Diagnostic::new(value.token.offset, "Result must be handled, propagated, or explicitly discarded with _ = value")); }
+                    }
                     Statement::Expression(checked)
                 }
             });
@@ -525,6 +468,24 @@ impl<'a> Checker<'a> {
             }
             returns |= exits;
         }
+        let mut checked_tail = None;
+        if let Some(tail) = tail {
+            self.live_names = continuation.clone();
+            self.activate_borrows(&after_statements);
+            let checked = self.expression_with(tail, expected)?;
+            self.temporary_loans.clear();
+            if !returns {
+                if matches!(
+                    checked.kind,
+                    ExpressionKind::If { diverges: true, .. }
+                        | ExpressionKind::Match { diverges: true, .. }
+                ) {
+                    exit_state = Some(self.flow.clone());
+                    returns = true;
+                }
+                checked_tail = Some(Box::new(checked));
+            }
+        }
         // Unreachable syntax is still checked, but cannot establish facts on a
         // reachable exit (in particular, after break or continue).
         if let Some(state) = exit_state {
@@ -532,8 +493,382 @@ impl<'a> Checker<'a> {
         }
         self.live_names = continuation;
         self.activate_borrows(&self.live_names.clone());
-        checked.extend(self.finish_cleanup(returns)?);
-        Ok((checked, returns))
+        let cleanup = self.finish_cleanup(returns)?;
+        Ok((
+            ExprBlock {
+                statements: checked,
+                tail: checked_tail,
+                cleanup,
+            },
+            returns,
+        ))
+    }
+
+    pub(super) fn check_match(
+        &mut self,
+        dispatch: bool,
+        value: &syntax::Expression,
+        arms: &[syntax::Arm],
+        expected: Option<Type>,
+        statement_mode: bool,
+    ) -> Result<(Expression, Vec<Arm>, Option<Type>, bool)> {
+        let match_bindings = self.active_bindings.clone();
+        let checked = self.expression(value)?;
+        self.pending_values.clear();
+        self.temporary_loans.clear();
+        if dispatch && arms.iter().any(|arm| arm.guard.is_some()) {
+            return Err(Diagnostic::new(
+                value.token.offset,
+                "dispatch match arms cannot have guards",
+            ));
+        }
+        let before = self.flow.clone();
+        let before_borrowed = self.borrowed.clone();
+        let mut after: Option<flow::State> = None;
+        let mut after_borrowed: Vec<HashMap<usize, borrow::Loan>> = Vec::new();
+        let mut result_ty: Option<Type> = None;
+        let mut result = Vec::new();
+        let loop_frames: Vec<_> = self.loops.iter().map(|frame| frame.live.clone()).collect();
+
+        if let Type::Integer(int) = checked.ty {
+            if dispatch && int.bits > 64 {
+                return Err(Diagnostic::new(
+                    value.token.offset,
+                    "dispatch match requires an enum or integer type up to 64 bits",
+                ));
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            let mut wildcard_covered = false;
+            for arm in arms {
+                if wildcard_covered {
+                    return Err(Diagnostic::new(arm.name.offset, "unreachable match arm"));
+                }
+                let literal = if let Some(negative) = arm.integer {
+                    let raw = if negative {
+                        format!("-{}", arm.name.text)
+                    } else {
+                        arm.name.text.clone()
+                    };
+                    let canonical = places::integer(&raw, arm.name.offset, int)
+                        .map_err(|e| e.end(arm.name.end))?;
+                    if !seen.insert(canonical.clone()) {
+                        return Err(Diagnostic::new(arm.name.offset, "unreachable match arm"));
+                    }
+                    Some(canonical)
+                } else if arm.name.text == "_" {
+                    if !matches!(arm.bindings, syntax::PatternBindings::Unit) {
+                        return Err(Diagnostic::new(
+                            arm.name.offset,
+                            "wildcard pattern cannot have bindings",
+                        ));
+                    }
+                    None
+                } else {
+                    return Err(Diagnostic::new(
+                        arm.name.offset,
+                        "expected integer literal or '_' in integer match",
+                    ));
+                };
+                let pinned = self.pinned_bindings.clone();
+                self.pinned_bindings
+                    .extend(self.bindings_for_names(&self.live_names));
+                self.flow = before.clone();
+                self.borrowed = before_borrowed.clone();
+                self.scopes.push(HashMap::new());
+                let mut entry = liveness::block_entry(
+                    &arm.body,
+                    arm.tail.as_deref(),
+                    &self.live_names,
+                    &loop_frames,
+                );
+                if let Some(guard) = &arm.guard {
+                    liveness::expression(guard, &mut entry);
+                }
+                self.activate_borrows(&entry);
+                self.active_bindings.extend(match_bindings.iter().copied());
+                let guard = arm.guard.as_ref().map(|g| self.condition(g)).transpose()?;
+                if dispatch {
+                    self.dispatch_depth += 1;
+                }
+                let branch_expected = if statement_mode {
+                    None
+                } else {
+                    expected.or(result_ty)
+                };
+                let body_result =
+                    self.statements_with_tail(&arm.body, arm.tail.as_deref(), branch_expected);
+                if dispatch {
+                    self.dispatch_depth -= 1;
+                }
+                let (mut expr_block, mut arm_exits) = body_result?;
+                if statement_mode && let Some(tail) = expr_block.tail.take() {
+                    if matches!(
+                        tail.kind,
+                        ExpressionKind::If { diverges: true, .. }
+                            | ExpressionKind::Match { diverges: true, .. }
+                    ) {
+                        arm_exits = true;
+                    } else {
+                        let tail_offset = arm
+                            .tail
+                            .as_ref()
+                            .map_or(arm.name.offset, |t| t.token.offset);
+                        if self.types.owns_resources(tail.ty) {
+                            return Err(Diagnostic::new(
+                                tail_offset,
+                                "expression leaves an unreleased resource owner",
+                            ));
+                        }
+                        if self.types.contains_result(tail.ty) {
+                            return Err(Diagnostic::new(
+                                tail_offset,
+                                "Result must be handled, propagated, or explicitly discarded with _ = value",
+                            ));
+                        }
+                    }
+                    expr_block.statements.push(Statement::Expression(*tail));
+                }
+                let (body, tail, cleanup) = if statement_mode {
+                    expr_block.statements.extend(expr_block.cleanup);
+                    (expr_block.statements, None, Vec::new())
+                } else {
+                    (expr_block.statements, expr_block.tail, expr_block.cleanup)
+                };
+                let popped: Vec<_> = self.scopes.pop().unwrap().into_values().collect();
+                for binding in &popped {
+                    self.borrowed.remove(&binding.id);
+                    self.constant_values.remove(&binding.id);
+                    self.binding_lifetimes.remove(&binding.id);
+                }
+                self.pinned_bindings = pinned;
+                if !arm_exits {
+                    self.check_scope_escape(&popped)?;
+                    if let Some(tail) = &tail {
+                        self.check_expr_scope_escape(
+                            tail,
+                            &popped,
+                            arm.tail
+                                .as_ref()
+                                .map_or(arm.name.offset, |t| t.token.offset),
+                        )?;
+                    }
+                    if !statement_mode {
+                        let arm_ty = tail.as_ref().map_or(Type::Void, |t| t.ty);
+                        if let Some(prev_ty) = result_ty {
+                            let span = arm
+                                .tail
+                                .as_ref()
+                                .map_or(arm.name.offset..arm.name.end, |t| t.span());
+                            self.require(arm_ty, prev_ty, span)?;
+                        } else {
+                            result_ty = Some(arm_ty);
+                        }
+                    }
+                    after = Some(after.map_or_else(|| self.flow.clone(), |s| s.merge(&self.flow)));
+                    after_borrowed.push(self.borrowed.clone());
+                }
+                if guard.is_none() && literal.is_none() {
+                    wildcard_covered = true;
+                }
+                result.push(Arm {
+                    tag: None,
+                    literal,
+                    bindings: Vec::new(),
+                    guard,
+                    body,
+                    tail,
+                    cleanup,
+                });
+            }
+            if !wildcard_covered {
+                return Err(Diagnostic::new(
+                    value.token.offset,
+                    "non-exhaustive integer match: add an unguarded '_' fallback",
+                )
+                .end(value.token.end));
+            }
+        } else {
+            if self.types.owns_resources(checked.ty)
+                && arms
+                    .iter()
+                    .any(|arm| arm.guard.is_some() || arm.name.text == "_")
+            {
+                return Err(Diagnostic::new(
+                    value.token.offset,
+                    "owning match must handle every variant without guards or discarding fallback",
+                ));
+            }
+            let variants = self.types.variants(checked.ty, &value.token)?.len();
+            let mut covered = vec![false; variants];
+            for arm in arms {
+                if arm.integer.is_some() {
+                    return Err(Diagnostic::new(
+                        arm.name.offset,
+                        "expected a variant of the matched type",
+                    ));
+                }
+                let pinned = self.pinned_bindings.clone();
+                self.pinned_bindings
+                    .extend(self.bindings_for_names(&self.live_names));
+                self.flow = before.clone();
+                self.borrowed = before_borrowed.clone();
+                self.scopes.push(HashMap::new());
+                self.complete_expression(&syntax::Expression {
+                    token: arm.name.clone(),
+                    kind: E::Name,
+                });
+                let (tag, payload) = if arm.name.text == "_" {
+                    (None, None)
+                } else {
+                    let (ty, tag, variant) = self
+                        .types
+                        .variant(self.project, self.file, &arm.name, Some(checked.ty))?
+                        .ok_or_else(|| {
+                            Diagnostic::new(
+                                arm.name.offset,
+                                "expected a variant of the matched type",
+                            )
+                        })?;
+                    self.require(ty, checked.ty, arm.name.offset..arm.name.end)?;
+                    (Some(tag), variant.payload)
+                };
+                if tag.is_some_and(|tag| covered[tag]) || covered.iter().all(|c| *c) {
+                    return Err(Diagnostic::new(arm.name.offset, "unreachable match arm"));
+                }
+                let bindings = self.pattern_bindings(arm, payload)?;
+                if let Some(loan) = self.reference_origin(&checked) {
+                    for (id, _, ty) in &bindings {
+                        if self.types.carries_borrow(*ty) {
+                            self.borrowed.insert(*id, loan.clone());
+                        }
+                    }
+                }
+                let mut entry = liveness::block_entry(
+                    &arm.body,
+                    arm.tail.as_deref(),
+                    &self.live_names,
+                    &loop_frames,
+                );
+                if let Some(guard) = &arm.guard {
+                    liveness::expression(guard, &mut entry);
+                }
+                self.activate_borrows(&entry);
+                self.active_bindings.extend(match_bindings.iter().copied());
+                let guard = arm.guard.as_ref().map(|g| self.condition(g)).transpose()?;
+                if dispatch {
+                    self.dispatch_depth += 1;
+                }
+                let branch_expected = if statement_mode {
+                    None
+                } else {
+                    expected.or(result_ty)
+                };
+                let body_result =
+                    self.statements_with_tail(&arm.body, arm.tail.as_deref(), branch_expected);
+                if dispatch {
+                    self.dispatch_depth -= 1;
+                }
+                let (mut expr_block, mut arm_exits) = body_result?;
+                if statement_mode && let Some(tail) = expr_block.tail.take() {
+                    if matches!(
+                        tail.kind,
+                        ExpressionKind::If { diverges: true, .. }
+                            | ExpressionKind::Match { diverges: true, .. }
+                    ) {
+                        arm_exits = true;
+                    } else {
+                        let tail_offset = arm
+                            .tail
+                            .as_ref()
+                            .map_or(arm.name.offset, |t| t.token.offset);
+                        if self.types.owns_resources(tail.ty) {
+                            return Err(Diagnostic::new(
+                                tail_offset,
+                                "expression leaves an unreleased resource owner",
+                            ));
+                        }
+                        if self.types.contains_result(tail.ty) {
+                            return Err(Diagnostic::new(
+                                tail_offset,
+                                "Result must be handled, propagated, or explicitly discarded with _ = value",
+                            ));
+                        }
+                    }
+                    expr_block.statements.push(Statement::Expression(*tail));
+                }
+                let (body, tail, cleanup) = if statement_mode {
+                    expr_block.statements.extend(expr_block.cleanup);
+                    (expr_block.statements, None, Vec::new())
+                } else {
+                    (expr_block.statements, expr_block.tail, expr_block.cleanup)
+                };
+                let popped: Vec<_> = self.scopes.pop().unwrap().into_values().collect();
+                for binding in &popped {
+                    self.borrowed.remove(&binding.id);
+                    self.constant_values.remove(&binding.id);
+                    self.binding_lifetimes.remove(&binding.id);
+                }
+                self.pinned_bindings = pinned;
+                if !arm_exits {
+                    self.check_scope_escape(&popped)?;
+                    if let Some(tail) = &tail {
+                        self.check_expr_scope_escape(
+                            tail,
+                            &popped,
+                            arm.tail
+                                .as_ref()
+                                .map_or(arm.name.offset, |t| t.token.offset),
+                        )?;
+                    }
+                    if !statement_mode {
+                        let arm_ty = tail.as_ref().map_or(Type::Void, |t| t.ty);
+                        if let Some(prev_ty) = result_ty {
+                            let span = arm
+                                .tail
+                                .as_ref()
+                                .map_or(arm.name.offset..arm.name.end, |t| t.span());
+                            self.require(arm_ty, prev_ty, span)?;
+                        } else {
+                            result_ty = Some(arm_ty);
+                        }
+                    }
+                    after = Some(after.map_or_else(|| self.flow.clone(), |s| s.merge(&self.flow)));
+                    after_borrowed.push(self.borrowed.clone());
+                }
+                if guard.is_none() {
+                    if let Some(tag) = tag {
+                        covered[tag] = true;
+                    } else {
+                        covered.fill(true);
+                    }
+                }
+                result.push(Arm {
+                    tag,
+                    literal: None,
+                    bindings,
+                    guard,
+                    body,
+                    tail,
+                    cleanup,
+                });
+            }
+            if covered.iter().any(|c| !c) {
+                return Err(Diagnostic::new(
+                    value.token.offset,
+                    "non-exhaustive match: cover every variant or add an unguarded fallback",
+                )
+                .end(value.token.end));
+            }
+        }
+
+        let diverges = after.is_none();
+        self.flow = after.unwrap_or(before);
+        if !after_borrowed.is_empty() {
+            self.merge_borrowed(after_borrowed);
+        } else {
+            self.borrowed = before_borrowed;
+        }
+        Ok((checked, result, result_ty, diverges))
     }
 
     pub(super) fn require(

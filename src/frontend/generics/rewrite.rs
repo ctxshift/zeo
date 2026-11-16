@@ -239,6 +239,9 @@ impl Expansion {
                             self.expression(file, guard, env)?;
                         }
                         self.statements(file, &mut arm.body, env)?;
+                        if let Some(tail) = &mut arm.tail {
+                            self.expression(file, tail, env)?;
+                        }
                     }
                 }
                 S::Break(_, _) | S::Continue(_, _) => {}
@@ -400,6 +403,46 @@ impl Expansion {
                         }),
                         Vec::new(),
                     );
+                }
+            }
+            E::If { condition, yes, no } => {
+                self.expression(file, condition, env)?;
+                self.statements(file, &mut yes.statements, env)?;
+                if let Some(tail) = &mut yes.tail {
+                    self.expression(file, tail, env)?;
+                }
+                self.statements(file, &mut no.statements, env)?;
+                if let Some(tail) = &mut no.tail {
+                    self.expression(file, tail, env)?;
+                }
+            }
+            E::Match { value, arms } => {
+                self.expression(file, value, env)?;
+                for arm in arms {
+                    let bindings: Vec<_> = match &arm.bindings {
+                        syntax::PatternBindings::Unit => Vec::new(),
+                        syntax::PatternBindings::Tuple(names) => names.iter().collect(),
+                        syntax::PatternBindings::Record(fields) => {
+                            fields.iter().map(|(_, name)| name).collect()
+                        }
+                    };
+                    for name in bindings {
+                        if env.types.contains_key(&name.text)
+                            || env.value_types.contains_key(&name.text)
+                        {
+                            return Err(Diagnostic::new(
+                                name.offset,
+                                "pattern binding cannot shadow a generic parameter",
+                            ));
+                        }
+                    }
+                    if let Some(guard) = &mut arm.guard {
+                        self.expression(file, guard, env)?;
+                    }
+                    self.statements(file, &mut arm.body, env)?;
+                    if let Some(tail) = &mut arm.tail {
+                        self.expression(file, tail, env)?;
+                    }
                 }
             }
             E::Literal | E::Void => {}

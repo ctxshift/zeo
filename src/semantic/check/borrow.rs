@@ -209,6 +209,28 @@ impl Checker<'_> {
                     .collect();
                 self.combine_loans(loans, self.types.exclusive_reference(expression.ty))
             }
+            ExpressionKind::If { yes, no, .. } => {
+                let mut loans = Vec::new();
+                if let Some(tail) = &yes.tail
+                    && let Some(loan) = self.reference_origin(tail)
+                {
+                    loans.push(loan);
+                }
+                if let Some(tail) = &no.tail
+                    && let Some(loan) = self.reference_origin(tail)
+                {
+                    loans.push(loan);
+                }
+                self.combine_loans(loans, self.types.exclusive_reference(expression.ty))
+            }
+            ExpressionKind::Match { arms, .. } => {
+                let loans = arms
+                    .iter()
+                    .filter_map(|arm| arm.tail.as_deref())
+                    .filter_map(|tail| self.reference_origin(tail))
+                    .collect();
+                self.combine_loans(loans, self.types.exclusive_reference(expression.ty))
+            }
             ExpressionKind::Deref(inner)
             | ExpressionKind::Try(inner, _, _, _)
             | ExpressionKind::Field(inner, _)

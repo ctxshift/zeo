@@ -129,22 +129,38 @@ impl Checker<'_> {
                         "deferred code must handle errors locally; try cannot propagate",
                     ));
                 }
-                let (_, expected_error) =
-                    self.types.result_parts(self.result).ok_or_else(|| {
-                        Diagnostic::new(offset, "try requires a function returning Result")
-                    })?;
-                let inner_expected = expected
-                    .map(|ty| self.types.result(ty, expected_error, &value.token))
-                    .transpose()?;
-                let inner = self.expression_with(inner, inner_expected)?;
-                let (ty, error) = self
-                    .types
-                    .result_parts(inner.ty)
-                    .ok_or_else(|| Diagnostic::new(offset, "try requires a Result value"))?;
-                self.require(error, expected_error, value.span())?;
-                // The tried Result is handled by this branch. Earlier operands
-                // remain live until their enclosing call/construction executes.
-                self.pending_values.pop();
+                let (inner, ty) =
+                    if let Some((_, expected_error)) = self.types.result_parts(self.result) {
+                        let inner_expected = expected
+                            .map(|ty| self.types.result(ty, expected_error, &value.token))
+                            .transpose()?;
+                        let inner = self.expression_with(inner, inner_expected)?;
+                        let (ty, error) = self.types.result_parts(inner.ty).ok_or_else(|| {
+                            Diagnostic::new(offset, "try requires a Result value")
+                        })?;
+                        self.require(error, expected_error, value.span())?;
+                        (inner, ty)
+                    } else if self.types.option_parts(self.result).is_some() {
+                        let inner_expected = expected
+                            .map(|ty| self.types.optional(ty, &value.token))
+                            .transpose()?;
+                        let inner = self.expression_with(inner, inner_expected)?;
+                        let ty = self.types.option_parts(inner.ty).ok_or_else(|| {
+                            Diagnostic::new(offset, "try requires an Option value")
+                        })?;
+                        (inner, ty)
+                    } else {
+                        return Err(Diagnostic::new(
+                            offset,
+                            "try requires a function returning Result or Option",
+                        ));
+                    };
+                // The tried Result/Option is handled by this branch. Earlier
+                // operands remain live until their enclosing call/construction
+                // executes.
+                if self.types.contains_result(inner.ty) || self.types.owns_resources(inner.ty) {
+                    self.pending_values.pop();
+                }
                 if let Some((ty, offset)) = self.pending_values.first() {
                     return Err(Diagnostic::new(
                         *offset,
@@ -158,7 +174,7 @@ impl Checker<'_> {
                 let state = self.flow.clone();
                 let borrowed = self.borrowed.clone();
                 // Propagation abandons reference temporaries from the current
-                // expression; the successful payload does not exist on Err.
+                // expression; the successful payload does not exist on Err/None.
                 let temporary_loans = std::mem::take(&mut self.temporary_loans);
                 let protected_loans = std::mem::take(&mut self.protected_loans);
                 let cleanup = self.exit_cleanup(0, true)?;
@@ -395,6 +411,73 @@ impl Checker<'_> {
                     )
                 }
             },
+            E::If { condition, yes, no } => {
+                let condition = self.condition(condition)?;
+                let before = self.flow.clone();
+                let before_borrowed = self.borrowed.clone();
+                let (yes_ir, yes_exits) = self.block_expr(yes, expected)?;
+                let after_yes = self.flow.clone();
+                let after_yes_borrowed = self.borrowed.clone();
+                self.flow = before;
+                self.borrowed = before_borrowed.clone();
+                let no_expected = expected.or_else(|| {
+                    (!yes_exits).then(|| yes_ir.tail.as_ref().map_or(Type::Void, |t| t.ty))
+                });
+                let (no_ir, no_exits) = self.block_expr(no, no_expected)?;
+                self.flow = match (yes_exits, no_exits) {
+                    (true, false) => self.flow.clone(),
+                    (false, true) => after_yes,
+                    _ => after_yes.merge(&self.flow),
+                };
+                match (yes_exits, no_exits) {
+                    (true, false) => {}
+                    (false, true) => self.borrowed = after_yes_borrowed,
+                    (false, false) => {
+                        let after_no_borrowed = std::mem::take(&mut self.borrowed);
+                        self.merge_borrowed(vec![after_yes_borrowed, after_no_borrowed]);
+                    }
+                    (true, true) => self.borrowed = before_borrowed,
+                }
+                let diverges = yes_exits && no_exits;
+                let ty = if diverges {
+                    expected.unwrap_or(Type::Void)
+                } else if !yes_exits && !no_exits {
+                    let yes_ty = yes_ir.tail.as_ref().map_or(Type::Void, |t| t.ty);
+                    let no_ty = no_ir.tail.as_ref().map_or(Type::Void, |t| t.ty);
+                    let span = no.tail.as_ref().map_or(value.span(), |t| t.span());
+                    self.require(no_ty, yes_ty, span)?;
+                    yes_ty
+                } else if !yes_exits {
+                    yes_ir.tail.as_ref().map_or(Type::Void, |t| t.ty)
+                } else {
+                    no_ir.tail.as_ref().map_or(Type::Void, |t| t.ty)
+                };
+                (
+                    ty,
+                    ExpressionKind::If {
+                        condition: Box::new(condition),
+                        yes: yes_ir,
+                        no: no_ir,
+                        diverges,
+                    },
+                )
+            }
+            E::Match {
+                value: subject,
+                arms,
+            } => {
+                let (checked, arms, result_ty, diverges) =
+                    self.check_match(false, subject, arms, expected, false)?;
+                let ty = result_ty.unwrap_or_else(|| expected.unwrap_or(Type::Void));
+                (
+                    ty,
+                    ExpressionKind::Match {
+                        value: Box::new(checked),
+                        arms,
+                        diverges,
+                    },
+                )
+            }
             E::Void => (Type::Void, ExpressionKind::Void),
             E::Name => unreachable!("places checked before values"),
             E::Not(inner) => (

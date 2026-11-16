@@ -704,6 +704,34 @@ fn expression(value: &Expression, comptime: bool, visit: &mut impl FnMut(usize, 
         }
         E::Variant(_, Some(value)) => expression(value, comptime, visit),
         E::TestExpect(value, _) => expression(value, comptime, visit),
+        E::If {
+            condition, yes, no, ..
+        } => {
+            expression(condition, comptime, visit);
+            statements(&yes.statements, comptime, visit);
+            if let Some(tail) = &yes.tail {
+                expression(tail, comptime, visit);
+            }
+            statements(&yes.cleanup, comptime, visit);
+            statements(&no.statements, comptime, visit);
+            if let Some(tail) = &no.tail {
+                expression(tail, comptime, visit);
+            }
+            statements(&no.cleanup, comptime, visit);
+        }
+        E::Match { value, arms, .. } => {
+            expression(value, comptime, visit);
+            for arm in arms {
+                if let Some(guard) = &arm.guard {
+                    expression(guard, comptime, visit);
+                }
+                statements(&arm.body, comptime, visit);
+                if let Some(tail) = &arm.tail {
+                    expression(tail, comptime, visit);
+                }
+                statements(&arm.cleanup, comptime, visit);
+            }
+        }
         E::Try(value, _, cleanup, _) => {
             expression(value, comptime, visit);
             statements(cleanup, comptime, visit);

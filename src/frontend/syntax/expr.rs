@@ -1,6 +1,6 @@
 use super::lexer::reserved;
 use super::parser::Parser;
-use super::{Diagnostic, Expression, ExpressionKind, GenericArgument, Result, Token};
+use super::{Block, Diagnostic, Expression, ExpressionKind, GenericArgument, Result, Token};
 
 impl Parser {
     pub(super) fn expression(&mut self, minimum: u8) -> Result<Expression> {
@@ -104,6 +104,8 @@ impl Parser {
                     ),
                 }
             }
+            "if" => self.parse_if_expr(token)?,
+            "match" => self.parse_match_expr(token)?,
             "try" => Expression {
                 token,
                 kind: ExpressionKind::Try(Box::new(self.prefix()?)),
@@ -357,5 +359,42 @@ impl Parser {
             }
         }
         Ok(expression)
+    }
+
+    pub(super) fn parse_if_expr(&mut self, token: Token) -> Result<Expression> {
+        let condition = self.expression(0)?;
+        let yes = self.expr_block()?;
+        self.expect("else")?;
+        let no = if self.at("if") {
+            let else_if_token = self.take();
+            let nested = self.parse_if_expr(else_if_token)?;
+            Block {
+                statements: Vec::new(),
+                tail: Some(Box::new(nested)),
+            }
+        } else {
+            self.expr_block()?
+        };
+        let end = self.tokens[self.index.saturating_sub(1)].end;
+        Ok(Expression {
+            token: Token { end, ..token },
+            kind: ExpressionKind::If {
+                condition: Box::new(condition),
+                yes,
+                no,
+            },
+        })
+    }
+
+    pub(super) fn parse_match_expr(&mut self, token: Token) -> Result<Expression> {
+        let value = self.expression(0)?;
+        let (arms, end) = self.parse_match_arms()?;
+        Ok(Expression {
+            token: Token { end, ..token },
+            kind: ExpressionKind::Match {
+                value: Box::new(value),
+                arms,
+            },
+        })
     }
 }

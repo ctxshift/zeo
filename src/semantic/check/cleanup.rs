@@ -2,8 +2,8 @@
 use super::*;
 
 #[derive(Clone)]
-pub(super) struct Deferred<'a> {
-    body: &'a [syntax::Statement],
+pub(super) struct Deferred {
+    body: Vec<syntax::Statement>,
     scopes: Vec<HashMap<String, Binding>>,
     error_only: bool,
     unsafe_depth: usize,
@@ -107,12 +107,12 @@ impl<'a> Checker<'a> {
 
     pub(super) fn register_cleanup(
         &mut self,
-        body: &'a [syntax::Statement],
+        body: &[syntax::Statement],
         error_only: bool,
     ) -> Result<()> {
         let state = self.flow.clone();
         let mut deferred = Deferred {
-            body,
+            body: body.to_vec(),
             scopes: self.scopes.clone(),
             error_only,
             unsafe_depth: self.unsafe_depth,
@@ -145,7 +145,7 @@ impl<'a> Checker<'a> {
         Ok(())
     }
 
-    fn check_cleanup(&mut self, deferred: &Deferred<'a>) -> Result<Vec<Statement>> {
+    fn check_cleanup(&mut self, deferred: &Deferred) -> Result<Vec<Statement>> {
         let active_bindings: std::collections::BTreeSet<_> = deferred
             .scopes
             .iter()
@@ -168,7 +168,7 @@ impl<'a> Checker<'a> {
         self.in_deferred = true;
         self.loop_boundary = self.loops.len();
         let live_names = std::mem::take(&mut self.live_names);
-        let checked = self.block(deferred.body);
+        let checked = self.block(&deferred.body);
         self.live_names = live_names;
         self.loop_boundary = loop_boundary;
         self.in_deferred = in_deferred;
@@ -264,15 +264,23 @@ impl<'a> Checker<'a> {
         }
         let state = self.flow.clone();
         let borrowed = self.borrowed.clone();
-        let result = value.is_some_and(|v| self.types.result_parts(v.ty).is_some());
-        let known = if result {
+        let error_tag = value.and_then(|v| {
+            if self.types.result_parts(v.ty).is_some() {
+                Some(1usize)
+            } else if self.types.option_parts(v.ty).is_some() {
+                Some(0usize)
+            } else {
+                None
+            }
+        });
+        let known = if let Some(error_tag) = error_tag {
             value.and_then(|v| {
                 let mut v = v;
                 while let ExpressionKind::Reference(inner, _) = &v.kind {
                     v = inner;
                 }
                 if let ExpressionKind::Variant(tag, _) = v.kind {
-                    Some(tag == 1)
+                    Some(tag == error_tag)
                 } else {
                     None
                 }
