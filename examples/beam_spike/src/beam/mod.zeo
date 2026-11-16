@@ -116,15 +116,13 @@ fn decode_compact_term(bytes: Slice, cursor_ref: &mut usize, end: usize, depth: 
             }
             if high == 1 {
                 *cursor_ref = offset + 1;
-                const len_op = try decode_compact_term(bytes, &mut *cursor_ref, end, depth + 1);
+                const len_op = try decode_compact_term(bytes, cursor_ref, end, depth + 1);
                 if len_op.value < 0 {
                     return Result.Err(ERR_INVALID_CODE);
                 }
                 const list_len = std.num.assert_exact(usize, len_op.value);
-                var idx: usize = 0;
-                while idx < list_len {
-                    const _elem = try decode_compact_term(bytes, &mut *cursor_ref, end, depth + 1);
-                    idx = idx + 1;
+                for _idx in 0..list_len {
+                    const _elem = try decode_compact_term(bytes, cursor_ref, end, depth + 1);
                 }
                 return Result.Ok(new Operand { tag: OP_EXT_OTHER, value: std.num.assert_exact(i64, list_len) });
             }
@@ -142,22 +140,20 @@ fn decode_compact_term(bytes: Slice, cursor_ref: &mut usize, end: usize, depth: 
                 }
                 const pair_count = std.num.assert_exact(usize, bytes[offset + 1] >> 4) * 2;
                 *cursor_ref = offset + 2;
-                var idx: usize = 0;
-                while idx < pair_count {
-                    const _item = try decode_compact_term(bytes, &mut *cursor_ref, end, depth + 1);
-                    idx = idx + 1;
+                for _idx in 0..pair_count {
+                    const _item = try decode_compact_term(bytes, cursor_ref, end, depth + 1);
                 }
                 return Result.Ok(new Operand { tag: OP_EXT_OTHER, value: std.num.assert_exact(i64, pair_count / 2) });
             }
             if high == 4 {
                 *cursor_ref = offset + 1;
-                const inner = try decode_compact_term(bytes, &mut *cursor_ref, end, depth + 1);
+                const inner = try decode_compact_term(bytes, cursor_ref, end, depth + 1);
                 return Result.Ok(new Operand { tag: OP_EXT_OTHER, value: inner.value });
             }
             if high == 5 {
                 *cursor_ref = offset + 1;
-                const reg_op = try decode_compact_term(bytes, &mut *cursor_ref, end, depth + 1);
-                const _type_op = try decode_compact_term(bytes, &mut *cursor_ref, end, depth + 1);
+                const reg_op = try decode_compact_term(bytes, cursor_ref, end, depth + 1);
+                const _type_op = try decode_compact_term(bytes, cursor_ref, end, depth + 1);
                 return Result.Ok(reg_op);
             }
             *cursor_ref = offset + 1;
@@ -176,22 +172,15 @@ fn decode_compact_term(bytes: Slice, cursor_ref: &mut usize, end: usize, depth: 
         }
     }
 
-    var out_tag: u8 = OP_U_IMM;
-    if tag == 0 {
-        out_tag = OP_U_IMM;
-    } else if tag == 1 {
-        out_tag = OP_I_INT;
-    } else if tag == 2 {
-        out_tag = OP_ATOM;
-    } else if tag == 3 {
-        out_tag = OP_X_REG;
-    } else if tag == 4 {
-        out_tag = OP_Y_REG;
-    } else if tag == 5 {
-        out_tag = OP_LABEL;
-    } else {
-        out_tag = OP_EXT_OTHER;
-    }
+    const out_tag: u8 = match tag {
+        0 => OP_U_IMM,
+        1 => OP_I_INT,
+        2 => OP_ATOM,
+        3 => OP_X_REG,
+        4 => OP_Y_REG,
+        5 => OP_LABEL,
+        _ => OP_EXT_OTHER,
+    };
 
     if ext == 0 {
         *cursor_ref = offset + 1;
@@ -241,10 +230,8 @@ fn decode_compact_term(bytes: Slice, cursor_ref: &mut usize, end: usize, depth: 
         return Result.Ok(new Operand { tag: OP_EXT_OTHER, value: std.num.assert_exact(i64, num_bytes) });
     }
     var acc: u64 = 0;
-    var i: usize = 0;
-    while i < num_bytes {
+    for i in 0..num_bytes {
         acc = (acc << 8) | std.num.assert_exact(u64, bytes[offset + 1 + i]);
-        i = i + 1;
     }
     *cursor_ref = offset + 1 + num_bytes;
     if tag == 1 {
@@ -288,95 +275,80 @@ fn push_instr(vec: &mut VectorStorage<Instr>, value: Instr) -> Result<void, i32>
     const length = std.storage.len(&*vec);
     const cap = std.storage.capacity(&*vec);
     if length == cap {
-        var next: usize = 8;
-        if cap > 0 {
-            next = cap + cap;
-        }
+        const next: usize = if cap > 0 { cap + cap } else { 8 };
         match std.storage.grow(&mut *vec, next) {
             Result.Ok => {}
-            Result.Err(_e) => { return Result.Err(ERR_ALLOC); }
+            Result.Err(_e) => return Result.Err(ERR_ALLOC),
         }
     }
-    match std.storage.push(&mut *vec, value) {
-        Result.Ok => { return Result.Ok; }
-        Result.Err(_v) => { return Result.Err(ERR_ALLOC); }
-    }
+    return match std.storage.push(&mut *vec, value) {
+        Result.Ok => Result.Ok,
+        Result.Err(_v) => Result.Err(ERR_ALLOC),
+    };
 }
 
 fn push_export(vec: &mut VectorStorage<Export>, value: Export) -> Result<void, i32> {
     const length = std.storage.len(&*vec);
     const cap = std.storage.capacity(&*vec);
     if length == cap {
-        var next: usize = 4;
-        if cap > 0 {
-            next = cap + cap;
-        }
+        const next: usize = if cap > 0 { cap + cap } else { 4 };
         match std.storage.grow(&mut *vec, next) {
             Result.Ok => {}
-            Result.Err(_e) => { return Result.Err(ERR_ALLOC); }
+            Result.Err(_e) => return Result.Err(ERR_ALLOC),
         }
     }
-    match std.storage.push(&mut *vec, value) {
-        Result.Ok => { return Result.Ok; }
-        Result.Err(_v) => { return Result.Err(ERR_ALLOC); }
-    }
+    return match std.storage.push(&mut *vec, value) {
+        Result.Ok => Result.Ok,
+        Result.Err(_v) => Result.Err(ERR_ALLOC),
+    };
 }
 
 fn push_import(vec: &mut VectorStorage<Import>, value: Import) -> Result<void, i32> {
     const length = std.storage.len(&*vec);
     const cap = std.storage.capacity(&*vec);
     if length == cap {
-        var next: usize = 4;
-        if cap > 0 {
-            next = cap + cap;
-        }
+        const next: usize = if cap > 0 { cap + cap } else { 4 };
         match std.storage.grow(&mut *vec, next) {
             Result.Ok => {}
-            Result.Err(_e) => { return Result.Err(ERR_ALLOC); }
+            Result.Err(_e) => return Result.Err(ERR_ALLOC),
         }
     }
-    match std.storage.push(&mut *vec, value) {
-        Result.Ok => { return Result.Ok; }
-        Result.Err(_v) => { return Result.Err(ERR_ALLOC); }
-    }
+    return match std.storage.push(&mut *vec, value) {
+        Result.Ok => Result.Ok,
+        Result.Err(_v) => Result.Err(ERR_ALLOC),
+    };
 }
 
 fn push_usize(vec: &mut VectorStorage<usize>, value: usize) -> Result<void, i32> {
     const length = std.storage.len(&*vec);
     const cap = std.storage.capacity(&*vec);
     if length == cap {
-        var next: usize = 8;
-        if cap > 0 {
-            next = cap + cap;
-        }
+        const next: usize = if cap > 0 { cap + cap } else { 8 };
         match std.storage.grow(&mut *vec, next) {
             Result.Ok => {}
-            Result.Err(_e) => { return Result.Err(ERR_ALLOC); }
+            Result.Err(_e) => return Result.Err(ERR_ALLOC),
         }
     }
-    match std.storage.push(&mut *vec, value) {
-        Result.Ok => { return Result.Ok; }
-        Result.Err(_v) => { return Result.Err(ERR_ALLOC); }
-    }
+    return match std.storage.push(&mut *vec, value) {
+        Result.Ok => Result.Ok,
+        Result.Err(_v) => Result.Err(ERR_ALLOC),
+    };
 }
 
 fn push_atom(vec: &mut VectorStorage<AtomSpan>, value: AtomSpan) -> Result<void, i32> {
     const length = std.storage.len(&*vec);
     const cap = std.storage.capacity(&*vec);
     if length == cap {
-        var next: usize = 8;
-        if cap > 0 {
-            next = cap + cap;
-        }
+        const next: usize = if cap > 0 { cap + cap } else { 8 };
         match std.storage.grow(&mut *vec, next) {
             Result.Ok => {}
-            Result.Err(_e) => { return Result.Err(ERR_ALLOC); }
+            Result.Err(_e) => return Result.Err(ERR_ALLOC),
         }
     }
-    match std.storage.push(&mut *vec, value) {
-        Result.Ok => { return Result.Ok; }
-        Result.Err(_v) => { return Result.Err(ERR_ALLOC); }
-    }
+    return match std.storage.push(&mut *vec, value) {
+        Result.Ok => Result.Ok,
+        Result.Err(_v) => Result.Err(ERR_ALLOC),
+    };
 }
 
 fn drain_atoms(vec: VectorStorage<AtomSpan>) -> void {
@@ -447,46 +419,38 @@ fn parse_atoms(bytes: Slice, chunk_start: usize, chunk_len: usize, atoms: &mut V
         return Result.Err(ERR_INVALID_CHUNK);
     }
     const raw_count = read_i32_be(bytes, chunk_start);
-    var is_long_format = false;
-    var count: usize = 0;
-    if raw_count < 0 {
-        is_long_format = true;
-        count = std.num.assert_exact(usize, 0 - raw_count);
+    const is_long_format = raw_count < 0;
+    const count = if is_long_format {
+        std.num.assert_exact(usize, 0 - raw_count)
     } else {
-        count = std.num.assert_exact(usize, raw_count);
-    }
+        std.num.assert_exact(usize, raw_count)
+    };
     var cursor = chunk_start + 4;
     const chunk_end = chunk_start + chunk_len;
-    var idx: usize = 0;
-    while idx < count {
-        var atom_len: usize = 0;
-        if is_long_format {
+    for _idx in 0..count {
+        const atom_len: usize = if is_long_format {
             const len_op = try decode_compact_term(bytes, &mut cursor, chunk_end, 0);
             if len_op.value < 0 {
                 return Result.Err(ERR_INVALID_CHUNK);
             }
-            atom_len = std.num.assert_exact(usize, len_op.value);
+            std.num.assert_exact(usize, len_op.value)
         } else {
             if cursor >= chunk_end {
                 return Result.Err(ERR_INVALID_CHUNK);
             }
-            atom_len = std.num.assert_exact(usize, bytes[cursor]);
-            cursor = cursor + 1;
-        }
+            const len_byte = std.num.assert_exact(usize, bytes[cursor]);
+            cursor += 1;
+            len_byte
+        };
         if cursor + atom_len > chunk_end {
             return Result.Err(ERR_INVALID_CHUNK);
         }
         const sub = std.mem.subslice(bytes, cursor, atom_len);
         match std.text.validate(sub) {
-            Result.Ok(_view) => {
-                try push_atom(&mut *atoms, new AtomSpan { offset: cursor, len: atom_len });
-            }
-            Result.Err(_e) => {
-                return Result.Err(ERR_INVALID_ATOM);
-            }
+            Result.Ok(_view) => try push_atom(atoms, new AtomSpan { offset: cursor, len: atom_len }),
+            Result.Err(_e) => return Result.Err(ERR_INVALID_ATOM),
         }
-        cursor = cursor + atom_len;
-        idx = idx + 1;
+        cursor += atom_len;
     }
     return Result.Ok;
 }
@@ -500,14 +464,12 @@ fn parse_exports(bytes: Slice, chunk_start: usize, chunk_len: usize, exports: &m
         return Result.Err(ERR_INVALID_CHUNK);
     }
     var cursor = chunk_start + 4;
-    var idx: usize = 0;
-    while idx < count {
+    for _idx in 0..count {
         const func_atom = read_u32_be(bytes, cursor);
         const arity = read_u32_be(bytes, cursor + 4);
         const label = read_u32_be(bytes, cursor + 8);
-        try push_export(&mut *exports, new Export { func_atom: func_atom, arity: arity, label: label });
-        cursor = cursor + 12;
-        idx = idx + 1;
+        try push_export(exports, new Export { func_atom: func_atom, arity: arity, label: label });
+        cursor += 12;
     }
     return Result.Ok;
 }
@@ -521,14 +483,12 @@ fn parse_imports(bytes: Slice, chunk_start: usize, chunk_len: usize, imports: &m
         return Result.Err(ERR_INVALID_CHUNK);
     }
     var cursor = chunk_start + 4;
-    var idx: usize = 0;
-    while idx < count {
+    for _idx in 0..count {
         const mod_atom = read_u32_be(bytes, cursor);
         const func_atom = read_u32_be(bytes, cursor + 4);
         const arity = read_u32_be(bytes, cursor + 8);
-        try push_import(&mut *imports, new Import { mod_atom: mod_atom, func_atom: func_atom, arity: arity });
-        cursor = cursor + 12;
-        idx = idx + 1;
+        try push_import(imports, new Import { mod_atom: mod_atom, func_atom: func_atom, arity: arity });
+        cursor += 12;
     }
     return Result.Ok;
 }
@@ -542,17 +502,15 @@ fn parse_code(bytes: Slice, chunk_start: usize, chunk_len: usize, instrs: &mut V
         return Result.Err(ERR_INVALID_CODE);
     }
     const num_labels = std.num.assert_exact(usize, read_u32_be(bytes, chunk_start + 12));
-    var l_idx: usize = 0;
-    while l_idx <= num_labels {
-        try push_usize(&mut *label_to_pc, 0);
-        l_idx = l_idx + 1;
+    for _l_idx in 0..(num_labels + 1) {
+        try push_usize(label_to_pc, 0);
     }
 
     var cursor = chunk_start + 4 + sub_size;
     const code_end = chunk_start + chunk_len;
     while cursor < code_end {
         const opcode = bytes[cursor];
-        cursor = cursor + 1;
+        cursor += 1;
         const arity_i32 = opcode_arity(opcode);
         if arity_i32 < 0 {
             return Result.Err(ERR_INVALID_CODE);
@@ -564,8 +522,7 @@ fn parse_code(bytes: Slice, chunk_start: usize, chunk_len: usize, instrs: &mut V
         var op3 = empty_operand();
         var op4 = empty_operand();
         var op5 = empty_operand();
-        var oi: u8 = 0;
-        while oi < arity {
+        for oi in 0..std.num.assert_exact(usize, arity) {
             const op = try decode_compact_term(bytes, &mut cursor, code_end, 0);
             if oi == 0 {
                 op0 = op;
@@ -580,10 +537,9 @@ fn parse_code(bytes: Slice, chunk_start: usize, chunk_len: usize, instrs: &mut V
             } else if oi == 5 {
                 op5 = op;
             }
-            oi = oi + 1;
         }
         const pc = std.storage.len(&*instrs);
-        try push_instr(&mut *instrs, new Instr {
+        try push_instr(instrs, new Instr {
             opcode: opcode,
             arity: arity,
             op0: op0,
@@ -638,14 +594,14 @@ fn parse_beam_inner(
                     Option.None => {}
                 }
             }
-            try parse_atoms(bytes, data_start, chunk_len, &mut *atoms);
+            try parse_atoms(bytes, data_start, chunk_len, atoms);
             has_atoms = true;
         } else if is_expt {
-            try parse_exports(bytes, data_start, chunk_len, &mut *exports);
+            try parse_exports(bytes, data_start, chunk_len, exports);
         } else if is_impt {
-            try parse_imports(bytes, data_start, chunk_len, &mut *imports);
+            try parse_imports(bytes, data_start, chunk_len, imports);
         } else if is_code {
-            try parse_code(bytes, data_start, chunk_len, &mut *instrs, &mut *label_to_pc);
+            try parse_code(bytes, data_start, chunk_len, instrs, label_to_pc);
             has_code = true;
         }
 
@@ -672,7 +628,7 @@ pub fn parse_beam<'a>(bytes: Slice<'a>, heap: &'a HeapAllocator) -> Result<BeamM
     }
 
     match std.storage.heap(Instr, heap, 16) {
-        Result.Err(_e) => { return Result.Err(ERR_ALLOC); }
+        Result.Err(_e) => return Result.Err(ERR_ALLOC),
         Result.Ok(v_instrs) => {
             var instrs = move v_instrs;
             match std.storage.heap(Export, heap, 4) {
@@ -890,10 +846,8 @@ test "compact term decoding" {
     defer std.mem.release(move buf);
     {
         const s_mut = std.mem.slice_mut(&mut buf);
-        var i: usize = 0;
-        while i < 10 {
+        for i in 0..10 {
             s_mut[i] = data[i];
-            i = i + 1;
         }
     }
     const s = std.mem.slice(&buf);
@@ -922,10 +876,8 @@ test "invalid beam header rejected" {
     defer std.mem.release(move buf);
     {
         const s_mut = std.mem.slice_mut(&mut buf);
-        var i: usize = 0;
-        while i < 12 {
+        for i in 0..12 {
             s_mut[i] = bad[i];
-            i = i + 1;
         }
     }
     const s = std.mem.slice(&buf);
@@ -934,9 +886,7 @@ test "invalid beam header rejected" {
             free_beam_module(move m);
             return Result.Err(1);
         }
-        Result.Err(e) => {
-            try expect_true(e == ERR_INVALID_HEADER, 2);
-        }
+        Result.Err(e) => try expect_true(e == ERR_INVALID_HEADER, 2),
     }
 }
 
@@ -948,10 +898,8 @@ test "parse hello.beam from erlc" {
     defer std.mem.release(move buf);
     {
         const s_mut = std.mem.slice_mut(&mut buf);
-        var i: usize = 0;
-        while i < 944 {
+        for i in 0..944 {
             s_mut[i] = bytes[i];
-            i = i + 1;
         }
     }
     const s = std.mem.slice(&buf);
@@ -964,13 +912,11 @@ test "parse hello.beam from erlc" {
 
     // Find answer/0 export (arity 0, label 2)
     var found_answer = false;
-    var ei: usize = 0;
-    while ei < std.storage.len(&m.exports) {
+    for ei in 0..std.storage.len(&m.exports) {
         const exp = std.storage.get(&m.exports, ei);
         if (*exp).arity == 0 && (*exp).label == 2 {
             found_answer = true;
         }
-        ei = ei + 1;
     }
     try expect_true(found_answer, 13);
 
@@ -992,10 +938,8 @@ test "parse fib.beam from erlc" {
     defer std.mem.release(move buf);
     {
         const s_mut = std.mem.slice_mut(&mut buf);
-        var i: usize = 0;
-        while i < 1036 {
+        for i in 0..1036 {
             s_mut[i] = bytes[i];
-            i = i + 1;
         }
     }
     const s = std.mem.slice(&buf);
@@ -1008,13 +952,11 @@ test "parse fib.beam from erlc" {
 
     // Find fib/1 export (arity 1, label 2)
     var found_fib = false;
-    var ei: usize = 0;
-    while ei < std.storage.len(&m.exports) {
+    for ei in 0..std.storage.len(&m.exports) {
         const exp = std.storage.get(&m.exports, ei);
         if (*exp).arity == 1 && (*exp).label == 2 {
             found_fib = true;
         }
-        ei = ei + 1;
     }
     try expect_true(found_fib, 23);
 

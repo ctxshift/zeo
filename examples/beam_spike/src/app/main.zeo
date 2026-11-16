@@ -5,10 +5,7 @@ use vm;
 
 fn align8(addr: usize) -> usize {
     const rem = addr % 8;
-    if rem == 0 {
-        return addr;
-    }
-    return addr + (8 - rem);
+    return if rem == 0 { addr } else { addr + (8 - rem) };
 }
 
 fn convert_operand(op: beam.Operand) -> vm.Operand {
@@ -30,14 +27,12 @@ fn convert_instr(ins: beam.Instr) -> vm.Instr {
 
 fn find_atom_id(module: &beam.BeamModule, bytes: Slice, target: Slice) -> u32 {
     const count = std.storage.len(&(*module).atoms);
-    var idx: usize = 0;
-    while idx < count {
+    for idx in 0..count {
         const span = *std.storage.get(&(*module).atoms, idx);
         const name = std.mem.subslice(bytes, span.offset, span.len);
         if std.mem.slices_equal(name, target) {
             return std.num.assert_exact(u32, idx + 1);
         }
-        idx = idx + 1;
     }
     return 0;
 }
@@ -50,41 +45,37 @@ fn write_stderr(msg: Text) -> void {
 }
 
 fn read_entire_file<'a>(path: Text, heap: &'a HeapAllocator) -> Result<Buffer<'a>, i32> {
-    match std.fs.open_read(path) {
-        Result.Ok(f) => {
-            var file_handle = move f;
-            defer std.fs.close(move file_handle);
+    var file_handle = match std.fs.open_read(path) {
+        Result.Ok(f) => move f,
+        Result.Err(_) => return Result.Err(10),
+    };
+    defer std.fs.close(move file_handle);
 
-            var file_size_u64: u64 = 0;
-            match std.fs.size(&file_handle) {
-                Result.Ok(sz) => { file_size_u64 = sz; }
-                Result.Err(_) => { return Result.Err(11); }
+    const file_size_u64 = match std.fs.size(&file_handle) {
+        Result.Ok(sz) => sz,
+        Result.Err(_) => return Result.Err(11),
+    };
+    const file_size = std.num.assert_exact(usize, file_size_u64);
+    var buf = std.mem.allocate_heap_or_panic(heap, file_size, 0);
+    var total: usize = 0;
+    while total < file_size {
+        const n = match std.fs.read(
+            &mut file_handle,
+            std.mem.subslice_mut(std.mem.slice_mut(&mut buf), total, file_size - total),
+        ) {
+            Result.Ok(read_bytes) => read_bytes,
+            Result.Err(_) => {
+                std.mem.release(move buf);
+                return Result.Err(12);
             }
-            const file_size = std.num.assert_exact(usize, file_size_u64);
-            var buf = std.mem.allocate_heap_or_panic(heap, file_size, 0);
-            var total: usize = 0;
-            while total < file_size {
-                var n: usize = 0;
-                match std.fs.read(
-                    &mut file_handle,
-                    std.mem.subslice_mut(std.mem.slice_mut(&mut buf), total, file_size - total),
-                ) {
-                    Result.Ok(read_bytes) => { n = read_bytes; }
-                    Result.Err(_) => {
-                        std.mem.release(move buf);
-                        return Result.Err(12);
-                    }
-                }
-                if n == 0 {
-                    std.mem.release(move buf);
-                    return Result.Err(13);
-                }
-                total = total + n;
-            }
-            return Result.Ok(move buf);
+        };
+        if n == 0 {
+            std.mem.release(move buf);
+            return Result.Err(13);
         }
-        Result.Err(_) => { return Result.Err(10); }
+        total += n;
     }
+    return Result.Ok(move buf);
 }
 
 fn run_beam_file(
@@ -109,15 +100,13 @@ fn run_beam_file(
     var found_entry = false;
     var entry_label: usize = 0;
     const export_len = std.storage.len(&(*module).exports);
-    var ei: usize = 0;
-    while ei < export_len {
+    for ei in 0..export_len {
         const exp = *std.storage.get(&(*module).exports, ei);
         if exp.func_atom == target_atom && exp.arity == arity {
             entry_label = std.num.assert_exact(usize, exp.label);
             found_entry = true;
             break;
         }
-        ei = ei + 1;
     }
     if !found_entry {
         write_stderr("exported function not found\n");
@@ -164,10 +153,8 @@ fn run_beam_file(
         cursor = align8(cursor + instrs_bytes);
         const vm_ptr = std.mem.raw_ptr_from_addr(vm.VmState, cursor);
 
-        var xi: usize = 0;
-        while xi < 16 {
+        for xi in 0..16 {
             xptr[xi] = vm.IMMED_NIL;
-            xi = xi + 1;
         }
         if arity == 1 {
             xptr[0] = vm.make_small_int(arg_val);
@@ -175,18 +162,14 @@ fn run_beam_file(
 
         std.storage.copy_to_raw(&(*module).label_to_pc, lptr);
 
-        var ii: usize = 0;
-        while ii < import_len {
+        for ii in 0..import_len {
             const imp = *std.storage.get(&(*module).imports, ii);
             imptr[ii] = new vm.Import { mod_atom: imp.mod_atom, func_atom: imp.func_atom, arity: imp.arity };
-            ii = ii + 1;
         }
 
-        var ci: usize = 0;
-        while ci < instr_len {
+        for ci in 0..instr_len {
             const ins = *std.storage.get(&(*module).instrs, ci);
             iptr[ci] = convert_instr(ins);
-            ci = ci + 1;
         }
 
         *vm_ptr = new vm.VmState {
@@ -213,11 +196,8 @@ fn run_beam_file(
             steps: 0,
         };
 
-        var ans: i64 = 0;
-        match jit.try_run(vm_ptr, arg_val, arity) {
-            Option.Some(jit_res) => {
-                ans = jit_res;
-            }
+        const ans = match jit.try_run(vm_ptr, arg_val, arity) {
+            Option.Some(jit_res) => jit_res,
             Option.None => {
                 const rc = vm.run(vm_ptr);
                 if rc != 0 || (*vm_ptr).halted == 0 || (*vm_ptr).err != 0 {
@@ -228,19 +208,18 @@ fn run_beam_file(
                     write_stderr("vm result is not a small int\n");
                     return 11;
                 }
-                ans = vm.as_small_int((*vm_ptr).result);
+                vm.as_small_int((*vm_ptr).result)
             }
-        }
+        };
         var out_buf = std.mem.allocate_heap_or_panic(&vm_heap, 64, 0);
         defer std.mem.release(move out_buf);
-        var out_len: usize = 0;
-        match std.fmt.format_i64(ans, std.mem.slice_mut(&mut out_buf)) {
-            Option.Some(n) => { out_len = n; }
+        const out_len = match std.fmt.format_i64(ans, std.mem.slice_mut(&mut out_buf)) {
+            Option.Some(n) => n,
             Option.None => {
                 write_stderr("format failed\n");
                 return 12;
             }
-        }
+        };
         {
             const out_mut = std.mem.slice_mut(&mut out_buf);
             out_mut[out_len] = 10;
@@ -248,7 +227,7 @@ fn run_beam_file(
         const out_slice = std.mem.subslice(std.mem.slice(&out_buf), 0, out_len + 1);
         match std.io.stdout_write(out_slice) {
             Result.Ok(_) => {}
-            Result.Err(_) => { return 13; }
+            Result.Err(_) => return 13,
         }
     }
 
@@ -267,26 +246,24 @@ fn main() -> i32 {
 
     var path_buf = std.mem.allocate_heap_or_panic(&heap, 1024, 0);
     defer std.mem.release(move path_buf);
-    var path_len: usize = 0;
-    match std.env.arg_at(1, std.mem.slice_mut(&mut path_buf)) {
-        Option.Some(n) => { path_len = n; }
+    const path_len = match std.env.arg_at(1, std.mem.slice_mut(&mut path_buf)) {
+        Option.Some(n) => n,
         Option.None => {
             write_stderr("failed to read beam path argument\n");
             return 2;
         }
-    }
+    };
     const path_slice = std.mem.subslice(std.mem.slice(&path_buf), 0, path_len);
 
     var func_buf = std.mem.allocate_heap_or_panic(&heap, 128, 0);
     defer std.mem.release(move func_buf);
-    var func_len: usize = 0;
-    match std.env.arg_at(2, std.mem.slice_mut(&mut func_buf)) {
-        Option.Some(n) => { func_len = n; }
+    const func_len = match std.env.arg_at(2, std.mem.slice_mut(&mut func_buf)) {
+        Option.Some(n) => n,
         Option.None => {
             write_stderr("failed to read function name argument\n");
             return 3;
         }
-    }
+    };
     const func_slice = std.mem.subslice(std.mem.slice(&func_buf), 0, func_len);
 
     var arity: u32 = 0;
@@ -294,57 +271,53 @@ fn main() -> i32 {
     if argc == 4 {
         var arg_buf = std.mem.allocate_heap_or_panic(&heap, 64, 0);
         defer std.mem.release(move arg_buf);
-        var arg_len: usize = 0;
-        match std.env.arg_at(3, std.mem.slice_mut(&mut arg_buf)) {
-            Option.Some(n) => { arg_len = n; }
+        const arg_len = match std.env.arg_at(3, std.mem.slice_mut(&mut arg_buf)) {
+            Option.Some(n) => n,
             Option.None => {
                 write_stderr("failed to read integer argument\n");
                 return 4;
             }
-        }
+        };
         const arg_slice = std.mem.subslice(std.mem.slice(&arg_buf), 0, arg_len);
-        match std.fmt.parse_i64_slice(arg_slice) {
-            Option.Some(v) => { arg_val = v; }
+        arg_val = match std.fmt.parse_i64_slice(arg_slice) {
+            Option.Some(v) => v,
             Option.None => {
                 write_stderr("invalid integer argument\n");
                 return 4;
             }
-        }
+        };
         arity = 1;
     }
 
-    match std.text.validate(path_slice) {
-        Result.Ok(path_view) => {
-            var file_heap = std.mem.heap();
-            defer std.mem.end(move file_heap);
-
-            match read_entire_file(path_view, &file_heap) {
-                Result.Ok(mem) => {
-                    var file_mem = move mem;
-                    defer std.mem.release(move file_mem);
-
-                    const bytes = std.mem.slice(&file_mem);
-                    match beam.parse_beam(bytes, &heap) {
-                        Result.Ok(m) => {
-                            var module = move m;
-                            defer beam.free_beam_module(move module);
-                            return run_beam_file(bytes, &module, func_slice, arity, arg_val);
-                        }
-                        Result.Err(_) => {
-                            write_stderr("failed to parse beam file\n");
-                            return 6;
-                        }
-                    }
-                }
-                Result.Err(_) => {
-                    write_stderr("failed to read beam file\n");
-                    return 5;
-                }
-            }
-        }
+    const path_view = match std.text.validate(path_slice) {
+        Result.Ok(v) => v,
         Result.Err(_) => {
             write_stderr("invalid utf-8 in beam path\n");
             return 2;
         }
-    }
+    };
+
+    var file_heap = std.mem.heap();
+    defer std.mem.end(move file_heap);
+
+    var file_mem = match read_entire_file(path_view, &file_heap) {
+        Result.Ok(mem) => move mem,
+        Result.Err(_) => {
+            write_stderr("failed to read beam file\n");
+            return 5;
+        }
+    };
+    defer std.mem.release(move file_mem);
+
+    const bytes = std.mem.slice(&file_mem);
+    var module = match beam.parse_beam(bytes, &heap) {
+        Result.Ok(m) => move m,
+        Result.Err(_) => {
+            write_stderr("failed to parse beam file\n");
+            return 6;
+        }
+    };
+    defer beam.free_beam_module(move module);
+
+    return run_beam_file(bytes, &module, func_slice, arity, arg_val);
 }
