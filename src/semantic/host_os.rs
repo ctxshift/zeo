@@ -37,7 +37,12 @@ pub enum Operation {
     FsWrite,
     FsSize,
     FsExists,
+    FsIsDir,
+    FsIsFile,
+    FsStatSize,
+    FsReadDir,
     FsClose,
+    OsRandomBytes,
     TimeMonotonicNs,
     TimeSleepMs,
 }

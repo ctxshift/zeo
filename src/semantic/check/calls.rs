@@ -105,7 +105,7 @@ impl Checker<'_> {
             )?));
         }
         if let Some((namespace, operation)) = intrinsic.split_once('.')
-            && matches!(namespace, "env" | "io" | "fs" | "time")
+            && matches!(namespace, "env" | "io" | "fs" | "time" | "os")
             && crate::aggregate::Types::builtin_generic(self.project, self.file, namespace)
             && !self.intrinsic_shadowed(namespace, &callee.token)
         {

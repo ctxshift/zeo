@@ -13,6 +13,7 @@ pub(crate) const NAMESPACES: &[&str] = &[
     "env",
     "io",
     "fs",
+    "os",
     "time",
     "net",
     "poll",

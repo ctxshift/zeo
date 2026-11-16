@@ -81,6 +81,7 @@ impl Emitter<'_> {
             let c_name = match kind {
                 crate::net::Kind::TcpListener => "zeo_tcp_listener",
                 crate::net::Kind::TcpStream => "zeo_tcp_stream",
+                crate::net::Kind::UdpSocket => "zeo_udp_socket",
             };
             self.line(&format!("typedef {c_name} {name};"));
             return;

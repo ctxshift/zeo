@@ -12,6 +12,7 @@
 
 typedef struct { SOCKET fd; } zeo_tcp_listener;
 typedef struct { SOCKET fd; } zeo_tcp_stream;
+typedef struct { SOCKET fd; } zeo_udp_socket;
 
 #define ZEO_POLLIN ((int32_t)POLLIN)
 #define ZEO_POLLOUT ((int32_t)POLLOUT)
@@ -73,6 +74,7 @@ typedef SOCKET zeo_raw_socket;
 
 typedef struct { int fd; } zeo_tcp_listener;
 typedef struct { int fd; } zeo_tcp_stream;
+typedef struct { int fd; } zeo_udp_socket;
 
 #define ZEO_POLLIN ((int32_t)POLLIN)
 #define ZEO_POLLOUT ((int32_t)POLLOUT)
@@ -110,9 +112,10 @@ typedef int zeo_raw_socket;
 
 #endif
 
-static inline bool zeo_net_resolve(
+static inline bool zeo_net_resolve_socktype(
     zeo_slice host,
     uint16_t port,
+    int socktype,
     bool passive,
     struct addrinfo **out_res,
     uint32_t *err_out
@@ -141,7 +144,7 @@ static inline bool zeo_net_resolve(
     struct addrinfo hints;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_socktype = socktype;
     if (passive) hints.ai_flags = AI_PASSIVE;
 
     int rc = getaddrinfo(host_cstr, port_buf, &hints, out_res);
@@ -151,6 +154,16 @@ static inline bool zeo_net_resolve(
         return false;
     }
     return true;
+}
+
+static inline bool zeo_net_resolve(
+    zeo_slice host,
+    uint16_t port,
+    bool passive,
+    struct addrinfo **out_res,
+    uint32_t *err_out
+) {
+    return zeo_net_resolve_socktype(host, port, SOCK_STREAM, passive, out_res, err_out);
 }
 
 static inline bool zeo_net_bind(
@@ -361,6 +374,117 @@ static inline uintptr_t zeo_net_stream_fd(const zeo_tcp_stream *stream) {
 
 static inline void zeo_net_close_stream(zeo_tcp_stream stream) {
     zeo_close_raw_socket(stream.fd);
+}
+
+static inline bool zeo_net_udp_bind(
+    zeo_slice host,
+    uint16_t port,
+    zeo_udp_socket *out,
+    uint32_t *err_out
+) {
+    if (!zeo_net_ensure_init(err_out)) return false;
+    struct addrinfo *res = NULL;
+    if (!zeo_net_resolve_socktype(host, port, SOCK_DGRAM, true, &res, err_out)) return false;
+
+    uint32_t last_err = 4;
+    for (struct addrinfo *it = res; it != NULL; it = it->ai_next) {
+        zeo_raw_socket fd = socket(it->ai_family, it->ai_socktype, it->ai_protocol);
+        if (fd == ZEO_INVALID_SOCKET) {
+            last_err = zeo_net_last_error();
+            continue;
+        }
+        if (bind(fd, it->ai_addr, (int)it->ai_addrlen) == 0) {
+            freeaddrinfo(res);
+            out->fd = fd;
+            return true;
+        }
+        last_err = zeo_net_last_error();
+        zeo_close_raw_socket(fd);
+    }
+    freeaddrinfo(res);
+    *err_out = last_err;
+    return false;
+}
+
+static inline bool zeo_net_udp_send_to(
+    zeo_udp_socket *sock,
+    zeo_slice host,
+    uint16_t port,
+    zeo_slice data,
+    uintptr_t *out_sent,
+    uint32_t *err_out
+) {
+    struct addrinfo *res = NULL;
+    if (!zeo_net_resolve_socktype(host, port, SOCK_DGRAM, false, &res, err_out)) return false;
+#if defined(_WIN32)
+    int len = data.length > (uintptr_t)INT_MAX ? INT_MAX : (int)data.length;
+    int rc = sendto(sock->fd, (const char *)data.data, len, 0, res->ai_addr, (int)res->ai_addrlen);
+#else
+    ssize_t rc;
+    do {
+        rc = sendto(sock->fd, data.data, data.length, 0, res->ai_addr, (socklen_t)res->ai_addrlen);
+    } while (rc < 0 && errno == EINTR);
+#endif
+    uint32_t err = (rc < 0) ? zeo_net_last_error() : 0;
+    freeaddrinfo(res);
+    if (rc < 0) {
+        *err_out = err;
+        return false;
+    }
+    *out_sent = (uintptr_t)rc;
+    return true;
+}
+
+static inline bool zeo_net_udp_recv(
+    zeo_udp_socket *sock,
+    zeo_slice_mut buf,
+    uintptr_t *out_read,
+    uint32_t *err_out
+) {
+#if defined(_WIN32)
+    int cap = buf.length > (uintptr_t)INT_MAX ? INT_MAX : (int)buf.length;
+    int rc = recvfrom(sock->fd, (char *)buf.data, cap, 0, NULL, NULL);
+#else
+    ssize_t rc;
+    do {
+        rc = recvfrom(sock->fd, buf.data, buf.length, 0, NULL, NULL);
+    } while (rc < 0 && errno == EINTR);
+#endif
+    if (rc < 0) {
+        *err_out = zeo_net_last_error();
+        return false;
+    }
+    *out_read = (uintptr_t)rc;
+    return true;
+}
+
+static inline bool zeo_net_udp_set_nonblocking(
+    const zeo_udp_socket *sock,
+    bool nonblocking,
+    uint32_t *err_out
+) {
+    return zeo_net_set_nonblocking_raw(sock->fd, nonblocking, err_out);
+}
+
+static inline uintptr_t zeo_net_udp_fd(const zeo_udp_socket *sock) {
+    return (uintptr_t)sock->fd;
+}
+
+static inline uint16_t zeo_net_udp_port(const zeo_udp_socket *sock) {
+    struct sockaddr_storage addr;
+    socklen_t len = (socklen_t)sizeof(addr);
+    if (getsockname(sock->fd, (struct sockaddr *)&addr, &len) != 0) return 0;
+    if (addr.ss_family == AF_INET) {
+        return ntohs(((struct sockaddr_in *)&addr)->sin_port);
+    }
+    if (addr.ss_family == AF_INET6) {
+        return ntohs(((struct sockaddr_in6 *)&addr)->sin6_port);
+    }
+    return 0;
+}
+
+static inline void zeo_net_close_udp(zeo_udp_socket sock) {
+    zeo_close_raw_socket(sock.fd);
 }
 
 static inline bool zeo_poll_fd(

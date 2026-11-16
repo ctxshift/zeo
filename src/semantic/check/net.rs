@@ -47,6 +47,12 @@ impl Checker<'_> {
             "write" => (Op::Write, 2),
             "stream_fd" => (Op::StreamFd, 1),
             "close_stream" => (Op::CloseStream, 1),
+            "udp_bind" => (Op::UdpBind, 2),
+            "udp_send_to" => (Op::UdpSendTo, 4),
+            "udp_recv" => (Op::UdpRecv, 2),
+            "udp_fd" => (Op::UdpFd, 1),
+            "udp_port" => (Op::UdpPort, 1),
+            "close_udp" => (Op::CloseUdp, 1),
             _ => {
                 return Err(Diagnostic::new(token.offset, "unknown net operation"));
             }
@@ -72,7 +78,7 @@ impl Checker<'_> {
             };
         let net_error = self.types.net_error();
         match op {
-            Op::Bind | Op::Connect => {
+            Op::Bind | Op::Connect | Op::UdpBind => {
                 let text_ty = self.types.memory(crate::memory::Kind::Text);
                 let host = self.expression_with(&args[0], Some(text_ty))?;
                 self.require(host.ty, text_ty, args[0].span())?;
@@ -82,6 +88,7 @@ impl Checker<'_> {
                 let ok_ty = match op {
                     Op::Bind => self.types.net(Kind::TcpListener),
                     Op::Connect => self.types.net(Kind::TcpStream),
+                    Op::UdpBind => self.types.net(Kind::UdpSocket),
                     _ => unreachable!(),
                 };
                 let result_ty = self.types.result(ok_ty, net_error, token)?;
@@ -117,10 +124,13 @@ impl Checker<'_> {
                     Some((inner, false)) if self.types.net_kind(inner) == Some(Kind::TcpStream) => {
                         Op::StreamSetNonblocking
                     }
+                    Some((inner, false)) if self.types.net_kind(inner) == Some(Kind::UdpSocket) => {
+                        Op::UdpSetNonblocking
+                    }
                     _ => {
                         return Err(Diagnostic::new(
                             args[0].span().start,
-                            "std.net.set_nonblocking requires &TcpListener or &TcpStream",
+                            "std.net.set_nonblocking requires &TcpListener, &TcpStream, or &UdpSocket",
                         ));
                     }
                 };
@@ -230,7 +240,89 @@ impl Checker<'_> {
                     kind: ExpressionKind::Net(op, vec![target]),
                 })
             }
+            Op::UdpSendTo => {
+                let sock = self.expression(&args[0])?;
+                require_net_ref(
+                    self,
+                    sock.ty,
+                    Kind::UdpSocket,
+                    true,
+                    "std.net.udp_send_to requires a mutable reference to a UdpSocket",
+                )?;
+                let text_ty = self.types.memory(crate::memory::Kind::Text);
+                let host = self.expression_with(&args[1], Some(text_ty))?;
+                self.require(host.ty, text_ty, args[1].span())?;
+                let u16_ty = Self::u16_type();
+                let port = self.expression_with(&args[2], Some(u16_ty))?;
+                self.require(port.ty, u16_ty, args[2].span())?;
+                let slice_ty = self.types.memory(crate::memory::Kind::Slice);
+                let data = self.expression_with(&args[3], Some(slice_ty))?;
+                self.require(data.ty, slice_ty, args[3].span())?;
+                let usize_ty = self.usize_type();
+                let result_ty = self.types.result(usize_ty, net_error, token)?;
+                Ok(Expression {
+                    ty: result_ty,
+                    kind: ExpressionKind::Net(op, vec![sock, host, port, data]),
+                })
+            }
+            Op::UdpRecv => {
+                let sock = self.expression(&args[0])?;
+                require_net_ref(
+                    self,
+                    sock.ty,
+                    Kind::UdpSocket,
+                    true,
+                    "std.net.udp_recv requires a mutable reference to a UdpSocket",
+                )?;
+                let slice_mut_ty = self.types.memory(crate::memory::Kind::SliceMut);
+                let buf = self.expression_with(&args[1], Some(slice_mut_ty))?;
+                self.require(buf.ty, slice_mut_ty, args[1].span())?;
+                let usize_ty = self.usize_type();
+                let result_ty = self.types.result(usize_ty, net_error, token)?;
+                Ok(Expression {
+                    ty: result_ty,
+                    kind: ExpressionKind::Net(op, vec![sock, buf]),
+                })
+            }
+            Op::UdpFd => {
+                let sock = self.expression(&args[0])?;
+                require_net_ref(
+                    self,
+                    sock.ty,
+                    Kind::UdpSocket,
+                    false,
+                    "std.net.udp_fd requires a shared reference to a UdpSocket",
+                )?;
+                Ok(Expression {
+                    ty: self.usize_type(),
+                    kind: ExpressionKind::Net(op, vec![sock]),
+                })
+            }
+            Op::UdpPort => {
+                let sock = self.expression(&args[0])?;
+                require_net_ref(
+                    self,
+                    sock.ty,
+                    Kind::UdpSocket,
+                    false,
+                    "std.net.udp_port requires a shared reference to a UdpSocket",
+                )?;
+                Ok(Expression {
+                    ty: Self::u16_type(),
+                    kind: ExpressionKind::Net(op, vec![sock]),
+                })
+            }
+            Op::CloseUdp => {
+                let sock_ty = self.types.net(Kind::UdpSocket);
+                let target = self.expression_with(&args[0], Some(sock_ty))?;
+                self.require(target.ty, sock_ty, args[0].span())?;
+                Ok(Expression {
+                    ty: Type::Void,
+                    kind: ExpressionKind::Net(op, vec![target]),
+                })
+            }
             Op::StreamSetNonblocking
+            | Op::UdpSetNonblocking
             | Op::PollIn
             | Op::PollOut
             | Op::PollErr

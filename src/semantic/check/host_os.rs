@@ -28,7 +28,12 @@ impl Checker<'_> {
             ("fs", "write") => (Op::FsWrite, 2),
             ("fs", "size") => (Op::FsSize, 1),
             ("fs", "exists") => (Op::FsExists, 1),
+            ("fs", "is_dir") => (Op::FsIsDir, 1),
+            ("fs", "is_file") => (Op::FsIsFile, 1),
+            ("fs", "stat_size") => (Op::FsStatSize, 1),
+            ("fs", "read_dir") => (Op::FsReadDir, 2),
             ("fs", "close") => (Op::FsClose, 1),
+            ("os", "random_bytes") => (Op::OsRandomBytes, 1),
             ("time", "monotonic_ns") => (Op::TimeMonotonicNs, 0),
             ("time", "sleep_ms") => (Op::TimeSleepMs, 1),
             _ => {
@@ -179,12 +184,41 @@ impl Checker<'_> {
                     kind: ExpressionKind::HostOs(op, vec![file]),
                 })
             }
-            Op::FsExists => {
+            Op::FsExists | Op::FsIsDir | Op::FsIsFile => {
                 let path = self.expression_with(&args[0], Some(text_ty))?;
                 self.require(path.ty, text_ty, args[0].span())?;
                 Ok(Expression {
                     ty: Type::Bool,
                     kind: ExpressionKind::HostOs(op, vec![path]),
+                })
+            }
+            Op::FsStatSize => {
+                let path = self.expression_with(&args[0], Some(text_ty))?;
+                self.require(path.ty, text_ty, args[0].span())?;
+                let err_ty = self.types.io_error();
+                Ok(Expression {
+                    ty: self.types.result(u64_ty, err_ty, token)?,
+                    kind: ExpressionKind::HostOs(op, vec![path]),
+                })
+            }
+            Op::FsReadDir => {
+                let path = self.expression_with(&args[0], Some(text_ty))?;
+                self.require(path.ty, text_ty, args[0].span())?;
+                let buf = self.expression_with(&args[1], Some(slice_mut_ty))?;
+                self.require(buf.ty, slice_mut_ty, args[1].span())?;
+                let err_ty = self.types.io_error();
+                Ok(Expression {
+                    ty: self.types.result(usize_ty, err_ty, token)?,
+                    kind: ExpressionKind::HostOs(op, vec![path, buf]),
+                })
+            }
+            Op::OsRandomBytes => {
+                let buf = self.expression_with(&args[0], Some(slice_mut_ty))?;
+                self.require(buf.ty, slice_mut_ty, args[0].span())?;
+                let err_ty = self.types.io_error();
+                Ok(Expression {
+                    ty: self.types.result(Type::Void, err_ty, token)?,
+                    kind: ExpressionKind::HostOs(op, vec![buf]),
                 })
             }
             Op::FsClose => {

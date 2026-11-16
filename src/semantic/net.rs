@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 pub enum Kind {
     TcpListener,
     TcpStream,
+    UdpSocket,
 }
 
 impl Kind {
@@ -14,6 +15,7 @@ impl Kind {
         match name {
             "TcpListener" => Some(Self::TcpListener),
             "TcpStream" => Some(Self::TcpStream),
+            "UdpSocket" => Some(Self::UdpSocket),
             _ => None,
         }
     }
@@ -22,6 +24,7 @@ impl Kind {
         match self {
             Self::TcpListener => "TcpListener",
             Self::TcpStream => "TcpStream",
+            Self::UdpSocket => "UdpSocket",
         }
     }
 }
@@ -40,6 +43,13 @@ pub enum Operation {
     StreamSetNonblocking,
     StreamFd,
     CloseStream,
+    UdpBind,
+    UdpSendTo,
+    UdpRecv,
+    UdpSetNonblocking,
+    UdpFd,
+    UdpPort,
+    CloseUdp,
     PollIn,
     PollOut,
     PollErr,

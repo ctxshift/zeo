@@ -85,9 +85,40 @@ impl Emitter<'_> {
                 result
             }
             Op::FsExists => self.temporary(ty, &format!("zeo_fs_exists({})", values[0])),
+            Op::FsIsDir => self.temporary(ty, &format!("zeo_fs_is_dir({})", values[0])),
+            Op::FsIsFile => self.temporary(ty, &format!("zeo_fs_is_file({})", values[0])),
+            Op::FsStatSize => {
+                let result = self.temporary(ty, "{0}");
+                let size = self.temporary_c("uint64_t", "0");
+                let err = self.temporary_c("uint32_t", "0");
+                self.line(&format!(
+                    "if (zeo_fs_stat_size({}, &{size}, &{err})) {{ {result}.tag = 0; {result}.payload.v0.f0 = {size}; }} else {{ {result}.tag = 1; {result}.payload.v1.f0.tag = {err}; }}",
+                    values[0]
+                ));
+                result
+            }
+            Op::FsReadDir => {
+                let result = self.temporary(ty, "{0}");
+                let count = self.temporary_c("uintptr_t", "0");
+                let err = self.temporary_c("uint32_t", "0");
+                self.line(&format!(
+                    "if (zeo_fs_read_dir({}, {}, &{count}, &{err})) {{ {result}.tag = 0; {result}.payload.v0.f0 = {count}; }} else {{ {result}.tag = 1; {result}.payload.v1.f0.tag = {err}; }}",
+                    values[0], values[1]
+                ));
+                result
+            }
             Op::FsClose => {
                 self.line(&format!("zeo_fs_close({});", values[0]));
                 String::new()
+            }
+            Op::OsRandomBytes => {
+                let result = self.temporary(ty, "{0}");
+                let err = self.temporary_c("uint32_t", "0");
+                self.line(&format!(
+                    "if (zeo_os_random_bytes({}, &{err})) {{ {result}.tag = 0; {result}.payload.zeo_empty = 0; }} else {{ {result}.tag = 1; {result}.payload.v1.f0.tag = {err}; }}",
+                    values[0]
+                ));
+                result
             }
             Op::TimeMonotonicNs => self.temporary(ty, "zeo_time_monotonic_ns()"),
             Op::TimeSleepMs => {

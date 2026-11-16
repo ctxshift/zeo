@@ -4,15 +4,25 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <bcrypt.h>
 #include <stdlib.h>
+#include <string.h>
+#ifdef _MSC_VER
+#pragma comment(lib, "bcrypt.lib")
+#endif
 #else
 #if !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/stat.h>
+#if defined(__linux__)
+#include <sys/random.h>
+#endif
 #include <time.h>
 #include <unistd.h>
 #endif
@@ -280,6 +290,122 @@ static inline bool zeo_fs_exists(zeo_slice path) {
     return attrs != INVALID_FILE_ATTRIBUTES;
 }
 
+static inline bool zeo_fs_is_dir(zeo_slice path) {
+    char stack_path[1024];
+    bool heap_path = false;
+    const char *cpath = zeo_host_cstr(path, stack_path, sizeof(stack_path), &heap_path);
+    if (cpath == NULL) return false;
+    DWORD attrs = GetFileAttributesA(cpath);
+    if (heap_path) free((void *)cpath);
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
+static inline bool zeo_fs_is_file(zeo_slice path) {
+    char stack_path[1024];
+    bool heap_path = false;
+    const char *cpath = zeo_host_cstr(path, stack_path, sizeof(stack_path), &heap_path);
+    if (cpath == NULL) return false;
+    DWORD attrs = GetFileAttributesA(cpath);
+    if (heap_path) free((void *)cpath);
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
+static inline bool zeo_fs_stat_size(zeo_slice path, uint64_t *out_size, uint32_t *out_err) {
+    char stack_path[1024];
+    bool heap_path = false;
+    const char *cpath = zeo_host_cstr(path, stack_path, sizeof(stack_path), &heap_path);
+    if (cpath == NULL) {
+        *out_err = 3;
+        return false;
+    }
+    WIN32_FILE_ATTRIBUTE_DATA info;
+    BOOL ok = GetFileAttributesExA(cpath, GetFileExInfoStandard, &info);
+    DWORD err = ok ? 0 : GetLastError();
+    if (heap_path) free((void *)cpath);
+    if (!ok) {
+        *out_err = zeo_win32_io_error(err);
+        return false;
+    }
+    *out_size = ((uint64_t)info.nFileSizeHigh << 32) | (uint64_t)info.nFileSizeLow;
+    return true;
+}
+
+static inline bool zeo_fs_read_dir(zeo_slice path, zeo_slice_mut buf, uintptr_t *out_written, uint32_t *out_err) {
+    char stack_path[1024];
+    bool heap_path = false;
+    const char *cpath = zeo_host_cstr(path, stack_path, sizeof(stack_path), &heap_path);
+    if (cpath == NULL) {
+        *out_err = 3;
+        return false;
+    }
+    size_t len = strlen(cpath);
+    char stack_pat[1028];
+    char *pat = stack_pat;
+    bool heap_pat = false;
+    if (len + 3 > sizeof(stack_pat)) {
+        pat = (char *)malloc(len + 3);
+        heap_pat = pat != NULL;
+    }
+    if (pat == NULL) {
+        if (heap_path) free((void *)cpath);
+        *out_err = 6;
+        return false;
+    }
+    memcpy(pat, cpath, len);
+    if (len > 0 && pat[len - 1] != '/' && pat[len - 1] != '\\') {
+        pat[len++] = '\\';
+    }
+    pat[len++] = '*';
+    pat[len] = '\0';
+    if (heap_path) free((void *)cpath);
+
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pat, &fd);
+    DWORD err = (h == INVALID_HANDLE_VALUE) ? GetLastError() : 0;
+    if (heap_pat) free(pat);
+    if (h == INVALID_HANDLE_VALUE) {
+        *out_err = zeo_win32_io_error(err);
+        return false;
+    }
+    uintptr_t pos = 0;
+    do {
+        const char *name = fd.cFileName;
+        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
+        size_t nlen = strlen(name);
+        if (pos + nlen + 1 > buf.length) {
+            FindClose(h);
+            *out_err = 6;
+            return false;
+        }
+        memcpy(buf.data + pos, name, nlen);
+        pos += nlen;
+        buf.data[pos++] = '\n';
+    } while (FindNextFileA(h, &fd));
+    err = GetLastError();
+    FindClose(h);
+    if (err != ERROR_NO_MORE_FILES) {
+        *out_err = zeo_win32_io_error(err);
+        return false;
+    }
+    *out_written = pos;
+    return true;
+}
+
+static inline bool zeo_os_random_bytes(zeo_slice_mut buf, uint32_t *out_err) {
+    uintptr_t offset = 0;
+    while (offset < buf.length) {
+        uintptr_t rem = buf.length - offset;
+        ULONG chunk = rem > 0x7FFFFFFFUL ? 0x7FFFFFFFUL : (ULONG)rem;
+        NTSTATUS status = BCryptGenRandom(NULL, (PUCHAR)(buf.data + offset), chunk, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+        if (status != 0) {
+            *out_err = 6;
+            return false;
+        }
+        offset += (uintptr_t)chunk;
+    }
+    return true;
+}
+
 static inline void zeo_fs_close(zeo_file file) {
     if (file.handle != (intptr_t)INVALID_HANDLE_VALUE) {
         CloseHandle((HANDLE)file.handle);
@@ -451,6 +577,136 @@ static inline bool zeo_fs_exists(zeo_slice path) {
     int rc = stat(cpath, &st);
     if (heap_path) free((void *)cpath);
     return rc == 0;
+}
+
+static inline bool zeo_fs_is_dir(zeo_slice path) {
+    char stack_path[1024];
+    bool heap_path = false;
+    const char *cpath = zeo_host_cstr(path, stack_path, sizeof(stack_path), &heap_path);
+    if (cpath == NULL) return false;
+    struct stat st;
+    int rc = stat(cpath, &st);
+    if (heap_path) free((void *)cpath);
+    return rc == 0 && S_ISDIR(st.st_mode);
+}
+
+static inline bool zeo_fs_is_file(zeo_slice path) {
+    char stack_path[1024];
+    bool heap_path = false;
+    const char *cpath = zeo_host_cstr(path, stack_path, sizeof(stack_path), &heap_path);
+    if (cpath == NULL) return false;
+    struct stat st;
+    int rc = stat(cpath, &st);
+    if (heap_path) free((void *)cpath);
+    return rc == 0 && S_ISREG(st.st_mode);
+}
+
+static inline bool zeo_fs_stat_size(zeo_slice path, uint64_t *out_size, uint32_t *out_err) {
+    char stack_path[1024];
+    bool heap_path = false;
+    const char *cpath = zeo_host_cstr(path, stack_path, sizeof(stack_path), &heap_path);
+    if (cpath == NULL) {
+        *out_err = 3;
+        return false;
+    }
+    struct stat st;
+    int rc = stat(cpath, &st);
+    int saved_err = errno;
+    if (heap_path) free((void *)cpath);
+    if (rc != 0) {
+        *out_err = zeo_posix_io_error(saved_err);
+        return false;
+    }
+    *out_size = (uint64_t)st.st_size;
+    return true;
+}
+
+static inline bool zeo_fs_read_dir(zeo_slice path, zeo_slice_mut buf, uintptr_t *out_written, uint32_t *out_err) {
+    char stack_path[1024];
+    bool heap_path = false;
+    const char *cpath = zeo_host_cstr(path, stack_path, sizeof(stack_path), &heap_path);
+    if (cpath == NULL) {
+        *out_err = 3;
+        return false;
+    }
+    DIR *dir = opendir(cpath);
+    int saved_err = errno;
+    if (heap_path) free((void *)cpath);
+    if (dir == NULL) {
+        *out_err = zeo_posix_io_error(saved_err);
+        return false;
+    }
+    uintptr_t pos = 0;
+    struct dirent *ent;
+    errno = 0;
+    while ((ent = readdir(dir)) != NULL) {
+        const char *name = ent->d_name;
+        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
+        size_t nlen = strlen(name);
+        if (pos + nlen + 1 > buf.length) {
+            closedir(dir);
+            *out_err = 6;
+            return false;
+        }
+        memcpy(buf.data + pos, name, nlen);
+        pos += nlen;
+        buf.data[pos++] = '\n';
+    }
+    if (errno != 0) {
+        saved_err = errno;
+        closedir(dir);
+        *out_err = zeo_posix_io_error(saved_err);
+        return false;
+    }
+    closedir(dir);
+    *out_written = pos;
+    return true;
+}
+
+static inline bool zeo_os_random_bytes(zeo_slice_mut buf, uint32_t *out_err) {
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__)
+    arc4random_buf(buf.data, buf.length);
+    return true;
+#elif defined(__linux__)
+    uintptr_t offset = 0;
+    while (offset < buf.length) {
+        ssize_t n = getrandom(buf.data + offset, buf.length - offset, 0);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            *out_err = zeo_posix_io_error(errno);
+            return false;
+        }
+        offset += (uintptr_t)n;
+    }
+    return true;
+#else
+    int fd;
+    do {
+        fd = open("/dev/urandom", O_RDONLY);
+    } while (fd < 0 && errno == EINTR);
+    if (fd < 0) {
+        *out_err = zeo_posix_io_error(errno);
+        return false;
+    }
+    uintptr_t offset = 0;
+    while (offset < buf.length) {
+        ssize_t n = read(fd, buf.data + offset, buf.length - offset);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            *out_err = zeo_posix_io_error(errno);
+            close(fd);
+            return false;
+        }
+        if (n == 0) {
+            *out_err = 4;
+            close(fd);
+            return false;
+        }
+        offset += (uintptr_t)n;
+    }
+    close(fd);
+    return true;
+#endif
 }
 
 static inline void zeo_fs_close(zeo_file file) {

@@ -78,6 +78,44 @@ impl Emitter<'_> {
                 self.line(&format!("zeo_net_close_stream({});", values[0]));
                 String::new()
             }
+            Op::UdpBind => {
+                let result = self.temporary(ty, "{0}");
+                self.line(&format!(
+                    "if (zeo_net_udp_bind({}, {}, &{result}.payload.v0.f0, &{result}.payload.v1.f0.tag)) {{ {result}.tag = 0; }} else {{ {result}.tag = 1; }}",
+                    values[0], values[1]
+                ));
+                result
+            }
+            Op::UdpSendTo => {
+                let result = self.temporary(ty, "{0}");
+                self.line(&format!(
+                    "if (zeo_net_udp_send_to({}, {}, {}, {}, &{result}.payload.v0.f0, &{result}.payload.v1.f0.tag)) {{ {result}.tag = 0; }} else {{ {result}.tag = 1; }}",
+                    values[0], values[1], values[2], values[3]
+                ));
+                result
+            }
+            Op::UdpRecv => {
+                let result = self.temporary(ty, "{0}");
+                self.line(&format!(
+                    "if (zeo_net_udp_recv({}, {}, &{result}.payload.v0.f0, &{result}.payload.v1.f0.tag)) {{ {result}.tag = 0; }} else {{ {result}.tag = 1; }}",
+                    values[0], values[1]
+                ));
+                result
+            }
+            Op::UdpSetNonblocking => {
+                let result = self.temporary(ty, "{0}");
+                self.line(&format!(
+                    "if (zeo_net_udp_set_nonblocking({}, {}, &{result}.payload.v1.f0.tag)) {{ {result}.tag = 0; {result}.payload.zeo_empty = 0; }} else {{ {result}.tag = 1; }}",
+                    values[0], values[1]
+                ));
+                result
+            }
+            Op::UdpFd => self.temporary(ty, &format!("zeo_net_udp_fd({})", values[0])),
+            Op::UdpPort => self.temporary(ty, &format!("zeo_net_udp_port({})", values[0])),
+            Op::CloseUdp => {
+                self.line(&format!("zeo_net_close_udp({});", values[0]));
+                String::new()
+            }
             Op::PollIn => "ZEO_POLLIN".into(),
             Op::PollOut => "ZEO_POLLOUT".into(),
             Op::PollErr => "ZEO_POLLERR".into(),
