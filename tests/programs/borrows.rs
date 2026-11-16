@@ -644,3 +644,87 @@ fn rejects_second_pass_assign_continue_and_defer_borrow_holes() {
         );
     }
 }
+
+#[test]
+fn auto_reborrows_mut_ref_arguments_across_nested_calls() {
+    let workspace = Workspace::new("zeo-programs");
+    let source = workspace.source(
+        r#"
+use std;
+fn leaf(pos: &mut usize) -> void {
+    *pos = *pos + 1;
+}
+fn middle(pos: &mut usize) -> void {
+    leaf(pos);
+    leaf(&mut *pos);
+}
+fn outer(pos: &mut usize) -> void {
+    middle(pos);
+    leaf(pos);
+}
+fn shorten<'a, 'b>(value: &'a mut usize) -> &'b mut usize where 'a: 'b {
+    return move value;
+}
+fn main() -> i32 {
+    var count: usize = 30;
+    const p = &mut count;
+    outer(p);
+    middle(p);
+    const child = shorten(p);
+    leaf(child);
+    leaf(p);
+    return std.num.assert_exact(i32, count);
+}
+"#,
+    );
+    let build = workspace.build_program(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    // 30 + outer(3) + middle(2) + child(1) + leaf(1) = 37
+    assert_eq!(workspace.run_exe().code(), Some(37));
+}
+
+#[test]
+fn rejects_double_mut_borrow_and_aliasing_with_auto_reborrow() {
+    let cases = [
+        (
+            "fn pair(a: &mut i32, b: &mut i32) -> i32 { return *a + *b; } fn bad(p: &mut i32) -> i32 { return pair(p, p); }",
+            "live borrow",
+        ),
+        (
+            "fn pair(a: &mut i32, b: &mut i32) -> i32 { return *a + *b; } fn bad() -> i32 { var x = 1; const p = &mut x; return pair(p, p); }",
+            "live borrow",
+        ),
+        (
+            "fn pair(a: &mut i32, b: &mut i32) -> i32 { return *a + *b; } fn bad(p: &mut i32) -> i32 { return pair(p, &mut *p); }",
+            "live borrow",
+        ),
+        (
+            "fn mix(a: &mut i32, b: &i32) -> i32 { return *a + *b; } fn bad(p: &mut i32) -> i32 { return mix(p, &*p); }",
+            "live borrow",
+        ),
+        (
+            "fn leaf(p: &mut i32) -> void { *p = 2; } fn shorten<'a, 'b>(v: &'a mut i32) -> &'b mut i32 where 'a: 'b { return move v; } fn bad(p: &mut i32) -> i32 { const r = shorten(p); leaf(p); return *r; }",
+            "live borrow",
+        ),
+    ];
+    for (body, expected) in cases {
+        let workspace = Workspace::new("zeo-programs");
+        let source = workspace.source(&format!("{body} fn main() -> i32 {{ return 0; }}"));
+        let emit = common::zeo_bin()
+            .arg("emit-c")
+            .arg(source)
+            .arg("-o")
+            .arg(workspace.0.join("bad.c"))
+            .output()
+            .unwrap();
+        let diagnostic = String::from_utf8_lossy(&emit.stderr);
+        assert!(
+            !emit.status.success() && diagnostic.contains(expected),
+            "{body}\nExpected {expected}: {diagnostic}"
+        );
+    }
+}

@@ -92,7 +92,7 @@ impl Checker<'_> {
         }
         let mut checked = Vec::new();
         for (argument, ty) in arguments.iter().zip(&method.parameters) {
-            let value = self.expression_with(argument, Some(*ty))?;
+            let value = self.call_argument(argument, *ty)?;
             self.require(value.ty, *ty, argument.span())?;
             checked.push(value);
         }

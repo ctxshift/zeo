@@ -20,11 +20,13 @@ bootstrap supports:
 - Initialized `const` and `var` locals, optional type annotations, assignment to
   mutable locals, and nested lexical scopes. Duplicate names in one scope fail;
   a nested scope can shadow an outer binding.
-- Explicit `return`, `if` / `else if` / `else`, `while`, `break`, and `continue`.
+- Explicit `return`, `tail return` (guaranteed tail-call lowering for direct calls), `if` / `else if` / `else` (as statements or value-producing expressions), `while`, `for i in start..end` exclusive range loops, optional `'label:` loop labels with `break 'label` / `continue 'label`, and `dispatch match` for jump-table / computed-goto dispatch loops.
 - Boolean literals, `!`, short-circuit `&&` / `||`, and same-type equality.
   integers also support `<`, `<=`, `>`, and `>=`; comparisons cannot chain.
-- Checked `+ - * / %`, runtime negation, `~ & | ^`, and `<< >>` on integers.
-  Typed operands must agree, except that a shift count may have any integer type.
+- Checked `+ - * / %`, runtime negation, `~ & | ^`, `<< >>` on integers, and
+  compound assignments (`+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`,
+  `>>=`) on assignable places. Typed operands must agree, except that a shift
+  count may have any integer type.
 - Decimal, hexadecimal, octal, and binary integer literals, digit separators, and
   signed literal initialization including the signed minimum. Literal types
   follow annotations, returns, parameters, and typed operands; otherwise they
@@ -226,18 +228,23 @@ validated at their logical integer width before conversion to the C index type.
 ## Tagged variants and Option
 
 Enums have unit, positional, or named payload variants. Construct only the
-selected payload and inspect it through a match:
+selected payload and inspect it through a `match` statement or expression:
 
 ```text
 enum Reading { Missing, Number(i32), Point { x: i32, y: i32 } }
 fn read(value: Reading) -> i32 {
-    match value {
-        Reading.Missing => { return 0; }
-        Reading.Number(number) => { return number; }
-        Reading.Point { x: a, y: b } => { return a + b; }
-    }
+    return match value {
+        Reading.Missing => 0,
+        Reading.Number(number) => number,
+        Reading.Point { x: a, y: b } => a + b,
+    };
 }
 ```
+
+Arms may use either a block (`=> { ... }`) or a single-expression shorthand
+(`=> expr,`), including diverging expressions such as `=> return false,`.
+In statement position, `dispatch match` requests jump-table / computed-goto
+dispatch lowering when writing interpreter or state-machine loops.
 
 Unit construction accepts `Reading.Missing` or `Reading.Missing()`; positional
 construction uses `Reading.Number(42)` and named construction uses
@@ -286,8 +293,11 @@ fn process() -> Result<i32, i32> {
 }
 ```
 
-`try` extracts success or returns the error from the enclosing function, whose
-error type must match exactly. `defer { ... }` runs on ordinary scope exits;
+`try` extracts `Result.Ok` or returns `Result.Err` from the enclosing
+`Result`-returning function (whose error type must match exactly), and also
+unwraps `Option<T>` inside an `Option<U>`-returning function (yielding the
+`Option.Some` payload or returning `Option.None` after running cleanup).
+`defer { ... }` runs on ordinary scope exits;
 `errdefer { ... }` runs when an error leaves a Result-returning function. Both
 run synchronously in reverse registration order across the scopes being left.
 Expression forms such as `defer close();` are also accepted. Names resolve where
@@ -366,8 +376,10 @@ Unsafe blocks do not suppress ownership or borrowing checks.
 `&value` creates a shared reference; `&mut value` grants exclusive access to
 mutable storage. Dereference with `*reference`. Shared references copy, while
 exclusive references transfer with `move reference` or temporarily reborrow
-with `&mut *reference`. A `const` reference binding may still mutate its pointee
-when its type is `&mut T`.
+with `&mut *reference`. When passing an existing `&mut T` place as a call
+argument to a parameter expecting `&mut T`, the compiler automatically
+reborrows it (`&mut *arg`), preserving all aliasing and borrow checks. A
+`const` reference binding may still mutate its pointee when its type is `&mut T`.
 
 ```text
 fn choose<'a>(left: &'a i32, right: &'a i32, take_left: bool) -> &'a i32 {

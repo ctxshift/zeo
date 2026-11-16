@@ -8,10 +8,10 @@ Source files are UTF-8, with an optional leading BOM (`U+FEFF`). Whitespace sepa
 
 - **Identifiers**: `[A-Za-z_][A-Za-z0-9_]*`, case-sensitive, excluding reserved keywords.
 - **Reserved keywords**: `fn`, `const`, `var`, `return`, `if`, `else`, `while`, `break`, `continue`, `true`, `false`, `pub`, `private`, `use`, `cpp`, `import`, `from`, `as`, `type`, `static`, `mut`, `resource`, `struct`, `enum`, `interface`, `impl`, `for`, `in`, `comptime`, `unsafe`, `async`, `where`, `extern`, `yield`, `match`, `defer`, `errdefer`, `move`, `try`, `await`, `new`, `ref`, `dyn`, `closure`.
-  - `for` and `yield` are reserved keywords not currently active in statements.
-  - `c`, `export`, `repr`, `local`, `portable`, `test`, `own`, `macro`, `C`, `packed`, `align`, and `tail` (before `return`) are contextual keywords recognized in their declaration, statement, or expression positions.
+  - `yield` is a reserved keyword not currently active in statements.
+  - `c`, `export`, `repr`, `local`, `portable`, `test`, `own`, `macro`, `C`, `packed`, `align`, `dispatch` (before `match`), and `tail` (before `return`) are contextual keywords recognized in their declaration, statement, or expression positions.
   - `comptime`, `test`, and `closure` are permitted as segment names after `.` in qualified paths and field accesses (for example, `std.comptime.eval` or `std.closure.call`).
-- **Lifetimes**: `'name` (`'` followed by `[A-Za-z_][A-Za-z0-9_]*`).
+- **Lifetimes**: `'name` (`'` followed by `[A-Za-z_][A-Za-z0-9_]*`). Also used as loop labels (`'label: while ...`, `'label: for ...`, `break 'label;`, `continue 'label;`).
 - **Numeric literals**:
   - Integer literals: decimal digits or `0x`, `0o`, `0b` prefixed digits, with `_` separators.
   - Floating-point literals: decimal digits with `.digits` and/or `e`/`E` exponent (with optional `+`/`-`).
@@ -20,7 +20,7 @@ Source files are UTF-8, with an optional leading BOM (`U+FEFF`). Whitespace sepa
   - `"..."`: UTF-8 `Text` literal. Supports escapes `\0`, `\n`, `\r`, `\t`, `\"`, `\'`, `\\`, `\xNN`, and `\u{...}` (1 to 6 hex digits). Unescaped newlines are rejected.
   - `b"..."`: `Slice` byte literal. Supports ASCII bytes and the byte escapes above (except `\u{...}`).
   - `b'...'`: `u8` byte character literal using the same byte escapes, decoding to exactly one byte.
-- **Multi-character operators**: `->`, `=>`, `==`, `!=`, `<=`, `>=`, `&&`, `||`, `<<`, `>>` (and `::` in `::<`).
+- **Multi-character operators**: `->`, `=>`, `..`, `==`, `!=`, `<=`, `>=`, `&&`, `||`, `<<`, `>>`, `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=` (and `::` in `::<`).
 
 ## Notation
 
@@ -119,25 +119,30 @@ Notes on types:
 ## Statements and expressions
 
 ```ebnf
-block           = "{" statement* "}" ;
+block           = "{" statement* expression? "}" ;
 statement       = "unsafe" block |
                   ("defer" | "errdefer") (block | expression ";") |
                   ("const" | "var") name (":" type_expr)? ("=" expression)? ";" |
                   "tail" "return" expression ";" |
                   "return" expression? ";" |
-                  "if" expression block ("else" (block | if_stmt))? |
-                  "while" expression block |
-                  "match" expression "{" match_arm* "}" |
-                  "break" ";" |
-                  "continue" ";" |
+                  if_stmt |
+                  (lifetime ":")? "while" expression block |
+                  (lifetime ":")? "for" name "in" expression ".." expression block |
+                  "dispatch"? "match" expression "{" match_arm* "}" |
+                  "break" lifetime? ";" |
+                  "continue" lifetime? ";" |
                   block |
                   expression ";" ;
 
-match_arm       = path pattern_args? ("if" expression)? "=>" block ","? ;
+if_stmt         = "if" expression block ("else" (block | if_stmt))? ;
+if_expr         = "if" expression block "else" (block | if_expr) ;
+match_expr      = "match" expression "{" match_arm* "}" ;
+match_arm       = path pattern_args? ("if" expression)? "=>" (block | expression) ","? ;
 pattern_args    = "(" list(name) ")" | "{" list(name ":" name) "}" ;
 
 expression      = assignment ;
-assignment      = binary ("=" assignment)? ;
+assignment      = binary (assign_op assignment)? ;
+assign_op       = "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" ;
 binary          = prefix (binary_op prefix)* ;
 prefix          = closure_expr | dyn_expr |
                   ("try" | "move" | "await" | "&" "mut"? | "*" | "!" | "-" | "~") prefix |
@@ -152,7 +157,9 @@ postfix         = primary ( "." (name | integer | "comptime" | "test" | "closure
                             "(" list(expression) ")" )* ;
 specialize_arg  = "comptime" prefix | type_expr ;
 
-primary         = "new" type_expr "{" list(name ":" expression) "}" |
+primary         = if_expr |
+                  match_expr |
+                  "new" type_expr "{" list(name ":" expression) "}" |
                   "[" list(expression) "]" |
                   "[" expression ";" length_token "]" |
                   "(" ")" |
@@ -180,12 +187,18 @@ From tightest to loosest:
 | Comparison | `==` `!=` `<` `<=` `>` `>=` | Non-chaining |
 | Logical AND | `&&` | Left (short-circuiting) |
 | Logical OR | `\|\|` | Left (short-circuiting) |
-| Assignment | `=` | Right |
+| Assignment | `=` `+=` `-=` `*=` `/=` `%=` `&=` `\|=` `^=` `<<=` `>>=` | Right |
 
 Notes on statements and expressions:
 
 - Comparisons cannot be chained (`a < b < c` is a syntax error); use parentheses or `&&`.
+- Compound assignments (`+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`) mutate assignable places using the same checked integer/float rules as the corresponding binary operator.
+- `if`/`else` and `match` may appear in expression position, producing the value of each branch's tail expression (or diverging via `return`, `break`, or `continue`). `match` arms accept either a block `=> { ... }` or a single-expression shorthand `=> expr,`.
+- `for i in start..end` binds immutable `i` over the half-open integer range `[start, end)`. Both `while` and `for` loops accept an optional `'label:` prefix targeted by `break 'label;` and `continue 'label;`.
+- `dispatch match` requests jump-table / computed-goto dispatch lowering for opcode-style loops. `tail return call(...)` requests tail-call lowering on direct calls.
+- `try` unwraps `Result<T, E>` (returning `Result.Err` on error) or `Option<T>` (returning `Option.None` on `Option.None`) inside a function returning a matching `Result` or `Option` type.
 - `closure[...]` requires every capture expression to start with `&` (including `&mut`) or `move`.
 - `std.closure.call(...)` and `std.comptime.eval(...)` parse through qualified path lookup (`closure.` and `comptime` are accepted in name/postfix positions).
 - Local `var` bindings of `&T`, `&mut T`, `Slice`, `SliceMut`, and `Text` support reassignment across branches and loops under borrow-origin tracking.
+- When a place of type `&'a mut T` is passed as a call argument to a parameter expecting `&'b mut T`, the compiler implicitly reborrows it as `&mut *arg`.
 - All 18 compiler intrinsic families (`mem`, `num`, `arena`, `region`, `storage`, `text`, `atomic`, `cell`, `cpu`, `thread`, `cancel`, `task`, `view`, `ffi`, `ownership`, `closure`, `comptime`, `test`) must be accessed through an explicit `use std;` or `use core;` namespace (for example, `std.mem.len(slice)` or `core.num.wrapping_add(a, b)`).

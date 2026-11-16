@@ -337,6 +337,35 @@ impl Checker<'_> {
         Ok(None)
     }
 
+    pub(super) fn call_argument(
+        &mut self,
+        argument: &syntax::Expression,
+        expected: Type,
+    ) -> Result<Expression> {
+        if Self::is_place(argument)
+            && matches!(self.types.reference_parts(expected), Some((_, true)))
+            && self
+                .hint(argument)
+                .is_some_and(|ty| matches!(self.types.reference_parts(ty), Some((_, true))))
+        {
+            let depth = self.pending_values.len();
+            let loan_depth = self.temporary_loans.len();
+            let deref = syntax::Expression {
+                token: argument.token.clone(),
+                kind: E::Deref(Box::new(argument.clone())),
+            };
+            let checked = self.borrow_place(&deref, true, &argument.token)?;
+            let checked = self.reference_value(checked)?;
+            self.pending_values.truncate(depth);
+            self.temporary_loans.truncate(loan_depth);
+            if let Some(loan) = self.reference_origin(&checked) {
+                self.temporary_loans.push(loan);
+            }
+            return Ok(checked);
+        }
+        self.expression_with(argument, Some(expected))
+    }
+
     pub(super) fn function_call(
         &mut self,
         callee: &syntax::Expression,
@@ -372,7 +401,7 @@ impl Checker<'_> {
                 }
                 let mut checked = Vec::new();
                 for (argument, &ty) in arguments.iter().zip(&parameters) {
-                    let value = self.expression_with(argument, Some(ty))?;
+                    let value = self.call_argument(argument, ty)?;
                     self.require(value.ty, ty, argument.span())?;
                     checked.push(value);
                 }
@@ -472,7 +501,7 @@ impl Checker<'_> {
         }
         let mut checked = Vec::new();
         for (index, (argument, &ty)) in arguments.iter().zip(&signature.parameters).enumerate() {
-            let value = self.expression_with(argument, Some(ty))?;
+            let value = self.call_argument(argument, ty)?;
             self.require(value.ty, ty, argument.span()).map_err(|e| {
                 e.related(self.project.sources[signature.file].label(
                     signature.parameter_offsets[index],

@@ -85,7 +85,7 @@ impl Checker<'_> {
             .ok_or_else(|| Diagnostic::new(token.offset, "closure body is unavailable"))?;
         let mut values = Vec::new();
         for (argument, parameter) in arguments.iter().zip(&closure.parameters) {
-            let value = self.expression_with(argument, Some(*parameter))?;
+            let value = self.call_argument(argument, *parameter)?;
             self.require(value.ty, *parameter, argument.span())?;
             values.push(value);
         }
