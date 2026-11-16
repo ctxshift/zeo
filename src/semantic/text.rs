@@ -10,4 +10,7 @@ pub enum Operation {
     CBytes,
     CPointer,
     Release,
+    Equals,
+    ParseI64,
+    ParseU64,
 }

@@ -433,3 +433,60 @@ fn fmt_freestanding_wasm_emit_c_and_build() {
 
     let _ = std::fs::remove_dir_all(&directory);
 }
+
+#[test]
+fn fmt_parse_i64_slice() {
+    let ws = Workspace::new("zeo-fmt-parse-i64-slice");
+    let source = r#"
+        fn main() -> i32 {
+            match std.fmt.parse_i64_slice(b"0") {
+                Option.Some(v) => { if v != 0 { return 1; } }
+                Option.None => { return 2; }
+            }
+            match std.fmt.parse_i64_slice(b"-123456") {
+                Option.Some(v) => { if v != -123456 { return 3; } }
+                Option.None => { return 4; }
+            }
+            const min_i64: i64 = -9223372036854775807 - 1;
+            match std.fmt.parse_i64_slice(b"-9223372036854775808") {
+                Option.Some(v) => { if v != min_i64 { return 5; } }
+                Option.None => { return 6; }
+            }
+            const max_i64: i64 = 9223372036854775807;
+            match std.fmt.parse_i64_slice(b"9223372036854775807") {
+                Option.Some(v) => { if v != max_i64 { return 7; } }
+                Option.None => { return 8; }
+            }
+            match std.fmt.parse_i64_slice(b"9223372036854775808") {
+                Option.Some(_) => { return 9; }
+                Option.None => {}
+            }
+            match std.fmt.parse_i64_slice(b"") {
+                Option.Some(_) => { return 10; }
+                Option.None => {}
+            }
+            match std.fmt.parse_i64_slice(b"-") {
+                Option.Some(_) => { return 11; }
+                Option.None => {}
+            }
+            match std.fmt.parse_i64_slice(b"42x") {
+                Option.Some(_) => { return 12; }
+                Option.None => {}
+            }
+            return 42;
+        }
+    "#;
+    ws.write_file("input.zeo", source);
+    let exe = ws.0.join("app.exe");
+    let build = common::zeo_bin()
+        .args(["build", ws.0.join("input.zeo").to_str().unwrap(), "-o"])
+        .arg(&exe)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(Command::new(&exe).status().unwrap().code(), Some(42));
+}

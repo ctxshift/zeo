@@ -4,6 +4,8 @@ mod common;
 mod borrows;
 #[path = "programs/cli_basics.rs"]
 mod cli_basics;
+#[path = "programs/dispatch.rs"]
+mod dispatch;
 #[path = "programs/floats_conversions.rs"]
 mod floats_conversions;
 #[path = "programs/integers.rs"]

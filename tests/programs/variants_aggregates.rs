@@ -170,7 +170,7 @@ fn rejects_invalid_variant_construction_and_matches() {
             "const bad: Option<i32> = Option.Unknown(); return 0;",
             "unknown enum variant",
         ),
-        ("match 1 { _ => { return 0; } }", "expected an enum"),
+        ("match true { _ => { return 0; } }", "expected an enum"),
     ] {
         let source = workspace.source(&format!(
             "enum Choice {{ None, Some(i32) }} enum Other {{ None }} fn main() -> i32 {{ {body} }}"

@@ -47,12 +47,8 @@ impl<'a> Checker<'a> {
         let mut returns = false;
         let mut exit_state = None;
         let continuation = self.live_names.clone();
-        let frame = self
-            .loops
-            .last()
-            .map(|frame| frame.live.clone())
-            .unwrap_or_default();
-        let boundaries = liveness::boundaries(statements, &continuation, &frame);
+        let loop_frames: Vec<_> = self.loops.iter().map(|frame| frame.live.clone()).collect();
+        let boundaries = liveness::boundaries(statements, &continuation, &loop_frames);
         for (index, statement) in statements.iter().enumerate() {
             self.live_names = boundaries[index + 1].clone();
             self.activate_borrows(&boundaries[index]);
@@ -226,10 +222,19 @@ impl<'a> Checker<'a> {
                     exits = yes_returns && no_returns;
                     Statement::If(condition, yes, no)
                 }
-                S::While(condition, body) => {
+                S::While(label, condition, body) => {
                     let condition_offset = condition.token.offset;
                     let after_loop = self.live_names.clone();
-                    let header = liveness::loop_header(condition, body, &after_loop);
+                    let label_text = label.as_ref().map(|token| token.text.clone());
+                    let outer_frames: Vec<_> =
+                        self.loops.iter().map(|frame| frame.live.clone()).collect();
+                    let header = liveness::loop_header(
+                        label_text.as_deref(),
+                        condition,
+                        body,
+                        &after_loop,
+                        &outer_frames,
+                    );
                     let before_condition = self.flow.clone();
                     self.pending_loop_accesses.push(Vec::new());
                     let condition_result = self.condition(condition);
@@ -240,8 +245,13 @@ impl<'a> Checker<'a> {
                     }
                     let before = self.flow.clone();
                     let before_borrowed = self.borrowed.clone();
+                    let loop_id = self.next_loop_id;
+                    self.next_loop_id += 1;
                     self.loops.push(Loop {
-                        live: liveness::LoopNames { on_break: after_loop.clone(), on_continue: header.clone() },
+                        id: loop_id,
+                        label: label_text.clone(),
+                        targeted: false,
+                        live: liveness::LoopNames { label: label_text, on_break: after_loop.clone(), on_continue: header.clone() },
                         locals: self.next_local,
                         cleanup_depth: self.cleanups.len(),
                         scope_depth: self.scopes.len(),
@@ -256,7 +266,7 @@ impl<'a> Checker<'a> {
                     let (body, exits) = self.block(body)?;
                     self.live_names = after_loop;
                     if !exits {
-                        self.check_loop_obligations()?;
+                        self.check_loop_obligations(self.loops.len() - 1)?;
                         self.check_loop_borrows(condition_offset)?;
                     }
                     let continue_count = self.loops.last().unwrap().continue_borrowed.len();
@@ -278,30 +288,50 @@ impl<'a> Checker<'a> {
                     } else {
                         self.borrowed = before_borrowed;
                     }
-                    Statement::While(condition, body)
+                    Statement::While { id: frame.id, targeted: frame.targeted, condition, body }
                 }
-                S::Break(token) | S::Continue(token) => {
-                    if self.loops.len() == self.loop_boundary {
-                        return Err(Diagnostic::new(token.offset, "loop control outside a loop"));
-                    }
+                S::Break(token, label) | S::Continue(token, label) => {
+                    let target_idx = if let Some(lbl) = label {
+                        let pos = self.loops[self.loop_boundary..]
+                            .iter()
+                            .rposition(|frame| frame.label.as_deref() == Some(lbl.text.as_str()))
+                            .ok_or_else(|| {
+                                Diagnostic::new(lbl.offset, format!("undeclared loop label '{}'", lbl.text))
+                                    .end(lbl.end)
+                            })?;
+                        self.loop_boundary + pos
+                    } else {
+                        if self.loops.len() == self.loop_boundary {
+                            return Err(Diagnostic::new(token.offset, "loop control outside a loop"));
+                        }
+                        self.loops.len() - 1
+                    };
                     exits = true;
-                    let depth = self.loops.last().unwrap().cleanup_depth;
-                    let scope_depth = self.loops.last().unwrap().scope_depth;
+                    let depth = self.loops[target_idx].cleanup_depth;
+                    let scope_depth = self.loops[target_idx].scope_depth;
                     let mut cleanup = self.exit_cleanup(depth, false)?;
                     self.check_exit_obligations(scope_depth)?;
-                    if matches!(statement, S::Continue(_)) {
-                        self.check_loop_obligations()?;
-                        self.check_loop_break_borrows(token.offset)?;
+                    let is_break = matches!(statement, S::Break(..));
+                    if !is_break {
+                        self.check_loop_obligations(target_idx)?;
+                        self.check_loop_break_borrows(target_idx, token.offset)?;
                         let borrowed = self.borrowed.clone();
-                        self.loops.last_mut().unwrap().continue_borrowed.push(borrowed);
+                        self.loops[target_idx].continue_borrowed.push(borrowed);
                     } else {
-                        self.check_loop_break_borrows(token.offset)?;
+                        self.check_loop_break_borrows(target_idx, token.offset)?;
                         let borrowed = self.borrowed.clone();
-                        let frame = self.loops.last_mut().unwrap();
+                        let frame = &mut self.loops[target_idx];
                         frame.breaks.push(self.flow.clone());
                         frame.break_borrowed.push(borrowed);
                     }
-                    cleanup.push(if matches!(statement, S::Break(_)) { Statement::Break } else { Statement::Continue });
+                    let needs_label = label.is_some() || (is_break && self.dispatch_depth > 0);
+                    let jump_id = if needs_label {
+                        self.loops[target_idx].targeted = true;
+                        Some(self.loops[target_idx].id)
+                    } else {
+                        None
+                    };
+                    cleanup.push(if is_break { Statement::Break(jump_id) } else { Statement::Continue(jump_id) });
                     Statement::Block(cleanup)
                 }
                 S::Block(body) => {
@@ -309,80 +339,169 @@ impl<'a> Checker<'a> {
                     exits = body_returns;
                     Statement::Block(body)
                 }
-                S::Match(value, arms) => {
+                S::Match { dispatch, value, arms } => {
                     let match_bindings = self.active_bindings.clone();
                     let checked = self.expression(value)?;
                     self.pending_values.clear();
                     self.temporary_loans.clear();
-                    if self.types.owns_resources(checked.ty) && arms.iter().any(|arm| arm.guard.is_some() || arm.name.text == "_") {
-                        return Err(Diagnostic::new(value.token.offset, "owning match must handle every variant without guards or discarding fallback"));
+                    if *dispatch && arms.iter().any(|arm| arm.guard.is_some()) {
+                        return Err(Diagnostic::new(value.token.offset, "dispatch match arms cannot have guards"));
                     }
-                    let variants = self.types.variants(checked.ty, &value.token)?.len();
-                    let before = self.flow.clone();
-                    let before_borrowed = self.borrowed.clone();
-                    let mut after: Option<flow::State> = None;
-                    let mut after_borrowed: Vec<HashMap<usize, borrow::Loan>> = Vec::new();
-                    let mut covered = vec![false; variants];
-                    let mut result = Vec::new();
-                    for arm in arms {
-                        let pinned = self.pinned_bindings.clone();
-                        self.pinned_bindings.extend(self.bindings_for_names(&self.live_names));
-                        self.flow = before.clone();
-                        self.borrowed = before_borrowed.clone();
-                        self.scopes.push(HashMap::new());
-                        self.complete_expression(&syntax::Expression {
-                            token: arm.name.clone(),
-                            kind: E::Name,
-                        });
-                        let (tag, payload) = if arm.name.text == "_" { (None, None) }
-                        else {
-                            let (ty, tag, variant) = self.types.variant(self.project, self.file, &arm.name, Some(checked.ty))?
-                                .ok_or_else(|| Diagnostic::new(arm.name.offset, "expected a variant of the matched type"))?;
-                            self.require(ty, checked.ty, arm.name.offset..arm.name.end)?;
-                            (Some(tag), variant.payload)
-                        };
-                        if tag.is_some_and(|tag| covered[tag]) || covered.iter().all(|c| *c) { return Err(Diagnostic::new(arm.name.offset, "unreachable match arm")); }
-                        let bindings = self.pattern_bindings(arm, payload)?;
-                        if let Some(loan) = self.reference_origin(&checked) {
-                            for (id, _, ty) in &bindings {
-                                if self.types.carries_borrow(*ty) { self.borrowed.insert(*id, loan.clone()); }
+                    if let Type::Integer(int) = checked.ty {
+                        if *dispatch && int.bits > 64 {
+                            return Err(Diagnostic::new(value.token.offset, "dispatch match requires an enum or integer type up to 64 bits"));
+                        }
+                        let before = self.flow.clone();
+                        let before_borrowed = self.borrowed.clone();
+                        let mut after: Option<flow::State> = None;
+                        let mut after_borrowed: Vec<HashMap<usize, borrow::Loan>> = Vec::new();
+                        let mut seen = std::collections::BTreeSet::new();
+                        let mut wildcard_covered = false;
+                        let mut result = Vec::new();
+                        let loop_frames: Vec<_> = self.loops.iter().map(|frame| frame.live.clone()).collect();
+                        for arm in arms {
+                            if wildcard_covered {
+                                return Err(Diagnostic::new(arm.name.offset, "unreachable match arm"));
                             }
+                            let literal = if let Some(negative) = arm.integer {
+                                let raw = if negative {
+                                    format!("-{}", arm.name.text)
+                                } else {
+                                    arm.name.text.clone()
+                                };
+                                let canonical = places::integer(&raw, arm.name.offset, int)
+                                    .map_err(|e| e.end(arm.name.end))?;
+                                if !seen.insert(canonical.clone()) {
+                                    return Err(Diagnostic::new(arm.name.offset, "unreachable match arm"));
+                                }
+                                Some(canonical)
+                            } else if arm.name.text == "_" {
+                                if !matches!(arm.bindings, syntax::PatternBindings::Unit) {
+                                    return Err(Diagnostic::new(arm.name.offset, "wildcard pattern cannot have bindings"));
+                                }
+                                None
+                            } else {
+                                return Err(Diagnostic::new(arm.name.offset, "expected integer literal or '_' in integer match"));
+                            };
+                            let pinned = self.pinned_bindings.clone();
+                            self.pinned_bindings.extend(self.bindings_for_names(&self.live_names));
+                            self.flow = before.clone();
+                            self.borrowed = before_borrowed.clone();
+                            self.scopes.push(HashMap::new());
+                            let mut entry = liveness::boundaries(&arm.body, &self.live_names, &loop_frames).remove(0);
+                            if let Some(guard) = &arm.guard { liveness::expression(guard, &mut entry); }
+                            self.activate_borrows(&entry);
+                            self.active_bindings.extend(match_bindings.iter().copied());
+                            let guard = arm.guard.as_ref().map(|g| self.condition(g)).transpose()?;
+                            if *dispatch { self.dispatch_depth += 1; }
+                            let body_result = self.statements(&arm.body);
+                            if *dispatch { self.dispatch_depth -= 1; }
+                            let (body, exits) = body_result?;
+                            let popped: Vec<_> = self.scopes.pop().unwrap().into_values().collect();
+                            for binding in &popped {
+                                self.borrowed.remove(&binding.id);
+                                self.constant_values.remove(&binding.id);
+                                self.binding_lifetimes.remove(&binding.id);
+                            }
+                            self.pinned_bindings = pinned;
+                            if !exits {
+                                self.check_scope_escape(&popped)?;
+                                after = Some(after.map_or_else(|| self.flow.clone(), |state| state.merge(&self.flow)));
+                                after_borrowed.push(self.borrowed.clone());
+                            }
+                            if guard.is_none() && literal.is_none() {
+                                wildcard_covered = true;
+                            }
+                            result.push(Arm { tag: None, literal, bindings: Vec::new(), guard, body });
                         }
-                        let frame = self.loops.last().map(|frame| frame.live.clone()).unwrap_or_default();
-                        let mut entry = liveness::boundaries(&arm.body, &self.live_names, &frame).remove(0);
-                        if let Some(guard) = &arm.guard { liveness::expression(guard, &mut entry); }
-                        self.activate_borrows(&entry);
-                        // A false guard can proceed to another arm whose
-                        // borrows must also survive the guard's effects.
-                        self.active_bindings.extend(match_bindings.iter().copied());
-                        let guard = arm.guard.as_ref().map(|g| self.condition(g)).transpose()?;
-                        let (body, exits) = self.statements(&arm.body)?;
-                        let popped: Vec<_> = self.scopes.pop().unwrap().into_values().collect();
-                        for binding in &popped {
-                            self.borrowed.remove(&binding.id);
-                            self.constant_values.remove(&binding.id);
-                            self.binding_lifetimes.remove(&binding.id);
+                        if !wildcard_covered {
+                            return Err(Diagnostic::new(value.token.offset, "non-exhaustive integer match: add an unguarded '_' fallback").end(value.token.end));
                         }
-                        self.pinned_bindings = pinned;
-                        if !exits {
-                            self.check_scope_escape(&popped)?;
-                            after = Some(after.map_or_else(|| self.flow.clone(), |state| state.merge(&self.flow)));
-                            after_borrowed.push(self.borrowed.clone());
+                        exits = after.is_none();
+                        self.flow = after.unwrap_or(before);
+                        if !after_borrowed.is_empty() {
+                            self.merge_borrowed(after_borrowed);
+                        } else {
+                            self.borrowed = before_borrowed;
                         }
-                        if guard.is_none() {
-                            if let Some(tag) = tag { covered[tag] = true; } else { covered.fill(true); }
-                        }
-                        result.push(Arm { tag, bindings, guard, body });
-                    }
-                    if covered.iter().any(|c| !c) { return Err(Diagnostic::new(value.token.offset, "non-exhaustive match: cover every variant or add an unguarded fallback").end(value.token.end)); }
-                    exits = after.is_none();
-                    self.flow = after.unwrap_or(before);
-                    if !after_borrowed.is_empty() {
-                        self.merge_borrowed(after_borrowed);
+                        Statement::Match { dispatch: *dispatch, value: checked, arms: result }
                     } else {
-                        self.borrowed = before_borrowed;
+                        if self.types.owns_resources(checked.ty) && arms.iter().any(|arm| arm.guard.is_some() || arm.name.text == "_") {
+                            return Err(Diagnostic::new(value.token.offset, "owning match must handle every variant without guards or discarding fallback"));
+                        }
+                        let variants = self.types.variants(checked.ty, &value.token)?.len();
+                        let before = self.flow.clone();
+                        let before_borrowed = self.borrowed.clone();
+                        let mut after: Option<flow::State> = None;
+                        let mut after_borrowed: Vec<HashMap<usize, borrow::Loan>> = Vec::new();
+                        let mut covered = vec![false; variants];
+                        let mut result = Vec::new();
+                        let loop_frames: Vec<_> = self.loops.iter().map(|frame| frame.live.clone()).collect();
+                        for arm in arms {
+                            if arm.integer.is_some() {
+                                return Err(Diagnostic::new(arm.name.offset, "expected a variant of the matched type"));
+                            }
+                            let pinned = self.pinned_bindings.clone();
+                            self.pinned_bindings.extend(self.bindings_for_names(&self.live_names));
+                            self.flow = before.clone();
+                            self.borrowed = before_borrowed.clone();
+                            self.scopes.push(HashMap::new());
+                            self.complete_expression(&syntax::Expression {
+                                token: arm.name.clone(),
+                                kind: E::Name,
+                            });
+                            let (tag, payload) = if arm.name.text == "_" { (None, None) }
+                            else {
+                                let (ty, tag, variant) = self.types.variant(self.project, self.file, &arm.name, Some(checked.ty))?
+                                    .ok_or_else(|| Diagnostic::new(arm.name.offset, "expected a variant of the matched type"))?;
+                                self.require(ty, checked.ty, arm.name.offset..arm.name.end)?;
+                                (Some(tag), variant.payload)
+                            };
+                            if tag.is_some_and(|tag| covered[tag]) || covered.iter().all(|c| *c) { return Err(Diagnostic::new(arm.name.offset, "unreachable match arm")); }
+                            let bindings = self.pattern_bindings(arm, payload)?;
+                            if let Some(loan) = self.reference_origin(&checked) {
+                                for (id, _, ty) in &bindings {
+                                    if self.types.carries_borrow(*ty) { self.borrowed.insert(*id, loan.clone()); }
+                                }
+                            }
+                            let mut entry = liveness::boundaries(&arm.body, &self.live_names, &loop_frames).remove(0);
+                            if let Some(guard) = &arm.guard { liveness::expression(guard, &mut entry); }
+                            self.activate_borrows(&entry);
+                            // A false guard can proceed to another arm whose
+                            // borrows must also survive the guard's effects.
+                            self.active_bindings.extend(match_bindings.iter().copied());
+                            let guard = arm.guard.as_ref().map(|g| self.condition(g)).transpose()?;
+                            if *dispatch { self.dispatch_depth += 1; }
+                            let body_result = self.statements(&arm.body);
+                            if *dispatch { self.dispatch_depth -= 1; }
+                            let (body, exits) = body_result?;
+                            let popped: Vec<_> = self.scopes.pop().unwrap().into_values().collect();
+                            for binding in &popped {
+                                self.borrowed.remove(&binding.id);
+                                self.constant_values.remove(&binding.id);
+                                self.binding_lifetimes.remove(&binding.id);
+                            }
+                            self.pinned_bindings = pinned;
+                            if !exits {
+                                self.check_scope_escape(&popped)?;
+                                after = Some(after.map_or_else(|| self.flow.clone(), |state| state.merge(&self.flow)));
+                                after_borrowed.push(self.borrowed.clone());
+                            }
+                            if guard.is_none() {
+                                if let Some(tag) = tag { covered[tag] = true; } else { covered.fill(true); }
+                            }
+                            result.push(Arm { tag, literal: None, bindings, guard, body });
+                        }
+                        if covered.iter().any(|c| !c) { return Err(Diagnostic::new(value.token.offset, "non-exhaustive match: cover every variant or add an unguarded fallback").end(value.token.end)); }
+                        exits = after.is_none();
+                        self.flow = after.unwrap_or(before);
+                        if !after_borrowed.is_empty() {
+                            self.merge_borrowed(after_borrowed);
+                        } else {
+                            self.borrowed = before_borrowed;
+                        }
+                        Statement::Match { dispatch: *dispatch, value: checked, arms: result }
                     }
-                    Statement::Match(checked, result)
                 }
                 S::Expression(value) => {
                     let checked = self.expression(value)?;

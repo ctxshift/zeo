@@ -67,6 +67,14 @@ impl Emitter<'_> {
                 self.line(&format!("if ({first}.heap) free({first}.data);"));
                 String::new()
             }
+            Op::CopyToRaw(_element) => {
+                let first = &values[0];
+                let dst = &values[1];
+                self.line(&format!(
+                    "for (uintptr_t zeo_i = 0; zeo_i < {first}->length; ++zeo_i) {{ {dst}[zeo_i] = {first}->data[zeo_i].payload.value; }}"
+                ));
+                String::new()
+            }
         }
     }
 }

@@ -6,27 +6,37 @@ pub(super) type Names = BTreeSet<String>;
 
 #[derive(Clone, Default)]
 pub(super) struct LoopNames {
+    pub label: Option<String>,
     pub on_break: Names,
     pub on_continue: Names,
 }
 
-pub(super) fn boundaries(body: &[S], after: &Names, frame: &LoopNames) -> Vec<Names> {
+pub(super) fn boundaries(body: &[S], after: &Names, loops: &[LoopNames]) -> Vec<Names> {
     let mut result = vec![after.clone(); body.len() + 1];
     for (index, statement) in body.iter().enumerate().rev() {
-        result[index] = before(statement, result[index + 1].clone(), frame);
+        result[index] = before(statement, result[index + 1].clone(), loops);
     }
     result
 }
 
-pub(super) fn loop_header(condition: &Expression, body: &[S], after: &Names) -> Names {
+pub(super) fn loop_header(
+    label: Option<&str>,
+    condition: &Expression,
+    body: &[S],
+    after: &Names,
+    outer: &[LoopNames],
+) -> Names {
     let mut header = after.clone();
     expression(condition, &mut header);
+    let mut loops = outer.to_vec();
+    loops.push(LoopNames {
+        label: label.map(str::to_owned),
+        on_break: after.clone(),
+        on_continue: Names::new(),
+    });
     loop {
-        let frame = LoopNames {
-            on_break: after.clone(),
-            on_continue: header.clone(),
-        };
-        let entry = boundaries(body, &header, &frame).remove(0);
+        loops.last_mut().unwrap().on_continue = header.clone();
+        let entry = boundaries(body, &header, &loops).remove(0);
         let old = header.len();
         header.extend(entry);
         if old == header.len() {
@@ -35,7 +45,17 @@ pub(super) fn loop_header(condition: &Expression, body: &[S], after: &Names) -> 
     }
 }
 
-fn before(statement: &S, mut live: Names, frame: &LoopNames) -> Names {
+fn find_loop<'a>(loops: &'a [LoopNames], label: Option<&str>) -> Option<&'a LoopNames> {
+    match label {
+        Some(name) => loops
+            .iter()
+            .rev()
+            .find(|l| l.label.as_deref() == Some(name)),
+        None => loops.last(),
+    }
+}
+
+fn before(statement: &S, mut live: Names, loops: &[LoopNames]) -> Names {
     match statement {
         S::Local { name, value, .. } => {
             live.remove(&name.text);
@@ -64,28 +84,42 @@ fn before(statement: &S, mut live: Names, frame: &LoopNames) -> Names {
             }
         }
         S::Block(body) | S::Unsafe(body) => {
-            let entry = boundaries(body, &live, frame).remove(0);
+            let entry = boundaries(body, &live, loops).remove(0);
             // Declarations inside the child scope cannot kill names that
             // refer to enclosing bindings in the continuation.
             live.extend(entry);
         }
-        S::Defer { body, .. } => {
-            live.extend(boundaries(body, &Names::new(), &LoopNames::default()).remove(0))
-        }
+        S::Defer { body, .. } => live.extend(boundaries(body, &Names::new(), &[]).remove(0)),
         S::If(condition, yes, no) => {
-            let mut entry = boundaries(yes, &live, frame).remove(0);
-            entry.extend(boundaries(no, &live, frame).remove(0));
+            let mut entry = boundaries(yes, &live, loops).remove(0);
+            entry.extend(boundaries(no, &live, loops).remove(0));
             entry.extend(live);
             expression(condition, &mut entry);
             live = entry;
         }
-        S::While(condition, body) => live = loop_header(condition, body, &live),
-        S::Break(_) => live = frame.on_break.clone(),
-        S::Continue(_) => live = frame.on_continue.clone(),
-        S::Match(value, arms) => {
+        S::While(label, condition, body) => {
+            live = loop_header(
+                label.as_ref().map(|t| t.text.as_str()),
+                condition,
+                body,
+                &live,
+                loops,
+            );
+        }
+        S::Break(_, label) => {
+            live = find_loop(loops, label.as_ref().map(|t| t.text.as_str()))
+                .map(|l| l.on_break.clone())
+                .unwrap_or_default();
+        }
+        S::Continue(_, label) => {
+            live = find_loop(loops, label.as_ref().map(|t| t.text.as_str()))
+                .map(|l| l.on_continue.clone())
+                .unwrap_or_default();
+        }
+        S::Match { value, arms, .. } => {
             let mut entry = live.clone();
             for arm in arms {
-                let mut names = boundaries(&arm.body, &live, frame).remove(0);
+                let mut names = boundaries(&arm.body, &live, loops).remove(0);
                 if let Some(guard) = &arm.guard {
                     expression(guard, &mut names);
                 }

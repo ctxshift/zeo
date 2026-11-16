@@ -18,8 +18,8 @@ impl<'a> Checker<'a> {
     pub(super) fn is_deferred_local(&self, id: usize) -> bool {
         self.deferred_binding_start.is_some_and(|start| id >= start)
     }
-    pub(super) fn check_loop_obligations(&self) -> Result<()> {
-        let frame = self.loops.last().unwrap();
+    pub(super) fn check_loop_obligations(&self, index: usize) -> Result<()> {
+        let frame = &self.loops[index];
         if let Some(binding) = self
             .scopes
             .iter()
@@ -117,9 +117,8 @@ impl<'a> Checker<'a> {
             error_only,
             unsafe_depth: self.unsafe_depth,
             moves: Vec::new(),
-            live_bindings: self.bindings_for_names(
-                &liveness::boundaries(body, &Default::default(), &Default::default())[0],
-            ),
+            live_bindings: self
+                .bindings_for_names(&liveness::boundaries(body, &Default::default(), &[])[0]),
             registration_flow: state.clone(),
             registration_borrowed: self.borrowed.clone(),
             exercised: false,

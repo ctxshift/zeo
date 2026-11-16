@@ -52,6 +52,7 @@ pub enum VectorOperation {
     Length,
     Capacity,
     End,
+    CopyToRaw(crate::check::Type),
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]

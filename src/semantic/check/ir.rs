@@ -96,12 +96,21 @@ pub enum Statement {
         tail: bool,
     },
     If(Expression, Vec<Statement>, Vec<Statement>),
-    While(Expression, Vec<Statement>),
-    Break,
-    Continue,
+    While {
+        id: usize,
+        targeted: bool,
+        condition: Expression,
+        body: Vec<Statement>,
+    },
+    Break(Option<usize>),
+    Continue(Option<usize>),
     Block(Vec<Statement>),
     Expression(Expression),
-    Match(Expression, Vec<Arm>),
+    Match {
+        dispatch: bool,
+        value: Expression,
+        arms: Vec<Arm>,
+    },
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -113,6 +122,8 @@ pub struct ExitCleanup {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Arm {
     pub tag: Option<usize>,
+    #[serde(default)]
+    pub literal: Option<String>,
     pub bindings: Vec<(usize, usize, Type)>,
     pub guard: Option<Expression>,
     pub body: Vec<Statement>,
@@ -201,4 +212,5 @@ pub enum ExpressionKind {
     Fmt(crate::fmt::Operation, Vec<Expression>),
     HostOs(crate::host_os::Operation, Vec<Expression>),
     SliceIndex(Box<Expression>, Box<Expression>),
+    RawPtrIndex(Box<Expression>, Box<Expression>),
 }

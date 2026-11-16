@@ -20,6 +20,7 @@ fn subslice(source: Slice, offset: usize, length: usize) -> Slice;
 fn subslice_mut(source: SliceMut, offset: usize, length: usize) -> SliceMut;
 fn len(source: Slice | SliceMut) -> usize;
 fn copy(destination: SliceMut, source: Slice) -> void;
+fn slices_equal(a: Slice, b: Slice) -> bool;
 fn raw(buffer: &mut Buffer | &mut UninitBuffer) -> RawPointer;
 unsafe fn raw_slice(source: Slice) -> RawPointer;
 unsafe fn raw_slice_mut(source: &SliceMut) -> RawPointer;

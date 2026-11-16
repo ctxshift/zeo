@@ -580,7 +580,7 @@ fn statements(body: &[S], comptime: bool, visit: &mut impl FnMut(usize, EdgeKind
     for statement in body {
         match statement {
             S::Local(_, value) | S::Expression(value) => expression(value, comptime, visit),
-            S::Uninitialized(_, _) | S::Break | S::Continue => {}
+            S::Uninitialized(_, _) | S::Break(_) | S::Continue(_) => {}
             S::Return { value, cleanup, .. } => {
                 if let Some(value) = value {
                     expression(value, comptime, visit);
@@ -593,12 +593,14 @@ fn statements(body: &[S], comptime: bool, visit: &mut impl FnMut(usize, EdgeKind
                 statements(yes, comptime, visit);
                 statements(no, comptime, visit);
             }
-            S::While(value, body) => {
-                expression(value, comptime, visit);
+            S::While {
+                condition, body, ..
+            } => {
+                expression(condition, comptime, visit);
                 statements(body, comptime, visit);
             }
             S::Block(body) => statements(body, comptime, visit),
-            S::Match(value, arms) => {
+            S::Match { value, arms, .. } => {
                 expression(value, comptime, visit);
                 for arm in arms {
                     if let Some(guard) = &arm.guard {
@@ -690,7 +692,8 @@ fn expression(value: &Expression, comptime: bool, visit: &mut impl FnMut(usize, 
         E::Binary(_, left, right)
         | E::Assign(left, right)
         | E::Index(left, right, _)
-        | E::SliceIndex(left, right) => {
+        | E::SliceIndex(left, right)
+        | E::RawPtrIndex(left, right) => {
             expression(left, comptime, visit);
             expression(right, comptime, visit);
         }

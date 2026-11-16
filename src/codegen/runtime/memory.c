@@ -97,3 +97,55 @@ static inline uintptr_t zeo_raw_read_usize(uint8_t const *ptr, uintptr_t offset)
 static inline void zeo_raw_write_usize(uint8_t *ptr, uintptr_t offset, uintptr_t value) {
     memcpy(ptr + offset, &value, sizeof(value));
 }
+
+static inline bool zeo_slices_equal(zeo_slice a, zeo_slice b) {
+    if (a.length != b.length) return false;
+    for (uintptr_t i = 0; i < a.length; ++i) {
+        if (a.data[i] != b.data[i]) return false;
+    }
+    return true;
+}
+
+static inline bool zeo_parse_u64(zeo_slice s, uint64_t *out) {
+    if (s.length == 0) return false;
+    uint64_t acc = 0;
+    for (uintptr_t i = 0; i < s.length; ++i) {
+        uint8_t c = s.data[i];
+        if (c < '0' || c > '9') return false;
+        uint64_t digit = (uint64_t)(c - '0');
+        if (acc > (UINT64_MAX - digit) / 10ULL) return false;
+        acc = acc * 10ULL + digit;
+    }
+    *out = acc;
+    return true;
+}
+
+static inline bool zeo_parse_i64(zeo_slice s, int64_t *out) {
+    if (s.length == 0) return false;
+    uintptr_t i = 0;
+    bool neg = false;
+    if (s.data[0] == '-') {
+        neg = true;
+        i = 1;
+    }
+    if (i == s.length) return false;
+    uint64_t limit = neg ? ((uint64_t)INT64_MAX + 1ULL) : (uint64_t)INT64_MAX;
+    uint64_t acc = 0;
+    for (; i < s.length; ++i) {
+        uint8_t c = s.data[i];
+        if (c < '0' || c > '9') return false;
+        uint64_t digit = (uint64_t)(c - '0');
+        if (acc > (limit - digit) / 10ULL) return false;
+        acc = acc * 10ULL + digit;
+    }
+    if (neg) {
+        if (acc == (uint64_t)INT64_MAX + 1ULL) {
+            *out = INT64_MIN;
+        } else {
+            *out = -(int64_t)acc;
+        }
+    } else {
+        *out = (int64_t)acc;
+    }
+    return true;
+}

@@ -173,8 +173,11 @@ impl Checker<'_> {
             | "raw_ptr_offset"
             | "raw_ptr_cast"
             | "raw_ptr_from_raw"
+            | "slice_as_raw_ptr"
+            | "slice_mut_as_raw_ptr"
             | "raw_to_callback"
-            | "copy" => 2,
+            | "copy"
+            | "slices_equal" => 2,
             "fixed" | "end" | "release" | "slice" | "slice_mut" | "len" | "raw" | "raw_slice"
             | "raw_slice_mut" | "raw_from_addr" | "raw_addr" | "raw_ptr_addr" | "raw_ptr_null"
             | "raw_ptr_is_null" | "raw_ptr_read" | "raw_ptr_to_raw" | "assume_init"
@@ -213,6 +216,8 @@ impl Checker<'_> {
                 | "raw_to_callback"
                 | "raw_slice"
                 | "raw_slice_mut"
+                | "slice_as_raw_ptr"
+                | "slice_mut_as_raw_ptr"
                 | "assume_init"
         ) && self.unsafe_depth == 0
         {
@@ -357,6 +362,21 @@ impl Checker<'_> {
                 values.push(source);
                 (Op::Copy, Type::Void)
             }
+            "slices_equal" => {
+                let a = self.expression(&arguments[0])?;
+                let b = self.expression(&arguments[1])?;
+                if self.types.memory_kind(a.ty) != Some(Kind::Slice)
+                    || self.types.memory_kind(b.ty) != Some(Kind::Slice)
+                {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        "mem.slices_equal requires Slice and Slice",
+                    ));
+                }
+                values.push(a);
+                values.push(b);
+                (Op::SlicesEqual, Type::Bool)
+            }
             "raw" => {
                 let value = self.expression(&arguments[0])?;
                 let valid = self
@@ -392,6 +412,31 @@ impl Checker<'_> {
             "raw_slice_mut" => {
                 values.push(self.memory_reference(&arguments[0], Kind::SliceMut, false)?);
                 (Op::RawSliceMut, self.types.memory(Kind::RawPointer))
+            }
+            "slice_as_raw_ptr" => {
+                let element = self.memory_type_arg(
+                    &arguments[0],
+                    token,
+                    "slice_as_raw_ptr requires a pointee type name",
+                )?;
+                let value = self.expression(&arguments[1])?;
+                if self.types.memory_kind(value.ty) != Some(Kind::Slice) {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        "mem.slice_as_raw_ptr requires Slice",
+                    ));
+                }
+                values.push(value);
+                (Op::SliceAsRawPtr, self.types.raw_ptr(element))
+            }
+            "slice_mut_as_raw_ptr" => {
+                let element = self.memory_type_arg(
+                    &arguments[0],
+                    token,
+                    "slice_mut_as_raw_ptr requires a pointee type name",
+                )?;
+                values.push(self.memory_reference(&arguments[1], Kind::SliceMut, true)?);
+                (Op::SliceMutAsRawPtr, self.types.raw_ptr(element))
             }
             "raw_from_addr" => {
                 values.push(self.memory_number(&arguments[0], "usize")?);

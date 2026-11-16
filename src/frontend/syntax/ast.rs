@@ -155,6 +155,7 @@ pub enum Payload {
 #[derive(Clone, serde::Serialize)]
 pub struct Arm {
     pub name: Token,
+    pub integer: Option<bool>,
     pub bindings: PatternBindings,
     pub guard: Option<Expression>,
     pub body: Vec<Statement>,
@@ -263,13 +264,17 @@ pub enum Statement {
     Return(Token, Option<Expression>),
     TailReturn(Token, Expression),
     If(Expression, Vec<Statement>, Vec<Statement>),
-    While(Expression, Vec<Statement>),
-    Break(Token),
-    Continue(Token),
+    While(Option<Token>, Expression, Vec<Statement>),
+    Break(Token, Option<Token>),
+    Continue(Token, Option<Token>),
     Block(Vec<Statement>),
     Unsafe(Vec<Statement>),
     Expression(Expression),
-    Match(Expression, Vec<Arm>),
+    Match {
+        dispatch: bool,
+        value: Expression,
+        arms: Vec<Arm>,
+    },
     Defer {
         token: Token,
         error_only: bool,

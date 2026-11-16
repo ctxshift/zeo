@@ -100,19 +100,19 @@ impl Checker<'_> {
                 .field(self.project, self.file, self.hint(base)?, token)
                 .ok()
                 .map(|(_, ty)| ty),
-            E::Index(base, _) => self
-                .array_element(self.hint(base)?, &value.token)
-                .ok()
-                .map(|(ty, _)| ty),
+            E::Index(base, _) => {
+                let base_ty = self.hint(base)?;
+                self.types.raw_ptr_element(base_ty).or_else(|| {
+                    self.array_element(base_ty, &value.token)
+                        .ok()
+                        .map(|(ty, _)| ty)
+                })
+            }
             E::Deref(inner) => {
-                let Type::Aggregate(key) = self.hint(inner)? else {
-                    return None;
-                };
-                if let crate::aggregate::Shape::Reference { inner: ty, .. } = self.types.get(key) {
-                    Some(*ty)
-                } else {
-                    None
-                }
+                let inner_ty = self.hint(inner)?;
+                self.types
+                    .raw_ptr_element(inner_ty)
+                    .or_else(|| self.types.reference_parts(inner_ty).map(|(ty, _)| ty))
             }
             E::Try(inner) => self
                 .hint(inner)

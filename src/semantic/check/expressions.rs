@@ -302,24 +302,39 @@ impl Checker<'_> {
             }
             E::Index(base, index) => {
                 let base = self.expression(base)?;
-                let (ty, length) = self.array_element(base.ty, &value.token)?;
-                if length > 1 && self.types.owns_resources(ty) {
-                    return Err(Diagnostic::new(
-                        offset,
-                        "index selection would discard resource owners; bind the array first",
-                    ));
+                if let Some(element) = self.types.raw_ptr_element(base.ty) {
+                    if self.unsafe_depth == 0 {
+                        return Err(Diagnostic::new(
+                            offset,
+                            "raw pointer indexing requires an unsafe block",
+                        ));
+                    }
+                    self.require_copy_value(element, &value.token)?;
+                    let index = self.raw_ptr_index(index)?;
+                    (
+                        element,
+                        ExpressionKind::RawPtrIndex(Box::new(base), Box::new(index)),
+                    )
+                } else {
+                    let (ty, length) = self.array_element(base.ty, &value.token)?;
+                    if length > 1 && self.types.owns_resources(ty) {
+                        return Err(Diagnostic::new(
+                            offset,
+                            "index selection would discard resource owners; bind the array first",
+                        ));
+                    }
+                    if length > 1 && self.types.contains_result(ty) {
+                        return Err(Diagnostic::new(
+                            offset,
+                            "index selection would discard an unhandled Result; bind the array first",
+                        ));
+                    }
+                    let index = self.index(index, length)?;
+                    (
+                        ty,
+                        ExpressionKind::Index(Box::new(base), Box::new(index), length),
+                    )
                 }
-                if length > 1 && self.types.contains_result(ty) {
-                    return Err(Diagnostic::new(
-                        offset,
-                        "index selection would discard an unhandled Result; bind the array first",
-                    ));
-                }
-                let index = self.index(index, length)?;
-                (
-                    ty,
-                    ExpressionKind::Index(Box::new(base), Box::new(index), length),
-                )
             }
             E::Borrow { inner, mutable } => {
                 return self.borrow_place(inner, *mutable, &value.token);

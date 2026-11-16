@@ -112,6 +112,14 @@ impl Checker<'_> {
                 }) {
                     return self.slice_place(base, index, &value.token);
                 }
+                if self
+                    .hint(base)
+                    .and_then(|ty| self.types.raw_ptr_element(ty))
+                    .is_some()
+                    || !Self::is_place(base)
+                {
+                    return self.raw_ptr_index_place(base, index, &value.token);
+                }
                 let Place {
                     expression: base,
                     binding,
@@ -150,6 +158,32 @@ impl Checker<'_> {
                 } else {
                     self.expression(inner)?
                 };
+                if let Some(element) = self.types.raw_ptr_element(inner.ty) {
+                    if self.unsafe_depth == 0 {
+                        return Err(Diagnostic::new(
+                            value.token.offset,
+                            "raw pointer dereference requires an unsafe block",
+                        ));
+                    }
+                    self.require_copy_value(element, &value.token)?;
+                    let loan = self.new_loan(Vec::new(), true, std::collections::BTreeSet::new());
+                    return Ok(Place {
+                        expression: Expression {
+                            ty: element,
+                            kind: ExpressionKind::Deref(Box::new(inner)),
+                        },
+                        binding: Binding {
+                            id: usize::MAX,
+                            ty: element,
+                            mutable: true,
+                            offset: value.token.offset,
+                            type_offset: value.token.offset,
+                        },
+                        path: Vec::new(),
+                        dynamic: true,
+                        borrowed: Some(loan),
+                    });
+                }
                 let (ty, _) = self.types.reference_parts(inner.ty).ok_or_else(|| {
                     Diagnostic::new(
                         value.token.offset,
@@ -318,6 +352,69 @@ impl Checker<'_> {
             );
         }
         Ok(checked)
+    }
+
+    pub(super) fn raw_ptr_index(&mut self, value: &syntax::Expression) -> Result<Expression> {
+        let pointer_bits = self.project.settings.pointer_bits;
+        let signed = matches!(value.kind, E::Unary(_) if value.token.text == "-")
+            || value.token.text.starts_with('-');
+        let hint = Type::Integer(Integer {
+            signed,
+            bits: pointer_bits,
+            index: true,
+        });
+        let checked = self.expression_with(value, Some(hint))?;
+        if !checked.ty.is_index() {
+            return Err(Diagnostic::new(
+                value.token.offset,
+                "raw pointer index must be usize or isize",
+            ));
+        }
+        Ok(checked)
+    }
+
+    pub(super) fn raw_ptr_index_place(
+        &mut self,
+        base: &syntax::Expression,
+        index: &syntax::Expression,
+        token: &Token,
+    ) -> Result<Place> {
+        let base_expr = if Self::is_place(base) {
+            self.read_place(base, false)?
+        } else {
+            self.expression(base)?
+        };
+        let Some(element) = self.types.raw_ptr_element(base_expr.ty) else {
+            return Err(Diagnostic::new(
+                token.offset,
+                "assignment or borrow requires a local place",
+            ));
+        };
+        if self.unsafe_depth == 0 {
+            return Err(Diagnostic::new(
+                token.offset,
+                "raw pointer indexing requires an unsafe block",
+            ));
+        }
+        self.require_copy_value(element, token)?;
+        let index = self.raw_ptr_index(index)?;
+        let loan = self.new_loan(Vec::new(), true, std::collections::BTreeSet::new());
+        Ok(Place {
+            expression: Expression {
+                ty: element,
+                kind: ExpressionKind::RawPtrIndex(Box::new(base_expr), Box::new(index)),
+            },
+            binding: Binding {
+                id: usize::MAX,
+                ty: element,
+                mutable: true,
+                offset: token.offset,
+                type_offset: token.offset,
+            },
+            path: Vec::new(),
+            dynamic: true,
+            borrowed: Some(loan),
+        })
     }
 
     pub(super) fn module_constant(&mut self, token: &Token) -> Result<Option<Expression>> {

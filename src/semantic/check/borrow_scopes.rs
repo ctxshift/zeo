@@ -6,7 +6,9 @@ use std::collections::BTreeSet;
 impl Checker<'_> {
     pub(super) fn holder_binding(expr: &Expression) -> Option<usize> {
         match &expr.kind {
-            ExpressionKind::Deref(inner) | ExpressionKind::SliceIndex(inner, _) => {
+            ExpressionKind::Deref(inner)
+            | ExpressionKind::SliceIndex(inner, _)
+            | ExpressionKind::RawPtrIndex(inner, _) => {
                 let mut current = inner.as_ref();
                 while let ExpressionKind::Reference(inner, _) = &current.kind {
                     current = inner.as_ref();
@@ -86,6 +88,10 @@ impl Checker<'_> {
             }
             ExpressionKind::SliceIndex(base, index) => {
                 self.collect_expression_reads(base, through, true, reads);
+                self.collect_expression_reads(index, through, false, reads);
+            }
+            ExpressionKind::RawPtrIndex(base, index) => {
+                self.collect_expression_reads(base, through, false, reads);
                 self.collect_expression_reads(index, through, false, reads);
             }
             ExpressionKind::Reference(inner, id) => {
@@ -208,7 +214,8 @@ impl Checker<'_> {
             }
             ExpressionKind::Binary(_, left, right)
             | ExpressionKind::Assign(left, right)
-            | ExpressionKind::Index(left, right, _) => {
+            | ExpressionKind::Index(left, right, _)
+            | ExpressionKind::RawPtrIndex(left, right) => {
                 self.collect_expression_reads(left, through, protect, reads);
                 self.collect_expression_reads(right, through, false, reads);
             }
@@ -352,8 +359,8 @@ impl Checker<'_> {
         Ok(())
     }
 
-    pub(super) fn check_loop_break_borrows(&self, offset: usize) -> Result<()> {
-        let Some(frame) = self.loops.last() else {
+    pub(super) fn check_loop_break_borrows(&self, index: usize, offset: usize) -> Result<()> {
+        let Some(frame) = self.loops.get(index) else {
             return Ok(());
         };
         for (holder_id, loan) in &self.borrowed {

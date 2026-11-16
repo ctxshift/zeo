@@ -138,12 +138,14 @@ impl Evaluator<'_> {
                     self.rewrite_statements(yes)?;
                     self.rewrite_statements(no)?;
                 }
-                S::While(value, body) => {
-                    self.rewrite(value)?;
+                S::While {
+                    condition, body, ..
+                } => {
+                    self.rewrite(condition)?;
                     self.rewrite_statements(body)?;
                 }
                 S::Block(body) => self.rewrite_statements(body)?,
-                S::Match(value, arms) => {
+                S::Match { value, arms, .. } => {
                     self.rewrite(value)?;
                     for arm in arms {
                         if let Some(guard) = &mut arm.guard {
@@ -204,7 +206,11 @@ impl Evaluator<'_> {
             | E::Deref(inner)
             | E::Discard(inner)
             | E::Reference(inner, _) => self.rewrite(inner)?,
-            E::Binary(_, a, b) | E::Assign(a, b) | E::Index(a, b, _) | E::SliceIndex(a, b) => {
+            E::Binary(_, a, b)
+            | E::Assign(a, b)
+            | E::Index(a, b, _)
+            | E::SliceIndex(a, b)
+            | E::RawPtrIndex(a, b) => {
                 self.rewrite(a)?;
                 self.rewrite(b)?;
             }
@@ -625,7 +631,9 @@ impl Evaluator<'_> {
                         self.statements(no, locals)?
                     }
                 }
-                S::While(condition, body) => {
+                S::While {
+                    condition, body, ..
+                } => {
                     loop {
                         if !self.boolean(condition, locals)? {
                             break;
@@ -638,7 +646,7 @@ impl Evaluator<'_> {
                     }
                     Flow::Next
                 }
-                S::Match(value, arms) => {
+                S::Match { value, arms, .. } => {
                     let Value::Option(subject) = self.expression(value, locals)? else {
                         return Err(
                             "statement is not eligible for scalar comptime execution".into()
@@ -674,8 +682,13 @@ impl Evaluator<'_> {
                     result
                 }
                 S::Block(body) => self.statements(body, locals)?,
-                S::Break => Flow::Break,
-                S::Continue => Flow::Continue,
+                S::Break(None) => Flow::Break,
+                S::Continue(None) => Flow::Continue,
+                S::Break(Some(_)) | S::Continue(Some(_)) => {
+                    return Err(
+                        "labeled loop control is not eligible for scalar comptime execution".into(),
+                    );
+                }
             };
             if !matches!(flow, Flow::Next) {
                 return Ok(flow);

@@ -103,7 +103,7 @@ pub fn evaluate(
 fn statements_contain_comptime(statements: &[S]) -> bool {
     statements.iter().any(|statement| match statement {
         S::Local(_, value) | S::Expression(value) => expression_contains_comptime(value),
-        S::Uninitialized(_, _) | S::Break | S::Continue => false,
+        S::Uninitialized(_, _) | S::Break(_) | S::Continue(_) => false,
         S::Return { value, cleanup, .. } => {
             value.as_ref().is_some_and(expression_contains_comptime)
                 || statements_contain_comptime(&cleanup.normal)
@@ -114,11 +114,11 @@ fn statements_contain_comptime(statements: &[S]) -> bool {
                 || statements_contain_comptime(yes)
                 || statements_contain_comptime(no)
         }
-        S::While(value, body) => {
-            expression_contains_comptime(value) || statements_contain_comptime(body)
-        }
+        S::While {
+            condition, body, ..
+        } => expression_contains_comptime(condition) || statements_contain_comptime(body),
         S::Block(body) => statements_contain_comptime(body),
-        S::Match(value, arms) => {
+        S::Match { value, arms, .. } => {
             expression_contains_comptime(value)
                 || arms.iter().any(|arm| {
                     arm.guard.as_ref().is_some_and(expression_contains_comptime)
@@ -181,7 +181,8 @@ fn expression_contains_comptime(value: &Expression) -> bool {
         E::Binary(_, left, right)
         | E::Assign(left, right)
         | E::Index(left, right, _)
-        | E::SliceIndex(left, right) => {
+        | E::SliceIndex(left, right)
+        | E::RawPtrIndex(left, right) => {
             expression_contains_comptime(left) || expression_contains_comptime(right)
         }
         E::Aggregate(fields) => fields

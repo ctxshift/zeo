@@ -69,6 +69,9 @@ struct Place {
 }
 
 struct Loop {
+    id: usize,
+    label: Option<String>,
+    targeted: bool,
     live: liveness::LoopNames,
     locals: usize,
     cleanup_depth: usize,
@@ -96,6 +99,8 @@ struct Checker<'a> {
     result_offset: usize,
     loops: Vec<Loop>,
     loop_boundary: usize,
+    next_loop_id: usize,
+    dispatch_depth: usize,
     numeric_builtins: bool,
     test_entry: bool,
     types: &'a mut crate::aggregate::Types,

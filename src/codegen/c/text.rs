@@ -42,6 +42,23 @@ impl Emitter<'_> {
                 self.line(&format!("{first}.allocator->used = false;"));
                 String::new()
             }
+            Op::Equals => self.temporary(ty, &format!("zeo_slices_equal({first}, {})", values[1])),
+            Op::ParseI64 => {
+                let result = self.temporary(ty, "{0}");
+                let out_val = self.temporary_c("int64_t", "0");
+                self.line(&format!(
+                    "if (zeo_parse_i64({first}, &{out_val})) {{ {result}.tag = 1; {result}.payload.v1.f0 = {out_val}; }} else {{ {result}.tag = 0; }}"
+                ));
+                result
+            }
+            Op::ParseU64 => {
+                let result = self.temporary(ty, "{0}");
+                let out_val = self.temporary_c("uint64_t", "0");
+                self.line(&format!(
+                    "if (zeo_parse_u64({first}, &{out_val})) {{ {result}.tag = 1; {result}.payload.v1.f0 = {out_val}; }} else {{ {result}.tag = 0; }}"
+                ));
+                result
+            }
         }
     }
 }

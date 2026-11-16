@@ -12,7 +12,7 @@ impl Checker<'_> {
     ) -> Result<Expression> {
         let arity = match name {
             "fixed" | "pop" | "len" | "capacity" | "end" => 1,
-            "grow" | "push" | "get" | "get_mut" => 2,
+            "grow" | "push" | "get" | "get_mut" | "copy_to_raw" => 2,
             "heap" if matches!(arguments.len(), 2 | 3) => arguments.len(),
             _ => {
                 return Err(Diagnostic::new(
@@ -25,6 +25,12 @@ impl Checker<'_> {
             return Err(Diagnostic::new(
                 token.offset,
                 "wrong number of typed storage arguments",
+            ));
+        }
+        if name == "copy_to_raw" && self.unsafe_depth == 0 {
+            return Err(Diagnostic::new(
+                token.offset,
+                "std.storage.copy_to_raw requires an unsafe block",
             ));
         }
         let mut values = Vec::new();
@@ -133,6 +139,13 @@ impl Checker<'_> {
                         values.push(self.memory_number(&arguments[1], "usize")?);
                         let reference = self.types.reference(element, mutable, token)?;
                         (Op::Get { mutable, element }, reference)
+                    }
+                    "copy_to_raw" => {
+                        self.require_copy_value(element, token)?;
+                        let (dst, dst_element) = self.raw_ptr_arg(&arguments[1], token)?;
+                        self.require(dst_element, element, arguments[1].span())?;
+                        values.push(dst);
+                        (Op::CopyToRaw(element), Type::Void)
                     }
                     "len" | "capacity" => {
                         let index = Type::parse(

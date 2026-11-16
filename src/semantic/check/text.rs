@@ -9,7 +9,7 @@ impl Checker<'_> {
         args: &[syntax::Expression],
         token: &Token,
     ) -> Result<Expression> {
-        let arity = if matches!(name, "copy" | "c_string") {
+        let arity = if matches!(name, "copy" | "c_string" | "equals") {
             2
         } else {
             1
@@ -120,6 +120,41 @@ impl Checker<'_> {
                 }
                 values.push(input);
                 (Op::Release, Type::Void)
+            }
+            "equals" => {
+                let a = self.expression(&args[0])?;
+                self.require(a.ty, text, args[0].span())?;
+                let b = self.expression(&args[1])?;
+                self.require(b.ty, text, args[1].span())?;
+                values.push(a);
+                values.push(b);
+                (Op::Equals, Type::Bool)
+            }
+            "parse_i64" => {
+                let input = self.expression(&args[0])?;
+                self.require(input.ty, text, args[0].span())?;
+                values.push(input);
+                let i64_ty = Type::parse(
+                    &Token {
+                        text: "i64".into(),
+                        ..token.clone()
+                    },
+                    self.project.settings.pointer_bits,
+                )?;
+                (Op::ParseI64, self.types.optional(i64_ty, token)?)
+            }
+            "parse_u64" => {
+                let input = self.expression(&args[0])?;
+                self.require(input.ty, text, args[0].span())?;
+                values.push(input);
+                let u64_ty = Type::parse(
+                    &Token {
+                        text: "u64".into(),
+                        ..token.clone()
+                    },
+                    self.project.settings.pointer_bits,
+                )?;
+                (Op::ParseU64, self.types.optional(u64_ty, token)?)
             }
             _ => return Err(Diagnostic::new(token.offset, "unknown text operation")),
         };

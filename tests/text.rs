@@ -330,3 +330,80 @@ fn rejects_text_aliasing_escapes_and_unreleased_owners() {
         );
     }
 }
+
+#[test]
+fn text_equals_and_parse_integers() {
+    let source = r#"
+        fn main() -> i32 {
+            if !std.text.equals("hello", "hello") { return 1; }
+            if std.text.equals("hello", "world") { return 2; }
+            if std.text.equals("hello", "hell") { return 3; }
+            if !std.text.equals("", "") { return 4; }
+
+            match std.text.parse_i64("0") {
+                Option.Some(v) => { if v != 0 { return 5; } }
+                Option.None => { return 6; }
+            }
+            match std.text.parse_i64("-42") {
+                Option.Some(v) => { if v != -42 { return 7; } }
+                Option.None => { return 8; }
+            }
+            const min_i64: i64 = -9223372036854775807 - 1;
+            match std.text.parse_i64("-9223372036854775808") {
+                Option.Some(v) => { if v != min_i64 { return 9; } }
+                Option.None => { return 10; }
+            }
+            const max_i64: i64 = 9223372036854775807;
+            match std.text.parse_i64("9223372036854775807") {
+                Option.Some(v) => { if v != max_i64 { return 11; } }
+                Option.None => { return 12; }
+            }
+            match std.text.parse_i64("9223372036854775808") {
+                Option.Some(_) => { return 13; }
+                Option.None => {}
+            }
+            match std.text.parse_i64("-9223372036854775809") {
+                Option.Some(_) => { return 14; }
+                Option.None => {}
+            }
+            match std.text.parse_i64("") {
+                Option.Some(_) => { return 15; }
+                Option.None => {}
+            }
+            match std.text.parse_i64("-") {
+                Option.Some(_) => { return 16; }
+                Option.None => {}
+            }
+            match std.text.parse_i64("12a") {
+                Option.Some(_) => { return 17; }
+                Option.None => {}
+            }
+
+            match std.text.parse_u64("0") {
+                Option.Some(v) => { if v != 0 { return 18; } }
+                Option.None => { return 19; }
+            }
+            const max_u64: u64 = 18446744073709551615;
+            match std.text.parse_u64("18446744073709551615") {
+                Option.Some(v) => { if v != max_u64 { return 20; } }
+                Option.None => { return 21; }
+            }
+            match std.text.parse_u64("18446744073709551616") {
+                Option.Some(_) => { return 22; }
+                Option.None => {}
+            }
+            match std.text.parse_u64("-1") {
+                Option.Some(_) => { return 23; }
+                Option.None => {}
+            }
+            match std.text.parse_u64("") {
+                Option.Some(_) => { return 24; }
+                Option.None => {}
+            }
+            return 42;
+        }
+    "#;
+    let workspace = Workspace::new("zeo-text-parse");
+    workspace.run(source, true);
+    workspace.run(source, false);
+}

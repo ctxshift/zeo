@@ -451,3 +451,40 @@ fn main() -> i32 {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("borrow"));
 }
+
+#[test]
+fn slices_equal_compares_byte_slices() {
+    let workspace = Workspace::new("zeo-memory-slices-equal");
+    let source = workspace.source(
+        r#"
+fn main() -> i32 {
+    const a = b"hello";
+    const b = b"hello";
+    const c = b"world";
+    const d = b"hell";
+    const empty1 = b"";
+    const empty2 = std.mem.subslice(a, 5, 0);
+
+    if !std.mem.slices_equal(a, b) { return 1; }
+    if std.mem.slices_equal(a, c) { return 2; }
+    if std.mem.slices_equal(a, d) { return 3; }
+    if !std.mem.slices_equal(empty1, empty2) { return 4; }
+    if std.mem.slices_equal(empty1, d) { return 5; }
+    if !std.mem.slices_equal(std.mem.subslice(a, 1, 3), std.mem.subslice(b, 1, 3)) { return 6; }
+    return 42;
+}
+"#,
+    );
+    let executable = workspace.0.join("slices_equal.exe");
+    let build = common::zeo_bin()
+        .args(["build", source.to_str().unwrap(), "-o"])
+        .arg(&executable)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(Command::new(&executable).status().unwrap().code(), Some(42));
+}

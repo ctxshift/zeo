@@ -221,7 +221,7 @@ impl Emitter<'_> {
                 }
                 result
             }
-            E::Field(_, _) | E::Index(_, _, _) | E::SliceIndex(_, _) => {
+            E::Field(_, _) | E::Index(_, _, _) | E::SliceIndex(_, _) | E::RawPtrIndex(_, _) => {
                 self.place(expression, false)
             }
             E::Memory(op, arguments) => self.memory(*op, arguments, expression.ty),
@@ -599,10 +599,30 @@ impl Emitter<'_> {
                 }
                 format!("{value}.data[{index_value}]")
             }
+            E::RawPtrIndex(base, index) => {
+                let ptr = self.expression(base);
+                let ptr = self.temporary(base.ty, &ptr);
+                let index_value = self.expression(index);
+                let index_value = self.temporary(index.ty, &index_value);
+                let Type::Integer(integer) = index.ty else {
+                    unreachable!()
+                };
+                let index_expr = if integer.bits > 64 {
+                    format!("{index_value}.lo")
+                } else {
+                    index_value
+                };
+                format!("{ptr}[{index_expr}]")
+            }
             E::Field(base, index) => {
                 let member = self.member(base.ty, *index);
-                let base = self.place(base, mutable);
-                format!("({base}).{member}")
+                if let E::Deref(inner) = &base.kind {
+                    let inner = self.expression(inner);
+                    format!("({inner})->{member}")
+                } else {
+                    let base = self.place(base, mutable);
+                    format!("({base}).{member}")
+                }
             }
             E::Index(base, index, length) => {
                 let base_type = base.ty;

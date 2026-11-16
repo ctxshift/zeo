@@ -706,73 +706,46 @@ impl Parser {
                 };
                 Statement::If(condition, yes, no)
             }
+            token
+                if token.starts_with('\'')
+                    && self
+                        .tokens
+                        .get(self.index + 1)
+                        .is_some_and(|next| next.text == ":") =>
+            {
+                let label = self.take();
+                self.take();
+                self.expect("while")?;
+                let condition = self.expression(0)?;
+                Statement::While(Some(label), condition, self.block()?)
+            }
             "while" => {
                 self.take();
                 let condition = self.expression(0)?;
-                Statement::While(condition, self.block()?)
+                Statement::While(None, condition, self.block()?)
             }
-            "match" => {
+            "dispatch"
+                if self
+                    .tokens
+                    .get(self.index + 1)
+                    .is_some_and(|next| next.text == "match") =>
+            {
                 self.take();
-                let value = self.expression(0)?;
-                self.expect("{")?;
-                let mut arms = Vec::new();
-                while !self.at("}") {
-                    let name = self.path()?;
-                    let bindings = if self.at("(") {
-                        self.take();
-                        let mut values = Vec::new();
-                        while !self.at(")") {
-                            values.push(self.name()?);
-                            if !self.comma()? {
-                                break;
-                            }
-                        }
-                        self.expect(")")?;
-                        PatternBindings::Tuple(values)
-                    } else if self.at("{") {
-                        self.take();
-                        let mut fields = Vec::new();
-                        while !self.at("}") {
-                            let field = self.name()?;
-                            self.expect(":")?;
-                            fields.push((field, self.name()?));
-                            if !self.comma()? {
-                                break;
-                            }
-                        }
-                        self.expect("}")?;
-                        PatternBindings::Record(fields)
-                    } else {
-                        PatternBindings::Unit
-                    };
-                    let guard = if self.at("if") {
-                        self.take();
-                        Some(self.expression(0)?)
-                    } else {
-                        None
-                    };
-                    self.expect("=>")?;
-                    let body = self.block()?;
-                    if self.at(",") {
-                        self.take();
-                    }
-                    arms.push(Arm {
-                        name,
-                        bindings,
-                        guard,
-                        body,
-                    });
-                }
-                self.expect("}")?;
-                Statement::Match(value, arms)
+                self.parse_match(true)?
             }
+            "match" => self.parse_match(false)?,
             "break" | "continue" => {
                 let token = self.take();
+                let label = if self.tokens[self.index].text.starts_with('\'') {
+                    Some(self.take())
+                } else {
+                    None
+                };
                 self.expect(";")?;
                 if token.text == "break" {
-                    Statement::Break(token)
+                    Statement::Break(token, label)
                 } else {
-                    Statement::Continue(token)
+                    Statement::Continue(token, label)
                 }
             }
             "{" => Statement::Block(self.block()?),
@@ -781,6 +754,85 @@ impl Parser {
                 self.expect(";")?;
                 Statement::Expression(expression)
             }
+        })
+    }
+
+    fn parse_match(&mut self, dispatch: bool) -> Result<Statement> {
+        self.take();
+        let value = self.expression(0)?;
+        self.expect("{")?;
+        let mut arms = Vec::new();
+        while !self.at("}") {
+            let (name, integer, bindings) = if self.at("-")
+                && self
+                    .tokens
+                    .get(self.index + 1)
+                    .is_some_and(|t| t.text.starts_with(|c: char| c.is_ascii_digit()))
+            {
+                let minus = self.take();
+                let mut token = self.take();
+                token.offset = minus.offset;
+                (token, Some(true), PatternBindings::Unit)
+            } else if self.tokens[self.index]
+                .text
+                .starts_with(|c: char| c.is_ascii_digit())
+            {
+                (self.take(), Some(false), PatternBindings::Unit)
+            } else {
+                let name = self.path()?;
+                let bindings = if self.at("(") {
+                    self.take();
+                    let mut values = Vec::new();
+                    while !self.at(")") {
+                        values.push(self.name()?);
+                        if !self.comma()? {
+                            break;
+                        }
+                    }
+                    self.expect(")")?;
+                    PatternBindings::Tuple(values)
+                } else if self.at("{") {
+                    self.take();
+                    let mut fields = Vec::new();
+                    while !self.at("}") {
+                        let field = self.name()?;
+                        self.expect(":")?;
+                        fields.push((field, self.name()?));
+                        if !self.comma()? {
+                            break;
+                        }
+                    }
+                    self.expect("}")?;
+                    PatternBindings::Record(fields)
+                } else {
+                    PatternBindings::Unit
+                };
+                (name, None, bindings)
+            };
+            let guard = if self.at("if") {
+                self.take();
+                Some(self.expression(0)?)
+            } else {
+                None
+            };
+            self.expect("=>")?;
+            let body = self.block()?;
+            if self.at(",") {
+                self.take();
+            }
+            arms.push(Arm {
+                name,
+                integer,
+                bindings,
+                guard,
+                body,
+            });
+        }
+        self.expect("}")?;
+        Ok(Statement::Match {
+            dispatch,
+            value,
+            arms,
         })
     }
 }

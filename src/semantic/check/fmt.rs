@@ -26,6 +26,7 @@ impl Checker<'_> {
             "format_f64" => (Op::FormatF64, 3),
             "format_bool" => (Op::FormatBool, 2),
             "write_text" => (Op::WriteText, 3),
+            "parse_i64_slice" => (Op::ParseI64Slice, 1),
             _ => {
                 return Err(Diagnostic::new(
                     token.offset,
@@ -97,10 +98,23 @@ impl Checker<'_> {
                 self.require(text.ty, text_ty, args[2].span())?;
                 vec![dst, offset, text]
             }
+            Op::ParseI64Slice => {
+                let slice_ty = self.types.memory(crate::memory::Kind::Slice);
+                let s = self.expression_with(&args[0], Some(slice_ty))?;
+                self.require(s.ty, slice_ty, args[0].span())?;
+                vec![s]
+            }
+        };
+
+        let return_ty = if matches!(op, Op::ParseI64Slice) {
+            let i64_ty = self.fmt_primitive("i64", token)?;
+            self.types.optional(i64_ty, token)?
+        } else {
+            opt_usize_ty
         };
 
         Ok(Expression {
-            ty: opt_usize_ty,
+            ty: return_ty,
             kind: ExpressionKind::Fmt(op, checked_args),
         })
     }

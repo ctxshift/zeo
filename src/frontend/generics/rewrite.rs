@@ -207,7 +207,7 @@ impl Expansion {
                     self.statements(file, yes, env)?;
                     self.statements(file, no, env)?;
                 }
-                S::While(condition, body) => {
+                S::While(_, condition, body) => {
                     self.expression(file, condition, env)?;
                     self.statements(file, body, env)?;
                 }
@@ -215,7 +215,7 @@ impl Expansion {
                     self.statements(file, body, env)?
                 }
                 S::Expression(value) => self.expression(file, value, env)?,
-                S::Match(value, arms) => {
+                S::Match { value, arms, .. } => {
                     self.expression(file, value, env)?;
                     for arm in arms {
                         let bindings: Vec<_> = match &arm.bindings {
@@ -241,7 +241,7 @@ impl Expansion {
                         self.statements(file, &mut arm.body, env)?;
                     }
                 }
-                S::Break(_) | S::Continue(_) => {}
+                S::Break(_, _) | S::Continue(_, _) => {}
             }
         }
         Ok(())

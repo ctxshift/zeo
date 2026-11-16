@@ -10,4 +10,5 @@ pub enum Operation {
     FormatF64,
     FormatBool,
     WriteText,
+    ParseI64Slice,
 }

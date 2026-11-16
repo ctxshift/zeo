@@ -366,6 +366,8 @@ pub(super) fn check_expanded_collect(
                 result_offset: function.result.token.offset,
                 loops: Vec::new(),
                 loop_boundary: 0,
+                next_loop_id: 0,
+                dispatch_depth: 0,
                 numeric_builtins: source
                     .imports
                     .get("num")

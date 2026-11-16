@@ -48,6 +48,9 @@ pub(crate) fn is_builtin_path(path: &str) -> bool {
                 | "c_bytes"
                 | "c_ptr"
                 | "release"
+                | "equals"
+                | "parse_i64"
+                | "parse_u64"
         );
     }
     is_namespace(namespace)

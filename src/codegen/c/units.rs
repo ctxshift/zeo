@@ -501,12 +501,14 @@ pub(super) fn collect_statements(
                 collect_statements(yes, calls, features);
                 collect_statements(no, calls, features);
             }
-            S::While(value, body) => {
-                collect_expression(value, calls, features);
+            S::While {
+                condition, body, ..
+            } => {
+                collect_expression(condition, calls, features);
                 collect_statements(body, calls, features);
             }
             S::Block(body) => collect_statements(body, calls, features),
-            S::Match(value, arms) => {
+            S::Match { value, arms, .. } => {
                 collect_expression(value, calls, features);
                 for arm in arms {
                     for (_, _, ty) in &arm.bindings {
@@ -698,7 +700,7 @@ fn collect_expression(
             collect_expression(left, calls, features);
             collect_expression(right, calls, features);
         }
-        E::Index(base, index, _) => {
+        E::Index(base, index, _) | E::RawPtrIndex(base, index) => {
             features.bounds = true;
             features.indices = true;
             collect_expression(base, calls, features);
