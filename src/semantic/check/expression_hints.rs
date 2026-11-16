@@ -1,0 +1,219 @@
+//! Record construction and bidirectional expression type hints.
+use super::*;
+
+impl Checker<'_> {
+    pub(super) fn record_value(
+        &mut self,
+        ty: Type,
+        fields: &[(Token, syntax::Expression)],
+        token: &Token,
+    ) -> Result<Expression> {
+        let Type::Aggregate(key) = ty else {
+            return Err(Diagnostic::new(
+                token.offset,
+                "record construction requires a record type",
+            ));
+        };
+        let crate::aggregate::Shape::Record {
+            fields: declared, ..
+        } = self.types.get(key)
+        else {
+            return Err(Diagnostic::new(
+                token.offset,
+                "record construction requires a record type",
+            ));
+        };
+        let count = declared.len();
+        let mut values = Vec::new();
+        for (name, value) in fields {
+            let (index, expected) = self.types.field(self.project, self.file, ty, name)?;
+            if values.iter().any(|(i, _)| *i == index) {
+                return Err(Diagnostic::new(name.offset, "duplicate field initializer"));
+            }
+            let checked = self.expression_with(value, Some(expected))?;
+            self.require(checked.ty, expected, value.span())?;
+            values.push((index, checked));
+        }
+        if values.len() != count {
+            return Err(Diagnostic::new(
+                token.offset,
+                "record construction must initialize every field",
+            ));
+        }
+        self.reference_value(Expression {
+            ty,
+            kind: ExpressionKind::Aggregate(values),
+        })
+    }
+
+    pub(super) fn expression(&mut self, value: &syntax::Expression) -> Result<Expression> {
+        self.expression_with(value, None)
+    }
+
+    pub(super) fn hint(&self, value: &syntax::Expression) -> Option<Type> {
+        match &value.kind {
+            E::Name => {
+                if let Some((id, fields)) = self.static_name(&value.token.text) {
+                    let mut ty = self.statics[id].ty;
+                    for name in fields {
+                        ty = self
+                            .types
+                            .field(
+                                self.project,
+                                self.file,
+                                ty,
+                                &Token {
+                                    text: name.into(),
+                                    ..value.token.clone()
+                                },
+                            )
+                            .ok()?
+                            .1;
+                    }
+                    return Some(ty);
+                }
+                let mut names = value.token.text.split('.');
+                let root = Token {
+                    text: names.next()?.into(),
+                    ..value.token.clone()
+                };
+                let mut ty = self.lookup(&root)?.ty;
+                for name in names {
+                    ty = self
+                        .types
+                        .field(
+                            self.project,
+                            self.file,
+                            ty,
+                            &Token {
+                                text: name.into(),
+                                ..value.token.clone()
+                            },
+                        )
+                        .ok()?
+                        .1;
+                }
+                Some(ty)
+            }
+            E::Field(base, token) => self
+                .types
+                .field(self.project, self.file, self.hint(base)?, token)
+                .ok()
+                .map(|(_, ty)| ty),
+            E::Index(base, _) => self
+                .array_element(self.hint(base)?, &value.token)
+                .ok()
+                .map(|(ty, _)| ty),
+            E::Deref(inner) => {
+                let Type::Aggregate(key) = self.hint(inner)? else {
+                    return None;
+                };
+                if let crate::aggregate::Shape::Reference { inner: ty, .. } = self.types.get(key) {
+                    Some(*ty)
+                } else {
+                    None
+                }
+            }
+            E::Try(inner) => self
+                .hint(inner)
+                .and_then(|ty| self.types.result_parts(ty).map(|(ty, _)| ty)),
+            E::Call(callee, args) => self
+                .signatures
+                .get(&callee.token.text)
+                .map(|signature| signature.task.unwrap_or(signature.result))
+                .or_else(|| {
+                    let intrinsic = self.intrinsic_name(&callee.token.text);
+                    if self.numeric_builtins && intrinsic.starts_with("num.") {
+                        let name = &intrinsic[4..];
+                        if name == "from_bits" {
+                            return Type::parse(
+                                &args.first()?.token,
+                                self.project.settings.pointer_bits,
+                            )
+                            .ok();
+                        }
+                        if name == "to_bits" {
+                            let Type::Float(format) = self.hint(args.first()?)? else {
+                                return None;
+                            };
+                            return Some(Type::Integer(Integer {
+                                signed: false,
+                                bits: format.bits(),
+                                index: false,
+                            }));
+                        }
+                        if let Some(mode) = Mode::parse(name) {
+                            let target = Number::from_type(
+                                Type::parse(
+                                    &args.first()?.token,
+                                    self.project.settings.pointer_bits,
+                                )
+                                .ok()?,
+                            )?;
+                            return if mode.checked() {
+                                self.types.find_optional(target.ty())
+                            } else {
+                                Some(target.ty())
+                            };
+                        }
+                        if matches!(name, "is_ok" | "is_nan" | "is_inf" | "signbit") {
+                            return Some(Type::Bool);
+                        }
+                        if name == "value_or" {
+                            return args
+                                .first()
+                                .and_then(|arg| {
+                                    self.hint(arg)
+                                        .and_then(|ty| self.types.option_parts(ty))
+                                        .or_else(|| self.checked_numeric_hint(arg))
+                                })
+                                .or_else(|| args.get(1).and_then(|arg| self.hint(arg)));
+                        }
+                        let ty = if name.ends_with("_shl") || name.ends_with("_shr") {
+                            args.first().and_then(|arg| self.hint(arg))
+                        } else {
+                            args.iter().find_map(|arg| self.hint(arg))
+                        }?;
+                        if name.starts_with("checked_") {
+                            self.types.find_optional(ty)
+                        } else {
+                            Some(ty)
+                        }
+                    } else {
+                        None
+                    }
+                }),
+            E::Binary(left, right) => self.hint(left).or_else(|| {
+                if matches!(value.token.text.as_str(), "<<" | ">>") {
+                    None
+                } else {
+                    self.hint(right)
+                }
+            }),
+            E::Unary(inner) => self.hint(inner),
+            _ => None,
+        }
+    }
+
+    fn checked_numeric_hint(&self, value: &syntax::Expression) -> Option<Type> {
+        let syntax::ExpressionKind::Call(callee, args) = &value.kind else {
+            return None;
+        };
+        let intrinsic = self.intrinsic_name(&callee.token.text);
+        let name = intrinsic.strip_prefix("num.")?;
+        if let Some(mode) = Mode::parse(name)
+            && mode.checked()
+        {
+            return Type::parse(&args.first()?.token, self.project.settings.pointer_bits).ok();
+        }
+        if name.starts_with("checked_") {
+            let shift = name.ends_with("_shl") || name.ends_with("_shr");
+            return if shift {
+                args.first().and_then(|arg| self.hint(arg))
+            } else {
+                args.iter().find_map(|arg| self.hint(arg))
+            };
+        }
+        None
+    }
+}

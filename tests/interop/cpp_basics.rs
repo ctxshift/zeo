@@ -54,14 +54,12 @@ fn unresolved_c_symbol_points_to_the_zeo_declaration() {
         "extern C fn XXH32_typo() -> i32;\nfn main() -> i32 { unsafe { return XXH32_typo(); } }\n",
     )
     .unwrap();
-    let zeo = env!("CARGO_BIN_EXE_zeo");
-    success(
-        &Command::new(zeo)
-            .arg("check")
-            .arg(&source)
-            .output()
-            .unwrap(),
-    );
+    let zeo_cmd = common::zeo_bin()
+        .arg("check")
+        .arg(&source)
+        .output()
+        .unwrap();
+    success(&zeo_cmd);
     let output = work
         .0
         .join(format!("missing{}", std::env::consts::EXE_SUFFIX));
@@ -81,7 +79,7 @@ fn unresolved_c_symbol_points_to_the_zeo_declaration() {
         report.len()
     );
 
-    let verbose = Command::new(zeo)
+    let verbose = common::zeo_bin()
         .arg("build")
         .arg(&source)
         .arg("-o")

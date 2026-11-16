@@ -5,6 +5,7 @@ use crate::syntax::Visibility;
 use std::collections::{HashMap, HashSet};
 
 mod borrow;
+mod borrow_scopes;
 mod calls;
 mod cancellation;
 mod cleanup;
@@ -13,6 +14,7 @@ mod completion;
 mod cpu;
 mod declarations;
 mod dynamic;
+mod expression_hints;
 mod expressions;
 mod flow;
 mod incremental;

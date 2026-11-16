@@ -118,14 +118,14 @@ the resource. Multiple-failure aggregation and deadlines remain outside this API
 `await std.task.scoped(body_task, child_task, ..., &cancel_source)` groups one body
 and one to seven children. All unstarted tasks must return `Result` values. The
 helper returns a tuple of outcomes in argument order after every task completes.
-The caller must handle every outcome, including owning successes or errors. A
-body error requests cancellation through the supplied source; children should
-capture tokens from that source. A child that ignores the request still has to
-finish. A child error does not cancel the body.
+The caller must handle every outcome, including owning successes or errors. Any
+task error (body or child) requests cancellation through the supplied source;
+tasks should capture tokens from that source. A task that ignores the request
+still has to finish.
 
 The helper polls each task once per turn and suspends while any task is pending.
-This is cooperative concurrency on one thread. If the body fails, the request
-is set before that turn's child polls. No outcome is discarded or
+This is cooperative concurrency on one thread. If a task fails, the request is
+set before subsequent task polls in that turn or the next. No outcome is discarded or
 replaced with the other outcome. There is no hidden completion on scope exit:
 the helper requires an explicit `await` and cannot run in deferred cleanup.
 

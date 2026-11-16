@@ -15,8 +15,7 @@ fn imports_selected_c_header_declarations() {
     common::write_source(work.0.join("src/native/math.c"), "#include \"math.h\"\nuint32_t answer(size_t length, uint32_t seed) { return (uint32_t)length + seed + C_OFFSET + C_BONUS; }\nint inspect(const void *data) { return data != 0; }\n").unwrap();
     let zeo = work.0.join("src/app/main.zeo");
     common::write_source(&zeo, "c import math from \"math.h\" { answer as add; C_BONUS; macro C_OFFSET; inspect; }\nfn main() -> i32 { if math.C_BONUS != 1 || math.C_OFFSET != 2 { return 1; } unsafe { if math.add(39, 0) != 42 { return 2; } } return 0; }\n").unwrap();
-    let zeo_bin = env!("CARGO_BIN_EXE_zeo");
-    let check = Command::new(zeo_bin)
+    let check = common::zeo_bin()
         .arg("check")
         .arg(work.0.join("package.toml"))
         .args(["--target", "app"])
@@ -30,7 +29,7 @@ fn imports_selected_c_header_declarations() {
     let executable = work
         .0
         .join(format!("c-package{}", std::env::consts::EXE_SUFFIX));
-    let build = Command::new(zeo_bin)
+    let build = common::zeo_bin()
         .arg("build")
         .arg(work.0.join("package.toml"))
         .args(["--target", "app", "-o"])
@@ -47,7 +46,7 @@ fn imports_selected_c_header_declarations() {
         original_manifest.replace("native-sources = ['src/native/math.c']\n", ""),
     )
     .unwrap();
-    let missing_native = Command::new(zeo_bin)
+    let missing_native = common::zeo_bin()
         .arg("build")
         .arg(&manifest)
         .args(["--target", "app"])
@@ -64,7 +63,7 @@ fn imports_selected_c_header_declarations() {
         "c import math from \"math.h\" { answer; }\nfn main() -> i32 { _ = math.answer(1, 0); return 0; }\n",
     )
     .unwrap();
-    let safe_call = Command::new(zeo_bin)
+    let safe_call = common::zeo_bin()
         .arg("check")
         .arg(work.0.join("package.toml"))
         .args(["--target", "app"])
@@ -78,7 +77,7 @@ fn imports_selected_c_header_declarations() {
         "c import math from \"math.h\" { answr; }\nfn main() -> i32 { return 0; }\n",
     )
     .unwrap();
-    let missing = Command::new(zeo_bin)
+    let missing = common::zeo_bin()
         .arg("check")
         .arg(work.0.join("package.toml"))
         .args(["--target", "app"])
@@ -96,7 +95,7 @@ fn imports_selected_c_header_declarations() {
         "c import math from \"math.h\" { unsupported; }\nfn main() -> i32 { return 0; }\n",
     )
     .unwrap();
-    let unsupported = Command::new(zeo_bin)
+    let unsupported = common::zeo_bin()
         .arg("check")
         .arg(work.0.join("package.toml"))
         .args(["--target", "app"])

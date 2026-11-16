@@ -113,8 +113,8 @@ Beyond immediate bug fixes, several hardcoded restrictions create expressiveness
    - Ensure `TaskScope::poll` sets `requested = true` on the cancellation token whenever any polled task `0..N` finishes with `Result.Err` (`tag == 1`), not only when `ready.len() == 1`.
 5. **`dyn` interface methods returning references (`src/semantic/check/dynamic.rs`, `src/semantic/check/expressions.rs`, `src/semantic/check/borrow.rs`)**:
    - Attach a loan to `ExpressionKind::DynamicCall` when returning a reference or borrow-bearing type (tying the loan origin to the receiver) and handle `ExpressionKind::DynamicCall` in `reference_value`.
-6. **Generic `impl` reference lifetimes and recursive bound checks (`src/frontend/generics/interfaces.rs`, `src/semantic/aggregate/layout.rs`, `src/frontend/generics.rs`)**:
+6. **Generic `impl` reference lifetimes and recursive bound checks (`src/frontend/generics/interfaces/`, `src/semantic/aggregate/layout.rs`, `src/frontend/generics.rs`)**:
    - Respect explicit `'static` lifetime requirements on `TypeKind::Reference` in `unify_type_pattern`, include lifetimes in `instantiated_from` equivalence checks, and preserve `instantiate_impls` across recursive calls in `check_type_bounds_with_impls`.
-7. **Float results in `std.comptime.eval` and `Option<T>` unification for checked arithmetic (`src/semantic/check/calls.rs`, `src/semantic/comptime.rs`, `src/semantic/check/ir.rs`, `src/semantic/aggregate/shapes.rs`, `src/codegen/c/`)**:
+7. **Float results in `std.comptime.eval` and `Option<T>` unification for checked arithmetic (`src/semantic/check/calls.rs`, `src/semantic/comptime/`, `src/semantic/check/ir.rs`, `src/semantic/aggregate/shapes.rs`, `src/codegen/c/`)**:
    - Support `Type::Float(_)` results in `std.comptime.eval`.
    - Replace `Type::Checked(Number)` with standard `Option<T>` for `std.num.checked_*` and `std.num.exact` while keeping `std.num.is_ok` and `std.num.value_or` working on `Option<Number>`.

@@ -288,8 +288,7 @@ fn zeo_run_requires_explicit_filesystem_environment_and_network_grants() {
         return;
     };
     let trial = Trial::new();
-    let zeo = env!("CARGO_BIN_EXE_zeo");
-    let command = Command::new(zeo)
+    let command = common::zeo_bin()
         .current_dir(&trial.0)
         .arg("run")
         .output()
@@ -329,7 +328,7 @@ int main(void) {
         "{}",
         String::from_utf8_lossy(&compile.stderr)
     );
-    let allowed = Command::new(zeo)
+    let allowed = common::zeo_bin()
         .args(["run"])
         .arg(&filesystem_component)
         .arg("--allow-dir")
@@ -342,7 +341,7 @@ int main(void) {
         "{}",
         String::from_utf8_lossy(&allowed.stderr)
     );
-    let denied = Command::new(zeo)
+    let denied = common::zeo_bin()
         .args(["run"])
         .arg(&filesystem_component)
         .args(["--allow-env", "ZEO_PROBE=yes"])
@@ -350,7 +349,7 @@ int main(void) {
         .unwrap();
     assert!(!denied.status.success());
     assert!(!String::from_utf8_lossy(&denied.stderr).contains("WASI host grants"));
-    let denied = Command::new(zeo)
+    let denied = common::zeo_bin()
         .args(["run"])
         .arg(&filesystem_component)
         .arg("--allow-dir")
@@ -378,7 +377,7 @@ int main(void) {
         "{}",
         String::from_utf8_lossy(&compile.stderr)
     );
-    let failed = Command::new(zeo)
+    let failed = common::zeo_bin()
         .arg("run")
         .arg(&application_component)
         .arg("--allow-dir")
@@ -433,14 +432,14 @@ int main(void) {
         "{}",
         String::from_utf8_lossy(&compile.stderr)
     );
-    let denied = Command::new(zeo)
+    let denied = common::zeo_bin()
         .arg("run")
         .arg(&network_component)
         .output()
         .unwrap();
     assert!(!denied.status.success());
     assert!(!String::from_utf8_lossy(&denied.stderr).contains("WASI host grants"));
-    let allowed = Command::new(zeo)
+    let allowed = common::zeo_bin()
         .arg("run")
         .arg(&network_component)
         .args(["--allow-net", "all"])
@@ -451,7 +450,7 @@ int main(void) {
         "{}",
         String::from_utf8_lossy(&allowed.stderr)
     );
-    let domain = Command::new(zeo)
+    let domain = common::zeo_bin()
         .arg("run")
         .arg(&network_component)
         .args(["--allow-net", "example.com"])
