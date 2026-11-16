@@ -144,6 +144,13 @@ impl Evaluator<'_> {
                     self.rewrite(condition)?;
                     self.rewrite_statements(body)?;
                 }
+                S::For {
+                    start, end, body, ..
+                } => {
+                    self.rewrite(start)?;
+                    self.rewrite(end)?;
+                    self.rewrite_statements(body)?;
+                }
                 S::Block(body) => self.rewrite_statements(body)?,
                 S::Match { value, arms, .. } => {
                     self.rewrite(value)?;
@@ -208,6 +215,7 @@ impl Evaluator<'_> {
             | E::Reference(inner, _) => self.rewrite(inner)?,
             E::Binary(_, a, b)
             | E::Assign(a, b)
+            | E::CompoundAssign(_, a, b)
             | E::Index(a, b, _)
             | E::SliceIndex(a, b)
             | E::RawPtrIndex(a, b) => {
@@ -325,6 +333,11 @@ impl Evaluator<'_> {
             }
             E::Numeric(name, args) => self.numeric(name, args, expression.ty, locals)?,
             E::Assign(place, value) => self.eval_assign(place, value, locals)?,
+            E::CompoundAssign(_, _, _) => {
+                return Err(
+                    "compound assignment is not eligible for scalar comptime execution".into(),
+                );
+            }
             E::Call(id, args) => {
                 if self.depth >= 128 {
                     return Err("comptime call depth limit exceeded (128)".into());
@@ -673,6 +686,9 @@ impl Evaluator<'_> {
                         }
                     }
                     Flow::Next
+                }
+                S::For { .. } => {
+                    return Err("for loop is not eligible for scalar comptime execution".into());
                 }
                 S::Match { value, arms, .. } => {
                     let Value::Option(subject) = self.expression(value, locals)? else {

@@ -272,6 +272,14 @@ pub enum Statement {
     TailReturn(Token, Expression),
     If(Expression, Vec<Statement>, Vec<Statement>),
     While(Option<Token>, Expression, Vec<Statement>),
+    For {
+        label: Option<Token>,
+        var: Token,
+        start: Expression,
+        end: Expression,
+        inclusive: bool,
+        body: Vec<Statement>,
+    },
     Break(Token, Option<Token>),
     Continue(Token, Option<Token>),
     Block(Vec<Statement>),
@@ -298,9 +306,9 @@ pub struct Expression {
 impl Expression {
     pub fn span(&self) -> std::ops::Range<usize> {
         match &self.kind {
-            ExpressionKind::Binary(left, right) | ExpressionKind::Assign(left, right) => {
-                left.span().start..right.span().end
-            }
+            ExpressionKind::Binary(left, right)
+            | ExpressionKind::Assign(left, right)
+            | ExpressionKind::CompoundAssign(left, right) => left.span().start..right.span().end,
             ExpressionKind::Call(callee, _)
             | ExpressionKind::Field(callee, _)
             | ExpressionKind::Index(callee, _) => callee.span().start..self.token.end,
@@ -327,6 +335,7 @@ pub enum ExpressionKind {
     Call(Box<Expression>, Vec<Expression>),
     Specialize(Box<Expression>, Vec<GenericArgument>),
     Assign(Box<Expression>, Box<Expression>),
+    CompoundAssign(Box<Expression>, Box<Expression>),
     Record(TypeExpr, Vec<(Token, Expression)>),
     Tuple(Vec<Expression>),
     Array(Vec<Expression>),

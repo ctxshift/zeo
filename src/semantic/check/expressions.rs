@@ -702,8 +702,99 @@ impl Checker<'_> {
                     ExpressionKind::Assign(Box::new(place), Box::new(checked)),
                 )
             }
+            E::CompoundAssign(target, rhs) => {
+                let operator = value.token.text.strip_suffix('=').unwrap().to_owned();
+                let target_place = self.place(target)?;
+                if target_place.borrowed.is_some() {
+                    return self.compound_assign_borrowed(
+                        target_place,
+                        &operator,
+                        rhs,
+                        &target.token,
+                    );
+                }
+                let origins = self.place_origins(&target_place);
+                let through_binding = None;
+                self.check_access(&origins, None, borrow::Access::Read, offset)?;
+                self.check_access(&origins, None, borrow::Access::Write, offset)?;
+                self.record_loop_access(&origins, borrow::Access::Read, through_binding, offset);
+                self.record_loop_access(&origins, borrow::Access::Write, through_binding, offset);
+                let target_reads = self.target_reads(&target_place);
+                let Place {
+                    expression: place,
+                    binding,
+                    path,
+                    dynamic,
+                    ..
+                } = target_place;
+                if !binding.mutable
+                    && (self.static_index(binding.id).is_some()
+                        || dynamic
+                        || self.flow.overlaps(binding.id, &path)
+                        || self
+                            .loops
+                            .last()
+                            .is_some_and(|frame| binding.id < frame.locals))
+                {
+                    return Err(Diagnostic::new(
+                        target.token.offset,
+                        "cannot assign to a const binding or parameter",
+                    )
+                    .code("E0302")
+                    .local(binding.offset, "immutable binding declared here")
+                    .note("If this value is intended to change, declare a mutable local with var; parameters cannot be reassigned."));
+                }
+                self.check_moved(binding, &path, offset)?;
+                let protected_depth = self.protected_loans.len();
+                if !path.is_empty() || dynamic {
+                    let protected_loan = self.new_loan(origins.clone(), false, Default::default());
+                    self.protected_loans.push(protected_loan);
+                }
+                self.protect_target_reads(&target_reads);
+                let shift = matches!(operator.as_str(), "<<" | ">>");
+                let checked = self.expression_with(rhs, if shift { None } else { Some(place.ty) });
+                self.protected_loans.truncate(protected_depth);
+                let checked = checked?;
+                self.check_compound_assign_operands(
+                    &operator,
+                    place.ty,
+                    &checked,
+                    rhs.span(),
+                    offset,
+                )
+                .map_err(|e| e.local(binding.type_offset, "binding type established here"))?;
+                self.verify_target_reads(&target_reads, offset)?;
+                self.check_moved(binding, &path, offset)?;
+                self.check_access(&origins, None, borrow::Access::Write, offset)?;
+                self.record_loop_access(&origins, borrow::Access::Write, through_binding, offset);
+                (
+                    Type::Void,
+                    ExpressionKind::CompoundAssign(operator, Box::new(place), Box::new(checked)),
+                )
+            }
         };
         Ok(Expression { ty, kind })
+    }
+
+    pub(super) fn check_compound_assign_operands(
+        &self,
+        op: &str,
+        lhs_ty: Type,
+        rhs: &Expression,
+        rhs_span: std::ops::Range<usize>,
+        offset: usize,
+    ) -> Result<()> {
+        if matches!(lhs_ty, Type::Float(_)) && matches!(op, "+" | "-" | "*" | "/") {
+            self.require(rhs.ty, lhs_ty, rhs_span)?;
+        } else {
+            if !matches!(lhs_ty, Type::Integer(_)) || !matches!(rhs.ty, Type::Integer(_)) {
+                return Err(Diagnostic::new(offset, "integer operands required"));
+            }
+            if !matches!(op, "<<" | ">>") {
+                self.require(rhs.ty, lhs_ty, rhs_span)?;
+            }
+        }
+        Ok(())
     }
 
     fn logical_chain(&mut self, value: &syntax::Expression) -> Result<Expression> {

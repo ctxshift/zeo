@@ -815,15 +815,20 @@ impl Parser {
             {
                 let label = self.take();
                 self.take();
-                self.expect("while")?;
-                let condition = self.expression(0)?;
-                Statement::While(Some(label), condition, self.block()?)
+                if self.at("for") {
+                    self.parse_for(Some(label))?
+                } else {
+                    self.expect("while")?;
+                    let condition = self.expression(0)?;
+                    Statement::While(Some(label), condition, self.block()?)
+                }
             }
             "while" => {
                 self.take();
                 let condition = self.expression(0)?;
                 Statement::While(None, condition, self.block()?)
             }
+            "for" => self.parse_for(None)?,
             "dispatch"
                 if self
                     .tokens
@@ -854,6 +859,30 @@ impl Parser {
                 self.expect(";")?;
                 Statement::Expression(expression)
             }
+        })
+    }
+
+    fn parse_for(&mut self, label: Option<Token>) -> Result<Statement> {
+        self.take();
+        let var = self.name()?;
+        self.expect("in")?;
+        let start = self.expression(0)?;
+        let inclusive = if self.at("..=") {
+            self.take();
+            true
+        } else {
+            self.expect("..")?;
+            false
+        };
+        let end = self.expression(0)?;
+        let body = self.block()?;
+        Ok(Statement::For {
+            label,
+            var,
+            start,
+            end,
+            inclusive,
+            body,
         })
     }
 

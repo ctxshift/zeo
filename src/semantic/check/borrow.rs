@@ -478,6 +478,26 @@ impl Checker<'_> {
         value: &syntax::Expression,
         token: &Token,
     ) -> Result<Expression> {
+        self.assign_borrowed_with_op(place, None, value, token)
+    }
+
+    pub(super) fn compound_assign_borrowed(
+        &mut self,
+        place: Place,
+        op: &str,
+        value: &syntax::Expression,
+        token: &Token,
+    ) -> Result<Expression> {
+        self.assign_borrowed_with_op(place, Some(op), value, token)
+    }
+
+    fn assign_borrowed_with_op(
+        &mut self,
+        place: Place,
+        op: Option<&str>,
+        value: &syntax::Expression,
+        token: &Token,
+    ) -> Result<Expression> {
         if !place.borrowed.as_ref().unwrap().mutable {
             return Err(Diagnostic::new(
                 token.offset,
@@ -512,10 +532,28 @@ impl Checker<'_> {
         let protected_loan = self.new_loan(origins.clone(), false, Default::default());
         self.protected_loans.push(protected_loan);
         self.protect_target_reads(&target_reads);
-        let value = self.expression_with(value, Some(place.expression.ty));
+        let shift = op.is_some_and(|op| matches!(op, "<<" | ">>"));
+        let checked = self.expression_with(
+            value,
+            if shift {
+                None
+            } else {
+                Some(place.expression.ty)
+            },
+        );
         self.protected_loans.truncate(protected_depth);
-        let value = value?;
-        self.require(value.ty, place.expression.ty, token.offset..token.end)?;
+        let checked = checked?;
+        if let Some(op) = op {
+            self.check_compound_assign_operands(
+                op,
+                place.expression.ty,
+                &checked,
+                value.span(),
+                token.offset,
+            )?;
+        } else {
+            self.require(checked.ty, place.expression.ty, token.offset..token.end)?;
+        }
         self.verify_target_reads(&target_reads, token.offset)?;
         self.check_place_read(&place, token.offset)?;
         self.check_access(
@@ -527,7 +565,15 @@ impl Checker<'_> {
         self.record_loop_access(&origins, Access::Write, through_binding, token.offset);
         Ok(Expression {
             ty: Type::Void,
-            kind: ExpressionKind::Assign(Box::new(place.expression), Box::new(value)),
+            kind: if let Some(op) = op {
+                ExpressionKind::CompoundAssign(
+                    op.to_owned(),
+                    Box::new(place.expression),
+                    Box::new(checked),
+                )
+            } else {
+                ExpressionKind::Assign(Box::new(place.expression), Box::new(checked))
+            },
         })
     }
 }

@@ -599,6 +599,13 @@ fn statements(body: &[S], comptime: bool, visit: &mut impl FnMut(usize, EdgeKind
                 expression(condition, comptime, visit);
                 statements(body, comptime, visit);
             }
+            S::For {
+                start, end, body, ..
+            } => {
+                expression(start, comptime, visit);
+                expression(end, comptime, visit);
+                statements(body, comptime, visit);
+            }
             S::Block(body) => statements(body, comptime, visit),
             S::Match { value, arms, .. } => {
                 expression(value, comptime, visit);
@@ -691,6 +698,7 @@ fn expression(value: &Expression, comptime: bool, visit: &mut impl FnMut(usize, 
         }
         E::Binary(_, left, right)
         | E::Assign(left, right)
+        | E::CompoundAssign(_, left, right)
         | E::Index(left, right, _)
         | E::SliceIndex(left, right)
         | E::RawPtrIndex(left, right) => {

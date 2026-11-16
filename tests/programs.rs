@@ -12,6 +12,8 @@ mod ergonomics;
 mod floats_conversions;
 #[path = "programs/integers.rs"]
 mod integers;
+#[path = "programs/loops_compound.rs"]
+mod loops_compound;
 #[path = "programs/modules_packages.rs"]
 mod modules_packages;
 #[path = "programs/resources.rs"]

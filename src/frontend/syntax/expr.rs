@@ -8,7 +8,7 @@ impl Parser {
         let mut compared = false;
         loop {
             let precedence = match self.tokens[self.index].text.as_str() {
-                "=" => 1,
+                "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" => 1,
                 "||" => 2,
                 "&&" => 3,
                 "==" | "!=" | "<" | "<=" | ">" | ">=" => 4,
@@ -34,6 +34,11 @@ impl Parser {
             let right = self.expression(if precedence == 1 { 1 } else { precedence + 1 })?;
             let kind = if token.text == "=" {
                 ExpressionKind::Assign(Box::new(left), Box::new(right))
+            } else if matches!(
+                token.text.as_str(),
+                "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>="
+            ) {
+                ExpressionKind::CompoundAssign(Box::new(left), Box::new(right))
             } else {
                 ExpressionKind::Binary(Box::new(left), Box::new(right))
             };

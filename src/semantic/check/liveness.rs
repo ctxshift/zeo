@@ -45,6 +45,32 @@ pub(super) fn loop_header(
     }
 }
 
+pub(super) fn for_header(
+    label: Option<&str>,
+    var: &str,
+    body: &[S],
+    after: &Names,
+    outer: &[LoopNames],
+) -> Names {
+    let mut header = after.clone();
+    let mut loops = outer.to_vec();
+    loops.push(LoopNames {
+        label: label.map(str::to_owned),
+        on_break: after.clone(),
+        on_continue: Names::new(),
+    });
+    loop {
+        loops.last_mut().unwrap().on_continue = header.clone();
+        let mut entry = boundaries(body, &header, &loops).remove(0);
+        entry.remove(var);
+        let old = header.len();
+        header.extend(entry);
+        if old == header.len() {
+            return header;
+        }
+    }
+}
+
 fn find_loop<'a>(loops: &'a [LoopNames], label: Option<&str>) -> Option<&'a LoopNames> {
     match label {
         Some(name) => loops
@@ -119,6 +145,24 @@ fn before(statement: &S, mut live: Names, loops: &[LoopNames]) -> Names {
                 loops,
             );
         }
+        S::For {
+            label,
+            var,
+            start,
+            end,
+            body,
+            ..
+        } => {
+            live = for_header(
+                label.as_ref().map(|t| t.text.as_str()),
+                &var.text,
+                body,
+                &live,
+                loops,
+            );
+            expression(start, &mut live);
+            expression(end, &mut live);
+        }
         S::Break(_, label) => {
             live = find_loop(loops, label.as_ref().map(|t| t.text.as_str()))
                 .map(|l| l.on_break.clone())
@@ -178,7 +222,10 @@ pub(super) fn expression_with_loops(value: &Expression, names: &mut Names, loops
         | E::Borrow { inner, .. }
         | E::Repeat(inner, _)
         | E::Field(inner, _) => expression_with_loops(inner, names, loops),
-        E::Binary(left, right) | E::Assign(left, right) | E::Index(left, right) => {
+        E::Binary(left, right)
+        | E::Assign(left, right)
+        | E::CompoundAssign(left, right)
+        | E::Index(left, right) => {
             expression_with_loops(left, names, loops);
             expression_with_loops(right, names, loops);
         }

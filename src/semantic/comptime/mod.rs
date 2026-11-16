@@ -117,6 +117,13 @@ fn statements_contain_comptime(statements: &[S]) -> bool {
         S::While {
             condition, body, ..
         } => expression_contains_comptime(condition) || statements_contain_comptime(body),
+        S::For {
+            start, end, body, ..
+        } => {
+            expression_contains_comptime(start)
+                || expression_contains_comptime(end)
+                || statements_contain_comptime(body)
+        }
         S::Block(body) => statements_contain_comptime(body),
         S::Match { value, arms, .. } => {
             expression_contains_comptime(value)
@@ -180,6 +187,7 @@ fn expression_contains_comptime(value: &Expression) -> bool {
         | E::Memory(_, values) => values.iter().any(expression_contains_comptime),
         E::Binary(_, left, right)
         | E::Assign(left, right)
+        | E::CompoundAssign(_, left, right)
         | E::Index(left, right, _)
         | E::SliceIndex(left, right)
         | E::RawPtrIndex(left, right) => {

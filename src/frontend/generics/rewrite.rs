@@ -211,6 +211,13 @@ impl Expansion {
                     self.expression(file, condition, env)?;
                     self.statements(file, body, env)?;
                 }
+                S::For {
+                    start, end, body, ..
+                } => {
+                    self.expression(file, start, env)?;
+                    self.expression(file, end, env)?;
+                    self.statements(file, body, env)?;
+                }
                 S::Block(body) | S::Unsafe(body) | S::Defer { body, .. } => {
                     self.statements(file, body, env)?
                 }
@@ -384,7 +391,10 @@ impl Expansion {
             | E::Borrow { inner, .. }
             | E::Repeat(inner, _)
             | E::Field(inner, _) => self.expression(file, inner, env)?,
-            E::Binary(left, right) | E::Assign(left, right) | E::Index(left, right) => {
+            E::Binary(left, right)
+            | E::Assign(left, right)
+            | E::CompoundAssign(left, right)
+            | E::Index(left, right) => {
                 self.expression(file, left, env)?;
                 self.expression(file, right, env)?;
             }

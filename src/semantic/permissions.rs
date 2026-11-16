@@ -169,6 +169,13 @@ fn walk<'a>(statements: &'a [S], visit: &mut impl FnMut(Event<'a>)) {
                 expression(condition, visit);
                 walk(body, visit);
             }
+            S::For {
+                start, end, body, ..
+            } => {
+                expression(start, visit);
+                expression(end, visit);
+                walk(body, visit);
+            }
             S::Block(body) => walk(body, visit),
             S::Match { value, arms, .. } => {
                 expression(value, visit);
@@ -251,6 +258,7 @@ fn expression<'a>(value: &'a Expression, visit: &mut impl FnMut(Event<'a>)) {
         }
         E::Binary(_, a, b)
         | E::Assign(a, b)
+        | E::CompoundAssign(_, a, b)
         | E::Index(a, b, _)
         | E::SliceIndex(a, b)
         | E::RawPtrIndex(a, b) => {

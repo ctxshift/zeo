@@ -214,6 +214,7 @@ impl Checker<'_> {
             }
             ExpressionKind::Binary(_, left, right)
             | ExpressionKind::Assign(left, right)
+            | ExpressionKind::CompoundAssign(_, left, right)
             | ExpressionKind::Index(left, right, _)
             | ExpressionKind::RawPtrIndex(left, right) => {
                 self.collect_expression_reads(left, through, protect, reads);
@@ -334,6 +335,13 @@ impl Checker<'_> {
                     condition, body, ..
                 } => {
                     self.collect_expression_reads(condition, through, false, reads);
+                    self.collect_statement_reads(body, through, reads);
+                }
+                Statement::For {
+                    start, end, body, ..
+                } => {
+                    self.collect_expression_reads(start, through, false, reads);
+                    self.collect_expression_reads(end, through, false, reads);
                     self.collect_statement_reads(body, through, reads);
                 }
                 Statement::Block(body) => self.collect_statement_reads(body, through, reads),
