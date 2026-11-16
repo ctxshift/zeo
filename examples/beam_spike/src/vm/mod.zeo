@@ -87,6 +87,8 @@ pub repr(C) struct VmState {
     pub atom_div: u32,
     pub atom_rem: u32,
     pub steps: u64,
+    pub reds_left: i64,
+    pub total_reds: u64,
 }
 
 pub fn op_none() -> Operand {
@@ -450,6 +452,11 @@ pub fn run(vm: RawPtr<VmState>) -> i32 {
         var pc = (*vm).pc;
         var sp = (*vm).sp;
         var cp_sp = (*vm).cp_sp;
+        var reds = (*vm).reds_left;
+        var total_reds = (*vm).total_reds;
+        if reds <= 0 {
+            return 1;
+        }
 
         'vm_loop: while true {
             if pc >= count {
@@ -535,6 +542,16 @@ pub fn run(vm: RawPtr<VmState>) -> i32 {
                     cp_stack[cp_sp] = pc + 1;
                     cp_sp += 1;
                     pc = std.num.truncate(usize, fi.c);
+                    reds -= 1;
+                    total_reds += 1;
+                    if reds <= 0 {
+                        (*vm).pc = pc;
+                        (*vm).sp = sp;
+                        (*vm).cp_sp = cp_sp;
+                        (*vm).reds_left = reds;
+                        (*vm).total_reds = total_reds;
+                        return 1;
+                    }
                 }
                 211 => {
                     const dealloc: usize = std.num.truncate(usize, fi.a);
@@ -543,9 +560,29 @@ pub fn run(vm: RawPtr<VmState>) -> i32 {
                     }
                     sp -= dealloc;
                     pc = std.num.truncate(usize, fi.c);
+                    reds -= 1;
+                    total_reds += 1;
+                    if reds <= 0 {
+                        (*vm).pc = pc;
+                        (*vm).sp = sp;
+                        (*vm).cp_sp = cp_sp;
+                        (*vm).reds_left = reds;
+                        (*vm).total_reds = total_reds;
+                        return 1;
+                    }
                 }
                 212 => {
                     pc = std.num.truncate(usize, fi.c);
+                    reds -= 1;
+                    total_reds += 1;
+                    if reds <= 0 {
+                        (*vm).pc = pc;
+                        (*vm).sp = sp;
+                        (*vm).cp_sp = cp_sp;
+                        (*vm).reds_left = reds;
+                        (*vm).total_reds = total_reds;
+                        return 1;
+                    }
                 }
                 213 => {
                     sp += std.num.truncate(usize, fi.a);
@@ -567,6 +604,8 @@ pub fn run(vm: RawPtr<VmState>) -> i32 {
                     (*vm).pc = pc;
                     (*vm).sp = sp;
                     (*vm).cp_sp = cp_sp;
+                    (*vm).reds_left = reds;
+                    (*vm).total_reds = total_reds;
                     (*vm).halted = 1;
                     (*vm).err = 0;
                     break 'vm_loop;
@@ -578,6 +617,16 @@ pub fn run(vm: RawPtr<VmState>) -> i32 {
                             cp_stack[cp_sp] = pc + 1;
                             cp_sp += 1;
                             pc = target;
+                            reds -= 1;
+                            total_reds += 1;
+                            if reds <= 0 {
+                                (*vm).pc = pc;
+                                (*vm).sp = sp;
+                                (*vm).cp_sp = cp_sp;
+                                (*vm).reds_left = reds;
+                                (*vm).total_reds = total_reds;
+                                return 1;
+                            }
                         }
                         Option.None => return fail_halt(vm, -5),
                     }
@@ -590,14 +639,38 @@ pub fn run(vm: RawPtr<VmState>) -> i32 {
                     }
                     sp -= dealloc;
                     match resolve_label(vm, instr.op1.value) {
-                        Option.Some(target) => { pc = target; }
+                        Option.Some(target) => {
+                            pc = target;
+                            reds -= 1;
+                            total_reds += 1;
+                            if reds <= 0 {
+                                (*vm).pc = pc;
+                                (*vm).sp = sp;
+                                (*vm).cp_sp = cp_sp;
+                                (*vm).reds_left = reds;
+                                (*vm).total_reds = total_reds;
+                                return 1;
+                            }
+                        }
                         Option.None => return fail_halt(vm, -5),
                     }
                 }
                 6 => {
                     const instr = (*vm).instrs[pc];
                     match resolve_label(vm, instr.op1.value) {
-                        Option.Some(target) => { pc = target; }
+                        Option.Some(target) => {
+                            pc = target;
+                            reds -= 1;
+                            total_reds += 1;
+                            if reds <= 0 {
+                                (*vm).pc = pc;
+                                (*vm).sp = sp;
+                                (*vm).cp_sp = cp_sp;
+                                (*vm).reds_left = reds;
+                                (*vm).total_reds = total_reds;
+                                return 1;
+                            }
+                        }
                         Option.None => return fail_halt(vm, -5),
                     }
                 }
@@ -626,6 +699,8 @@ pub fn run(vm: RawPtr<VmState>) -> i32 {
                                 (*vm).pc = pc;
                                 (*vm).sp = sp;
                                 (*vm).cp_sp = cp_sp;
+                                (*vm).reds_left = reds;
+                                (*vm).total_reds = total_reds;
                                 (*vm).halted = 1;
                                 (*vm).err = 0;
                                 break 'vm_loop;
@@ -705,6 +780,8 @@ pub fn run(vm: RawPtr<VmState>) -> i32 {
                         (*vm).pc = pc;
                         (*vm).sp = sp;
                         (*vm).cp_sp = cp_sp;
+                        (*vm).reds_left = reds;
+                        (*vm).total_reds = total_reds;
                         (*vm).halted = 1;
                         (*vm).err = 0;
                         break 'vm_loop;
@@ -781,7 +858,19 @@ pub fn run(vm: RawPtr<VmState>) -> i32 {
                 61 => {
                     const instr = (*vm).instrs[pc];
                     match resolve_label(vm, instr.op0.value) {
-                        Option.Some(target) => { pc = target; }
+                        Option.Some(target) => {
+                            pc = target;
+                            reds -= 1;
+                            total_reds += 1;
+                            if reds <= 0 {
+                                (*vm).pc = pc;
+                                (*vm).sp = sp;
+                                (*vm).cp_sp = cp_sp;
+                                (*vm).reds_left = reds;
+                                (*vm).total_reds = total_reds;
+                                return 1;
+                            }
+                        }
                         Option.None => return fail_halt(vm, -5),
                     }
                 }
@@ -802,6 +891,8 @@ pub fn run(vm: RawPtr<VmState>) -> i32 {
                                 (*vm).pc = pc;
                                 (*vm).sp = sp;
                                 (*vm).cp_sp = cp_sp;
+                                (*vm).reds_left = reds;
+                                (*vm).total_reds = total_reds;
                                 (*vm).halted = 1;
                                 (*vm).err = 0;
                                 break 'vm_loop;
@@ -937,6 +1028,8 @@ test "hello answer 6 * 7 == 42" {
             atom_div: 12,
             atom_rem: 13,
             steps: 0,
+            reds_left: 4000,
+            total_reds: 0,
         };
         const rc = run(vm_ptr);
         if rc != 0 || (*vm_ptr).halted != 1 || !is_small_int((*vm_ptr).result) || as_small_int((*vm_ptr).result) != 42 {
@@ -1020,9 +1113,17 @@ test "fib(20) == 6765" {
             atom_div: 13,
             atom_rem: 14,
             steps: 0,
+            reds_left: 500,
+            total_reds: 0,
         };
-        const rc = run(vm_ptr);
-        if rc != 0 || (*vm_ptr).halted != 1 || !is_small_int((*vm_ptr).result) || as_small_int((*vm_ptr).result) != 6765 {
+        var rc = run(vm_ptr);
+        var yields: usize = 0;
+        while rc == 1 {
+            yields += 1;
+            (*vm_ptr).reds_left = 500;
+            rc = run(vm_ptr);
+        }
+        if rc != 0 || yields == 0 || (*vm_ptr).total_reds < 20000 || (*vm_ptr).halted != 1 || !is_small_int((*vm_ptr).result) || as_small_int((*vm_ptr).result) != 6765 {
             std.mem.release(move buf);
             std.mem.end(move allocator);
             return Result.Err(1);
@@ -1101,6 +1202,8 @@ test "tail calls guards and comparisons" {
             atom_div: 13,
             atom_rem: 14,
             steps: 0,
+            reds_left: 4000,
+            total_reds: 0,
         };
         const rc = run(vm_ptr);
         if rc != 0 || (*vm_ptr).halted != 1 || as_small_int((*vm_ptr).result) != 55 {

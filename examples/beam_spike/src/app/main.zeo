@@ -194,12 +194,18 @@ fn run_beam_file(
             atom_div: atom_div,
             atom_rem: atom_rem,
             steps: 0,
+            reds_left: 4000,
+            total_reds: 0,
         };
 
         const ans = match jit.try_run(vm_ptr, arg_val, arity) {
             Option.Some(jit_res) => jit_res,
             Option.None => {
-                const rc = vm.run(vm_ptr);
+                var rc = vm.run(vm_ptr);
+                while rc == 1 {
+                    (*vm_ptr).reds_left = 4000;
+                    rc = vm.run(vm_ptr);
+                }
                 if rc != 0 || (*vm_ptr).halted == 0 || (*vm_ptr).err != 0 {
                     write_stderr("vm execution failed\n");
                     return 10;

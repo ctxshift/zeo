@@ -6,6 +6,12 @@ struct Fixup {
     target_pc: usize,
 }
 
+repr(C) struct JitCtx {
+    arg: i64,
+    reds_left: i64,
+    status: i64,
+}
+
 fn emit_u8(buf: RawPtr<u8>, max_len: usize, pos: &mut usize, b: u8) -> bool {
     if *pos >= max_len {
         return false;
@@ -270,6 +276,18 @@ fn resolve_lbl(vm_ptr: RawPtr<vm.VmState>, lbl_val: i64) -> Option<usize> {
     }
 }
 
+fn emit_red_check(buf: RawPtr<u8>, max_len: usize, pos: &mut usize, exhausted_off: usize) -> bool {
+    // dec r11 (49 FF CB); jle rel32 (0F 8E <rel32>)
+    if !emit_u8(buf, max_len, pos, 73) || !emit_u8(buf, max_len, pos, 255) || !emit_u8(buf, max_len, pos, 203) {
+        return false;
+    }
+    if !emit_u8(buf, max_len, pos, 15) || !emit_u8(buf, max_len, pos, 142) {
+        return false;
+    }
+    const rel: i64 = std.num.truncate(i64, exhausted_off) - std.num.truncate(i64, *pos + 4);
+    return emit_i32(buf, max_len, pos, std.num.truncate(i32, rel));
+}
+
 fn emit_jit_instr(
     vm_ptr: RawPtr<vm.VmState>,
     code: RawPtr<u8>,
@@ -277,6 +295,7 @@ fn emit_jit_instr(
     pos: &mut usize,
     fixups: RawPtr<Fixup>,
     fixup_len: &mut usize,
+    exhausted_off: usize,
     ins: vm.Instr,
 ) -> bool {
     unsafe {
@@ -288,6 +307,9 @@ fn emit_jit_instr(
             return emit_u8(code, max_len, pos, 195);
         }
         if op == 4 {
+            if !emit_red_check(code, max_len, pos, exhausted_off) {
+                return false;
+            }
             const t = match resolve_lbl(vm_ptr, ins.op1.value) {
                 Option.Some(v) => v,
                 Option.None => return false,
@@ -300,6 +322,9 @@ fn emit_jit_instr(
             return emit_i32(code, max_len, pos, 0);
         }
         if op == 5 {
+            if !emit_red_check(code, max_len, pos, exhausted_off) {
+                return false;
+            }
             const dealloc = std.num.truncate(i32, ins.op2.value);
             if !emit_add_rsp(code, max_len, pos, dealloc * 8) {
                 return false;
@@ -316,6 +341,9 @@ fn emit_jit_instr(
             return emit_i32(code, max_len, pos, 0);
         }
         if op == 6 || op == 61 {
+            if !emit_red_check(code, max_len, pos, exhausted_off) {
+                return false;
+            }
             const lbl_v = if op == 6 { ins.op1.value } else { ins.op0.value };
             const t = match resolve_lbl(vm_ptr, lbl_v) {
                 Option.Some(v) => v,
@@ -514,7 +542,11 @@ fn compile_and_run_with_buf(
     vm_ptr: RawPtr<vm.VmState>,
     exec_buf: &mut ExecBuffer,
     arg_val: i64,
+    reds_budget: i64,
 ) -> Option<i64> {
+    if reds_budget <= 0 {
+        return Option.None;
+    }
     unsafe {
         const count = (*vm_ptr).instr_len;
         var heap = std.mem.heap();
@@ -539,10 +571,22 @@ fn compile_and_run_with_buf(
             var code_slice = std.mem.exec_slice_mut(&mut *exec_buf);
             const max_len = std.mem.len(code_slice);
             const code = std.mem.slice_mut_as_raw_ptr(u8, &mut code_slice);
-            if !emit_u8(code, max_len, &mut pos, 72) || !emit_u8(code, max_len, &mut pos, 137) || !emit_u8(code, max_len, &mut pos, 200) {
+
+            // Entry stub (Windows x64 ABI: rcx = &JitCtx, return rax):
+            // push rbp (55); mov rbp, rsp (48 89 E5); push rcx (51)
+            if !emit_u8(code, max_len, &mut pos, 85) || !emit_u8(code, max_len, &mut pos, 72) || !emit_u8(code, max_len, &mut pos, 137) || !emit_u8(code, max_len, &mut pos, 229) || !emit_u8(code, max_len, &mut pos, 81) {
                 return Option.None;
             }
-            if !emit_u8(code, max_len, &mut pos, 233) {
+            // mov r11, [rcx + 8] (4C 8B 59 08)
+            if !emit_u8(code, max_len, &mut pos, 76) || !emit_u8(code, max_len, &mut pos, 139) || !emit_u8(code, max_len, &mut pos, 89) || !emit_u8(code, max_len, &mut pos, 8) {
+                return Option.None;
+            }
+            // mov rax, [rcx + 0] (48 8B 01)
+            if !emit_u8(code, max_len, &mut pos, 72) || !emit_u8(code, max_len, &mut pos, 139) || !emit_u8(code, max_len, &mut pos, 1) {
+                return Option.None;
+            }
+            // call rel32 (entry_pc) (E8 <rel32>)
+            if !emit_u8(code, max_len, &mut pos, 232) {
                 return Option.None;
             }
             fixups[fixup_len] = new Fixup { off: pos, target_pc: (*vm_ptr).pc };
@@ -550,12 +594,48 @@ fn compile_and_run_with_buf(
             if !emit_i32(code, max_len, &mut pos, 0) {
                 return Option.None;
             }
+            // Normal return:
+            // mov rcx, [rbp - 8] (48 8B 4D F8)
+            if !emit_u8(code, max_len, &mut pos, 72) || !emit_u8(code, max_len, &mut pos, 139) || !emit_u8(code, max_len, &mut pos, 77) || !emit_u8(code, max_len, &mut pos, 248) {
+                return Option.None;
+            }
+            // mov [rcx + 8], r11 (4C 89 59 08)
+            if !emit_u8(code, max_len, &mut pos, 76) || !emit_u8(code, max_len, &mut pos, 137) || !emit_u8(code, max_len, &mut pos, 89) || !emit_u8(code, max_len, &mut pos, 8) {
+                return Option.None;
+            }
+            // mov qword ptr [rcx + 16], 0 (48 C7 41 10 00 00 00 00)
+            if !emit_u8(code, max_len, &mut pos, 72) || !emit_u8(code, max_len, &mut pos, 199) || !emit_u8(code, max_len, &mut pos, 65) || !emit_u8(code, max_len, &mut pos, 16) || !emit_i32(code, max_len, &mut pos, 0) {
+                return Option.None;
+            }
+            // leave (C9); ret (C3)
+            if !emit_u8(code, max_len, &mut pos, 201) || !emit_u8(code, max_len, &mut pos, 195) {
+                return Option.None;
+            }
+
+            // Exhausted reduction budget stub:
+            const exhausted_off = pos;
+            // mov rcx, [rbp - 8] (48 8B 4D F8)
+            if !emit_u8(code, max_len, &mut pos, 72) || !emit_u8(code, max_len, &mut pos, 139) || !emit_u8(code, max_len, &mut pos, 77) || !emit_u8(code, max_len, &mut pos, 248) {
+                return Option.None;
+            }
+            // mov [rcx + 8], r11 (4C 89 59 08)
+            if !emit_u8(code, max_len, &mut pos, 76) || !emit_u8(code, max_len, &mut pos, 137) || !emit_u8(code, max_len, &mut pos, 89) || !emit_u8(code, max_len, &mut pos, 8) {
+                return Option.None;
+            }
+            // mov qword ptr [rcx + 16], 1 (48 C7 41 10 01 00 00 00)
+            if !emit_u8(code, max_len, &mut pos, 72) || !emit_u8(code, max_len, &mut pos, 199) || !emit_u8(code, max_len, &mut pos, 65) || !emit_u8(code, max_len, &mut pos, 16) || !emit_i32(code, max_len, &mut pos, 1) {
+                return Option.None;
+            }
+            // leave (C9); ret (C3)
+            if !emit_u8(code, max_len, &mut pos, 201) || !emit_u8(code, max_len, &mut pos, 195) {
+                return Option.None;
+            }
 
             for pc in 0..count {
                 pc_off[pc] = pos;
                 if reach[pc] != 0 {
                     const ins = (*vm_ptr).instrs[pc];
-                    if !emit_jit_instr(vm_ptr, code, max_len, &mut pos, fixups, &mut fixup_len, ins) {
+                    if !emit_jit_instr(vm_ptr, code, max_len, &mut pos, fixups, &mut fixup_len, exhausted_off, ins) {
                         return Option.None;
                     }
                 }
@@ -572,12 +652,26 @@ fn compile_and_run_with_buf(
             Result.Ok => {}
             Result.Err(_) => return Option.None,
         }
-        const entry = std.mem.raw_to_callback(Callback<i64, i64>, std.mem.exec_ptr(&*exec_buf));
-        return Option.Some(entry(arg_val));
+        var ctx_buf = std.mem.allocate_heap_or_panic(&heap, 32, 0);
+        defer std.mem.release(move ctx_buf);
+        const ctx_raw = std.mem.raw(&mut ctx_buf);
+        const ctx_ptr = std.mem.raw_ptr_from_raw(JitCtx, ctx_raw);
+        *ctx_ptr = new JitCtx { arg: arg_val, reds_left: reds_budget, status: 0 };
+        const entry = std.mem.raw_to_callback(Callback<RawPointer, i64>, std.mem.exec_ptr(&*exec_buf));
+        const res = entry(ctx_raw);
+        const ctx = *ctx_ptr;
+        if ctx.reds_left < reds_budget {
+            const used: u64 = std.num.truncate(u64, reds_budget - ctx.reds_left);
+            (*vm_ptr).total_reds += used;
+        }
+        if ctx.status != 0 {
+            return Option.None;
+        }
+        return Option.Some(res);
     }
 }
 
-pub fn try_run(vm_ptr: RawPtr<vm.VmState>, arg_val: i64, arity: u32) -> Option<i64> {
+pub fn try_run_budget(vm_ptr: RawPtr<vm.VmState>, arg_val: i64, arity: u32, reds_budget: i64) -> Option<i64> {
     if arity > 1 {
         return Option.None;
     }
@@ -591,9 +685,13 @@ pub fn try_run(vm_ptr: RawPtr<vm.VmState>, arg_val: i64, arity: u32) -> Option<i
         Result.Ok(b) => {
             var exec_buf = move b;
             defer std.mem.free_exec(move exec_buf);
-            const result = try compile_and_run_with_buf(vm_ptr, &mut exec_buf, arg_val);
+            const result = try compile_and_run_with_buf(vm_ptr, &mut exec_buf, arg_val, reds_budget);
             return Option.Some(result);
         }
         Result.Err(_) => return Option.None,
     }
+}
+
+pub fn try_run(vm_ptr: RawPtr<vm.VmState>, arg_val: i64, arity: u32) -> Option<i64> {
+    return try_run_budget(vm_ptr, arg_val, arity, 200000000);
 }
