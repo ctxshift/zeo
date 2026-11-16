@@ -159,6 +159,13 @@ pub struct Arm {
     pub bindings: PatternBindings,
     pub guard: Option<Expression>,
     pub body: Vec<Statement>,
+    pub tail: Option<Box<Expression>>,
+}
+
+#[derive(Clone, Default, serde::Serialize)]
+pub struct Block {
+    pub statements: Vec<Statement>,
+    pub tail: Option<Box<Expression>>,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -334,4 +341,13 @@ pub enum ExpressionKind {
     Try(Box<Expression>),
     Await(Box<Expression>),
     Move(Box<Expression>),
+    If {
+        condition: Box<Expression>,
+        yes: Block,
+        no: Block,
+    },
+    Match {
+        value: Box<Expression>,
+        arms: Vec<Arm>,
+    },
 }

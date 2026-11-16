@@ -119,6 +119,13 @@ pub struct ExitCleanup {
     pub error: Vec<Statement>,
 }
 
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct ExprBlock {
+    pub statements: Vec<Statement>,
+    pub tail: Option<Box<Expression>>,
+    pub cleanup: Vec<Statement>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Arm {
     pub tag: Option<usize>,
@@ -127,6 +134,10 @@ pub struct Arm {
     pub bindings: Vec<(usize, usize, Type)>,
     pub guard: Option<Expression>,
     pub body: Vec<Statement>,
+    #[serde(default)]
+    pub tail: Option<Box<Expression>>,
+    #[serde(default)]
+    pub cleanup: Vec<Statement>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -213,4 +224,15 @@ pub enum ExpressionKind {
     HostOs(crate::host_os::Operation, Vec<Expression>),
     SliceIndex(Box<Expression>, Box<Expression>),
     RawPtrIndex(Box<Expression>, Box<Expression>),
+    If {
+        condition: Box<Expression>,
+        yes: ExprBlock,
+        no: ExprBlock,
+        diverges: bool,
+    },
+    Match {
+        value: Box<Expression>,
+        arms: Vec<Arm>,
+        diverges: bool,
+    },
 }

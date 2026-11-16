@@ -114,9 +114,20 @@ impl Checker<'_> {
                     .raw_ptr_element(inner_ty)
                     .or_else(|| self.types.reference_parts(inner_ty).map(|(ty, _)| ty))
             }
-            E::Try(inner) => self
-                .hint(inner)
-                .and_then(|ty| self.types.result_parts(ty).map(|(ty, _)| ty)),
+            E::Try(inner) => self.hint(inner).and_then(|ty| {
+                self.types
+                    .result_parts(ty)
+                    .map(|(ty, _)| ty)
+                    .or_else(|| self.types.option_parts(ty))
+            }),
+            E::If { yes, no, .. } => yes
+                .tail
+                .as_deref()
+                .and_then(|tail| self.hint(tail))
+                .or_else(|| no.tail.as_deref().and_then(|tail| self.hint(tail))),
+            E::Match { arms, .. } => arms
+                .iter()
+                .find_map(|arm| arm.tail.as_deref().and_then(|tail| self.hint(tail))),
             E::Call(callee, args) => self
                 .signatures
                 .get(&callee.token.text)

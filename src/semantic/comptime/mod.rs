@@ -191,6 +191,32 @@ fn expression_contains_comptime(value: &Expression) -> bool {
         E::Variant(_, value) => value
             .as_ref()
             .is_some_and(|value| expression_contains_comptime(value)),
+        E::If {
+            condition, yes, no, ..
+        } => {
+            expression_contains_comptime(condition)
+                || statements_contain_comptime(&yes.statements)
+                || yes
+                    .tail
+                    .as_deref()
+                    .is_some_and(expression_contains_comptime)
+                || statements_contain_comptime(&yes.cleanup)
+                || statements_contain_comptime(&no.statements)
+                || no.tail.as_deref().is_some_and(expression_contains_comptime)
+                || statements_contain_comptime(&no.cleanup)
+        }
+        E::Match { value, arms, .. } => {
+            expression_contains_comptime(value)
+                || arms.iter().any(|arm| {
+                    arm.guard.as_ref().is_some_and(expression_contains_comptime)
+                        || statements_contain_comptime(&arm.body)
+                        || arm
+                            .tail
+                            .as_deref()
+                            .is_some_and(expression_contains_comptime)
+                        || statements_contain_comptime(&arm.cleanup)
+                })
+        }
         E::Try(value, _, cleanup, _) => {
             expression_contains_comptime(value) || statements_contain_comptime(cleanup)
         }

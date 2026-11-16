@@ -712,6 +712,34 @@ fn collect_expression(
             }
         }
         E::Variant(_, Some(payload)) => collect_expression(payload, calls, features),
+        E::If {
+            condition, yes, no, ..
+        } => {
+            collect_expression(condition, calls, features);
+            collect_statements(&yes.statements, calls, features);
+            if let Some(tail) = &yes.tail {
+                collect_expression(tail, calls, features);
+            }
+            collect_statements(&yes.cleanup, calls, features);
+            collect_statements(&no.statements, calls, features);
+            if let Some(tail) = &no.tail {
+                collect_expression(tail, calls, features);
+            }
+            collect_statements(&no.cleanup, calls, features);
+        }
+        E::Match { value, arms, .. } => {
+            collect_expression(value, calls, features);
+            for arm in arms {
+                if let Some(guard) = &arm.guard {
+                    collect_expression(guard, calls, features);
+                }
+                collect_statements(&arm.body, calls, features);
+                if let Some(tail) = &arm.tail {
+                    collect_expression(tail, calls, features);
+                }
+                collect_statements(&arm.cleanup, calls, features);
+            }
+        }
         E::Try(value, result, cleanup, location) => {
             features.assertions |= location.is_some();
             features.observe(*result);

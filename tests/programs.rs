@@ -6,6 +6,8 @@ mod borrows;
 mod cli_basics;
 #[path = "programs/dispatch.rs"]
 mod dispatch;
+#[path = "programs/ergonomics.rs"]
+mod ergonomics;
 #[path = "programs/floats_conversions.rs"]
 mod floats_conversions;
 #[path = "programs/integers.rs"]

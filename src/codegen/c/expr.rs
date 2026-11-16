@@ -142,7 +142,9 @@ impl Emitter<'_> {
             E::Try(value, result, cleanup, location) => {
                 let checked = self.expression(value);
                 let checked = self.temporary(value.ty, &checked);
-                self.line(&format!("if ({checked}.tag == 1) {{"));
+                let is_result = self.program.types.result_parts(*result).is_some();
+                let fail_tag = if is_result { 1 } else { 0 };
+                self.line(&format!("if ({checked}.tag == {fail_tag}) {{"));
                 if let Some(location) = location {
                     let message = format!("Zeo test failure at {location}\n");
                     let encoded: String = message
@@ -154,20 +156,52 @@ impl Emitter<'_> {
                     ));
                 }
                 let failure = self.storage(*result);
-                self.line(&format!("{failure}.tag = 1;"));
-                if self.program.types.result_parts(*result).unwrap().1 == Type::Void {
-                    self.line(&format!("{failure}.payload.zeo_empty = 0;"));
+                self.line(&format!("{failure}.tag = {fail_tag};"));
+                if let Some((_, error_ty)) = self.program.types.result_parts(*result) {
+                    if error_ty == Type::Void {
+                        self.line(&format!("{failure}.payload.zeo_empty = 0;"));
+                    } else {
+                        self.line(&format!("{failure}.payload.v1 = {checked}.payload.v1;"));
+                    }
                 } else {
-                    self.line(&format!("{failure}.payload.v1 = {checked}.payload.v1;"));
+                    self.line(&format!("{failure}.payload.zeo_empty = 0;"));
                 }
                 self.statements(cleanup);
                 self.finish_task_or_return(&failure);
                 self.line("}");
                 if expression.ty == Type::Void {
                     String::new()
-                } else {
+                } else if is_result {
                     format!("{checked}.payload.v0.f0")
+                } else {
+                    format!("{checked}.payload.v1.f0")
                 }
+            }
+            E::If {
+                condition,
+                yes,
+                no,
+                diverges,
+            } => {
+                let result = (!*diverges && expression.ty != Type::Void)
+                    .then(|| self.storage(expression.ty));
+                let condition = self.expression(condition);
+                self.line(&format!("if ({condition}) {{"));
+                self.emit_expr_block(yes, result.as_deref());
+                self.line("} else {");
+                self.emit_expr_block(no, result.as_deref());
+                self.line("}");
+                result.unwrap_or_default()
+            }
+            E::Match {
+                value,
+                arms,
+                diverges,
+            } => {
+                let result = (!*diverges && expression.ty != Type::Void)
+                    .then(|| self.storage(expression.ty));
+                self.emit_match(value, arms, result.as_deref());
+                result.unwrap_or_default()
             }
             E::Discard(value) => {
                 let value = self.expression(value);

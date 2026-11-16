@@ -267,6 +267,37 @@ fn expression<'a>(value: &'a Expression, visit: &mut impl FnMut(Event<'a>)) {
                 expression(value, visit);
             }
         }
+        E::If {
+            condition, yes, no, ..
+        } => {
+            expression(condition, visit);
+            walk(&yes.statements, visit);
+            if let Some(tail) = &yes.tail {
+                expression(tail, visit);
+            }
+            walk(&yes.cleanup, visit);
+            walk(&no.statements, visit);
+            if let Some(tail) = &no.tail {
+                expression(tail, visit);
+            }
+            walk(&no.cleanup, visit);
+        }
+        E::Match { value, arms, .. } => {
+            expression(value, visit);
+            for arm in arms {
+                for (_, _, ty) in &arm.bindings {
+                    visit(Event::Type(*ty));
+                }
+                if let Some(guard) = &arm.guard {
+                    expression(guard, visit);
+                }
+                walk(&arm.body, visit);
+                if let Some(tail) = &arm.tail {
+                    expression(tail, visit);
+                }
+                walk(&arm.cleanup, visit);
+            }
+        }
         E::Try(value, ty, cleanup, _) => {
             expression(value, visit);
             visit(Event::Type(*ty));

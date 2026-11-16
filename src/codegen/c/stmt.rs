@@ -117,11 +117,19 @@ impl Emitter<'_> {
                         expression = self.temporary(value.ty, &expression);
                     }
                     if has_cleanup
-                        && value.as_ref().is_some_and(|value| {
-                            self.program.types.result_parts(value.ty).is_some()
-                        })
+                        && let Some(value) = value
+                        && self.program.types.result_parts(value.ty).is_some()
                     {
                         self.line(&format!("if ({expression}.tag == 1) {{"));
+                        self.statements(&cleanup.error);
+                        self.line("} else {");
+                        self.statements(&cleanup.normal);
+                        self.line("}");
+                    } else if has_cleanup
+                        && let Some(value) = value
+                        && self.program.types.option_parts(value.ty).is_some()
+                    {
+                        self.line(&format!("if ({expression}.tag == 0) {{"));
                         self.statements(&cleanup.error);
                         self.line("} else {");
                         self.statements(&cleanup.normal);
@@ -181,44 +189,77 @@ impl Emitter<'_> {
                     dispatch: false,
                     value,
                     arms,
-                } => {
-                    let subject = self.expression(value);
-                    let subject = self.temporary(value.ty, &subject);
-                    let matched = self.temporary(Type::Bool, "false");
-                    for arm in arms {
-                        let condition = if let Type::Integer(int) = value.ty {
-                            arm.literal.as_ref().map_or_else(
-                                || format!("!{matched}"),
-                                |lit| format!("!{matched} && {subject} == {}", int.literal(lit)),
-                            )
-                        } else {
-                            arm.tag.map_or_else(
-                                || format!("!{matched}"),
-                                |tag| format!("!{matched} && {subject}.tag == {tag}"),
-                            )
-                        };
-                        self.line(&format!("if ({condition}) {{"));
-                        for (id, field, ty) in &arm.bindings {
-                            self.local(
-                                *id,
-                                *ty,
-                                Some(&format!("{subject}.payload.v{}.f{field}", arm.tag.unwrap())),
-                            );
-                        }
-                        if let Some(guard) = &arm.guard {
-                            let guard = self.expression(guard);
-                            self.line(&format!("if ({guard}) {{"));
-                        }
-                        self.line(&format!("{matched} = true;"));
-                        self.statements(&arm.body);
-                        if arm.guard.is_some() {
-                            self.line("}");
-                        }
-                        self.line("}");
-                    }
-                }
+                } => self.emit_match(value, arms, None),
             }
         }
+    }
+
+    pub(super) fn emit_match(
+        &mut self,
+        value: &Expression,
+        arms: &[crate::check::Arm],
+        target: Option<&str>,
+    ) {
+        let subject = self.expression(value);
+        let subject = self.temporary(value.ty, &subject);
+        let matched = self.temporary(Type::Bool, "false");
+        for arm in arms {
+            let condition = if let Type::Integer(int) = value.ty {
+                arm.literal.as_ref().map_or_else(
+                    || format!("!{matched}"),
+                    |lit| format!("!{matched} && {subject} == {}", int.literal(lit)),
+                )
+            } else {
+                arm.tag.map_or_else(
+                    || format!("!{matched}"),
+                    |tag| format!("!{matched} && {subject}.tag == {tag}"),
+                )
+            };
+            self.line(&format!("if ({condition}) {{"));
+            for (id, field, ty) in &arm.bindings {
+                self.local(
+                    *id,
+                    *ty,
+                    Some(&format!("{subject}.payload.v{}.f{field}", arm.tag.unwrap())),
+                );
+            }
+            if let Some(guard) = &arm.guard {
+                let guard = self.expression(guard);
+                self.line(&format!("if ({guard}) {{"));
+            }
+            self.line(&format!("{matched} = true;"));
+            self.statements(&arm.body);
+            if let Some(tail) = &arm.tail {
+                let v = self.expression(tail);
+                if let Some(res) = target {
+                    self.line(&format!("{res} = {v};"));
+                } else if !v.is_empty() {
+                    self.line(&format!("(void)({v});"));
+                }
+            }
+            self.statements(&arm.cleanup);
+            if arm.guard.is_some() {
+                self.line("}");
+            }
+            self.line("}");
+        }
+    }
+
+    pub(super) fn emit_expr_block(
+        &mut self,
+        block: &crate::check::ExprBlock,
+        target: Option<&str>,
+    ) {
+        self.statements(&block.statements);
+        if let Some(tail) = &block.tail {
+            let v = self.expression(tail);
+            if let Some(res) = target {
+                self.line(&format!("{res} = {v};"));
+            } else if !v.is_empty() {
+                self.line(&format!("(void)({v});"));
+            }
+        }
+        self.statements(&block.cleanup);
     }
 
     fn dispatch_match(&mut self, value: &Expression, arms: &[crate::check::Arm]) {

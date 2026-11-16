@@ -55,32 +55,45 @@ fn find_loop<'a>(loops: &'a [LoopNames], label: Option<&str>) -> Option<&'a Loop
     }
 }
 
+pub(super) fn block_entry(
+    statements: &[S],
+    tail: Option<&Expression>,
+    after: &Names,
+    loops: &[LoopNames],
+) -> Names {
+    let mut names = after.clone();
+    if let Some(tail) = tail {
+        expression_with_loops(tail, &mut names, loops);
+    }
+    boundaries(statements, &names, loops).remove(0)
+}
+
 fn before(statement: &S, mut live: Names, loops: &[LoopNames]) -> Names {
     match statement {
         S::Local { name, value, .. } => {
             live.remove(&name.text);
             if let Some(value) = value {
-                expression(value, &mut live);
+                expression_with_loops(value, &mut live, loops);
             }
         }
         S::Return(_, value) => {
             live.clear();
             if let Some(value) = value {
-                expression(value, &mut live);
+                expression_with_loops(value, &mut live, loops);
             }
         }
         S::TailReturn(_, value) => {
             live.clear();
-            expression(value, &mut live);
+            expression_with_loops(value, &mut live, loops);
         }
         S::Expression(value) => {
             if let E::Assign(left, right) = &value.kind
                 && matches!(left.kind, E::Name)
             {
                 live.remove(&left.token.text);
-                expression(right, &mut live);
+                expression_with_loops(right, &mut live, loops);
             } else {
-                expression(value, &mut live);
+                expression_with_loops(value, &mut live, loops);
             }
         }
         S::Block(body) | S::Unsafe(body) => {
@@ -94,7 +107,7 @@ fn before(statement: &S, mut live: Names, loops: &[LoopNames]) -> Names {
             let mut entry = boundaries(yes, &live, loops).remove(0);
             entry.extend(boundaries(no, &live, loops).remove(0));
             entry.extend(live);
-            expression(condition, &mut entry);
+            expression_with_loops(condition, &mut entry, loops);
             live = entry;
         }
         S::While(label, condition, body) => {
@@ -119,9 +132,9 @@ fn before(statement: &S, mut live: Names, loops: &[LoopNames]) -> Names {
         S::Match { value, arms, .. } => {
             let mut entry = live.clone();
             for arm in arms {
-                let mut names = boundaries(&arm.body, &live, loops).remove(0);
+                let mut names = block_entry(&arm.body, arm.tail.as_deref(), &live, loops);
                 if let Some(guard) = &arm.guard {
-                    expression(guard, &mut names);
+                    expression_with_loops(guard, &mut names, loops);
                 }
                 match &arm.bindings {
                     PatternBindings::Unit => {}
@@ -138,7 +151,7 @@ fn before(statement: &S, mut live: Names, loops: &[LoopNames]) -> Names {
                 }
                 entry.extend(names);
             }
-            expression(value, &mut entry);
+            expression_with_loops(value, &mut entry, loops);
             live = entry;
         }
     }
@@ -146,8 +159,12 @@ fn before(statement: &S, mut live: Names, loops: &[LoopNames]) -> Names {
 }
 
 pub(super) fn expression(value: &Expression, names: &mut Names) {
+    expression_with_loops(value, names, &[]);
+}
+
+pub(super) fn expression_with_loops(value: &Expression, names: &mut Names, loops: &[LoopNames]) {
     match &value.kind {
-        E::Specialize(callee, _) => expression(callee, names),
+        E::Specialize(callee, _) => expression_with_loops(callee, names, loops),
         E::Name => {
             names.insert(value.token.text.split('.').next().unwrap().to_owned());
         }
@@ -160,26 +177,66 @@ pub(super) fn expression(value: &Expression, names: &mut Names) {
         | E::Move(inner)
         | E::Borrow { inner, .. }
         | E::Repeat(inner, _)
-        | E::Field(inner, _) => expression(inner, names),
+        | E::Field(inner, _) => expression_with_loops(inner, names, loops),
         E::Binary(left, right) | E::Assign(left, right) | E::Index(left, right) => {
-            expression(left, names);
-            expression(right, names);
+            expression_with_loops(left, names, loops);
+            expression_with_loops(right, names, loops);
         }
         E::Call(callee, arguments) => {
-            expression(callee, names);
+            expression_with_loops(callee, names, loops);
             for argument in arguments {
-                expression(argument, names);
+                expression_with_loops(argument, names, loops);
             }
         }
         E::Tuple(values) | E::Array(values) => {
             for value in values {
-                expression(value, names);
+                expression_with_loops(value, names, loops);
             }
         }
         E::Record(_, fields) => {
             for (_, value) in fields {
-                expression(value, names);
+                expression_with_loops(value, names, loops);
             }
+        }
+        E::If { condition, yes, no } => {
+            let after = names.clone();
+            names.extend(block_entry(
+                &yes.statements,
+                yes.tail.as_deref(),
+                &after,
+                loops,
+            ));
+            names.extend(block_entry(
+                &no.statements,
+                no.tail.as_deref(),
+                &after,
+                loops,
+            ));
+            expression_with_loops(condition, names, loops);
+        }
+        E::Match { value, arms } => {
+            let after = names.clone();
+            for arm in arms {
+                let mut arm_names = block_entry(&arm.body, arm.tail.as_deref(), &after, loops);
+                if let Some(guard) = &arm.guard {
+                    expression_with_loops(guard, &mut arm_names, loops);
+                }
+                match &arm.bindings {
+                    PatternBindings::Unit => {}
+                    PatternBindings::Tuple(bindings) => {
+                        for name in bindings {
+                            arm_names.remove(&name.text);
+                        }
+                    }
+                    PatternBindings::Record(bindings) => {
+                        for (_, name) in bindings {
+                            arm_names.remove(&name.text);
+                        }
+                    }
+                }
+                names.extend(arm_names);
+            }
+            expression_with_loops(value, names, loops);
         }
     }
 }
