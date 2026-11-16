@@ -50,11 +50,39 @@ impl Emitter<'_> {
         use crate::aggregate::Shape;
         let name = definition.key.c_name();
         if let Shape::Interior(kind) = &definition.shape {
-            if *kind == crate::interior::Kind::Atomic {
-                self.line(&format!("typedef zeo_atomic_i32 {name};"));
-            } else {
-                self.line(&format!("typedef struct {{ int32_t value; }} {name};"));
+            match kind {
+                crate::interior::Kind::Atomic(atomic) => {
+                    self.line(&format!("typedef {} {name};", atomic.c_type()));
+                }
+                crate::interior::Kind::Cell => {
+                    self.line(&format!("typedef struct {{ int32_t value; }} {name};"));
+                }
             }
+            return;
+        }
+        if let Shape::Sync(kind) = &definition.shape {
+            let c_name = match kind {
+                crate::sync::Kind::Mutex => "zeo_mutex",
+                crate::sync::Kind::RwLock => "zeo_rwlock",
+                crate::sync::Kind::Condvar => "zeo_condvar",
+                crate::sync::Kind::Thread => "zeo_thread_handle",
+            };
+            self.line(&format!("typedef {c_name} {name};"));
+            return;
+        }
+        if let Shape::HostOs(kind) = &definition.shape {
+            let c_name = match kind {
+                crate::host_os::Kind::File => "zeo_file",
+            };
+            self.line(&format!("typedef {c_name} {name};"));
+            return;
+        }
+        if let Shape::Net(kind) = &definition.shape {
+            let c_name = match kind {
+                crate::net::Kind::TcpListener => "zeo_tcp_listener",
+                crate::net::Kind::TcpStream => "zeo_tcp_stream",
+            };
+            self.line(&format!("typedef {c_name} {name};"));
             return;
         }
         if let Shape::Cancellation(kind) = &definition.shape {
@@ -112,6 +140,18 @@ impl Emitter<'_> {
             self.object_definition(&name, kind, element);
             return;
         }
+        if let Shape::Map { key, value } = definition.shape {
+            let slot_name = format!("{name}_slot");
+            self.line(&format!(
+                "typedef struct {{ uint8_t state; {} key; {} value; }} {slot_name};",
+                c_type(key),
+                c_type(value)
+            ));
+            self.line(&format!(
+                "typedef struct {{ {slot_name} *slots; uintptr_t capacity; uintptr_t length; uintptr_t tombstones; }} {name};"
+            ));
+            return;
+        }
         if let Shape::Memory(kind) = definition.shape {
             use crate::memory::Kind;
             let storage = match kind {
@@ -124,9 +164,14 @@ impl Emitter<'_> {
                 Kind::String | Kind::CString => "zeo_buffer",
                 Kind::Slice => "zeo_slice",
                 Kind::SliceMut => "zeo_slice_mut",
-                Kind::RawPointer => "uint8_t *",
+                Kind::RawPointer | Kind::SendRawPtr => "uint8_t *",
+                Kind::ExecBuffer => "zeo_exec_buffer",
             };
             self.line(&format!("typedef {storage} {name};"));
+            return;
+        }
+        if let Shape::RawPtr(element) = definition.shape {
+            self.line(&format!("typedef {} *{name};", c_type(element)));
             return;
         }
         if let Shape::Reference { inner, mutable } = definition.shape {
@@ -178,12 +223,17 @@ impl Emitter<'_> {
             }
             Shape::Reference { .. }
             | Shape::Memory(_)
+            | Shape::RawPtr(_)
             | Shape::Object { .. }
+            | Shape::Map { .. }
             | Shape::Callback { .. }
             | Shape::View(_)
             | Shape::OwnedView(_)
             | Shape::Closure(_)
             | Shape::Interior(_)
+            | Shape::Sync(_)
+            | Shape::HostOs(_)
+            | Shape::Net(_)
             | Shape::Cancellation(_)
             | Shape::Task { .. } => unreachable!(),
             Shape::Enumeration { variants, .. } => {

@@ -41,12 +41,115 @@ impl Checker<'_> {
         Ok(checked)
     }
 
+    pub(super) fn memory_type_arg(
+        &mut self,
+        expr: &syntax::Expression,
+        token: &Token,
+        message: &str,
+    ) -> Result<Type> {
+        if !matches!(expr.kind, syntax::ExpressionKind::Name) {
+            return Err(Diagnostic::new(token.offset, message));
+        }
+        let ty = self.types.named(self.project, self.file, &expr.token)?;
+        self.types.value_type(ty, &expr.token)?;
+        Ok(ty)
+    }
+
+    pub(super) fn raw_ptr_arg(
+        &mut self,
+        expr: &syntax::Expression,
+        token: &Token,
+    ) -> Result<(Expression, Type)> {
+        let value = self.expression(expr)?;
+        let Some(element) = self.types.raw_ptr_element(value.ty) else {
+            return Err(Diagnostic::new(
+                token.offset,
+                "typed raw pointer operation requires RawPtr<T>",
+            ));
+        };
+        Ok((value, element))
+    }
+
+    pub(super) fn require_copy_value(&self, ty: Type, token: &Token) -> Result<()> {
+        if self.types.owns_resources(ty) || self.types.carries_borrow(ty) {
+            return Err(Diagnostic::new(
+                token.offset,
+                "typed raw pointer read/write requires a copyable value type without owned resources or borrows",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn callback_type_arg(
+        &mut self,
+        expr: &syntax::Expression,
+        token: &Token,
+    ) -> Result<Type> {
+        let ty = match &expr.kind {
+            syntax::ExpressionKind::Specialize(base, args)
+                if matches!(base.kind, syntax::ExpressionKind::Name) =>
+            {
+                let mut type_args = Vec::with_capacity(args.len());
+                for arg in args {
+                    match arg {
+                        syntax::GenericArgument::Type(ty) => type_args.push(ty.clone()),
+                        syntax::GenericArgument::Value(_) => {
+                            return Err(Diagnostic::new(
+                                token.offset,
+                                "raw_to_callback requires a Callback<A..., R> type argument",
+                            ));
+                        }
+                    }
+                }
+                let type_expr = syntax::TypeExpr {
+                    token: base.token.clone(),
+                    kind: syntax::TypeKind::Applied(type_args),
+                };
+                self.types.resolve(self.project, self.file, &type_expr)?
+            }
+            syntax::ExpressionKind::Name => {
+                self.types.named(self.project, self.file, &expr.token)?
+            }
+            _ => {
+                return Err(Diagnostic::new(
+                    token.offset,
+                    "raw_to_callback requires a Callback<A..., R> type argument",
+                ));
+            }
+        };
+        if !matches!(
+            ty,
+            Type::Aggregate(key) if matches!(self.types.get(key), crate::aggregate::Shape::Callback { .. })
+        ) {
+            return Err(Diagnostic::new(
+                expr.token.offset,
+                "raw_to_callback requires a Callback<A..., R> type argument",
+            ));
+        }
+        Ok(ty)
+    }
+
     pub(super) fn memory_operation(
         &mut self,
         name: &str,
         arguments: &[syntax::Expression],
         token: &Token,
     ) -> Result<Expression> {
+        if matches!(
+            name,
+            "alloc_exec"
+                | "exec_ptr"
+                | "exec_slice_mut"
+                | "protect_exec"
+                | "free_exec"
+                | "raw_to_callback"
+        ) && self.project.settings.platform.is_wasm()
+        {
+            return Err(Diagnostic::new(
+                token.offset,
+                format!("std.mem.{name} is not supported on WASM targets"),
+            ));
+        }
         let arity = match name {
             "allocate"
             | "allocate_or_panic"
@@ -54,11 +157,28 @@ impl Checker<'_> {
             | "allocate_heap_or_panic"
             | "resize"
             | "raw_write"
+            | "raw_write_usize"
+            | "raw_write_u64"
+            | "raw_write_u32"
             | "subslice"
             | "subslice_mut" => 3,
-            "allocate_uninit" | "allocate_uninit_or_panic" | "raw_read" | "copy" => 2,
+            "allocate_uninit"
+            | "allocate_uninit_or_panic"
+            | "raw_read"
+            | "raw_read_usize"
+            | "raw_read_u64"
+            | "raw_read_u32"
+            | "raw_ptr_from_addr"
+            | "raw_ptr_write"
+            | "raw_ptr_offset"
+            | "raw_ptr_cast"
+            | "raw_ptr_from_raw"
+            | "raw_to_callback"
+            | "copy" => 2,
             "fixed" | "end" | "release" | "slice" | "slice_mut" | "len" | "raw" | "raw_slice"
-            | "raw_slice_mut" | "assume_init" => 1,
+            | "raw_slice_mut" | "raw_from_addr" | "raw_addr" | "raw_ptr_addr" | "raw_ptr_null"
+            | "raw_ptr_is_null" | "raw_ptr_read" | "raw_ptr_to_raw" | "assume_init"
+            | "alloc_exec" | "exec_ptr" | "exec_slice_mut" | "protect_exec" | "free_exec" => 1,
             "heap" => 0,
             _ => return Err(Diagnostic::new(token.offset, "unknown memory operation")),
         };
@@ -70,7 +190,30 @@ impl Checker<'_> {
         }
         if matches!(
             name,
-            "raw_read" | "raw_write" | "raw_slice" | "raw_slice_mut" | "assume_init"
+            "raw_read"
+                | "raw_write"
+                | "raw_from_addr"
+                | "raw_addr"
+                | "raw_read_usize"
+                | "raw_write_usize"
+                | "raw_read_u64"
+                | "raw_write_u64"
+                | "raw_read_u32"
+                | "raw_write_u32"
+                | "raw_ptr_from_addr"
+                | "raw_ptr_addr"
+                | "raw_ptr_null"
+                | "raw_ptr_is_null"
+                | "raw_ptr_read"
+                | "raw_ptr_write"
+                | "raw_ptr_offset"
+                | "raw_ptr_cast"
+                | "raw_ptr_to_raw"
+                | "raw_ptr_from_raw"
+                | "raw_to_callback"
+                | "raw_slice"
+                | "raw_slice_mut"
+                | "assume_init"
         ) && self.unsafe_depth == 0
         {
             return Err(Diagnostic::new(
@@ -250,6 +393,21 @@ impl Checker<'_> {
                 values.push(self.memory_reference(&arguments[0], Kind::SliceMut, false)?);
                 (Op::RawSliceMut, self.types.memory(Kind::RawPointer))
             }
+            "raw_from_addr" => {
+                values.push(self.memory_number(&arguments[0], "usize")?);
+                (Op::RawFromAddr, self.types.memory(Kind::RawPointer))
+            }
+            "raw_addr" => {
+                let value = self.expression(&arguments[0])?;
+                if self.types.memory_kind(value.ty) != Some(Kind::RawPointer) {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        "raw operation requires a RawPointer",
+                    ));
+                }
+                values.push(value);
+                (Op::RawAddr, index_type(self.project.settings.pointer_bits))
+            }
             "raw_read" | "raw_write" => {
                 let value = self.expression(&arguments[0])?;
                 if self.types.memory_kind(value.ty) != Some(Kind::RawPointer) {
@@ -266,6 +424,167 @@ impl Checker<'_> {
                 } else {
                     (Op::RawRead, byte())
                 }
+            }
+            "raw_read_usize" | "raw_write_usize" | "raw_read_u64" | "raw_write_u64"
+            | "raw_read_u32" | "raw_write_u32" => {
+                let value = self.expression(&arguments[0])?;
+                if self.types.memory_kind(value.ty) != Some(Kind::RawPointer) {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        "raw operation requires a RawPointer",
+                    ));
+                }
+                values.push(value);
+                values.push(self.memory_number(&arguments[1], "usize")?);
+                match name {
+                    "raw_read_usize" => (
+                        Op::RawReadUsize,
+                        index_type(self.project.settings.pointer_bits),
+                    ),
+                    "raw_write_usize" => {
+                        values.push(self.memory_number(&arguments[2], "usize")?);
+                        (Op::RawWriteUsize, Type::Void)
+                    }
+                    "raw_read_u64" => (Op::RawReadU64, unsigned_int(64)),
+                    "raw_write_u64" => {
+                        values.push(self.memory_number(&arguments[2], "u64")?);
+                        (Op::RawWriteU64, Type::Void)
+                    }
+                    "raw_read_u32" => (Op::RawReadU32, unsigned_int(32)),
+                    "raw_write_u32" => {
+                        values.push(self.memory_number(&arguments[2], "u32")?);
+                        (Op::RawWriteU32, Type::Void)
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            "raw_ptr_from_addr" => {
+                let element = self.memory_type_arg(
+                    &arguments[0],
+                    token,
+                    "raw_ptr_from_addr requires a pointee type name",
+                )?;
+                values.push(self.memory_number(&arguments[1], "usize")?);
+                (Op::RawPtrFromAddr, self.types.raw_ptr(element))
+            }
+            "raw_ptr_addr" => {
+                let (ptr, _) = self.raw_ptr_arg(&arguments[0], token)?;
+                values.push(ptr);
+                (
+                    Op::RawPtrAddr,
+                    index_type(self.project.settings.pointer_bits),
+                )
+            }
+            "raw_ptr_null" => {
+                let element = self.memory_type_arg(
+                    &arguments[0],
+                    token,
+                    "raw_ptr_null requires a pointee type name",
+                )?;
+                (Op::RawPtrNull, self.types.raw_ptr(element))
+            }
+            "raw_ptr_is_null" => {
+                let (ptr, _) = self.raw_ptr_arg(&arguments[0], token)?;
+                values.push(ptr);
+                (Op::RawPtrIsNull, Type::Bool)
+            }
+            "raw_ptr_read" => {
+                let (ptr, element) = self.raw_ptr_arg(&arguments[0], token)?;
+                self.require_copy_value(element, token)?;
+                values.push(ptr);
+                (Op::RawPtrRead, element)
+            }
+            "raw_ptr_write" => {
+                let (ptr, element) = self.raw_ptr_arg(&arguments[0], token)?;
+                self.require_copy_value(element, token)?;
+                let value = self.expression_with(&arguments[1], Some(element))?;
+                self.require(value.ty, element, arguments[1].span())?;
+                values.push(ptr);
+                values.push(value);
+                (Op::RawPtrWrite, Type::Void)
+            }
+            "raw_ptr_offset" => {
+                let (ptr, _) = self.raw_ptr_arg(&arguments[0], token)?;
+                let ptr_ty = ptr.ty;
+                values.push(ptr);
+                values.push(self.memory_number(&arguments[1], "isize")?);
+                (Op::RawPtrOffset, ptr_ty)
+            }
+            "raw_ptr_cast" => {
+                let target = self.memory_type_arg(
+                    &arguments[0],
+                    token,
+                    "raw_ptr_cast requires a target pointee type name",
+                )?;
+                let (ptr, _) = self.raw_ptr_arg(&arguments[1], token)?;
+                values.push(ptr);
+                (Op::RawPtrCast, self.types.raw_ptr(target))
+            }
+            "raw_ptr_to_raw" => {
+                let (ptr, _) = self.raw_ptr_arg(&arguments[0], token)?;
+                values.push(ptr);
+                (Op::RawPtrToRaw, self.types.memory(Kind::RawPointer))
+            }
+            "raw_ptr_from_raw" => {
+                let element = self.memory_type_arg(
+                    &arguments[0],
+                    token,
+                    "raw_ptr_from_raw requires a pointee type name",
+                )?;
+                let ptr = self.expression(&arguments[1])?;
+                if self.types.memory_kind(ptr.ty) != Some(Kind::RawPointer) {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        "raw_ptr_from_raw requires a RawPointer",
+                    ));
+                }
+                values.push(ptr);
+                (Op::RawPtrFromRaw, self.types.raw_ptr(element))
+            }
+            "alloc_exec" => {
+                values.push(self.memory_number(&arguments[0], "usize")?);
+                let exec_buf = self.types.memory(Kind::ExecBuffer);
+                let error = self.types.allocation_error();
+                (Op::AllocExec, self.types.result(exec_buf, error, token)?)
+            }
+            "exec_ptr" => {
+                values.push(self.memory_reference(&arguments[0], Kind::ExecBuffer, false)?);
+                (Op::ExecPtr, self.types.memory(Kind::RawPointer))
+            }
+            "exec_slice_mut" => {
+                values.push(self.memory_reference(&arguments[0], Kind::ExecBuffer, true)?);
+                (Op::ExecSliceMut, self.types.memory(Kind::SliceMut))
+            }
+            "protect_exec" => {
+                values.push(self.memory_reference(&arguments[0], Kind::ExecBuffer, true)?);
+                let error = self.types.allocation_error();
+                (
+                    Op::ProtectExec,
+                    self.types.result(Type::Void, error, token)?,
+                )
+            }
+            "free_exec" => {
+                let value = self.expression(&arguments[0])?;
+                if self.types.memory_kind(value.ty) != Some(Kind::ExecBuffer) {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        "mem.free_exec requires ExecBuffer",
+                    ));
+                }
+                values.push(value);
+                (Op::FreeExec, Type::Void)
+            }
+            "raw_to_callback" => {
+                let cb_ty = self.callback_type_arg(&arguments[0], token)?;
+                let ptr = self.expression(&arguments[1])?;
+                if self.types.memory_kind(ptr.ty) != Some(Kind::RawPointer) {
+                    return Err(Diagnostic::new(
+                        arguments[1].token.offset,
+                        "raw_to_callback requires a RawPointer",
+                    ));
+                }
+                values.push(ptr);
+                (Op::RawToCallback, cb_ty)
             }
             _ => unreachable!(),
         };
@@ -327,9 +646,12 @@ impl Checker<'_> {
 }
 
 fn byte() -> Type {
+    unsigned_int(8)
+}
+fn unsigned_int(bits: u8) -> Type {
     Type::Integer(crate::arithmetic::integer::Integer {
         signed: false,
-        bits: 8,
+        bits,
         index: false,
     })
 }

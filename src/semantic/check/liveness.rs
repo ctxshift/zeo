@@ -49,6 +49,10 @@ fn before(statement: &S, mut live: Names, frame: &LoopNames) -> Names {
                 expression(value, &mut live);
             }
         }
+        S::TailReturn(_, value) => {
+            live.clear();
+            expression(value, &mut live);
+        }
         S::Expression(value) => {
             if let E::Assign(left, right) = &value.kind
                 && matches!(left.kind, E::Name)

@@ -85,6 +85,7 @@ fn owns_native_reuse_validation_and_publication_outcomes() {
         code: "#include \"value.h\"\nint main(void) { return VALUE; }\n".into(),
         cached_digest: None,
         floating: false,
+        net: false,
     };
     let units = [unit];
     let profile = Profile::named("iteration").unwrap();

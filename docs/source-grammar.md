@@ -9,7 +9,7 @@ Source files are UTF-8, with an optional leading BOM (`U+FEFF`). Whitespace sepa
 - **Identifiers**: `[A-Za-z_][A-Za-z0-9_]*`, case-sensitive, excluding reserved keywords.
 - **Reserved keywords**: `fn`, `const`, `var`, `return`, `if`, `else`, `while`, `break`, `continue`, `true`, `false`, `pub`, `private`, `use`, `cpp`, `import`, `from`, `as`, `type`, `static`, `mut`, `resource`, `struct`, `enum`, `interface`, `impl`, `for`, `in`, `comptime`, `unsafe`, `async`, `where`, `extern`, `yield`, `match`, `defer`, `errdefer`, `move`, `try`, `await`, `new`, `ref`, `dyn`, `closure`.
   - `for` and `yield` are reserved keywords not currently active in statements.
-  - `c`, `export`, `repr`, `local`, `portable`, `test`, `own`, `macro`, `C`, `packed`, and `align` are contextual keywords recognized in their declaration or expression positions.
+  - `c`, `export`, `repr`, `local`, `portable`, `test`, `own`, `macro`, `C`, `packed`, `align`, and `tail` (before `return`) are contextual keywords recognized in their declaration, statement, or expression positions.
   - `comptime`, `test`, and `closure` are permitted as segment names after `.` in qualified paths and field accesses (for example, `std.comptime.eval` or `std.closure.call`).
 - **Lifetimes**: `'name` (`'` followed by `[A-Za-z_][A-Za-z0-9_]*`).
 - **Numeric literals**:
@@ -123,6 +123,7 @@ block           = "{" statement* "}" ;
 statement       = "unsafe" block |
                   ("defer" | "errdefer") (block | expression ";") |
                   ("const" | "var") name (":" type_expr)? ("=" expression)? ";" |
+                  "tail" "return" expression ";" |
                   "return" expression? ";" |
                   "if" expression block ("else" (block | if_stmt))? |
                   "while" expression block |

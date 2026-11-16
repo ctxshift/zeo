@@ -11,7 +11,10 @@ pub fn permitted(program: &Program, tasks: &[bool], ty: Type, shared: bool) -> b
     };
     let check = |ty| permitted(program, tasks, ty, shared);
     match program.types.get(key) {
-        Shape::Interior(kind) => !shared || *kind == crate::interior::Kind::Atomic,
+        Shape::Interior(kind) => !shared || kind.is_atomic(),
+        Shape::Sync(kind) => !shared || *kind != crate::sync::Kind::Thread,
+        Shape::HostOs(crate::host_os::Kind::File) => !shared,
+        Shape::Net(_) => !shared,
         Shape::Record { local, fields, .. } => !local && fields.iter().all(|f| check(f.ty)),
         Shape::Tuple(fields) => fields.iter().all(|t| check(*t)),
         Shape::Array { element, length } => *length == 0 || check(*element),
@@ -19,7 +22,12 @@ pub fn permitted(program: &Program, tasks: &[bool], ty: Type, shared: bool) -> b
         Shape::Reference { inner, mutable } => {
             permitted(program, tasks, *inner, shared || !mutable)
         }
-        Shape::Memory(kind) => *kind == crate::memory::Kind::Text,
+        Shape::Memory(kind) => {
+            matches!(
+                *kind,
+                crate::memory::Kind::Text | crate::memory::Kind::SendRawPtr
+            )
+        }
         Shape::Closure(c) => {
             c.captures.iter().all(|t| check(*t)) && permitted(program, tasks, c.result, false)
         }
@@ -39,12 +47,14 @@ pub fn permitted(program: &Program, tasks: &[bool], ty: Type, shared: bool) -> b
                     .is_some_and(|id| tasks[id])
         }
         Shape::Cancellation(crate::cancellation::Kind::Source) => !shared,
+        Shape::Callback { .. } => true,
         // These primitives have local or unknown foreign synchronization contracts.
         Shape::Cancellation(crate::cancellation::Kind::Token)
         | Shape::Object { .. }
+        | Shape::RawPtr(_)
+        | Shape::Map { .. }
         | Shape::View(_)
         | Shape::OwnedView(_)
-        | Shape::Callback { .. }
         | Shape::Task { .. } => false,
     }
 }
@@ -141,7 +151,7 @@ fn walk<'a>(statements: &'a [S], visit: &mut impl FnMut(Event<'a>)) {
         match statement {
             S::Local(_, value) | S::Expression(value) => expression(value, visit),
             S::Uninitialized(_, ty) => visit(Event::Type(*ty)),
-            S::Return { value, cleanup } => {
+            S::Return { value, cleanup, .. } => {
                 if let Some(value) = value {
                     expression(value, visit);
                 }
@@ -213,11 +223,21 @@ fn expression<'a>(value: &'a Expression, visit: &mut impl FnMut(Event<'a>)) {
                 expression(a, visit);
             }
         }
+        E::CallbackCall { callee, arguments } => {
+            expression(callee, visit);
+            for a in arguments {
+                expression(a, visit);
+            }
+        }
         E::Cpu(_, args, _)
         | E::Interior(_, args)
         | E::ScopedTasks(args)
         | E::TaskCreate(_, args)
         | E::Cancellation(_, args)
+        | E::Sync(_, args)
+        | E::Fmt(_, args)
+        | E::HostOs(_, args)
+        | E::Net(_, args)
         | E::Task(_, args)
         | E::Closure(args)
         | E::Call(_, args)

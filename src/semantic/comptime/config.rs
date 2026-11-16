@@ -6,6 +6,7 @@ pub struct Settings {
     pub cancellation: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub pointer_bits: u8,
     pub atomic32: bool,
+    pub single_threaded: bool,
     pub platform: crate::config::Platform,
     pub world: Option<String>,
     pub wit_identity: Option<String>,
@@ -25,6 +26,7 @@ impl Default for Settings {
                 target_arch = "x86_64",
                 target_arch = "aarch64"
             )),
+            single_threaded: false,
             platform: crate::config::Platform::Host,
             world: None,
             wit_identity: None,
@@ -37,26 +39,85 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn apply_platform(
+        &mut self,
+        platform: crate::config::Platform,
+        explicit_pointer_bits: bool,
+        explicit_atomics: bool,
+    ) -> Result<(), String> {
+        self.platform = platform;
+        match self.platform {
+            crate::config::Platform::Host => {}
+            crate::config::Platform::Wasm32Wasip3 => {
+                if explicit_pointer_bits && self.pointer_bits != 32 {
+                    return Err(format!(
+                        "{} requires 32-bit pointers",
+                        self.platform.as_str()
+                    ));
+                }
+                if explicit_atomics && self.atomic32 {
+                    return Err(format!(
+                        "{} does not offer shared 32-bit atomics",
+                        self.platform.as_str()
+                    ));
+                }
+                self.pointer_bits = 32;
+                self.atomic32 = false;
+            }
+            crate::config::Platform::Wasm32Freestanding => {
+                if explicit_pointer_bits && self.pointer_bits != 32 {
+                    return Err(format!(
+                        "{} requires 32-bit pointers",
+                        self.platform.as_str()
+                    ));
+                }
+                if explicit_atomics && self.atomic32 {
+                    return Err(format!(
+                        "{} does not offer shared 32-bit atomics",
+                        self.platform.as_str()
+                    ));
+                }
+                self.pointer_bits = 32;
+                self.atomic32 = false;
+                self.single_threaded = true;
+            }
+            crate::config::Platform::Wasm64Freestanding => {
+                if explicit_pointer_bits && self.pointer_bits != 64 {
+                    return Err("wasm64-freestanding requires 64-bit pointers".into());
+                }
+                if explicit_atomics && self.atomic32 {
+                    return Err("wasm64-freestanding does not offer shared 32-bit atomics".into());
+                }
+                self.pointer_bits = 64;
+                self.atomic32 = false;
+                self.single_threaded = true;
+            }
+        }
+        self.validate()
+    }
+
     pub fn select_target(
         &mut self,
         target: &crate::config::Target,
         explicit_pointer_bits: bool,
         explicit_atomics: bool,
     ) -> Result<(), String> {
-        self.platform = target.effective_platform();
         self.world = target.world.clone();
         self.wit_identity = None;
-        if self.platform == crate::config::Platform::Wasm32Wasip3 {
-            if explicit_pointer_bits && self.pointer_bits != 32 {
-                return Err("wasm32-wasip3 requires 32-bit pointers".into());
-            }
+        if target.single_threaded {
             if explicit_atomics && self.atomic32 {
-                return Err("wasm32-wasip3 does not offer shared 32-bit atomics".into());
+                return Err(
+                    "single-threaded target cannot be combined with --target-atomics 32".into(),
+                );
             }
-            self.pointer_bits = 32;
+            self.single_threaded = true;
             self.atomic32 = false;
         }
-        self.validate()
+        self.apply_platform(
+            target.effective_platform(),
+            explicit_pointer_bits,
+            explicit_atomics,
+        )
     }
 
     pub fn cancelled(&self) -> bool {
@@ -65,6 +126,9 @@ impl Settings {
     pub fn validate(&self) -> Result<(), String> {
         if !matches!(self.pointer_bits, 16 | 32 | 64) {
             return Err("target pointer bits must be 16, 32 or 64".into());
+        }
+        if self.single_threaded && self.atomic32 {
+            return Err("--single-threaded cannot be combined with --target-atomics 32".into());
         }
         if self.inputs.values().any(|text| text.len() > 4096) {
             return Err("comptime input exceeds 4096 bytes".into());

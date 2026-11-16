@@ -42,6 +42,7 @@ impl Emitter<'_> {
                 };
                 static_float_literal(format, *bits)
             }
+            E::FunctionPointer(id) => format!("&{}", self.program.functions[*id].symbol),
             E::Interior(_, args) => format!("{{ {} }}", self.static_initial(&args[0])),
             E::Aggregate(fields) => {
                 let Type::Aggregate(key) = expression.ty else {

@@ -73,7 +73,12 @@ fn selected_component(
         }
     }
     Ok((
-        config::default_output(manifest, &name, config::ArtifactKind::Component),
+        config::default_output(
+            manifest,
+            &name,
+            config::ArtifactKind::Component,
+            config::Platform::Wasm32Wasip3,
+        ),
         world,
         expected_exports,
     ))

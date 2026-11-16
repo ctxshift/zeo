@@ -2,10 +2,16 @@ mod common;
 
 #[path = "memory/buffers_allocators.rs"]
 mod buffers_allocators;
+#[path = "memory/jit_exec.rs"]
+mod jit_exec;
+#[path = "memory/raw_ops.rs"]
+mod raw_ops;
 #[path = "memory/regions.rs"]
 mod regions;
 #[path = "memory/slices.rs"]
 mod slices;
+#[path = "memory/typed_ptr.rs"]
+mod typed_ptr;
 use common::Workspace;
 use std::process::Command;
 

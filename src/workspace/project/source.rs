@@ -55,7 +55,9 @@ impl CBackends {
     pub fn available(self, platform: crate::config::Platform) -> bool {
         match platform {
             crate::config::Platform::Host => self.host,
-            crate::config::Platform::Wasm32Wasip3 => self.component,
+            crate::config::Platform::Wasm32Wasip3
+            | crate::config::Platform::Wasm32Freestanding
+            | crate::config::Platform::Wasm64Freestanding => self.component,
         }
     }
 }

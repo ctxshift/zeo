@@ -7,6 +7,7 @@ pub struct Unit {
     pub code: String,
     pub cached_digest: Option<String>,
     pub floating: bool,
+    pub net: bool,
 }
 
 impl Unit {
@@ -22,19 +23,26 @@ pub(super) struct Features {
     pub(super) statics: std::collections::BTreeSet<usize>,
     pub(super) threads: bool,
     pub(super) atomic: bool,
+    pub(super) sync: bool,
+    pub(super) host_os: bool,
+    pub(super) net: bool,
     pub(super) frames: std::collections::BTreeSet<usize>,
     pub(super) tables: Vec<dynamic::Table>,
     pub(super) releases: std::collections::BTreeSet<usize>,
     pub(super) memory: bool,
+    pub(super) exec: bool,
     pub(super) heap: bool,
     pub(super) buffer_ops: bool,
+    pub(super) map: bool,
     pub(super) text: bool,
+    pub(super) fmt: bool,
     pub(super) indices: bool,
     pub(super) floating: bool,
     pub(super) conversions: bool,
     pub(super) aggregates: std::collections::BTreeSet<crate::aggregate::Key>,
     pub(super) bounds: bool,
     pub(super) assertions: bool,
+    pub(super) musttail: bool,
 }
 
 impl Features {
@@ -51,7 +59,22 @@ impl Features {
         while let Some(key) = pending.pop() {
             let children: Vec<_> = match types.get(key) {
                 crate::aggregate::Shape::Interior(kind) => {
-                    self.atomic |= *kind == crate::interior::Kind::Atomic;
+                    self.atomic |= kind.is_atomic();
+                    vec![]
+                }
+                crate::aggregate::Shape::Sync(_) => {
+                    self.sync = true;
+                    vec![]
+                }
+                crate::aggregate::Shape::HostOs(_) => {
+                    self.host_os = true;
+                    self.memory = true;
+                    self.indices = true;
+                    vec![]
+                }
+                crate::aggregate::Shape::Net(_) => {
+                    self.net = true;
+                    self.memory = true;
                     vec![]
                 }
                 crate::aggregate::Shape::Cancellation(_) => vec![],
@@ -86,9 +109,19 @@ impl Features {
                         vec![types.object_storage(*element)]
                     }
                 }
-                crate::aggregate::Shape::Memory(_) => {
+                crate::aggregate::Shape::Map { key, value } => {
                     self.memory = true;
                     self.indices = true;
+                    self.heap = true;
+                    self.map = true;
+                    vec![*key, *value]
+                }
+                crate::aggregate::Shape::Memory(kind) => {
+                    self.memory = true;
+                    self.indices = true;
+                    if *kind == crate::memory::Kind::ExecBuffer {
+                        self.exec = true;
+                    }
                     Vec::new()
                 }
                 crate::aggregate::Shape::Record { fields, .. } => {
@@ -96,7 +129,8 @@ impl Features {
                 }
                 crate::aggregate::Shape::Tuple(elements) => elements.clone(),
                 crate::aggregate::Shape::Array { element, .. }
-                | crate::aggregate::Shape::Reference { inner: element, .. } => vec![*element],
+                | crate::aggregate::Shape::Reference { inner: element, .. }
+                | crate::aggregate::Shape::RawPtr(element) => vec![*element],
                 crate::aggregate::Shape::Enumeration { variants, .. } => {
                     variants.iter().filter_map(|v| v.payload).collect()
                 }
@@ -283,7 +317,7 @@ pub fn emit(
             && unit_input(&saved.frames).as_deref() == Some(saved.input.as_str())
         {
             crate::metrics::count("c_units_reused", 1);
-            return Ok(Unit { threads: saved.threads, identity, specialization, code: String::new(), cached_digest: Some(saved.digest), floating: saved.floating });
+            return Ok(Unit { threads: saved.threads, identity, specialization, code: String::new(), cached_digest: Some(saved.digest), floating: saved.floating, net: saved.net });
         }
         let mut needed = std::collections::BTreeSet::new();
         let mut features = Features::default();
@@ -307,26 +341,47 @@ pub fn emit(
         let frame_ids: Vec<_> = features.frames.iter().copied().collect();
         let input = unit_input(&frame_ids).expect("checked frame ids");
         crate::metrics::count("c_units_emitted", 1);
-        let mut emitter = Emitter { output: String::from("#include <stdbool.h>\n#include <stdint.h>\n#include <limits.h>\n#include <string.h>\n_Static_assert(INT_MAX >= INT32_MAX, \"host requires at least 32-bit int\");\n"), next: 0, program, mapping: String::new(), runtime_checks, task_state: None };
+        let mut emitter = Emitter { output: String::from("#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <limits.h>\n#if defined(__wasm__) && !defined(__wasi__)\n#define memcpy __builtin_memcpy\n#define memset __builtin_memset\n#define memcmp __builtin_memcmp\n#define strlen __builtin_strlen\n#else\n#include <string.h>\n#endif\n_Static_assert(INT_MAX >= INT32_MAX, \"host requires at least 32-bit int\");\n"), next: 0, program, mapping: String::new(), runtime_checks, task_state: None };
         emitter.output.push_str(&crate::arithmetic::integer::helpers(runtime_checks));
         if features.indices {
             emitter.line(&format!("_Static_assert(sizeof(uintptr_t) * CHAR_BIT == {}, \"unsupported C target index width: selected Zeo and C target must agree\");", project.settings.pointer_bits));
         }
         if features.floating { emitter.output.push_str(crate::arithmetic::float::helpers()); }
         if features.conversions { emitter.output.push_str(crate::arithmetic::convert::helpers()); if features.floating { emitter.output.push_str(crate::arithmetic::convert::float_helpers()); } }
-        if features.assertions { emitter.line("#include <stdio.h>\n#include <stdlib.h>"); }
-        if features.bounds && runtime_checks { emitter.line("static inline void zeo_bounds_failure(void) { fputs(\"Zeo panic: array index out of bounds\\n\", stderr); fflush(stderr); _Exit(101); }"); }
-        if features.atomic { emitter.output.push_str(include_str!("../runtime/atomic.c")); }
-        if features.threads { emitter.output.push_str(include_str!("../runtime/cpu.c")); }
+        if features.assertions { emitter.line("#if !(defined(__wasm__) && !defined(__wasi__))\n#include <stdio.h>\n#include <stdlib.h>\n#endif"); }
+        if features.bounds && runtime_checks { emitter.line("#if defined(__wasm__) && !defined(__wasi__)\nstatic inline void zeo_bounds_failure(void) { __builtin_trap(); }\n#else\nstatic inline void zeo_bounds_failure(void) { fputs(\"Zeo panic: array index out of bounds\\n\", stderr); fflush(stderr); _Exit(101); }\n#endif"); }
+        let single_threaded = project.settings.single_threaded || !project.settings.atomic32;
+        if (features.atomic || features.sync) && single_threaded {
+            emitter.line("#define ZEO_SINGLE_THREADED 1");
+        }
+        if features.atomic {
+            if single_threaded {
+                emitter.output.push_str(include_str!("../runtime/atomic_single_threaded.c"));
+            } else {
+                emitter.output.push_str(include_str!("../runtime/atomic.c"));
+            }
+            emitter.line("");
+        }
         if features.memory { emitter.output.push_str(include_str!("../runtime/memory.c")); }
-        if features.buffer_ops { emitter.output.push_str(include_str!("../runtime/buffer.c")); }
+        if features.exec { emitter.output.push_str(include_str!("../runtime/exec.c")); }
+        if features.net { emitter.output.push_str(include_str!("../runtime/net.c")); }
+        if features.sync { emitter.output.push_str(include_str!("../runtime/sync.c")); }
+        if features.threads { emitter.output.push_str(include_str!("../runtime/cpu.c")); }
+        if features.host_os { emitter.output.push_str(include_str!("../runtime/host_os.c")); }
         if features.heap { emitter.output.push_str(include_str!("../runtime/heap.c")); }
+        if features.map { emitter.output.push_str(include_str!("../runtime/map.c")); }
+        if features.buffer_ops { emitter.output.push_str(include_str!("../runtime/buffer.c")); }
         if features.text { emitter.output.push_str(include_str!("../runtime/utf8.c")); emitter.output.push_str(include_str!("../runtime/text.c")); }
+        if features.fmt { emitter.output.push_str(include_str!("../runtime/fmt.c")); }
+        if features.musttail {
+            emitter.line("#if defined(__clang__) && defined(__has_attribute)\n#if __has_attribute(musttail)\n#define ZEO_MUSTTAIL __attribute__((musttail))\n#else\n#define ZEO_MUSTTAIL\n#endif\n#else\n#define ZEO_MUSTTAIL\n#endif");
+        }
         emitter.task_definitions(&features, &frames).map_err(|id| project.sources[program.functions[id].file].diagnostic(crate::syntax::Diagnostic::new(program.functions[id].offset,"recursive caller-owned async frames require an explicit indirection and are not supported")))?;
-        emitter.statics(&features, &members);
-        let shared = project.kind == crate::config::ArtifactKind::SharedLibrary;
+        let shared = project.kind == crate::config::ArtifactKind::SharedLibrary
+            || project.settings.platform.is_freestanding_wasm();
         emitter.line(if shared { "#if defined(_WIN32)\n#define ZEO_EXPORT __declspec(dllexport)\n#else\n#define ZEO_EXPORT __attribute__((visibility(\"default\")))\n#endif" } else { "#define ZEO_EXPORT" });
         for id in needed { if program.statics.iter().any(|value| value.initializer == id) { continue; } emitter.line(&format!("{};", signature(&program.functions[id], separate || cross_unit.contains(&id)))); }
+        emitter.statics(&features, &members);
         for &id in &features.frames { emitter.line(&format!("bool {}_poll({}_frame *zeo_frame);", program.functions[id].symbol, program.functions[id].symbol)); }
         if features.threads { for &id in &features.frames { emitter.worker_adapter(id); } }
         for table in &features.tables { emitter.view_table(table); }
@@ -353,19 +408,39 @@ pub fn emit(
         }
         if let Some(main) = program.main && members.contains(&main) {
             emitter.mapping = "#line 1 \"<zeo-generated>\"\n".into();
+            emitter.line("int zeo_process_argc = 0; char **zeo_process_argv = 0;");
+            let (sig, capture) = if features.host_os {
+                ("int argc, char **argv", "zeo_process_argc = argc; zeo_process_argv = argv; ")
+            } else {
+                ("void", "")
+            };
             if project.test_entry.is_some() {
                 emitter.line(&format!(
-                    "int main(void) {{ {} result = {}(); if (result.tag != 0) {{ fprintf(stderr, \"Zeo test error code: %d\\n\", (int)result.payload.v1.f0); return 101; }} return 0; }}",
+                    "int main({sig}) {{ {capture}{} result = {}(); if (result.tag != 0) {{ fprintf(stderr, \"Zeo test error code: %d\\n\", (int)result.payload.v1.f0); return 101; }} return 0; }}",
                     c_type(program.functions[main].result), program.functions[main].symbol
                 ));
             } else {
-                emitter.line(&format!("int main(void) {{ return (int){}(); }}", program.functions[main].symbol));
+                emitter.line(&format!(
+                    "int main({sig}) {{ {capture}return (int){}(); }}",
+                    program.functions[main].symbol
+                ));
             }
         }
+        let unit_threads = features.threads || (features.sync && !single_threaded);
         if let Some(cache) = cache {
-            cache.record_codegen(&identity, &input, &crate::fingerprint::bytes(emitter.output.as_bytes()), frame_ids, features.threads, features.floating)?;
+            cache.record_codegen(
+                &identity,
+                &crate::cache::CachedCodegen {
+                    input,
+                    digest: crate::fingerprint::bytes(emitter.output.as_bytes()),
+                    frames: frame_ids,
+                    threads: unit_threads,
+                    floating: features.floating,
+                    net: features.net,
+                },
+            )?;
         }
-        Ok(Unit { threads: features.threads, identity, specialization, code: emitter.output, cached_digest: None, floating: features.floating })
+        Ok(Unit { threads: unit_threads, identity, specialization, code: emitter.output, cached_digest: None, floating: features.floating, net: features.net })
     }).collect()
 }
 
@@ -409,7 +484,12 @@ pub(super) fn collect_statements(
         match statement {
             S::Local(_, value) | S::Expression(value) => collect_expression(value, calls, features),
             S::Uninitialized(_, ty) => features.observe(*ty),
-            S::Return { value, cleanup } => {
+            S::Return {
+                value,
+                cleanup,
+                tail,
+            } => {
+                features.musttail |= *tail;
                 if let Some(value) = value {
                     collect_expression(value, calls, features);
                 }
@@ -510,12 +590,38 @@ fn collect_expression(
         E::FunctionPointer(id) => {
             calls.insert(*id);
         }
+        E::CallbackCall { callee, arguments } => {
+            collect_expression(callee, calls, features);
+            for argument in arguments {
+                collect_expression(argument, calls, features);
+            }
+        }
         E::Memory(op, args) => {
             features.text |= matches!(op, crate::memory::Operation::Text(_));
-            features.heap |= matches!(op, crate::memory::Operation::HeapAllocate { .. });
+            features.map |= matches!(op, crate::memory::Operation::Map(_));
+            features.heap |= matches!(
+                op,
+                crate::memory::Operation::HeapAllocate { .. }
+                    | crate::memory::Operation::Resize
+                    | crate::memory::Operation::Release
+                    | crate::memory::Operation::Vector(
+                        crate::memory::objects::VectorOperation::Heap(_)
+                            | crate::memory::objects::VectorOperation::Grow
+                            | crate::memory::objects::VectorOperation::End
+                    )
+                    | crate::memory::Operation::Map(_)
+            );
             features.buffer_ops |= matches!(
                 op,
                 crate::memory::Operation::Resize | crate::memory::Operation::Release
+            );
+            features.exec |= matches!(
+                op,
+                crate::memory::Operation::AllocExec
+                    | crate::memory::Operation::ExecPtr
+                    | crate::memory::Operation::ExecSliceMut
+                    | crate::memory::Operation::ProtectExec
+                    | crate::memory::Operation::FreeExec
             );
             features.memory = true;
             for argument in args {
@@ -540,8 +646,32 @@ fn collect_expression(
                 collect_expression(arg, calls, features);
             }
         }
+        E::Fmt(_, args) => {
+            features.fmt = true;
+            features.memory = true;
+            features.indices = true;
+            for arg in args {
+                collect_expression(arg, calls, features);
+            }
+        }
+        E::HostOs(_, args) => {
+            features.host_os = true;
+            features.memory = true;
+            features.indices = true;
+            for arg in args {
+                collect_expression(arg, calls, features);
+            }
+        }
+        E::Net(_, args) => {
+            features.net = true;
+            features.memory = true;
+            for arg in args {
+                collect_expression(arg, calls, features);
+            }
+        }
         E::Cpu(_, args, _)
         | E::Interior(_, args)
+        | E::Sync(_, args)
         | E::ScopedTasks(args)
         | E::Cancellation(_, args)
         | E::Task(_, args)

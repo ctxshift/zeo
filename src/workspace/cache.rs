@@ -79,6 +79,8 @@ pub(crate) struct CachedCodegen {
     pub(crate) frames: Vec<usize>,
     pub(crate) threads: bool,
     pub(crate) floating: bool,
+    #[serde(default)]
+    pub(crate) net: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -272,20 +274,9 @@ impl Cache {
     pub(crate) fn record_codegen(
         &self,
         identity: &str,
-        input: &str,
-        digest: &str,
-        frames: Vec<usize>,
-        threads: bool,
-        floating: bool,
+        entry: &CachedCodegen,
     ) -> Result<(), String> {
-        let payload = serde_json::to_vec(&CachedCodegen {
-            input: input.into(),
-            digest: digest.into(),
-            frames,
-            threads,
-            floating,
-        })
-        .map_err(|e| e.to_string())?;
+        let payload = serde_json::to_vec(entry).map_err(|e| e.to_string())?;
         publish_cached(
             &self.codegen_path(identity),
             &encode_envelope(CODEGEN_SCHEMA, &payload),

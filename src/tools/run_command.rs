@@ -385,7 +385,16 @@ fn run_mode(args: &[OsString], serve: bool) -> Result<(), diagnostics::Failure> 
             "--allow-dir, --allow-env, and --allow-net require a WASI component target".into(),
         );
     }
-    let executable = config::default_output(&source, &output_name, artifact_kind);
+    let executable = config::default_output(
+        &source,
+        &output_name,
+        artifact_kind,
+        if artifact_kind == config::ArtifactKind::Component {
+            config::Platform::Wasm32Wasip3
+        } else {
+            config::Platform::Host
+        },
+    );
     let build_directory = executable.parent().unwrap();
     std::fs::create_dir_all(build_directory)
         .map_err(|error| format!("{}: {error}", build_directory.display()))?;

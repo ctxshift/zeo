@@ -516,7 +516,7 @@ impl Parser {
             name.text.push('.');
             let next = if matches!(
                 self.tokens[self.index].text.as_str(),
-                "comptime" | "test" | "closure"
+                "comptime" | "test" | "closure" | "var"
             ) {
                 self.take()
             } else {
@@ -661,6 +661,24 @@ impl Parser {
                     ty,
                     value,
                 }
+            }
+            "tail"
+                if self
+                    .tokens
+                    .get(self.index + 1)
+                    .is_some_and(|t| t.text == "return") =>
+            {
+                let token = self.take();
+                self.take();
+                if self.at(";") {
+                    return Err(Diagnostic::new(
+                        self.tokens[self.index].offset,
+                        "tail return requires a call expression",
+                    ));
+                }
+                let value = self.expression(0)?;
+                self.expect(";")?;
+                Statement::TailReturn(token, value)
             }
             "return" => {
                 let token = self.take();

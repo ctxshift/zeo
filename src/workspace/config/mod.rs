@@ -95,6 +95,8 @@ pub struct Target {
     pub wit_bindings: WitBindings,
     #[serde(default)]
     pub integration_test: bool,
+    #[serde(default)]
+    pub single_threaded: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -126,9 +128,31 @@ pub enum Platform {
     #[default]
     Host,
     Wasm32Wasip3,
+    Wasm32Freestanding,
+    Wasm64Freestanding,
 }
 
 impl Platform {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Host => "host",
+            Self::Wasm32Wasip3 => "wasm32-wasip3",
+            Self::Wasm32Freestanding => "wasm32-freestanding",
+            Self::Wasm64Freestanding => "wasm64-freestanding",
+        }
+    }
+
+    pub fn is_wasm(self) -> bool {
+        matches!(
+            self,
+            Self::Wasm32Wasip3 | Self::Wasm32Freestanding | Self::Wasm64Freestanding
+        )
+    }
+
+    pub fn is_freestanding_wasm(self) -> bool {
+        matches!(self, Self::Wasm32Freestanding | Self::Wasm64Freestanding)
+    }
+
     pub fn requires_package_c_backend(self) -> bool {
         matches!(self, Self::Wasm32Wasip3)
     }
@@ -137,8 +161,10 @@ impl Platform {
         match text {
             "host" => Ok(Self::Host),
             "wasm32-wasip3" => Ok(Self::Wasm32Wasip3),
+            "wasm32-freestanding" => Ok(Self::Wasm32Freestanding),
+            "wasm64-freestanding" => Ok(Self::Wasm64Freestanding),
             _ => Err(format!(
-                "unsupported platform '{text}'; expected host or wasm32-wasip3"
+                "unsupported platform '{text}'; expected host, wasm32-wasip3, wasm32-freestanding, or wasm64-freestanding"
             )),
         }
     }
@@ -235,7 +261,9 @@ impl Manifest {
     pub fn target_c_sources(&self, platform: Platform) -> impl Iterator<Item = &PathBuf> {
         let selected = match platform {
             Platform::Host => &self.native_sources,
-            Platform::Wasm32Wasip3 => &self.wasi_sources,
+            Platform::Wasm32Wasip3
+            | Platform::Wasm32Freestanding
+            | Platform::Wasm64Freestanding => &self.wasi_sources,
         };
         self.common_sources.iter().chain(selected)
     }
@@ -381,7 +409,12 @@ pub fn module_path(module: &str) -> Result<PathBuf, String> {
     Ok(PathBuf::from(module.replace('.', "/")))
 }
 
-pub(crate) fn default_output(source: &Path, name: &str, kind: ArtifactKind) -> PathBuf {
+pub(crate) fn default_output(
+    source: &Path,
+    name: &str,
+    kind: ArtifactKind,
+    platform: Platform,
+) -> PathBuf {
     let safe_name = if !name.is_empty()
         && name
             .bytes()
@@ -391,14 +424,18 @@ pub(crate) fn default_output(source: &Path, name: &str, kind: ArtifactKind) -> P
     } else {
         crate::project::symbol(name)
     };
-    let filename = match kind {
-        ArtifactKind::Executable if cfg!(windows) => format!("{safe_name}.exe"),
-        ArtifactKind::Executable => safe_name,
-        ArtifactKind::StaticLibrary if cfg!(windows) => format!("{safe_name}.lib"),
-        ArtifactKind::StaticLibrary => format!("lib{safe_name}.a"),
-        ArtifactKind::SharedLibrary if cfg!(windows) => format!("{safe_name}.dll"),
-        ArtifactKind::SharedLibrary => format!("lib{safe_name}.so"),
-        ArtifactKind::Component => format!("{safe_name}.wasm"),
+    let filename = if platform.is_wasm() {
+        format!("{safe_name}.wasm")
+    } else {
+        match kind {
+            ArtifactKind::Executable if cfg!(windows) => format!("{safe_name}.exe"),
+            ArtifactKind::Executable => safe_name,
+            ArtifactKind::StaticLibrary if cfg!(windows) => format!("{safe_name}.lib"),
+            ArtifactKind::StaticLibrary => format!("lib{safe_name}.a"),
+            ArtifactKind::SharedLibrary if cfg!(windows) => format!("{safe_name}.dll"),
+            ArtifactKind::SharedLibrary => format!("lib{safe_name}.so"),
+            ArtifactKind::Component => format!("{safe_name}.wasm"),
+        }
     };
     source
         .parent()

@@ -398,7 +398,7 @@ fn main() -> i32 {
     assert!(
         !rejected.status.success()
             && String::from_utf8_lossy(&rejected.stderr)
-                .contains("comptime currently returns an integer, float, or boolean"),
+                .contains("comptime currently returns an integer, float, boolean, callback, or fixed-size array"),
         "{}",
         String::from_utf8_lossy(&rejected.stderr)
     );

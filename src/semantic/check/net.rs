@@ -1,0 +1,297 @@
+use super::*;
+use crate::net::{Kind, Operation as Op};
+
+impl Checker<'_> {
+    fn reject_net_on_wasm(&self, namespace: &str, token: &Token) -> Result<()> {
+        if self.project.settings.platform.is_wasm() {
+            return Err(Diagnostic::new(
+                token.offset,
+                format!("{namespace} is not supported on WebAssembly targets"),
+            ));
+        }
+        Ok(())
+    }
+
+    fn usize_type(&self) -> Type {
+        Type::Integer(Integer {
+            signed: false,
+            bits: self.project.settings.pointer_bits,
+            index: true,
+        })
+    }
+
+    fn u16_type() -> Type {
+        Type::Integer(Integer {
+            signed: false,
+            bits: 16,
+            index: false,
+        })
+    }
+
+    pub(super) fn net_operation(
+        &mut self,
+        name: &str,
+        args: &[syntax::Expression],
+        token: &Token,
+    ) -> Result<Expression> {
+        self.reject_net_on_wasm("std.net", token)?;
+        let (op, arity) = match name {
+            "bind" => (Op::Bind, 2),
+            "accept" => (Op::Accept, 1),
+            "set_nonblocking" => (Op::ListenerSetNonblocking, 2),
+            "listener_fd" => (Op::ListenerFd, 1),
+            "listener_port" => (Op::ListenerPort, 1),
+            "close_listener" => (Op::CloseListener, 1),
+            "connect" => (Op::Connect, 2),
+            "read" => (Op::Read, 2),
+            "write" => (Op::Write, 2),
+            "stream_fd" => (Op::StreamFd, 1),
+            "close_stream" => (Op::CloseStream, 1),
+            _ => {
+                return Err(Diagnostic::new(token.offset, "unknown net operation"));
+            }
+        };
+        if args.len() != arity {
+            return Err(Diagnostic::new(
+                token.offset,
+                "wrong net operation argument count",
+            ));
+        }
+        let require_net_ref =
+            |checker: &Self, ty: Type, expected: Kind, want_mut: bool, msg: &str| {
+                if !checker
+                    .types
+                    .reference_parts(ty)
+                    .is_some_and(|(inner, mutable)| {
+                        mutable == want_mut && checker.types.net_kind(inner) == Some(expected)
+                    })
+                {
+                    return Err(Diagnostic::new(token.offset, msg));
+                }
+                Ok(())
+            };
+        let net_error = self.types.net_error();
+        match op {
+            Op::Bind | Op::Connect => {
+                let text_ty = self.types.memory(crate::memory::Kind::Text);
+                let host = self.expression_with(&args[0], Some(text_ty))?;
+                self.require(host.ty, text_ty, args[0].span())?;
+                let u16_ty = Self::u16_type();
+                let port = self.expression_with(&args[1], Some(u16_ty))?;
+                self.require(port.ty, u16_ty, args[1].span())?;
+                let ok_ty = match op {
+                    Op::Bind => self.types.net(Kind::TcpListener),
+                    Op::Connect => self.types.net(Kind::TcpStream),
+                    _ => unreachable!(),
+                };
+                let result_ty = self.types.result(ok_ty, net_error, token)?;
+                Ok(Expression {
+                    ty: result_ty,
+                    kind: ExpressionKind::Net(op, vec![host, port]),
+                })
+            }
+            Op::Accept => {
+                let listener = self.expression(&args[0])?;
+                require_net_ref(
+                    self,
+                    listener.ty,
+                    Kind::TcpListener,
+                    false,
+                    "std.net.accept requires a shared reference to a TcpListener",
+                )?;
+                let stream_ty = self.types.net(Kind::TcpStream);
+                let result_ty = self.types.result(stream_ty, net_error, token)?;
+                Ok(Expression {
+                    ty: result_ty,
+                    kind: ExpressionKind::Net(op, vec![listener]),
+                })
+            }
+            Op::ListenerSetNonblocking => {
+                let target = self.expression(&args[0])?;
+                let resolved = match self.types.reference_parts(target.ty) {
+                    Some((inner, false))
+                        if self.types.net_kind(inner) == Some(Kind::TcpListener) =>
+                    {
+                        Op::ListenerSetNonblocking
+                    }
+                    Some((inner, false)) if self.types.net_kind(inner) == Some(Kind::TcpStream) => {
+                        Op::StreamSetNonblocking
+                    }
+                    _ => {
+                        return Err(Diagnostic::new(
+                            args[0].span().start,
+                            "std.net.set_nonblocking requires &TcpListener or &TcpStream",
+                        ));
+                    }
+                };
+                let nonblocking = self.expression_with(&args[1], Some(Type::Bool))?;
+                self.require(nonblocking.ty, Type::Bool, args[1].span())?;
+                let result_ty = self.types.result(Type::Void, net_error, token)?;
+                Ok(Expression {
+                    ty: result_ty,
+                    kind: ExpressionKind::Net(resolved, vec![target, nonblocking]),
+                })
+            }
+            Op::ListenerFd => {
+                let listener = self.expression(&args[0])?;
+                require_net_ref(
+                    self,
+                    listener.ty,
+                    Kind::TcpListener,
+                    false,
+                    "std.net.listener_fd requires a shared reference to a TcpListener",
+                )?;
+                Ok(Expression {
+                    ty: self.usize_type(),
+                    kind: ExpressionKind::Net(op, vec![listener]),
+                })
+            }
+            Op::ListenerPort => {
+                let listener = self.expression(&args[0])?;
+                require_net_ref(
+                    self,
+                    listener.ty,
+                    Kind::TcpListener,
+                    false,
+                    "std.net.listener_port requires a shared reference to a TcpListener",
+                )?;
+                Ok(Expression {
+                    ty: Self::u16_type(),
+                    kind: ExpressionKind::Net(op, vec![listener]),
+                })
+            }
+            Op::CloseListener => {
+                let listener_ty = self.types.net(Kind::TcpListener);
+                let target = self.expression_with(&args[0], Some(listener_ty))?;
+                self.require(target.ty, listener_ty, args[0].span())?;
+                Ok(Expression {
+                    ty: Type::Void,
+                    kind: ExpressionKind::Net(op, vec![target]),
+                })
+            }
+            Op::Read => {
+                let stream = self.expression(&args[0])?;
+                require_net_ref(
+                    self,
+                    stream.ty,
+                    Kind::TcpStream,
+                    true,
+                    "std.net.read requires a mutable reference to a TcpStream",
+                )?;
+                let slice_mut_ty = self.types.memory(crate::memory::Kind::SliceMut);
+                let buf = self.expression_with(&args[1], Some(slice_mut_ty))?;
+                self.require(buf.ty, slice_mut_ty, args[1].span())?;
+                let usize_ty = self.usize_type();
+                let result_ty = self.types.result(usize_ty, net_error, token)?;
+                Ok(Expression {
+                    ty: result_ty,
+                    kind: ExpressionKind::Net(op, vec![stream, buf]),
+                })
+            }
+            Op::Write => {
+                let stream = self.expression(&args[0])?;
+                require_net_ref(
+                    self,
+                    stream.ty,
+                    Kind::TcpStream,
+                    true,
+                    "std.net.write requires a mutable reference to a TcpStream",
+                )?;
+                let slice_ty = self.types.memory(crate::memory::Kind::Slice);
+                let buf = self.expression_with(&args[1], Some(slice_ty))?;
+                self.require(buf.ty, slice_ty, args[1].span())?;
+                let usize_ty = self.usize_type();
+                let result_ty = self.types.result(usize_ty, net_error, token)?;
+                Ok(Expression {
+                    ty: result_ty,
+                    kind: ExpressionKind::Net(op, vec![stream, buf]),
+                })
+            }
+            Op::StreamFd => {
+                let stream = self.expression(&args[0])?;
+                require_net_ref(
+                    self,
+                    stream.ty,
+                    Kind::TcpStream,
+                    false,
+                    "std.net.stream_fd requires a shared reference to a TcpStream",
+                )?;
+                Ok(Expression {
+                    ty: self.usize_type(),
+                    kind: ExpressionKind::Net(op, vec![stream]),
+                })
+            }
+            Op::CloseStream => {
+                let stream_ty = self.types.net(Kind::TcpStream);
+                let target = self.expression_with(&args[0], Some(stream_ty))?;
+                self.require(target.ty, stream_ty, args[0].span())?;
+                Ok(Expression {
+                    ty: Type::Void,
+                    kind: ExpressionKind::Net(op, vec![target]),
+                })
+            }
+            Op::StreamSetNonblocking
+            | Op::PollIn
+            | Op::PollOut
+            | Op::PollErr
+            | Op::PollHup
+            | Op::PollFd => unreachable!(),
+        }
+    }
+
+    pub(super) fn poll_constant(&self, token: &Token) -> Result<Option<Expression>> {
+        if self.intrinsic_shadowed("poll", token) {
+            return Ok(None);
+        }
+        let intrinsic = self.intrinsic_name(&token.text);
+        let Some(name) = intrinsic.strip_prefix("poll.") else {
+            return Ok(None);
+        };
+        if !crate::aggregate::Types::builtin_generic(self.project, self.file, "poll") {
+            return Ok(None);
+        }
+        let op = match name {
+            "POLLIN" => Op::PollIn,
+            "POLLOUT" => Op::PollOut,
+            "POLLERR" => Op::PollErr,
+            "POLLHUP" => Op::PollHup,
+            _ => return Ok(None),
+        };
+        self.reject_net_on_wasm("std.poll", token)?;
+        Ok(Some(Expression {
+            ty: Type::I32,
+            kind: ExpressionKind::Net(op, vec![]),
+        }))
+    }
+
+    pub(super) fn poll_operation(
+        &mut self,
+        name: &str,
+        args: &[syntax::Expression],
+        token: &Token,
+    ) -> Result<Expression> {
+        self.reject_net_on_wasm("std.poll", token)?;
+        if name != "poll_fd" {
+            return Err(Diagnostic::new(token.offset, "unknown poll operation"));
+        }
+        if args.len() != 3 {
+            return Err(Diagnostic::new(
+                token.offset,
+                "wrong poll operation argument count",
+            ));
+        }
+        let usize_ty = self.usize_type();
+        let fd = self.expression_with(&args[0], Some(usize_ty))?;
+        self.require(fd.ty, usize_ty, args[0].span())?;
+        let events = self.expression_with(&args[1], Some(Type::I32))?;
+        self.require(events.ty, Type::I32, args[1].span())?;
+        let timeout_ms = self.expression_with(&args[2], Some(Type::I32))?;
+        self.require(timeout_ms.ty, Type::I32, args[2].span())?;
+        let net_error = self.types.net_error();
+        let result_ty = self.types.result(Type::I32, net_error, token)?;
+        Ok(Expression {
+            ty: result_ty,
+            kind: ExpressionKind::Net(Op::PollFd, vec![fd, events, timeout_ms]),
+        })
+    }
+}

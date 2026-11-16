@@ -677,7 +677,7 @@ fn emits_stable_separate_c_units_for_directory_modules() {
             mapped_line = number.parse::<usize>().unwrap();
             mapped_source = path.into();
         } else if mapped_line != 0 {
-            if line.starts_with("int main(void)") {
+            if line.starts_with("int main(") || line.starts_with("int zeo_process_argc = ") {
                 assert!(mapped_source.contains("<zeo-generated>"));
             } else {
                 assert_eq!(

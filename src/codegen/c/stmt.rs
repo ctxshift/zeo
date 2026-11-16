@@ -50,7 +50,61 @@ impl Emitter<'_> {
                     self.local(*id, value.ty, Some(&expression));
                 }
                 S::Uninitialized(id, ty) => self.local(*id, *ty, None),
-                S::Return { value, cleanup } => {
+                S::Return {
+                    value,
+                    cleanup,
+                    tail: true,
+                } => {
+                    debug_assert!(cleanup.normal.is_empty() && cleanup.error.is_empty());
+                    let Some(value) = value else {
+                        unreachable!("tail return requires a call expression");
+                    };
+                    let call = match &value.kind {
+                        E::Call(id, arguments) => {
+                            let mut values = Vec::new();
+                            for argument in arguments {
+                                let arg = self.expression(argument);
+                                values.push(self.temporary(argument.ty, &arg));
+                            }
+                            format!(
+                                "{}({})",
+                                self.program.functions[*id].symbol,
+                                values.join(", ")
+                            )
+                        }
+                        E::CallbackCall { callee, arguments } => {
+                            let callee_expr = self.expression(callee);
+                            let callee_temp = self.temporary(callee.ty, &callee_expr);
+                            let mut values = Vec::new();
+                            for argument in arguments {
+                                let arg = self.expression(argument);
+                                values.push(self.temporary(argument.ty, &arg));
+                            }
+                            format!("{callee_temp}({})", values.join(", "))
+                        }
+                        _ => unreachable!("tail return requires a direct or callback call"),
+                    };
+                    if value.ty == Type::Void {
+                        self.line("#if defined(__clang__) && defined(__has_attribute)");
+                        self.line("#if __has_attribute(musttail)");
+                        self.line(&format!("__attribute__((musttail)) return {call};"));
+                        self.line("#else");
+                        self.line(&format!("{call};"));
+                        self.line("return;");
+                        self.line("#endif");
+                        self.line("#else");
+                        self.line(&format!("{call};"));
+                        self.line("return;");
+                        self.line("#endif");
+                    } else {
+                        self.line(&format!("ZEO_MUSTTAIL return {call};"));
+                    }
+                }
+                S::Return {
+                    value,
+                    cleanup,
+                    tail: false,
+                } => {
                     let mut expression = value
                         .as_ref()
                         .map(|value| self.expression(value))

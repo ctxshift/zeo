@@ -165,7 +165,39 @@ impl<'a> Checker<'a> {
                     self.temporary_loans.clear();
                     if let Some(value) = &value { self.check_return_borrow(value, token.offset)?; }
                     let cleanup = self.return_cleanup(token.offset, value.as_ref())?;
-                    Statement::Return { value, cleanup }
+                    Statement::Return { value, cleanup, tail: false }
+                }
+                S::TailReturn(token, value) => {
+                    if self.in_deferred { return Err(Diagnostic::new(token.offset, "deferred code cannot return from the enclosing function")); }
+                    if self.asynchronous {
+                        return Err(Diagnostic::new(token.offset, "tail return is not supported in async functions"));
+                    }
+                    let value_span = value.span();
+                    let checked = self.expression_with(value, Some(self.result))?;
+                    if !matches!(
+                        checked.kind,
+                        ExpressionKind::Call(_, _) | ExpressionKind::CallbackCall { .. }
+                    ) {
+                        return Err(Diagnostic::new(
+                            value_span.start,
+                            "tail return requires a direct or callback function call",
+                        )
+                        .end(value_span.end));
+                    }
+                    self.require(checked.ty, self.result, value_span)
+                        .map_err(|e| e.local(self.result_offset, "return type declared here"))?;
+                    exits = true;
+                    self.pending_values.clear();
+                    self.temporary_loans.clear();
+                    self.check_return_borrow(&checked, token.offset)?;
+                    let cleanup = self.return_cleanup(token.offset, Some(&checked))?;
+                    if !cleanup.normal.is_empty() || !cleanup.error.is_empty() {
+                        return Err(Diagnostic::new(
+                            token.offset,
+                            "tail return cannot be used with deferred cleanup or local resource drops",
+                        ));
+                    }
+                    Statement::Return { value: Some(checked), cleanup, tail: true }
                 }
                 S::If(condition, yes, no) => {
                     let condition = self.condition(condition)?;

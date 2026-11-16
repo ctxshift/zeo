@@ -1,7 +1,9 @@
 #ifndef ZEO_NATIVE_BASE
 #define ZEO_NATIVE_BASE
+#if !(defined(__wasm__) && !defined(__wasi__))
 #include <stdio.h>
 #include <stdlib.h>
+#endif
 
 typedef struct { uint64_t bits; int error; } zeo_number;
 
@@ -114,11 +116,15 @@ static zeo_number zeo_number_mode(unsigned op, uint64_t a, uint64_t b,
 
 static uint64_t zeo_require_number(zeo_number value) {
     if (value.error != 0) {
+#if defined(__wasm__) && !defined(__wasi__)
+        __builtin_trap();
+#else
         fputs(value.error == 1 ? "Zeo panic: integer overflow\n" :
               value.error == 2 ? "Zeo panic: division by zero\n" :
                                  "Zeo panic: invalid shift count\n", stderr);
         fflush(stderr);
         _Exit(101);
+#endif
     }
     return value.bits;
 }

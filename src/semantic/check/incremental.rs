@@ -581,7 +581,7 @@ fn statements(body: &[S], comptime: bool, visit: &mut impl FnMut(usize, EdgeKind
         match statement {
             S::Local(_, value) | S::Expression(value) => expression(value, comptime, visit),
             S::Uninitialized(_, _) | S::Break | S::Continue => {}
-            S::Return { value, cleanup } => {
+            S::Return { value, cleanup, .. } => {
                 if let Some(value) = value {
                     expression(value, comptime, visit);
                 }
@@ -641,6 +641,12 @@ fn expression(value: &Expression, comptime: bool, visit: &mut impl FnMut(usize, 
             }
         }
         E::FunctionPointer(id) => visit(*id, EdgeKind::Call),
+        E::CallbackCall { callee, arguments } => {
+            expression(callee, comptime, visit);
+            for argument in arguments {
+                expression(argument, comptime, visit);
+            }
+        }
         E::Comptime(inner, _) => expression(inner, true, visit),
         E::Permission { value, .. }
         | E::Await(value)
@@ -667,6 +673,10 @@ fn expression(value: &Expression, comptime: bool, visit: &mut impl FnMut(usize, 
         }
         E::Cpu(_, values, _)
         | E::Interior(_, values)
+        | E::Sync(_, values)
+        | E::Fmt(_, values)
+        | E::HostOs(_, values)
+        | E::Net(_, values)
         | E::ScopedTasks(values)
         | E::Cancellation(_, values)
         | E::Task(_, values)

@@ -1,0 +1,353 @@
+mod common;
+use common::Workspace;
+
+#[test]
+fn loopback_tcp_roundtrip_and_poll_fd() {
+    Workspace::new("zeo-net").run_program(
+        r#"
+        fn main() -> i32 {
+            match std.net.bind("127.0.0.1", 0) {
+                Result.Ok(listener) => {
+                    defer std.net.close_listener(move listener);
+
+                    const port = std.net.listener_port(&listener);
+                    if port == 0 {
+                        return 2;
+                    }
+                    const lfd = std.net.listener_fd(&listener);
+                    if lfd == 0 {
+                        return 3;
+                    }
+
+                    // Before any client connects, polling with timeout 0 should report 0 events.
+                    match std.poll.poll_fd(lfd, std.poll.POLLIN, 0) {
+                        Result.Ok(idle_poll) => {
+                            if idle_poll != 0 {
+                                return 5;
+                            }
+                        }
+                        Result.Err(_) => { return 4; }
+                    }
+
+                    match std.net.connect("127.0.0.1", port) {
+                        Result.Ok(client) => {
+                            var client_mut = move client;
+                            defer std.net.close_stream(move client_mut);
+
+                            match std.poll.poll_fd(lfd, std.poll.POLLIN, 1000) {
+                                Result.Ok(l_ready) => {
+                                    if (l_ready & std.poll.POLLIN) == 0 {
+                                        return 8;
+                                    }
+                                }
+                                Result.Err(_) => { return 7; }
+                            }
+
+                            match std.net.accept(&listener) {
+                                Result.Ok(server) => {
+                                    var server_mut = move server;
+                                    defer std.net.close_stream(move server_mut);
+
+                                    const cfd = std.net.stream_fd(&client_mut);
+                                    const sfd = std.net.stream_fd(&server_mut);
+                                    if cfd == 0 || sfd == 0 {
+                                        return 10;
+                                    }
+
+                                    match std.poll.poll_fd(cfd, std.poll.POLLOUT, 1000) {
+                                        Result.Ok(out_ready) => {
+                                            if (out_ready & std.poll.POLLOUT) == 0 {
+                                                return 12;
+                                            }
+                                        }
+                                        Result.Err(_) => { return 11; }
+                                    }
+
+                                    const msg = std.text.bytes("ping");
+                                    match std.net.write(&mut client_mut, msg) {
+                                        Result.Ok(written) => {
+                                            if written != 4 {
+                                                return 14;
+                                            }
+                                        }
+                                        Result.Err(_) => { return 13; }
+                                    }
+
+                                    match std.poll.poll_fd(sfd, std.poll.POLLIN, 1000) {
+                                        Result.Ok(in_ready) => {
+                                            if (in_ready & std.poll.POLLIN) == 0 {
+                                                return 16;
+                                            }
+                                        }
+                                        Result.Err(_) => { return 15; }
+                                    }
+
+                                    var storage: [u8; 16] = [0; 16];
+                                    var alloc = std.mem.fixed(&mut storage);
+                                    defer std.mem.end(move alloc);
+                                    var rx = std.mem.allocate_or_panic(&mut alloc, 16, 0);
+                                    defer std.mem.release(move rx);
+
+                                    match std.net.read(&mut server_mut, std.mem.slice_mut(&mut rx)) {
+                                        Result.Ok(read_n) => {
+                                            if read_n != 4 {
+                                                return 18;
+                                            }
+                                        }
+                                        Result.Err(_) => { return 17; }
+                                    }
+                                    const rx_slice = std.mem.subslice(std.mem.slice(&rx), 0, 4);
+                                    if rx_slice[0] != 112 || rx_slice[1] != 105 || rx_slice[2] != 110 || rx_slice[3] != 103 {
+                                        return 19;
+                                    }
+
+                                    // Echo back and verify client receives it.
+                                    match std.net.write(&mut server_mut, rx_slice) {
+                                        Result.Ok(echoed) => {
+                                            if echoed != 4 {
+                                                return 21;
+                                            }
+                                        }
+                                        Result.Err(_) => { return 20; }
+                                    }
+
+                                    var storage2: [u8; 16] = [0; 16];
+                                    var alloc2 = std.mem.fixed(&mut storage2);
+                                    defer std.mem.end(move alloc2);
+                                    var rx2 = std.mem.allocate_or_panic(&mut alloc2, 16, 0);
+                                    defer std.mem.release(move rx2);
+                                    match std.net.read(&mut client_mut, std.mem.slice_mut(&mut rx2)) {
+                                        Result.Ok(read2) => {
+                                            if read2 != 4 {
+                                                return 23;
+                                            }
+                                        }
+                                        Result.Err(_) => { return 22; }
+                                    }
+                                    const rx2_slice = std.mem.subslice(std.mem.slice(&rx2), 0, 4);
+                                    if rx2_slice[0] != 112 || rx2_slice[3] != 103 {
+                                        return 24;
+                                    }
+
+                                    // Ensure POLLERR and POLLHUP constants are valid i32 values.
+                                    const extra_flags: i32 = std.poll.POLLERR | std.poll.POLLHUP;
+                                    if extra_flags == 0 {
+                                        return 25;
+                                    }
+                                    return 42;
+                                }
+                                Result.Err(_) => { return 9; }
+                            }
+                        }
+                        Result.Err(_) => { return 6; }
+                    }
+                }
+                Result.Err(_) => { return 1; }
+            }
+        }
+    "#,
+    );
+}
+
+#[test]
+fn nonblocking_would_block_and_error_variants() {
+    Workspace::new("zeo-net").run_program(
+        r#"
+        fn main() -> i32 {
+            // InvalidAddress on empty host
+            match std.net.connect("", 80) {
+                Result.Ok(s) => {
+                    std.net.close_stream(move s);
+                    return 1;
+                }
+                Result.Err(err) => {
+                    match err {
+                        NetError.InvalidAddress => {}
+                        _ => { return 2; }
+                    }
+                }
+            }
+
+            match std.net.bind("127.0.0.1", 0) {
+                Result.Ok(listener) => {
+                    defer std.net.close_listener(move listener);
+
+                    match std.net.set_nonblocking(&listener, true) {
+                        Result.Ok => {}
+                        Result.Err(_) => { return 4; }
+                    }
+
+                    // Nonblocking accept with no pending connection -> WouldBlock
+                    match std.net.accept(&listener) {
+                        Result.Ok(s) => {
+                            std.net.close_stream(move s);
+                            return 5;
+                        }
+                        Result.Err(err) => {
+                            match err {
+                                NetError.WouldBlock => {}
+                                _ => { return 6; }
+                            }
+                        }
+                    }
+
+                    const port = std.net.listener_port(&listener);
+                    match std.net.connect("127.0.0.1", port) {
+                        Result.Ok(client) => {
+                            var client_mut = move client;
+                            defer std.net.close_stream(move client_mut);
+
+                            match std.net.set_nonblocking(&client_mut, true) {
+                                Result.Ok => {}
+                                Result.Err(_) => { return 8; }
+                            }
+
+                            var storage: [u8; 8] = [0; 8];
+                            var alloc = std.mem.fixed(&mut storage);
+                            defer std.mem.end(move alloc);
+                            var rx = std.mem.allocate_or_panic(&mut alloc, 8, 0);
+                            defer std.mem.release(move rx);
+
+                            // Nonblocking read with no data -> WouldBlock
+                            match std.net.read(&mut client_mut, std.mem.slice_mut(&mut rx)) {
+                                Result.Ok(_) => { return 9; }
+                                Result.Err(err) => {
+                                    match err {
+                                        NetError.WouldBlock => {}
+                                        _ => { return 10; }
+                                    }
+                                }
+                            }
+
+                            match std.net.accept(&listener) {
+                                Result.Ok(server) => {
+                                    std.net.close_stream(move server);
+                                }
+                                Result.Err(_) => { return 11; }
+                            }
+
+                            return 42;
+                        }
+                        Result.Err(_) => { return 7; }
+                    }
+                }
+                Result.Err(_) => { return 3; }
+            }
+        }
+    "#,
+    );
+}
+
+#[test]
+fn net_resources_are_send_not_sync_noncopy_and_require_close() {
+    Workspace::new("zeo-net").run_program(
+        r#"
+        fn main() -> i32 {
+            match std.net.bind("127.0.0.1", 0) {
+                Result.Ok(listener) => {
+                    defer std.net.close_listener(move listener);
+                    std.thread.require_send(&listener);
+
+                    const port = std.net.listener_port(&listener);
+                    match std.net.connect("127.0.0.1", port) {
+                        Result.Ok(client) => {
+                            defer std.net.close_stream(move client);
+                            std.thread.require_send(&client);
+
+                            match std.net.accept(&listener) {
+                                Result.Ok(server) => {
+                                    std.net.close_stream(move server);
+                                    return 42;
+                                }
+                                Result.Err(_) => { return 3; }
+                            }
+                        }
+                        Result.Err(_) => { return 2; }
+                    }
+                }
+                Result.Err(_) => { return 1; }
+            }
+        }
+    "#,
+    );
+
+    for bad_source in [
+        // Unclosed TcpListener
+        r#"fn main() -> i32 {
+            match std.net.bind("127.0.0.1", 0) {
+                Result.Ok(l) => { return 0; }
+                Result.Err(_) => { return 1; }
+            }
+        }"#,
+        // Copying TcpListener
+        r#"fn main() -> i32 {
+            match std.net.bind("127.0.0.1", 0) {
+                Result.Ok(l) => {
+                    const copy = l;
+                    std.net.close_listener(move copy);
+                    return 0;
+                }
+                Result.Err(_) => { return 1; }
+            }
+        }"#,
+        // TcpListener is !Sync
+        r#"fn main() -> i32 {
+            match std.net.bind("127.0.0.1", 0) {
+                Result.Ok(l) => {
+                    defer std.net.close_listener(move l);
+                    std.thread.require_sync(&l);
+                    return 0;
+                }
+                Result.Err(_) => { return 1; }
+            }
+        }"#,
+        // TcpStream is !Sync
+        r#"fn main() -> i32 {
+            match std.net.connect("127.0.0.1", 1) {
+                Result.Ok(s) => {
+                    defer std.net.close_stream(move s);
+                    std.thread.require_sync(&s);
+                    return 0;
+                }
+                Result.Err(_) => { return 1; }
+            }
+        }"#,
+    ] {
+        let output = Workspace::new("zeo-net").program_command(bad_source, false);
+        assert!(
+            !output.status.success(),
+            "unexpectedly accepted invalid net resource program: {bad_source}"
+        );
+    }
+}
+
+#[test]
+fn wasm_target_rejects_net_and_poll() {
+    for source in [
+        r#"fn main() -> i32 {
+            match std.net.bind("127.0.0.1", 0) {
+                Result.Ok(l) => { std.net.close_listener(move l); return 0; }
+                Result.Err(_) => { return 1; }
+            }
+        }"#,
+        r#"fn main() -> i32 {
+            const _ = std.poll.poll_fd(0, std.poll.POLLIN, 0);
+            return 0;
+        }"#,
+        r#"fn takes_err(e: NetError) -> i32 { return 0; }
+        fn main() -> i32 { return 0; }"#,
+    ] {
+        let work = Workspace::new("zeo-net-wasm");
+        let input = work.source(source);
+        let output = work.zeo(&[
+            "check",
+            "--platform",
+            "wasm32-freestanding",
+            input.to_str().unwrap(),
+        ]);
+        assert!(
+            !output.status.success(),
+            "wasm32-freestanding unexpectedly accepted: {source}"
+        );
+    }
+}

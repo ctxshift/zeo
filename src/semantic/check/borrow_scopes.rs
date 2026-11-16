@@ -234,6 +234,10 @@ impl Checker<'_> {
             }
             ExpressionKind::DynamicCall {
                 view, arguments, ..
+            }
+            | ExpressionKind::CallbackCall {
+                callee: view,
+                arguments,
             } => {
                 self.collect_expression_reads(view, through, protect, reads);
                 for arg in arguments {
@@ -245,6 +249,10 @@ impl Checker<'_> {
             | ExpressionKind::Memory(_, arguments)
             | ExpressionKind::Cpu(_, arguments, _)
             | ExpressionKind::Interior(_, arguments)
+            | ExpressionKind::Sync(_, arguments)
+            | ExpressionKind::Fmt(_, arguments)
+            | ExpressionKind::HostOs(_, arguments)
+            | ExpressionKind::Net(_, arguments)
             | ExpressionKind::TaskCreate(_, arguments)
             | ExpressionKind::Task(_, arguments)
             | ExpressionKind::Cancellation(_, arguments)

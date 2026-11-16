@@ -92,6 +92,8 @@ pub enum Statement {
     Return {
         value: Option<Expression>,
         cleanup: ExitCleanup,
+        #[serde(default)]
+        tail: bool,
     },
     If(Expression, Vec<Statement>, Vec<Statement>),
     While(Expression, Vec<Statement>),
@@ -127,6 +129,8 @@ pub enum ExpressionKind {
     Static(usize),
     Cpu(crate::cpu::Operation, Vec<Expression>, usize),
     Interior(crate::interior::Operation, Vec<Expression>),
+    Sync(crate::sync::Operation, Vec<Expression>),
+    Net(crate::net::Operation, Vec<Expression>),
     Permission {
         shared: bool,
         ty: Type,
@@ -163,6 +167,10 @@ pub enum ExpressionKind {
         arguments: Vec<Expression>,
     },
     FunctionPointer(usize),
+    CallbackCall {
+        callee: Box<Expression>,
+        arguments: Vec<Expression>,
+    },
     Bool(bool),
     Integer(String),
     Float(u64),
@@ -190,5 +198,7 @@ pub enum ExpressionKind {
     Discard(Box<Expression>),
     Reference(Box<Expression>, #[serde(skip)] usize),
     Memory(crate::memory::Operation, Vec<Expression>),
+    Fmt(crate::fmt::Operation, Vec<Expression>),
+    HostOs(crate::host_os::Operation, Vec<Expression>),
     SliceIndex(Box<Expression>, Box<Expression>),
 }

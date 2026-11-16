@@ -281,6 +281,30 @@ impl Types {
                     let result = self.resolve(project, file, result)?;
                     return self.callback(parameters, result, token);
                 }
+                if token.text == "RawPtr" && Self::builtin_generic(project, file, &token.text) {
+                    if arguments.len() != 1 {
+                        return Err(Diagnostic::new(
+                            token.offset,
+                            "RawPtr expects one type argument",
+                        ));
+                    }
+                    let element = self.resolve(project, file, &arguments[0])?;
+                    self.value_type(element, token)?;
+                    return Ok(self.raw_ptr(element));
+                }
+                if token.text == "HashMap" && Self::builtin_generic(project, file, &token.text) {
+                    if arguments.len() != 2 {
+                        return Err(Diagnostic::new(
+                            token.offset,
+                            "HashMap expects two type arguments: HashMap<K, V>",
+                        ));
+                    }
+                    let key = self.resolve(project, file, &arguments[0])?;
+                    let value = self.resolve(project, file, &arguments[1])?;
+                    self.validate_map_key(key, token)?;
+                    self.owner_element(value, token)?;
+                    return Ok(self.map(key, value));
+                }
                 if let Some(kind) = crate::memory::objects::Kind::parse(&token.text)
                     && Self::builtin_generic(project, file, &token.text)
                 {
@@ -397,16 +421,67 @@ impl Types {
         }
         if Self::builtin_generic(project, file, &token.text) {
             if let Some(kind) = crate::memory::Kind::parse(&token.text) {
+                if kind == crate::memory::Kind::ExecBuffer && project.settings.platform.is_wasm() {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        "ExecBuffer is not supported on WASM targets",
+                    ));
+                }
                 return Ok(self.memory(kind));
             }
             if let Some(kind) = crate::interior::Kind::parse(&token.text) {
-                if kind == crate::interior::Kind::Atomic && !project.settings.atomic32 {
+                if kind.is_atomic()
+                    && !project.settings.atomic32
+                    && !project.settings.single_threaded
+                {
                     return Err(Diagnostic::new(
                         token.offset,
                         "target does not provide declared lock-free 32-bit atomics",
                     ));
                 }
                 return Ok(self.interior(kind));
+            }
+            if let Some(kind) = crate::sync::Kind::parse(&token.text) {
+                return Ok(self.sync(kind));
+            }
+            if let Some(kind) = crate::host_os::Kind::parse(&token.text) {
+                if project.settings.platform.is_wasm() {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        "std.fs.File is not supported on WASM targets",
+                    ));
+                }
+                return Ok(self.host_os(kind));
+            }
+            if let Some(kind) = crate::net::Kind::parse(&token.text) {
+                if project.settings.platform.is_wasm() {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        "std.net is not supported on WebAssembly targets",
+                    ));
+                }
+                return Ok(self.net(kind));
+            }
+            if token.text == "NetError" {
+                if project.settings.platform.is_wasm() {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        "std.net is not supported on WebAssembly targets",
+                    ));
+                }
+                return Ok(self.net_error());
+            }
+            if token.text == "Ordering" {
+                return Ok(self.ordering());
+            }
+            if token.text == "IoError" {
+                if project.settings.platform.is_wasm() {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        "IoError is not supported on WASM targets",
+                    ));
+                }
+                return Ok(self.io_error());
             }
             if let Some(kind) = crate::cancellation::Kind::parse(&token.text) {
                 return Ok(self.cancellation(kind));

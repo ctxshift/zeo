@@ -14,8 +14,10 @@ pub enum Kind {
     Slice,
     SliceMut,
     RawPointer,
+    SendRawPtr,
     Arena,
     Region,
+    ExecBuffer,
 }
 
 impl Kind {
@@ -31,8 +33,10 @@ impl Kind {
             "Slice" => Self::Slice,
             "SliceMut" => Self::SliceMut,
             "RawPointer" => Self::RawPointer,
+            "SendRawPtr" => Self::SendRawPtr,
             "Arena" => Self::Arena,
             "Region" => Self::Region,
+            "ExecBuffer" => Self::ExecBuffer,
             _ => return None,
         })
     }
@@ -48,8 +52,10 @@ impl Kind {
             Self::Slice => "Slice",
             Self::SliceMut => "SliceMut",
             Self::RawPointer => "RawPointer",
+            Self::SendRawPtr => "SendRawPtr",
             Self::Arena => "Arena",
             Self::Region => "Region",
+            Self::ExecBuffer => "ExecBuffer",
         }
     }
     pub fn owns(self) -> bool {
@@ -63,10 +69,14 @@ impl Kind {
                 | Self::UninitBuffer
                 | Self::Arena
                 | Self::Region
+                | Self::ExecBuffer
         )
     }
     pub fn borrows(self) -> bool {
-        !matches!(self, Self::RawPointer | Self::HeapAllocator)
+        !matches!(
+            self,
+            Self::RawPointer | Self::SendRawPtr | Self::HeapAllocator | Self::ExecBuffer
+        )
     }
 }
 
@@ -75,6 +85,7 @@ pub enum Operation {
     Text(crate::text::Operation),
     Object(objects::Operation),
     Vector(objects::VectorOperation),
+    Map(objects::MapOperation),
     Fixed(usize),
     Heap,
     End,
@@ -91,10 +102,36 @@ pub enum Operation {
     RawSliceMut,
     RawRead,
     RawWrite,
+    RawFromAddr,
+    RawAddr,
+    RawReadUsize,
+    RawWriteUsize,
+    RawReadU64,
+    RawWriteU64,
+    RawReadU32,
+    RawWriteU32,
+    RawPtrFromAddr,
+    RawPtrAddr,
+    RawPtrNull,
+    RawPtrIsNull,
+    RawPtrRead,
+    RawPtrWrite,
+    RawPtrOffset,
+    RawPtrCast,
+    RawPtrToRaw,
+    RawPtrFromRaw,
+    SendRaw,
+    UnwrapRaw,
     AssumeInit,
     Arena(usize),
     RegionBegin,
     RegionEnd,
     RegionReset,
     RegionAllocate,
+    AllocExec,
+    ExecPtr,
+    ExecSliceMut,
+    ProtectExec,
+    FreeExec,
+    RawToCallback,
 }

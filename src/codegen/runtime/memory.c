@@ -1,5 +1,7 @@
 /* Caller-owned byte storage with an explicit hosted heap capability. */
+#if !(defined(__wasm__) && !defined(__wasi__))
 #include <stdlib.h>
+#endif
 typedef struct { uint8_t reserved; } zeo_heap_allocator;
 typedef struct {
     uint8_t *data;
@@ -56,7 +58,42 @@ static inline bool zeo_allocate(zeo_fixed_allocator *allocator,
 }
 
 static inline void zeo_memory_panic(char const *message) {
+#if defined(__wasm__) && !defined(__wasi__)
+    (void)message;
+    __builtin_trap();
+#else
     fputs(message, stderr);
     fflush(stderr);
     _Exit(101);
+#endif
+}
+
+static inline uint32_t zeo_raw_read_u32(uint8_t const *ptr, uintptr_t offset) {
+    uint32_t value;
+    memcpy(&value, ptr + offset, sizeof(value));
+    return value;
+}
+
+static inline void zeo_raw_write_u32(uint8_t *ptr, uintptr_t offset, uint32_t value) {
+    memcpy(ptr + offset, &value, sizeof(value));
+}
+
+static inline uint64_t zeo_raw_read_u64(uint8_t const *ptr, uintptr_t offset) {
+    uint64_t value;
+    memcpy(&value, ptr + offset, sizeof(value));
+    return value;
+}
+
+static inline void zeo_raw_write_u64(uint8_t *ptr, uintptr_t offset, uint64_t value) {
+    memcpy(ptr + offset, &value, sizeof(value));
+}
+
+static inline uintptr_t zeo_raw_read_usize(uint8_t const *ptr, uintptr_t offset) {
+    uintptr_t value;
+    memcpy(&value, ptr + offset, sizeof(value));
+    return value;
+}
+
+static inline void zeo_raw_write_usize(uint8_t *ptr, uintptr_t offset, uintptr_t value) {
+    memcpy(ptr + offset, &value, sizeof(value));
 }

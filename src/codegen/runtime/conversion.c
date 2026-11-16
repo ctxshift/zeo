@@ -37,8 +37,12 @@ static zeo_wide_number zeo_convert_integer(zeo_wide value, unsigned source_width
 
 static void zeo_require_conversion(int error) {
     if (error) {
+#if defined(__wasm__) && !defined(__wasi__)
+        __builtin_trap();
+#else
         fputs("Zeo panic: numeric conversion failed\n", stderr);
         fflush(stderr);
         _Exit(101);
+#endif
     }
 }

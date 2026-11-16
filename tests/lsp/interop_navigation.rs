@@ -217,7 +217,11 @@ fn c_import_list_completes_header_declarations() {
         } else {
             client.notify("textDocument/didChange", json!({"textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":source}]}));
         }
-        client.diagnostics(&uri, version);
+        let diagnostics = client.diagnostics(&uri, version);
+        if diagnostics.to_string().contains("requires libclang") {
+            client.shutdown();
+            return;
+        }
         let result = client.request(
             "textDocument/completion",
             json!({"textDocument":{"uri":uri},"position":{"line":2,"character":character}}),

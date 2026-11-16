@@ -55,6 +55,36 @@ pub enum VectorOperation {
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
+pub enum MapOperation {
+    Heap {
+        key: crate::check::Type,
+        value: crate::check::Type,
+    },
+    Insert {
+        key: crate::check::Type,
+        value: crate::check::Type,
+    },
+    Get {
+        mutable: bool,
+        key: crate::check::Type,
+        value: crate::check::Type,
+    },
+    Remove {
+        key: crate::check::Type,
+        value: crate::check::Type,
+    },
+    Contains {
+        key: crate::check::Type,
+    },
+    Length,
+    Capacity,
+    End {
+        key: crate::check::Type,
+        value: crate::check::Type,
+    },
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
 pub enum Operation {
     Storage,
     Arena(usize),

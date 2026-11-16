@@ -75,10 +75,62 @@ impl Checker<'_> {
         {
             return Ok(Some(self.interior_operation(
                 if namespace == "atomic" {
-                    crate::interior::Kind::Atomic
+                    crate::interior::Kind::Atomic(crate::interior::AtomicKind::I32)
                 } else {
                     crate::interior::Kind::Cell
                 },
+                operation,
+                arguments,
+                &callee.token,
+            )?));
+        }
+        if let Some(operation) = intrinsic.strip_prefix("fmt.")
+            && crate::aggregate::Types::builtin_generic(self.project, self.file, "fmt")
+            && !self.intrinsic_shadowed("fmt", &callee.token)
+        {
+            return Ok(Some(self.fmt_operation(
+                operation,
+                arguments,
+                &callee.token,
+            )?));
+        }
+        if let Some(operation) = intrinsic.strip_prefix("sync.")
+            && crate::aggregate::Types::builtin_generic(self.project, self.file, "sync")
+            && !self.intrinsic_shadowed("sync", &callee.token)
+        {
+            return Ok(Some(self.sync_operation(
+                operation,
+                arguments,
+                &callee.token,
+            )?));
+        }
+        if let Some((namespace, operation)) = intrinsic.split_once('.')
+            && matches!(namespace, "env" | "io" | "fs" | "time")
+            && crate::aggregate::Types::builtin_generic(self.project, self.file, namespace)
+            && !self.intrinsic_shadowed(namespace, &callee.token)
+        {
+            return Ok(Some(self.host_os_operation(
+                namespace,
+                operation,
+                arguments,
+                &callee.token,
+            )?));
+        }
+        if let Some(operation) = intrinsic.strip_prefix("net.")
+            && crate::aggregate::Types::builtin_generic(self.project, self.file, "net")
+            && !self.intrinsic_shadowed("net", &callee.token)
+        {
+            return Ok(Some(self.net_operation(
+                operation,
+                arguments,
+                &callee.token,
+            )?));
+        }
+        if let Some(operation) = intrinsic.strip_prefix("poll.")
+            && crate::aggregate::Types::builtin_generic(self.project, self.file, "poll")
+            && !self.intrinsic_shadowed("poll", &callee.token)
+        {
+            return Ok(Some(self.poll_operation(
                 operation,
                 arguments,
                 &callee.token,
@@ -211,10 +263,10 @@ impl Checker<'_> {
                 ));
             }
             let inner = self.expression_with(&arguments[0], expected)?;
-            if !matches!(inner.ty, Type::Bool | Type::Integer(_) | Type::Float(_)) {
+            if !crate::comptime::is_comptime_eval_type(self.types, inner.ty) {
                 return Err(Diagnostic::new(
                     offset,
-                    "comptime currently returns an integer, float, or boolean",
+                    "comptime currently returns an integer, float, boolean, callback, or fixed-size array",
                 ));
             }
             return Ok(Some(Expression {
@@ -269,6 +321,19 @@ impl Checker<'_> {
                 expected,
             )?));
         }
+        if let Some(name) = intrinsic.strip_prefix("map.")
+            && self.project.sources[self.file]
+                .imports
+                .get("map")
+                .is_none_or(|module| module.starts_with("builtin:"))
+        {
+            return Ok(Some(self.map_operation(
+                name,
+                arguments,
+                value_token,
+                expected,
+            )?));
+        }
         Ok(None)
     }
 
@@ -289,8 +354,38 @@ impl Checker<'_> {
                 })
                 .is_some()
         {
+            let callee_expr = self.expression(callee)?;
+            if let Type::Aggregate(key) = callee_expr.ty
+                && let crate::aggregate::Shape::Callback { parameters, result } =
+                    self.types.get(key).clone()
+            {
+                if arguments.len() != parameters.len() {
+                    return Err(Diagnostic::new(
+                        offset,
+                        format!(
+                            "expected {} arguments, found {}",
+                            parameters.len(),
+                            arguments.len()
+                        ),
+                    )
+                    .code("E0302"));
+                }
+                let mut checked = Vec::new();
+                for (argument, &ty) in arguments.iter().zip(&parameters) {
+                    let value = self.expression_with(argument, Some(ty))?;
+                    self.require(value.ty, ty, argument.span())?;
+                    checked.push(value);
+                }
+                return Ok(Expression {
+                    ty: result,
+                    kind: ExpressionKind::CallbackCall {
+                        callee: Box::new(callee_expr),
+                        arguments: checked,
+                    },
+                });
+            }
             return Err(
-                Diagnostic::new(callee.token.offset, "expected a function name")
+                Diagnostic::new(callee.token.offset, "expected a function or callback")
                     .end(callee.token.end),
             );
         }

@@ -16,6 +16,7 @@ pub struct Toolchain {
     profile: crate::config::Profile,
     floating: bool,
     threads: bool,
+    net: bool,
     aggressive_inlining: bool,
     cpp_linker: bool,
     #[cfg(windows)]
@@ -64,6 +65,7 @@ impl Toolchain {
             profile: profile.clone(),
             floating,
             threads,
+            net: false,
             aggressive_inlining: false,
             cpp_linker: false,
             #[cfg(windows)]
@@ -85,6 +87,11 @@ impl Toolchain {
 
     pub fn with_cpp_linker(mut self, enabled: bool) -> Self {
         self.cpp_linker = enabled;
+        self
+    }
+
+    pub fn with_net(mut self, enabled: bool) -> Self {
+        self.net = enabled;
         self
     }
     pub fn separate_debug(&self) -> bool {
@@ -600,8 +607,14 @@ impl Toolchain {
         if self.floating && !self.msvc {
             command.arg("-lm");
         }
+        if self.net && !self.msvc && cfg!(windows) {
+            command.arg("-lws2_32");
+        }
         if self.msvc {
             command.args(["/link", "/INCREMENTAL:NO"]);
+            if self.net {
+                command.arg("ws2_32.lib");
+            }
             // Async task frames are caller-owned and bounded, but a server can
             // legitimately keep many frames live in one scope. Reserve virtual
             // stack space comparable to the usual Linux x64 process limit.

@@ -18,12 +18,25 @@ impl Emitter<'_> {
         if let Op::Vector(op) = op {
             return self.vector_storage(op, &values, arguments, ty);
         }
+        if let Op::Map(op) = op {
+            return self.map_storage(op, &values, arguments, ty);
+        }
         if let Op::Heap = op {
             return self.temporary(ty, "{0}");
         }
+        if let Op::RawPtrNull = op {
+            return self.temporary(ty, "NULL");
+        }
         let first = &values[0];
         match op {
-            Op::Object(_) | Op::Text(_) | Op::Vector(_) | Op::Heap => unreachable!(),
+            Op::Object(_)
+            | Op::Text(_)
+            | Op::Vector(_)
+            | Op::Map(_)
+            | Op::Heap
+            | Op::RawPtrNull => {
+                unreachable!()
+            }
             Op::Arena(length) => {
                 let data = if length == 0 {
                     format!("&{first}->zeo_empty")
@@ -133,7 +146,76 @@ impl Emitter<'_> {
                 self.line(&format!("{first}[{}] = {};", values[1], values[2]));
                 String::new()
             }
+            Op::RawFromAddr => self.temporary(ty, &format!("(uint8_t *){first}")),
+            Op::RawAddr => self.temporary(ty, &format!("(uintptr_t){first}")),
+            Op::RawReadUsize => {
+                self.temporary(ty, &format!("zeo_raw_read_usize({first}, {})", values[1]))
+            }
+            Op::RawWriteUsize => {
+                self.line(&format!(
+                    "zeo_raw_write_usize({first}, {}, {});",
+                    values[1], values[2]
+                ));
+                String::new()
+            }
+            Op::RawReadU64 => {
+                self.temporary(ty, &format!("zeo_raw_read_u64({first}, {})", values[1]))
+            }
+            Op::RawWriteU64 => {
+                self.line(&format!(
+                    "zeo_raw_write_u64({first}, {}, {});",
+                    values[1], values[2]
+                ));
+                String::new()
+            }
+            Op::RawReadU32 => {
+                self.temporary(ty, &format!("zeo_raw_read_u32({first}, {})", values[1]))
+            }
+            Op::RawWriteU32 => {
+                self.line(&format!(
+                    "zeo_raw_write_u32({first}, {}, {});",
+                    values[1], values[2]
+                ));
+                String::new()
+            }
+            Op::RawPtrFromAddr => {
+                self.temporary(ty, &format!("(({})(uintptr_t){first})", c_type(ty)))
+            }
+            Op::RawPtrAddr => self.temporary(ty, &format!("(uintptr_t){first}")),
+            Op::RawPtrIsNull => self.temporary(ty, &format!("({first} == NULL)")),
+            Op::RawPtrRead => self.temporary(ty, &format!("(*{first})")),
+            Op::RawPtrWrite => {
+                self.line(&format!("*{first} = {};", values[1]));
+                String::new()
+            }
+            Op::RawPtrOffset => self.temporary(ty, &format!("({first} + {})", values[1])),
+            Op::RawPtrCast | Op::RawPtrFromRaw => {
+                self.temporary(ty, &format!("(({}){first})", c_type(ty)))
+            }
+            Op::RawPtrToRaw => self.temporary(ty, &format!("((uint8_t *){first})")),
+            Op::SendRaw | Op::UnwrapRaw => self.temporary(ty, first),
             Op::AssumeInit => self.temporary(ty, first),
+            Op::AllocExec => {
+                let result = self.storage(ty);
+                self.line(&format!(
+                    "if (zeo_alloc_exec({first}, &{result}.payload.v0.f0)) {{ {result}.tag = 0; }} else {{ {result}.tag = 1; {result}.payload.v1.f0.tag = 0; }}"
+                ));
+                result
+            }
+            Op::ExecPtr => self.temporary(ty, &format!("{first}->data")),
+            Op::ExecSliceMut => self.temporary(ty, &format!("zeo_exec_slice_mut({first})")),
+            Op::ProtectExec => {
+                let result = self.storage(ty);
+                self.line(&format!(
+                    "if (zeo_protect_exec({first})) {{ {result}.tag = 0; }} else {{ {result}.tag = 1; {result}.payload.v1.f0.tag = 0; }}"
+                ));
+                result
+            }
+            Op::FreeExec => {
+                self.line(&format!("zeo_free_exec({first});"));
+                String::new()
+            }
+            Op::RawToCallback => self.temporary(ty, &format!("(({})(void *){first})", c_type(ty))),
         }
     }
 }

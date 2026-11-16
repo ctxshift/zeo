@@ -169,6 +169,7 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
     let mut link_inputs = Vec::new();
     let mut profile_name = String::from("debug");
     let mut runtime_checks = None;
+    let mut single_threaded = false;
     let mut comptime = comptime::config::Settings::default();
     let mut index = 4;
     while index < args.len() {
@@ -211,6 +212,8 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
         {
         } else if args[index] == "--locked" {
             locked = true;
+        } else if args[index] == "--single-threaded" {
+            single_threaded = true;
         } else if args[index] == "--package-cache" && index + 1 < args.len() {
             index += 1;
             package_cache = PathBuf::from(&args[index]);
@@ -262,6 +265,13 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
             .into());
         }
         index += 1;
+    }
+    if single_threaded {
+        if args.iter().any(|arg| arg == "--target-atomics") && comptime.atomic32 {
+            return Err("--single-threaded cannot be combined with --target-atomics 32".into());
+        }
+        comptime.single_threaded = true;
+        comptime.atomic32 = false;
     }
     comptime.validate()?;
     let manifest = if source_path.extension().is_some_and(|e| e == "toml") {
@@ -365,6 +375,19 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
         {
             return Err("WASI components require a manifest target with a pinned WIT world".into());
         }
+        if let Some(selected_platform) = platform {
+            if selected_platform.is_freestanding_wasm()
+                && resolved_kind == config::ArtifactKind::StaticLibrary
+            {
+                return Err(
+                    "freestanding wasm targets must use kind = 'executable' or 'shared-library'"
+                        .into(),
+                );
+            }
+            let explicit_pointer_bits = args.iter().any(|arg| arg == "--target-pointer-bits");
+            let explicit_atomics = args.iter().any(|arg| arg == "--target-atomics");
+            comptime.apply_platform(selected_platform, explicit_pointer_bits, explicit_atomics)?;
+        }
         if let Some(cache) = &cache {
             prepared = Some(cache.project(
                 project::Input::Source(source_path),
@@ -398,6 +421,7 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
     }
     if args[0] == "build"
         && cfg!(windows)
+        && project.settings.platform == config::Platform::Host
         && project.kind == config::ArtifactKind::SharedLibrary
         && output
             .extension()
@@ -408,7 +432,11 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
         );
     }
     let mut destinations = vec![output.to_owned()];
-    if args[0] == "build" && cfg!(windows) && project.kind == config::ArtifactKind::SharedLibrary {
+    if args[0] == "build"
+        && cfg!(windows)
+        && project.settings.platform == config::Platform::Host
+        && project.kind == config::ArtifactKind::SharedLibrary
+    {
         destinations.push(output.with_extension("lib"));
     }
     for input in link_inputs.iter().chain(&native_assets) {
@@ -519,6 +547,24 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
         cache.explain_summary(output);
         return Ok(());
     }
+    if project.settings.platform.is_freestanding_wasm() {
+        if !native_assets.is_empty() || !link_inputs.is_empty() {
+            return Err("freestanding WASM modules cannot link host libraries or --link-input files; use wasi-sources for target C shims".into());
+        }
+        wasm_backend::build_freestanding(
+            wasm_backend::Sources {
+                generated: &generated,
+                native: &native_sources,
+            },
+            output,
+            &profile,
+            project.settings.platform,
+            &cache,
+            &regenerate,
+        )?;
+        cache.explain_summary(output);
+        return Ok(());
+    }
     let native_work = if native_sources.is_empty() {
         None
     } else {
@@ -536,8 +582,10 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
     if let Some(work) = &native_work {
         let floating = generated.iter().any(|unit| unit.floating);
         let threads = generated.iter().any(|unit| unit.threads);
+        let net = generated.iter().any(|unit| unit.net);
         let toolchain =
-            crate::toolchain::Toolchain::new(&profile, floating, threads, project.kind)?;
+            crate::toolchain::Toolchain::new(&profile, floating, threads, project.kind)?
+                .with_net(net);
         let context = toolchain.context()?;
         let native_objects = cache.root.join("native-objects");
         std::fs::create_dir_all(&native_objects).map_err(|error| error.to_string())?;

@@ -263,7 +263,7 @@ impl Parser {
                     .starts_with(|c: char| c.is_ascii_digit())
                     || matches!(
                         self.tokens[self.index].text.as_str(),
-                        "comptime" | "test" | "closure"
+                        "comptime" | "test" | "closure" | "var"
                     ) {
                     self.take()
                 } else {
@@ -285,6 +285,24 @@ impl Parser {
                         };
                     }
                 }
+            } else if matches!(expression.kind, ExpressionKind::Name)
+                && expression.token.text == "Callback"
+                && self.at("<")
+            {
+                self.expect("<")?;
+                let mut arguments = Vec::new();
+                loop {
+                    arguments.push(GenericArgument::Type(self.type_expr()?));
+                    if self.at_angle_close() {
+                        self.expect_angle_close()?;
+                        break;
+                    }
+                    self.expect(",")?;
+                }
+                expression = Expression {
+                    token: expression.token.clone(),
+                    kind: ExpressionKind::Specialize(Box::new(expression), arguments),
+                };
             } else if self.at(":")
                 && self
                     .tokens

@@ -1,0 +1,422 @@
+mod common;
+
+use common::wasi::installed_tools;
+use std::process::Command;
+
+#[test]
+fn freestanding_wasm_emit_c_maps_exports_imports_and_pointer_width() {
+    let directory = common::next_temp_dir("zeo-wasm-freestanding-emit");
+    let source = directory.join("core.zeo");
+    std::fs::write(
+        &source,
+        "extern C fn host_log(code: i32) -> i32;\nexport C fn add_and_log(a: i32, b: i32) -> i32 {\n    const sum = a + b;\n    unsafe {\n        return host_log(sum);\n    }\n}\n",
+    )
+    .unwrap();
+
+    let out32 = directory.join("core32.c");
+    let emit32 = common::zeo_bin()
+        .args(["emit-c", source.to_str().unwrap(), "-o"])
+        .arg(&out32)
+        .args([
+            "--platform",
+            "wasm32-freestanding",
+            "--kind",
+            "shared-library",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        emit32.status.success(),
+        "{}",
+        String::from_utf8_lossy(&emit32.stderr)
+    );
+    let c32 = std::fs::read_to_string(&out32).unwrap();
+    assert!(
+        c32.contains("__attribute__((visibility(\"default\")))"),
+        "{c32}"
+    );
+    assert!(c32.contains("ZEO_EXPORT int32_t add_and_log("), "{c32}");
+    assert!(c32.contains("int32_t host_log("), "{c32}");
+    assert!(c32.contains("#define memcpy __builtin_memcpy"), "{c32}");
+
+    let out64 = directory.join("core64.c");
+    let emit64 = common::zeo_bin()
+        .args(["emit-c", source.to_str().unwrap(), "-o"])
+        .arg(&out64)
+        .args([
+            "--platform",
+            "wasm64-freestanding",
+            "--kind",
+            "shared-library",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        emit64.status.success(),
+        "{}",
+        String::from_utf8_lossy(&emit64.stderr)
+    );
+    let c64 = std::fs::read_to_string(&out64).unwrap();
+    assert!(c64.contains("ZEO_EXPORT int32_t add_and_log("), "{c64}");
+
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn freestanding_wasm_cli_rejects_invalid_pointer_bits_and_static_library() {
+    let directory = common::next_temp_dir("zeo-wasm-freestanding-cli-errors");
+    let source = directory.join("mod.zeo");
+    std::fs::write(&source, "export C fn ping() -> i32 { return 7; }\n").unwrap();
+
+    let bad_kind = common::zeo_bin()
+        .args(["emit-c", source.to_str().unwrap(), "-o"])
+        .arg(directory.join("out.c"))
+        .args([
+            "--platform",
+            "wasm32-freestanding",
+            "--kind",
+            "static-library",
+        ])
+        .output()
+        .unwrap();
+    assert!(!bad_kind.status.success());
+    assert!(
+        String::from_utf8_lossy(&bad_kind.stderr)
+            .contains("must use kind = 'executable' or 'shared-library'"),
+        "{}",
+        String::from_utf8_lossy(&bad_kind.stderr)
+    );
+
+    let bad_bits32 = common::zeo_bin()
+        .args(["emit-c", source.to_str().unwrap(), "-o"])
+        .arg(directory.join("out.c"))
+        .args([
+            "--platform",
+            "wasm32-freestanding",
+            "--kind",
+            "shared-library",
+            "--target-pointer-bits",
+            "64",
+        ])
+        .output()
+        .unwrap();
+    assert!(!bad_bits32.status.success());
+    assert!(
+        String::from_utf8_lossy(&bad_bits32.stderr)
+            .contains("wasm32-freestanding requires 32-bit pointers"),
+        "{}",
+        String::from_utf8_lossy(&bad_bits32.stderr)
+    );
+
+    let bad_bits64 = common::zeo_bin()
+        .args(["emit-c", source.to_str().unwrap(), "-o"])
+        .arg(directory.join("out.c"))
+        .args([
+            "--platform",
+            "wasm64-freestanding",
+            "--kind",
+            "shared-library",
+            "--target-pointer-bits",
+            "32",
+        ])
+        .output()
+        .unwrap();
+    assert!(!bad_bits64.status.success());
+    assert!(
+        String::from_utf8_lossy(&bad_bits64.stderr)
+            .contains("wasm64-freestanding requires 64-bit pointers"),
+        "{}",
+        String::from_utf8_lossy(&bad_bits64.stderr)
+    );
+
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn freestanding_wasm_builds_core_module_with_exports_and_imports() {
+    let Some(tools) = installed_tools() else {
+        return;
+    };
+    let directory = common::next_temp_dir("zeo-wasm-freestanding-build");
+    let source = directory.join("module.zeo");
+    std::fs::write(
+        &source,
+        "extern C fn host_add(x: i32) -> i32;\nexport C fn compute(a: i32, b: i32) -> i32 {\n    unsafe {\n        return host_add(a + b);\n    }\n}\n",
+    )
+    .unwrap();
+
+    for (platform, name) in [
+        ("wasm32-freestanding", "core32.wasm"),
+        ("wasm64-freestanding", "core64.wasm"),
+    ] {
+        let output = directory.join(name);
+        let built = common::zeo_bin()
+            .args([
+                "build",
+                source.to_str().unwrap(),
+                "--platform",
+                platform,
+                "--kind",
+                "shared-library",
+                "-o",
+            ])
+            .arg(&output)
+            .output()
+            .unwrap();
+        assert!(
+            built.status.success(),
+            "{platform} build failed: {}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let bytes = std::fs::read(&output).unwrap();
+        assert!(
+            bytes.starts_with(b"\0asm\x01\0\0\0"),
+            "{platform} did not produce a core wasm module"
+        );
+        let printed = Command::new(&tools.validator)
+            .args(["print", output.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(
+            printed.status.success(),
+            "{}",
+            String::from_utf8_lossy(&printed.stderr)
+        );
+        let wat = String::from_utf8_lossy(&printed.stdout);
+        assert!(wat.contains("(import \"env\" \"host_add\""), "{wat}");
+        assert!(wat.contains("(export \"compute\""), "{wat}");
+    }
+
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn freestanding_wasm_elides_atomics_without_fences() {
+    let directory = common::next_temp_dir("zeo-wasm-freestanding-atomics");
+    let source = directory.join("atomics.zeo");
+    std::fs::write(
+        &source,
+        r#"
+        use std;
+        struct Counters {
+            a32: AtomicI32,
+            ausize: AtomicUsize,
+            a64: AtomicI64,
+            au64: AtomicU64,
+        }
+        export C fn step(delta: i32) -> i32 {
+            const c = new Counters {
+                a32: std.atomic.i32(10),
+                ausize: std.atomic.usize(20),
+                a64: std.atomic.i64(30),
+                au64: std.atomic.u64(40),
+            };
+            const prev = std.atomic.wrapping_fetch_add(&c.a32, delta, Ordering.SeqCst);
+            std.atomic.store(&c.ausize, 25, Ordering.Release);
+            _ = std.atomic.compare_exchange(&c.a64, 30, 35, Ordering.AcqRel, Ordering.Acquire);
+            _ = std.atomic.compare_exchange_weak(&c.au64, 40, 45, Ordering.SeqCst, Ordering.Relaxed);
+            return prev + std.atomic.load(&c.a32, Ordering.Acquire);
+        }
+        "#,
+    )
+    .unwrap();
+
+    for (platform, c_name, wasm_name) in [
+        ("wasm32-freestanding", "atomics32.c", "atomics32.wasm"),
+        ("wasm64-freestanding", "atomics64.c", "atomics64.wasm"),
+    ] {
+        let out_c = directory.join(c_name);
+        let emit = common::zeo_bin()
+            .args(["emit-c", source.to_str().unwrap(), "-o"])
+            .arg(&out_c)
+            .args(["--platform", platform, "--kind", "shared-library"])
+            .output()
+            .unwrap();
+        assert!(
+            emit.status.success(),
+            "{platform} emit-c failed: {}",
+            String::from_utf8_lossy(&emit.stderr)
+        );
+        let c = std::fs::read_to_string(&out_c).unwrap();
+        assert!(c.contains("#define ZEO_SINGLE_THREADED 1"), "{c}");
+        assert!(
+            !c.contains("__atomic") && !c.contains("_Interlocked"),
+            "{c}"
+        );
+
+        if installed_tools().is_some() {
+            let out_wasm = directory.join(wasm_name);
+            let built = common::zeo_bin()
+                .args([
+                    "build",
+                    source.to_str().unwrap(),
+                    "--platform",
+                    platform,
+                    "--kind",
+                    "shared-library",
+                    "-o",
+                ])
+                .arg(&out_wasm)
+                .output()
+                .unwrap();
+            assert!(
+                built.status.success(),
+                "{platform} build failed: {}",
+                String::from_utf8_lossy(&built.stderr)
+            );
+            let bytes = std::fs::read(&out_wasm).unwrap();
+            assert!(bytes.starts_with(b"\0asm\x01\0\0\0"));
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn freestanding_wasm_heap_allocator_and_vector_storage() {
+    let directory = common::next_temp_dir("zeo-wasm-freestanding-heap");
+    let source = directory.join("heap.zeo");
+    std::fs::write(
+        &source,
+        r#"
+        use std;
+        fn test_buffer_heap() -> Result<i32, AllocError> {
+            var heap = std.mem.heap();
+            defer std.mem.end(move heap);
+            var first = try std.mem.allocate_heap(&heap, 4, 7);
+            var second = std.mem.allocate_heap_or_panic(&heap, 80000, 9);
+            match std.mem.resize(&mut first, 128, 4) {
+                Result.Ok => {}
+                Result.Err(_) => {
+                    std.mem.release(move first);
+                    std.mem.release(move second);
+                    return Result.Ok(2);
+                }
+            }
+            const left = std.mem.slice(&first);
+            const right = std.mem.slice(&second);
+            if std.mem.len(left) != 128 || left[0] != 7 || left[127] != 4 || std.mem.len(right) != 80000 || right[79999] != 9 {
+                std.mem.release(move first);
+                std.mem.release(move second);
+                return Result.Ok(3);
+            }
+            std.mem.release(move first);
+            std.mem.release(move second);
+            var third = std.mem.allocate_heap_or_panic(&heap, 32, 5);
+            const third_slice = std.mem.slice(&third);
+            const ok = std.mem.len(third_slice) == 32 && third_slice[0] == 5 && third_slice[31] == 5;
+            std.mem.release(move third);
+            if !ok { return Result.Ok(4); }
+            return Result.Ok(0);
+        }
+
+        fn test_vector_storage() -> Result<i32, AllocError> {
+            var heap = std.mem.heap();
+            defer std.mem.end(move heap);
+            var values = try std.storage.heap(i32, &heap, 1);
+            defer std.storage.end(move values);
+            match std.storage.push(&mut values, 20) {
+                Result.Ok => {}
+                Result.Err(value) => { return Result.Ok(value); }
+            }
+            try std.storage.grow(&mut values, 3);
+            match std.storage.push(&mut values, 22) {
+                Result.Ok => {}
+                Result.Err(value) => { return Result.Ok(value); }
+            }
+            if std.storage.len(&values) != 2 || std.storage.capacity(&values) != 3 {
+                return Result.Ok(1);
+            }
+            const first = std.storage.get(&values, 0);
+            if *first != 20 { return Result.Ok(2); }
+            var sum = 0;
+            match std.storage.pop(&mut values) {
+                Option.Some(v) => { sum = sum + v; }
+                Option.None => { return Result.Ok(3); }
+            }
+            match std.storage.pop(&mut values) {
+                Option.Some(v) => { sum = sum + v; }
+                Option.None => { return Result.Ok(4); }
+            }
+            return Result.Ok(sum);
+        }
+
+        export C fn run_heap_checks() -> i32 {
+            match test_buffer_heap() {
+                Result.Ok(buf_status) => {
+                    if buf_status != 0 { return buf_status; }
+                }
+                Result.Err(_) => { return 98; }
+            }
+            match test_vector_storage() {
+                Result.Ok(v) => { return v; }
+                Result.Err(_) => { return 99; }
+            }
+        }
+        "#,
+    )
+    .unwrap();
+
+    let tools = installed_tools();
+    for (platform, c_name, wasm_name) in [
+        ("wasm32-freestanding", "heap32.c", "heap32.wasm"),
+        ("wasm64-freestanding", "heap64.c", "heap64.wasm"),
+    ] {
+        let out_c = directory.join(c_name);
+        let emit = common::zeo_bin()
+            .args(["emit-c", source.to_str().unwrap(), "-o"])
+            .arg(&out_c)
+            .args(["--platform", platform, "--kind", "shared-library"])
+            .output()
+            .unwrap();
+        assert!(
+            emit.status.success(),
+            "{platform} emit-c failed: {}",
+            String::from_utf8_lossy(&emit.stderr)
+        );
+        let c = std::fs::read_to_string(&out_c).unwrap();
+        assert!(c.contains("__builtin_wasm_memory_grow"), "{c}");
+        assert!(c.contains("zeo_heap_alloc"), "{c}");
+
+        if let Some(tools) = &tools {
+            let out_wasm = directory.join(wasm_name);
+            let built = common::zeo_bin()
+                .args([
+                    "build",
+                    source.to_str().unwrap(),
+                    "--platform",
+                    platform,
+                    "--kind",
+                    "shared-library",
+                    "-o",
+                ])
+                .arg(&out_wasm)
+                .output()
+                .unwrap();
+            assert!(
+                built.status.success(),
+                "{platform} build failed: {}",
+                String::from_utf8_lossy(&built.stderr)
+            );
+            let bytes = std::fs::read(&out_wasm).unwrap();
+            assert!(bytes.starts_with(b"\0asm\x01\0\0\0"));
+
+            if platform == "wasm32-freestanding" {
+                let run = Command::new(&tools.runtime)
+                    .args(["run", "--invoke", "run_heap_checks"])
+                    .arg(&out_wasm)
+                    .output()
+                    .unwrap();
+                assert!(
+                    run.status.success(),
+                    "wasmtime failed: {}",
+                    String::from_utf8_lossy(&run.stderr)
+                );
+                let stdout = String::from_utf8_lossy(&run.stdout);
+                assert_eq!(stdout.trim(), "42", "unexpected output: {stdout}");
+            }
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&directory);
+}

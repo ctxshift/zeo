@@ -1,0 +1,95 @@
+use super::*;
+use crate::net::Operation as Op;
+
+impl Emitter<'_> {
+    pub(super) fn net_operation(&mut self, op: Op, args: &[Expression], ty: Type) -> String {
+        let mut values = Vec::new();
+        for arg in args {
+            let value = self.expression(arg);
+            values.push(self.temporary(arg.ty, &value));
+        }
+        match op {
+            Op::Bind => {
+                let result = self.temporary(ty, "{0}");
+                self.line(&format!(
+                    "if (zeo_net_bind({}, {}, &{result}.payload.v0.f0, &{result}.payload.v1.f0.tag)) {{ {result}.tag = 0; }} else {{ {result}.tag = 1; }}",
+                    values[0], values[1]
+                ));
+                result
+            }
+            Op::Accept => {
+                let result = self.temporary(ty, "{0}");
+                self.line(&format!(
+                    "if (zeo_net_accept({}, &{result}.payload.v0.f0, &{result}.payload.v1.f0.tag)) {{ {result}.tag = 0; }} else {{ {result}.tag = 1; }}",
+                    values[0]
+                ));
+                result
+            }
+            Op::ListenerSetNonblocking => {
+                let result = self.temporary(ty, "{0}");
+                self.line(&format!(
+                    "if (zeo_net_listener_set_nonblocking({}, {}, &{result}.payload.v1.f0.tag)) {{ {result}.tag = 0; {result}.payload.zeo_empty = 0; }} else {{ {result}.tag = 1; }}",
+                    values[0], values[1]
+                ));
+                result
+            }
+            Op::ListenerFd => self.temporary(ty, &format!("zeo_net_listener_fd({})", values[0])),
+            Op::ListenerPort => {
+                self.temporary(ty, &format!("zeo_net_listener_port({})", values[0]))
+            }
+            Op::CloseListener => {
+                self.line(&format!("zeo_net_close_listener({});", values[0]));
+                String::new()
+            }
+            Op::Connect => {
+                let result = self.temporary(ty, "{0}");
+                self.line(&format!(
+                    "if (zeo_net_connect({}, {}, &{result}.payload.v0.f0, &{result}.payload.v1.f0.tag)) {{ {result}.tag = 0; }} else {{ {result}.tag = 1; }}",
+                    values[0], values[1]
+                ));
+                result
+            }
+            Op::Read => {
+                let result = self.temporary(ty, "{0}");
+                self.line(&format!(
+                    "if (zeo_net_read({}, {}, &{result}.payload.v0.f0, &{result}.payload.v1.f0.tag)) {{ {result}.tag = 0; }} else {{ {result}.tag = 1; }}",
+                    values[0], values[1]
+                ));
+                result
+            }
+            Op::Write => {
+                let result = self.temporary(ty, "{0}");
+                self.line(&format!(
+                    "if (zeo_net_write({}, {}, &{result}.payload.v0.f0, &{result}.payload.v1.f0.tag)) {{ {result}.tag = 0; }} else {{ {result}.tag = 1; }}",
+                    values[0], values[1]
+                ));
+                result
+            }
+            Op::StreamSetNonblocking => {
+                let result = self.temporary(ty, "{0}");
+                self.line(&format!(
+                    "if (zeo_net_stream_set_nonblocking({}, {}, &{result}.payload.v1.f0.tag)) {{ {result}.tag = 0; {result}.payload.zeo_empty = 0; }} else {{ {result}.tag = 1; }}",
+                    values[0], values[1]
+                ));
+                result
+            }
+            Op::StreamFd => self.temporary(ty, &format!("zeo_net_stream_fd({})", values[0])),
+            Op::CloseStream => {
+                self.line(&format!("zeo_net_close_stream({});", values[0]));
+                String::new()
+            }
+            Op::PollIn => "ZEO_POLLIN".into(),
+            Op::PollOut => "ZEO_POLLOUT".into(),
+            Op::PollErr => "ZEO_POLLERR".into(),
+            Op::PollHup => "ZEO_POLLHUP".into(),
+            Op::PollFd => {
+                let result = self.temporary(ty, "{0}");
+                self.line(&format!(
+                    "if (zeo_poll_fd({}, {}, {}, &{result}.payload.v0.f0, &{result}.payload.v1.f0.tag)) {{ {result}.tag = 0; }} else {{ {result}.tag = 1; }}",
+                    values[0], values[1], values[2]
+                ));
+                result
+            }
+        }
+    }
+}

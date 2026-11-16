@@ -17,8 +17,8 @@ pub(crate) use foreign::{
 };
 pub(crate) use frontend::{constants, generics, intrinsics, reflection, syntax};
 pub(crate) use semantic::{
-    aggregate, arithmetic, cancellation, check, closures, comptime, cpu, dynamic, interior, memory,
-    permissions, statics, tasks, text,
+    aggregate, arithmetic, cancellation, check, closures, comptime, cpu, dynamic, fmt, host_os,
+    interior, memory, net, permissions, statics, sync, tasks, text,
 };
 pub use tools::{analysis, lsp};
 pub(crate) use tools::{

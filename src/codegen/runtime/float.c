@@ -1,15 +1,21 @@
 
 #include <float.h>
+#if defined(__wasm__) && !defined(__wasi__)
+#define ZEO_WASI_FLOAT 1
+#define fmaf __builtin_fmaf
+#define fma __builtin_fma
+#elif defined(__wasm32__) && defined(__wasi__)
 #include <string.h>
 #include <math.h>
-#if defined(__wasm32__) && defined(__wasi__)
 #define ZEO_WASI_FLOAT 1
 #elif defined(__x86_64__) || defined(_M_X64)
+#include <string.h>
+#include <math.h>
 #define ZEO_WASI_FLOAT 0
 #include <fenv.h>
 #include <xmmintrin.h>
 #else
-#error "strict floating-point support requires a validated x86-64 or WASI wasm32 target"
+#error "strict floating-point support requires a validated x86-64 or wasm target"
 #endif
 #if defined(__FAST_MATH__) || defined(_M_FP_FAST) || defined(_M_FP_CONTRACT) || (defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__ > 0)
 #error "strict floating-point support requires fast-math, finite-math-only, and implicit contraction to be disabled"

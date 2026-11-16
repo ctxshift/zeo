@@ -1,0 +1,213 @@
+use super::*;
+use crate::host_os::{Kind, Operation as Op};
+
+impl Checker<'_> {
+    pub(super) fn host_os_operation(
+        &mut self,
+        namespace: &str,
+        name: &str,
+        args: &[syntax::Expression],
+        token: &Token,
+    ) -> Result<Expression> {
+        if self.project.settings.platform.is_wasm() {
+            return Err(Diagnostic::new(
+                token.offset,
+                format!("std.{namespace} is not supported on WASM targets"),
+            ));
+        }
+        let (op, arity) = match (namespace, name) {
+            ("env", "arg_count") => (Op::EnvArgCount, 0),
+            ("env", "arg_at") => (Op::EnvArgAt, 2),
+            ("env", "var") => (Op::EnvVar, 2),
+            ("io", "stdout_write") => (Op::IoStdoutWrite, 1),
+            ("io", "stderr_write") => (Op::IoStderrWrite, 1),
+            ("io", "stdin_read") => (Op::IoStdinRead, 1),
+            ("fs", "open_read") => (Op::FsOpenRead, 1),
+            ("fs", "open_write") => (Op::FsOpenWrite, 1),
+            ("fs", "read") => (Op::FsRead, 2),
+            ("fs", "write") => (Op::FsWrite, 2),
+            ("fs", "size") => (Op::FsSize, 1),
+            ("fs", "exists") => (Op::FsExists, 1),
+            ("fs", "close") => (Op::FsClose, 1),
+            ("time", "monotonic_ns") => (Op::TimeMonotonicNs, 0),
+            ("time", "sleep_ms") => (Op::TimeSleepMs, 1),
+            _ => {
+                return Err(Diagnostic::new(
+                    token.offset,
+                    format!("unknown std.{namespace} operation '{name}'"),
+                ));
+            }
+        };
+        if args.len() != arity {
+            return Err(Diagnostic::new(
+                token.offset,
+                format!("wrong std.{namespace}.{name} argument count"),
+            ));
+        }
+        let usize_ty = Type::parse(
+            &Token {
+                text: "usize".into(),
+                ..token.clone()
+            },
+            self.project.settings.pointer_bits,
+        )?;
+        let u64_ty = Type::parse(
+            &Token {
+                text: "u64".into(),
+                ..token.clone()
+            },
+            self.project.settings.pointer_bits,
+        )?;
+        let text_ty = self.types.memory(crate::memory::Kind::Text);
+        let slice_ty = self.types.memory(crate::memory::Kind::Slice);
+        let slice_mut_ty = self.types.memory(crate::memory::Kind::SliceMut);
+
+        match op {
+            Op::EnvArgCount => Ok(Expression {
+                ty: usize_ty,
+                kind: ExpressionKind::HostOs(op, vec![]),
+            }),
+            Op::EnvArgAt => {
+                let index = self.expression_with(&args[0], Some(usize_ty))?;
+                self.require(index.ty, usize_ty, args[0].span())?;
+                let buf = self.expression_with(&args[1], Some(slice_mut_ty))?;
+                self.require(buf.ty, slice_mut_ty, args[1].span())?;
+                Ok(Expression {
+                    ty: self.types.optional(usize_ty, token)?,
+                    kind: ExpressionKind::HostOs(op, vec![index, buf]),
+                })
+            }
+            Op::EnvVar => {
+                let var_name = self.expression_with(&args[0], Some(text_ty))?;
+                self.require(var_name.ty, text_ty, args[0].span())?;
+                let buf = self.expression_with(&args[1], Some(slice_mut_ty))?;
+                self.require(buf.ty, slice_mut_ty, args[1].span())?;
+                Ok(Expression {
+                    ty: self.types.optional(usize_ty, token)?,
+                    kind: ExpressionKind::HostOs(op, vec![var_name, buf]),
+                })
+            }
+            Op::IoStdoutWrite | Op::IoStderrWrite => {
+                let data = self.expression_with(&args[0], Some(slice_ty))?;
+                self.require(data.ty, slice_ty, args[0].span())?;
+                let err_ty = self.types.io_error();
+                Ok(Expression {
+                    ty: self.types.result(usize_ty, err_ty, token)?,
+                    kind: ExpressionKind::HostOs(op, vec![data]),
+                })
+            }
+            Op::IoStdinRead => {
+                let buf = self.expression_with(&args[0], Some(slice_mut_ty))?;
+                self.require(buf.ty, slice_mut_ty, args[0].span())?;
+                let err_ty = self.types.io_error();
+                Ok(Expression {
+                    ty: self.types.result(usize_ty, err_ty, token)?,
+                    kind: ExpressionKind::HostOs(op, vec![buf]),
+                })
+            }
+            Op::FsOpenRead | Op::FsOpenWrite => {
+                let path = self.expression_with(&args[0], Some(text_ty))?;
+                self.require(path.ty, text_ty, args[0].span())?;
+                let file_ty = self.types.host_os(Kind::File);
+                let err_ty = self.types.io_error();
+                Ok(Expression {
+                    ty: self.types.result(file_ty, err_ty, token)?,
+                    kind: ExpressionKind::HostOs(op, vec![path]),
+                })
+            }
+            Op::FsRead => {
+                let file = self.expression(&args[0])?;
+                if !self
+                    .types
+                    .reference_parts(file.ty)
+                    .is_some_and(|(inner, mutable)| {
+                        mutable && self.types.host_os_kind(inner) == Some(Kind::File)
+                    })
+                {
+                    return Err(Diagnostic::new(
+                        args[0].span().start,
+                        "std.fs.read requires a mutable reference to a File",
+                    ));
+                }
+                let buf = self.expression_with(&args[1], Some(slice_mut_ty))?;
+                self.require(buf.ty, slice_mut_ty, args[1].span())?;
+                let err_ty = self.types.io_error();
+                Ok(Expression {
+                    ty: self.types.result(usize_ty, err_ty, token)?,
+                    kind: ExpressionKind::HostOs(op, vec![file, buf]),
+                })
+            }
+            Op::FsWrite => {
+                let file = self.expression(&args[0])?;
+                if !self
+                    .types
+                    .reference_parts(file.ty)
+                    .is_some_and(|(inner, mutable)| {
+                        mutable && self.types.host_os_kind(inner) == Some(Kind::File)
+                    })
+                {
+                    return Err(Diagnostic::new(
+                        args[0].span().start,
+                        "std.fs.write requires a mutable reference to a File",
+                    ));
+                }
+                let data = self.expression_with(&args[1], Some(slice_ty))?;
+                self.require(data.ty, slice_ty, args[1].span())?;
+                let err_ty = self.types.io_error();
+                Ok(Expression {
+                    ty: self.types.result(usize_ty, err_ty, token)?,
+                    kind: ExpressionKind::HostOs(op, vec![file, data]),
+                })
+            }
+            Op::FsSize => {
+                let file = self.expression(&args[0])?;
+                if !self
+                    .types
+                    .reference_parts(file.ty)
+                    .is_some_and(|(inner, mutable)| {
+                        !mutable && self.types.host_os_kind(inner) == Some(Kind::File)
+                    })
+                {
+                    return Err(Diagnostic::new(
+                        args[0].span().start,
+                        "std.fs.size requires a shared reference to a File",
+                    ));
+                }
+                let err_ty = self.types.io_error();
+                Ok(Expression {
+                    ty: self.types.result(u64_ty, err_ty, token)?,
+                    kind: ExpressionKind::HostOs(op, vec![file]),
+                })
+            }
+            Op::FsExists => {
+                let path = self.expression_with(&args[0], Some(text_ty))?;
+                self.require(path.ty, text_ty, args[0].span())?;
+                Ok(Expression {
+                    ty: Type::Bool,
+                    kind: ExpressionKind::HostOs(op, vec![path]),
+                })
+            }
+            Op::FsClose => {
+                let file_ty = self.types.host_os(Kind::File);
+                let target = self.expression_with(&args[0], Some(file_ty))?;
+                self.require(target.ty, file_ty, args[0].span())?;
+                Ok(Expression {
+                    ty: Type::Void,
+                    kind: ExpressionKind::HostOs(op, vec![target]),
+                })
+            }
+            Op::TimeMonotonicNs => Ok(Expression {
+                ty: u64_ty,
+                kind: ExpressionKind::HostOs(op, vec![]),
+            }),
+            Op::TimeSleepMs => {
+                let ms = self.expression_with(&args[0], Some(u64_ty))?;
+                self.require(ms.ty, u64_ty, args[0].span())?;
+                Ok(Expression {
+                    ty: Type::Void,
+                    kind: ExpressionKind::HostOs(op, vec![ms]),
+                })
+            }
+        }
+    }
+}

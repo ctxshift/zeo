@@ -91,3 +91,69 @@ fn permission_changes_recheck_callers_without_changing_c_layout() {
             && String::from_utf8_lossy(&output.stderr).contains("thread-affine")
     );
 }
+
+#[test]
+fn send_raw_ptr_provides_audited_send_sync_escape_hatch() {
+    for rejected in [
+        "fn main() -> i32 { var s: [u8; 8] = [0; 8]; var a = std.mem.fixed(&mut s); var b = std.mem.allocate_or_panic(&mut a, 8, 0); const p = std.mem.raw(&mut b); std.thread.require_send(&p); std.mem.release(move b); std.mem.end(move a); return 0; }",
+        "fn main() -> i32 { var s: [u8; 8] = [0; 8]; var a = std.mem.fixed(&mut s); var b = std.mem.allocate_or_panic(&mut a, 8, 0); const p = std.mem.raw(&mut b); std.thread.require_sync(&p); std.mem.release(move b); std.mem.end(move a); return 0; }",
+        "fn main() -> i32 { var s: [u8; 8] = [0; 8]; var a = std.mem.fixed(&mut s); var b = std.mem.allocate_or_panic(&mut a, 8, 0); const p = std.mem.raw(&mut b); const sp = std.thread.send_raw(p); std.mem.release(move b); std.mem.end(move a); return 0; }",
+    ] {
+        let output = Workspace::new("zeo-permissions").program_command(rejected, false);
+        assert!(!output.status.success(), "expected failure for: {rejected}");
+    }
+
+    Workspace::new("zeo-permissions").run_program(
+        r#"
+        struct SharedSlot { ptr: SendRawPtr }
+        fn update_slot(ptr: SendRawPtr) -> u32 {
+            const raw = std.thread.raw_ptr(ptr);
+            unsafe {
+                const prev = std.mem.raw_read_u32(raw, 0);
+                std.mem.raw_write_u32(raw, 0, prev + 2);
+                return std.mem.raw_read_u32(raw, 0);
+            }
+        }
+        async fn worker(slot: SharedSlot) -> u32 {
+            return update_slot(slot.ptr);
+        }
+        fn main() -> i32 {
+            var storage: [u8; 16] = [0; 16];
+            var allocator = std.mem.fixed(&mut storage);
+            var buffer = std.mem.allocate_or_panic(&mut allocator, 16, 0);
+            const raw = std.mem.raw(&mut buffer);
+            unsafe {
+                std.mem.raw_write_u32(raw, 0, 40);
+                const sp = std.thread.send_raw(raw);
+                std.thread.require_send(&sp);
+                std.thread.require_sync(&sp);
+                const slot = new SharedSlot { ptr: sp };
+                std.thread.require_send(&slot);
+                std.thread.require_sync(&slot);
+                var executor = std.cpu.storage(worker);
+                match std.cpu.start(&mut executor, worker(slot)) {
+                    Result.Ok(running) => {
+                        const got = std.cpu.run(move running);
+                        std.cpu.shutdown(&mut executor);
+                        if got != 42 {
+                            std.mem.release(move buffer);
+                            std.mem.end(move allocator);
+                            return 1;
+                        }
+                    }
+                    Result.Err(future) => {
+                        std.task.discard(move future);
+                        std.cpu.shutdown(&mut executor);
+                        std.mem.release(move buffer);
+                        std.mem.end(move allocator);
+                        return 2;
+                    }
+                }
+            }
+            std.mem.release(move buffer);
+            std.mem.end(move allocator);
+            return 42;
+        }
+        "#,
+    );
+}

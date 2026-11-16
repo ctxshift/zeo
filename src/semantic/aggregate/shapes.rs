@@ -47,11 +47,17 @@ pub enum EnumerationKind {
     Allocation,
     Text,
     Cancellation,
+    Ordering,
+    IoError,
+    Net,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum Shape {
     Interior(crate::interior::Kind),
+    Sync(crate::sync::Kind),
+    HostOs(crate::host_os::Kind),
+    Net(crate::net::Kind),
     Cancellation(crate::cancellation::Kind),
     Task {
         kind: crate::tasks::Kind,
@@ -68,7 +74,12 @@ pub enum Shape {
         kind: crate::memory::objects::Kind,
         element: Type,
     },
+    Map {
+        key: Type,
+        value: Type,
+    },
     Memory(crate::memory::Kind),
+    RawPtr(Type),
     Record {
         local: bool,
         file: usize,
@@ -138,15 +149,30 @@ impl Types {
         if !self.definitions.iter().any(|d| d.key == key) {
             let name = match &shape {
                 Shape::Interior(kind) => kind.name().into(),
+                Shape::Sync(kind) => kind.name().into(),
+                Shape::HostOs(kind) => kind.name().into(),
+                Shape::Net(kind) => kind.name().into(),
                 Shape::Cancellation(kind) => kind.name().into(),
                 Shape::Enumeration {
                     kind: EnumerationKind::Cancellation,
                     ..
                 } => "Cancelled".into(),
                 Shape::Enumeration {
+                    kind: EnumerationKind::Ordering,
+                    ..
+                } => "Ordering".into(),
+                Shape::Enumeration {
+                    kind: EnumerationKind::IoError,
+                    ..
+                } => "IoError".into(),
+                Shape::Enumeration {
                     kind: EnumerationKind::Text,
                     ..
                 } => "TextError".into(),
+                Shape::Enumeration {
+                    kind: EnumerationKind::Net,
+                    ..
+                } => "NetError".into(),
                 Shape::Task { kind, task } => format!(
                     "{}<{}>",
                     match kind {
@@ -162,7 +188,11 @@ impl Types {
                 Shape::Object { kind, element } => {
                     format!("{}<{}>", kind.name(), self.name(*element))
                 }
+                Shape::Map { key, value } => {
+                    format!("HashMap<{}, {}>", self.name(*key), self.name(*value))
+                }
                 Shape::Memory(kind) => kind.name().into(),
+                Shape::RawPtr(element) => format!("RawPtr<{}>", self.name(*element)),
                 Shape::Enumeration {
                     kind: EnumerationKind::Allocation,
                     ..
@@ -260,6 +290,21 @@ impl Types {
         self.insert(&serde_json::to_vec(&shape).unwrap(), shape)
     }
 
+    pub fn raw_ptr(&mut self, element: Type) -> Type {
+        let shape = Shape::RawPtr(element);
+        self.insert(&serde_json::to_vec(&shape).unwrap(), shape)
+    }
+
+    pub fn raw_ptr_element(&self, ty: Type) -> Option<Type> {
+        if let Type::Aggregate(key) = ty
+            && let Shape::RawPtr(element) = self.get(key)
+        {
+            Some(*element)
+        } else {
+            None
+        }
+    }
+
     pub fn object(&mut self, kind: crate::memory::objects::Kind, element: Type) -> Type {
         if kind != crate::memory::objects::Kind::Storage {
             self.object(crate::memory::objects::Kind::Storage, element);
@@ -285,6 +330,21 @@ impl Types {
         Type::Aggregate(definition.key)
     }
 
+    pub fn map(&mut self, key: Type, value: Type) -> Type {
+        let shape = Shape::Map { key, value };
+        self.insert(&serde_json::to_vec(&shape).unwrap(), shape)
+    }
+
+    pub fn map_parts(&self, ty: Type) -> Option<(Type, Type)> {
+        if let Type::Aggregate(key) = ty
+            && let Shape::Map { key, value } = self.get(key)
+        {
+            Some((*key, *value))
+        } else {
+            None
+        }
+    }
+
     pub fn memory_kind(&self, ty: Type) -> Option<crate::memory::Kind> {
         if let Type::Aggregate(key) = ty
             && let Shape::Memory(kind) = self.get(key)
@@ -293,6 +353,42 @@ impl Types {
         } else {
             None
         }
+    }
+
+    pub fn ordering(&mut self) -> Type {
+        let shape = Shape::Enumeration {
+            kind: EnumerationKind::Ordering,
+            variants: ["Relaxed", "Acquire", "Release", "AcqRel", "SeqCst"]
+                .into_iter()
+                .map(|name| Variant {
+                    name: name.into(),
+                    payload: None,
+                })
+                .collect(),
+        };
+        self.insert(&serde_json::to_vec(&shape).unwrap(), shape)
+    }
+
+    pub fn io_error(&mut self) -> Type {
+        let shape = Shape::Enumeration {
+            kind: EnumerationKind::IoError,
+            variants: [
+                "NotFound",
+                "PermissionDenied",
+                "AlreadyExists",
+                "InvalidInput",
+                "UnexpectedEof",
+                "BrokenPipe",
+                "Other",
+            ]
+            .into_iter()
+            .map(|name| Variant {
+                name: name.into(),
+                payload: None,
+            })
+            .collect(),
+        };
+        self.insert(&serde_json::to_vec(&shape).unwrap(), shape)
     }
 
     pub fn text_error(&mut self) -> Type {
@@ -320,8 +416,33 @@ impl Types {
         self.insert(&serde_json::to_vec(&shape).unwrap(), shape)
     }
 
+    pub fn net_error(&mut self) -> Type {
+        let shape = Shape::Enumeration {
+            kind: EnumerationKind::Net,
+            variants: [
+                "WouldBlock",
+                "ConnectionRefused",
+                "TimedOut",
+                "InvalidAddress",
+                "IoError",
+            ]
+            .into_iter()
+            .map(|name| Variant {
+                name: name.into(),
+                payload: None,
+            })
+            .collect(),
+        };
+        self.insert(&serde_json::to_vec(&shape).unwrap(), shape)
+    }
+
     pub fn optional(&mut self, element: Type, token: &Token) -> Result<Type> {
-        let payload = self.tuple(vec![element], token)?;
+        let payload = if self.is_reference(element) {
+            let shape = Shape::Tuple(vec![element]);
+            self.insert(&serde_json::to_vec(&shape).unwrap(), shape)
+        } else {
+            self.tuple(vec![element], token)?
+        };
         let shape = Shape::Enumeration {
             kind: EnumerationKind::Option,
             variants: vec![
@@ -439,11 +560,13 @@ impl Types {
             }
             Shape::Reference { .. } => true,
             Shape::View(_) | Shape::OwnedView(_) => true,
-            Shape::Interior(_) => false,
+            Shape::Interior(_) | Shape::Sync(_) | Shape::HostOs(_) | Shape::Net(_) => false,
             Shape::Cancellation(kind) => *kind == crate::cancellation::Kind::Token,
             Shape::Callback { .. } => false,
             Shape::Memory(kind) => kind.borrows(),
+            Shape::RawPtr(_) => false,
             Shape::Object { kind, .. } => kind.owns(),
+            Shape::Map { .. } => false,
             Shape::Record { fields, .. } => {
                 fields.iter().any(|field| self.carries_borrow(field.ty))
             }
@@ -514,14 +637,19 @@ impl Types {
                 Shape::Reference { .. }
                 | Shape::Enumeration { .. }
                 | Shape::Memory(_)
+                | Shape::RawPtr(_)
                 | Shape::Callback { .. }
                 | Shape::View(_)
                 | Shape::OwnedView(_)
                 | Shape::Closure(_)
                 | Shape::Interior(_)
+                | Shape::Sync(_)
+                | Shape::HostOs(_)
+                | Shape::Net(_)
                 | Shape::Cancellation(_)
                 | Shape::Task { .. }
-                | Shape::Object { .. } => (0, None),
+                | Shape::Object { .. }
+                | Shape::Map { .. } => (0, None),
             },
             _ => (0, None),
         }
@@ -543,12 +671,17 @@ impl Types {
             Shape::Array { element, length } => *length > 0 && self.contains_result(*element),
             Shape::Reference { .. }
             | Shape::Memory(_)
+            | Shape::RawPtr(_)
             | Shape::Object { .. }
+            | Shape::Map { .. }
             | Shape::Callback { .. }
             | Shape::View(_)
             | Shape::OwnedView(_)
             | Shape::Closure(_)
             | Shape::Interior(_)
+            | Shape::Sync(_)
+            | Shape::HostOs(_)
+            | Shape::Net(_)
             | Shape::Cancellation(_)
             | Shape::Task { .. } => false,
         }
@@ -596,6 +729,7 @@ impl Types {
                 .is_some_and(|c| c.captures.iter().any(|ty| self.owns_resources(*ty)))
             || self.memory_kind(ty).is_some_and(|kind| kind.owns())
             || self.object_parts(ty).is_some_and(|(kind, _)| kind.owns())
+            || self.map_parts(ty).is_some()
     }
 
     pub fn owns_resources(&self, ty: Type) -> bool {
@@ -613,6 +747,7 @@ impl Types {
                 .any(|v| v.payload.is_some_and(|ty| self.owns_resources(ty))),
             Shape::Reference { .. } => false,
             Shape::Interior(_) | Shape::Cancellation(_) => false,
+            Shape::Sync(_) | Shape::HostOs(_) | Shape::Net(_) => true,
             Shape::Callback { .. } => false,
             Shape::View(_) => false,
             Shape::OwnedView(_) => true,
@@ -622,7 +757,9 @@ impl Types {
             ),
             Shape::Closure(c) => c.captures.iter().any(|ty| self.owns_resources(*ty)),
             Shape::Memory(kind) => kind.owns(),
+            Shape::RawPtr(_) => false,
             Shape::Object { kind, .. } => kind.owns(),
+            Shape::Map { .. } => true,
         }
     }
 
@@ -637,14 +774,19 @@ impl Types {
             Shape::Reference { .. }
             | Shape::Enumeration { .. }
             | Shape::Memory(_)
+            | Shape::RawPtr(_)
             | Shape::Callback { .. }
             | Shape::View(_)
             | Shape::OwnedView(_)
             | Shape::Closure(_)
             | Shape::Interior(_)
+            | Shape::Sync(_)
+            | Shape::HostOs(_)
+            | Shape::Net(_)
             | Shape::Cancellation(_)
             | Shape::Task { .. }
-            | Shape::Object { .. } => {
+            | Shape::Object { .. }
+            | Shape::Map { .. } => {
                 unreachable!()
             }
         }
@@ -655,6 +797,21 @@ impl Types {
             return Err(Diagnostic::new(
                 token.offset,
                 "owner slots require a type without borrowed fields or pending Results",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn validate_map_key(&self, key: Type, token: &Token) -> Result<()> {
+        let valid = matches!(key, Type::Bool | Type::Integer(_))
+            || matches!(
+                self.memory_kind(key),
+                Some(crate::memory::Kind::Text | crate::memory::Kind::String)
+            );
+        if !valid {
+            return Err(Diagnostic::new(
+                token.offset,
+                "HashMap keys must be an integer, bool, Text, or OwnedString",
             ));
         }
         Ok(())

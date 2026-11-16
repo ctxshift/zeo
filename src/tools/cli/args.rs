@@ -62,7 +62,7 @@ pub(super) fn command_help(command: &str) -> &'static str {
             "zeo component inspect [COMPONENT.wasm|MANIFEST] [--target NAME] [--world WIT_WORLD]\n\nValidate an existing component and show its SHA-256 identity, selected world, required host imports, and exports. With a manifest, inspect its default build artifact and check the selected target's WIT world and WASI package backends. Run `zeo build` first."
         }
         "build" => {
-            "zeo build [SOURCE_OR_MANIFEST] [-o OUTPUT] [OPTIONS]\n\nWithout a source, use package.toml in the current directory. Select the sole ordinary target, or the sole executable when the package also has library targets. The default output is build/TARGET (with the platform suffix), and the default profile is iteration. Use --target when multiple apps exist; --platform verifies the selected manifest platform. Generated C, native objects, link records, and reusable images live in .zeo-cache beside OUTPUT; --cache-dir overrides that location. --explain prints reuse and artifact details.\n\nOptions: --target NAME, --platform host|wasm32-wasip3, --profile debug|iteration|shipping, --runtime-checks on|off, --cache-dir DIR, --package-cache DIR, --locked, --kind KIND, --link-input FILE, --explain, --timings, --diagnostic-format=json.\n\nExample: zeo build"
+            "zeo build [SOURCE_OR_MANIFEST] [-o OUTPUT] [OPTIONS]\n\nWithout a source, use package.toml in the current directory. Select the sole ordinary target, or the sole executable when the package also has library targets. The default output is build/TARGET (with the platform suffix), and the default profile is iteration. Use --target when multiple apps exist; --platform verifies the selected manifest platform. Generated C, native objects, link records, and reusable images live in .zeo-cache beside OUTPUT; --cache-dir overrides that location. --explain prints reuse and artifact details.\n\nOptions: --target NAME, --platform host|wasm32-wasip3|wasm32-freestanding|wasm64-freestanding, --profile debug|iteration|shipping, --runtime-checks on|off, --cache-dir DIR, --package-cache DIR, --locked, --kind KIND, --link-input FILE, --explain, --timings, --diagnostic-format=json.\n\nExample: zeo build"
         }
         "emit-c" => {
             "zeo emit-c SOURCE_OR_MANIFEST -o OUTPUT [OPTIONS]\n\nCheck source and write C without invoking a native C compiler. Directory modules and manifest targets write a new C output directory. Options include --target NAME, --profile NAME, --runtime-checks on|off, --package-cache DIR, and --diagnostic-format=json."
@@ -82,6 +82,7 @@ pub(super) fn build_args(args: &[OsString]) -> Result<Vec<OsString>, diagnostics
     let mut output = None;
     let mut target = None;
     let mut kind = None;
+    let mut platform = None;
     let mut profile_set = false;
     let mut options = Vec::new();
     let mut index = 1;
@@ -128,6 +129,11 @@ pub(super) fn build_args(args: &[OsString]) -> Result<Vec<OsString>, diagnostics
                         value.to_str().ok_or("artifact kind must be UTF-8")?,
                     )?)
                 }
+                "--platform" => {
+                    platform = Some(config::Platform::parse(
+                        value.to_str().ok_or("platform must be UTF-8")?,
+                    )?)
+                }
                 _ => {}
             }
             options.push(args[index - 1].clone());
@@ -153,8 +159,8 @@ pub(super) fn build_args(args: &[OsString]) -> Result<Vec<OsString>, diagnostics
             Some(name) => name,
             None => default_build_target(&manifest)?,
         };
-        let target_kind = manifest.target(Some(&name))?.kind;
-        selected = Some((name, target_kind));
+        let target_info = manifest.target(Some(&name))?;
+        selected = Some((name, target_info.kind, target_info.effective_platform()));
     }
     let output = output.unwrap_or_else(|| {
         let name = selected.as_ref().map_or_else(
@@ -164,12 +170,20 @@ pub(super) fn build_args(args: &[OsString]) -> Result<Vec<OsString>, diagnostics
                     .and_then(|name| name.to_str())
                     .unwrap_or("program")
             },
-            |(name, _)| name.as_str(),
+            |(name, _, _)| name.as_str(),
         );
         let artifact_kind = selected
             .as_ref()
-            .map_or(kind.unwrap_or_default(), |(_, kind)| *kind);
-        config::default_output(&source, name, artifact_kind)
+            .map_or(kind.unwrap_or_default(), |(_, kind, _)| *kind);
+        let artifact_platform = selected.as_ref().map_or(
+            platform.unwrap_or(if artifact_kind == config::ArtifactKind::Component {
+                config::Platform::Wasm32Wasip3
+            } else {
+                config::Platform::Host
+            }),
+            |(_, _, platform)| *platform,
+        );
+        config::default_output(&source, name, artifact_kind, artifact_platform)
     });
     let mut normalized = vec![
         OsString::from("build"),
@@ -177,7 +191,7 @@ pub(super) fn build_args(args: &[OsString]) -> Result<Vec<OsString>, diagnostics
         OsString::from("-o"),
         output.into_os_string(),
     ];
-    if let Some((name, _)) = selected
+    if let Some((name, _, _)) = selected
         && !options.iter().any(|option| option == "--target")
     {
         normalized.push("--target".into());

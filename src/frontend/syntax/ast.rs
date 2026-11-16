@@ -261,6 +261,7 @@ pub enum Statement {
         value: Option<Expression>,
     },
     Return(Token, Option<Expression>),
+    TailReturn(Token, Expression),
     If(Expression, Vec<Statement>, Vec<Statement>),
     While(Expression, Vec<Statement>),
     Break(Token),

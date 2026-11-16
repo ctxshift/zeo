@@ -203,7 +203,7 @@ fn rejects_invalid_programs_before_invoking_the_c_toolchain() {
         ),
         (
             "fn main() -> i32 { const main = true; return main(); }",
-            "expected a function name",
+            "expected a function or callback",
         ),
         (
             "fn main() -> i32 { return 0; } fn main() -> i32 { return 1; }",

@@ -16,6 +16,8 @@ pub(super) enum Value {
     Float(Format, u64),
     Option(Option<Box<Value>>),
     Bool(bool),
+    FunctionPointer(usize),
+    Array(Vec<Value>),
     Void,
 }
 
@@ -102,7 +104,7 @@ fn statements_contain_comptime(statements: &[S]) -> bool {
     statements.iter().any(|statement| match statement {
         S::Local(_, value) | S::Expression(value) => expression_contains_comptime(value),
         S::Uninitialized(_, _) | S::Break | S::Continue => false,
-        S::Return { value, cleanup } => {
+        S::Return { value, cleanup, .. } => {
             value.as_ref().is_some_and(expression_contains_comptime)
                 || statements_contain_comptime(&cleanup.normal)
                 || statements_contain_comptime(&cleanup.error)
@@ -154,12 +156,20 @@ fn expression_contains_comptime(value: &Expression) -> bool {
             view: environment,
             arguments,
             ..
+        }
+        | E::CallbackCall {
+            callee: environment,
+            arguments,
         } => {
             expression_contains_comptime(environment)
                 || arguments.iter().any(expression_contains_comptime)
         }
         E::Cpu(_, values, _)
         | E::Interior(_, values)
+        | E::Sync(_, values)
+        | E::Fmt(_, values)
+        | E::HostOs(_, values)
+        | E::Net(_, values)
         | E::ScopedTasks(values)
         | E::TaskCreate(_, values)
         | E::Cancellation(_, values)
@@ -210,14 +220,33 @@ fn static_size(value: &Expression) -> u64 {
     128_u64.saturating_add(children)
 }
 
-pub(super) fn is_comptime_value(
+pub(crate) fn is_comptime_value(
     types: &crate::aggregate::Types,
     ty: Type,
     allow_void: bool,
 ) -> bool {
-    (allow_void && ty == Type::Void)
-        || matches!(ty, Type::Bool | Type::Integer(_) | Type::Float(_))
-        || types
-            .option_parts(ty)
-            .is_some_and(|inner| matches!(inner, Type::Bool | Type::Integer(_) | Type::Float(_)))
+    if allow_void && ty == Type::Void {
+        return true;
+    }
+    if is_comptime_eval_type(types, ty) {
+        return true;
+    }
+    types.option_parts(ty).is_some_and(|inner| {
+        matches!(inner, Type::Bool | Type::Integer(_) | Type::Float(_))
+            || matches!(inner, Type::Aggregate(key) if matches!(types.get(key), crate::aggregate::Shape::Callback { .. }))
+    })
+}
+
+pub(crate) fn is_comptime_eval_type(types: &crate::aggregate::Types, ty: Type) -> bool {
+    if matches!(ty, Type::Bool | Type::Integer(_) | Type::Float(_)) {
+        return true;
+    }
+    let Type::Aggregate(key) = ty else {
+        return false;
+    };
+    match types.get(key) {
+        crate::aggregate::Shape::Callback { .. } => true,
+        crate::aggregate::Shape::Array { element, .. } => is_comptime_eval_type(types, *element),
+        _ => false,
+    }
 }

@@ -32,6 +32,7 @@ impl Evaluator<'_> {
                 vec![self.static_value(&args[0])?],
             ),
             E::Float(bits) => E::Float(*bits),
+            E::FunctionPointer(id) => E::FunctionPointer(*id),
             _ => {
                 let evaluated = self.expression(value, &mut BTreeMap::new())?;
                 self.static_from_value(value.ty, evaluated)?
@@ -78,6 +79,22 @@ impl Evaluator<'_> {
                     })),
                 )
             }
+            Value::FunctionPointer(id) => E::FunctionPointer(id),
+            Value::Array(items) => {
+                let Type::Aggregate(key) = ty else {
+                    return Err("static storage requires an array type".into());
+                };
+                let crate::aggregate::Shape::Array { element, .. } = self.program.types.get(key)
+                else {
+                    return Err("static storage requires an array type".into());
+                };
+                let mut fields = Vec::with_capacity(items.len());
+                for (index, item) in items.into_iter().enumerate() {
+                    let kind = self.static_from_value(*element, item)?;
+                    fields.push((index, Expression { ty: *element, kind }));
+                }
+                E::Aggregate(fields)
+            }
             Value::Void => return Err("static storage requires a value".into()),
         })
     }
@@ -109,7 +126,7 @@ impl Evaluator<'_> {
         for statement in statements {
             match statement {
                 S::Local(_, value) | S::Expression(value) => self.rewrite(value)?,
-                S::Return { value, cleanup } => {
+                S::Return { value, cleanup, .. } => {
                     if let Some(value) = value {
                         self.rewrite(value)?;
                     }
@@ -154,6 +171,10 @@ impl Evaluator<'_> {
             }
             | E::DynamicCall {
                 view, arguments, ..
+            }
+            | E::CallbackCall {
+                callee: view,
+                arguments,
             } => {
                 self.rewrite(view)?;
                 for argument in arguments {
@@ -164,14 +185,12 @@ impl Evaluator<'_> {
                 let result = self
                     .expression(inner, &mut BTreeMap::new())
                     .map_err(|e| (*offset, e))?;
-                value.kind = match result {
-                    Value::Integer(value) => E::Integer(value.to_string()),
-                    Value::Float(_, bits) => E::Float(bits),
-                    Value::Bool(value) => E::Bool(value),
-                    Value::Option(_) | Value::Void => {
-                        return Err((*offset, "comptime needs a value".into()));
-                    }
-                };
+                if matches!(result, Value::Option(_) | Value::Void) {
+                    return Err((*offset, "comptime needs a value".into()));
+                }
+                value.kind = self
+                    .static_from_value(value.ty, result)
+                    .map_err(|e| (*offset, e))?;
             }
             E::Permission { value: inner, .. }
             | E::Await(inner)
@@ -191,6 +210,9 @@ impl Evaluator<'_> {
             }
             E::Cpu(_, args, _)
             | E::Interior(_, args)
+            | E::Sync(_, args)
+            | E::Fmt(_, args)
+            | E::HostOs(_, args)
             | E::ScopedTasks(args)
             | E::TaskCreate(_, args)
             | E::Cancellation(_, args)
@@ -236,55 +258,20 @@ impl Evaluator<'_> {
                 Value::Float(format, *bits)
             }
             E::Void => Value::Void,
+            E::FunctionPointer(id) => Value::FunctionPointer(*id),
+            E::Repeat(inner, count) => self.eval_repeat(inner, *count, locals)?,
+            E::Aggregate(fields) => self.eval_aggregate(expression.ty, fields, locals)?,
+            E::Index(base, index, _) => self.eval_index(base, index, locals)?,
             E::Local(id) => locals
                 .get(id)
                 .cloned()
                 .ok_or("comptime cannot read runtime locals")?,
             E::Comptime(inner, _) => self.expression(inner, locals)?,
             E::Not(inner) => Value::Bool(!self.boolean(inner, locals)?),
-            E::Unary(operator, inner) => match self.expression(inner, locals)? {
-                Value::Integer(value) => Value::Integer(match operator.as_str() {
-                    "-" => -value,
-                    "~" => {
-                        if let Type::Integer(integer) = expression.ty
-                            && !integer.signed
-                        {
-                            ((BigInt::from(1) << integer.bits) - 1) ^ value
-                        } else {
-                            !value
-                        }
-                    }
-                    _ => return Err("unsupported comptime unary operation".into()),
-                }),
-                Value::Float(format, bits) if operator == "-" => {
-                    Value::Float(format, bits ^ (1_u64 << (format.bits() - 1)))
-                }
-                _ => return Err("comptime unary operation needs a numeric value".into()),
-            },
-            E::Binary(operator, left, right) => {
-                let operand_type = left.ty;
-                let left = self.expression(left, locals)?;
-                if operator == "&&" && matches!(left, Value::Bool(false)) {
-                    return Ok(Value::Bool(false));
-                }
-                if operator == "||" && matches!(left, Value::Bool(true)) {
-                    return Ok(Value::Bool(true));
-                }
-                let right = self.expression(right, locals)?;
-                self.binary(operator, left, right, operand_type)?
-            }
+            E::Unary(operator, inner) => self.eval_unary(operator, inner, expression.ty, locals)?,
+            E::Binary(operator, left, right) => self.eval_binary(operator, left, right, locals)?,
             E::Variant(tag, inner) if self.program.types.option_parts(expression.ty).is_some() => {
-                if *tag == 0 {
-                    Value::Option(None)
-                } else if *tag == 1
-                    && let Some(inner) = inner
-                    && let E::Aggregate(fields) = &inner.kind
-                    && fields.len() == 1
-                {
-                    Value::Option(Some(Box::new(self.expression(&fields[0].1, locals)?)))
-                } else {
-                    return Err("invalid comptime Option variant".into());
-                }
+                self.eval_variant(*tag, inner, locals)?
             }
             E::ConvertedLiteral(mode, inner, error) => {
                 let value = self.expression(inner, locals)?;
@@ -303,14 +290,7 @@ impl Evaluator<'_> {
                 self.convert(*mode, source, *target, value)?
             }
             E::Numeric(name, args) => self.numeric(name, args, expression.ty, locals)?,
-            E::Assign(place, value) => {
-                let E::Local(id) = place.kind else {
-                    return Err("comptime assignment needs a scalar local".into());
-                };
-                let value = self.expression(value, locals)?;
-                locals.insert(id, value.clone());
-                value
-            }
+            E::Assign(place, value) => self.eval_assign(place, value, locals)?,
             E::Call(id, args) => {
                 if self.depth >= 128 {
                     return Err("comptime call depth limit exceeded (128)".into());
@@ -348,6 +328,240 @@ impl Evaluator<'_> {
             }
         };
         self.range(value, expression.ty)
+    }
+
+    #[inline(never)]
+    fn eval_unary(
+        &mut self,
+        operator: &str,
+        inner: &Expression,
+        ty: Type,
+        locals: &mut BTreeMap<usize, Value>,
+    ) -> Result<Value, String> {
+        match self.expression(inner, locals)? {
+            Value::Integer(value) => Ok(Value::Integer(match operator {
+                "-" => -value,
+                "~" => {
+                    if let Type::Integer(integer) = ty
+                        && !integer.signed
+                    {
+                        ((BigInt::from(1) << integer.bits) - 1) ^ value
+                    } else {
+                        !value
+                    }
+                }
+                _ => return Err("unsupported comptime unary operation".into()),
+            })),
+            Value::Float(format, bits) if operator == "-" => {
+                Ok(Value::Float(format, bits ^ (1_u64 << (format.bits() - 1))))
+            }
+            _ => Err("comptime unary operation needs a numeric value".into()),
+        }
+    }
+
+    #[inline(never)]
+    fn eval_binary(
+        &mut self,
+        operator: &str,
+        left: &Expression,
+        right: &Expression,
+        locals: &mut BTreeMap<usize, Value>,
+    ) -> Result<Value, String> {
+        let operand_type = left.ty;
+        let left = self.expression(left, locals)?;
+        if operator == "&&" && matches!(left, Value::Bool(false)) {
+            return Ok(Value::Bool(false));
+        }
+        if operator == "||" && matches!(left, Value::Bool(true)) {
+            return Ok(Value::Bool(true));
+        }
+        let right = self.expression(right, locals)?;
+        self.binary(operator, left, right, operand_type)
+    }
+
+    #[inline(never)]
+    fn eval_variant(
+        &mut self,
+        tag: usize,
+        inner: &Option<Box<Expression>>,
+        locals: &mut BTreeMap<usize, Value>,
+    ) -> Result<Value, String> {
+        if tag == 0 {
+            Ok(Value::Option(None))
+        } else if tag == 1
+            && let Some(inner) = inner
+            && let E::Aggregate(fields) = &inner.kind
+            && fields.len() == 1
+        {
+            Ok(Value::Option(Some(Box::new(
+                self.expression(&fields[0].1, locals)?,
+            ))))
+        } else {
+            Err("invalid comptime Option variant".into())
+        }
+    }
+
+    #[inline(never)]
+    fn eval_assign(
+        &mut self,
+        place: &Expression,
+        value: &Expression,
+        locals: &mut BTreeMap<usize, Value>,
+    ) -> Result<Value, String> {
+        let value = self.expression(value, locals)?;
+        self.assign_place(place, value.clone(), locals)?;
+        Ok(value)
+    }
+
+    #[inline(never)]
+    fn eval_repeat(
+        &mut self,
+        inner: &Expression,
+        count: usize,
+        locals: &mut BTreeMap<usize, Value>,
+    ) -> Result<Value, String> {
+        if count > 1_000_000 {
+            return Err("comptime repeat exceeds one million elements".into());
+        }
+        self.memory_charge = self
+            .memory_charge
+            .saturating_add((count as u64).saturating_mul(128));
+        if self.memory_charge > self.settings.memory {
+            return Err("comptime memory limit exceeded".into());
+        }
+        let element = self.expression(inner, locals)?;
+        Ok(Value::Array(vec![element; count]))
+    }
+
+    #[inline(never)]
+    fn eval_aggregate(
+        &mut self,
+        ty: Type,
+        fields: &[(usize, Expression)],
+        locals: &mut BTreeMap<usize, Value>,
+    ) -> Result<Value, String> {
+        let Type::Aggregate(key) = ty else {
+            return Err("comptime aggregate requires aggregate type".into());
+        };
+        let crate::aggregate::Shape::Array { length, .. } = self.program.types.get(key) else {
+            return Err(
+                "operation is not eligible for comptime; native calls, memory effects and non-scalar values are unavailable"
+                    .into(),
+            );
+        };
+        self.memory_charge = self
+            .memory_charge
+            .saturating_add((*length as u64).saturating_mul(128));
+        if self.memory_charge > self.settings.memory {
+            return Err("comptime memory limit exceeded".into());
+        }
+        let mut items = Vec::with_capacity(*length);
+        for (expected_index, (index, field)) in fields.iter().enumerate() {
+            if *index != expected_index {
+                return Err("comptime array literal indices must be sequential".into());
+            }
+            items.push(self.expression(field, locals)?);
+        }
+        if items.len() != *length {
+            return Err("comptime array literal length mismatch".into());
+        }
+        Ok(Value::Array(items))
+    }
+
+    #[inline(never)]
+    fn eval_index(
+        &mut self,
+        base: &Expression,
+        index: &Expression,
+        locals: &mut BTreeMap<usize, Value>,
+    ) -> Result<Value, String> {
+        let Value::Array(items) = self.expression(base, locals)? else {
+            return Err("comptime indexing requires an array".into());
+        };
+        let idx = self.array_index(index, items.len(), locals)?;
+        Ok(items[idx].clone())
+    }
+
+    #[inline(never)]
+    fn array_index(
+        &mut self,
+        index: &Expression,
+        length: usize,
+        locals: &mut BTreeMap<usize, Value>,
+    ) -> Result<usize, String> {
+        let Value::Integer(value) = self.expression(index, locals)? else {
+            return Err("comptime array index needs an integer".into());
+        };
+        let Some(idx) = usize::try_from(&value).ok().filter(|idx| *idx < length) else {
+            return Err(format!(
+                "comptime array index {value} out of bounds for length {length}"
+            ));
+        };
+        Ok(idx)
+    }
+
+    #[inline(never)]
+    fn assign_place(
+        &mut self,
+        place: &Expression,
+        value: Value,
+        locals: &mut BTreeMap<usize, Value>,
+    ) -> Result<(), String> {
+        match &place.kind {
+            E::Local(id) => {
+                locals.insert(*id, value);
+                Ok(())
+            }
+            E::Index(base, index, _) => {
+                let mut indices = Vec::new();
+                let mut cursor = base.as_ref();
+                indices.push(index.as_ref());
+                while let E::Index(inner_base, inner_index, _) = &cursor.kind {
+                    indices.push(inner_index.as_ref());
+                    cursor = inner_base.as_ref();
+                }
+                let E::Local(id) = cursor.kind else {
+                    return Err("comptime assignment needs a local or array element".into());
+                };
+                let mut resolved = Vec::with_capacity(indices.len());
+                for idx_expr in indices.into_iter().rev() {
+                    let Value::Integer(n) = self.expression(idx_expr, locals)? else {
+                        return Err("comptime array index needs an integer".into());
+                    };
+                    resolved.push(n);
+                }
+                let mut target = locals
+                    .get_mut(&id)
+                    .ok_or("comptime cannot write runtime locals")?;
+                for n in &resolved[..resolved.len() - 1] {
+                    let Value::Array(items) = target else {
+                        return Err("comptime indexing requires an array".into());
+                    };
+                    let length = items.len();
+                    let idx = usize::try_from(n)
+                        .ok()
+                        .filter(|i| *i < length)
+                        .ok_or_else(|| {
+                            format!("comptime array index {n} out of bounds for length {length}")
+                        })?;
+                    target = &mut items[idx];
+                }
+                let Value::Array(items) = target else {
+                    return Err("comptime indexing requires an array".into());
+                };
+                let length = items.len();
+                let last = &resolved[resolved.len() - 1];
+                let idx = usize::try_from(last)
+                    .ok()
+                    .filter(|i| *i < length)
+                    .ok_or_else(|| {
+                        format!("comptime array index {last} out of bounds for length {length}")
+                    })?;
+                items[idx] = value;
+                Ok(())
+            }
+            _ => Err("comptime assignment needs a local or array element".into()),
+        }
     }
 
     fn range(&self, value: Value, ty: Type) -> Result<Value, String> {
@@ -394,7 +608,7 @@ impl Evaluator<'_> {
                     self.expression(value, locals)?;
                     Flow::Next
                 }
-                S::Return { value, cleanup } => {
+                S::Return { value, cleanup, .. } => {
                     if !cleanup.normal.is_empty() || !cleanup.error.is_empty() {
                         return Err("deferred effects are unavailable in comptime".into());
                     }

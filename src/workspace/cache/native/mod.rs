@@ -103,6 +103,7 @@ where
             kind,
         )?
         .with_cpp_linker(cpp_linker)
+        .with_net(units.iter().any(|unit| unit.net))
         .with_aggressive_inlining(units.iter().any(|unit| unit.specialization || unit.threads));
         let debug_location = if profile.debug_info {
             self.root.to_string_lossy().into_owned()

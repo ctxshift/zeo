@@ -9,6 +9,10 @@ impl Emitter<'_> {
                 String::new()
             }
             E::Interior(op, args) => self.interior_operation(*op, args, expression.ty),
+            E::Sync(op, args) => self.sync_operation(*op, args, expression.ty),
+            E::HostOs(op, args) => self.host_os_operation(*op, args, expression.ty),
+            E::Fmt(op, args) => self.fmt_operation(*op, args, expression.ty),
+            E::Net(op, args) => self.net_operation(*op, args, expression.ty),
             E::Cpu(op, args, _) => self.cpu_operation(*op, args, expression.ty),
             E::TaskCreate(id, args) => self.create_task(*id, args, expression.ty),
             E::Cancellation(op, args) => self.cancellation_operation(*op, args, expression.ty),
@@ -118,6 +122,22 @@ impl Emitter<'_> {
                 }
             }
             E::FunctionPointer(id) => format!("&{}", self.program.functions[*id].symbol),
+            E::CallbackCall { callee, arguments } => {
+                let callee_expr = self.expression(callee);
+                let callee_temp = self.temporary(callee.ty, &callee_expr);
+                let mut values = Vec::new();
+                for argument in arguments {
+                    let value = self.expression(argument);
+                    values.push(self.temporary(argument.ty, &value));
+                }
+                let call = format!("{callee_temp}({})", values.join(", "));
+                if expression.ty == Type::Void {
+                    self.line(&format!("{call};"));
+                    String::new()
+                } else {
+                    self.temporary(expression.ty, &call)
+                }
+            }
             E::Reference(value, _) => self.expression(value),
             E::Try(value, result, cleanup, location) => {
                 let checked = self.expression(value);
@@ -129,7 +149,9 @@ impl Emitter<'_> {
                         .bytes()
                         .map(|byte| format!("\\{byte:03o}"))
                         .collect();
-                    self.line(&format!("fputs(\"{encoded}\", stderr); fflush(stderr);"));
+                    self.line(&format!(
+                        "#if !(defined(__wasm__) && !defined(__wasi__))\nfputs(\"{encoded}\", stderr); fflush(stderr);\n#endif"
+                    ));
                 }
                 let failure = self.storage(*result);
                 self.line(&format!("{failure}.tag = 1;"));
@@ -341,7 +363,7 @@ impl Emitter<'_> {
                     .map(|byte| format!("\\{byte:03o}"))
                     .collect();
                 self.line(&format!(
-                    "if (!{value}) {{ fputs(\"{encoded}\", stderr); fflush(stderr); _Exit(101); }}"
+                    "#if defined(__wasm__) && !defined(__wasi__)\nif (!{value}) {{ __builtin_trap(); }}\n#else\nif (!{value}) {{ fputs(\"{encoded}\", stderr); fflush(stderr); _Exit(101); }}\n#endif"
                 ));
                 String::new()
             }

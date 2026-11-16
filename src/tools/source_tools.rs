@@ -12,6 +12,7 @@ pub(crate) fn run(
     let mut target = None;
     let mut locked = false;
     let mut deny_warnings = false;
+    let mut single_threaded = false;
     let mut package_cache = None;
     let mut index = 0;
     while index < args.len() {
@@ -28,6 +29,8 @@ pub(crate) fn run(
             package_cache = Some(PathBuf::from(&args[index]));
         } else if args[index] == "--locked" {
             locked = true;
+        } else if args[index] == "--single-threaded" {
+            single_threaded = true;
         } else if args[index] == "--deny-warnings" && command == "lint" {
             deny_warnings = true;
         } else if args[index] == "--diagnostic-format=json"
@@ -76,6 +79,10 @@ pub(crate) fn run(
             let mut project = project::Project::target(&graph, &selected.root_module)?;
             project.kind = selected.kind;
             project.settings.select_target(selected, false, false)?;
+            if single_threaded {
+                project.settings.single_threaded = true;
+                project.settings.atomic32 = false;
+            }
             project.settings.wit_identity = preparation.as_ref().map(|p| p.identity.clone());
             if !has_named_tests_without_main(&project) {
                 let program = check::check(&project)?;
@@ -88,6 +95,10 @@ pub(crate) fn run(
             test_project
                 .settings
                 .select_target(selected, false, false)?;
+            if single_threaded {
+                test_project.settings.single_threaded = true;
+                test_project.settings.atomic32 = false;
+            }
             test_project.settings.wit_identity = project.settings.wit_identity.clone();
             check_named_tests(&test_project)?;
             if command == "lint" {
@@ -98,7 +109,11 @@ pub(crate) fn run(
         if locked || target.is_some() {
             return Err("--locked and --target require a TOML manifest".into());
         }
-        let project = project::Project::load(source)?;
+        let mut project = project::Project::load(source)?;
+        if single_threaded {
+            project.settings.single_threaded = true;
+            project.settings.atomic32 = false;
+        }
         if !has_named_tests_without_main(&project) {
             check::check(&project)?;
         }

@@ -55,6 +55,11 @@ impl Checker<'_> {
             return self.expression_inner(&call, expected);
         }
         if matches!(value.kind, E::Name)
+            && let Some(expr) = self.poll_constant(&value.token)?
+        {
+            return Ok(expr);
+        }
+        if matches!(value.kind, E::Name)
             && self
                 .lookup(&Token {
                     text: value.token.text.split('.').next().unwrap().into(),
@@ -74,6 +79,36 @@ impl Checker<'_> {
             return Ok(Expression {
                 ty,
                 kind: ExpressionKind::Variant(tag, None),
+            });
+        }
+        if matches!(value.kind, E::Name)
+            && let Some(expected_ty) = expected
+            && let Type::Aggregate(key) = expected_ty
+            && matches!(
+                self.types.get(key),
+                crate::aggregate::Shape::Callback { .. }
+            )
+            && self
+                .lookup(&Token {
+                    text: value.token.text.split('.').next().unwrap().into(),
+                    ..value.token.clone()
+                })
+                .is_none()
+            && let Some(signature) = self.signatures.get(&value.token.text).cloned()
+        {
+            if signature.task.is_some() {
+                return Err(Diagnostic::new(
+                    offset,
+                    "async functions cannot be used as C callbacks",
+                ));
+            }
+            let cb_ty =
+                self.types
+                    .callback(signature.parameters, signature.result, &value.token)?;
+            self.require(cb_ty, expected_ty, value.span())?;
+            return Ok(Expression {
+                ty: cb_ty,
+                kind: ExpressionKind::FunctionPointer(signature.id),
             });
         }
         if Self::is_place(value) {

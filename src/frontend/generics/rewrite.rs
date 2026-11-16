@@ -199,6 +199,9 @@ impl Expansion {
                         self.expression(file, value, env)?;
                     }
                 }
+                S::TailReturn(_, value) => {
+                    self.expression(file, value, env)?;
+                }
                 S::If(condition, yes, no) => {
                     self.expression(file, condition, env)?;
                     self.statements(file, yes, env)?;
@@ -331,8 +334,24 @@ impl Expansion {
                     ));
                 }
                 self.expression(file, callee, env)?;
-                for argument in arguments {
-                    self.expression(file, argument, env)?;
+                let allow_type_arg = matches!(callee.kind, E::Name)
+                    && matches!(
+                        callee.token.text.as_str(),
+                        "std.mem.raw_to_callback" | "mem.raw_to_callback"
+                    );
+                for (index, argument) in arguments.iter_mut().enumerate() {
+                    if index == 0
+                        && allow_type_arg
+                        && let E::Specialize(_, params) = &mut argument.kind
+                    {
+                        for param in params {
+                            if let crate::syntax::GenericArgument::Type(ty) = param {
+                                self.rewrite_ty(file, ty, env)?;
+                            }
+                        }
+                    } else {
+                        self.expression(file, argument, env)?;
+                    }
                 }
             }
             E::Specialize(..) => {

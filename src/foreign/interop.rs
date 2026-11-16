@@ -27,7 +27,9 @@ impl Types {
             return false;
         };
         match self.get(key) {
-            Shape::Memory(crate::memory::Kind::RawPointer) | Shape::Callback { .. } => true,
+            Shape::Memory(crate::memory::Kind::RawPointer)
+            | Shape::RawPtr(_)
+            | Shape::Callback { .. } => true,
             Shape::Record {
                 fields,
                 resource: false,

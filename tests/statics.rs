@@ -233,3 +233,215 @@ fn lends_static_origins_through_named_lifetimes_and_async_workers() {
         fn main() -> i32 { var storage = std.task.storage(launch); const running = std.task.start(&mut storage, launch()); return std.task.run(move running); }
     "#);
 }
+
+#[test]
+fn static_callback_dispatch_tables_and_tail_return_compile_and_run() {
+    let workspace = Workspace::new("zeo-static");
+    let source = r#"
+        use std;
+        fn op_add(x: i32) -> i32 { return x + 10; }
+        export C fn op_mul(x: i32) -> i32 { return x * 2; }
+        fn op_nop(x: i32) -> i32 { return x; }
+
+        static DISPATCH: [Callback<i32, i32>; 2] = [op_add, std.ffi.callback(op_mul)];
+        static BIG_TABLE: [Callback<i32, i32>; 256] = [op_nop; 256];
+
+        fn step(op: usize, x: i32) -> i32 {
+            tail return DISPATCH[op](x);
+        }
+
+        fn finish(x: i32) -> i32 {
+            tail return op_add(x);
+        }
+
+        fn nop_void() -> void { return; }
+        fn tail_void() -> void { tail return nop_void(); }
+
+        fn main() -> i32 {
+            const tail: usize = 1;
+            tail_void();
+            const local_table: [Callback<i32, i32>; 2] = [op_add, op_nop];
+            const a = step(0, 5);
+            const b = step(tail, a);
+            const c = BIG_TABLE[255](b);
+            const d = local_table[1](c);
+            return finish(d) + 2;
+        }
+    "#;
+    workspace.run(source);
+    let output = workspace.command(source, false);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let c = std::fs::read_to_string(workspace.0.join("out.c")).unwrap();
+    assert!(!c.contains("constructor"), "{c}");
+    assert!(c.contains("__has_attribute(musttail)"), "{c}");
+    assert!(c.contains("__attribute__((musttail))"), "{c}");
+    assert!(c.contains("ZEO_MUSTTAIL return"), "{c}");
+}
+
+#[test]
+fn tail_return_and_callback_tables_reject_invalid_uses() {
+    let cases = [
+        (
+            "fn f() -> i32 { tail return 42; } fn main() -> i32 { return f(); }",
+            "tail return requires a direct or callback function call",
+        ),
+        (
+            "fn f() -> i32 { tail return; } fn main() -> i32 { return f(); }",
+            "tail return requires a call expression",
+        ),
+        (
+            "fn g() -> i64 { return 1; } fn f() -> i32 { tail return g(); } fn main() -> i32 { return f(); }",
+            "expected i32, found i64",
+        ),
+        (
+            "fn g() -> i32 { return 42; } async fn f() -> i32 { tail return g(); } fn main() -> i32 { return 0; }",
+            "tail return is not supported in async functions",
+        ),
+        (
+            "fn g() -> i32 { return 42; } fn cleanup() -> void { return; } fn f() -> i32 { defer cleanup(); tail return g(); } fn main() -> i32 { return f(); }",
+            "tail return cannot be used with deferred cleanup",
+        ),
+        (
+            "fn bad(x: i64) -> i32 { return 0; } static T: [Callback<i32, i32>; 1] = [bad]; fn main() -> i32 { return 0; }",
+            "expected C callback",
+        ),
+    ];
+    let workspace = Workspace::new("zeo-static");
+    for (source, expected) in cases {
+        let output = workspace.command(source, false);
+        assert!(!output.status.success(), "accepted: {source}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expected), "{source}: {stderr}");
+    }
+}
+
+#[test]
+fn comptime_eval_builds_static_and_local_callback_dispatch_tables() {
+    let workspace = Workspace::new("zeo-static");
+    let source = r#"
+        use std;
+        fn op_nop(x: i32) -> i32 { return x; }
+        fn op_add10(x: i32) -> i32 { return x + 10; }
+        export C fn op_mul2(x: i32) -> i32 { return x * 2; }
+        fn op_sub3(x: i32) -> i32 { return x - 3; }
+
+        fn build_table() -> [Callback<i32, i32>; 256] {
+            var table: [Callback<i32, i32>; 256] = [op_nop; 256];
+            var i: usize = 0;
+            while i < 256 {
+                if i == 1 {
+                    table[i] = op_add10;
+                } else if i == 2 {
+                    table[i] = std.ffi.callback(op_mul2);
+                } else if i == 255 {
+                    table[i] = op_sub3;
+                }
+                i = i + 1;
+            }
+            table[3] = table[1];
+            return table;
+        }
+
+        static DISPATCH: [Callback<i32, i32>; 256] = std.comptime.eval(build_table());
+
+        fn dispatch(op: usize, x: i32) -> i32 {
+            tail return DISPATCH[op](x);
+        }
+
+        fn main() -> i32 {
+            const local_const: [Callback<i32, i32>; 256] = std.comptime.eval(build_table());
+            var local_var: [Callback<i32, i32>; 256] = std.comptime.eval(build_table());
+            local_var[4] = op_add10;
+            const a = dispatch(1, 5);
+            const b = dispatch(2, a);
+            const c = local_const[3](b);
+            const d = local_var[255](c);
+            return local_var[4](d) - 5;
+        }
+    "#;
+    workspace.run(source);
+    let output = workspace.command(source, false);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let c = std::fs::read_to_string(workspace.0.join("out.c")).unwrap();
+    assert!(!c.contains("constructor"), "{c}");
+    assert!(!c.contains("atexit("), "{c}");
+}
+
+#[test]
+fn comptime_eval_builds_scalar_lookup_tables() {
+    let workspace = Workspace::new("zeo-static");
+    let source = r#"
+        fn build_squares() -> [i32; 16] {
+            var table: [i32; 16] = [0; 16];
+            var i: usize = 0;
+            while i < 16 {
+                const n: i32 = std.num.assert_exact(i32, i);
+                table[i] = n * n;
+                i = i + 1;
+            }
+            return table;
+        }
+
+        fn build_prefix() -> [u8; 6] {
+            var lut: [u8; 6] = [1; 6];
+            var i: usize = 1;
+            while i < 6 {
+                lut[i] = lut[i - 1] + std.num.assert_exact(u8, i);
+                i = i + 1;
+            }
+            return lut;
+        }
+
+        fn build_flags() -> [bool; 4] {
+            var flags: [bool; 4] = [false; 4];
+            flags[2] = true;
+            return flags;
+        }
+
+        static SQUARES: [i32; 16] = std.comptime.eval(build_squares());
+
+        fn main() -> i32 {
+            const prefix: [u8; 6] = std.comptime.eval(build_prefix());
+            var flags: [bool; 4] = std.comptime.eval(build_flags());
+            const literal: [u64; 3] = std.comptime.eval([1, 2, 3]);
+            if !flags[2] || flags[0] || literal[2] != 3 {
+                return 1;
+            }
+            return SQUARES[5] + std.num.assert_exact(i32, prefix[5]) + 1;
+        }
+    "#;
+    workspace.run(source);
+}
+
+#[test]
+fn comptime_eval_rejects_out_of_bounds_array_access() {
+    let cases = [
+        (
+            "fn bad() -> [i32; 4] { var t: [i32; 4] = [0; 4]; t[4] = 1; return t; } static T: [i32; 4] = std.comptime.eval(bad()); fn main() -> i32 { return T[0]; }",
+            "out of bounds",
+        ),
+        (
+            "fn bad() -> i32 { var t: [i32; 4] = [1; 4]; return t[4]; } fn main() -> i32 { return std.comptime.eval(bad()); }",
+            "out of bounds",
+        ),
+        (
+            "fn bad() -> [i32; 4] { var t: [i32; 4] = [0; 4]; var i: usize = 0; while i <= 4 { t[i] = 1; i = i + 1; } return t; } fn main() -> i32 { const t: [i32; 4] = std.comptime.eval(bad()); return t[0]; }",
+            "out of bounds",
+        ),
+    ];
+    let workspace = Workspace::new("zeo-static");
+    for (source, expected) in cases {
+        let output = workspace.command(source, false);
+        assert!(!output.status.success(), "accepted: {source}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expected), "{source}: {stderr}");
+    }
+}

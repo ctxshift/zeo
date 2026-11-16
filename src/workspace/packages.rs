@@ -89,7 +89,7 @@ impl Graph {
     }
 
     pub fn native_assets(&self, platform: crate::config::Platform) -> Result<Vec<PathBuf>, String> {
-        if platform == crate::config::Platform::Wasm32Wasip3 {
+        if platform.is_wasm() {
             return Ok(Vec::new());
         }
         let mut inputs = Vec::new();
@@ -154,12 +154,12 @@ impl Graph {
     ) -> Result<Vec<NativeSource>, String> {
         let mut sources = Vec::new();
         for package in self.packages.values() {
-            let selected = if platform == crate::config::Platform::Wasm32Wasip3 {
+            let selected = if platform.is_wasm() {
                 &package.manifest.wasi_sources
             } else {
                 &package.manifest.native_sources
             };
-            if platform == crate::config::Platform::Wasm32Wasip3
+            if platform.is_wasm()
                 && selected.is_empty()
                 && (!package.manifest.native_sources.is_empty()
                     || !package.manifest.native_assets.is_empty()
@@ -170,8 +170,9 @@ impl Graph {
                         .is_some_and(|cpp| !cpp.sources.is_empty()))
             {
                 return Err(format!(
-                    "package '{}' has host native code but no wasi-sources backend for wasm32-wasip3",
-                    package.manifest.package.name
+                    "package '{}' has host native code but no wasi-sources backend for {}",
+                    package.manifest.package.name,
+                    platform.as_str()
                 ));
             }
             if selected.is_empty() && package.manifest.common_sources.is_empty() {

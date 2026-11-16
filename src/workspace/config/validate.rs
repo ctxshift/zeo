@@ -199,19 +199,34 @@ impl Manifest {
                     validate_component_world(world)
                         .map_err(|error| format!("component target '{name}': {error}"))?;
                 }
-                (ArtifactKind::Component, Platform::Host, _) => {
+                (ArtifactKind::Component, Platform::Wasm32Wasip3, None) => {
+                    return Err(format!("component target '{name}' requires a WIT world"));
+                }
+                (ArtifactKind::Component, _, _) => {
                     return Err(format!(
                         "component target '{name}' requires platform = 'wasm32-wasip3'"
                     ));
-                }
-                (ArtifactKind::Component, _, None) => {
-                    return Err(format!("component target '{name}' requires a WIT world"));
                 }
                 (_, Platform::Wasm32Wasip3, _) => {
                     return Err(format!(
                         "target '{name}' must use kind = 'component' for wasm32-wasip3"
                     ));
                 }
+                (_, Platform::Wasm32Freestanding | Platform::Wasm64Freestanding, Some(_)) => {
+                    return Err(format!(
+                        "freestanding wasm target '{name}' cannot select a WIT world"
+                    ));
+                }
+                (
+                    ArtifactKind::StaticLibrary,
+                    Platform::Wasm32Freestanding | Platform::Wasm64Freestanding,
+                    None,
+                ) => {
+                    return Err(format!(
+                        "freestanding wasm target '{name}' must use kind = 'executable' or 'shared-library'"
+                    ));
+                }
+                (_, Platform::Wasm32Freestanding | Platform::Wasm64Freestanding, None) => {}
                 (_, Platform::Host, Some(_)) => {
                     return Err(format!("host target '{name}' cannot select a WIT world"));
                 }

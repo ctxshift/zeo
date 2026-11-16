@@ -168,6 +168,7 @@ impl Checker<'_> {
                             mutable: false,
                             ..
                         })
+                        | Op::Map(crate::memory::objects::MapOperation::Get { mutable: false, .. })
                 ),
             ))
         } else {

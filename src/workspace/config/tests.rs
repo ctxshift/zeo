@@ -145,3 +145,69 @@ fn checks_exact_minimum_compiler_versions() {
     );
     drop(cleanup);
 }
+
+#[test]
+fn freestanding_wasm_targets_configure_pointer_bits_and_reject_wit_worlds() {
+    assert_eq!(
+        Platform::parse("wasm32-freestanding").unwrap(),
+        Platform::Wasm32Freestanding
+    );
+    assert_eq!(
+        Platform::parse("wasm64-freestanding").unwrap(),
+        Platform::Wasm64Freestanding
+    );
+    let base = "manifest-version = 1\n[package]\nname = 'example'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.core]\nroot-module = 'core'\n";
+    let wasm32: Manifest = toml::from_str(&format!(
+        "{base}kind = 'shared-library'\nplatform = 'wasm32-freestanding'\n"
+    ))
+    .unwrap();
+    wasm32.validate().unwrap();
+    let target32 = wasm32.target(Some("core")).unwrap();
+    assert_eq!(target32.effective_platform(), Platform::Wasm32Freestanding);
+    let mut settings32 = crate::comptime::config::Settings::default();
+    settings32.select_target(target32, false, false).unwrap();
+    assert_eq!(settings32.pointer_bits, 32);
+    assert!(!settings32.atomic32);
+    assert!(settings32.select_target(target32, true, false).is_ok());
+
+    let wasm64: Manifest = toml::from_str(&format!(
+        "{base}kind = 'executable'\nplatform = 'wasm64-freestanding'\n"
+    ))
+    .unwrap();
+    wasm64.validate().unwrap();
+    let target64 = wasm64.target(Some("core")).unwrap();
+    assert_eq!(target64.effective_platform(), Platform::Wasm64Freestanding);
+    let mut settings64 = crate::comptime::config::Settings::default();
+    settings64.select_target(target64, false, false).unwrap();
+    assert_eq!(settings64.pointer_bits, 64);
+    assert!(!settings64.atomic32);
+
+    assert_eq!(
+        default_output(
+            Path::new("package.toml"),
+            "core",
+            ArtifactKind::SharedLibrary,
+            Platform::Wasm32Freestanding,
+        ),
+        PathBuf::from("build/core.wasm")
+    );
+
+    for (extra, expected) in [
+        (
+            "kind = 'shared-library'\nplatform = 'wasm32-freestanding'\nworld = 'wasi:cli/command@0.3.0'\n",
+            "cannot select a WIT world",
+        ),
+        (
+            "kind = 'static-library'\nplatform = 'wasm32-freestanding'\n",
+            "must use kind = 'executable' or 'shared-library'",
+        ),
+        (
+            "kind = 'component'\nplatform = 'wasm32-freestanding'\n",
+            "requires platform = 'wasm32-wasip3'",
+        ),
+    ] {
+        let invalid: Manifest = toml::from_str(&format!("{base}{extra}")).unwrap();
+        let error = invalid.validate().unwrap_err();
+        assert!(error.contains(expected), "{error}");
+    }
+}
