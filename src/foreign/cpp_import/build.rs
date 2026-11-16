@@ -1,4 +1,5 @@
 use super::Binding;
+#[cfg(windows)]
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

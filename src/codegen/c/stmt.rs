@@ -420,14 +420,17 @@ impl Emitter<'_> {
         let has_default = case_values.iter().any(|v| v.is_none());
         self.line("#if defined(__GNUC__) || defined(__clang__)");
         self.line(&format!(
-            "static void *zeo_jt_{table_id}[] = {{ {} }};",
+            "__extension__ static void *zeo_jt_{table_id}[] = {{ {} }};",
             entries.join(", ")
         ));
         self.line(&format!("uint64_t zeo_idx_{table_id} = {idx_expr};"));
         self.line(&format!(
             "if (zeo_idx_{table_id} >= {table_len}ULL) goto {default_label};"
         ));
+        self.line("#pragma GCC diagnostic push");
+        self.line("#pragma GCC diagnostic ignored \"-Wpedantic\"");
         self.line(&format!("goto *zeo_jt_{table_id}[zeo_idx_{table_id}];"));
+        self.line("#pragma GCC diagnostic pop");
         self.line("#else");
         self.line(&format!("switch ({key}) {{"));
         self.line("#endif");

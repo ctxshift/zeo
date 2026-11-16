@@ -31,6 +31,11 @@ description = "Run Rust and end-to-end tests with the native toolchain configure
 run = "cargo test --locked"
 run_windows = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/with-msvc.ps1 cargo test --locked"
 
+[tasks."test:linux"]
+description = "Run Rust and end-to-end tests in Linux (WSL2 Ubuntu from Windows)"
+run = "cargo test --locked"
+run_windows = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-linux-wsl.ps1"
+
 [tasks."build:release"]
 description = "Build the release Zeo compiler"
 run = "cargo build --release --locked"
