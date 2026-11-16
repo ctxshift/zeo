@@ -288,35 +288,302 @@ fn exec_ext_call(vm: RawPtr<VmState>, arity: i64, imp_idx: i64) -> Option<usize>
     }
 }
 
+struct FastInstr {
+    op: u8,
+    a: u8,
+    b: u8,
+    _pad: u8,
+    c: u32,
+    imm: i64,
+}
+
+fn fast_target(vm: RawPtr<VmState>, label_val: i64) -> u32 {
+    match resolve_label(vm, label_val) {
+        Option.Some(pc) => {
+            return std.num.truncate(u32, pc);
+        }
+        Option.None => {
+            return 4294967295;
+        }
+    }
+}
+
+fn fast_bif_kind(vm: RawPtr<VmState>, imp_idx_val: i64) -> u8 {
+    if imp_idx_val < 0 {
+        return 0;
+    }
+    unsafe {
+        const idx: usize = std.num.truncate(usize, imp_idx_val);
+        if idx >= (*vm).import_len {
+            return 0;
+        }
+        const imp = (*vm).imports[idx];
+        if imp.func_atom == (*vm).atom_add {
+            return 1;
+        }
+        if imp.func_atom == (*vm).atom_sub {
+            return 2;
+        }
+        if imp.func_atom == (*vm).atom_mul {
+            return 3;
+        }
+        return 0;
+    }
+}
+
+fn compile_fast_instrs(vm: RawPtr<VmState>, out: RawPtr<FastInstr>, count: usize) -> void {
+    unsafe {
+        var i: usize = 0;
+        while i < count {
+            const ins = (*vm).instrs[i];
+            var fi = new FastInstr {
+                op: ins.opcode,
+                a: 0,
+                b: 0,
+                _pad: 0,
+                c: 0,
+                imm: 0,
+            };
+            if ins.opcode == 4 {
+                const t = fast_target(vm, ins.op1.value);
+                if t != 4294967295 {
+                    fi.op = 210;
+                    fi.c = t;
+                }
+            } else if ins.opcode == 5 {
+                const t = fast_target(vm, ins.op1.value);
+                if t != 4294967295 && ins.op2.value >= 0 && ins.op2.value < 256 {
+                    fi.op = 211;
+                    fi.a = std.num.truncate(u8, ins.op2.value);
+                    fi.c = t;
+                }
+            } else if ins.opcode == 6 {
+                const t = fast_target(vm, ins.op1.value);
+                if t != 4294967295 {
+                    fi.op = 212;
+                    fi.c = t;
+                }
+            } else if ins.opcode == 12 {
+                if ins.op0.value >= 0 && ins.op0.value < 256 {
+                    fi.op = 213;
+                    fi.a = std.num.truncate(u8, ins.op0.value);
+                }
+            } else if ins.opcode == 18 {
+                if ins.op0.value >= 0 && ins.op0.value < 256 {
+                    fi.op = 214;
+                    fi.a = std.num.truncate(u8, ins.op0.value);
+                }
+            } else if ins.opcode == 39 {
+                const t = fast_target(vm, ins.op0.value);
+                if t != 4294967295 && ins.op1.tag == OP_X_REG && ins.op1.value >= 0 && ins.op1.value < 256 && ins.op2.tag == OP_I_INT {
+                    fi.op = 200;
+                    fi.a = std.num.truncate(u8, ins.op1.value);
+                    fi.c = t;
+                    fi.imm = ins.op2.value;
+                }
+            } else if ins.opcode == 61 {
+                const t = fast_target(vm, ins.op0.value);
+                if t != 4294967295 {
+                    fi.op = 212;
+                    fi.c = t;
+                }
+            } else if ins.opcode == 64 {
+                if ins.op0.tag == OP_X_REG && ins.op1.tag == OP_X_REG && ins.op0.value >= 0 && ins.op0.value < 256 && ins.op1.value >= 0 && ins.op1.value < 256 {
+                    fi.op = 206;
+                    fi.a = std.num.truncate(u8, ins.op0.value);
+                    fi.b = std.num.truncate(u8, ins.op1.value);
+                } else if ins.op0.tag == OP_X_REG && ins.op1.tag == OP_Y_REG && ins.op0.value >= 0 && ins.op0.value < 256 && ins.op1.value >= 0 && ins.op1.value < 256 {
+                    fi.op = 207;
+                    fi.a = std.num.truncate(u8, ins.op0.value);
+                    fi.b = std.num.truncate(u8, ins.op1.value);
+                } else if ins.op0.tag == OP_Y_REG && ins.op1.tag == OP_X_REG && ins.op0.value >= 0 && ins.op0.value < 256 && ins.op1.value >= 0 && ins.op1.value < 256 {
+                    fi.op = 208;
+                    fi.a = std.num.truncate(u8, ins.op0.value);
+                    fi.b = std.num.truncate(u8, ins.op1.value);
+                } else if ins.op0.tag == OP_I_INT && ins.op1.tag == OP_X_REG && ins.op1.value >= 0 && ins.op1.value < 256 {
+                    fi.op = 209;
+                    fi.a = std.num.truncate(u8, ins.op1.value);
+                    fi.imm = std.num.truncate(i64, make_small_int(ins.op0.value));
+                }
+            } else if ins.opcode == 125 {
+                const bk = fast_bif_kind(vm, ins.op2.value);
+                if bk == 2 && ins.op3.tag == OP_X_REG && ins.op4.tag == OP_I_INT && ins.op5.tag == OP_X_REG && ins.op3.value >= 0 && ins.op3.value < 256 && ins.op5.value >= 0 && ins.op5.value < 256 {
+                    fi.op = 201;
+                    fi.a = std.num.truncate(u8, ins.op3.value);
+                    fi.b = std.num.truncate(u8, ins.op5.value);
+                    fi.imm = ins.op4.value;
+                } else if bk == 1 && ins.op3.tag == OP_X_REG && ins.op4.tag == OP_Y_REG && ins.op5.tag == OP_X_REG && ins.op3.value >= 0 && ins.op3.value < 256 && ins.op4.value >= 0 && ins.op4.value < 256 && ins.op5.value >= 0 && ins.op5.value < 256 {
+                    fi.op = 203;
+                    fi.a = std.num.truncate(u8, ins.op3.value);
+                    fi.b = std.num.truncate(u8, ins.op4.value);
+                    fi.c = std.num.truncate(u32, ins.op5.value);
+                } else if bk == 1 && ins.op3.tag == OP_Y_REG && ins.op4.tag == OP_X_REG && ins.op5.tag == OP_X_REG && ins.op3.value >= 0 && ins.op3.value < 256 && ins.op4.value >= 0 && ins.op4.value < 256 && ins.op5.value >= 0 && ins.op5.value < 256 {
+                    fi.op = 204;
+                    fi.a = std.num.truncate(u8, ins.op3.value);
+                    fi.b = std.num.truncate(u8, ins.op4.value);
+                    fi.c = std.num.truncate(u32, ins.op5.value);
+                } else if bk == 1 && ins.op3.tag == OP_X_REG && ins.op4.tag == OP_X_REG && ins.op5.tag == OP_X_REG && ins.op3.value >= 0 && ins.op3.value < 256 && ins.op4.value >= 0 && ins.op4.value < 256 && ins.op5.value >= 0 && ins.op5.value < 256 {
+                    fi.op = 205;
+                    fi.a = std.num.truncate(u8, ins.op3.value);
+                    fi.b = std.num.truncate(u8, ins.op4.value);
+                    fi.c = std.num.truncate(u32, ins.op5.value);
+                }
+            }
+            out[i] = fi;
+            i = i + 1;
+        }
+    }
+}
+
 pub fn run(vm: RawPtr<VmState>) -> i32 {
     unsafe {
+        if (*vm).halted != 0 {
+            return (*vm).err;
+        }
+        const count = (*vm).instr_len;
+        var heap = std.mem.heap();
+        defer std.mem.end(move heap);
+        var fast_buf = std.mem.allocate_heap_or_panic(&heap, count * 16 + 16, 0);
+        defer std.mem.release(move fast_buf);
+        const fast_ptr = std.mem.raw_ptr_from_raw(FastInstr, std.mem.raw(&mut fast_buf));
+        compile_fast_instrs(vm, fast_ptr, count);
+
+        const xregs = (*vm).xregs;
+        const stack = (*vm).stack;
+        const cp_stack = (*vm).cp_stack;
+        var pc = (*vm).pc;
+        var sp = (*vm).sp;
+        var cp_sp = (*vm).cp_sp;
+
         'vm_loop: while true {
-            if (*vm).halted != 0 {
-                return (*vm).err;
-            }
-            if (*vm).pc >= (*vm).instr_len {
+            if pc >= count {
+                (*vm).pc = pc;
+                (*vm).sp = sp;
+                (*vm).cp_sp = cp_sp;
                 return fail_halt(vm, -2);
             }
-            (*vm).steps = (*vm).steps + 1;
-            const instr = (*vm).instrs[(*vm).pc];
-            dispatch match instr.opcode {
+            const fi = fast_ptr[pc];
+            dispatch match fi.op {
+                200 => {
+                    const a = xregs[std.num.truncate(usize, fi.a)];
+                    if is_small_int(a) && as_small_int(a) < fi.imm {
+                        pc = pc + 1;
+                    } else {
+                        pc = std.num.truncate(usize, fi.c);
+                    }
+                }
+                201 => {
+                    const a = xregs[std.num.truncate(usize, fi.a)];
+                    if !is_small_int(a) {
+                        (*vm).pc = pc;
+                        (*vm).sp = sp;
+                        (*vm).cp_sp = cp_sp;
+                        return fail_halt(vm, -4);
+                    }
+                    xregs[std.num.truncate(usize, fi.b)] = make_small_int(as_small_int(a) - fi.imm);
+                    pc = pc + 1;
+                }
+                203 => {
+                    const a = xregs[std.num.truncate(usize, fi.a)];
+                    const b = stack[sp - 1 - std.num.truncate(usize, fi.b)];
+                    if !is_small_int(a) || !is_small_int(b) {
+                        (*vm).pc = pc;
+                        (*vm).sp = sp;
+                        (*vm).cp_sp = cp_sp;
+                        return fail_halt(vm, -4);
+                    }
+                    xregs[std.num.truncate(usize, fi.c)] = make_small_int(as_small_int(a) + as_small_int(b));
+                    pc = pc + 1;
+                }
+                204 => {
+                    const a = stack[sp - 1 - std.num.truncate(usize, fi.a)];
+                    const b = xregs[std.num.truncate(usize, fi.b)];
+                    if !is_small_int(a) || !is_small_int(b) {
+                        (*vm).pc = pc;
+                        (*vm).sp = sp;
+                        (*vm).cp_sp = cp_sp;
+                        return fail_halt(vm, -4);
+                    }
+                    xregs[std.num.truncate(usize, fi.c)] = make_small_int(as_small_int(a) + as_small_int(b));
+                    pc = pc + 1;
+                }
+                205 => {
+                    const a = xregs[std.num.truncate(usize, fi.a)];
+                    const b = xregs[std.num.truncate(usize, fi.b)];
+                    if !is_small_int(a) || !is_small_int(b) {
+                        (*vm).pc = pc;
+                        (*vm).sp = sp;
+                        (*vm).cp_sp = cp_sp;
+                        return fail_halt(vm, -4);
+                    }
+                    xregs[std.num.truncate(usize, fi.c)] = make_small_int(as_small_int(a) + as_small_int(b));
+                    pc = pc + 1;
+                }
+                206 => {
+                    xregs[std.num.truncate(usize, fi.b)] = xregs[std.num.truncate(usize, fi.a)];
+                    pc = pc + 1;
+                }
+                207 => {
+                    stack[sp - 1 - std.num.truncate(usize, fi.b)] = xregs[std.num.truncate(usize, fi.a)];
+                    pc = pc + 1;
+                }
+                208 => {
+                    xregs[std.num.truncate(usize, fi.b)] = stack[sp - 1 - std.num.truncate(usize, fi.a)];
+                    pc = pc + 1;
+                }
+                209 => {
+                    xregs[std.num.truncate(usize, fi.a)] = std.num.truncate(usize, fi.imm);
+                    pc = pc + 1;
+                }
+                210 => {
+                    cp_stack[cp_sp] = pc + 1;
+                    cp_sp = cp_sp + 1;
+                    pc = std.num.truncate(usize, fi.c);
+                }
+                211 => {
+                    const dealloc: usize = std.num.truncate(usize, fi.a);
+                    if dealloc > sp {
+                        return fail_halt(vm, -6);
+                    }
+                    sp = sp - dealloc;
+                    pc = std.num.truncate(usize, fi.c);
+                }
+                212 => {
+                    pc = std.num.truncate(usize, fi.c);
+                }
+                213 => {
+                    sp = sp + std.num.truncate(usize, fi.a);
+                    pc = pc + 1;
+                }
+                214 => {
+                    const n: usize = std.num.truncate(usize, fi.a);
+                    if n > sp {
+                        return fail_halt(vm, -6);
+                    }
+                    sp = sp - n;
+                    pc = pc + 1;
+                }
                 1 => {
-                    (*vm).pc = (*vm).pc + 1;
+                    pc = pc + 1;
                 }
                 2 => {
                     return fail_halt(vm, -3);
                 }
                 3 => {
+                    (*vm).pc = pc;
+                    (*vm).sp = sp;
+                    (*vm).cp_sp = cp_sp;
                     (*vm).halted = 1;
                     (*vm).err = 0;
                     break 'vm_loop;
                 }
                 4 => {
+                    const instr = (*vm).instrs[pc];
                     match resolve_label(vm, instr.op1.value) {
                         Option.Some(target) => {
-                            (*vm).cp_stack[(*vm).cp_sp] = (*vm).pc + 1;
-                            (*vm).cp_sp = (*vm).cp_sp + 1;
-                            (*vm).pc = target;
+                            cp_stack[cp_sp] = pc + 1;
+                            cp_sp = cp_sp + 1;
+                            pc = target;
                         }
                         Option.None => {
                             return fail_halt(vm, -5);
@@ -324,14 +591,15 @@ pub fn run(vm: RawPtr<VmState>) -> i32 {
                     }
                 }
                 5 => {
+                    const instr = (*vm).instrs[pc];
                     const dealloc: usize = std.num.truncate(usize, instr.op2.value);
-                    if dealloc > (*vm).sp {
+                    if dealloc > sp {
                         return fail_halt(vm, -6);
                     }
-                    (*vm).sp = (*vm).sp - dealloc;
+                    sp = sp - dealloc;
                     match resolve_label(vm, instr.op1.value) {
                         Option.Some(target) => {
-                            (*vm).pc = target;
+                            pc = target;
                         }
                         Option.None => {
                             return fail_halt(vm, -5);
@@ -339,9 +607,10 @@ pub fn run(vm: RawPtr<VmState>) -> i32 {
                     }
                 }
                 6 => {
+                    const instr = (*vm).instrs[pc];
                     match resolve_label(vm, instr.op1.value) {
                         Option.Some(target) => {
-                            (*vm).pc = target;
+                            pc = target;
                         }
                         Option.None => {
                             return fail_halt(vm, -5);
@@ -349,10 +618,11 @@ pub fn run(vm: RawPtr<VmState>) -> i32 {
                     }
                 }
                 7 => {
+                    const instr = (*vm).instrs[pc];
                     match exec_ext_call(vm, instr.op0.value, instr.op1.value) {
                         Option.Some(res) => {
-                            (*vm).xregs[0] = res;
-                            (*vm).pc = (*vm).pc + 1;
+                            xregs[0] = res;
+                            pc = pc + 1;
                         }
                         Option.None => {
                             return fail_halt(vm, -4);
@@ -360,22 +630,26 @@ pub fn run(vm: RawPtr<VmState>) -> i32 {
                     }
                 }
                 8 => {
+                    const instr = (*vm).instrs[pc];
                     const dealloc: usize = std.num.truncate(usize, instr.op2.value);
-                    if dealloc > (*vm).sp {
+                    if dealloc > sp {
                         return fail_halt(vm, -6);
                     }
-                    (*vm).sp = (*vm).sp - dealloc;
+                    sp = sp - dealloc;
                     match exec_ext_call(vm, instr.op0.value, instr.op1.value) {
                         Option.Some(res) => {
-                            (*vm).xregs[0] = res;
-                            if (*vm).cp_sp == 0 {
+                            xregs[0] = res;
+                            if cp_sp == 0 {
                                 (*vm).result = res;
+                                (*vm).pc = pc;
+                                (*vm).sp = sp;
+                                (*vm).cp_sp = cp_sp;
                                 (*vm).halted = 1;
                                 (*vm).err = 0;
                                 break 'vm_loop;
                             }
-                            (*vm).cp_sp = (*vm).cp_sp - 1;
-                            (*vm).pc = (*vm).cp_stack[(*vm).cp_sp];
+                            cp_sp = cp_sp - 1;
+                            pc = cp_stack[cp_sp];
                         }
                         Option.None => {
                             return fail_halt(vm, -4);
@@ -383,15 +657,19 @@ pub fn run(vm: RawPtr<VmState>) -> i32 {
                     }
                 }
                 9 => {
+                    const instr = (*vm).instrs[pc];
+                    (*vm).sp = sp;
                     write_op(vm, instr.op1, IMMED_NIL);
-                    (*vm).pc = (*vm).pc + 1;
+                    pc = pc + 1;
                 }
                 10 => {
+                    const instr = (*vm).instrs[pc];
+                    (*vm).sp = sp;
                     const a0 = eval_op(vm, instr.op2);
                     match exec_bif1(vm, instr.op1.value, a0) {
                         Option.Some(res) => {
                             write_op(vm, instr.op3, res);
-                            (*vm).pc = (*vm).pc + 1;
+                            pc = pc + 1;
                         }
                         Option.None => {
                             return fail_halt(vm, -4);
@@ -399,12 +677,14 @@ pub fn run(vm: RawPtr<VmState>) -> i32 {
                     }
                 }
                 11 => {
+                    const instr = (*vm).instrs[pc];
+                    (*vm).sp = sp;
                     const a0 = eval_op(vm, instr.op2);
                     const a1 = eval_op(vm, instr.op3);
                     match exec_bif2(vm, instr.op1.value, a0, a1) {
                         Option.Some(res) => {
                             write_op(vm, instr.op4, res);
-                            (*vm).pc = (*vm).pc + 1;
+                            pc = pc + 1;
                         }
                         Option.None => {
                             return fail_halt(vm, -4);
@@ -412,43 +692,53 @@ pub fn run(vm: RawPtr<VmState>) -> i32 {
                     }
                 }
                 12 => {
+                    const instr = (*vm).instrs[pc];
                     const need: usize = std.num.truncate(usize, instr.op0.value);
-                    (*vm).sp = (*vm).sp + need;
-                    (*vm).pc = (*vm).pc + 1;
+                    sp = sp + need;
+                    pc = pc + 1;
                 }
                 14 => {
+                    const instr = (*vm).instrs[pc];
                     const need: usize = std.num.truncate(usize, instr.op0.value);
                     var i: usize = 0;
                     while i < need {
-                        (*vm).stack[(*vm).sp + i] = IMMED_NIL;
+                        stack[sp + i] = IMMED_NIL;
                         i = i + 1;
                     }
-                    (*vm).sp = (*vm).sp + need;
-                    (*vm).pc = (*vm).pc + 1;
+                    sp = sp + need;
+                    pc = pc + 1;
                 }
                 17 => {
+                    const instr = (*vm).instrs[pc];
+                    (*vm).sp = sp;
                     write_op(vm, instr.op0, IMMED_NIL);
-                    (*vm).pc = (*vm).pc + 1;
+                    pc = pc + 1;
                 }
                 18 => {
+                    const instr = (*vm).instrs[pc];
                     const n: usize = std.num.truncate(usize, instr.op0.value);
-                    if n > (*vm).sp {
+                    if n > sp {
                         return fail_halt(vm, -6);
                     }
-                    (*vm).sp = (*vm).sp - n;
-                    (*vm).pc = (*vm).pc + 1;
+                    sp = sp - n;
+                    pc = pc + 1;
                 }
                 19 => {
-                    if (*vm).cp_sp == 0 {
-                        (*vm).result = (*vm).xregs[0];
+                    if cp_sp == 0 {
+                        (*vm).result = xregs[0];
+                        (*vm).pc = pc;
+                        (*vm).sp = sp;
+                        (*vm).cp_sp = cp_sp;
                         (*vm).halted = 1;
                         (*vm).err = 0;
                         break 'vm_loop;
                     }
-                    (*vm).cp_sp = (*vm).cp_sp - 1;
-                    (*vm).pc = (*vm).cp_stack[(*vm).cp_sp];
+                    cp_sp = cp_sp - 1;
+                    pc = cp_stack[cp_sp];
                 }
                 39 => {
+                    const instr = (*vm).instrs[pc];
+                    (*vm).sp = sp;
                     const a = eval_op(vm, instr.op1);
                     const b = eval_op(vm, instr.op2);
                     var cond: bool = false;
@@ -456,11 +746,11 @@ pub fn run(vm: RawPtr<VmState>) -> i32 {
                         cond = as_small_int(a) < as_small_int(b);
                     }
                     if cond {
-                        (*vm).pc = (*vm).pc + 1;
+                        pc = pc + 1;
                     } else {
                         match resolve_label(vm, instr.op0.value) {
                             Option.Some(target) => {
-                                (*vm).pc = target;
+                                pc = target;
                             }
                             Option.None => {
                                 return fail_halt(vm, -5);
@@ -469,6 +759,8 @@ pub fn run(vm: RawPtr<VmState>) -> i32 {
                     }
                 }
                 40 => {
+                    const instr = (*vm).instrs[pc];
+                    (*vm).sp = sp;
                     const a = eval_op(vm, instr.op1);
                     const b = eval_op(vm, instr.op2);
                     var cond: bool = false;
@@ -476,11 +768,11 @@ pub fn run(vm: RawPtr<VmState>) -> i32 {
                         cond = as_small_int(a) >= as_small_int(b);
                     }
                     if cond {
-                        (*vm).pc = (*vm).pc + 1;
+                        pc = pc + 1;
                     } else {
                         match resolve_label(vm, instr.op0.value) {
                             Option.Some(target) => {
-                                (*vm).pc = target;
+                                pc = target;
                             }
                             Option.None => {
                                 return fail_halt(vm, -5);
@@ -489,14 +781,16 @@ pub fn run(vm: RawPtr<VmState>) -> i32 {
                     }
                 }
                 43 => {
+                    const instr = (*vm).instrs[pc];
+                    (*vm).sp = sp;
                     const a = eval_op(vm, instr.op1);
                     const b = eval_op(vm, instr.op2);
                     if a == b {
-                        (*vm).pc = (*vm).pc + 1;
+                        pc = pc + 1;
                     } else {
                         match resolve_label(vm, instr.op0.value) {
                             Option.Some(target) => {
-                                (*vm).pc = target;
+                                pc = target;
                             }
                             Option.None => {
                                 return fail_halt(vm, -5);
@@ -505,14 +799,16 @@ pub fn run(vm: RawPtr<VmState>) -> i32 {
                     }
                 }
                 44 => {
+                    const instr = (*vm).instrs[pc];
+                    (*vm).sp = sp;
                     const a = eval_op(vm, instr.op1);
                     const b = eval_op(vm, instr.op2);
                     if a != b {
-                        (*vm).pc = (*vm).pc + 1;
+                        pc = pc + 1;
                     } else {
                         match resolve_label(vm, instr.op0.value) {
                             Option.Some(target) => {
-                                (*vm).pc = target;
+                                pc = target;
                             }
                             Option.None => {
                                 return fail_halt(vm, -5);
@@ -521,9 +817,10 @@ pub fn run(vm: RawPtr<VmState>) -> i32 {
                     }
                 }
                 61 => {
+                    const instr = (*vm).instrs[pc];
                     match resolve_label(vm, instr.op0.value) {
                         Option.Some(target) => {
-                            (*vm).pc = target;
+                            pc = target;
                         }
                         Option.None => {
                             return fail_halt(vm, -5);
@@ -531,22 +828,28 @@ pub fn run(vm: RawPtr<VmState>) -> i32 {
                     }
                 }
                 64 => {
+                    const instr = (*vm).instrs[pc];
+                    (*vm).sp = sp;
                     const val = eval_op(vm, instr.op0);
                     write_op(vm, instr.op1, val);
-                    (*vm).pc = (*vm).pc + 1;
+                    pc = pc + 1;
                 }
                 78 => {
+                    const instr = (*vm).instrs[pc];
                     match exec_ext_call(vm, instr.op0.value, instr.op1.value) {
                         Option.Some(res) => {
-                            (*vm).xregs[0] = res;
-                            if (*vm).cp_sp == 0 {
+                            xregs[0] = res;
+                            if cp_sp == 0 {
                                 (*vm).result = res;
+                                (*vm).pc = pc;
+                                (*vm).sp = sp;
+                                (*vm).cp_sp = cp_sp;
                                 (*vm).halted = 1;
                                 (*vm).err = 0;
                                 break 'vm_loop;
                             }
-                            (*vm).cp_sp = (*vm).cp_sp - 1;
-                            (*vm).pc = (*vm).cp_stack[(*vm).cp_sp];
+                            cp_sp = cp_sp - 1;
+                            pc = cp_stack[cp_sp];
                         }
                         Option.None => {
                             return fail_halt(vm, -4);
@@ -554,11 +857,13 @@ pub fn run(vm: RawPtr<VmState>) -> i32 {
                     }
                 }
                 124 => {
+                    const instr = (*vm).instrs[pc];
+                    (*vm).sp = sp;
                     const a0 = eval_op(vm, instr.op3);
                     match exec_bif1(vm, instr.op2.value, a0) {
                         Option.Some(res) => {
                             write_op(vm, instr.op4, res);
-                            (*vm).pc = (*vm).pc + 1;
+                            pc = pc + 1;
                         }
                         Option.None => {
                             return fail_halt(vm, -4);
@@ -566,12 +871,14 @@ pub fn run(vm: RawPtr<VmState>) -> i32 {
                     }
                 }
                 125 => {
+                    const instr = (*vm).instrs[pc];
+                    (*vm).sp = sp;
                     const a0 = eval_op(vm, instr.op3);
                     const a1 = eval_op(vm, instr.op4);
                     match exec_bif2(vm, instr.op2.value, a0, a1) {
                         Option.Some(res) => {
                             write_op(vm, instr.op5, res);
-                            (*vm).pc = (*vm).pc + 1;
+                            pc = pc + 1;
                         }
                         Option.None => {
                             return fail_halt(vm, -4);
@@ -579,13 +886,13 @@ pub fn run(vm: RawPtr<VmState>) -> i32 {
                     }
                 }
                 153 => {
-                    (*vm).pc = (*vm).pc + 1;
+                    pc = pc + 1;
                 }
                 183 => {
-                    (*vm).pc = (*vm).pc + 1;
+                    pc = pc + 1;
                 }
                 184 => {
-                    (*vm).pc = (*vm).pc + 1;
+                    pc = pc + 1;
                 }
                 _ => {
                     return fail_halt(vm, -1);
