@@ -366,6 +366,16 @@ impl Emitter<'_> {
                         {
                             return self.temporary(left.ty, &format!("({left_value} >> {right})"));
                         }
+                        if matches!(op.as_str(), "&" | "|" | "^")
+                            && let Type::Integer(integer) = left.ty
+                            && !integer.signed
+                            && matches!(integer.bits, 8 | 16 | 32 | 64)
+                        {
+                            return self.temporary(
+                                left.ty,
+                                &format!("(({})({left_value} {op} {right}))", integer.c_type()),
+                            );
+                        }
                         self.integer_operation(op, left.ty, &left_value, right_type, &right)
                     }
                 }

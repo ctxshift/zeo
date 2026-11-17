@@ -5,13 +5,21 @@
 #include <stdlib.h>
 #endif
 
+#if defined(_MSC_VER)
+#define ZEO_ALWAYS_INLINE static __forceinline
+#elif defined(__GNUC__) || defined(__clang__)
+#define ZEO_ALWAYS_INLINE static inline __attribute__((always_inline))
+#else
+#define ZEO_ALWAYS_INLINE static inline
+#endif
+
 typedef struct { uint64_t bits; int error; } zeo_number;
 
-static uint64_t zeo_mask(unsigned width) {
+ZEO_ALWAYS_INLINE uint64_t zeo_mask(unsigned width) {
     return width == 64 ? UINT64_MAX : (UINT64_C(1) << width) - UINT64_C(1);
 }
 
-static int64_t zeo_decode_signed(uint64_t a, unsigned width) {
+ZEO_ALWAYS_INLINE int64_t zeo_decode_signed(uint64_t a, unsigned width) {
     uint64_t mask = zeo_mask(width);
     uint64_t maximum = (UINT64_C(1) << (width - 1)) - 1;
     if (a <= maximum) return (int64_t)a;
@@ -38,7 +46,7 @@ __int128 __multi3(__int128 a, __int128 b) {
 /* Errors: 1 overflow, 2 division by zero, 3 invalid shift count. */
 #endif
 
-static zeo_number ZEO_CALCULATE(unsigned op, uint64_t a, uint64_t b,
+ZEO_ALWAYS_INLINE zeo_number ZEO_CALCULATE(unsigned op, uint64_t a, uint64_t b,
                                     unsigned width, bool is_signed) {
     uint64_t mask = zeo_mask(width);
     uint64_t sign = UINT64_C(1) << (width - 1);
@@ -108,7 +116,7 @@ static zeo_number ZEO_CALCULATE(unsigned op, uint64_t a, uint64_t b,
 }
 
 #if ZEO_CHECKED
-static zeo_number zeo_number_mode(unsigned op, uint64_t a, uint64_t b,
+ZEO_ALWAYS_INLINE zeo_number zeo_number_mode(unsigned op, uint64_t a, uint64_t b,
                                       unsigned width, bool is_signed, unsigned mode) {
     if (mode == 1 && op <= 2) {
         uint64_t bits = op == 0 ? a + b : op == 1 ? a - b : a * b;
@@ -131,7 +139,7 @@ static zeo_number zeo_number_mode(unsigned op, uint64_t a, uint64_t b,
     return value;
 }
 
-static uint64_t zeo_require_number(zeo_number value) {
+ZEO_ALWAYS_INLINE uint64_t zeo_require_number(zeo_number value) {
     if (value.error != 0) {
 #if defined(__wasm__) && !defined(__wasi__)
         __builtin_trap();
