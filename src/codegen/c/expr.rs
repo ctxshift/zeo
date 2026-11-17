@@ -304,6 +304,14 @@ impl Emitter<'_> {
                     let bits = bits.bits();
                     return self.temporary(inner.ty, &format!("zeo_f{bits}_neg({operand})"));
                 }
+                if op == "~"
+                    && let Type::Integer(integer) = inner.ty
+                    && !integer.signed
+                    && matches!(integer.bits, 8 | 16 | 32 | 64)
+                {
+                    return self
+                        .temporary(inner.ty, &format!("(({})(~({operand})))", integer.c_type()));
+                }
                 let op = if op == "-" { "neg" } else { op };
                 self.integer_operation(op, inner.ty, &operand, Type::I32, "0")
             }
@@ -593,6 +601,21 @@ impl Emitter<'_> {
                         Type::Integer(integer) => integer,
                         _ => unreachable!(),
                     };
+                    if mode == 1
+                        && !integer.signed
+                        && matches!(integer.bits, 8 | 16 | 32 | 64)
+                        && matches!(op, "add" | "sub" | "mul")
+                    {
+                        return self.temporary(
+                            expression.ty,
+                            &format!(
+                                "(({})({} {symbol} {}))",
+                                integer.c_type(),
+                                values[0],
+                                values[1]
+                            ),
+                        );
+                    }
                     let runtime = integer.runtime();
                     let call = format!(
                         "{runtime}_number_mode({}, {}, {}, {}, {}, {mode})",

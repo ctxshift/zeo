@@ -139,17 +139,22 @@ ZEO_ALWAYS_INLINE zeo_number zeo_number_mode(unsigned op, uint64_t a, uint64_t b
     return value;
 }
 
+static void zeo_panic_number(int error) {
+#if defined(__wasm__) && !defined(__wasi__)
+    (void)error;
+    __builtin_trap();
+#else
+    fputs(error == 1 ? "Zeo panic: integer overflow\n" :
+          error == 2 ? "Zeo panic: division by zero\n" :
+                       "Zeo panic: invalid shift count\n", stderr);
+    fflush(stderr);
+    _Exit(101);
+#endif
+}
+
 ZEO_ALWAYS_INLINE uint64_t zeo_require_number(zeo_number value) {
     if (value.error != 0) {
-#if defined(__wasm__) && !defined(__wasi__)
-        __builtin_trap();
-#else
-        fputs(value.error == 1 ? "Zeo panic: integer overflow\n" :
-              value.error == 2 ? "Zeo panic: division by zero\n" :
-                                 "Zeo panic: invalid shift count\n", stderr);
-        fflush(stderr);
-        _Exit(101);
-#endif
+        zeo_panic_number(value.error);
     }
     return value.bits;
 }
