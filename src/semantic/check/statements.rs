@@ -694,10 +694,44 @@ impl<'a> Checker<'a> {
                     }
                     None
                 } else {
-                    return Err(Diagnostic::new(
-                        arm.name.offset,
-                        "expected integer literal or '_' in integer match",
-                    ));
+                    if !matches!(arm.bindings, syntax::PatternBindings::Unit) {
+                        return Err(Diagnostic::new(
+                            arm.name.offset,
+                            "integer match pattern cannot have bindings",
+                        ));
+                    }
+                    let local_const = self
+                        .scopes
+                        .iter()
+                        .rev()
+                        .find_map(|s| s.get(&arm.name.text))
+                        .and_then(|b| {
+                            self.constant_values.get(&b.id).and_then(|d| match d {
+                                crate::constants::Data::Integer(v) => Some((b.ty, v.to_string())),
+                                _ => None,
+                            })
+                        });
+                    let (const_ty, raw) = if let Some(pair) = local_const {
+                        pair
+                    } else if let Some(Expression {
+                        ty,
+                        kind: ExpressionKind::Integer(raw),
+                    }) = self.module_constant(&arm.name)?
+                    {
+                        (ty, raw)
+                    } else {
+                        return Err(Diagnostic::new(
+                            arm.name.offset,
+                            "expected integer literal, integer constant, or '_' in integer match",
+                        ));
+                    };
+                    self.require(const_ty, Type::Integer(int), arm.name.offset..arm.name.end)?;
+                    let canonical = places::integer(&raw, arm.name.offset, int)
+                        .map_err(|e| e.end(arm.name.end))?;
+                    if !seen.insert(canonical.clone()) {
+                        return Err(Diagnostic::new(arm.name.offset, "unreachable match arm"));
+                    }
+                    Some(canonical)
                 };
                 let pinned = self.pinned_bindings.clone();
                 self.pinned_bindings
