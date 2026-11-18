@@ -56,7 +56,9 @@ impl Emitter<'_> {
             Op::Get { .. } => {
                 let first = &values[0];
                 let index = &values[1];
-                self.line(&format!("if ({index} >= {first}->length) zeo_memory_panic(\"Zeo panic: typed storage index out of bounds\\n\");"));
+                if self.runtime_checks {
+                    self.line(&format!("if ({index} >= {first}->length) zeo_memory_panic(\"Zeo panic: typed storage index out of bounds\\n\");"));
+                }
                 self.temporary(ty, &format!("&{first}->data[{index}].payload.value"))
             }
             Op::Length => self.temporary(ty, &format!("{}->length", values[0])),
