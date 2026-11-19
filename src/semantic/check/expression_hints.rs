@@ -50,12 +50,20 @@ impl Checker<'_> {
         self.expression_with(value, None)
     }
 
+    pub(super) fn deref_type(&self, mut ty: Type) -> Type {
+        while let Some((inner, _)) = self.types.reference_parts(ty) {
+            ty = inner;
+        }
+        ty
+    }
+
     pub(super) fn hint(&self, value: &syntax::Expression) -> Option<Type> {
         match &value.kind {
             E::Name => {
                 if let Some((id, fields)) = self.static_name(&value.token.text) {
                     let mut ty = self.statics[id].ty;
                     for name in fields {
+                        ty = self.deref_type(ty);
                         ty = self
                             .types
                             .field(
@@ -79,6 +87,7 @@ impl Checker<'_> {
                 };
                 let mut ty = self.lookup(&root)?.ty;
                 for name in names {
+                    ty = self.deref_type(ty);
                     ty = self
                         .types
                         .field(
@@ -97,16 +106,33 @@ impl Checker<'_> {
             }
             E::Field(base, token) => self
                 .types
-                .field(self.project, self.file, self.hint(base)?, token)
+                .field(
+                    self.project,
+                    self.file,
+                    self.deref_type(self.hint(base)?),
+                    token,
+                )
                 .ok()
                 .map(|(_, ty)| ty),
             E::Index(base, _) => {
-                let base_ty = self.hint(base)?;
-                self.types.raw_ptr_element(base_ty).or_else(|| {
-                    self.array_element(base_ty, &value.token)
-                        .ok()
-                        .map(|(ty, _)| ty)
-                })
+                let raw_base = self.hint(base)?;
+                if let Some(element) = self.types.raw_ptr_element(raw_base) {
+                    return Some(element);
+                }
+                let base_ty = self.deref_type(raw_base);
+                if matches!(
+                    self.types.memory_kind(base_ty),
+                    Some(crate::memory::Kind::Slice | crate::memory::Kind::SliceMut)
+                ) {
+                    return Some(Type::Integer(Integer {
+                        signed: false,
+                        bits: 8,
+                        index: false,
+                    }));
+                }
+                self.array_element(base_ty, &value.token)
+                    .ok()
+                    .map(|(ty, _)| ty)
             }
             E::Deref(inner) => {
                 let inner_ty = self.hint(inner)?;

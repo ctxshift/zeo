@@ -115,6 +115,7 @@ fn before(statement: &S, mut live: Names, loops: &[LoopNames]) -> Names {
         S::Expression(value) => {
             if let E::Assign(left, right) = &value.kind
                 && matches!(left.kind, E::Name)
+                && !left.token.text.contains('.')
             {
                 live.remove(&left.token.text);
                 expression_with_loops(right, &mut live, loops);

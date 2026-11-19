@@ -728,3 +728,104 @@ fn rejects_double_mut_borrow_and_aliasing_with_auto_reborrow() {
         );
     }
 }
+
+#[test]
+fn autoderefs_checked_references_for_fields_nested_paths_arrays_and_slices() {
+    let workspace = Workspace::new("zeo-programs");
+    let source = workspace.source(
+        r#"
+use std;
+struct Inner { value: i32 }
+struct Outer { left: i32, right: i32, inner: Inner }
+fn bump_inner(outer: &mut Outer, delta: i32) -> i32 {
+    outer.inner.value += delta;
+    const shared: &Outer = &*outer;
+    return shared.inner.value;
+}
+fn main() -> i32 {
+    var outer = new Outer {
+        left: 10,
+        right: 5,
+        inner: new Inner { value: 4 },
+    };
+    const r = &mut outer;
+    r.left = 12;
+    {
+        const a = &mut r.left;
+        const b = r.right;
+        *a += b;
+    }
+    const inner_total = bump_inner(r, 3);
+    var pair = [1, 2];
+    const arr_mut = &mut pair;
+    arr_mut[1] += 3;
+    const arr_ref = &pair;
+    var items = [new Inner { value: 6 }, new Inner { value: 2 }];
+    const items_mut = &mut items;
+    items_mut[1].value += 3;
+    const items_ref = &items;
+    var allocator = std.mem.heap();
+    var buf = std.mem.allocate_heap_or_panic(&allocator, 2, 0);
+    {
+        var view_mut = std.mem.slice_mut(&mut buf);
+        const s_mut = &mut view_mut;
+        s_mut[0] = 2;
+        s_mut[1] += 1;
+    }
+    const view = std.mem.slice(&buf);
+    const s_ref = &view;
+    const slice_sum = std.num.assert_exact(i32, s_ref[0])
+        + std.num.assert_exact(i32, s_ref[1]);
+    std.mem.release(move buf);
+    std.mem.end(move allocator);
+    // 17 + 7 + (1 + 5) + (6 + 5) + 3 - 2 = 42
+    return outer.left
+        + inner_total
+        + arr_ref[0]
+        + arr_ref[1]
+        + items_ref[0].value
+        + items_ref[1].value
+        + slice_sum
+        - 2;
+}
+"#,
+    );
+    let build = workspace.build_program(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run_exe().code(), Some(42));
+
+    let rejected = [
+        (
+            "struct Point { x: i32 } fn bad(p: &Point) -> void { p.x = 1; }",
+            "cannot mutate through a shared reference",
+        ),
+        (
+            "struct Point { x: i32 } fn bad(p: &mut Point) -> i32 { const a = &mut p.x; p.x = 2; return *a; }",
+            "live borrow",
+        ),
+        (
+            "use std; fn bad() -> void { var allocator = std.mem.heap(); var buf = std.mem.allocate_heap_or_panic(&allocator, 2, 0); { var view = std.mem.slice_mut(&mut buf); const s_shared = &view; s_shared[0] = 1; } std.mem.release(move buf); std.mem.end(move allocator); }",
+            "cannot mutate through a shared reference",
+        ),
+    ];
+    for (body, expected) in rejected {
+        let workspace = Workspace::new("zeo-programs");
+        let source = workspace.source(&format!("{body} fn main() -> i32 {{ return 0; }}"));
+        let emit = common::zeo_bin()
+            .arg("emit-c")
+            .arg(source)
+            .arg("-o")
+            .arg(workspace.0.join("bad.c"))
+            .output()
+            .unwrap();
+        let diagnostic = String::from_utf8_lossy(&emit.stderr);
+        assert!(
+            !emit.status.success() && diagnostic.contains(expected),
+            "{body}\nExpected {expected}: {diagnostic}"
+        );
+    }
+}

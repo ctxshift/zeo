@@ -374,10 +374,14 @@ Unsafe blocks do not suppress ownership or borrowing checks.
 ## References and lifetime contracts
 
 `&value` creates a shared reference; `&mut value` grants exclusive access to
-mutable storage. Dereference with `*reference`. Shared references copy, while
-exclusive references transfer with `move reference` or temporarily reborrow
-with `&mut *reference`. When passing an existing `&mut T` place as a call
-argument to a parameter expecting `&mut T`, the compiler automatically
+mutable storage. Dereference whole values with `*reference`. Postfix field
+access (`reference.field`), array/slice indexing (`reference[index]`), and
+interface method calls (`reference.method()`) automatically dereference `&T`
+and `&mut T` (raw pointers stay explicit inside `unsafe`) while enforcing
+shared/exclusive mutability and disjoint field borrow rules. Shared references
+copy, while exclusive references transfer with `move reference` or temporarily
+reborrow with `&mut *reference`. When passing an existing `&mut T` place as a
+call argument to a parameter expecting `&mut T`, the compiler automatically
 reborrows it (`&mut *arg`), preserving all aliasing and borrow checks. A
 `const` reference binding may still mutate its pointee when its type is `&mut T`.
 

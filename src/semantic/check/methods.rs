@@ -1,10 +1,16 @@
 use super::*;
 
 impl Checker<'_> {
-    fn receiver_type(&mut self, expression: &syntax::Expression) -> Option<Type> {
-        let ty = match &expression.kind {
-            E::Borrow { inner, .. } | E::Move(inner) => return self.receiver_type(inner),
-            E::Record(name, _) => self.types.resolve(self.project, self.file, name).ok()?,
+    fn receiver_raw_type(&mut self, expression: &syntax::Expression) -> Option<Type> {
+        match &expression.kind {
+            E::Borrow { mutable, inner } => {
+                let inner = self.receiver_raw_type(inner)?;
+                self.types
+                    .reference(inner, *mutable, &expression.token)
+                    .ok()
+            }
+            E::Move(inner) => self.receiver_raw_type(inner),
+            E::Record(name, _) => self.types.resolve(self.project, self.file, name).ok(),
             E::Call(callee, _) if self.member(callee).is_some() => {
                 let (receiver, name) = self.member(callee)?;
                 let receiver = self.receiver_type(&receiver)?;
@@ -12,17 +18,18 @@ impl Checker<'_> {
                 if candidates.len() != 1 {
                     return None;
                 }
-                self.signatures.get(&candidates[0].target.1)?.result
+                Some(self.signatures.get(&candidates[0].target.1)?.result)
             }
-            _ => self.hint(expression)?,
-        };
-        if let Type::Aggregate(key) = ty
-            && let crate::aggregate::Shape::Reference { inner, .. } = self.types.get(key)
-        {
-            Some(*inner)
-        } else {
-            Some(ty)
+            _ => self.hint(expression),
         }
+    }
+
+    fn receiver_type(&mut self, expression: &syntax::Expression) -> Option<Type> {
+        let ty = match &expression.kind {
+            E::Borrow { inner, .. } | E::Move(inner) => return self.receiver_type(inner),
+            _ => self.receiver_raw_type(expression)?,
+        };
+        Some(self.deref_type(ty))
     }
 
     fn method_candidates(
@@ -133,6 +140,76 @@ impl Checker<'_> {
         }
     }
 
+    fn adapt_method_receiver(
+        &mut self,
+        mut receiver: syntax::Expression,
+        selected: &syntax::Method,
+    ) -> syntax::Expression {
+        let Some(expected_ty) = self
+            .signatures
+            .get(&selected.target.1)
+            .and_then(|signature| signature.parameters.first().copied())
+        else {
+            return receiver;
+        };
+        let Some(mut cur_ty) = self.receiver_raw_type(&receiver) else {
+            return receiver;
+        };
+        match self.types.reference_parts(expected_ty) {
+            None => {
+                while self.types.reference_parts(cur_ty).is_some() && cur_ty != expected_ty {
+                    let (inner_ty, _) = self.types.reference_parts(cur_ty).unwrap();
+                    let token = receiver.token.clone();
+                    receiver = syntax::Expression {
+                        token,
+                        kind: E::Deref(Box::new(receiver)),
+                    };
+                    cur_ty = inner_ty;
+                }
+                receiver
+            }
+            Some((_, expected_mut)) => {
+                while let Some((inner_ty, _)) = self.types.reference_parts(cur_ty)
+                    && self.types.reference_parts(inner_ty).is_some()
+                {
+                    let token = receiver.token.clone();
+                    receiver = syntax::Expression {
+                        token,
+                        kind: E::Deref(Box::new(receiver)),
+                    };
+                    cur_ty = inner_ty;
+                }
+                match self.types.reference_parts(cur_ty) {
+                    Some((_, true)) if !expected_mut => {
+                        let token = receiver.token.clone();
+                        let deref = syntax::Expression {
+                            token: token.clone(),
+                            kind: E::Deref(Box::new(receiver)),
+                        };
+                        syntax::Expression {
+                            token,
+                            kind: E::Borrow {
+                                mutable: false,
+                                inner: Box::new(deref),
+                            },
+                        }
+                    }
+                    None if Self::is_place(&receiver) => {
+                        let token = receiver.token.clone();
+                        syntax::Expression {
+                            token,
+                            kind: E::Borrow {
+                                mutable: expected_mut,
+                                inner: Box::new(receiver),
+                            },
+                        }
+                    }
+                    _ => receiver,
+                }
+            }
+        }
+    }
+
     pub(super) fn method_call(
         &mut self,
         expression: &syntax::Expression,
@@ -157,6 +234,7 @@ impl Checker<'_> {
                 },
             ));
         }
+        let receiver = self.adapt_method_receiver(receiver, &candidates[0]);
         let mut arguments = arguments.clone();
         arguments.insert(0, receiver);
         Ok(Some(self.direct_call(

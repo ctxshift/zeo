@@ -662,9 +662,20 @@ impl Checker<'_> {
         index: &syntax::Expression,
         token: &Token,
     ) -> Result<Place> {
-        let value = self.read_place(base, false)?;
-        let value = self.reference_value(value)?;
-        let loan = self.reference_origin(&value).expect("checked slice origin");
+        let place = self.place(base)?;
+        let place = self.autoderef_place(place, token.offset)?;
+        self.record_place_read(&place, token.offset)?;
+        let slice_kind = self.types.memory_kind(place.expression.ty);
+        let fallback_binding = place.binding;
+        let prior_mutable = place.borrowed.as_ref().is_none_or(|loan| loan.mutable);
+        let value = self.reference_value(place.expression)?;
+        let mut loan = self.reference_origin(&value).expect("checked slice origin");
+        if slice_kind == Some(Kind::Slice) || !prior_mutable {
+            loan.mutable = false;
+            for origin in &mut loan.origins {
+                origin.shared = true;
+            }
+        }
         let binding = if let Some(origin) = loan.origins.first() {
             let id = match origin.root {
                 borrow::Root::Local(id) | borrow::Root::Parameter(id) => id,
@@ -674,7 +685,7 @@ impl Checker<'_> {
                 .ok_or_else(|| Diagnostic::new(token.offset, "slice outlives its storage"))?
         } else {
             // Literal-backed slices borrow static source storage, with no local origin.
-            self.place(base)?.binding
+            fallback_binding
         };
         let index = self.memory_number(index, "usize")?;
         Ok(Place {

@@ -388,8 +388,16 @@ fn rejects_ambiguous_methods_and_overload_selection() {
             "Add requires",
         ),
         (
-            "interface Read { fn read(value: &Self) -> i32; } impl Read for i32 { fn read(value: &Self) -> i32 { return *value; } } fn main() -> i32 { const x = 1; return x.read(); }",
+            "interface Read { fn read(value: &Self) -> i32; } impl Read for i32 { fn read(value: &Self) -> i32 { return *value; } } fn make() -> i32 { return 1; } fn main() -> i32 { return make().read(); }",
             "expected",
+        ),
+        (
+            "interface Bump { fn bump(value: &mut Self) -> void; } impl Bump for i32 { fn bump(value: &mut Self) -> void { *value = *value + 1; } } fn main() -> i32 { var x = 1; const p = &x; p.bump(); return x; }",
+            "expected",
+        ),
+        (
+            "interface Bump { fn bump(value: &mut Self) -> void; } impl Bump for i32 { fn bump(value: &mut Self) -> void { *value = *value + 1; } } fn main() -> i32 { const x = 1; x.bump(); return x; }",
+            "mutable",
         ),
     ] {
         let workspace = Workspace::new("zeo-generics");
@@ -415,6 +423,54 @@ impl Advance for Value {
 }
 fn chain<T: Advance>(value: T) -> i32 { return (move value).advance().advance().finish(); }
 fn main() -> i32 { return chain::<Value>(new Value { number: 40 }); }
+"#,
+        "build",
+    );
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        Command::new(workspace.0.join("out.exe"))
+            .status()
+            .unwrap()
+            .code(),
+        Some(42)
+    );
+}
+
+#[test]
+fn adapts_method_receivers_and_autoderefs_fields() {
+    let workspace = Workspace::new("zeo-generics");
+    let result = workspace.compile(
+        r#"
+interface CounterOps {
+    fn get(self: &Self) -> i32;
+    fn add(self: &mut Self, delta: i32) -> void;
+    fn into_value(self: Self) -> i32;
+}
+struct Counter { count: i32 }
+impl CounterOps for Counter {
+    fn get(self: &Self) -> i32 { return self.count; }
+    fn add(self: &mut Self, delta: i32) -> void { self.count += delta; }
+    fn into_value(self: Self) -> i32 { return self.count; }
+}
+fn main() -> i32 {
+    var counter = new Counter { count: 10 };
+    counter.add(5);
+    const first = counter.get();
+    const exclusive = &mut counter;
+    exclusive.add(7);
+    const second = exclusive.get();
+    const fifth = exclusive.into_value();
+    const shared: &Counter = &counter;
+    const third = shared.get();
+    const fourth = shared.into_value();
+    const fixed = new Counter { count: 42 };
+    // 15 + 22 + 22 + 22 + 22 - (42 + 19) = 42
+    return first + second + third + fourth + fifth - (fixed.get() + 19);
+}
 "#,
         "build",
     );

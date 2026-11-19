@@ -137,10 +137,12 @@ Value declarations accept type, bound, comptime, and lifetime parameters: `struc
 
 ### Methods and operators
 
-A method whose first parameter is `Self` or a reference to `Self` also supports
-receiver syntax: `value.method(arguments)`. The receiver must have the exact
-parameter type; use `(&value).method()` when borrowing is required. Calls keep
-ordinary move, borrow, lifetime, and argument evaluation rules.
+A method whose first parameter is `Self`, `&Self`, or `&mut Self` also supports
+receiver syntax: `value.method(arguments)`. The receiver adapts checked
+references (`&T`, `&mut T`) and local places via automatic dereferencing,
+shared reborrowing (`&*receiver`), or place borrowing to match the declared
+`Self` parameter while keeping ordinary move, mutability, borrow, lifetime, and
+argument evaluation rules; non-place temporaries cannot be auto-borrowed.
 
 Different types can provide methods with the same name. If a type implements
 multiple visible interfaces with that name, qualify the call as

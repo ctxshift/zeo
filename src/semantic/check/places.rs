@@ -43,12 +43,18 @@ impl Checker<'_> {
                         self.project.display_type(&self.types.name(binding.ty)),
                     );
                 }
-                let mut place = Expression {
-                    ty: binding.ty,
-                    kind: ExpressionKind::Local(binding.id),
+                let mut place = Place {
+                    expression: Expression {
+                        ty: binding.ty,
+                        kind: ExpressionKind::Local(binding.id),
+                    },
+                    binding,
+                    path: Vec::new(),
+                    dynamic: false,
+                    borrowed: None,
                 };
-                let mut path = Vec::new();
                 for (component, name) in names.enumerate() {
+                    place = self.autoderef_place(place, value.token.offset)?;
                     let token = self
                         .project
                         .source_component(self.file, &value.token, component + 1)
@@ -58,33 +64,33 @@ impl Checker<'_> {
                         });
                     let (index, ty) = self
                         .types
-                        .field(self.project, self.file, place.ty, &token)
+                        .field(self.project, self.file, place.expression.ty, &token)
                         .map_err(|mut error| {
                             error.offset = value.token.offset;
                             error
                         })?;
-                    path.push(index);
-                    place = Expression {
+                    if !place.dynamic {
+                        place.path.push(index);
+                    }
+                    if let Some(loan) = &mut place.borrowed {
+                        loan.project(Some(index));
+                    }
+                    place.expression = Expression {
                         ty,
-                        kind: ExpressionKind::Field(Box::new(place), index),
+                        kind: ExpressionKind::Field(Box::new(place.expression), index),
                     };
                 }
-                Ok(Place {
-                    expression: place,
-                    binding,
-                    path,
-                    dynamic: false,
-                    borrowed: None,
-                })
+                Ok(place)
             }
             E::Field(base, token) => {
+                let base = self.place(base)?;
                 let Place {
                     expression: base,
                     binding,
                     mut path,
                     dynamic,
                     mut borrowed,
-                } = self.place(base)?;
+                } = self.autoderef_place(base, value.token.offset)?;
                 let (index, ty) = self.types.field(self.project, self.file, base.ty, token)?;
                 if !dynamic {
                     path.push(index);
@@ -106,7 +112,7 @@ impl Checker<'_> {
             E::Index(base, index) => {
                 if self.hint(base).is_some_and(|ty| {
                     matches!(
-                        self.types.memory_kind(ty),
+                        self.types.memory_kind(self.deref_type(ty)),
                         Some(crate::memory::Kind::Slice | crate::memory::Kind::SliceMut)
                     )
                 }) {
@@ -120,13 +126,14 @@ impl Checker<'_> {
                 {
                     return self.raw_ptr_index_place(base, index, &value.token);
                 }
+                let base = self.place(base)?;
                 let Place {
                     expression: base,
                     binding,
                     mut path,
                     dynamic,
                     mut borrowed,
-                } = self.place(base)?;
+                } = self.autoderef_place(base, value.token.offset)?;
                 let (ty, length) = self.array_element(base.ty, &value.token)?;
                 let index = self.index(index, length)?;
                 let constant = if let ExpressionKind::Integer(text) = &index.kind {
@@ -225,6 +232,69 @@ impl Checker<'_> {
         }
     }
 
+    pub(super) fn record_place_read(&mut self, place: &Place, offset: usize) -> Result<()> {
+        self.check_place_read(place, offset)?;
+        let access = if self.types.exclusive_reference(place.expression.ty) {
+            borrow::Access::Write
+        } else {
+            borrow::Access::Read
+        };
+        let origins = self.place_origins(place);
+        self.record_loop_access(
+            &origins,
+            access,
+            place
+                .borrowed
+                .is_some()
+                .then(|| Self::holder_binding(&place.expression))
+                .flatten(),
+            offset,
+        );
+        Ok(())
+    }
+
+    pub(super) fn autoderef_place(&mut self, mut place: Place, offset: usize) -> Result<Place> {
+        while let Some((ty, mutable)) = self.types.reference_parts(place.expression.ty) {
+            let prior_mutable = place.borrowed.as_ref().is_none_or(|loan| loan.mutable);
+            self.record_place_read(&place, offset)?;
+            let inner = self.reference_value(place.expression)?;
+            let mut loan = self
+                .reference_origin(&inner)
+                .expect("checked dereference origin");
+            if !mutable || !prior_mutable {
+                loan.mutable = false;
+                for origin in &mut loan.origins {
+                    origin.shared = true;
+                }
+            }
+            let first = &loan.origins[0];
+            let (id, parameter) = match first.root {
+                borrow::Root::Local(id) => (id, false),
+                borrow::Root::Parameter(id) => (id, true),
+                borrow::Root::Static(id) => (statics::binding_id(id), false),
+            };
+            let mut binding = self
+                .binding_by_id(id)
+                .ok_or_else(|| Diagnostic::new(offset, "borrow outlives its local storage"))?;
+            if parameter {
+                binding.ty = self.types.reference_parts(binding.ty).unwrap().0;
+            }
+            let path = first.path.clone().unwrap_or_default();
+            let dynamic = first.path.is_none();
+            place = Place {
+                expression: Expression {
+                    ty,
+                    kind: ExpressionKind::Deref(Box::new(inner)),
+                },
+                binding,
+                path,
+                dynamic,
+                borrowed: Some(loan),
+            };
+        }
+        Ok(place)
+    }
+
     pub(super) fn read_place(
         &mut self,
         value: &syntax::Expression,
@@ -236,23 +306,7 @@ impl Checker<'_> {
             return Ok(constant);
         }
         let place = self.place(value)?;
-        self.check_place_read(&place, value.token.offset)?;
-        let access = if self.types.exclusive_reference(place.expression.ty) {
-            borrow::Access::Write
-        } else {
-            borrow::Access::Read
-        };
-        let origins = self.place_origins(&place);
-        self.record_loop_access(
-            &origins,
-            access,
-            place
-                .borrowed
-                .is_some()
-                .then(|| Self::holder_binding(&place.expression))
-                .flatten(),
-            value.token.offset,
-        );
+        self.record_place_read(&place, value.token.offset)?;
         if consume && self.types.noncopy(place.expression.ty) {
             return Err(Diagnostic::new(
                 value.token.offset,
