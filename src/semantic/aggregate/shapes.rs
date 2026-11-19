@@ -474,6 +474,19 @@ impl Types {
         })
     }
 
+    pub fn find_reference(&self, inner: Type, mutable: bool) -> Option<Type> {
+        self.definitions.iter().find_map(|definition| {
+            matches!(
+                definition.shape,
+                Shape::Reference {
+                    inner: found,
+                    mutable: found_mut,
+                } if found == inner && found_mut == mutable
+            )
+            .then_some(Type::Aggregate(definition.key))
+        })
+    }
+
     pub fn option_parts(&self, ty: Type) -> Option<Type> {
         if let Type::Aggregate(key) = ty
             && let Shape::Enumeration {

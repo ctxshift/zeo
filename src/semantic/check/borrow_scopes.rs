@@ -95,7 +95,7 @@ impl Checker<'_> {
                 self.collect_expression_reads(index, through, false, reads);
             }
             ExpressionKind::Reference(inner, id) => {
-                let loan = self.loans.get(id).or(through);
+                let loan = through.or_else(|| self.loans.get(id));
                 self.collect_target_place_reads(inner, loan, reads);
             }
             _ => {}
@@ -192,8 +192,11 @@ impl Checker<'_> {
                 self.collect_expression_reads(left, through, protect, reads);
                 self.collect_expression_reads(right, through, false, reads);
             }
-            ExpressionKind::Reference(inner, _)
-            | ExpressionKind::Field(inner, _)
+            ExpressionKind::Reference(inner, id) => {
+                let loan = through.or_else(|| self.loans.get(id));
+                self.collect_expression_reads(inner, loan, protect, reads);
+            }
+            ExpressionKind::Field(inner, _)
             | ExpressionKind::Repeat(inner, _)
             | ExpressionKind::Borrow(inner)
             | ExpressionKind::Not(inner)

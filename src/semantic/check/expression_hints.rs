@@ -216,6 +216,33 @@ impl Checker<'_> {
                         } else {
                             Some(ty)
                         }
+                    } else if matches!(intrinsic.as_ref(), "mem.size_of" | "mem.align_of") {
+                        Some(Type::Integer(Integer {
+                            signed: false,
+                            bits: self.project.settings.pointer_bits,
+                            index: true,
+                        }))
+                    } else if matches!(intrinsic.as_ref(), "storage.get" | "storage.get_mut")
+                        && crate::aggregate::Types::builtin_generic(
+                            self.project,
+                            self.file,
+                            "storage",
+                        )
+                        && !self.intrinsic_shadowed("storage", &callee.token)
+                    {
+                        let first = args.first()?;
+                        let mut vec_arg = first;
+                        if let E::Borrow { inner, .. } = &first.kind {
+                            vec_arg = inner;
+                        }
+                        let vec_ty = self.deref_type(self.hint(vec_arg)?);
+                        let (crate::memory::objects::Kind::Vector, element) =
+                            self.types.object_parts(vec_ty)?
+                        else {
+                            return None;
+                        };
+                        self.types
+                            .find_reference(element, intrinsic.as_ref() == "storage.get_mut")
                     } else {
                         None
                     }

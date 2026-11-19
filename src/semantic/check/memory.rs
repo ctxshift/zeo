@@ -47,10 +47,42 @@ impl Checker<'_> {
         token: &Token,
         message: &str,
     ) -> Result<Type> {
-        if !matches!(expr.kind, syntax::ExpressionKind::Name) {
-            return Err(Diagnostic::new(token.offset, message));
-        }
-        let ty = self.types.named(self.project, self.file, &expr.token)?;
+        let ty = match &expr.kind {
+            syntax::ExpressionKind::Type(ty_expr) => self.resolve_local_type(ty_expr)?,
+            syntax::ExpressionKind::Name => {
+                self.types.named(self.project, self.file, &expr.token)?
+            }
+            syntax::ExpressionKind::Specialize(base, args)
+                if matches!(base.kind, syntax::ExpressionKind::Name) =>
+            {
+                let mut type_args = Vec::with_capacity(args.len());
+                for arg in args {
+                    match arg {
+                        syntax::GenericArgument::Type(ty) => type_args.push(ty.clone()),
+                        syntax::GenericArgument::Value(value)
+                            if matches!(
+                                value.kind,
+                                syntax::ExpressionKind::Name | syntax::ExpressionKind::Literal
+                            ) =>
+                        {
+                            type_args.push(syntax::TypeExpr {
+                                token: value.token.clone(),
+                                kind: syntax::TypeKind::Name,
+                            });
+                        }
+                        syntax::GenericArgument::Value(_) => {
+                            return Err(Diagnostic::new(token.offset, message));
+                        }
+                    }
+                }
+                let type_expr = syntax::TypeExpr {
+                    token: base.token.clone(),
+                    kind: syntax::TypeKind::Applied(type_args),
+                };
+                self.resolve_local_type(&type_expr)?
+            }
+            _ => return Err(Diagnostic::new(token.offset, message)),
+        };
         self.types.value_type(ty, &expr.token)?;
         Ok(ty)
     }
@@ -86,6 +118,7 @@ impl Checker<'_> {
         token: &Token,
     ) -> Result<Type> {
         let ty = match &expr.kind {
+            syntax::ExpressionKind::Type(ty_expr) => self.resolve_local_type(ty_expr)?,
             syntax::ExpressionKind::Specialize(base, args)
                 if matches!(base.kind, syntax::ExpressionKind::Name) =>
             {
@@ -181,7 +214,8 @@ impl Checker<'_> {
             "fixed" | "end" | "release" | "slice" | "slice_mut" | "len" | "raw" | "raw_slice"
             | "raw_slice_mut" | "raw_from_addr" | "raw_addr" | "raw_ptr_addr" | "raw_ptr_null"
             | "raw_ptr_is_null" | "raw_ptr_read" | "raw_ptr_to_raw" | "assume_init"
-            | "alloc_exec" | "exec_ptr" | "exec_slice_mut" | "protect_exec" | "free_exec" => 1,
+            | "alloc_exec" | "exec_ptr" | "exec_slice_mut" | "protect_exec" | "free_exec"
+            | "size_of" | "align_of" => 1,
             "heap" => 0,
             _ => return Err(Diagnostic::new(token.offset, "unknown memory operation")),
         };
@@ -631,6 +665,28 @@ impl Checker<'_> {
                 values.push(ptr);
                 (Op::RawToCallback, cb_ty)
             }
+            "size_of" => {
+                let target = self.memory_type_arg(
+                    &arguments[0],
+                    token,
+                    "mem.size_of requires a type argument",
+                )?;
+                (
+                    Op::SizeOf(target),
+                    index_type(self.project.settings.pointer_bits),
+                )
+            }
+            "align_of" => {
+                let target = self.memory_type_arg(
+                    &arguments[0],
+                    token,
+                    "mem.align_of requires a type argument",
+                )?;
+                (
+                    Op::AlignOf(target),
+                    index_type(self.project.settings.pointer_bits),
+                )
+            }
             _ => unreachable!(),
         };
         let loan = if !matches!(op, Op::Heap) && self.types.carries_borrow(ty) {
@@ -662,7 +718,16 @@ impl Checker<'_> {
         index: &syntax::Expression,
         token: &Token,
     ) -> Result<Place> {
-        let place = self.place(base)?;
+        let place = self.place_base(base, token.offset)?;
+        self.slice_place_from(place, index, token)
+    }
+
+    pub(super) fn slice_place_from(
+        &mut self,
+        place: Place,
+        index: &syntax::Expression,
+        token: &Token,
+    ) -> Result<Place> {
         let place = self.autoderef_place(place, token.offset)?;
         self.record_place_read(&place, token.offset)?;
         let slice_kind = self.types.memory_kind(place.expression.ty);

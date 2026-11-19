@@ -151,7 +151,12 @@ impl Checker<'_> {
                     origin.opaque = true;
                 }
             }
-            if matches!(op, Op::Object(ObjectOp::Borrow)) {
+            if matches!(
+                op,
+                Op::Object(ObjectOp::Borrow)
+                    | Op::Vector(crate::memory::objects::VectorOperation::Get { .. })
+                    | Op::Map(crate::memory::objects::MapOperation::Get { .. })
+            ) {
                 // The referenced object lives behind the handle; its fields
                 // are not projections of the handle's own representation.
                 for origin in &mut source.origins {

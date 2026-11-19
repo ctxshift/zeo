@@ -829,3 +829,148 @@ fn main() -> i32 {
         );
     }
 }
+
+#[test]
+fn autoderefs_reference_returning_expressions_and_preserves_borrow_safety() {
+    let workspace = Workspace::new("zeo-programs");
+    let source = workspace.source(
+        r#"
+use std;
+
+struct Sub { val: i32, arr: [i32; 2] }
+impl Sub {
+    pub fn total(self: &Self) -> i32 { return self.val + self.arr[0] + self.arr[1]; }
+    pub fn add(self: &mut Self, delta: i32) -> void { self.val += delta; }
+}
+
+struct Item { sub: Sub, count: i32 }
+impl Item {
+    pub fn score(self: &Self) -> i32 { return self.sub.total() + self.count; }
+    pub fn bump(self: &mut Self, delta: i32) -> void {
+        self.count += delta;
+        self.sub.add(delta);
+    }
+}
+
+struct SliceBox<'a> { bytes: Slice<'a> }
+
+fn get_sbox_ref<'a>(b: &'a SliceBox<'a>) -> &'a SliceBox<'a> { return b; }
+fn get_sub_ref<'a>(item: &'a Item) -> &'a Sub { return &item.sub; }
+fn get_sub_mut<'a>(item: &'a mut Item) -> &'a mut Sub { return &mut item.sub; }
+
+fn make_sub(v: i32) -> Sub { return new Sub { val: v, arr: [1, 2] }; }
+
+fn work() -> Result<i32, AllocError> {
+    var heap = std.mem.heap();
+    defer std.mem.end(move heap);
+    var items = try std.storage.heap(Item, &heap, 2);
+    _ = std.storage.push(&mut items, new Item { sub: new Sub { val: 3, arr: [1, 2] }, count: 4 });
+
+    std.storage.get_mut(&mut items, 0).count = 5;
+    std.storage.get_mut(&mut items, 0).count += 1;
+    std.storage.get_mut(&mut items, 0).sub.val = 4;
+    std.storage.get_mut(&mut items, 0).sub.arr[1] = 3;
+    std.storage.get_mut(&mut items, 0).bump(1);
+    std.storage.get_mut(&mut items, 0).sub.add(1);
+
+    const direct_field = std.storage.get(&items, 0).count;
+    const nested_field = std.storage.get(&items, 0).sub.val;
+    const nested_arr = std.storage.get(&items, 0).sub.arr[1];
+    const method_val = std.storage.get(&items, 0).score();
+    const nested_method = std.storage.get(&items, 0).sub.total();
+
+    var ref_total: i32 = 0;
+    {
+        const cf = &std.storage.get(&items, 0).sub.val;
+        ref_total += *cf;
+    }
+    {
+        const mf = &mut std.storage.get_mut(&mut items, 0).count;
+        *mf += 1;
+        ref_total += *mf;
+    }
+
+    var local_item = new Item { sub: new Sub { val: 2, arr: [0, 0] }, count: 1 };
+    get_sub_mut(&mut local_item).arr[0] = 3;
+    const via_fn = get_sub_ref(&local_item).val + get_sub_ref(&local_item).arr[0];
+    const copied_sub = *get_sub_ref(&local_item);
+    const deref_val = copied_sub.val;
+
+    var bstorage: [u8; 2] = [2, 3];
+    var alloc = std.mem.fixed(&mut bstorage);
+    var buf = std.mem.allocate_or_panic(&mut alloc, 2, 0);
+    {
+        const sm = std.mem.slice_mut(&mut buf);
+        sm[0] = 2;
+        sm[1] = 3;
+    }
+    const sbox = new SliceBox { bytes: std.mem.slice(&buf) };
+    const slice_byte = std.num.assert_exact(i32, get_sbox_ref(&sbox).bytes[0]);
+    const rvalue_field = make_sub(1).arr[1];
+    std.mem.release(move buf);
+    std.mem.end(move alloc);
+    std.storage.clear(&mut items);
+    std.storage.end(move items);
+
+    return Result.Ok(direct_field + nested_field + nested_arr + method_val + nested_method + ref_total + via_fn + deref_val + slice_byte + rvalue_field - 26);
+}
+
+fn main() -> i32 {
+    return match work() {
+        Result.Ok(v) => v,
+        Result.Err(_) => 99,
+    };
+}
+"#,
+    );
+    let build = workspace.build_program(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run_exe().code(), Some(42));
+
+    let rejected = [
+        (
+            "use std; struct P { x: i32 } fn bad() -> void { var b = [std.region.storage(P); 1]; var v = std.storage.fixed(&mut b); _ = std.storage.push(&mut v, new P { x: 1 }); std.storage.get(&v, 0).x = 2; std.storage.clear(&mut v); std.storage.end(move v); }",
+            "cannot mutate through a shared reference",
+        ),
+        (
+            "use std; struct P { x: i32 } fn bad() -> i32 { var b = [std.region.storage(P); 1]; var v = std.storage.fixed(&mut b); _ = std.storage.push(&mut v, new P { x: 1 }); const r = &mut std.storage.get(&v, 0).x; const out = *r; std.storage.clear(&mut v); std.storage.end(move v); return out; }",
+            "exclusive parent reference",
+        ),
+        (
+            "struct P { x: i32 } fn mk() -> P { return new P { x: 1 }; } fn bad() -> void { mk().x = 2; }",
+            "requires a local place",
+        ),
+        (
+            "use std; resource struct R { x: i32 } fn drop_r(r: R) -> void { unsafe { std.ownership.assume_released(move r); } } fn bad() -> void { var b = [std.region.storage(R); 1]; var v = std.storage.fixed(&mut b); match std.storage.push(&mut v, new R { x: 1 }) { Result.Ok => {} Result.Err(x) => drop_r(move x) } drop_r(std.storage.get(&v, 0)); match std.storage.pop(&mut v) { Option.Some(x) => drop_r(move x), Option.None => {} } std.storage.end(move v); }",
+            "expected ::R, found &::R",
+        ),
+        (
+            "use std; resource struct R { x: i32 } struct W { r: R } fn drop_r(r: R) -> void { unsafe { std.ownership.assume_released(move r); } } fn drop_w(w: W) -> void { drop_r(move w.r); } fn bad() -> void { var b = [std.region.storage(W); 1]; var v = std.storage.fixed(&mut b); match std.storage.push(&mut v, new W { r: new R { x: 1 } }) { Result.Ok => {} Result.Err(x) => drop_w(move x) } drop_r(std.storage.get(&v, 0).r); match std.storage.pop(&mut v) { Option.Some(x) => drop_w(move x), Option.None => {} } std.storage.end(move v); }",
+            "explicit move or reborrow",
+        ),
+        (
+            "use std; struct P { x: i32 } fn bad() -> i32 { var b = [std.region.storage(P); 2]; var v = std.storage.fixed(&mut b); _ = std.storage.push(&mut v, new P { x: 1 }); const r = &std.storage.get(&v, 0).x; _ = std.storage.push(&mut v, new P { x: 2 }); const out = *r; std.storage.clear(&mut v); std.storage.end(move v); return out; }",
+            "live borrow",
+        ),
+    ];
+    for (body, expected) in rejected {
+        let workspace = Workspace::new("zeo-programs");
+        let source = workspace.source(&format!("{body} fn main() -> i32 {{ return 0; }}"));
+        let emit = common::zeo_bin()
+            .arg("emit-c")
+            .arg(source)
+            .arg("-o")
+            .arg(workspace.0.join("bad.c"))
+            .output()
+            .unwrap();
+        let diagnostic = String::from_utf8_lossy(&emit.stderr);
+        assert!(
+            !emit.status.success() && diagnostic.contains(expected),
+            "{body}\nExpected {expected}: {diagnostic}"
+        );
+    }
+}

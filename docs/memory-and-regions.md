@@ -48,15 +48,10 @@ without byte casts. `std.storage.fixed(&mut slots)` borrows an array of
 `Result<VectorStorage<T>, AllocError>`. Generic code can use
 `var slots: VectorStorage<T> = try std.storage.heap(&heap, capacity)` to infer the
 element type from the annotation. The [Vec example](../examples/vec_storage.zeo)
-keeps its growth policy in Zeo. `std.storage.push` transfers `T` into the
-next slot and returns it in `Result.Err` when full. `std.storage.pop` returns an
-`Option<T>`, and `std.storage.get`/`get_mut` lend a checked reference. A heap store
-can grow with `std.storage.grow`; a fixed store reports `AllocError.OutOfMemory`
-when its capacity is exceeded. `std.storage.end` consumes an empty store and frees
-heap slots. Stored values must be popped and released explicitly before end.
-The slots accept plain values and resource owners without borrowed fields or
-pending Results. A Zeo library can set its own growth policy around these
-operations.
+keeps its growth policy in Zeo. `VectorStorage<T>` slots accept plain values and resource owners without borrowed fields or
+pending Results. `std.storage.push` transfers `T` into the next slot and returns it in `Result.Err` when full. `std.storage.pop` returns an `Option<T>`, and `std.storage.get`/`get_mut` lend a checked reference whose fields, indices, and methods auto-dereference directly (for example `std.storage.get(&values, i).field`, `std.storage.get_mut(&mut values, i).field = value`, and `std.storage.get(&values, i).method()`). For element types without owned resources or pending `Result`s, `std.storage.clear(&mut values)` clears all occupied slots and resets the length to `0`. A heap store can grow with `std.storage.grow`; a fixed store reports `AllocError.OutOfMemory` when its capacity is exceeded. `std.storage.end` consumes an empty store and frees heap slots. Stored values must be cleared, popped, or released explicitly before `std.storage.end`. A Zeo library can set its own growth policy around these operations.
+
+`std.mem.size_of(Type)` and `std.mem.align_of(Type)` return the C `sizeof` and `_Alignof` layout metrics of a concrete, qualified, specialized, or generic `T` value type as `usize` without requiring `unsafe`.
 
 `std.mem.slice(&buffer)` produces a shared `Slice`; `std.mem.slice_mut(&mut buffer)`
 produces an exclusive, non-copy `SliceMut`. Index with `usize`; `std.mem.len(slice)`

@@ -45,6 +45,7 @@ pub enum VectorOperation {
     Grow,
     Push(crate::check::Type),
     Pop(crate::check::Type),
+    Clear,
     Get {
         mutable: bool,
         element: crate::check::Type,

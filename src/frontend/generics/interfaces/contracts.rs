@@ -7,6 +7,7 @@ impl Expansion {
         file: usize,
         token: &Token,
         identity: &str,
+        resource: bool,
     ) -> Result<TypeExpr> {
         let token = renamed(token, crate::identity::opaque_type_symbol(identity));
         self.project.sources[file]
@@ -20,7 +21,7 @@ impl Expansion {
                 generics: Vec::new(),
                 visibility: Visibility::Private,
                 fields: Vec::new(),
-                resource: true,
+                resource,
             });
         let ty = self.types.named(&self.project, file, &token)?;
         Ok(TypeExpr {
@@ -44,7 +45,12 @@ impl Expansion {
             env.bounds.push((ty, interface));
         }
         for item in &contract.declaration.types {
-            let ty = self.opaque(file, &item.name, &format!("{identity}.{}", item.name.text))?;
+            let ty = self.opaque(
+                file,
+                &item.name,
+                &format!("{identity}.{}", item.name.text),
+                true,
+            )?;
             env.types.insert(format!("Self.{}", item.name.text), ty);
             if self.project.symbols.is_some() {
                 env.type_origins.insert(

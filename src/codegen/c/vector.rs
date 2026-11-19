@@ -53,6 +53,14 @@ impl Emitter<'_> {
                 self.line(&format!("if ({first}->length == 0) {{ {result}.tag = 0; }} else {{ --{first}->length; {result}.tag = 1; {result}.payload.v1.f0 = {first}->data[{first}->length].payload.value; {first}->data[{first}->length].used = false; {first}->data[{first}->length].payload.vacant = 0; }}"));
                 result
             }
+            Op::Clear => {
+                let first = &values[0];
+                self.line(&format!(
+                    "for (uintptr_t zeo_i = 0; zeo_i < {first}->length; ++zeo_i) {{ {first}->data[zeo_i].used = false; {first}->data[zeo_i].payload.vacant = 0; }}"
+                ));
+                self.line(&format!("{first}->length = 0;"));
+                String::new()
+            }
             Op::Get { .. } => {
                 let first = &values[0];
                 let index = &values[1];

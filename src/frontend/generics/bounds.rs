@@ -15,6 +15,18 @@ impl Expansion {
             bound,
             offset,
         } = requirement;
+        if bound.text == "Copy" {
+            if self.types.noncopy(ty)
+                || self.types.carries_borrow(ty)
+                || self.types.contains_result(ty)
+            {
+                return Err(Diagnostic::new(
+                    offset,
+                    "Copy requires a copyable value type without owned resources, borrows, or pending Results",
+                ));
+            }
+            return Ok(());
+        }
         if bound.text == "AsyncTask" {
             let Some((crate::tasks::Kind::Value, task)) = self.types.task(ty) else {
                 return Err(Diagnostic::new(

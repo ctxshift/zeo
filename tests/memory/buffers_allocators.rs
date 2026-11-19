@@ -370,3 +370,195 @@ fn main() -> i32 { match work() { Result.Ok(value) => { return value; } Result.E
         String::from_utf8_lossy(&invalid.stderr).contains("access conflicts with a live borrow")
     );
 }
+
+#[test]
+fn typed_vector_storage_clears_plain_values_and_rejects_resources() {
+    let workspace = Workspace::new("zeo-memory");
+    let source = workspace.source(
+        r#"
+use std;
+
+struct PodPair { x: i32, y: i32 }
+
+fn work() -> Result<i32, AllocError> {
+    var b = [std.region.storage(u8); 2];
+    var fvec = std.storage.fixed(&mut b);
+    defer std.storage.end(move fvec);
+    _ = std.storage.push(&mut fvec, 10);
+    _ = std.storage.push(&mut fvec, 12);
+    std.storage.clear(&mut fvec);
+    if std.storage.len(&fvec) != 0 { return Result.Ok(1); }
+    _ = std.storage.push(&mut fvec, 20);
+    const fval = std.num.assert_exact(i32, *std.storage.get(&fvec, 0));
+    std.storage.clear(&mut fvec);
+
+    var heap = std.mem.heap();
+    defer std.mem.end(move heap);
+    var hvec = try std.storage.heap(PodPair, &heap, 2);
+    defer std.storage.end(move hvec);
+    _ = std.storage.push(&mut hvec, new PodPair { x: 3, y: 4 });
+    _ = std.storage.push(&mut hvec, new PodPair { x: 5, y: 6 });
+    std.storage.clear(&mut hvec);
+    if std.storage.len(&hvec) != 0 { return Result.Ok(2); }
+    _ = std.storage.push(&mut hvec, new PodPair { x: 10, y: 12 });
+    const hval = std.storage.get(&hvec, 0).x + std.storage.get(&hvec, 0).y;
+    std.storage.clear(&mut hvec);
+    return Result.Ok(fval + hval);
+}
+
+fn main() -> i32 {
+    match work() {
+        Result.Ok(v) => return v,
+        Result.Err(_) => return 99,
+    }
+}
+"#,
+    );
+    let executable = workspace
+        .0
+        .join(format!("clear-vector{}", std::env::consts::EXE_SUFFIX));
+    let output = common::zeo_bin()
+        .arg("build")
+        .arg(source)
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(Command::new(&executable).status().unwrap().code(), Some(42));
+
+    for (src, expected) in [
+        (
+            "use std; resource struct R { x: i32 } fn main() -> i32 { var b = [std.region.storage(R); 1]; var v = std.storage.fixed(&mut b); match std.storage.push(&mut v, new R { x: 1 }) { Result.Ok => {} Result.Err(r) => { unsafe { std.ownership.assume_released(move r); } } } std.storage.clear(&mut v); std.storage.end(move v); return 0; }",
+            "without owned resources",
+        ),
+        (
+            "use std; fn bad(v: &mut VectorStorage<Result<i32, i32>>) -> void { std.storage.clear(v); } fn main() -> i32 { return 0; }",
+            "owner slots require a type without borrowed fields or pending Results",
+        ),
+        (
+            "use std; fn main() -> i32 { var b = [std.region.storage(i32); 1]; var v = std.storage.fixed(&mut b); std.storage.clear(&v); std.storage.end(move v); return 0; }",
+            "requires &mut VectorStorage",
+        ),
+    ] {
+        let bad = Workspace::new("zeo-memory").emit(src);
+        let stderr = String::from_utf8_lossy(&bad.stderr);
+        assert!(
+            !bad.status.success() && stderr.contains(expected),
+            "expected '{expected}' for:\n{src}\ngot:\n{stderr}"
+        );
+    }
+}
+
+#[test]
+fn mem_size_of_and_align_of_report_layout_metrics() {
+    let workspace = Workspace::new("zeo-memory");
+    let write = |rel: &str, text: &str| {
+        let path = workspace.0.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        common::write_source(path, text).unwrap();
+    };
+    write(
+        "package.toml",
+        "manifest-version = 1\n[package]\nname = 'layout'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = ''\n",
+    );
+    write(
+        "src/sub/entry.zeo",
+        "pub repr(C) struct Entry { pub a: u64, pub b: u8 }\n",
+    );
+    write(
+        "src/main.zeo",
+        r#"
+use std;
+use sub;
+
+struct Pair<T> { first: T, tag: u8 }
+
+fn size_align_sum<T>() -> usize {
+    return std.mem.size_of(T) + std.mem.align_of(T) + std.mem.size_of(Pair::<T>);
+}
+
+fn main() -> i32 {
+    const s_u8 = std.mem.size_of(u8);
+    const a_u8 = std.mem.align_of(u8);
+    const s_u32 = std.mem.size_of(u32);
+    const a_u32 = std.mem.align_of(u32);
+    const s_u64 = std.mem.size_of(u64);
+    const a_u64 = std.mem.align_of(u64);
+    if s_u8 != 1 || a_u8 != 1 || s_u32 != 4 || a_u32 != 4 || s_u64 != 8 || a_u64 != 8 {
+        return 1;
+    }
+    const s_entry = std.mem.size_of(sub.Entry);
+    const a_entry = std.mem.align_of(sub.Entry);
+    if s_entry != 16 || a_entry != 8 {
+        return 2;
+    }
+    const p_size = std.mem.size_of(RawPtr::<u8>);
+    const p_align = std.mem.align_of(RawPtr::<u8>);
+    if p_size != std.mem.size_of(usize) || p_align == 0 {
+        return 3;
+    }
+    // u64: size=8, align=8, Pair::<u64> size=16 => 32; + (s_entry=16 + a_entry=8 - 14 = 10) => 42
+    const g = size_align_sum::<u64>();
+    if g != 32 {
+        return 4;
+    }
+    return std.num.assert_exact(i32, g + s_entry + a_entry - 14);
+}
+"#,
+    );
+    let executable = workspace
+        .0
+        .join(format!("layout{}", std::env::consts::EXE_SUFFIX));
+    let manifest = workspace.0.join("package.toml");
+    let lock = common::zeo_bin()
+        .arg("lock")
+        .arg(&manifest)
+        .output()
+        .unwrap();
+    assert!(
+        lock.status.success(),
+        "{}",
+        String::from_utf8_lossy(&lock.stderr)
+    );
+    let output = common::zeo_bin()
+        .arg("build")
+        .arg(&manifest)
+        .arg("-o")
+        .arg(&executable)
+        .arg("--locked")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(Command::new(&executable).status().unwrap().code(), Some(42));
+
+    for (src, expected) in [
+        (
+            "use std; fn main() -> i32 { return std.num.truncate(i32, std.mem.size_of(void)); }",
+            "void",
+        ),
+        (
+            "use std; fn main() -> i32 { return std.num.truncate(i32, std.mem.align_of(void)); }",
+            "void",
+        ),
+        (
+            "use std; fn main() -> i32 { return std.num.truncate(i32, std.mem.size_of(1 + 2)); }",
+            "requires a type argument",
+        ),
+    ] {
+        let bad = Workspace::new("zeo-memory").emit(src);
+        let stderr = String::from_utf8_lossy(&bad.stderr);
+        assert!(
+            !bad.status.success() && stderr.contains(expected),
+            "expected '{expected}' for:\n{src}\ngot:\n{stderr}"
+        );
+    }
+}

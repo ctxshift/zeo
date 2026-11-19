@@ -128,7 +128,11 @@ Nested generic calls retain the defining function's lookup and privacy context.
 
 Unknown type parameters are conservatively treated as non-copy values: transfer
 them with `move`, or borrow them using `&T` and `&mut T`. Their fields and numeric
-operations are unavailable without an interface operation. Concrete type
+operations are unavailable without an interface operation. The built-in `Copy`
+bound (`fn push_copy<T: Copy>(value: T)`, `struct Box<T: Copy>`) constrains `T` to
+copyable value types without owned resources, borrowed fields/references, or
+pending `Result`s, allowing by-value copies and `std.storage.clear` inside
+generic code. Concrete type
 arguments can be scalars, aggregates, or borrow-bearing `Slice`, `SliceMut`, and `Text` values, but cannot currently contain raw `&T`/`&mut T` fields or pending Results. Lifetime parameters on types, implementations, and functions are supported and inferred at calls.
 
 The subset supports function templates, generic `struct` and `enum` types, and generic `impl` blocks. Interface bounds (`T: Measure`), `comptime` value parameters (`comptime N: usize`), and lifetime parameters (`'a`) are supported symmetrically on `fn`, `struct`, `enum`, and `impl` declarations. Generic interface methods, arbitrary comptime expressions, and value-dependent types remain outside this subset. Comptime parameters keep their declared types inside specialized bodies. Generic-parameter shadowing is rejected, and each compilation is limited to 256 concrete specializations.

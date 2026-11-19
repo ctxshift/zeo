@@ -391,20 +391,69 @@ impl Expansion {
                     ));
                 }
                 self.expression(file, callee, env)?;
-                let allow_type_arg = matches!(callee.kind, E::Name)
-                    && matches!(
-                        callee.token.text.as_str(),
-                        "std.mem.raw_to_callback" | "mem.raw_to_callback"
-                    );
+                let intrinsic = matches!(callee.kind, E::Name).then(|| {
+                    crate::intrinsics::qualified(
+                        &callee.token.text,
+                        &self.project.sources[file].imports,
+                    )
+                });
+                let type_arg_zero = matches!(
+                    intrinsic.as_deref(),
+                    Some(
+                        "mem.raw_to_callback"
+                            | "mem.size_of"
+                            | "mem.align_of"
+                            | "mem.raw_ptr_from_addr"
+                            | "mem.raw_ptr_null"
+                            | "mem.raw_ptr_cast"
+                            | "mem.raw_ptr_from_raw"
+                    )
+                ) || (intrinsic.as_deref() == Some("storage.heap")
+                    && arguments.len() == 3);
                 for (index, argument) in arguments.iter_mut().enumerate() {
-                    if index == 0
-                        && allow_type_arg
-                        && let E::Specialize(_, params) = &mut argument.kind
-                    {
-                        for param in params {
-                            if let crate::syntax::GenericArgument::Type(ty) = param {
-                                self.rewrite_ty(file, ty, env)?;
+                    if index == 0 && type_arg_zero {
+                        match &mut argument.kind {
+                            E::Type(ty_expr) => self.rewrite_ty(file, ty_expr, env)?,
+                            E::Name => {
+                                let mut ty_expr = TypeExpr {
+                                    token: argument.token.clone(),
+                                    kind: TypeKind::Name,
+                                };
+                                self.rewrite_ty(file, &mut ty_expr, env)?;
+                                argument.kind = E::Type(ty_expr);
                             }
+                            E::Specialize(base, params) if matches!(base.kind, E::Name) => {
+                                let mut type_args = Vec::with_capacity(params.len());
+                                let mut convertible = true;
+                                for param in params.iter() {
+                                    match param {
+                                        A::Type(ty) => type_args.push(ty.clone()),
+                                        A::Value(expr)
+                                            if matches!(expr.kind, E::Name | E::Literal) =>
+                                        {
+                                            type_args.push(TypeExpr {
+                                                token: expr.token.clone(),
+                                                kind: TypeKind::Name,
+                                            });
+                                        }
+                                        A::Value(_) => {
+                                            convertible = false;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if convertible {
+                                    let mut ty_expr = TypeExpr {
+                                        token: base.token.clone(),
+                                        kind: TypeKind::Applied(type_args),
+                                    };
+                                    self.rewrite_ty(file, &mut ty_expr, env)?;
+                                    argument.kind = E::Type(ty_expr);
+                                } else {
+                                    self.expression(file, argument, env)?;
+                                }
+                            }
+                            _ => self.expression(file, argument, env)?,
                         }
                     } else {
                         self.expression(file, argument, env)?;
@@ -502,6 +551,7 @@ impl Expansion {
                     }
                 }
             }
+            E::Type(ty) => self.rewrite_ty(file, ty, env)?,
             E::Literal | E::Void => {}
         }
         Ok(())

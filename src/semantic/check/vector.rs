@@ -11,7 +11,7 @@ impl Checker<'_> {
         expected: Option<Type>,
     ) -> Result<Expression> {
         let arity = match name {
-            "fixed" | "pop" | "len" | "capacity" | "end" => 1,
+            "fixed" | "pop" | "clear" | "len" | "capacity" | "end" => 1,
             "grow" | "push" | "get" | "get_mut" | "copy_to_raw" => 2,
             "heap" if matches!(arguments.len(), 2 | 3) => arguments.len(),
             _ => {
@@ -58,14 +58,11 @@ impl Checker<'_> {
             }
             "heap" => {
                 let element = if arguments.len() == 3 {
-                    if !matches!(arguments[0].kind, syntax::ExpressionKind::Name) {
-                        return Err(Diagnostic::new(
-                            token.offset,
-                            "storage.heap requires an element type name",
-                        ));
-                    }
-                    self.types
-                        .named(self.project, self.file, &arguments[0].token)?
+                    self.memory_type_arg(
+                        &arguments[0],
+                        token,
+                        "storage.heap requires an element type name",
+                    )?
                 } else {
                     let vector = expected
                         .and_then(|result| self.types.result_parts(result).map(|(value, _)| value))
@@ -93,7 +90,7 @@ impl Checker<'_> {
                 (Op::Heap(element), self.types.result(vector, error, token)?)
             }
             _ => {
-                let mutable = matches!(name, "grow" | "push" | "pop" | "get_mut");
+                let mutable = matches!(name, "grow" | "push" | "pop" | "clear" | "get_mut");
                 let value = self.expression(&arguments[0])?;
                 let (inner, actual_mutable) =
                     if let Some(parts) = self.types.reference_parts(value.ty) {
@@ -135,6 +132,16 @@ impl Checker<'_> {
                         )
                     }
                     "pop" => (Op::Pop(element), self.types.optional(element, token)?),
+                    "clear" => {
+                        if self.types.owns_resources(element) || self.types.contains_result(element)
+                        {
+                            return Err(Diagnostic::new(
+                                token.offset,
+                                "storage.clear requires an element type without owned resources or pending Results",
+                            ));
+                        }
+                        (Op::Clear, Type::Void)
+                    }
                     "get" | "get_mut" => {
                         values.push(self.memory_number(&arguments[1], "usize")?);
                         let reference = self.types.reference(element, mutable, token)?;

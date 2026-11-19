@@ -21,7 +21,16 @@ impl Expansion {
             }
             match parameter {
                 P::Type(name, bounds) => {
-                    let expression = self.opaque(file, name, &format!("{prefix}_{}", name.text))?;
+                    let is_copy = bounds.iter().any(|bound| bound.text == "Copy");
+                    let is_async_task = bounds.iter().any(|bound| bound.text == "AsyncTask");
+                    if is_copy && is_async_task {
+                        return Err(Diagnostic::new(
+                            name.offset,
+                            "AsyncTask cannot be combined with Copy",
+                        ));
+                    }
+                    let expression =
+                        self.opaque(file, name, &format!("{prefix}_{}", name.text), !is_copy)?;
                     let TypeKind::Resolved(ty) = expression.kind else {
                         unreachable!()
                     };
@@ -31,9 +40,16 @@ impl Expansion {
                             .insert(name.text.clone(), (file, name.clone()));
                     }
                     for bound in bounds {
+                        if bound.text == "Copy" {
+                            continue;
+                        }
                         if bound.text == "AsyncTask" {
-                            let output =
-                                self.opaque(file, name, &format!("{prefix}_{}.Output", name.text))?;
+                            let output = self.opaque(
+                                file,
+                                name,
+                                &format!("{prefix}_{}.Output", name.text),
+                                true,
+                            )?;
                             let TypeKind::Resolved(result) = output.kind else {
                                 unreachable!()
                             };
@@ -109,7 +125,7 @@ impl Expansion {
             let file = interface.file;
             let result = (|| -> Result<()> {
                 let identity = format!("interface_{id}");
-                let ty = abstracted.opaque(file, &interface.declaration.name, &identity)?;
+                let ty = abstracted.opaque(file, &interface.declaration.name, &identity, true)?;
                 abstracted.abstract_contract(id, &ty, &identity, true)?;
                 Ok(())
             })();

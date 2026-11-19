@@ -606,6 +606,11 @@ fn collect_expression(
             }
         }
         E::Memory(op, args) => {
+            if let crate::memory::Operation::SizeOf(target)
+            | crate::memory::Operation::AlignOf(target) = op
+            {
+                features.observe(*target);
+            }
             features.text |= matches!(op, crate::memory::Operation::Text(_));
             features.map |= matches!(op, crate::memory::Operation::Map(_));
             features.heap |= matches!(

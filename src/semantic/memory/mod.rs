@@ -137,4 +137,6 @@ pub enum Operation {
     ProtectExec,
     FreeExec,
     RawToCallback,
+    SizeOf(crate::check::Type),
+    AlignOf(crate::check::Type),
 }

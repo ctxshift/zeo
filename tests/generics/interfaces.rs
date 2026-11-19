@@ -755,3 +755,143 @@ fn main() -> i32 {
         );
     }
 }
+
+#[test]
+fn supports_builtin_copy_generic_bound_and_rejects_noncopy_types() {
+    let workspace = Workspace::new("zeo-generics");
+    let result = workspace.compile(
+        r#"
+use std;
+
+struct Pair { a: i32, b: i32 }
+struct Wrapper<T: Copy> { val: T }
+
+fn vec_push<T: Copy>(vec: &mut VectorStorage<T>, value: T) -> bool {
+    const length = std.storage.len(&*vec);
+    const cap = std.storage.capacity(&*vec);
+    if length == cap {
+        const next: usize = if cap > 0 { cap + cap } else { 4 };
+        match std.storage.grow(&mut *vec, next) {
+            Result.Ok => {}
+            Result.Err(_) => return false,
+        }
+    }
+    return match std.storage.push(&mut *vec, value) {
+        Result.Ok => true,
+        Result.Err(_) => false,
+    };
+}
+
+fn vec_end<T: Copy>(vec: VectorStorage<T>) -> void {
+    var owned = move vec;
+    std.storage.clear(&mut owned);
+    std.storage.end(move owned);
+}
+
+fn copy_twice<T: Copy>(x: T) -> (T, T) {
+    return (x, x);
+}
+
+fn forward_copy<T: Copy>(x: T) -> T {
+    const p = copy_twice::<T>(x);
+    return p.0;
+}
+
+fn work() -> Result<i32, AllocError> {
+    var heap = std.mem.heap();
+    defer std.mem.end(move heap);
+    var v_i32 = try std.storage.heap(i32, &heap, 1);
+    var v_pair = match std.storage.heap(Pair, &heap, 1) {
+        Result.Ok(v) => move v,
+        Result.Err(e) => {
+            vec_end::<i32>(move v_i32);
+            return Result.Err(e);
+        }
+    };
+    if !vec_push::<i32>(&mut v_i32, 10) || !vec_push::<i32>(&mut v_i32, 12) {
+        vec_end::<i32>(move v_i32);
+        vec_end::<Pair>(move v_pair);
+        return Result.Ok(1);
+    }
+    if !vec_push::<Pair>(&mut v_pair, new Pair { a: 7, b: 8 }) {
+        vec_end::<i32>(move v_i32);
+        vec_end::<Pair>(move v_pair);
+        return Result.Ok(2);
+    }
+    const sum_i32 = *std.storage.get(&v_i32, 0) + *std.storage.get(&v_i32, 1);
+    const pair_sum = std.storage.get(&v_pair, 0).a + std.storage.get(&v_pair, 0).b;
+    const w = new Wrapper<i32> { val: forward_copy::<i32>(5) };
+    vec_end::<i32>(move v_i32);
+    vec_end::<Pair>(move v_pair);
+    return Result.Ok(sum_i32 + pair_sum + w.val);
+}
+
+fn main() -> i32 {
+    return match work() {
+        Result.Ok(v) => v,
+        Result.Err(_) => 99,
+    };
+}
+"#,
+        "build",
+    );
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        Command::new(workspace.0.join("out.exe"))
+            .status()
+            .unwrap()
+            .code(),
+        Some(42)
+    );
+
+    for (source, expected) in [
+        (
+            "resource struct R { x: i32 } fn id<T: Copy>(x: T) -> T { return x; } fn main() -> i32 { const r = new R { x: 1 }; const r2 = id::<R>(move r); unsafe { std.ownership.assume_released(move r2); } return 0; }",
+            "Copy requires a copyable value type",
+        ),
+        (
+            "fn id<T: Copy>(x: T) -> T { return x; } fn main() -> i32 { var b = [std.region.storage(i32); 1]; var v = std.storage.fixed(&mut b); const v2 = id::<VectorStorage<i32>>(move v); std.storage.end(move v2); return 0; }",
+            "Copy requires a copyable value type",
+        ),
+        (
+            "fn id<T: Copy>(x: T) -> T { return x; } fn main() -> i32 { const a = std.atomic.i32(1); const b = id::<AtomicI32>(a); return std.atomic.load(&b); }",
+            "Copy requires a copyable value type",
+        ),
+        (
+            "fn id<T: Copy>(x: T) -> T { return x; } fn bad(r: &i32) -> i32 { _ = id::<&i32>(r); return 0; } fn main() -> i32 { return 0; }",
+            "Copy requires a copyable value type",
+        ),
+        (
+            "fn id<T: Copy>(x: T) -> T { return x; } fn bad(r: Result<i32, i32>) -> i32 { _ = id::<Result<i32, i32>>(r); return 0; } fn main() -> i32 { return 0; }",
+            "generic type arguments currently require values without pending Results",
+        ),
+        (
+            "resource struct R { x: i32 } struct Wrapper<T: Copy> { val: T } fn bad(w: Wrapper<R>) -> i32 { unsafe { std.ownership.assume_released(move w); } return 0; } fn main() -> i32 { return 0; }",
+            "Copy requires a copyable value type",
+        ),
+        (
+            "fn need_copy<T: Copy>(x: T) -> T { return x; } fn outer<U>(x: &U) -> i32 { return 0; } fn bad<U>(x: U) -> U { return need_copy::<U>(move x); } fn main() -> i32 { return 0; }",
+            "Copy requires a copyable value type",
+        ),
+        (
+            "fn id<T: Copy + AsyncTask>(x: T) -> i32 { return 0; } fn main() -> i32 { return 0; }",
+            "AsyncTask cannot be combined with Copy",
+        ),
+        (
+            "struct Hold<'a> { s: Slice<'a> } fn need_copy<T: Copy>(x: T) -> T { return x; } fn bad<'a>(h: Hold<'a>) -> i32 { _ = need_copy::<Hold<'a>>(h); return 0; } fn main() -> i32 { return 0; }",
+            "Copy requires a copyable value type",
+        ),
+    ] {
+        let single = Workspace::new("zeo-generics");
+        let output = single.compile(source, "emit-c");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && stderr.contains(expected),
+            "expected '{expected}' for:\n{source}\ngot:\n{stderr}"
+        );
+    }
+}

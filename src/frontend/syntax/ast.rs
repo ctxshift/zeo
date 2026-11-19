@@ -329,6 +329,7 @@ impl Expression {
 pub enum ExpressionKind {
     Literal,
     Name,
+    Type(TypeExpr),
     Void,
     Not(Box<Expression>),
     Unary(Box<Expression>),

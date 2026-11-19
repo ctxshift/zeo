@@ -1,6 +1,110 @@
 use super::*;
 
+enum ValueOrPlace {
+    Place(Place),
+    Value(Expression),
+}
+
 impl Checker<'_> {
+    fn value_or_place(&mut self, value: &syntax::Expression) -> Result<ValueOrPlace> {
+        if Self::is_place(value) {
+            return Ok(ValueOrPlace::Place(self.place(value)?));
+        }
+        match &value.kind {
+            E::Field(base, token) => match self.value_or_place(base)? {
+                ValueOrPlace::Place(place) => Ok(ValueOrPlace::Place(self.project_field_place(
+                    place,
+                    token,
+                    value.token.offset,
+                )?)),
+                ValueOrPlace::Value(expr) if self.types.reference_parts(expr.ty).is_some() => {
+                    let place = self.deref_checked_expr(expr, value.token.offset)?;
+                    Ok(ValueOrPlace::Place(self.project_field_place(
+                        place,
+                        token,
+                        value.token.offset,
+                    )?))
+                }
+                ValueOrPlace::Value(base) => {
+                    let (index, ty) = self.types.field(self.project, self.file, base.ty, token)?;
+                    if self.types.is_resource(base.ty)
+                        || (0..self.types.children(base.ty).0).any(|i| {
+                            i != index && self.types.owns_resources(self.types.child(base.ty, i))
+                        })
+                    {
+                        return Err(Diagnostic::new(
+                            value.token.offset,
+                            "field selection would discard a resource owner; bind the aggregate first",
+                        ));
+                    }
+                    if (0..self.types.children(base.ty).0).any(|i| {
+                        i != index && self.types.contains_result(self.types.child(base.ty, i))
+                    }) {
+                        return Err(Diagnostic::new(
+                            value.token.offset,
+                            "field selection would discard an unhandled Result; bind the aggregate first",
+                        ));
+                    }
+                    Ok(ValueOrPlace::Value(Expression {
+                        ty,
+                        kind: ExpressionKind::Field(Box::new(base), index),
+                    }))
+                }
+            },
+            E::Index(base, index) => match self.value_or_place(base)? {
+                ValueOrPlace::Place(place) => Ok(ValueOrPlace::Place(self.project_index_place(
+                    place,
+                    index,
+                    &value.token,
+                )?)),
+                ValueOrPlace::Value(expr) if self.types.reference_parts(expr.ty).is_some() => {
+                    let place = self.deref_checked_expr(expr, value.token.offset)?;
+                    Ok(ValueOrPlace::Place(self.project_index_place(
+                        place,
+                        index,
+                        &value.token,
+                    )?))
+                }
+                ValueOrPlace::Value(base) => {
+                    if let Some(element) = self.types.raw_ptr_element(base.ty) {
+                        if self.unsafe_depth == 0 {
+                            return Err(Diagnostic::new(
+                                value.token.offset,
+                                "raw pointer indexing requires an unsafe block",
+                            ));
+                        }
+                        self.require_copy_value(element, &value.token)?;
+                        let index = self.raw_ptr_index(index)?;
+                        Ok(ValueOrPlace::Value(Expression {
+                            ty: element,
+                            kind: ExpressionKind::RawPtrIndex(Box::new(base), Box::new(index)),
+                        }))
+                    } else {
+                        let (ty, length) = self.array_element(base.ty, &value.token)?;
+                        if length > 1 && self.types.owns_resources(ty) {
+                            return Err(Diagnostic::new(
+                                value.token.offset,
+                                "index selection would discard resource owners; bind the array first",
+                            ));
+                        }
+                        if length > 1 && self.types.contains_result(ty) {
+                            return Err(Diagnostic::new(
+                                value.token.offset,
+                                "index selection would discard an unhandled Result; bind the array first",
+                            ));
+                        }
+                        let index = self.index(index, length)?;
+                        Ok(ValueOrPlace::Value(Expression {
+                            ty,
+                            kind: ExpressionKind::Index(Box::new(base), Box::new(index), length),
+                        }))
+                    }
+                }
+            },
+            _ => Ok(ValueOrPlace::Value(self.expression(value)?)),
+        }
+    }
+
     pub(super) fn expression_with(
         &mut self,
         value: &syntax::Expression,
@@ -293,64 +397,11 @@ impl Checker<'_> {
                 }
                 (ty, ExpressionKind::Repeat(Box::new(inner), length))
             }
-            E::Field(base, token) => {
-                let base = self.expression(base)?;
-                let (index, ty) = self.types.field(self.project, self.file, base.ty, token)?;
-                if self.types.is_resource(base.ty)
-                    || (0..self.types.children(base.ty).0).any(|i| {
-                        i != index && self.types.owns_resources(self.types.child(base.ty, i))
-                    })
-                {
-                    return Err(Diagnostic::new(
-                        offset,
-                        "field selection would discard a resource owner; bind the aggregate first",
-                    ));
-                }
-                if (0..self.types.children(base.ty).0)
-                    .any(|i| i != index && self.types.contains_result(self.types.child(base.ty, i)))
-                {
-                    return Err(Diagnostic::new(
-                        offset,
-                        "field selection would discard an unhandled Result; bind the aggregate first",
-                    ));
-                }
-                (ty, ExpressionKind::Field(Box::new(base), index))
-            }
-            E::Index(base, index) => {
-                let base = self.expression(base)?;
-                if let Some(element) = self.types.raw_ptr_element(base.ty) {
-                    if self.unsafe_depth == 0 {
-                        return Err(Diagnostic::new(
-                            offset,
-                            "raw pointer indexing requires an unsafe block",
-                        ));
-                    }
-                    self.require_copy_value(element, &value.token)?;
-                    let index = self.raw_ptr_index(index)?;
-                    (
-                        element,
-                        ExpressionKind::RawPtrIndex(Box::new(base), Box::new(index)),
-                    )
-                } else {
-                    let (ty, length) = self.array_element(base.ty, &value.token)?;
-                    if length > 1 && self.types.owns_resources(ty) {
-                        return Err(Diagnostic::new(
-                            offset,
-                            "index selection would discard resource owners; bind the array first",
-                        ));
-                    }
-                    if length > 1 && self.types.contains_result(ty) {
-                        return Err(Diagnostic::new(
-                            offset,
-                            "index selection would discard an unhandled Result; bind the array first",
-                        ));
-                    }
-                    let index = self.index(index, length)?;
-                    (
-                        ty,
-                        ExpressionKind::Index(Box::new(base), Box::new(index), length),
-                    )
-                }
+            E::Field(..) | E::Index(..) => {
+                return match self.value_or_place(value)? {
+                    ValueOrPlace::Value(expr) => Ok(expr),
+                    ValueOrPlace::Place(place) => self.finish_place_read(place, &value.token, true),
+                };
             }
             E::Borrow { inner, mutable } => {
                 return self.borrow_place(inner, *mutable, &value.token);
@@ -479,6 +530,9 @@ impl Checker<'_> {
                 )
             }
             E::Void => (Type::Void, ExpressionKind::Void),
+            E::Type(_) => {
+                return Err(Diagnostic::new(offset, "type cannot be used as a value"));
+            }
             E::Name => unreachable!("places checked before values"),
             E::Not(inner) => (
                 Type::Bool,

@@ -27,6 +27,12 @@ impl Emitter<'_> {
         if let Op::RawPtrNull = op {
             return self.temporary(ty, "NULL");
         }
+        if let Op::SizeOf(target) = op {
+            return self.temporary(ty, &format!("((uintptr_t)sizeof({}))", c_type(target)));
+        }
+        if let Op::AlignOf(target) = op {
+            return self.temporary(ty, &format!("((uintptr_t)_Alignof({}))", c_type(target)));
+        }
         let first = &values[0];
         match op {
             Op::Object(_)
@@ -34,7 +40,9 @@ impl Emitter<'_> {
             | Op::Vector(_)
             | Op::Map(_)
             | Op::Heap
-            | Op::RawPtrNull => {
+            | Op::RawPtrNull
+            | Op::SizeOf(_)
+            | Op::AlignOf(_) => {
                 unreachable!()
             }
             Op::Arena(length) => {

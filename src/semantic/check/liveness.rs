@@ -213,7 +213,7 @@ pub(super) fn expression_with_loops(value: &Expression, names: &mut Names, loops
         E::Name => {
             names.insert(value.token.text.split('.').next().unwrap().to_owned());
         }
-        E::Literal | E::Void => {}
+        E::Literal | E::Void | E::Type(_) => {}
         E::Not(inner)
         | E::Unary(inner)
         | E::Deref(inner)

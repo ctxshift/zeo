@@ -51,7 +51,41 @@ impl Checker<'_> {
             }
             E::Move(inner) => self.receiver_raw_type(inner),
             E::Record(name, _) => self.types.resolve(self.project, self.file, name).ok(),
-            E::Call(callee, _) => {
+            E::Deref(inner) => {
+                let inner_ty = self.receiver_raw_type(inner)?;
+                self.types
+                    .raw_ptr_element(inner_ty)
+                    .or_else(|| self.types.reference_parts(inner_ty).map(|(ty, _)| ty))
+            }
+            E::Field(base, token) => {
+                let raw_base = self.receiver_raw_type(base)?;
+                let base_ty = self.deref_type(raw_base);
+                self.types
+                    .field(self.project, self.file, base_ty, token)
+                    .ok()
+                    .map(|(_, ty)| ty)
+            }
+            E::Index(base, _) => {
+                let raw_base = self.receiver_raw_type(base)?;
+                if let Some(element) = self.types.raw_ptr_element(raw_base) {
+                    return Some(element);
+                }
+                let base_ty = self.deref_type(raw_base);
+                if matches!(
+                    self.types.memory_kind(base_ty),
+                    Some(crate::memory::Kind::Slice | crate::memory::Kind::SliceMut)
+                ) {
+                    return Some(Type::Integer(Integer {
+                        signed: false,
+                        bits: 8,
+                        index: false,
+                    }));
+                }
+                self.array_element(base_ty, &expression.token)
+                    .ok()
+                    .map(|(ty, _)| ty)
+            }
+            E::Call(callee, args) => {
                 if let Some((receiver, name)) = self.member(callee) {
                     let receiver = self.receiver_type(&receiver)?;
                     let candidates = self.method_candidates(receiver, |method| method.name == name);
@@ -62,10 +96,52 @@ impl Checker<'_> {
                 } else if let Some(method) = self.associated_method(callee) {
                     Some(self.signatures.get(&method.target.1)?.result)
                 } else {
+                    if matches!(callee.kind, E::Name) {
+                        let intrinsic = self.intrinsic_name(&callee.token.text);
+                        if matches!(intrinsic.as_ref(), "storage.get" | "storage.get_mut")
+                            && crate::aggregate::Types::builtin_generic(
+                                self.project,
+                                self.file,
+                                "storage",
+                            )
+                            && !self.intrinsic_shadowed("storage", &callee.token)
+                        {
+                            let vec_arg = args.first()?;
+                            let raw_vec = self.receiver_raw_type(vec_arg)?;
+                            let vec_ty = self.deref_type(raw_vec);
+                            if let Some((crate::memory::objects::Kind::Vector, element)) =
+                                self.types.object_parts(vec_ty)
+                            {
+                                return self
+                                    .types
+                                    .reference(
+                                        element,
+                                        intrinsic.as_ref() == "storage.get_mut",
+                                        &expression.token,
+                                    )
+                                    .ok();
+                            }
+                        }
+                    }
                     self.hint(expression)
                 }
             }
             _ => self.hint(expression),
+        }
+    }
+
+    fn is_borrowable_place(&mut self, expression: &syntax::Expression) -> bool {
+        if Self::is_place(expression) {
+            return true;
+        }
+        match &expression.kind {
+            E::Field(base, _) | E::Index(base, _) => {
+                self.is_borrowable_place(base)
+                    || self
+                        .receiver_raw_type(base)
+                        .is_some_and(|ty| self.types.reference_parts(ty).is_some())
+            }
+            _ => false,
         }
     }
 
@@ -242,7 +318,7 @@ impl Checker<'_> {
                             },
                         }
                     }
-                    None if Self::is_place(&receiver) => {
+                    None if self.is_borrowable_place(&receiver) => {
                         let token = receiver.token.clone();
                         syntax::Expression {
                             token,
