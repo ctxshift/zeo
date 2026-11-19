@@ -172,13 +172,16 @@ function signatures. A local binding or imported alias named `num` resolves only
 when explicitly imported as a module alias.
 
 For `std.comptime.eval`, reflected schemas, typed function builders, constrained
-generics, methods, operators, and associated items, see
+generics, inherent `impl Type` methods, interface methods, operators, and
+associated items, see
 [Generics, Interfaces, and Compile-Time Execution](generics-and-comptime.md).
 
 ## Structured values
 
 Records, tuples, and fixed arrays are ordinary copyable values in this initial
-non-resource subset. They can nest, pass to functions, and return by value:
+non-resource subset. Structs and enums owned by the current package can also
+define associated functions and receiver methods in inherent `impl Type { ... }`
+blocks. They can nest, pass to functions, and return by value:
 
 ```text
 struct Point { x: i32, y: i32 }

@@ -415,28 +415,75 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                     constants,
                 });
             } else if parser.at("impl") {
+                if visibility != Visibility::Module {
+                    return Err(Diagnostic::new(
+                        parser.tokens[parser.index].offset,
+                        "visibility modifiers belong on inherent methods, not on impl blocks",
+                    ));
+                }
                 parser.take();
                 let (lifetimes, generics) = parser.generic_parameters()?;
-                let interface = parser.path()?;
-                parser.expect("for")?;
-                let ty = parser.type_expr()?;
+                let first = parser.type_expr()?;
+                let (interface, ty) = if parser.at("for") {
+                    if !matches!(first.kind, TypeKind::Name) {
+                        return Err(Diagnostic::new(
+                            first.token.offset,
+                            "interface implementation requires an interface name before 'for'",
+                        ));
+                    }
+                    parser.take();
+                    (Some(first.token), parser.type_expr()?)
+                } else {
+                    (None, first)
+                };
                 parser.expect("{")?;
                 let mut methods = Vec::new();
                 let mut types = Vec::new();
                 let mut constants = Vec::new();
                 while !parser.at("}") {
                     if parser.at("type") {
+                        if interface.is_none() {
+                            return Err(Diagnostic::new(
+                                parser.tokens[parser.index].offset,
+                                "associated types require an interface implementation",
+                            ));
+                        }
                         types.push(parser.associated_type(false)?);
                     } else if parser.at("const") {
+                        if interface.is_none() {
+                            return Err(Diagnostic::new(
+                                parser.tokens[parser.index].offset,
+                                "associated constants require an interface implementation",
+                            ));
+                        }
                         constants.push(parser.associated_constant(false)?);
                     } else {
+                        let method_visibility = if parser.at("pub") {
+                            parser.take();
+                            Visibility::Public
+                        } else if parser.at("private") {
+                            parser.take();
+                            Visibility::Private
+                        } else {
+                            Visibility::Module
+                        };
+                        if interface.is_some() && method_visibility != Visibility::Module {
+                            return Err(Diagnostic::new(
+                                parser.tokens[parser.index - 1].offset,
+                                "interface implementation methods inherit interface visibility",
+                            ));
+                        }
                         if parser.at("async") {
                             return Err(Diagnostic::new(
                                 parser.tokens[parser.index].offset,
-                                "async interface implementations require an explicit task-storage contract and are not supported yet",
+                                if interface.is_some() {
+                                    "async interface implementations require an explicit task-storage contract and are not supported yet"
+                                } else {
+                                    "async inherent methods require an explicit task-storage contract and are not supported yet"
+                                },
                             ));
                         }
-                        methods.push(parser.function(Visibility::Module, false, false)?);
+                        methods.push(parser.function(method_visibility, false, false)?);
                     }
                 }
                 parser.expect("}")?;

@@ -22,6 +22,7 @@ const RELEASE_ADAPTER_SYMBOL_SCHEMA: &str = "zeo-release-adapter-symbol-v1";
 const GENERIC_MODULE_ALIAS_SCHEMA: &str = "zeo-generic-module-alias-v1";
 const GENERIC_SPECIALIZATION_SCHEMA: &str = "zeo-generic-specialization-v1";
 const INTERFACE_IMPLEMENTATION_SCHEMA: &str = "zeo-interface-implementation-v1";
+const INHERENT_IMPLEMENTATION_SCHEMA: &str = "zeo-inherent-implementation-v1";
 const OPAQUE_TYPE_SCHEMA: &str = "zeo-opaque-type-v1";
 
 #[derive(Serialize)]
@@ -372,6 +373,27 @@ pub(crate) fn interface_implementation_symbol(
                 ty,
                 method,
             },
+        )
+    )
+}
+
+#[derive(Serialize)]
+struct InherentImplementation<'a> {
+    owner: &'a str,
+    ty: crate::check::Type,
+    method: &'a str,
+}
+
+pub(crate) fn inherent_implementation_symbol(
+    owner: &str,
+    ty: crate::check::Type,
+    method: &str,
+) -> String {
+    format!(
+        "$inherent_{}",
+        digest(
+            INHERENT_IMPLEMENTATION_SCHEMA,
+            &InherentImplementation { owner, ty, method },
         )
     )
 }

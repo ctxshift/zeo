@@ -1,6 +1,46 @@
 use super::*;
 
 impl Checker<'_> {
+    fn associated_method(&mut self, callee: &syntax::Expression) -> Option<syntax::Method> {
+        if !matches!(callee.kind, E::Name)
+            || self.member(callee).is_some()
+            || self.signatures.contains_key(&callee.token.text)
+            || self.forbidden.contains_key(&callee.token.text)
+            || self
+                .types
+                .variant(self.project, self.file, &callee.token, None)
+                .ok()
+                .flatten()
+                .is_some()
+        {
+            return None;
+        }
+        let (type_path, method_name) = callee.token.text.rsplit_once('.')?;
+        let ty = self
+            .types
+            .resolve(
+                self.project,
+                self.file,
+                &syntax::TypeExpr {
+                    token: Token {
+                        text: type_path.into(),
+                        ..callee.token.clone()
+                    },
+                    kind: syntax::TypeKind::Name,
+                },
+            )
+            .ok()?;
+        let matches: Vec<_> = self
+            .methods
+            .iter()
+            .filter(|method| {
+                method.interface.is_none() && method.receiver == ty && method.name == method_name
+            })
+            .cloned()
+            .collect();
+        (matches.len() == 1).then(|| matches.into_iter().next().unwrap())
+    }
+
     fn receiver_raw_type(&mut self, expression: &syntax::Expression) -> Option<Type> {
         match &expression.kind {
             E::Borrow { mutable, inner } => {
@@ -11,14 +51,19 @@ impl Checker<'_> {
             }
             E::Move(inner) => self.receiver_raw_type(inner),
             E::Record(name, _) => self.types.resolve(self.project, self.file, name).ok(),
-            E::Call(callee, _) if self.member(callee).is_some() => {
-                let (receiver, name) = self.member(callee)?;
-                let receiver = self.receiver_type(&receiver)?;
-                let candidates = self.method_candidates(receiver, |method| method.name == name);
-                if candidates.len() != 1 {
-                    return None;
+            E::Call(callee, _) => {
+                if let Some((receiver, name)) = self.member(callee) {
+                    let receiver = self.receiver_type(&receiver)?;
+                    let candidates = self.method_candidates(receiver, |method| method.name == name);
+                    if candidates.len() != 1 {
+                        return None;
+                    }
+                    Some(self.signatures.get(&candidates[0].target.1)?.result)
+                } else if let Some(method) = self.associated_method(callee) {
+                    Some(self.signatures.get(&method.target.1)?.result)
+                } else {
+                    self.hint(expression)
                 }
-                Some(self.signatures.get(&candidates[0].target.1)?.result)
             }
             _ => self.hint(expression),
         }
@@ -40,9 +85,12 @@ impl Checker<'_> {
         let mut candidates: Vec<_> = self
             .methods
             .iter()
-            .filter(|method| method.receiver == receiver && matches(method))
+            .filter(|method| method.has_receiver && method.receiver == receiver && matches(method))
             .cloned()
             .collect();
+        if candidates.iter().any(|method| method.interface.is_none()) {
+            candidates.retain(|method| method.interface.is_none());
+        }
         candidates.sort_by(|a, b| a.target.cmp(&b.target));
         candidates.dedup_by(|a, b| a.target == b.target);
         candidates
@@ -218,6 +266,14 @@ impl Checker<'_> {
             return Ok(None);
         };
         let Some((receiver, name)) = self.member(callee) else {
+            if let Some(selected) = self.associated_method(callee) {
+                return Ok(Some(self.direct_call(
+                    &selected,
+                    &expression.token,
+                    arguments.clone(),
+                    false,
+                )));
+            }
             return Ok(None);
         };
         let ty = self.receiver_type(&receiver).ok_or_else(|| {
@@ -228,7 +284,7 @@ impl Checker<'_> {
             return Err(Diagnostic::new(
                 callee.token.offset,
                 if candidates.is_empty() {
-                    format!("no visible interface method '{name}' for this receiver")
+                    format!("no visible method '{name}' for this receiver")
                 } else {
                     format!("ambiguous interface method '{name}'; qualify the interface explicitly")
                 },

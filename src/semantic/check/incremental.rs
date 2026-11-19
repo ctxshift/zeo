@@ -365,7 +365,7 @@ pub(super) fn contract_fingerprint(
     }
     #[derive(Serialize)]
     struct ImplementationContract<'a> {
-        interface: &'a crate::syntax::Token,
+        interface: &'a Option<crate::syntax::Token>,
         ty: &'a crate::syntax::TypeExpr,
         methods: Vec<DeclaredFunctionContract<'a>>,
         types: &'a [crate::syntax::AssociatedType],
@@ -390,13 +390,14 @@ pub(super) fn contract_fingerprint(
     }
     #[derive(Serialize)]
     struct MethodContract<'a> {
-        interface: usize,
+        interface: Option<usize>,
         receiver: Type,
         name: &'a str,
         target: &'a (usize, String),
         qualification: &'a str,
         binding: &'a Option<String>,
         operator: &'a Option<String>,
+        has_receiver: bool,
     }
     #[derive(Serialize)]
     struct FunctionContract<'a> {
@@ -489,6 +490,7 @@ pub(super) fn contract_fingerprint(
                     qualification: &method.qualification,
                     binding: &method.binding,
                     operator: &method.operator,
+                    has_receiver: method.has_receiver,
                 })
                 .collect(),
         })

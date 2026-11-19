@@ -69,7 +69,7 @@ impl Expansion {
                 }
             }
             for candidate in &parent.candidates {
-                if candidate.receiver == ty && candidate.interface == interface {
+                if candidate.receiver == ty && candidate.interface == Some(interface) {
                     let mut candidate = candidate.clone();
                     if let Some(binding) = &candidate.binding
                         && let Some(rest) = binding.strip_prefix(&root_prefix)
@@ -85,7 +85,7 @@ impl Expansion {
         let implementation = self
             .implementations
             .iter()
-            .find(|i| i.interface == interface && i.ty == ty)
+            .find(|i| i.interface == Some(interface) && i.ty == ty)
             .ok_or_else(|| {
                 Diagnostic::new(
                     offset,

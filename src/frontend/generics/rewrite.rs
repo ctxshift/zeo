@@ -330,6 +330,53 @@ impl Expansion {
                     };
                     callee.token = renamed(&target.token, name);
                     callee.kind = E::Name;
+                } else if let E::Field(base, method_name) = &callee.kind
+                    && let E::Specialize(target, parameters) = &base.kind
+                    && matches!(target.kind, E::Name)
+                    && let [(_, decl)] =
+                        crate::aggregate::lookup_declaration(&self.project, file, &target.token)
+                            .0
+                            .as_slice()
+                {
+                    let is_enum_variant = match decl {
+                        crate::aggregate::Declaration::Enumeration(enumeration) => enumeration
+                            .variants
+                            .iter()
+                            .any(|(variant, _)| variant.text == method_name.text),
+                        _ => false,
+                    };
+                    if !is_enum_variant {
+                        let type_args = parameters
+                            .iter()
+                            .map(|arg| match arg {
+                                A::Type(ty) => ty.clone(),
+                                A::Value(expr) => TypeExpr {
+                                    token: expr.token.clone(),
+                                    kind: TypeKind::Name,
+                                },
+                            })
+                            .collect();
+                        let mut ty_expr = TypeExpr {
+                            token: target.token.clone(),
+                            kind: TypeKind::Applied(type_args),
+                        };
+                        self.rewrite_ty(file, &mut ty_expr, env)?;
+                        let ty = self.types.resolve(&self.project, file, &ty_expr)?;
+                        let (owner, name) = self
+                            .find_inherent_method(file, ty, &method_name.text)
+                            .ok_or_else(|| {
+                                Diagnostic::new(
+                                    method_name.offset,
+                                    format!(
+                                        "no visible inherent method '{}' for type",
+                                        method_name.text
+                                    ),
+                                )
+                            })?;
+                        callee.token =
+                            renamed(method_name, self.qualify(file, owner, &name, method_name));
+                        callee.kind = E::Name;
+                    }
                 } else if let Some((owner, name)) = env.methods.get(&callee.token.text) {
                     callee.token.text = self.qualify(file, *owner, name, &callee.token);
                 } else if callee

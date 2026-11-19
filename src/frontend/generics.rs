@@ -25,12 +25,14 @@ struct Interface {
 
 #[derive(Clone)]
 struct Implementation {
-    interface: usize,
+    file: usize,
+    interface: Option<usize>,
     ty: Type,
     methods: BTreeMap<String, (usize, String)>,
     types: BTreeMap<String, TypeExpr>,
     type_origins: BTreeMap<String, (usize, Token)>,
     constants: BTreeMap<String, (usize, String)>,
+    method_visibilities: BTreeMap<String, Visibility>,
     candidates: Vec<syntax::Method>,
 }
 
@@ -64,8 +66,10 @@ struct Expansion {
     implementations: Vec<Implementation>,
     generic_implementations: Vec<(usize, syntax::Implementation)>,
     instantiated_impls: Vec<(usize, Type)>,
+    instantiated_inherent_impls: Vec<(usize, Type)>,
     impl_patterns: Vec<((usize, Type), (usize, syntax::Implementation))>,
     checking_impls: Vec<(usize, Type)>,
+    checking_inherent_impls: Vec<(usize, Type)>,
     checking_types: HashSet<String>,
     specializations: HashMap<String, (usize, String)>,
     abstract_mode: bool,
@@ -202,7 +206,7 @@ pub(crate) fn validation_fingerprint(project: &Project) -> String {
             .expect("generic binding inputs have infallible encodings"),
     );
     let mut value = serde_json::to_value((
-        "zeo-generic-validation-v2",
+        "zeo-generic-validation-v3",
         project.kind,
         &project.settings,
         sources,
@@ -268,8 +272,10 @@ impl Expansion {
             implementations: Vec::new(),
             generic_implementations: Vec::new(),
             instantiated_impls: Vec::new(),
+            instantiated_inherent_impls: Vec::new(),
             impl_patterns: Vec::new(),
             checking_impls: Vec::new(),
+            checking_inherent_impls: Vec::new(),
             checking_types: HashSet::new(),
             specializations: HashMap::new(),
             abstract_mode: false,

@@ -38,13 +38,14 @@ pub struct NamedTest {
 
 #[derive(Clone, serde::Serialize)]
 pub struct Method {
-    pub interface: usize,
+    pub interface: Option<usize>,
     pub receiver: crate::check::Type,
     pub name: String,
     pub target: (usize, String),
     pub qualification: String,
     pub binding: Option<String>,
     pub operator: Option<String>,
+    pub has_receiver: bool,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -85,7 +86,7 @@ pub struct AssociatedConstant {
 pub struct Implementation {
     pub lifetimes: Vec<Token>,
     pub generics: Vec<GenericParameter>,
-    pub interface: Token,
+    pub interface: Option<Token>,
     pub ty: TypeExpr,
     pub methods: Vec<Function>,
     pub types: Vec<AssociatedType>,

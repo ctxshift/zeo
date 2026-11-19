@@ -144,8 +144,26 @@ shared reborrowing (`&*receiver`), or place borrowing to match the declared
 `Self` parameter while keeping ordinary move, mutability, borrow, lifetime, and
 argument evaluation rules; non-place temporaries cannot be auto-borrowed.
 
-Different types can provide methods with the same name. If a type implements
-multiple visible interfaces with that name, qualify the call as
+Types owned by the current package also support inherent `impl Type { ... }`
+and generic `impl<...> Type<...> { ... }` blocks for receiver methods and
+associated functions (`Type.make(...)`, `Type::<T>.make(...)`, or
+`Self.make(...)` inside `impl`):
+
+```text
+struct Counter { count: i32 }
+impl Counter {
+    pub fn make(initial: i32) -> Self { return new Counter { count: initial }; }
+    pub fn value(self: &Self) -> i32 { return self.count; }
+}
+```
+
+Inherent methods support per-method `pub`, module-default, and `private`
+visibility, and take precedence over interface methods with the same name when
+called via receiver syntax (`value.method()`).
+
+Different types can provide interface methods with the same name. If a type implements
+multiple visible interfaces with that name (or an inherent method shadows an
+interface method), qualify the call as
 `Interface.method::<Type>(receiver, arguments)`. Inside a constrained generic
 function, `T.Interface.method(receiver, arguments)` selects a declared bound.
 Free functions allow only one signature per name in each scope.
@@ -154,8 +172,8 @@ The initial custom operator is `+`, using the explicit contract
 `interface Add { fn add(left: Self, right: Self) -> Self; }`. A generic body
 with `T: Add` binds `left + right` to that contract before specialization.
 Ordinary concrete integer and float arithmetic retains its primitive semantics.
-Operators do not search for conversions. Other custom operators and inherent
-method declarations are outside the current subset.
+Operators do not search for conversions, and other custom operators remain
+outside the current subset.
 
 ### Associated items and defaults
 

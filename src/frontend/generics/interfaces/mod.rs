@@ -31,13 +31,13 @@ impl Expansion {
         let selected = if self.abstract_mode && env.bounds.contains(&(ty, interface)) {
             env.candidates
                 .iter()
-                .find(|m| m.receiver == ty && m.interface == interface && m.name == method)
+                .find(|m| m.receiver == ty && m.interface == Some(interface) && m.name == method)
                 .map(|m| m.target.clone())
         } else {
             self.ensure_implementation(ty, interface, target.offset, Some(env), Some(&ty_expr))?;
             self.implementations
                 .iter()
-                .find(|i| i.interface == interface && i.ty == ty)
+                .find(|i| i.interface == Some(interface) && i.ty == ty)
                 .and_then(|i| i.methods.get(method))
                 .cloned()
         }
@@ -65,20 +65,23 @@ impl Expansion {
         target_ty: Option<Type>,
         impl_env: Option<&Environment>,
     ) -> Result<()> {
-        let interface = self.interface(file, &declaration.interface)?;
+        let Some(interface_token) = &declaration.interface else {
+            return self.inherent_implementation_with(file, declaration, target_ty, impl_env);
+        };
+        let interface = self.interface(file, interface_token)?;
         let ty = if let Some(ty) = target_ty {
             ty
         } else {
             self.types.resolve(&self.project, file, &declaration.ty)?
         };
-        self.check_owner(file, interface, ty, &declaration.interface)?;
+        self.check_owner(file, interface, ty, interface_token)?;
         if self
             .implementations
             .iter()
-            .any(|i| i.interface == interface && i.ty == ty)
+            .any(|i| i.interface == Some(interface) && i.ty == ty)
         {
             return Err(Diagnostic::new(
-                declaration.interface.offset,
+                interface_token.offset,
                 "overlapping interface implementation",
             ));
         }
@@ -87,12 +90,14 @@ impl Expansion {
         }
         let contract = self.interfaces[interface].clone();
         let mut implementation = Implementation {
-            interface,
+            file,
+            interface: Some(interface),
             ty,
             methods: BTreeMap::new(),
             types: BTreeMap::new(),
             type_origins: BTreeMap::new(),
             constants: BTreeMap::new(),
+            method_visibilities: BTreeMap::new(),
             candidates: Vec::new(),
         };
         let mut env = Environment::default();
@@ -139,7 +144,7 @@ impl Expansion {
                 .or_else(|| item.value.as_ref().map(|t| (contract.file, t, false)))
                 .ok_or_else(|| {
                     Diagnostic::new(
-                        declaration.interface.offset,
+                        interface_token.offset,
                         format!("missing associated type '{}'", item.name.text),
                     )
                 })?;
@@ -198,7 +203,7 @@ impl Expansion {
                 .map(|v| (file, v, true))
                 .or_else(|| constant.value.as_ref().map(|v| (contract.file, v, false)))
                 .ok_or_else(|| {
-                    Diagnostic::new(declaration.interface.offset, "missing associated constant")
+                    Diagnostic::new(interface_token.offset, "missing associated constant")
                 })?;
             if let Some(actual) = actual
                 && Type::parse(&actual.ty.token, self.project.settings.pointer_bits)?
@@ -292,7 +297,7 @@ impl Expansion {
                 (contract.file, method.clone(), false)
             } else {
                 return Err(Diagnostic::new(
-                    declaration.interface.offset,
+                    interface_token.offset,
                     "implementation is missing an interface method",
                 ));
             };
@@ -362,7 +367,7 @@ impl Expansion {
         }
         let body_env_base = if let Some(impl_env) = impl_env {
             let mut body_env = impl_env.clone();
-            let self_env = implementation.environment("Self", &declaration.interface);
+            let self_env = implementation.environment("Self", interface_token);
             for (k, v) in self_env.types {
                 body_env.types.insert(k, v);
             }
@@ -387,36 +392,172 @@ impl Expansion {
             None
         };
         self.implementations.push(implementation);
-        if let Some(body_env) = body_env_base {
-            for (owner, mut actual, from_impl) in deferred_bodies {
-                if self.abstract_mode {
-                    actual.signature_only = false;
-                    if from_impl {
-                        for parameter in &declaration.generics {
-                            if let P::Value(name, param_ty) = parameter {
-                                actual.parameters.push((name.clone(), param_ty.clone()));
-                            }
-                        }
-                    }
-                    self.rewrite_function(owner, &mut actual, &body_env)?;
-                } else {
-                    self.rewrite_function(owner, &mut actual, &body_env)?;
-                    if from_impl && let Some(impl_env) = impl_env {
-                        for (name, value) in &impl_env.values {
-                            actual.body.insert(
-                                0,
-                                S::Local {
-                                    name: renamed(&value.token, name.clone()),
-                                    mutable: false,
-                                    ty: Some(impl_env.value_types[name].clone()),
-                                    value: Some(value.clone()),
-                                },
-                            );
+        if let (Some(impl_env), Some(body_env)) = (impl_env, body_env_base) {
+            self.push_deferred_impl_bodies(declaration, impl_env, &body_env, deferred_bodies)?;
+        }
+        Ok(())
+    }
+
+    fn inherent_implementation_with(
+        &mut self,
+        file: usize,
+        declaration: &syntax::Implementation,
+        target_ty: Option<Type>,
+        impl_env: Option<&Environment>,
+    ) -> Result<()> {
+        let ty = if let Some(ty) = target_ty {
+            ty
+        } else {
+            self.types.resolve(&self.project, file, &declaration.ty)?
+        };
+        self.check_inherent_owner(file, ty, &declaration.ty.token)?;
+        let mut supplied = HashSet::new();
+        for method in &declaration.methods {
+            if !supplied.insert(&method.name.text) {
+                return Err(Diagnostic::new(
+                    method.name.offset,
+                    "duplicate implementation item",
+                ));
+            }
+            if !method.generics.is_empty() {
+                return Err(Diagnostic::new(
+                    method.name.offset,
+                    "generic methods inside impl blocks are not supported yet",
+                ));
+            }
+            if self.implementations.iter().any(|existing| {
+                existing.interface.is_none()
+                    && existing.ty == ty
+                    && existing.methods.contains_key(&method.name.text)
+            }) {
+                return Err(Diagnostic::new(
+                    method.name.offset,
+                    format!("duplicate inherent method '{}' for type", method.name.text),
+                ));
+            }
+        }
+        let mut sig_env = impl_env.cloned().unwrap_or_default();
+        sig_env.types.insert(
+            "Self".into(),
+            TypeExpr {
+                token: declaration.ty.token.clone(),
+                kind: TypeKind::Resolved(ty),
+            },
+        );
+        let mut implementation = Implementation {
+            file,
+            interface: None,
+            ty,
+            methods: BTreeMap::new(),
+            types: BTreeMap::new(),
+            type_origins: BTreeMap::new(),
+            constants: BTreeMap::new(),
+            method_visibilities: BTreeMap::new(),
+            candidates: Vec::new(),
+        };
+        let mut deferred_bodies = Vec::new();
+        for method in &declaration.methods {
+            let method_visibility = method.visibility;
+            let mut actual = method.clone();
+            self.rewrite_signature(file, &mut actual, &sig_env)?;
+            for lt in &declaration.lifetimes {
+                if !actual
+                    .lifetimes
+                    .iter()
+                    .any(|existing| existing.text == lt.text)
+                {
+                    actual.lifetimes.push(lt.clone());
+                }
+            }
+            let name =
+                self.inherent_implementation_name(file, method_visibility, ty, &method.name.text);
+            actual.name.text.clone_from(&name);
+            actual.visibility = Visibility::Public;
+            implementation.candidates.push(syntax::Method {
+                interface: None,
+                receiver: ty,
+                name: method.name.text.clone(),
+                target: (file, name.clone()),
+                qualification: method.name.text.clone(),
+                binding: None,
+                operator: None,
+                has_receiver: is_self_receiver(method),
+            });
+            implementation
+                .methods
+                .insert(method.name.text.clone(), (file, name));
+            implementation
+                .method_visibilities
+                .insert(method.name.text.clone(), method_visibility);
+            if impl_env.is_some() {
+                deferred_bodies.push((file, actual, true));
+            } else {
+                self.project.sources[file].unit.functions.push(actual);
+            }
+        }
+        self.implementations.push(implementation);
+        if let Some(impl_env) = impl_env {
+            let mut body_env = self.inherent_environment(file, ty, &declaration.ty.token);
+            for (k, v) in &impl_env.types {
+                body_env.types.insert(k.clone(), v.clone());
+            }
+            for (k, v) in &impl_env.type_origins {
+                body_env.type_origins.insert(k.clone(), v.clone());
+            }
+            for (k, v) in &impl_env.values {
+                body_env.values.insert(k.clone(), v.clone());
+            }
+            for (k, v) in &impl_env.value_types {
+                body_env.value_types.insert(k.clone(), v.clone());
+            }
+            for (k, v) in &impl_env.methods {
+                body_env.methods.insert(k.clone(), v.clone());
+            }
+            for (k, v) in &impl_env.constants {
+                body_env.constants.insert(k.clone(), v.clone());
+            }
+            body_env.bounds.extend(impl_env.bounds.clone());
+            body_env.candidates.extend(impl_env.candidates.clone());
+            self.push_deferred_impl_bodies(declaration, impl_env, &body_env, deferred_bodies)?;
+        }
+        Ok(())
+    }
+
+    fn push_deferred_impl_bodies(
+        &mut self,
+        declaration: &syntax::Implementation,
+        impl_env: &Environment,
+        body_env: &Environment,
+        deferred_bodies: Vec<(usize, Function, bool)>,
+    ) -> Result<()> {
+        for (owner, mut actual, from_impl) in deferred_bodies {
+            if self.abstract_mode {
+                actual.signature_only = false;
+                if from_impl {
+                    for parameter in &declaration.generics {
+                        if let P::Value(name, param_ty) = parameter {
+                            actual.parameters.push((name.clone(), param_ty.clone()));
                         }
                     }
                 }
-                self.project.sources[owner].unit.functions.push(actual);
+                self.rewrite_function(owner, &mut actual, body_env)?;
+            } else {
+                self.rewrite_function(owner, &mut actual, body_env)?;
+                if from_impl {
+                    for (name, value) in &impl_env.values {
+                        actual.body.insert(
+                            0,
+                            S::Local {
+                                name: renamed(&value.token, name.clone()),
+                                mutable: false,
+                                ty: Some(impl_env.value_types[name].clone()),
+                                value: Some(value.clone()),
+                            },
+                        );
+                    }
+                }
             }
+            self.project.sources[owner].unit.functions.push(actual);
         }
         Ok(())
     }
@@ -437,28 +578,36 @@ impl Expansion {
         )
     }
 
-    fn check_owner(
-        &mut self,
+    fn inherent_implementation_name(
+        &self,
         file: usize,
-        interface: usize,
+        visibility: Visibility,
         ty: Type,
-        token: &Token,
-    ) -> Result<()> {
-        let package = |file: usize| {
-            self.project.sources[file]
-                .module
-                .split_once(':')
-                .map_or("", |(package, _)| package)
-                .to_owned()
+        name: &str,
+    ) -> String {
+        let source = &self.project.sources[file];
+        let owner = if visibility == Visibility::Private {
+            &source.logical
+        } else {
+            &source.module
         };
-        if package(file) == package(self.interfaces[interface].file) {
-            return Ok(());
-        }
+        crate::identity::inherent_implementation_symbol(owner, ty, name)
+    }
+
+    fn package_of(&self, file: usize) -> &str {
+        self.project.sources[file]
+            .module
+            .split_once(':')
+            .map_or("", |(package, _)| package)
+    }
+
+    fn package_owns_type(&mut self, file: usize, ty: Type) -> Result<bool> {
+        let caller_package = self.package_of(file).to_owned();
         if let Type::Aggregate(key) = ty
             && let Some((owner, _, _, _)) = self.types.instantiated_from.get(&key.c_name())
-            && package(*owner) == package(file)
+            && self.package_of(*owner) == caller_package
         {
-            return Ok(());
+            return Ok(true);
         }
         let declarations: Vec<_> = self
             .project
@@ -483,11 +632,26 @@ impl Expansion {
             })
             .collect();
         for (owner, name) in declarations {
-            if package(owner) == package(file)
+            if self.package_of(owner) == caller_package
                 && self.types.named(&self.project, owner, &name)? == ty
             {
-                return Ok(());
+                return Ok(true);
             }
+        }
+        Ok(false)
+    }
+
+    fn check_owner(
+        &mut self,
+        file: usize,
+        interface: usize,
+        ty: Type,
+        token: &Token,
+    ) -> Result<()> {
+        if self.package_of(file) == self.package_of(self.interfaces[interface].file)
+            || self.package_owns_type(file, ty)?
+        {
+            return Ok(());
         }
         Err(Diagnostic::new(
             token.offset,
@@ -495,26 +659,108 @@ impl Expansion {
         ))
     }
 
-    pub(super) fn method_environment(&self, file: usize, function: &Function) -> Environment {
-        self.implementations
-            .iter()
-            .find(|i| {
-                i.methods
-                    .values()
-                    .chain(i.constants.values())
-                    .any(|(owner, name)| *owner == file && *name == function.name.text)
-            })
-            .map_or_else(Environment::default, |implementation| {
-                let mut env = implementation.environment("Self", &function.name);
-                for candidate in &env.candidates {
-                    env.methods.insert(
-                        format!("Self.{}", candidate.qualification),
-                        candidate.target.clone(),
-                    );
-                }
-                env
-            })
+    fn check_inherent_owner(&mut self, file: usize, ty: Type, token: &Token) -> Result<()> {
+        if self.package_owns_type(file, ty)? {
+            return Ok(());
+        }
+        Err(Diagnostic::new(
+            token.offset,
+            "inherent implementation requires a type owned by this package",
+        ))
     }
+
+    pub(in crate::frontend::generics) fn is_inherent_method_visible(
+        &self,
+        caller_file: usize,
+        impl_file: usize,
+        visibility: Visibility,
+    ) -> bool {
+        match visibility {
+            Visibility::Public => true,
+            Visibility::Module => {
+                self.project.sources[caller_file].module == self.project.sources[impl_file].module
+            }
+            Visibility::Private => {
+                caller_file == impl_file
+                    || crate::project::paired_unit_test(&self.project, caller_file, impl_file)
+            }
+        }
+    }
+
+    pub(in crate::frontend::generics) fn find_inherent_method(
+        &self,
+        caller_file: usize,
+        ty: Type,
+        name: &str,
+    ) -> Option<(usize, String)> {
+        self.implementations.iter().find_map(|implementation| {
+            if implementation.interface.is_some() || implementation.ty != ty {
+                return None;
+            }
+            let target = implementation.methods.get(name)?;
+            let visibility = implementation.method_visibilities.get(name).copied()?;
+            self.is_inherent_method_visible(caller_file, implementation.file, visibility)
+                .then(|| target.clone())
+        })
+    }
+
+    fn inherent_environment(&self, file: usize, ty: Type, token: &Token) -> Environment {
+        let mut env = Environment::default();
+        env.types.insert(
+            "Self".into(),
+            TypeExpr {
+                token: token.clone(),
+                kind: TypeKind::Resolved(ty),
+            },
+        );
+        for implementation in &self.implementations {
+            if implementation.interface.is_some() || implementation.ty != ty {
+                continue;
+            }
+            for (name, target) in &implementation.methods {
+                if self.is_inherent_method_visible(
+                    file,
+                    implementation.file,
+                    implementation.method_visibilities[name],
+                ) {
+                    env.methods.insert(format!("Self.{name}"), target.clone());
+                }
+            }
+        }
+        env
+    }
+
+    pub(super) fn method_environment(&self, file: usize, function: &Function) -> Environment {
+        let Some(implementation) = self.implementations.iter().find(|i| {
+            i.methods
+                .values()
+                .chain(i.constants.values())
+                .any(|(owner, name)| *owner == file && *name == function.name.text)
+        }) else {
+            return Environment::default();
+        };
+        if implementation.interface.is_none() {
+            return self.inherent_environment(file, implementation.ty, &function.name);
+        }
+        let mut env = implementation.environment("Self", &function.name);
+        for candidate in &env.candidates {
+            env.methods.insert(
+                format!("Self.{}", candidate.qualification),
+                candidate.target.clone(),
+            );
+        }
+        env
+    }
+}
+
+fn is_self_receiver(method: &Function) -> bool {
+    let Some((_, mut first)) = method.parameters.first().map(|(n, ty)| (n, ty)) else {
+        return false;
+    };
+    while let TypeKind::Reference { inner, .. } = &first.kind {
+        first = inner;
+    }
+    matches!(first.kind, TypeKind::Name) && first.token.text == "Self"
 }
 
 pub(super) fn receiver_method(
@@ -525,21 +771,18 @@ pub(super) fn receiver_method(
     interface: &str,
     interface_id: usize,
 ) -> Option<syntax::Method> {
-    let mut first = &method.parameters.first()?.1;
-    if let TypeKind::Reference { inner, .. } = &first.kind {
-        first = inner;
-    }
-    if !matches!(first.kind, TypeKind::Name) || first.token.text != "Self" {
+    if !is_self_receiver(method) {
         return None;
     }
     Some(syntax::Method {
-        interface: interface_id,
+        interface: Some(interface_id),
         receiver,
         name: method.name.text.clone(),
         target: (file, target.into()),
         qualification: format!("{interface}.{}", method.name.text),
         binding: None,
         operator: (interface == "Add" && method.name.text == "add").then(|| "+".into()),
+        has_receiver: true,
     })
 }
 

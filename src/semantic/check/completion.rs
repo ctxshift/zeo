@@ -91,7 +91,11 @@ impl Checker<'_> {
                         }
                     }
                 }
-                for method in self.methods.iter().filter(|method| method.receiver == ty) {
+                for method in self
+                    .methods
+                    .iter()
+                    .filter(|method| method.receiver == ty && method.has_receiver)
+                {
                     add(method.name.clone(), "method".into(), SymbolKind::Function);
                 }
                 index.lock().unwrap().completions.extend(items);

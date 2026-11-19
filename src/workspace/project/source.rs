@@ -255,6 +255,9 @@ pub(super) fn package_namespace_imports(
         let source_root = dependency
             .directory
             .join(&dependency.manifest.package.source_root);
+        let root_has_files = provider
+            .files(&source_root)
+            .is_ok_and(|files| !files.is_empty());
         for (index, token) in tokens.iter().enumerate() {
             if token.text != namespace.alias.text {
                 continue;
@@ -284,7 +287,7 @@ pub(super) fn package_namespace_imports(
             {
                 continue;
             }
-            let module_length = (1..components.len())
+            let Some(module_length) = (1..components.len())
                 .rev()
                 .find(|&length| {
                     let module = components[..length]
@@ -300,7 +303,10 @@ pub(super) fn package_namespace_imports(
                         .files(&directory)
                         .is_ok_and(|files| !files.is_empty())
                 })
-                .unwrap_or(components.len() - 1);
+                .or_else(|| (!root_has_files).then_some(components.len() - 1))
+            else {
+                continue;
+            };
             let module = components[..module_length]
                 .iter()
                 .map(|part| part.text.as_str())

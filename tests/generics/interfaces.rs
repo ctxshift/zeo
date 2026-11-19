@@ -487,3 +487,271 @@ fn main() -> i32 {
         Some(42)
     );
 }
+
+#[test]
+fn supports_inherent_impl_methods_associated_functions_and_generics() {
+    let workspace = Workspace::new("zeo-generics");
+    let result = workspace.compile(
+        r#"
+interface Scorer {
+    fn score(self: &Self) -> i32;
+}
+struct Point { x: i32, y: i32 }
+impl Scorer for Point {
+    fn score(self: &Self) -> i32 { return 100; }
+}
+impl Point {
+    pub fn origin() -> Self { return new Point { x: 1, y: 2 }; }
+    pub fn sum(self: &Self) -> i32 { return self.x + self.y; }
+    pub fn into_sum(self: Self) -> i32 { return self.x + self.y; }
+    pub fn scale(self: &mut Self, factor: i32) -> void {
+        self.x *= factor;
+        self.y *= factor;
+    }
+    fn module_val(self: &Self) -> i32 { return self.x; }
+    private fn priv_val(self: &Self) -> i32 { return self.y; }
+    pub fn score(self: &Self) -> i32 { return 7; }
+}
+impl Point {
+    pub fn make_scaled(factor: i32) -> Self {
+        var base = Self.origin();
+        base.scale(factor);
+        return base;
+    }
+    pub fn doubled(self: &Self) -> i32 {
+        return self.sum() * 2 + self.module_val() - self.priv_val();
+    }
+}
+struct Pair<T> { first: T, second: T }
+impl<T> Pair<T> {
+    pub fn make(first: T, second: T) -> Self {
+        return new Pair<T> { first: move first, second: move second };
+    }
+    pub fn first_ref(self: &Self) -> &T { return &self.first; }
+}
+struct Boxed<T> { value: T }
+impl<T> Boxed<T> {
+    pub fn make(value: T) -> Self { return new Boxed<T> { value: move value }; }
+    pub fn unwrap(self: Self) -> T { return move self.value; }
+}
+fn peek<T>(pair: &Pair<T>) -> &T { return pair.first_ref(); }
+fn main() -> i32 {
+    var point = Point.make_scaled(2);
+    const exclusive = &mut point;
+    const a = exclusive.doubled();
+    const shared: &Point = &point;
+    const b = Point.sum(&point) + Point.origin().into_sum() + shared.sum();
+    const prec = point.score() + Scorer.score::<Point>(&point) - 96;
+    const pr = Pair::<i32>.make(5, 6);
+    const generic_part = *peek::<i32>(&pr) + *pr.first_ref() + Boxed::<i32>.make(2).unwrap();
+    // a(10) + b(15) + prec(11) + generic_part(12) - 6 = 42
+    return a + b + prec + generic_part - 6;
+}
+"#,
+        "build",
+    );
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        Command::new(workspace.0.join("out.exe"))
+            .status()
+            .unwrap()
+            .code(),
+        Some(42)
+    );
+}
+
+#[test]
+fn enforces_inherent_impl_visibility_ownership_and_diagnostics() {
+    let workspace = Workspace::new("zeo-generics");
+    let write = |rel: &str, text: &str| {
+        let path = workspace.0.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        common::write_source(path, text).unwrap();
+    };
+    let package = |name: &str| {
+        format!(
+            "manifest-version = 1\n[package]\nname = '{name}'\nversion = '0.1.0'\nsource-root = 'src'\n"
+        )
+    };
+    write("models/package.toml", &package("models"));
+    write(
+        "relay/package.toml",
+        &(package("relay") + "[dependencies]\nmodels = { path = '../models' }\n"),
+    );
+    write(
+        "app/package.toml",
+        &(package("app")
+            + "[targets.app]\nkind = 'executable'\nroot-module = ''\n[dependencies]\nrelay = { path = '../relay' }\n"),
+    );
+    write(
+        "models/src/model.zeo",
+        r#"
+pub struct Item { value: i32 }
+impl Item {
+    pub fn make(value: i32) -> Self { return new Item { value: value }; }
+    pub fn get(self: &Self) -> i32 { return self.value + self.priv_bias(); }
+    fn module_bias(self: &Self) -> i32 { return self.value + 1; }
+    private fn priv_bias(self: &Self) -> i32 { return 1; }
+}
+"#,
+    );
+    write(
+        "models/src/helper.zeo",
+        "pub fn via_module(item: &Item) -> i32 { return item.module_bias(); }",
+    );
+    write(
+        "relay/src/relay.zeo",
+        r#"
+use models;
+pub fn forward(v: i32) -> models.Item { return models.Item.make(v); }
+pub fn mod_value(v: i32) -> i32 {
+    const item = models.Item.make(v);
+    return models.via_module(&item);
+}
+"#,
+    );
+    write(
+        "app/src/main.zeo",
+        r#"
+use relay;
+fn main() -> i32 {
+    const item = relay.forward(20);
+    return item.get() + relay.mod_value(20);
+}
+"#,
+    );
+    let manifest = workspace.0.join("app/package.toml");
+    let lock = common::zeo_bin()
+        .arg("lock")
+        .arg(&manifest)
+        .output()
+        .unwrap();
+    assert!(
+        lock.status.success(),
+        "{}",
+        String::from_utf8_lossy(&lock.stderr)
+    );
+    let build = common::zeo_bin()
+        .arg("build")
+        .arg(&manifest)
+        .arg("-o")
+        .arg(workspace.0.join("out.exe"))
+        .arg("--locked")
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(
+        Command::new(workspace.0.join("out.exe"))
+            .status()
+            .unwrap()
+            .code(),
+        Some(42)
+    );
+
+    write(
+        "app/src/main.zeo",
+        "use relay; fn main() -> i32 { const item = relay.forward(1); return item.module_bias(); }",
+    );
+    let hidden_module = common::zeo_bin()
+        .arg("check")
+        .arg(&manifest)
+        .arg("--locked")
+        .output()
+        .unwrap();
+    assert!(
+        !hidden_module.status.success()
+            && String::from_utf8_lossy(&hidden_module.stderr).contains("no visible method"),
+        "{}",
+        String::from_utf8_lossy(&hidden_module.stderr)
+    );
+
+    write(
+        "app/src/main.zeo",
+        "use relay; fn main() -> i32 { const item = relay.forward(1); return item.get(); }",
+    );
+    write(
+        "relay/src/relay.zeo",
+        "use models; impl models.Item { pub fn hack(self: &Self) -> i32 { return 1; } } pub fn forward(v: i32) -> models.Item { return models.Item.make(v); } pub fn mod_value(v: i32) -> i32 { return v; }",
+    );
+    let foreign_impl = common::zeo_bin()
+        .arg("check")
+        .arg(&manifest)
+        .arg("--locked")
+        .output()
+        .unwrap();
+    assert!(
+        !foreign_impl.status.success()
+            && String::from_utf8_lossy(&foreign_impl.stderr)
+                .contains("inherent implementation requires a type owned by this package"),
+        "{}",
+        String::from_utf8_lossy(&foreign_impl.stderr)
+    );
+
+    write(
+        "relay/src/relay.zeo",
+        "use models; pub fn forward(v: i32) -> models.Item { return models.Item.make(v); } pub fn mod_value(v: i32) -> i32 { return v; }",
+    );
+    write(
+        "models/src/helper.zeo",
+        "pub fn via_module(item: &Item) -> i32 { return item.priv_bias(); }",
+    );
+    let hidden_private = common::zeo_bin()
+        .arg("check")
+        .arg(&manifest)
+        .arg("--locked")
+        .output()
+        .unwrap();
+    assert!(
+        !hidden_private.status.success()
+            && String::from_utf8_lossy(&hidden_private.stderr).contains("no visible method"),
+        "{}",
+        String::from_utf8_lossy(&hidden_private.stderr)
+    );
+
+    for (source, expected) in [
+        (
+            "impl i32 { fn bad(self: Self) -> i32 { return self; } } fn main() -> i32 { return 0; }",
+            "inherent implementation requires a type owned by this package",
+        ),
+        (
+            "struct Point { x: i32 } impl Point { fn same(self: &Self) -> i32 { return self.x; } } impl Point { fn same(self: &Self) -> i32 { return self.x; } } fn main() -> i32 { return 0; }",
+            "duplicate inherent method",
+        ),
+        (
+            "struct Point { x: i32 } impl Point { type Item = i32; } fn main() -> i32 { return 0; }",
+            "require an interface implementation",
+        ),
+        (
+            "struct Point { x: i32 } impl Point { const N: i32 = 1; } fn main() -> i32 { return 0; }",
+            "require an interface implementation",
+        ),
+        (
+            "interface I { fn get(self: &Self) -> i32; } struct Point { x: i32 } impl I for Point { pub fn get(self: &Self) -> i32 { return self.x; } } fn main() -> i32 { return 0; }",
+            "inherit interface visibility",
+        ),
+        (
+            "struct Point { x: i32 } pub impl Point { fn ok(self: &Self) -> i32 { return self.x; } } fn main() -> i32 { return 0; }",
+            "visibility modifiers belong on inherent methods",
+        ),
+        (
+            "struct Point { x: i32 } impl Point { fn origin() -> Self { return new Point { x: 0 }; } } fn main() -> i32 { const p = Point.origin(); return p.origin().x; }",
+            "no visible method",
+        ),
+    ] {
+        let single = Workspace::new("zeo-generics");
+        let output = single.compile(source, "emit-c");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && stderr.contains(expected),
+            "expected '{expected}' for:\n{source}\ngot:\n{stderr}"
+        );
+    }
+}

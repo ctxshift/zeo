@@ -73,6 +73,88 @@ impl Expansion {
         Ok(Some(bindings))
     }
 
+    fn build_generic_impl_env(
+        &mut self,
+        impl_file: usize,
+        decl: &syntax::Implementation,
+        target_ty: Type,
+        offset: usize,
+        parent_env: Option<&Environment>,
+        target_expr: Option<&TypeExpr>,
+    ) -> Result<Option<Environment>> {
+        let Some(bindings) = self.impl_pattern_matches(impl_file, decl, target_ty, target_expr)?
+        else {
+            return Ok(None);
+        };
+        let impl_offset = decl
+            .interface
+            .as_ref()
+            .map_or(decl.ty.token.offset, |token| token.offset);
+        if bindings.type_params.len() != bindings.declared_type_names.len()
+            || bindings.value_params.len() != bindings.declared_value_names.len()
+        {
+            return Err(Diagnostic::new(
+                impl_offset,
+                "generic implementation parameters must all be constrained by the target type",
+            ));
+        }
+        let mut impl_env = Environment::default();
+        let fallback_parent = Environment::default();
+        let parent = parent_env.unwrap_or(&fallback_parent);
+        for param in &decl.generics {
+            match param {
+                P::Type(param_name, bounds) => {
+                    let concrete_ty = bindings.type_params[&param_name.text];
+                    impl_env.types.insert(
+                        param_name.text.clone(),
+                        TypeExpr {
+                            token: param_name.clone(),
+                            kind: TypeKind::Resolved(concrete_ty),
+                        },
+                    );
+                    if self.project.symbols.is_some() {
+                        impl_env
+                            .type_origins
+                            .insert(param_name.text.clone(), (impl_file, param_name.clone()));
+                    }
+                    for bound in bounds {
+                        if self
+                            .check_bound_requirement(
+                                BoundRequirement {
+                                    owner: impl_file,
+                                    ty: concrete_ty,
+                                    target_expr: bindings.type_exprs.get(&param_name.text),
+                                    param_name,
+                                    bound,
+                                    offset: if offset != 0 { offset } else { impl_offset },
+                                },
+                                parent,
+                                &mut impl_env,
+                            )
+                            .is_err()
+                        {
+                            return Ok(None);
+                        }
+                    }
+                }
+                P::Value(param_name, _) => {
+                    let (val_ty, val_text) = &bindings.value_params[&param_name.text];
+                    impl_env.values.insert(
+                        param_name.text.clone(),
+                        Expression {
+                            token: renamed(param_name, val_text.clone()),
+                            kind: E::Literal,
+                        },
+                    );
+                    impl_env
+                        .value_types
+                        .insert(param_name.text.clone(), val_ty.clone());
+                }
+            }
+        }
+        Ok(Some(impl_env))
+    }
+
     pub(in crate::frontend::generics) fn ensure_all_matching_implementations(
         &mut self,
         target_ty: Type,
@@ -82,12 +164,63 @@ impl Expansion {
         let interfaces: Vec<usize> = self
             .generic_implementations
             .iter()
-            .filter_map(|(file, decl)| self.interface(*file, &decl.interface).ok())
+            .filter_map(|(file, decl)| {
+                decl.interface
+                    .as_ref()
+                    .and_then(|token| self.interface(*file, token).ok())
+            })
             .collect::<HashSet<_>>()
             .into_iter()
             .collect();
         for interface in interfaces {
             self.ensure_implementation(target_ty, interface, 0, Some(parent_env), target_expr)?;
+        }
+        self.ensure_inherent_implementations(target_ty, Some(parent_env), target_expr, None)?;
+        Ok(())
+    }
+
+    pub(in crate::frontend::generics) fn ensure_inherent_implementations(
+        &mut self,
+        target_ty: Type,
+        parent_env: Option<&Environment>,
+        target_expr: Option<&TypeExpr>,
+        skip_index: Option<usize>,
+    ) -> Result<()> {
+        let candidates = self.generic_implementations.clone();
+        for (idx, (impl_file, decl)) in candidates.into_iter().enumerate() {
+            if decl.interface.is_some()
+                || skip_index == Some(idx)
+                || self.instantiated_inherent_impls.contains(&(idx, target_ty))
+                || self.checking_inherent_impls.contains(&(idx, target_ty))
+            {
+                continue;
+            }
+            self.checking_inherent_impls.push((idx, target_ty));
+            let result = (|| -> Result<()> {
+                let Some(impl_env) = self.build_generic_impl_env(
+                    impl_file,
+                    &decl,
+                    target_ty,
+                    0,
+                    parent_env,
+                    target_expr,
+                )?
+                else {
+                    return Ok(());
+                };
+                if !self.instantiated_inherent_impls.contains(&(idx, target_ty)) {
+                    self.instantiated_inherent_impls.push((idx, target_ty));
+                }
+                self.inherent_implementation_with(
+                    impl_file,
+                    &decl,
+                    Some(target_ty),
+                    Some(&impl_env),
+                )
+            })();
+            self.checking_inherent_impls
+                .retain(|entry| *entry != (idx, target_ty));
+            result?;
         }
         Ok(())
     }
@@ -124,7 +257,7 @@ impl Expansion {
         let concrete_exists = self
             .implementations
             .iter()
-            .any(|i| i.interface == interface && i.ty == target_ty);
+            .any(|i| i.interface == Some(interface) && i.ty == target_ty);
         if concrete_exists
             && let Some(expr) = target_expr
             && let Some((impl_file, decl)) = self.impl_pattern(interface, target_ty)
@@ -148,104 +281,42 @@ impl Expansion {
             let candidates = self.generic_implementations.clone();
             let mut matched: Option<(usize, syntax::Implementation, Environment)> = None;
             for (impl_file, decl) in candidates {
-                let Ok(decl_interface) = self.interface(impl_file, &decl.interface) else {
+                let Some(interface_token) = &decl.interface else {
+                    continue;
+                };
+                let Ok(decl_interface) = self.interface(impl_file, interface_token) else {
                     continue;
                 };
                 if decl_interface != interface {
                     continue;
                 }
-                let Some(bindings) =
-                    self.impl_pattern_matches(impl_file, &decl, target_ty, target_expr)?
+                let Some(impl_env) = self.build_generic_impl_env(
+                    impl_file,
+                    &decl,
+                    target_ty,
+                    offset,
+                    parent_env,
+                    target_expr,
+                )?
                 else {
                     continue;
                 };
-                if bindings.type_params.len() != bindings.declared_type_names.len()
-                    || bindings.value_params.len() != bindings.declared_value_names.len()
-                {
-                    return Err(Diagnostic::new(
-                        decl.interface.offset,
-                        "generic implementation parameters must all be constrained by the target type",
-                    ));
-                }
-                let mut impl_env = Environment::default();
-                let fallback_parent = Environment::default();
-                let parent = parent_env.unwrap_or(&fallback_parent);
-                let mut bounds_ok = true;
-                for param in &decl.generics {
-                    match param {
-                        P::Type(param_name, bounds) => {
-                            let concrete_ty = bindings.type_params[&param_name.text];
-                            impl_env.types.insert(
-                                param_name.text.clone(),
-                                TypeExpr {
-                                    token: param_name.clone(),
-                                    kind: TypeKind::Resolved(concrete_ty),
-                                },
-                            );
-                            if self.project.symbols.is_some() {
-                                impl_env.type_origins.insert(
-                                    param_name.text.clone(),
-                                    (impl_file, param_name.clone()),
-                                );
-                            }
-                            for bound in bounds {
-                                if self
-                                    .check_bound_requirement(
-                                        BoundRequirement {
-                                            owner: impl_file,
-                                            ty: concrete_ty,
-                                            target_expr: bindings.type_exprs.get(&param_name.text),
-                                            param_name,
-                                            bound,
-                                            offset: if offset != 0 {
-                                                offset
-                                            } else {
-                                                decl.interface.offset
-                                            },
-                                        },
-                                        parent,
-                                        &mut impl_env,
-                                    )
-                                    .is_err()
-                                {
-                                    bounds_ok = false;
-                                    break;
-                                }
-                            }
-                            if !bounds_ok {
-                                break;
-                            }
-                        }
-                        P::Value(param_name, _) => {
-                            let (val_ty, val_text) = &bindings.value_params[&param_name.text];
-                            impl_env.values.insert(
-                                param_name.text.clone(),
-                                Expression {
-                                    token: renamed(param_name, val_text.clone()),
-                                    kind: E::Literal,
-                                },
-                            );
-                            impl_env
-                                .value_types
-                                .insert(param_name.text.clone(), val_ty.clone());
-                        }
-                    }
-                }
-                if !bounds_ok {
-                    continue;
-                }
                 if matched.is_some() {
                     return Err(Diagnostic::new(
-                        decl.interface.offset,
+                        interface_token.offset,
                         "overlapping interface implementation",
                     ));
                 }
                 matched = Some((impl_file, decl, impl_env));
             }
             if let Some((impl_file, decl, impl_env)) = matched {
+                let impl_offset = decl
+                    .interface
+                    .as_ref()
+                    .map_or(decl.ty.token.offset, |token| token.offset);
                 if concrete_exists {
                     return Err(Diagnostic::new(
-                        decl.interface.offset,
+                        impl_offset,
                         "overlapping interface implementation",
                     ));
                 }

@@ -91,8 +91,10 @@ impl Expansion {
             implementations: self.implementations.clone(),
             generic_implementations: self.generic_implementations.clone(),
             instantiated_impls: Vec::new(),
+            instantiated_inherent_impls: Vec::new(),
             impl_patterns: self.impl_patterns.clone(),
             checking_impls: Vec::new(),
+            checking_inherent_impls: Vec::new(),
             checking_types: HashSet::new(),
             specializations: HashMap::new(),
             abstract_mode: true,
@@ -194,6 +196,15 @@ impl Expansion {
                     abstracted
                         .types
                         .resolve(&abstracted.project, *file, &target_ty_expr)?;
+                if declaration.interface.is_none() {
+                    abstracted.instantiated_inherent_impls.push((id, target_ty));
+                    abstracted.ensure_inherent_implementations(
+                        target_ty,
+                        Some(&env),
+                        Some(&target_ty_expr),
+                        Some(id),
+                    )?;
+                }
                 abstracted.implementation_with(*file, declaration, Some(target_ty), Some(&env))?;
                 Ok(())
             })();
@@ -221,6 +232,7 @@ impl Expansion {
             })();
             result.map_err(|e| self.project.sources[*file].diagnostic(e))?;
         }
+        abstracted.install_methods()?;
         let program = crate::check::check_expanded(&abstracted.project, abstracted.types)?;
         self.bindings = program.dispatch_bindings;
         Ok(())

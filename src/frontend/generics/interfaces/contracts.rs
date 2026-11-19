@@ -219,36 +219,51 @@ impl Expansion {
             let mut methods = Vec::new();
             let mut runtime = Vec::new();
             for implementation in &self.implementations {
-                let interface = &self.interfaces[implementation.interface];
-                let owner = &self.project.sources[interface.file];
-                let visible = if source.module == owner.module {
-                    interface.declaration.visibility != Visibility::Private
-                        || interface.file == file
-                } else {
-                    interface.declaration.visibility == Visibility::Public
-                        && source.imports.values().any(|m| *m == owner.module)
-                };
-                if visible {
-                    methods.extend(implementation.candidates.clone());
-                    runtime.push(syntax::RuntimeImplementation {
-                        interface_file: interface.file,
-                        interface_name: interface.declaration.name.text.clone(),
-                        concrete: implementation.ty,
-                        associated: interface
-                            .declaration
-                            .types
-                            .iter()
-                            .map(|ty| {
-                                let TypeKind::Resolved(ty) =
-                                    implementation.types[&ty.name.text].kind
-                                else {
-                                    unreachable!()
-                                };
-                                ty
-                            })
-                            .collect(),
-                        methods: implementation.methods.clone(),
-                    });
+                match implementation.interface {
+                    Some(interface_id) => {
+                        let interface = &self.interfaces[interface_id];
+                        let owner = &self.project.sources[interface.file];
+                        let visible = if source.module == owner.module {
+                            interface.declaration.visibility != Visibility::Private
+                                || interface.file == file
+                        } else {
+                            interface.declaration.visibility == Visibility::Public
+                                && source.imports.values().any(|m| *m == owner.module)
+                        };
+                        if visible {
+                            methods.extend(implementation.candidates.clone());
+                            runtime.push(syntax::RuntimeImplementation {
+                                interface_file: interface.file,
+                                interface_name: interface.declaration.name.text.clone(),
+                                concrete: implementation.ty,
+                                associated: interface
+                                    .declaration
+                                    .types
+                                    .iter()
+                                    .map(|ty| {
+                                        let TypeKind::Resolved(ty) =
+                                            implementation.types[&ty.name.text].kind
+                                        else {
+                                            unreachable!()
+                                        };
+                                        ty
+                                    })
+                                    .collect(),
+                                methods: implementation.methods.clone(),
+                            });
+                        }
+                    }
+                    None => {
+                        for candidate in &implementation.candidates {
+                            if self.is_inherent_method_visible(
+                                file,
+                                implementation.file,
+                                implementation.method_visibilities[&candidate.name],
+                            ) {
+                                methods.push(candidate.clone());
+                            }
+                        }
+                    }
                 }
             }
             self.project.sources[file].unit.methods = methods;
