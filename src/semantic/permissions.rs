@@ -48,6 +48,10 @@ pub fn permitted(program: &Program, tasks: &[bool], ty: Type, shared: bool) -> b
         }
         Shape::Cancellation(crate::cancellation::Kind::Source) => !shared,
         Shape::Callback { .. } => true,
+        Shape::Object {
+            kind: crate::memory::objects::Kind::Vector,
+            element,
+        } => check(*element),
         // These primitives have local or unknown foreign synchronization contracts.
         Shape::Cancellation(crate::cancellation::Kind::Token)
         | Shape::Object { .. }
