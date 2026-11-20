@@ -1,4 +1,4 @@
-use super::*;
+use super::{Emitter, Expression, Type};
 use crate::cancellation::Operation as Op;
 impl Emitter<'_> {
     pub(super) fn cancellation_operation(

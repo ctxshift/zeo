@@ -37,8 +37,9 @@ impl Format {
     }
     fn finite_maximum(self) -> num_bigint::BigUint {
         let precision = self.fraction_bits() + 1;
-        num_bigint::BigUint::from((1_u64 << precision) - 1)
-            << (self.exponent_bias() + 1 - i64::from(precision)) as usize
+        let shift = usize::try_from(self.exponent_bias() + 1 - i64::from(precision))
+            .expect("IEEE 754 finite shift is non-negative");
+        num_bigint::BigUint::from((1_u64 << precision) - 1) << shift
     }
 }
 
@@ -106,8 +107,11 @@ fn exceeds_finite_range(text: &str, format: Format) -> bool {
         return false;
     }
     let maximum = format.finite_maximum().to_str_radix(10);
-    let position = (digits.len() as i64).saturating_add(exponent.saturating_sub(fraction as i64));
-    match position.cmp(&(maximum.len() as i64)) {
+    let digit_count = i64::try_from(digits.len()).unwrap_or(i64::MAX);
+    let fraction_digits = i64::try_from(fraction).unwrap_or(i64::MAX);
+    let maximum_len = i64::try_from(maximum.len()).unwrap_or(i64::MAX);
+    let position = digit_count.saturating_add(exponent.saturating_sub(fraction_digits));
+    match position.cmp(&maximum_len) {
         std::cmp::Ordering::Greater => true,
         std::cmp::Ordering::Less => false,
         std::cmp::Ordering::Equal => {

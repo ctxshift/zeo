@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    Checker, Diagnostic, Function, HashMap, HashSet, Program, Project, Result, SemanticState, Type,
+    Visibility, borrow, flow, incremental, lifetimes, symbol, syntax,
+};
+use std::collections::BTreeSet;
 
 #[derive(Clone)]
 pub(super) struct Signature {
@@ -79,9 +83,9 @@ pub(super) fn check_expanded_collect(
         let source = &project.sources[file];
         let result = (|| -> Result<Signature> {
             let previous = local.insert((file, function.name.text.clone()), (file, function.name.offset));
-            let previous = previous.or_else(|| if function.visibility != Visibility::Private {
+            let previous = previous.or_else(|| if function.visibility == Visibility::Private { None } else {
                 shared.insert((source.module.clone(), function.name.text.clone()), (file, function.name.offset))
-            } else { None });
+            });
             if let Some((earlier_file, earlier_offset)) = previous {
                 return Err(Diagnostic::new(function.name.offset, format!("duplicate function '{}'; each scope permits one declaration with this name", function.name.text)).code("E0202").related(project.sources[earlier_file].label(earlier_offset, "first declared here")));
             }
@@ -336,13 +340,13 @@ pub(super) fn check_expanded_collect(
                 dispatch_bindings: &mut dispatch_bindings,
                 types: &mut types,
                 file,
-                flow: Default::default(),
+                flow: flow::State::default(),
                 borrowed: HashMap::new(),
                 loans: HashMap::new(),
                 next_loan: 0,
-                active_bindings: Default::default(),
-                live_names: Default::default(),
-                pinned_bindings: Default::default(),
+                active_bindings: BTreeSet::default(),
+                live_names: BTreeSet::default(),
+                pinned_bindings: BTreeSet::default(),
                 temporary_loans: Vec::new(),
                 protected_loans: Vec::new(),
                 cleanups: Vec::new(),
@@ -392,7 +396,7 @@ pub(super) fn check_expanded_collect(
                             shared: false,
                         }],
                         mutable,
-                        Default::default(),
+                        BTreeSet::default(),
                     );
                     checker.borrowed.insert(id, loan);
                     checker.active_bindings.insert(id);

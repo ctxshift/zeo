@@ -331,7 +331,7 @@ impl Cache {
             && let Some((program, digest)) = self.load_checked(&key, expected)
         {
             self.report("check: reused; source membership, contents and compiler identity match");
-            self.publish_source_manifest(prepared, &key, &digest)?;
+            Self::publish_source_manifest(prepared, &key, &digest)?;
             return Ok(program);
         }
         if !prepared.parsed {
@@ -360,7 +360,7 @@ impl Cache {
         let path = self.root.join("checked").join(format!("{key}.json"));
         publish_cached(&path, &encode_envelope(CHECKED_SCHEMA, payload.as_bytes()))?;
         self.publish_semantic_state(&prepared.request, &semantic_state)?;
-        self.publish_source_manifest(prepared, &key, &digest)?;
+        Self::publish_source_manifest(prepared, &key, &digest)?;
         self.report("check: checked; source/compiler fingerprint changed or checked artifact missing/invalid");
         Ok(program)
     }
@@ -379,7 +379,7 @@ impl Cache {
             .root
             .join("source-manifests")
             .join(format!("{request}.json"));
-        let saved_manifest = self.load_source_manifest(&manifest_path, &request);
+        let saved_manifest = Self::load_source_manifest(&manifest_path, &request);
         if let Some(payload) = saved_manifest
             && let Some(mut project) =
                 Project::restore(&payload.project, input, settings.clone(), kind)
@@ -455,23 +455,19 @@ impl Cache {
                 crate::metrics::count("semantic_snapshot_integrity_misses", 1);
                 return None;
             }
-            return match serde_json::from_slice(payload) {
-                Ok(state) => {
-                    crate::metrics::count("semantic_snapshots_loaded", 1);
-                    Some(state)
-                }
-                Err(_) => {
-                    crate::metrics::count("semantic_snapshot_decode_misses", 1);
-                    None
-                }
+            return if let Ok(state) = serde_json::from_slice(payload) {
+                crate::metrics::count("semantic_snapshots_loaded", 1);
+                Some(state)
+            } else {
+                crate::metrics::count("semantic_snapshot_decode_misses", 1);
+                None
             };
         }
-        let saved: SavedSemanticState = match serde_json::from_slice(&bytes) {
-            Ok(saved) => saved,
-            Err(_) => {
-                crate::metrics::count("semantic_snapshot_decode_misses", 1);
-                return None;
-            }
+        let saved: SavedSemanticState = if let Ok(saved) = serde_json::from_slice(&bytes) {
+            saved
+        } else {
+            crate::metrics::count("semantic_snapshot_decode_misses", 1);
+            return None;
         };
         if saved.schema != SEMANTIC_STATE_SCHEMA
             || fingerprint::bytes(saved.state.as_bytes()) != saved.digest
@@ -479,15 +475,12 @@ impl Cache {
             crate::metrics::count("semantic_snapshot_integrity_misses", 1);
             return None;
         }
-        match serde_json::from_str(&saved.state) {
-            Ok(state) => {
-                crate::metrics::count("semantic_snapshots_loaded", 1);
-                Some(state)
-            }
-            Err(_) => {
-                crate::metrics::count("semantic_snapshot_decode_misses", 1);
-                None
-            }
+        if let Ok(state) = serde_json::from_str(&saved.state) {
+            crate::metrics::count("semantic_snapshots_loaded", 1);
+            Some(state)
+        } else {
+            crate::metrics::count("semantic_snapshot_decode_misses", 1);
+            None
         }
     }
 
@@ -506,7 +499,7 @@ impl Cache {
         )
     }
 
-    fn load_source_manifest(&self, path: &Path, request: &str) -> Option<SourceManifestPayload> {
+    fn load_source_manifest(path: &Path, request: &str) -> Option<SourceManifestPayload> {
         let Ok(bytes) = std::fs::read(path) else {
             return None;
         };
@@ -525,7 +518,6 @@ impl Cache {
     }
 
     fn publish_source_manifest(
-        &self,
         prepared: &PreparedProject,
         checked_key: &str,
         checked_digest: &str,
@@ -562,7 +554,7 @@ impl Cache {
                     crate::metrics::count("observation_bytes", bytes.len() as u64);
                     serde_json::from_slice(&bytes).unwrap_or_default()
                 }
-                Err(_) => Default::default(),
+                Err(_) => std::collections::BTreeMap::default(),
             }
         };
         let current: std::collections::BTreeMap<_, _> = inputs.iter().cloned().collect();
@@ -667,10 +659,11 @@ fn publish_with_permissions(
     permissions: Option<std::fs::Permissions>,
     publication: Publication,
 ) -> Result<(), String> {
+    use std::io::Write as _;
+    static NEXT_PUBLISH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let _phase =
         matches!(publication, Publication::Cache).then(|| crate::metrics::phase("cache_publish"));
     let parent = path.parent().ok_or("artifact needs a parent directory")?;
-    static NEXT_PUBLISH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let temporary = parent.join(format!(
         ".zeo-publish-{}-{}",
         std::process::id(),
@@ -681,7 +674,6 @@ fn publish_with_permissions(
         .write(true)
         .open(&temporary)
         .map_err(|e| e.to_string())?;
-    use std::io::Write;
     let result = (|| {
         file.write_all(bytes).map_err(|e| e.to_string())?;
         if let Some(permissions) = permissions {

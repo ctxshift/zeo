@@ -1,5 +1,5 @@
 //! Stackless polling with compiler-sized frames and no implicit allocation.
-use super::*;
+use super::{Emitter, Expression, Features, Function, Program, Type, c_type, collect_statements};
 use crate::tasks::{Kind, Operation as Op, Task};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;

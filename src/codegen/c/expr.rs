@@ -1,4 +1,4 @@
-use super::*;
+use super::{E, Emitter, Expression, Type, c_type};
 use std::fmt::Write as _;
 
 fn octal_escape(bytes: &[u8]) -> String {
@@ -164,7 +164,7 @@ impl Emitter<'_> {
                 let checked = self.expression(value);
                 let checked = self.temporary(value.ty, &checked);
                 let is_result = self.program.types.result_parts(*result).is_some();
-                let fail_tag = if is_result { 1 } else { 0 };
+                let fail_tag = i32::from(is_result);
                 self.line(&format!("if ({checked}.tag == {fail_tag}) {{"));
                 if let Some(location) = location {
                     let message = format!("Zeo test failure at {location}\n");
@@ -673,9 +673,10 @@ impl Emitter<'_> {
                         "saturating" => 2,
                         _ => unreachable!(),
                     };
-                    let right_type = match arguments.get(1).map(|arg| arg.ty).unwrap_or(Type::I32) {
-                        Type::Integer(integer) => integer,
-                        _ => unreachable!(),
+                    let Type::Integer(right_type) =
+                        arguments.get(1).map_or(Type::I32, |arg| arg.ty)
+                    else {
+                        unreachable!();
                     };
                     if mode == 1
                         && !integer.signed

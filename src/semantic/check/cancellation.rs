@@ -1,4 +1,4 @@
-use super::*;
+use super::{Checker, Diagnostic, Expression, ExpressionKind, Result, Token, Type, syntax};
 use crate::cancellation::{Kind, Operation as Op};
 impl Checker<'_> {
     pub(super) fn cancellation_operation(

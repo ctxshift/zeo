@@ -59,7 +59,10 @@ fn builtin_sources() -> Result<Vec<Vec<(String, String)>>, String> {
             }
             let package = parts[1].as_os_str().to_string_lossy().into_owned();
             let file = parts[2].as_os_str().to_string_lossy().into_owned();
-            if !file.ends_with(".wit") {
+            if std::path::Path::new(&file)
+                .extension()
+                .is_none_or(|ext| ext != "wit")
+            {
                 continue;
             }
             if entry.size() > 1_000_000 {

@@ -441,9 +441,9 @@ fn discover_units(
             .map_err(|error| format!("{}: {error}", directory.display()))?
             .collect::<std::io::Result<Vec<_>>>()
             .map_err(|error| format!("{}: {error}", directory.display()))?;
-        entries.sort_by_key(|entry| entry.path());
+        entries.sort_by_key(std::fs::DirEntry::path);
         let filenames: std::collections::BTreeSet<_> =
-            entries.iter().map(|entry| entry.file_name()).collect();
+            entries.iter().map(std::fs::DirEntry::file_name).collect();
         for entry in entries {
             let path = entry.path();
             if path.is_dir() {

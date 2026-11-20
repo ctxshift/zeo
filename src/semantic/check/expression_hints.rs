@@ -1,5 +1,8 @@
 //! Record construction and bidirectional expression type hints.
-use super::*;
+use super::{
+    Checker, Diagnostic, E, Expression, ExpressionKind, Integer, Mode, Number, Result, Token, Type,
+    syntax,
+};
 
 impl Checker<'_> {
     pub(super) fn record_value(

@@ -1,4 +1,4 @@
-use super::*;
+use super::{Checker, Diagnostic, Expression, Result, Token, Type, syntax};
 use crate::memory::objects::{Kind as ObjectKind, VectorOperation as Op};
 use crate::memory::{Kind as MemoryKind, Operation as MemoryOp};
 
@@ -184,6 +184,6 @@ impl Checker<'_> {
                 }
             }
         };
-        self.region_value(MemoryOp::Vector(op), values, ty)
+        Ok(self.region_value(MemoryOp::Vector(op), values, ty))
     }
 }

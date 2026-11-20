@@ -311,7 +311,7 @@ fn binding_type_name(program: &check::Program, bindings: &Prepared, ty: check::T
             .types
             .definitions
             .iter()
-            .find(|definition| definition.name.ends_with(&format!("::{}", binding)))
+            .find(|definition| definition.name.ends_with(&format!("::{binding}")))
         {
             name = name.replace(&definition.name, binding);
         }

@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    A, BoundRequirement, Diagnostic, E, Environment, Expansion, Expression, P, Result, S, Token,
+    Type, TypeExpr, TypeKind, Visibility, renamed, visible,
+};
 
 impl Expansion {
     pub(super) fn specialize(

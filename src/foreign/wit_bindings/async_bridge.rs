@@ -185,8 +185,7 @@ pub(super) fn async_scalar_import_bridge(
     } else {
         types
             .get(&function.result.name)
-            .map(String::as_str)
-            .unwrap_or_else(|| c_type(&function.result.name))
+            .map_or_else(|| c_type(&function.result.name), String::as_str)
     };
     let mut source = format!(
         "void *{}({parameters}) {{ zeo_wit_async_call *call = calloc(1, sizeof(*call)); if (!call) abort(); {captured}{native_parameters}wasip3_subtask_status_t status = {}({native_arguments}); switch (WASIP3_SUBTASK_STATE(status)) {{ case WASIP3_SUBTASK_RETURNED: call->ready = true; call->terminal = WASIP3_SUBTASK_RETURNED; break; case WASIP3_SUBTASK_STARTING: call->starting = true; __attribute__((fallthrough)); case WASIP3_SUBTASK_STARTED: if (!zeo_wit_current_set) abort(); call->handle = WASIP3_SUBTASK_HANDLE(status); call->set = zeo_wit_current_set; app_waitable_join(call->handle, *call->set); call->next = zeo_wit_async_calls; zeo_wit_async_calls = call; break; default: abort(); }} return call; }}\nbool {}_ready(void *raw) {{ zeo_wit_async_call *call = raw; if (!call) abort(); return call->ready; }}\n{result} {}_release(void *raw) {{ zeo_wit_async_call *call = raw; if (!call || !call->ready || (call->terminal != WASIP3_SUBTASK_RETURNED && call->terminal != WASIP3_SUBTASK_RETURNED_CANCELLED)) abort(); zeo_wit_async_call **slot = &zeo_wit_async_calls; while (*slot && *slot != call) slot = &(*slot)->next; if (*slot) *slot = call->next; {cleanup}",
@@ -226,7 +225,7 @@ pub(super) fn runtime_support(bindings: &Prepared, world_c: &str) -> String {
         .any(|function| matches!(function.result.shape, Shape::FutureU32))
     {
         source.push_str(
-            &r#"typedef struct { uint32_t status; uint32_t value; } zeo_wit_future_outcome;
+            &r"typedef struct { uint32_t status; uint32_t value; } zeo_wit_future_outcome;
 typedef struct { uint32_t handle; uint32_t value; uint32_t code; bool ready; bool registered; } zeo_wit_future_read;
 static void zeo_wit_future_complete(void *raw, uint32_t code) { zeo_wit_future_read *read = raw; read->code = code; read->ready = true; }
 static void zeo_wit_future_cancel(void *raw) {
@@ -261,7 +260,7 @@ zeo_wit_future_outcome zeo_wit_future_u32_release(void *raw) {
   return result;
 }
 void zeo_wit_future_u32_drop(uint32_t handle) { hello_future_u32_drop_readable(handle); }
-"#
+"
                 .replace("hello_", &format!("{world_c}_"))
                 .replace("HELLO_", &format!("{}_", world_c.to_ascii_uppercase())),
         );
@@ -272,7 +271,7 @@ void zeo_wit_future_u32_drop(uint32_t handle) { hello_future_u32_drop_readable(h
         .any(|function| matches!(function.result.shape, Shape::FutureResultU32))
     {
         source.push_str(
-            &r#"typedef struct { uint32_t status; bool is_err; uint32_t value; } zeo_wit_future_result_outcome;
+            &r"typedef struct { uint32_t status; bool is_err; uint32_t value; } zeo_wit_future_result_outcome;
 typedef struct { uint32_t handle; hello_result_u32_u32_t value; uint32_t code; bool ready; bool registered; } zeo_wit_future_result_read;
 static void zeo_wit_future_result_complete(void *raw, uint32_t code) { zeo_wit_future_result_read *read = raw; read->code = code; read->ready = true; }
 static void zeo_wit_future_result_cancel(void *raw) {
@@ -312,7 +311,7 @@ zeo_wit_future_result_outcome zeo_wit_future_result_u32_release(void *raw) {
   return result;
 }
 void zeo_wit_future_result_u32_drop(uint32_t handle) { hello_future_result_u32_u32_drop_readable(handle); }
-"#
+"
                 .replace("hello_", &format!("{world_c}_"))
                 .replace("HELLO_", &format!("{}_", world_c.to_ascii_uppercase())),
         );
@@ -325,7 +324,7 @@ void zeo_wit_future_result_u32_drop(uint32_t handle) { hello_future_result_u32_u
                 .any(|ty| matches!(ty.shape, Shape::ByteStream))
     }) {
         source.push_str(
-            &r#"typedef struct { uint32_t status; uintptr_t count; } zeo_wit_stream_outcome;
+            &r"typedef struct { uint32_t status; uintptr_t count; } zeo_wit_stream_outcome;
 typedef struct { uint32_t handle; uintptr_t capacity; uint32_t code; bool ready; bool registered; } zeo_wit_stream_read;
 static void zeo_wit_stream_complete(void *raw, uint32_t code) { zeo_wit_stream_read *read = raw; read->code = code; read->ready = true; }
 static void zeo_wit_stream_cancel(void *raw) {
@@ -361,7 +360,7 @@ zeo_wit_stream_outcome zeo_wit_stream_u8_release(void *raw) {
   return result;
 }
 void zeo_wit_stream_u8_drop(uint32_t handle) { hello_stream_u8_drop_readable(handle); }
-"#
+"
                 .replace("hello_", &format!("{world_c}_"))
                 .replace("HELLO_", &format!("{}_", world_c.to_ascii_uppercase())),
         );
@@ -373,7 +372,7 @@ void zeo_wit_stream_u8_drop(uint32_t handle) { hello_stream_u8_drop_readable(han
             .any(|ty| matches!(ty.shape, Shape::ByteStream))
     }) {
         source.push_str(
-            &r#"typedef struct { uint32_t reader; uint32_t writer; } zeo_wit_stream_handles;
+            &r"typedef struct { uint32_t reader; uint32_t writer; } zeo_wit_stream_handles;
 typedef struct { uint32_t handle; uintptr_t capacity; uint32_t code; bool ready; bool registered; } zeo_wit_stream_write;
 static void zeo_wit_stream_write_complete(void *raw, uint32_t code) { zeo_wit_stream_write *write = raw; write->code = code; write->ready = true; }
 static void zeo_wit_stream_write_cancel(void *raw) {
@@ -414,7 +413,7 @@ zeo_wit_stream_outcome zeo_wit_stream_u8_write_release(void *raw) {
   return result;
 }
 void zeo_wit_stream_u8_drop_writer(uint32_t handle) { hello_stream_u8_drop_writable(handle); }
-"#
+"
                 .replace("hello_", &format!("{world_c}_"))
                 .replace("HELLO_", &format!("{}_", world_c.to_ascii_uppercase())),
         );

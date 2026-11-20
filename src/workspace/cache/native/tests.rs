@@ -1,8 +1,10 @@
 use super::objects::{integrity_path, load_closure, verified_digest};
 use super::publish::install_cached;
 use super::*;
+use crate::cache::Cache;
 use crate::config::{ArtifactKind, Profile};
 use crate::fingerprint;
+use std::fs::OpenOptions;
 
 #[test]
 fn installs_cache_files_atomically_and_preserves_locked_destinations() {

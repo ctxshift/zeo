@@ -98,13 +98,13 @@ pub fn run() -> Result<(), Error> {
                             query_cancel.store(true,Ordering::Relaxed);
                             Response::new_ok(request.id, Value::Null)
                         } else if !shutdown {
-                            if analyzed_revision != revision {
-                                Response::new_err(request.id,-32801,"analysis is pending for the current document version".into())
-                            } else {
+                            if analyzed_revision == revision {
                                 match workspace.feature(&analyses,&request.method,&request.params) {
                                     Ok(value) => Response::new_ok(request.id,value),
                                     Err((code,message)) => Response::new_err(request.id,code,message.into()),
                                 }
+                            } else {
+                                Response::new_err(request.id,-32801,"analysis is pending for the current document version".into())
                             }
                         } else {
                             Response::new_err(request.id, if shutdown { -32600 } else { -32601 },

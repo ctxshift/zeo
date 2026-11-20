@@ -8,6 +8,7 @@ use crate::syntax::{
     GenericParameter as P, Result, Statement as S, Token, TypeExpr, TypeKind, Visibility,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt::Write as _;
 
 mod bounds;
 mod derive;
@@ -128,7 +129,7 @@ pub fn expand(
             .push(function);
     }
     expansion.check_non_generic_type_uses()?;
-    expansion.install_methods()?;
+    expansion.install_methods();
     crate::metrics::count(
         "specializations_created",
         expansion.specializations.len() as u64,
@@ -141,15 +142,15 @@ pub fn expand(
 }
 
 pub(crate) fn validation_fingerprint(project: &Project) -> String {
-    if !requires_expansion(project) {
-        return "no-generic-validation".into();
-    }
     #[derive(serde::Serialize)]
     struct Source<'a> {
         logical: &'a str,
         module: &'a str,
         imports: &'a BTreeMap<String, String>,
         unit: syntax::Unit,
+    }
+    if !requires_expansion(project) {
+        return "no-generic-validation".into();
     }
     let sources = project
         .sources
@@ -467,7 +468,7 @@ impl Expansion {
                 }
             }
         }
-        expansion.install_methods()?;
+        expansion.install_methods();
         Ok(expansion)
     }
 
@@ -541,7 +542,6 @@ fn lifetime_contract(function: &Function) -> String {
             .map_or_else(|| token.text.clone(), |index| index.to_string())
     }
     fn visit(ty: &TypeExpr, function: &Function, output: &mut String) {
-        use std::fmt::Write as _;
         match &ty.kind {
             TypeKind::Name if ty.token.text.starts_with('\'') => {
                 let _ = write!(output, "lifetime:{}", name(&ty.token, function));
@@ -581,7 +581,6 @@ fn lifetime_contract(function: &Function) -> String {
         .map(|(a, b)| (name(a, function), name(b, function)))
         .collect();
     relations.sort();
-    use std::fmt::Write as _;
     let _ = write!(result, "{relations:?}");
     result
 }

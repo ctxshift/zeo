@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    BTreeMap, E, Environment, Expansion, Expression, Failure, Function, Implementation, Result, S,
+    Token, Type, TypeExpr, TypeKind, Types, Visibility, interfaces,
+};
 use crate::aggregate::Shape;
 use crate::memory::Kind as MemoryKind;
 use crate::syntax::{

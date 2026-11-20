@@ -159,8 +159,7 @@ impl Init {
         match (self, other) {
             (Self::Full, _) | (_, Self::Full) if union => Self::Full,
             (Self::Empty, _) | (_, Self::Empty) if !union => Self::Empty,
-            (Self::Full, value) | (value, Self::Full) => value.clone(),
-            (Self::Empty, value) | (value, Self::Empty) => value.clone(),
+            (Self::Full | Self::Empty, value) | (value, Self::Full | Self::Empty) => value.clone(),
             (Self::Fields(left), Self::Fields(right)) => {
                 let mut fields = BTreeMap::new();
                 for key in left.keys().chain(right.keys()).collect::<BTreeSet<_>>() {

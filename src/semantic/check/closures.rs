@@ -1,4 +1,4 @@
-use super::*;
+use super::{Checker, Diagnostic, Expression, ExpressionKind, Result, Token, syntax};
 
 impl Checker<'_> {
     pub(super) fn make_closure(

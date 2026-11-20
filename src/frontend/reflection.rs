@@ -326,7 +326,7 @@ impl Reflection {
                 }
             }
             TypeKind::Array(inner, _) | TypeKind::Reference { inner, .. } => {
-                self.dependencies(file, inner)?
+                self.dependencies(file, inner)?;
             }
             TypeKind::Name => {
                 if self.resolved.contains(&(file, ty.token.text.clone())) {
@@ -384,7 +384,7 @@ impl Reflection {
                                 match payload {
                                     syntax::Payload::Unit => {}
                                     syntax::Payload::Tuple(types) => {
-                                        fields.extend(types.iter().cloned().map(|ty| (owner, ty)))
+                                        fields.extend(types.iter().cloned().map(|ty| (owner, ty)));
                                     }
                                     syntax::Payload::Record(members) => fields.extend(
                                         members.iter().map(|(_, ty, _)| (owner, ty.clone())),

@@ -1,7 +1,11 @@
 mod contracts;
 mod generic_impls;
 
-use super::*;
+use super::{
+    A, BTreeMap, Diagnostic, E, Environment, Expansion, Expression, Function, HashSet,
+    Implementation, P, Result, S, Token, Type, TypeExpr, TypeKind, Types, Visibility,
+    lifetime_contract, literal, renamed, rewrite, syntax,
+};
 pub(super) use contracts::merge_contract;
 
 impl Expansion {

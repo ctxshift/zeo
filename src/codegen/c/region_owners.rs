@@ -1,5 +1,5 @@
 //! Typed C unions reserve space without constructing or copying an owner.
-use super::*;
+use super::{Emitter, Type, c_type};
 use crate::memory::objects::{Kind, Operation as Op};
 
 impl Emitter<'_> {

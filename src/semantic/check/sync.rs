@@ -1,5 +1,8 @@
-use super::*;
+use super::{
+    Checker, Diagnostic, Expression, ExpressionKind, Integer, Result, Token, Type, borrow, syntax,
+};
 use crate::sync::{Kind, Operation as Op};
+use std::collections::BTreeSet;
 
 impl Checker<'_> {
     fn sync_usize_type(&self) -> Type {
@@ -10,7 +13,7 @@ impl Checker<'_> {
         })
     }
 
-    fn sync_u64_type(&self) -> Type {
+    fn sync_u64_type() -> Type {
         Type::Integer(Integer {
             signed: false,
             bits: 64,
@@ -32,7 +35,7 @@ impl Checker<'_> {
         mutable: bool,
     ) -> Expression {
         let mut src =
-            src_loan.unwrap_or_else(|| self.new_loan(Vec::new(), mutable, Default::default()));
+            src_loan.unwrap_or_else(|| self.new_loan(Vec::new(), mutable, BTreeSet::default()));
         if opaque {
             for origin in &mut src.origins {
                 origin.opaque = true;
@@ -526,7 +529,7 @@ impl Checker<'_> {
                     }
                 };
                 if name == "cond_wait_timeout" {
-                    let u64_ty = self.sync_u64_type();
+                    let u64_ty = Self::sync_u64_type();
                     let timeout = self.expression_with(&args[2], Some(u64_ty))?;
                     self.require(timeout.ty, u64_ty, args[2].span())?;
                     let op = if is_guard {

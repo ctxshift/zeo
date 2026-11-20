@@ -99,14 +99,13 @@ pub(crate) fn format_source(source: &str, tokens: &[Token]) -> String {
         let long = occupied + flat_length + signature_tail > WIDTH;
         let already_wrapped = tokens[*close - 1].text == "," && inner.contains('\n');
         let multiline = match kind {
-            GroupKind::Block => open + 1 < *close,
+            GroupKind::Block | GroupKind::RecordDecl => open + 1 < *close,
             GroupKind::MatchArm => {
                 semicolons != 1
                     || flat_length + 32 > WIDTH
                     || contains_comment
                     || inner.contains('{')
             }
-            GroupKind::RecordDecl => open + 1 < *close,
             GroupKind::EnumDecl => commas >= 2 || long || contains_comment,
             GroupKind::RecordValue => long || contains_comment || already_wrapped,
             GroupKind::List => {

@@ -1,7 +1,8 @@
 use super::objects::{PreparedObjects, load_closure, verified};
-use super::*;
+use super::{BuildParams, Event, NativeArtifacts};
 use crate::fingerprint;
 use crate::identity;
+use std::path::{Path, PathBuf};
 
 pub(super) struct LinkedArtifacts {
     pub(super) executable: PathBuf,
@@ -100,13 +101,14 @@ where
                 ),
                 (
                     "toolchain",
-                    context
-                        .map(|context| {
+                    context.map_or_else(
+                        || "unvalidated".into(),
+                        |context| {
                             context
                                 .link_identity(kind == crate::config::ArtifactKind::StaticLibrary)
                                 .to_owned()
-                        })
-                        .unwrap_or_else(|| "unvalidated".into()),
+                        },
+                    ),
                 ),
                 ("debug directory", debug_location.to_owned()),
             ],
@@ -139,8 +141,7 @@ where
                     .as_ref()
                     .zip(context)
                     .is_some_and(|(closure, context)| {
-                        toolchain
-                            .closure_identity(context, closure)
+                        crate::toolchain::Toolchain::closure_identity(context, closure)
                             .ok()
                             .flatten()
                             .is_some()
@@ -181,7 +182,7 @@ where
             };
             let captured = toolchain.link(&prepared.objects, &executable, &debug, context)?;
             if let (Some(context), Some(closure)) = (context, captured)
-                && toolchain.closure_identity(context, &closure)?.is_some()
+                && crate::toolchain::Toolchain::closure_identity(context, &closure)?.is_some()
             {
                 captured_link_closure = Some(closure);
             }

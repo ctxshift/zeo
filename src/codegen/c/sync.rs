@@ -1,4 +1,4 @@
-use super::*;
+use super::{Emitter, Expression, Type, c_type};
 use crate::sync::Operation as Op;
 
 pub(super) fn thread_entry_prefix(function: usize, closure_ty: Type, handle_ty: Type) -> String {
@@ -51,7 +51,7 @@ impl Emitter<'_> {
             .types
             .reference_parts(ref_ty)
             .and_then(|(ty, _)| self.program.types.sync_kind(ty))
-            .and_then(|k| k.inner())
+            .and_then(crate::semantic::sync::Kind::inner)
             .expect("typed lock inner");
         c_type(inner)
     }

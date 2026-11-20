@@ -4,7 +4,7 @@ mod publish;
 #[cfg(all(test, windows))]
 mod tests;
 
-use super::*;
+use super::{Path, PathBuf, c};
 use crate::toolchain::{Toolchain, ToolchainContext};
 
 pub(super) struct Build<'a> {
@@ -146,7 +146,7 @@ where
 
 #[cfg(all(test, windows))]
 fn build_with_events<F: FnMut(Event)>(
-    cache: &Cache,
+    cache: &crate::cache::Cache,
     units: &[c::Unit],
     output: &Path,
     profile: &crate::config::Profile,

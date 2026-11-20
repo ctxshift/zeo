@@ -90,7 +90,8 @@ impl Integer {
             } else {
                 magnitude
             }) & mask;
-            let fields = format!("UINT64_C({}), UINT64_C({})", bits as u64, bits >> 64);
+            let low = u64::try_from(bits & u128::from(u64::MAX)).expect("masked low 64 bits");
+            let fields = format!("UINT64_C({low}), UINT64_C({})", bits >> 64);
             if initializer {
                 format!("{{ {fields} }}")
             } else {

@@ -1,4 +1,4 @@
-use super::*;
+use super::{Checker, Diagnostic, Expression, ExpressionKind, Result, Token, Type, syntax};
 use crate::cpu::Operation as Op;
 use crate::tasks::Kind;
 impl Checker<'_> {

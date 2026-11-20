@@ -1,4 +1,4 @@
-use super::*;
+use super::{E, Emitter, Expression, S, Type, c_type};
 
 #[derive(Clone)]
 pub(super) struct ThreadedDispatch {
@@ -37,7 +37,7 @@ fn jump_table_plan(arms: &[crate::check::Arm]) -> Option<(Vec<Option<i128>>, i12
         });
     }
     let (min, max) = bounds?;
-    if min < i64::MIN as i128 || max > i64::MAX as i128 {
+    if min < i128::from(i64::MIN) || max > i128::from(i64::MAX) {
         return None;
     }
     let span = max - min;
@@ -45,7 +45,7 @@ fn jump_table_plan(arms: &[crate::check::Arm]) -> Option<(Vec<Option<i128>>, i12
     if !dense_enough {
         return None;
     }
-    let table_len = (span + 1) as usize;
+    let table_len = usize::try_from(span + 1).expect("jump table span <= 4096");
     Some((case_values, min, max, table_len))
 }
 
@@ -509,7 +509,7 @@ impl Emitter<'_> {
                     self.line(&format!("zeo_v{id} = {rhs};"));
                 }
                 S::Uninitialized(_, _) => {}
-                _ => self.statements(&preamble[idx..idx + 1]),
+                _ => self.statements(&preamble[idx..=idx]),
             }
         }
     }
@@ -609,11 +609,12 @@ impl Emitter<'_> {
         } else {
             format!("{subject_var}.tag")
         };
-        let has_default = case_values.iter().any(|v| v.is_none());
+        let has_default = case_values.iter().any(std::option::Option::is_none);
         let mut entries = vec![format!("&&{default_label}"); table_len];
         for (arm_idx, case_val) in case_values.iter().enumerate() {
             if let Some(v) = case_val {
-                entries[(*v - min) as usize] = format!("&&zeo_arm_{table_id}_{arm_idx}");
+                let idx = usize::try_from(*v - min).expect("jump table offset fits in usize");
+                entries[idx] = format!("&&zeo_arm_{table_id}_{arm_idx}");
             }
         }
 
@@ -697,15 +698,15 @@ impl Emitter<'_> {
             }
             self.statements(&arm.body);
             self.line("}");
-            if !statements_always_exit(&arm.body) {
+            if statements_always_exit(&arm.body) {
+                self.line("#if !(defined(__GNUC__) || defined(__clang__))");
+                self.line("break;");
+                self.line("#endif");
+            } else {
                 self.line("#if defined(__GNUC__) || defined(__clang__)");
                 let td_cur = self.threaded_dispatch.last().unwrap().clone();
                 self.emit_threaded_step(&td_cur);
                 self.line("#else");
-                self.line("break;");
-                self.line("#endif");
-            } else {
-                self.line("#if !(defined(__GNUC__) || defined(__clang__))");
                 self.line("break;");
                 self.line("#endif");
             }
@@ -785,11 +786,12 @@ impl Emitter<'_> {
         let mut entries = vec![format!("&&{default_label}"); table_len];
         for (arm_idx, case_val) in case_values.iter().enumerate() {
             if let Some(v) = case_val {
-                entries[(*v - min) as usize] = format!("&&zeo_arm_{table_id}_{arm_idx}");
+                let idx = usize::try_from(*v - min).expect("jump table offset fits in usize");
+                entries[idx] = format!("&&zeo_arm_{table_id}_{arm_idx}");
             }
         }
         let idx_expr = jump_table_index_expr(value.ty, &subject, min);
-        let has_default = case_values.iter().any(|v| v.is_none());
+        let has_default = case_values.iter().any(std::option::Option::is_none);
         self.line("#if defined(__GNUC__) || defined(__clang__)");
         self.line(&format!(
             "__extension__ static const void *const zeo_jt_{table_id}[] = {{ {} }};",

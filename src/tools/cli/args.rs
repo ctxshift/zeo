@@ -121,18 +121,18 @@ pub(super) fn build_args(args: &[OsString]) -> Result<Vec<OsString>, diagnostics
                 .ok_or_else(|| format!("{flag} requires a value"))?;
             match flag {
                 "--target" => {
-                    target = Some(value.to_str().ok_or("target must be UTF-8")?.to_owned())
+                    target = Some(value.to_str().ok_or("target must be UTF-8")?.to_owned());
                 }
                 "--profile" => profile_set = true,
                 "--kind" => {
                     kind = Some(config::ArtifactKind::parse(
                         value.to_str().ok_or("artifact kind must be UTF-8")?,
-                    )?)
+                    )?);
                 }
                 "--platform" => {
                     platform = Some(config::Platform::parse(
                         value.to_str().ok_or("platform must be UTF-8")?,
-                    )?)
+                    )?);
                 }
                 _ => {}
             }

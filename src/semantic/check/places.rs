@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    Binding, Checker, Diagnostic, E, Expression, ExpressionKind, Integer, Place, Result, Token,
+    Type, borrow, statics, syntax,
+};
 
 impl Checker<'_> {
     pub(super) fn is_place(value: &syntax::Expression) -> bool {
@@ -21,7 +24,7 @@ impl Checker<'_> {
                     ..value.token.clone()
                 };
                 let binding = self.lookup(&name).ok_or_else(|| {
-                    self.unknown(
+                    Self::unknown(
                         &name,
                         "binding",
                         self.scopes

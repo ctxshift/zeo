@@ -5,6 +5,7 @@ use super::{CachedDeclarations, Class, Constant, Declaration, Function, ValueTyp
 use clang::{Accessibility, Clang, Entity, EntityKind, EvaluationResult, Index, Unsaved};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
@@ -469,7 +470,8 @@ fn macro_constant(
                 .and_then(|entity| entity.evaluate())
                 .ok_or_else(|| format!("C++ macro '{name}' string size could not be evaluated"))?;
             let size = match size {
-                EvaluationResult::SignedInteger(value) if value >= 0 => value as u64,
+                EvaluationResult::SignedInteger(value) => u64::try_from(value)
+                    .map_err(|_| format!("C++ macro '{name}' string size is unsupported"))?,
                 EvaluationResult::UnsignedInteger(value) => value,
                 _ => return Err(format!("C++ macro '{name}' string size is unsupported")),
             };
@@ -478,12 +480,11 @@ fn macro_constant(
                     "C++ macro '{name}' string contains an embedded NUL or is not a UTF-8 literal"
                 ));
             }
-            use std::fmt::Write as _;
             let mut literal = String::from("\"");
             for byte in text.as_bytes() {
                 match byte {
                     b' '..=b'~' if *byte != b'\\' && *byte != b'"' => {
-                        literal.push(char::from(*byte))
+                        literal.push(char::from(*byte));
                     }
                     _ => {
                         let _ = write!(literal, "\\x{byte:02X}");

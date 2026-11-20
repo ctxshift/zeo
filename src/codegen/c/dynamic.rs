@@ -1,4 +1,4 @@
-use super::*;
+use super::{Emitter, Type, c_type};
 
 #[derive(PartialEq, Eq)]
 pub(super) struct Table {

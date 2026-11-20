@@ -1,4 +1,7 @@
-use super::super::*;
+use super::super::{
+    BTreeMap, BoundRequirement, Diagnostic, E, Environment, Expansion, Expression, HashSet, P,
+    Result, Token, Type, TypeExpr, TypeKind, Types, renamed, syntax,
+};
 
 #[derive(Default)]
 struct ImplBindings {

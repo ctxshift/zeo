@@ -1,5 +1,5 @@
 //! Trusted disjoint allocations and explicit region invalidation.
-use super::*;
+use super::{Checker, Diagnostic, Expression, ExpressionKind, Result, Token, Type, syntax};
 use crate::memory::objects::{Kind as ObjectKind, Operation as ObjectOp};
 use crate::memory::{Kind, Operation as Op};
 
@@ -130,15 +130,10 @@ impl Checker<'_> {
                 ));
             }
         };
-        self.region_value(op, values, ty)
+        Ok(self.region_value(op, values, ty))
     }
 
-    pub(super) fn region_value(
-        &mut self,
-        op: Op,
-        values: Vec<Expression>,
-        ty: Type,
-    ) -> Result<Expression> {
+    pub(super) fn region_value(&mut self, op: Op, values: Vec<Expression>, ty: Type) -> Expression {
         let loan = if self.types.carries_borrow(ty) {
             let mut source = self
                 .reference_origin(&values[0])
@@ -168,11 +163,13 @@ impl Checker<'_> {
                 !matches!(
                     op,
                     Op::Object(ObjectOp::Borrow)
-                        | Op::Vector(crate::memory::objects::VectorOperation::Heap(_))
-                        | Op::Vector(crate::memory::objects::VectorOperation::Get {
-                            mutable: false,
-                            ..
-                        })
+                        | Op::Vector(
+                            crate::memory::objects::VectorOperation::Heap(_)
+                                | crate::memory::objects::VectorOperation::Get {
+                                    mutable: false,
+                                    ..
+                                }
+                        )
                         | Op::Map(crate::memory::objects::MapOperation::Get { mutable: false, .. })
                 ),
             ))
@@ -183,10 +180,10 @@ impl Checker<'_> {
             ty,
             kind: ExpressionKind::Memory(op, values),
         };
-        Ok(if let Some(loan) = loan {
+        if let Some(loan) = loan {
             self.attach_loan(value, loan)
         } else {
             value
-        })
+        }
     }
 }

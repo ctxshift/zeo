@@ -1,4 +1,4 @@
-use super::*;
+use super::{Checker, Diagnostic, E, Expression, ExpressionKind, Result, Token, Type, syntax};
 use crate::tasks::{Kind, Operation as Op};
 impl Checker<'_> {
     pub(super) fn task_storage_type(
@@ -32,7 +32,7 @@ impl Checker<'_> {
         ty: Type,
         function: usize,
         arguments: Vec<Expression>,
-    ) -> Result<Expression> {
+    ) -> Expression {
         let loans = arguments
             .iter()
             .filter_map(|a| self.reference_origin(a))
@@ -43,9 +43,9 @@ impl Checker<'_> {
         };
         if self.types.carries_borrow(ty) {
             let loan = self.combine_loans(loans, false);
-            Ok(self.attach_loan(value, loan))
+            self.attach_loan(value, loan)
         } else {
-            Ok(value)
+            value
         }
     }
     pub(super) fn await_task(
@@ -220,7 +220,7 @@ impl Checker<'_> {
                     .position(|identity| identity == task.function)
                     .ok_or_else(|| Diagnostic::new(token.offset, "task function is unavailable"))?
             };
-            return self.task_value(ty, id, checked);
+            return Ok(self.task_value(ty, id, checked));
         }
         if self.in_deferred && matches!(name, "run" | "poll" | "start") {
             return Err(Diagnostic::new(

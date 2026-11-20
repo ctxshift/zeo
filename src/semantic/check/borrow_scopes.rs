@@ -1,6 +1,8 @@
 //! Target-place read protection and loop/scope borrow escape checks.
 use super::borrow::{Access, Loan, LoopAccess, Origin, Root, TargetRead};
-use super::*;
+use super::{
+    Binding, Checker, Diagnostic, Expression, ExpressionKind, HashMap, Place, Result, Statement,
+};
 use std::collections::BTreeSet;
 
 impl Checker<'_> {
@@ -39,7 +41,7 @@ impl Checker<'_> {
             .map(|read| read.origin.clone())
             .collect();
         if !origins.is_empty() {
-            let loan = self.new_loan(origins, false, Default::default());
+            let loan = self.new_loan(origins, false, BTreeSet::default());
             self.protected_loans.push(loan);
         }
     }
@@ -90,7 +92,6 @@ impl Checker<'_> {
         reads: &mut Vec<TargetRead>,
     ) {
         match &expr.kind {
-            ExpressionKind::Local(_) | ExpressionKind::Static(_) => {}
             ExpressionKind::Field(base, _) => {
                 self.collect_target_place_reads(base, through, reads);
             }
@@ -500,8 +501,7 @@ impl Checker<'_> {
             let before_origins = frame
                 .before_borrowed
                 .get(holder_id)
-                .map(|loan| loan.origins.as_slice())
-                .unwrap_or(&[]);
+                .map_or(&[][..], |loan| loan.origins.as_slice());
             for origin in &after_loan.origins {
                 let covered = before_origins.iter().any(|old| {
                     old.root == origin.root

@@ -51,7 +51,7 @@ impl Toolchain {
             .as_ref()
             .map_or(compiler, |env| env.compiler.as_os_str().to_owned());
         let compiler = resolve(&compiler)
-            .map(|p| p.into_os_string())
+            .map(std::path::PathBuf::into_os_string)
             .unwrap_or(compiler);
         let stem = Path::new(&compiler)
             .file_stem()
@@ -144,12 +144,12 @@ impl Toolchain {
         }
         Ok(closure::context(self, bin).ok())
     }
-    pub fn validate_context(&self, context: &ToolchainContext) -> Result<bool, String> {
+    #[must_use]
+    pub fn validate_context(&self, context: &ToolchainContext) -> bool {
         let _phase = crate::metrics::phase("toolchain_identity");
         closure::validate_context(self, context)
     }
     pub fn closure_identity(
-        &self,
         context: &ToolchainContext,
         dependency: &DependencyClosure,
     ) -> Result<Option<String>, String> {
@@ -224,7 +224,7 @@ impl Toolchain {
                 })
                 .collect::<Vec<_>>()
                 .into_iter()
-                .map(|handle| handle.join())
+                .map(std::thread::ScopedJoinHandle::join)
                 .collect::<Vec<_>>()
         });
         for result in results {
@@ -240,7 +240,7 @@ impl Toolchain {
                 identities[index] = closure::validate(context, &dependencies[index])?;
             }
         }
-        if !closure::validate_context(self, context)? {
+        if !closure::validate_context(self, context) {
             identities.fill(None);
         }
         Ok(identities)

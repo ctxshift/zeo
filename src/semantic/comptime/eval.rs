@@ -214,7 +214,8 @@ impl Evaluator<'_> {
             | E::OrderTest(_, inner)
             | E::Deref(inner)
             | E::Discard(inner)
-            | E::Reference(inner, _) => self.rewrite(inner)?,
+            | E::Reference(inner, _)
+            | E::Variant(_, Some(inner)) => self.rewrite(inner)?,
             E::Binary(_, a, b)
             | E::Assign(a, b)
             | E::CompoundAssign(_, a, b)
@@ -246,7 +247,6 @@ impl Evaluator<'_> {
                     self.rewrite(field)?;
                 }
             }
-            E::Variant(_, Some(inner)) => self.rewrite(inner)?,
             E::If {
                 condition, yes, no, ..
             } => {
@@ -331,7 +331,7 @@ impl Evaluator<'_> {
                 let source = Number::from_type(inner.ty)
                     .ok_or("comptime numeric conversion requires a numeric source")?;
                 let value = self.expression(inner, locals)?;
-                self.convert(*mode, source, *target, value)?
+                Self::convert(*mode, source, *target, value)?
             }
             E::Numeric(name, args) => self.numeric(name, args, expression.ty, locals)?,
             E::Assign(place, value) => self.eval_assign(place, value, locals)?,
@@ -376,7 +376,7 @@ impl Evaluator<'_> {
                 );
             }
         };
-        self.range(value, expression.ty)
+        Self::range(value, expression.ty)
     }
 
     #[inline(never)]
@@ -425,7 +425,7 @@ impl Evaluator<'_> {
             return Ok(Value::Bool(true));
         }
         let right = self.expression(right, locals)?;
-        self.binary(operator, left, right, operand_type)
+        Self::binary(operator, left, right, operand_type)
     }
 
     #[inline(never)]
@@ -613,7 +613,7 @@ impl Evaluator<'_> {
         }
     }
 
-    fn range(&self, value: Value, ty: Type) -> Result<Value, String> {
+    fn range(value: Value, ty: Type) -> Result<Value, String> {
         if let (Value::Integer(value), Type::Integer(integer)) = (&value, ty) {
             let magnitude = BigInt::from(1) << (integer.bits - u8::from(integer.signed));
             let minimum = if integer.signed {

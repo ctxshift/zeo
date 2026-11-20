@@ -1,4 +1,4 @@
-use super::*;
+use super::{E, Emitter, Expression, Features, S, Type, c_type};
 
 impl Emitter<'_> {
     pub(super) fn statics(&mut self, features: &Features, members: &[usize]) {
@@ -95,7 +95,7 @@ impl Emitter<'_> {
 
 fn static_float_literal(format: crate::arithmetic::float::Format, bits: u64) -> String {
     let frac_bits = format.fraction_bits();
-    let bias = format.exponent_bias() as i32;
+    let bias = i32::try_from(format.exponent_bias()).expect("IEEE 754 exponent bias fits in i32");
     let total_bits = format.bits();
     let sign = if (bits >> (total_bits - 1)) != 0 {
         "-"
@@ -103,10 +103,10 @@ fn static_float_literal(format: crate::arithmetic::float::Format, bits: u64) -> 
         ""
     };
     let exp_mask = (1_u64 << (total_bits - 1 - frac_bits)) - 1;
-    let exp = ((bits >> frac_bits) & exp_mask) as i32;
+    let exp_bits = (bits >> frac_bits) & exp_mask;
     let frac = bits & ((1_u64 << frac_bits) - 1);
     let suffix = if total_bits == 32 { "f" } else { "" };
-    if exp == exp_mask as i32 {
+    if exp_bits == exp_mask {
         if frac == 0 {
             return format!("{sign}INFINITY");
         }
@@ -116,6 +116,7 @@ fn static_float_literal(format: crate::arithmetic::float::Format, bits: u64) -> 
             "(-NAN)".into()
         };
     }
+    let exp = i32::try_from(exp_bits).expect("IEEE 754 exponent fits in i32");
     if exp == 0 && frac == 0 {
         return format!("{sign}0x0p+0{suffix}");
     }

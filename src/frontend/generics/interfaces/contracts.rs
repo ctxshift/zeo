@@ -1,4 +1,7 @@
-use super::super::*;
+use super::super::{
+    Diagnostic, Environment, Expansion, Implementation, Result, Token, Type, TypeExpr, TypeKind,
+    Visibility, literal, renamed, rewrite, syntax,
+};
 use super::{constant_function, receiver_method};
 
 impl Expansion {
@@ -220,9 +223,7 @@ pub(in crate::frontend::generics) fn merge_contract(
 }
 
 impl Expansion {
-    pub(in crate::frontend::generics) fn install_methods(
-        &mut self,
-    ) -> std::result::Result<(), Failure> {
+    pub(in crate::frontend::generics) fn install_methods(&mut self) {
         for file in 0..self.project.sources.len() {
             let source = &self.project.sources[file];
             let mut methods = Vec::new();
@@ -280,6 +281,5 @@ impl Expansion {
             self.project.sources[file].unit.methods = methods;
             self.project.sources[file].unit.runtime_implementations = runtime;
         }
-        Ok(())
     }
 }

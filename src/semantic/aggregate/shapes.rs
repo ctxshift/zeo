@@ -594,8 +594,7 @@ impl Types {
                 ) || (*kind == crate::tasks::Kind::Value
                     && task.parameters.iter().any(|t| self.carries_borrow(*t)))
             }
-            Shape::Reference { .. } => true,
-            Shape::View(_) | Shape::OwnedView(_) => true,
+            Shape::Reference { .. } | Shape::View(_) | Shape::OwnedView(_) => true,
             Shape::Sync(kind) => matches!(
                 kind,
                 crate::sync::Kind::MutexGuard(_)
@@ -603,13 +602,15 @@ impl Types {
                     | crate::sync::Kind::RwWriteGuard(_)
                     | crate::sync::Kind::ScopedThread(_)
             ),
-            Shape::Interior(_) | Shape::HostOs(_) | Shape::Net(_) => false,
+            Shape::Interior(_)
+            | Shape::HostOs(_)
+            | Shape::Net(_)
+            | Shape::Callback { .. }
+            | Shape::RawPtr(_)
+            | Shape::Map { .. } => false,
             Shape::Cancellation(kind) => *kind == crate::cancellation::Kind::Token,
-            Shape::Callback { .. } => false,
             Shape::Memory(kind) => kind.borrows(),
-            Shape::RawPtr(_) => false,
             Shape::Object { kind, .. } => kind.owns(),
-            Shape::Map { .. } => false,
             Shape::Record { fields, .. } => {
                 fields.iter().any(|field| self.carries_borrow(field.ty))
             }
@@ -770,7 +771,9 @@ impl Types {
             || self
                 .closure(ty)
                 .is_some_and(|c| c.captures.iter().any(|ty| self.owns_resources(*ty)))
-            || self.memory_kind(ty).is_some_and(|kind| kind.owns())
+            || self
+                .memory_kind(ty)
+                .is_some_and(super::super::memory::Kind::owns)
             || self.object_parts(ty).is_some_and(|(kind, _)| kind.owns())
             || self.map_parts(ty).is_some()
             || self.sync_kind(ty).is_some()
@@ -789,21 +792,24 @@ impl Types {
             Shape::Enumeration { variants, .. } => variants
                 .iter()
                 .any(|v| v.payload.is_some_and(|ty| self.owns_resources(ty))),
-            Shape::Reference { .. } => false,
-            Shape::Interior(_) | Shape::Cancellation(_) => false,
-            Shape::Sync(_) | Shape::HostOs(_) | Shape::Net(_) => true,
-            Shape::Callback { .. } => false,
-            Shape::View(_) => false,
-            Shape::OwnedView(_) => true,
+            Shape::Reference { .. }
+            | Shape::Interior(_)
+            | Shape::Cancellation(_)
+            | Shape::Callback { .. }
+            | Shape::View(_)
+            | Shape::RawPtr(_) => false,
+            Shape::Sync(_)
+            | Shape::HostOs(_)
+            | Shape::Net(_)
+            | Shape::OwnedView(_)
+            | Shape::Map { .. } => true,
             Shape::Task { kind, .. } => !matches!(
                 *kind,
                 crate::tasks::Kind::Storage | crate::tasks::Kind::WorkerStorage
             ),
             Shape::Closure(c) => c.captures.iter().any(|ty| self.owns_resources(*ty)),
             Shape::Memory(kind) => kind.owns(),
-            Shape::RawPtr(_) => false,
             Shape::Object { kind, .. } => kind.owns(),
-            Shape::Map { .. } => true,
         }
     }
 

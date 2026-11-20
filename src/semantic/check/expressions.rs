@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    Checker, Diagnostic, E, ExprBlock, Expression, ExpressionKind, Integer, Place, Result, Token,
+    Type, borrow, integer, syntax,
+};
+use std::collections::BTreeSet;
 
 enum ValueOrPlace {
     Place(Place),
@@ -671,7 +675,7 @@ impl Checker<'_> {
                                 left_span.start,
                                 "left operand establishes the comparison type",
                             )
-                        })?
+                        })?;
                     }
                     "<" | "<=" | ">" | ">=" => {
                         if matches!(left.ty, Type::Bool | Type::Integer(_) | Type::Float(_))
@@ -784,7 +788,7 @@ impl Checker<'_> {
                 }
                 let protected_depth = self.protected_loans.len();
                 if !path.is_empty() || dynamic {
-                    let protected_loan = self.new_loan(origins.clone(), false, Default::default());
+                    let protected_loan = self.new_loan(origins.clone(), false, BTreeSet::default());
                     self.protected_loans.push(protected_loan);
                 }
                 self.protect_target_reads(&target_reads);
@@ -910,7 +914,7 @@ impl Checker<'_> {
                 self.check_moved(binding, &path, offset)?;
                 let protected_depth = self.protected_loans.len();
                 if !path.is_empty() || dynamic {
-                    let protected_loan = self.new_loan(origins.clone(), false, Default::default());
+                    let protected_loan = self.new_loan(origins.clone(), false, BTreeSet::default());
                     self.protected_loans.push(protected_loan);
                 }
                 self.protect_target_reads(&target_reads);

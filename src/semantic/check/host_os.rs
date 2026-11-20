@@ -1,5 +1,6 @@
-use super::*;
+use super::{Checker, Diagnostic, Expression, ExpressionKind, Result, Token, Type, syntax};
 use crate::host_os::{Kind, Operation as Op};
+use std::collections::BTreeSet;
 
 impl Checker<'_> {
     pub(super) fn host_os_operation(
@@ -165,7 +166,7 @@ impl Checker<'_> {
                 )?;
                 let mut src = self
                     .reference_origin(&mapped)
-                    .unwrap_or_else(|| self.new_loan(Vec::new(), false, Default::default()));
+                    .unwrap_or_else(|| self.new_loan(Vec::new(), false, BTreeSet::default()));
                 for origin in &mut src.origins {
                     origin.opaque = true;
                 }

@@ -1,4 +1,4 @@
-use super::*;
+use super::{Checker, Diagnostic, Expression, ExpressionKind, Result, Token, Type, syntax};
 use crate::memory::Kind;
 use crate::text::Operation as Op;
 

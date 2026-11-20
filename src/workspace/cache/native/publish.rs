@@ -1,7 +1,10 @@
+use super::super::{Publication, publish, publish_cached, publish_with_permissions};
 use super::link::LinkedArtifacts;
 use super::objects::{PreparedObjects, integrity_path, verified_digest};
-use super::*;
+use super::{Event, NativeArtifacts};
+use crate::toolchain::Toolchain;
 use crate::{fingerprint, toolchain::ToolchainContext};
+use std::path::Path;
 
 impl<R, O, F> NativeArtifacts<'_, R, O, F>
 where
@@ -36,12 +39,11 @@ where
             {
                 return Err("C compiler dependencies changed during the build; retry".into());
             }
-            if !toolchain.validate_context(context)? {
+            if !toolchain.validate_context(context) {
                 return Err("C toolchain inputs changed during the build; retry".into());
             }
             if captured_link_closure.as_ref().is_some_and(|closure| {
-                toolchain
-                    .closure_identity(context, closure)
+                Toolchain::closure_identity(context, closure)
                     .ok()
                     .flatten()
                     .is_none()

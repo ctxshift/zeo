@@ -37,7 +37,7 @@ pub fn permitted(program: &Program, tasks: &[bool], ty: Type, shared: bool) -> b
             crate::host_os::Kind::File => !shared,
             crate::host_os::Kind::MappedFile | crate::host_os::Kind::DynLib => true,
         },
-        Shape::Net(_) => !shared,
+        Shape::Net(_) | Shape::Cancellation(crate::cancellation::Kind::Source) => !shared,
         Shape::Record { local, fields, .. } => !local && fields.iter().all(|f| check(f.ty)),
         Shape::Tuple(fields) => fields.iter().all(|t| check(*t)),
         Shape::Array { element, length } => *length == 0 || check(*element),
@@ -69,7 +69,6 @@ pub fn permitted(program: &Program, tasks: &[bool], ty: Type, shared: bool) -> b
                     })
                     .is_some_and(|id| tasks[id])
         }
-        Shape::Cancellation(crate::cancellation::Kind::Source) => !shared,
         Shape::Callback { .. } => true,
         Shape::Object {
             kind: crate::memory::objects::Kind::Vector,

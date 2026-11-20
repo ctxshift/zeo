@@ -65,6 +65,13 @@ impl MsvcEnvironment {
 
 #[cfg(windows)]
 pub(crate) fn msvc() -> Result<MsvcEnvironment, String> {
+    #[derive(serde::Deserialize)]
+    struct Captured {
+        path: String,
+        include: String,
+        lib: String,
+        libpath: String,
+    }
     let cache = cache_path()?;
     if let Ok(bytes) = std::fs::read(&cache)
         && let Ok(environment) = serde_json::from_slice::<MsvcEnvironment>(&bytes)
@@ -80,7 +87,7 @@ pub(crate) fn msvc() -> Result<MsvcEnvironment, String> {
             launch.display()
         ));
     }
-    let script = r#"$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); & $env:ZEO_VS_LAUNCH -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null; [pscustomobject]@{ path=$env:PATH; include=$env:INCLUDE; lib=$env:LIB; libpath=$env:LIBPATH } | ConvertTo-Json -Compress"#;
+    let script = r"$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); & $env:ZEO_VS_LAUNCH -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null; [pscustomobject]@{ path=$env:PATH; include=$env:INCLUDE; lib=$env:LIB; libpath=$env:LIBPATH } | ConvertTo-Json -Compress";
     let output = std::process::Command::new("powershell.exe")
         .args([
             "-NoProfile",
@@ -98,13 +105,6 @@ pub(crate) fn msvc() -> Result<MsvcEnvironment, String> {
             "cannot initialize Visual Studio C++ Build Tools: {}",
             String::from_utf8_lossy(&output.stderr)
         ));
-    }
-    #[derive(serde::Deserialize)]
-    struct Captured {
-        path: String,
-        include: String,
-        lib: String,
-        libpath: String,
     }
     let captured: Captured = serde_json::from_slice(&output.stdout)
         .map_err(|error| format!("cannot read Visual Studio environment: {error}"))?;

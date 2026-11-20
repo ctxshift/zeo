@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    A, Diagnostic, E, Environment, Expansion, Expression, Function, Project, Result, S, TypeExpr,
+    TypeKind, renamed, syntax, visible,
+};
 
 pub(super) fn ty(value: &mut TypeExpr, env: &Environment, project: &Project, file: usize) {
     ty_inner(value, env, project, file, true);
@@ -359,7 +362,7 @@ impl Expansion {
                     self.statements(file, body, env)?;
                 }
                 S::Block(body) | S::Unsafe(body) | S::Defer { body, .. } => {
-                    self.statements(file, body, env)?
+                    self.statements(file, body, env)?;
                 }
                 S::Expression(value) => self.expression(file, value, env)?,
                 S::Match { value, arms, .. } => {
@@ -548,7 +551,7 @@ impl Expansion {
                             .variants
                             .iter()
                             .any(|(variant, _)| variant.text == method_name.text),
-                        _ => false,
+                        crate::aggregate::Declaration::Record(_) => false,
                     };
                     if !is_enum_variant {
                         let type_args = parameters

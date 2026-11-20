@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    Checker, Diagnostic, DispatchBinding, E, Expression, ExpressionKind, Integer, Result, Token,
+    Type, syntax,
+};
 
 impl Checker<'_> {
     fn associated_method(&mut self, callee: &syntax::Expression) -> Option<syntax::Method> {

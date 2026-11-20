@@ -1,4 +1,6 @@
-use super::*;
+use super::{
+    Checker, Diagnostic, Expression, ExpressionKind, Integer, Result, Token, Type, syntax,
+};
 use crate::net::{Kind, Operation as Op};
 
 impl Checker<'_> {
@@ -490,16 +492,16 @@ impl Checker<'_> {
                     kind: ExpressionKind::Net(op, vec![fd, ip_be, port]),
                 })
             }
-            Op::RawListen => {
+            Op::RawListen | Op::RawShutdown => {
                 let usize_ty = self.usize_type();
                 let fd = self.expression_with(&args[0], Some(usize_ty))?;
                 self.require(fd.ty, usize_ty, args[0].span())?;
-                let backlog = self.expression_with(&args[1], Some(Type::I32))?;
-                self.require(backlog.ty, Type::I32, args[1].span())?;
+                let option = self.expression_with(&args[1], Some(Type::I32))?;
+                self.require(option.ty, Type::I32, args[1].span())?;
                 let result_ty = self.types.result(Type::Void, net_error, token)?;
                 Ok(Expression {
                     ty: result_ty,
-                    kind: ExpressionKind::Net(op, vec![fd, backlog]),
+                    kind: ExpressionKind::Net(op, vec![fd, option]),
                 })
             }
             Op::RawAccept => {
@@ -547,18 +549,6 @@ impl Checker<'_> {
                 Ok(Expression {
                     ty: result_ty,
                     kind: ExpressionKind::Net(op, vec![fd, peer]),
-                })
-            }
-            Op::RawShutdown => {
-                let usize_ty = self.usize_type();
-                let fd = self.expression_with(&args[0], Some(usize_ty))?;
-                self.require(fd.ty, usize_ty, args[0].span())?;
-                let how = self.expression_with(&args[1], Some(Type::I32))?;
-                self.require(how.ty, Type::I32, args[1].span())?;
-                let result_ty = self.types.result(Type::Void, net_error, token)?;
-                Ok(Expression {
-                    ty: result_ty,
-                    kind: ExpressionKind::Net(op, vec![fd, how]),
                 })
             }
             Op::RawClose => {

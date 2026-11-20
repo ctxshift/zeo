@@ -674,8 +674,11 @@ fn expression(value: &Expression, comptime: bool, visit: &mut impl FnMut(usize, 
         | E::OrderTest(_, value)
         | E::Deref(value)
         | E::Discard(value)
-        | E::Reference(value, _) => expression(value, comptime, visit),
-        E::View { data, .. } | E::OwnView { data, .. } => expression(data, comptime, visit),
+        | E::Reference(value, _)
+        | E::View { data: value, .. }
+        | E::OwnView { data: value, .. }
+        | E::Variant(_, Some(value))
+        | E::TestExpect(value, _) => expression(value, comptime, visit),
         E::DynamicCall {
             view, arguments, ..
         } => {
@@ -721,8 +724,6 @@ fn expression(value: &Expression, comptime: bool, visit: &mut impl FnMut(usize, 
                 expression(field, comptime, visit);
             }
         }
-        E::Variant(_, Some(value)) => expression(value, comptime, visit),
-        E::TestExpect(value, _) => expression(value, comptime, visit),
         E::If {
             condition, yes, no, ..
         } => {

@@ -41,14 +41,13 @@ impl Project {
                         .map(|operation| (record, operation))
                 })
                 .max_by_key(|(record, _)| record.name.text.len())
-                .map(|(record, operation)| match operation {
+                .map_or(name.text.as_str(), |(record, operation)| match operation {
                     "new" => record.name.text.as_str(),
                     "release" => "destroy",
                     _ => operation,
                 })
-                .unwrap_or(&name.text)
         } else {
-            &name.text
+            name.text.as_str()
         };
         let parameters = parameters
             .iter()

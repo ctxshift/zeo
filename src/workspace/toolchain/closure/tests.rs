@@ -557,5 +557,5 @@ fn validate_context_for_test(context: &ToolchainContext) -> Result<bool, String>
     if context.schema != CONTEXT_SCHEMA {
         return Ok(false);
     }
-    validate_files(&context.components)
+    Ok(validate_files(&context.components))
 }

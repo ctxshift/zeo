@@ -80,10 +80,13 @@ impl Ratio {
             });
         }
         let trimmed = integer.trim_end_matches('0');
+        let fraction = i64::try_from(fraction).unwrap_or(i64::MAX);
+        let trailing_zeros = i64::try_from(integer.len() - trimmed.len()).unwrap_or(i64::MAX);
+        let trimmed_len = i64::try_from(trimmed.len()).unwrap_or(i64::MAX);
         let scale = exponent
-            .saturating_sub(fraction as i64)
-            .saturating_add((integer.len() - trimmed.len()) as i64);
-        let position = scale.saturating_add(trimmed.len() as i64);
+            .saturating_sub(fraction)
+            .saturating_add(trailing_zeros);
+        let position = scale.saturating_add(trimmed_len);
         // Beyond these bounds all supported destinations have identical range
         // and directed-rounding outcomes. Avoid powers proportional to an
         // arbitrarily large exponent in a tiny source literal.
@@ -112,13 +115,11 @@ impl Ratio {
     }
 
     fn rounded(&self, scale: i64, rounding: Rounding) -> (BigUint, bool) {
+        let shift = usize::try_from(scale.unsigned_abs()).expect("IEEE 754 scale fits in usize");
         let (numerator, denominator) = if scale < 0 {
-            (
-                &self.numerator << (-scale) as usize,
-                self.denominator.clone(),
-            )
+            (&self.numerator << shift, self.denominator.clone())
         } else {
-            (self.numerator.clone(), &self.denominator << scale as usize)
+            (self.numerator.clone(), &self.denominator << shift)
         };
         let mut quotient = &numerator / &denominator;
         let remainder = &numerator % &denominator;
@@ -157,7 +158,7 @@ pub fn convert(text: &str, target: Number, mode: Mode) -> Result<(Expression, bo
         Number::Integer(integer) => {
             let (magnitude, inexact) = ratio.rounded(0, rounding);
             let limit = if ratio.negative && integer.signed {
-                BigUint::from(1_u8) << (integer.bits - 1) as usize
+                BigUint::from(1_u8) << usize::from(integer.bits - 1)
             } else {
                 BigUint::from(integer.max())
             };
@@ -165,7 +166,7 @@ pub fn convert(text: &str, target: Number, mode: Mode) -> Result<(Expression, bo
                 && ((exact && inexact)
                     || magnitude > limit
                     || (ratio.negative && !integer.signed && magnitude != BigUint::default()));
-            let modulus = BigUint::from(1_u8) << integer.bits as usize;
+            let modulus = BigUint::from(1_u8) << usize::from(integer.bits);
             let magnitude = magnitude % &modulus;
             let bits = if ratio.negative && magnitude != BigUint::default() {
                 &modulus - magnitude
@@ -196,24 +197,27 @@ pub fn convert(text: &str, target: Number, mode: Mode) -> Result<(Expression, bo
                     false,
                 ));
             }
-            let mut highest = ratio.numerator.bits() as i64 - ratio.denominator.bits() as i64;
+            let num_bits = i64::try_from(ratio.numerator.bits()).expect("bounded literal ratio");
+            let den_bits = i64::try_from(ratio.denominator.bits()).expect("bounded literal ratio");
+            let mut highest = num_bits - den_bits;
+            let shift = usize::try_from(highest.unsigned_abs()).expect("exponent fits in usize");
             let below = if highest >= 0 {
-                ratio.numerator < (&ratio.denominator << highest as usize)
+                ratio.numerator < (&ratio.denominator << shift)
             } else {
-                (&ratio.numerator << (-highest) as usize) < ratio.denominator
+                (&ratio.numerator << shift) < ratio.denominator
             };
             if below {
                 highest -= 1;
             }
             let mut scale = highest.max(1 - bias) - fraction;
             let (mut rounded, inexact) = ratio.rounded(scale, rounding);
-            if rounded.bits() > (fraction + 1) as u64 {
+            if rounded.bits() > u64::try_from(fraction + 1).expect("fraction >= 0") {
                 rounded >>= 1_usize;
                 scale += 1;
             }
             highest = scale + fraction;
             let (bits, error) = if highest > bias {
-                let infinity = ((bias * 2 + 1) as u64) << fraction;
+                let infinity = u64::try_from(bias * 2 + 1).expect("bias >= 0") << fraction;
                 let to_infinity = rounding == Rounding::NearestEven
                     || (rounding == Rounding::TowardPositive && !ratio.negative)
                     || (rounding == Rounding::TowardNegative && ratio.negative);
@@ -224,7 +228,7 @@ pub fn convert(text: &str, target: Number, mode: Mode) -> Result<(Expression, bo
             } else {
                 let significand = rounded.to_u64_digits().first().copied().unwrap_or(0);
                 let exponent = if significand >= 1_u64 << fraction {
-                    ((highest + bias) as u64) << fraction
+                    u64::try_from(highest + bias).expect("exponent >= 1") << fraction
                 } else {
                     0
                 };

@@ -1,7 +1,10 @@
 //! Statement flow and definite initialization across structured exits.
-use super::*;
+use super::{
+    Arm, Binding, Checker, Diagnostic, E, ExprBlock, Expression, ExpressionKind, HashMap, Integer,
+    Loop, Result, S, Statement, Token, Type, borrow, flow, liveness, places, syntax,
+};
 
-impl<'a> Checker<'a> {
+impl Checker<'_> {
     fn liveness_ctx(&self) -> liveness::Context<'_> {
         liveness::Context {
             project: self.project,
@@ -262,7 +265,7 @@ impl<'a> Checker<'a> {
                     if self.in_deferred { return Err(Diagnostic::new(token.offset, "deferred code cannot return from the enclosing function")); }
                     let value_span = value
                         .as_ref()
-                        .map_or(token.offset..token.end, |value| value.span());
+                        .map_or(token.offset..token.end, crate::syntax::Expression::span);
                     let value = value
                         .as_ref()
                         .map(|value| self.expression_with(value, Some(self.result)))
@@ -426,11 +429,11 @@ impl<'a> Checker<'a> {
                     if !exits {
                         borrowed_branches.push(self.borrowed.clone());
                     }
-                    if !borrowed_branches.is_empty() {
+                    if borrowed_branches.is_empty() {
+                        self.borrowed = before_borrowed;
+                    } else {
                         borrowed_branches.push(before_borrowed);
                         self.merge_borrowed(&borrowed_branches);
-                    } else {
-                        self.borrowed = before_borrowed;
                     }
                     Statement::While { id: frame.id, targeted: frame.targeted, condition, body }
                 }
@@ -549,11 +552,11 @@ impl<'a> Checker<'a> {
                     if !exits {
                         borrowed_branches.push(self.borrowed.clone());
                     }
-                    if !borrowed_branches.is_empty() {
+                    if borrowed_branches.is_empty() {
+                        self.borrowed = before_borrowed;
+                    } else {
                         borrowed_branches.push(before_borrowed);
                         self.merge_borrowed(&borrowed_branches);
-                    } else {
-                        self.borrowed = before_borrowed;
                     }
                     Statement::For {
                         id: frame.id,
@@ -587,17 +590,17 @@ impl<'a> Checker<'a> {
                     let mut cleanup = self.exit_cleanup(depth, false)?;
                     self.check_exit_obligations(scope_depth)?;
                     let is_break = matches!(statement, S::Break(..));
-                    if !is_break {
-                        self.check_loop_obligations(target_idx)?;
-                        self.check_loop_break_borrows(target_idx, token.offset)?;
-                        let borrowed = self.borrowed.clone();
-                        self.loops[target_idx].continue_borrowed.push(borrowed);
-                    } else {
+                    if is_break {
                         self.check_loop_break_borrows(target_idx, token.offset)?;
                         let borrowed = self.borrowed.clone();
                         let frame = &mut self.loops[target_idx];
                         frame.breaks.push(self.flow.clone());
                         frame.break_borrowed.push(borrowed);
+                    } else {
+                        self.check_loop_obligations(target_idx)?;
+                        self.check_loop_break_borrows(target_idx, token.offset)?;
+                        let borrowed = self.borrowed.clone();
+                        self.loops[target_idx].continue_borrowed.push(borrowed);
                     }
                     let needs_label = label.is_some() || (is_break && self.dispatch_depth > 0);
                     let jump_id = if needs_label {
@@ -1085,10 +1088,10 @@ impl<'a> Checker<'a> {
 
         let diverges = after.is_none();
         self.flow = after.unwrap_or(before);
-        if !after_borrowed.is_empty() {
-            self.merge_borrowed(&after_borrowed);
-        } else {
+        if after_borrowed.is_empty() {
             self.borrowed = before_borrowed;
+        } else {
+            self.merge_borrowed(&after_borrowed);
         }
         Ok((checked, result, result_ty, diverges))
     }
@@ -1196,7 +1199,6 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn unknown<'b>(
-        &self,
         token: &Token,
         kind: &str,
         names: impl Iterator<Item = &'b str>,
@@ -1216,7 +1218,7 @@ impl<'a> Checker<'a> {
                 (distance <= 2).then_some((distance, name))
             })
             .collect();
-        candidates.sort();
+        candidates.sort_unstable();
         if let Some(&(distance, name)) = candidates.first()
             && candidates.get(1).is_none_or(|next| next.0 > distance)
         {

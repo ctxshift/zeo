@@ -483,11 +483,12 @@ fn managed_setup() -> Result<Selection, String> {
         let install = installation.join(asset.name);
         let executable = {
             let archive = installation.join(format!("{}.download", asset.name));
-            println!(
-                "Downloading {} ({:.1} MiB)...",
-                asset.name,
-                asset.bytes as f64 / 1_048_576.0
-            );
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "displaying download size in MiB"
+            )]
+            let mib = asset.bytes as f64 / 1_048_576.0;
+            println!("Downloading {} ({mib:.1} MiB)...", asset.name);
             download(asset, &archive)?;
             fs::create_dir_all(&install).map_err(|e| e.to_string())?;
             let status = Command::new("tar")

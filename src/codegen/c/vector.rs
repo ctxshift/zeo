@@ -1,4 +1,4 @@
-use super::*;
+use super::{Emitter, Expression, Type, c_type};
 use crate::memory::objects::VectorOperation as Op;
 
 impl Emitter<'_> {

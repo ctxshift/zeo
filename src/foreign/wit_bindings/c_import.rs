@@ -145,9 +145,7 @@ pub(super) fn result_c_type(
         if let Some((resource, _)) = resource_type(bindings, ty) {
             return format!("own_{}", names(&resource.wit_name).unwrap().1);
         }
-        record_type(bindings, ty)
-            .map(|record| record.wit_name.clone())
-            .unwrap_or_else(|| ty.name.clone())
+        record_type(bindings, ty).map_or_else(|| ty.name.clone(), |record| record.wit_name.clone())
     };
     format!(
         "{prefix}{}_result_{}_{}_t",

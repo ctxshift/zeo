@@ -1,4 +1,4 @@
-use super::*;
+use super::{Checker, E, Token, Type, syntax};
 use crate::symbols::{Completion, SymbolKind};
 
 impl Checker<'_> {

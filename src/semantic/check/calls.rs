@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    Checker, Diagnostic, E, Expression, ExpressionKind, Integer, Mode, Number, Result, Rounding,
+    Token, Type, syntax,
+};
 
 impl Checker<'_> {
     pub(super) fn intrinsic_name<'a>(&self, name: &'a str) -> std::borrow::Cow<'a, str> {
@@ -440,7 +443,7 @@ impl Checker<'_> {
                     .code("E0203")
                     .related(self.project.sources[*file].label(*offset, label))
             } else {
-                self.unknown(
+                Self::unknown(
                     &callee.token,
                     "function",
                     self.signatures.keys().map(String::as_str),
@@ -501,7 +504,7 @@ impl Checker<'_> {
             checked.push(value);
         }
         if let Some(task) = signature.task {
-            return self.task_value(task, signature.id, checked);
+            return Ok(self.task_value(task, signature.id, checked));
         }
         Ok(Expression {
             ty: signature.result,

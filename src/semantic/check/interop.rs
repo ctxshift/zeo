@@ -1,4 +1,4 @@
-use super::*;
+use super::{Checker, Diagnostic, E, Expression, ExpressionKind, Result, Token, syntax};
 
 impl Checker<'_> {
     pub(super) fn packed_projection(&self, expression: &Expression) -> bool {

@@ -1,4 +1,4 @@
-use super::*;
+use super::{Checker, Diagnostic, Expression, ExpressionKind, Result, Token, Type, syntax};
 use crate::interior::{AtomicKind, Kind, Operation as Op};
 
 impl Checker<'_> {

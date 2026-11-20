@@ -137,13 +137,13 @@ impl Types {
         } else {
             &owner.module
         };
-        let key = if !instance_args.is_empty() {
+        let key = if instance_args.is_empty() {
+            Key::from_hash(Sha256::digest(format!("record\0{identity}\0{name}").as_bytes()).into())
+        } else {
             Key::from_hash(
                 Sha256::digest(serde_json::to_vec(&(identity, name, &instance_args)).unwrap())
                     .into(),
             )
-        } else {
-            Key::from_hash(Sha256::digest(format!("record\0{identity}\0{name}").as_bytes()).into())
         };
         if !instance_args.is_empty() || !record.lifetimes().is_empty() {
             self.instantiated_from.insert(
@@ -250,7 +250,7 @@ impl Types {
             self.definitions.push(Definition {
                 representation: match record {
                     Declaration::Record(record) => record.representation,
-                    _ => None,
+                    Declaration::Enumeration(_) => None,
                 },
                 key,
                 name: format!("{identity}::{name}"),

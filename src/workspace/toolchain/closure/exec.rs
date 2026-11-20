@@ -325,13 +325,13 @@ pub(super) fn roots(toolchain: &Toolchain, name: &str) -> Result<Vec<PathIdentit
     }
     std::env::split_paths(&value)
         .map(|path| {
-            if !path.is_dir() {
+            if path.is_dir() {
+                identity(&path)
+            } else {
                 Err(format!(
                     "{name} directory does not exist: {}",
                     path.display()
                 ))
-            } else {
-                identity(&path)
             }
         })
         .collect()
@@ -370,28 +370,28 @@ pub(super) fn snapshot_files(
     Ok(files)
 }
 
-pub(super) fn validate_files(files: &[FileDependency]) -> Result<bool, String> {
+pub(super) fn validate_files(files: &[FileDependency]) -> bool {
     for file in files {
         if identity(&file.path).map(|path| path.target) != Ok(file.target.clone()) {
-            return Ok(false);
+            return false;
         }
         let Ok((digest, _)) = measured_file(&file.path) else {
-            return Ok(false);
+            return false;
         };
         if digest != file.digest {
-            return Ok(false);
+            return false;
         }
     }
-    Ok(true)
+    true
 }
 
-pub(super) fn validate_paths(paths: &[PathIdentity]) -> Result<bool, String> {
+pub(super) fn validate_paths(paths: &[PathIdentity]) -> bool {
     for path in paths {
         if identity(&path.path).map(|current| current.target) != Ok(path.target.clone()) {
-            return Ok(false);
+            return false;
         }
     }
-    Ok(true)
+    true
 }
 
 pub(super) fn validate_absent(paths: &[PathBuf]) -> Result<bool, String> {

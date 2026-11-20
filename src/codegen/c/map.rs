@@ -1,4 +1,4 @@
-use super::*;
+use super::{Emitter, Expression, Type, c_type};
 use crate::memory::objects::MapOperation as Op;
 
 impl Emitter<'_> {
@@ -81,7 +81,7 @@ impl Emitter<'_> {
         &mut self,
         op: Op,
         values: &[String],
-        _arguments: &[Expression],
+        arguments: &[Expression],
         ty: Type,
     ) -> String {
         match op {
@@ -114,7 +114,7 @@ impl Emitter<'_> {
                 let map_type = self
                     .program
                     .types
-                    .reference_parts(_arguments[0].ty)
+                    .reference_parts(arguments[0].ty)
                     .expect("map.insert &mut HashMap")
                     .0;
                 let slot_type = format!("{}_slot", c_type(map_type));

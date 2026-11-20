@@ -325,9 +325,9 @@ impl Expression {
             | ExpressionKind::Index(callee, _) => callee.span().start..self.token.end,
             ExpressionKind::Not(inner)
             | ExpressionKind::Unary(inner)
-            | ExpressionKind::Deref(inner) => self.token.offset..inner.span().end,
-            ExpressionKind::Borrow { inner, .. } => self.token.offset..inner.span().end,
-            ExpressionKind::Try(inner)
+            | ExpressionKind::Deref(inner)
+            | ExpressionKind::Borrow { inner, .. }
+            | ExpressionKind::Try(inner)
             | ExpressionKind::Await(inner)
             | ExpressionKind::Move(inner) => self.token.offset..inner.span().end,
             _ => self.token.offset..self.token.end,

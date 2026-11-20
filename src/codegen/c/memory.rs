@@ -1,5 +1,5 @@
 //! Lower trusted storage primitives without introducing allocation services.
-use super::*;
+use super::{Emitter, Expression, Type, c_type};
 use crate::memory::Operation as Op;
 
 impl Emitter<'_> {
@@ -149,9 +149,15 @@ impl Emitter<'_> {
             Op::SlicesEqual => {
                 self.temporary(ty, &format!("zeo_slices_equal({first}, {})", values[1]))
             }
-            Op::Raw => self.temporary(ty, &format!("{first}->data")),
-            Op::RawSlice => self.temporary(ty, &format!("(uint8_t *){first}.data")),
-            Op::RawSliceMut => self.temporary(ty, &format!("(uint8_t *){first}->data")),
+            Op::Raw | Op::ExecPtr => self.temporary(ty, &format!("{first}->data")),
+            Op::RawSlice | Op::RawSliceMut => {
+                let deref = if matches!(op, Op::RawSlice) {
+                    "."
+                } else {
+                    "->"
+                };
+                self.temporary(ty, &format!("(uint8_t *){first}{deref}data"))
+            }
             Op::SliceAsRawPtr => self.temporary(ty, &format!("(({}){first}.data)", c_type(ty))),
             Op::SliceMutAsRawPtr => self.temporary(ty, &format!("(({}){first}->data)", c_type(ty))),
             Op::RawRead => self.temporary(ty, &format!("{first}[{}]", values[1])),
@@ -160,7 +166,7 @@ impl Emitter<'_> {
                 String::new()
             }
             Op::RawFromAddr => self.temporary(ty, &format!("(uint8_t *){first}")),
-            Op::RawAddr => self.temporary(ty, &format!("(uintptr_t){first}")),
+            Op::RawAddr | Op::RawPtrAddr => self.temporary(ty, &format!("(uintptr_t){first}")),
             Op::RawReadUsize => {
                 self.temporary(ty, &format!("zeo_raw_read_usize({first}, {})", values[1]))
             }
@@ -194,7 +200,6 @@ impl Emitter<'_> {
             Op::RawPtrFromAddr => {
                 self.temporary(ty, &format!("(({})(uintptr_t){first})", c_type(ty)))
             }
-            Op::RawPtrAddr => self.temporary(ty, &format!("(uintptr_t){first}")),
             Op::RawPtrIsNull => self.temporary(ty, &format!("({first} == NULL)")),
             Op::RawPtrRead => self.temporary(ty, &format!("(*{first})")),
             Op::RawPtrWrite => {
@@ -206,8 +211,7 @@ impl Emitter<'_> {
                 self.temporary(ty, &format!("(({}){first})", c_type(ty)))
             }
             Op::RawPtrToRaw => self.temporary(ty, &format!("((uint8_t *){first})")),
-            Op::SendRaw | Op::UnwrapRaw => self.temporary(ty, first),
-            Op::AssumeInit => self.temporary(ty, first),
+            Op::SendRaw | Op::UnwrapRaw | Op::AssumeInit => self.temporary(ty, first),
             Op::AllocExec => {
                 let result = self.storage(ty);
                 self.line(&format!(
@@ -215,7 +219,6 @@ impl Emitter<'_> {
                 ));
                 result
             }
-            Op::ExecPtr => self.temporary(ty, &format!("{first}->data")),
             Op::ExecSliceMut => self.temporary(ty, &format!("zeo_exec_slice_mut({first})")),
             Op::ProtectExec => {
                 let result = self.storage(ty);

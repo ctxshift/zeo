@@ -156,9 +156,8 @@ impl Workspace {
             .unwrap_or(&self.options)
             .clone();
         if let Some(manifest) = options["manifest"].as_str() {
-            let base = root
-                .map(PathBuf::as_path)
-                .unwrap_or_else(|| path.parent().unwrap_or(Path::new(".")));
+            let base =
+                root.map_or_else(|| path.parent().unwrap_or(Path::new(".")), PathBuf::as_path);
             return (base.join(manifest), options);
         }
         for ancestor in path.ancestors().skip(1) {

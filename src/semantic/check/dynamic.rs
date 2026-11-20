@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    Checker, Diagnostic, E, Expression, ExpressionKind, Result, Token, Type, borrow, syntax,
+};
+use std::collections::BTreeSet;
 
 impl Checker<'_> {
     pub(super) fn dynamic_view(
@@ -84,7 +87,7 @@ impl Checker<'_> {
                 receiver.token.offset,
             )?;
         }
-        let storage_loan = self.new_loan(self.place_origins(&place), false, Default::default());
+        let storage_loan = self.new_loan(self.place_origins(&place), false, BTreeSet::default());
         self.temporary_loans.push(storage_loan);
         let view = place.expression;
         if let Some(loan) = self.reference_origin(&view) {

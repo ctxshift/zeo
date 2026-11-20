@@ -115,7 +115,7 @@ fn template_matches(entity: Entity<'_>, expected: &[&str]) -> bool {
 fn selected(matches: Vec<Entity<'_>>, name: &str) -> Result<Declaration, String> {
     let kinds = matches
         .iter()
-        .map(|entity| entity.get_kind())
+        .map(clang::Entity::get_kind)
         .collect::<Vec<_>>();
     if kinds.iter().any(|kind| {
         !matches!(
@@ -272,7 +272,7 @@ pub(super) fn scalar_constant_value(
             value.to_string()
         }
         (EvaluationResult::UnsignedInteger(value), ValueType::Signed(_))
-            if value <= i64::MAX as u64 =>
+            if i64::try_from(value).is_ok() =>
         {
             value.to_string()
         }

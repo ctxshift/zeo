@@ -33,6 +33,13 @@ pub(super) fn prepare(command: Command, path: &Path, msvc: bool) -> Result<Comma
     Ok(response)
 }
 
+#[cfg_attr(
+    windows,
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "non-Windows builds reject non-UTF-8 arguments"
+    )
+)]
 fn msvc_arguments(arguments: &[&OsStr]) -> Result<Vec<u8>, String> {
     let mut output = vec![0xfeffu16];
     for argument in arguments {

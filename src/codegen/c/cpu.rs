@@ -1,4 +1,4 @@
-use super::*;
+use super::{Emitter, Expression, Type, tasks};
 use crate::cpu::Operation as Op;
 impl Emitter<'_> {
     pub(super) fn worker_adapter(&mut self, id: usize) {

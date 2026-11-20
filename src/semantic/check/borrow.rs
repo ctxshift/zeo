@@ -1,6 +1,9 @@
 //! Borrow origins, alias conflicts, and signature-based returned references.
 use super::borrow_scopes::access_conflicts_with_origin;
-use super::*;
+use super::{
+    Binding, Checker, Diagnostic, Expression, ExpressionKind, Place, Result, Token, Type,
+    lifetimes, liveness, syntax,
+};
 use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -529,7 +532,7 @@ impl Checker<'_> {
         }
         let target_reads = self.target_reads(&place);
         let protected_depth = self.protected_loans.len();
-        let protected_loan = self.new_loan(origins.clone(), false, Default::default());
+        let protected_loan = self.new_loan(origins.clone(), false, BTreeSet::default());
         self.protected_loans.push(protected_loan);
         self.protect_target_reads(&target_reads);
         let shift = op.is_some_and(|op| matches!(op, "<<" | ">>"));

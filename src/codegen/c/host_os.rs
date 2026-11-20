@@ -1,4 +1,4 @@
-use super::*;
+use super::{Emitter, Expression, Type};
 use crate::host_os::Operation as Op;
 
 impl Emitter<'_> {

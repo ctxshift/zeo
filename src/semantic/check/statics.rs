@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    Binding, Checker, Diagnostic, Expression, ExpressionKind, Place, Result, Token, Visibility,
+    syntax,
+};
 
 // Local IDs grow from zero; static bindings occupy the opposite end of
 // the ID space and never participate in local initialization or cleanup.

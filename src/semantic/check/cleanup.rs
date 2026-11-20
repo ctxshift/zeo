@@ -1,5 +1,8 @@
 //! Resolve deferred names at registration and validate reads at each real exit.
-use super::*;
+use super::{
+    Binding, Checker, Diagnostic, ExitCleanup, Expression, ExpressionKind, HashMap, Result,
+    Statement, borrow, flow, liveness, ownership, syntax,
+};
 
 #[derive(Clone)]
 pub(super) struct Deferred {
@@ -14,7 +17,7 @@ pub(super) struct Deferred {
     exercised: bool,
 }
 
-impl<'a> Checker<'a> {
+impl Checker<'_> {
     pub(super) fn is_deferred_local(&self, id: usize) -> bool {
         self.deferred_binding_start.is_some_and(|start| id >= start)
     }
@@ -126,7 +129,7 @@ impl<'a> Checker<'a> {
                         file: self.file,
                     },
                     body,
-                    &Default::default(),
+                    &std::collections::BTreeSet::default(),
                     &[],
                 )[0],
             ),
@@ -300,25 +303,25 @@ impl<'a> Checker<'a> {
             Some(false)
         };
         let has_errdefer = self.cleanups.iter().flatten().any(|d| d.error_only);
-        let normal_result = if known != Some(true) {
+        let normal_result = if known == Some(true) {
+            Ok(Vec::new())
+        } else {
             (|| -> Result<Vec<Statement>> {
                 let body = self.exit_cleanup(0, false)?;
                 self.check_exit_obligations(0)?;
                 Ok(body)
             })()
-        } else {
-            Ok(Vec::new())
         };
         self.flow = state.clone();
         self.borrowed = borrowed.clone();
-        let error_result = if known != Some(false) {
+        let error_result = if known == Some(false) {
+            Ok(Vec::new())
+        } else {
             (|| -> Result<Vec<Statement>> {
                 let body = self.exit_cleanup(0, true)?;
                 self.check_exit_obligations(0)?;
                 Ok(body)
             })()
-        } else {
-            Ok(Vec::new())
         };
         self.flow = state;
         self.borrowed = borrowed;

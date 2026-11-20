@@ -100,12 +100,17 @@ impl Workspace {
             return self.code_actions(analysis, uri, params);
         }
         if method == "textDocument/semanticTokens/full" {
-            return Ok(self.semantic_tokens(analysis, &path));
+            return Ok(Self::semantic_tokens(analysis, &path));
         }
         let offset = positions::offset(&document.text, &params["position"])
             .ok_or((-32602, "invalid UTF-16 position"))?;
         if method == "textDocument/signatureHelp" {
-            return Ok(self.signature_help(analysis, &path, &document.text, offset));
+            return Ok(Self::signature_help(
+                analysis,
+                &path,
+                &document.text,
+                offset,
+            ));
         }
         if let Some(buffer) = self.buffers.get(uri)
             && let Some(result) = self.std_feature(buffer, method, offset)
@@ -182,7 +187,7 @@ impl Workspace {
                     }
                 })
                 .collect();
-            details.sort();
+            details.sort_unstable();
             details.dedup();
             json!({"contents":{"kind":"plaintext","value":details.join("\n")}})
         })
@@ -191,7 +196,6 @@ impl Workspace {
 
 impl Workspace {
     fn signature_help(
-        &self,
         analysis: &Analysis,
         path: &std::path::Path,
         source: &str,

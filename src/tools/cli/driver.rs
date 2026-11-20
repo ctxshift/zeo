@@ -347,8 +347,10 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
             comptime.wit_identity = component_preparation.as_ref().map(|p| p.identity.clone());
         }
         build_steps::prepare(&mut graph, cache.as_ref().unwrap())?;
-        let selected_platform =
-            selected.map_or(config::Platform::Host, |target| target.effective_platform());
+        let selected_platform = selected.map_or(
+            config::Platform::Host,
+            crate::workspace::config::Target::effective_platform,
+        );
         native_sources = graph.native_sources(selected_platform)?;
         if selected_platform == config::Platform::Host {
             cpp_sources = graph.cpp_sources()?;
@@ -602,7 +604,9 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
                 &serde_json::to_vec(&(
                     &source.path,
                     &source.input_hash,
-                    context.as_ref().map(|context| context.compile_identity()),
+                    context
+                        .as_ref()
+                        .map(crate::toolchain::ToolchainContext::compile_identity),
                     &profile,
                     project.kind,
                     floating,

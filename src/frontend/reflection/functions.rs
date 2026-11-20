@@ -1,4 +1,4 @@
-use super::*;
+use super::{Diagnostic, E, Expression, Reflection, Result, Shape, Token, Type, syntax};
 
 enum Builder<'a> {
     Sum(&'a Expression),

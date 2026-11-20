@@ -1,6 +1,9 @@
-use super::*;
+use super::super::publish_cached;
+use super::{BuildParams, Event, NativeArtifacts};
+use crate::c;
 use crate::{fingerprint, identity, project};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 pub(super) struct PreparedObjects<'a> {
     pub(super) objects: Vec<PathBuf>,
@@ -44,7 +47,7 @@ where
             .map(|unit| {
                 let code_digest = unit.digest();
                 let object_identity = identity::NativeObjectIdentity::new(
-                    context.map(|context| context.compile_identity()),
+                    context.map(crate::toolchain::ToolchainContext::compile_identity),
                     &code_digest,
                     profile,
                     kind,
@@ -78,7 +81,7 @@ where
                     .map(|identity| (closure, identity))
             });
             let object_identity = identity::NativeObjectIdentity::new(
-                context.map(|context| context.compile_identity()),
+                context.map(crate::toolchain::ToolchainContext::compile_identity),
                 &code_digest,
                 profile,
                 kind,
@@ -106,8 +109,7 @@ where
             if reused {
                 crate::metrics::count("reused_object_digests", 1);
                 self.report(format!(
-                    "C {}: reused; checked-unit inputs and object integrity match",
-                    artifact
+                    "C {artifact}: reused; checked-unit inputs and object integrity match"
                 ));
             } else {
                 let generated_matches = {
@@ -127,10 +129,7 @@ where
                     }
                 };
                 if generated_matches {
-                    self.report(format!(
-                        "C {}: reused; regenerated contents match",
-                        artifact
-                    ));
+                    self.report(format!("C {artifact}: reused; regenerated contents match"));
                 } else {
                     let code = if unit.cached_digest.is_some() {
                         (self.regenerate)(artifact)?
@@ -144,20 +143,20 @@ where
                     }
                     publish_cached(&c_path, code.as_bytes())?;
                     self.report(format!(
-                        "C {}: generated; checked output changed or artifact missing/invalid",
-                        artifact
+                        "C {artifact}: generated; checked output changed or artifact missing/invalid"
                     ));
                 }
                 crate::metrics::count("object_observation_loads", 1);
                 self.observe(
-                    &format!("object {}", artifact),
+                    &format!("object {artifact}"),
                     &[
                         ("generated C", code_digest.clone()),
                         (
                             "toolchain",
-                            context
-                                .map(|context| context.compile_identity().to_owned())
-                                .unwrap_or_else(|| "unvalidated".into()),
+                            context.map_or_else(
+                                || "unvalidated".into(),
+                                |context| context.compile_identity().to_owned(),
+                            ),
                         ),
                         ("profile", profile_input.to_owned()),
                         ("artifact kind", format!("{kind:?}")),
@@ -174,8 +173,7 @@ where
             let object = if reused {
                 crate::metrics::count("reused_objects", 1);
                 self.report(format!(
-                    "object {}: reused; C, toolchain inputs and integrity match",
-                    artifact
+                    "object {artifact}: reused; C, toolchain inputs and integrity match"
                 ));
                 cached.clone()
             } else {
@@ -199,9 +197,9 @@ where
             let code_digest = unit.digest();
             let closure_identity = match (context, dependency) {
                 (Some(context), Some(dependency)) => {
-                    let identity = toolchain
-                        .closure_identity(context, &dependency)?
-                        .ok_or("captured compiler dependencies failed validation")?;
+                    let identity =
+                        crate::toolchain::Toolchain::closure_identity(context, &dependency)?
+                            .ok_or("captured compiler dependencies failed validation")?;
                     pending_closures.push((
                         closure_path,
                         serde_json::to_vec(&dependency).map_err(|e| e.to_string())?,
@@ -215,7 +213,7 @@ where
                 self.report("object: MSVC dependency capture incomplete; native reuse disabled for this compilation");
             }
             let object_identity = identity::NativeObjectIdentity::new(
-                context.map(|context| context.compile_identity()),
+                context.map(crate::toolchain::ToolchainContext::compile_identity),
                 &code_digest,
                 profile,
                 kind,
@@ -229,8 +227,7 @@ where
                 self.root.join("objects").join(format!("{key}.obj")),
             ));
             self.report(format!(
-                "object {}: compiled; C/toolchain inputs changed or object missing/invalid",
-                artifact
+                "object {artifact}: compiled; C/toolchain inputs changed or object missing/invalid"
             ));
         }
         let mut pending_digests = HashMap::new();
@@ -238,7 +235,7 @@ where
             .into_iter()
             .map(|(key, path, digest)| {
                 let reused = digest.is_some();
-                let digest = digest.map(Ok).unwrap_or_else(|| link_input_digest(&path))?;
+                let digest = digest.map_or_else(|| link_input_digest(&path), Ok)?;
                 if !reused {
                     pending_digests.insert(path, digest.clone());
                 }

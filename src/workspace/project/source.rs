@@ -88,9 +88,11 @@ impl Source {
 
 impl Project {
     pub(crate) fn select_test(&mut self, name: &str) -> Result<(), Failure> {
-        let qualified = name
-            .split_once("::")
-            .filter(|(filename, _)| filename.ends_with(".zeo"));
+        let qualified = name.split_once("::").filter(|(filename, _)| {
+            std::path::Path::new(filename)
+                .extension()
+                .is_some_and(|ext| ext == "zeo")
+        });
         let matches: Vec<_> = self
             .sources
             .iter()

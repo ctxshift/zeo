@@ -1,5 +1,5 @@
 //! Owner handles transfer resource obligations independently of storage reset.
-use super::*;
+use super::{Checker, Diagnostic, Expression, ExpressionKind, Result, Token, Type, syntax};
 use crate::memory::{
     Operation as MemoryOp,
     objects::{Kind, Operation as Op},
@@ -96,6 +96,6 @@ impl Checker<'_> {
                 }
             }
         };
-        self.region_value(MemoryOp::Object(op), values, ty)
+        Ok(self.region_value(MemoryOp::Object(op), values, ty))
     }
 }

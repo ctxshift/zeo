@@ -10,7 +10,6 @@ use std::collections::BTreeMap;
 
 impl Evaluator<'_> {
     pub(super) fn binary(
-        &self,
         op: &str,
         left: Value,
         right: Value,
@@ -63,8 +62,12 @@ impl Evaluator<'_> {
                 }))
             }
             (Value::Float(Format::F32, a), Value::Float(Format::F32, b)) => {
-                let a = f32::from_bits(a as u32);
-                let b = f32::from_bits(b as u32);
+                let a = f32::from_bits(u32::try_from(a).expect("f32 bits fit in u32"));
+                let b = f32::from_bits(u32::try_from(b).expect("f32 bits fit in u32"));
+                #[expect(
+                    clippy::float_cmp,
+                    reason = "comptime evaluates exact IEEE 754 float equality"
+                )]
                 Ok(match op {
                     "==" => Value::Bool(a == b),
                     "!=" => Value::Bool(a != b),
@@ -82,6 +85,10 @@ impl Evaluator<'_> {
             (Value::Float(Format::F64, a), Value::Float(Format::F64, b)) => {
                 let a = f64::from_bits(a);
                 let b = f64::from_bits(b);
+                #[expect(
+                    clippy::float_cmp,
+                    reason = "comptime evaluates exact IEEE 754 float equality"
+                )]
                 Ok(match op {
                     "==" => Value::Bool(a == b),
                     "!=" => Value::Bool(a != b),
@@ -145,8 +152,11 @@ impl Evaluator<'_> {
                     Value::Float(Format::F32, b),
                     Value::Float(Format::F32, c),
                 ] => {
-                    let result = f32::from_bits(*a as u32)
-                        .mul_add(f32::from_bits(*b as u32), f32::from_bits(*c as u32));
+                    let result = f32::from_bits(u32::try_from(*a).expect("f32 bits fit in u32"))
+                        .mul_add(
+                            f32::from_bits(u32::try_from(*b).expect("f32 bits fit in u32")),
+                            f32::from_bits(u32::try_from(*c).expect("f32 bits fit in u32")),
+                        );
                     Ok(Value::Float(Format::F32, u64::from(result.to_bits())))
                 }
                 [
@@ -285,7 +295,6 @@ impl Evaluator<'_> {
     }
 
     pub(super) fn convert(
-        &self,
         mode: Mode,
         source: Number,
         target: Number,
@@ -325,9 +334,12 @@ impl Evaluator<'_> {
                     } else {
                         sig_bits
                     };
-                    let exp = (if exp_bits == 0 { 1 } else { exp_bits as i64 })
-                        - bias
-                        - i64::from(frac_bits);
+                    let exp_bits_i64 = if exp_bits == 0 {
+                        1
+                    } else {
+                        i64::try_from(exp_bits).expect("IEEE 754 exponent fits in i64")
+                    };
+                    let exp = exp_bits_i64 - bias - i64::from(frac_bits);
                     (sign, BigUint::from(significand), exp, None)
                 }
             }
@@ -349,14 +361,17 @@ impl Evaluator<'_> {
                     (Value::Integer(BigInt::from(0)), false)
                 } else {
                     let (scaled, inexact, overflow_shift) = if exponent >= 0 {
-                        if magnitude.bits() as i64 + exponent > 128 {
+                        let exp_u64 = u64::try_from(exponent).expect("exponent >= 0");
+                        if magnitude.bits().saturating_add(exp_u64) > 128 {
                             (BigUint::default(), false, true)
                         } else {
-                            (&magnitude << exponent as usize, false, false)
+                            let shift =
+                                usize::try_from(exp_u64).expect("exponent <= 128 fits in usize");
+                            (&magnitude << shift, false, false)
                         }
                     } else {
                         let (rounded, inexact) =
-                            round_shift(&magnitude, (-exponent) as u64, negative, rounding);
+                            round_shift(&magnitude, exponent.unsigned_abs(), negative, rounding);
                         (rounded, inexact, false)
                     };
                     let limit = if integer.signed {
@@ -388,7 +403,7 @@ impl Evaluator<'_> {
                 } else {
                     0
                 };
-                let infinity = ((bias * 2 + 1) as u64) << frac;
+                let infinity = u64::try_from(bias * 2 + 1).expect("exponent bias >= 0") << frac;
                 let (bits, error) = if let Some(sp) = special {
                     match sp {
                         Special::Inf => (sign_bit | infinity, false),
@@ -397,16 +412,19 @@ impl Evaluator<'_> {
                 } else if magnitude == BigUint::default() {
                     (sign_bit, false)
                 } else {
-                    let significant = magnitude.bits() as i64;
+                    let significant = i64::try_from(magnitude.bits())
+                        .expect("comptime integer bit width fits in i64");
                     let mut highest = significant - 1 + exponent;
                     let mut scale = highest.max(1 - bias) - frac;
                     let shift = scale - exponent;
                     let (mut rounded, inexact) = if shift > 0 {
-                        round_shift(&magnitude, shift as u64, negative, rounding)
+                        round_shift(&magnitude, shift.unsigned_abs(), negative, rounding)
                     } else {
-                        (&magnitude << (-shift) as usize, false)
+                        let lshift =
+                            usize::try_from(shift.unsigned_abs()).expect("shift fits in usize");
+                        (&magnitude << lshift, false)
                     };
-                    if rounded.bits() > (frac + 1) as u64 {
+                    if rounded.bits() > u64::try_from(frac + 1).expect("fraction >= 0") {
                         rounded >>= 1_usize;
                         scale += 1;
                     }
@@ -422,7 +440,7 @@ impl Evaluator<'_> {
                     } else {
                         let sig = rounded.to_u64_digits().first().copied().unwrap_or(0);
                         let exp_bits = if sig >= (1_u64 << frac) {
-                            ((highest + bias) as u64) << frac
+                            u64::try_from(highest + bias).expect("normalized exponent >= 1") << frac
                         } else {
                             0
                         };
@@ -489,7 +507,7 @@ fn round_shift(
             };
         return (BigUint::from(u8::from(increment)), inexact);
     }
-    let shift = shift as usize;
+    let shift = usize::try_from(shift).expect("shift <= magnitude.bits() fits in usize");
     let mut quotient = magnitude >> shift;
     let mask = (BigUint::from(1_u8) << shift) - 1_u8;
     let remainder = magnitude & mask;

@@ -1,4 +1,4 @@
-use super::*;
+use super::{Emitter, Expression, Type};
 use crate::fmt::Operation as Op;
 
 impl Emitter<'_> {

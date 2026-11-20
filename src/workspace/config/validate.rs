@@ -226,11 +226,14 @@ impl Manifest {
                         "freestanding wasm target '{name}' must use kind = 'executable' or 'shared-library'"
                     ));
                 }
-                (_, Platform::Wasm32Freestanding | Platform::Wasm64Freestanding, None) => {}
                 (_, Platform::Host, Some(_)) => {
                     return Err(format!("host target '{name}' cannot select a WIT world"));
                 }
-                (_, Platform::Host, None) => {}
+                (
+                    _,
+                    Platform::Wasm32Freestanding | Platform::Wasm64Freestanding | Platform::Host,
+                    None,
+                ) => {}
             }
             if target.wit_bindings == WitBindings::Native && target.kind != ArtifactKind::Component
             {

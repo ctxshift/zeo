@@ -1,4 +1,4 @@
-use super::*;
+use super::{Emitter, Type};
 use crate::text::Operation as Op;
 
 impl Emitter<'_> {

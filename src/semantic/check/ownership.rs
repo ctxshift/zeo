@@ -1,5 +1,8 @@
 //! Explicit owner transfer and trusted cleanup assertions.
-use super::*;
+use super::{
+    Binding, Checker, Diagnostic, Expression, ExpressionKind, Place, Result, Token, Type, borrow,
+    syntax,
+};
 
 #[derive(Clone)]
 pub(super) struct Move {

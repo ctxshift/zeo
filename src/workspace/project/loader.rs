@@ -92,8 +92,8 @@ impl Project {
         };
         let mut project = Self {
             symbols: None,
-            settings: Default::default(),
-            kind: Default::default(),
+            settings: crate::comptime::config::Settings::default(),
+            kind: crate::config::ArtifactKind::default(),
             entry: String::new(),
             test_entry: None,
             sources: Vec::new(),
@@ -170,8 +170,8 @@ impl Project {
     ) -> (Self, Failure) {
         let mut project = Self {
             symbols: None,
-            settings: Default::default(),
-            kind: Default::default(),
+            settings: crate::comptime::config::Settings::default(),
+            kind: crate::config::ArtifactKind::default(),
             entry: module_key(&graph.root, module),
             test_entry: None,
             sources: Vec::new(),
@@ -222,12 +222,13 @@ impl Project {
             return Ok(());
         }
         visiting.insert(key.clone());
-        let source_root = graph
-            .map(|graph| {
+        let source_root = graph.map_or_else(
+            || root.to_owned(),
+            |graph| {
                 let node = &graph.packages[package];
                 node.directory.join(&node.manifest.package.source_root)
-            })
-            .unwrap_or_else(|| root.to_owned());
+            },
+        );
         let generated = graph.and_then(|graph| graph.packages[package].generated.get(module));
         let directory = generated
             .cloned()
@@ -348,9 +349,8 @@ impl Project {
                     .extend(super::source::package_namespace_imports(
                         &unit, &text, graph, package, provider,
                     ));
-                let package_root = graph
-                    .map(|graph| graph.packages[package].directory.as_path())
-                    .unwrap_or(root);
+                let package_root =
+                    graph.map_or(root, |graph| graph.packages[package].directory.as_path());
                 let include_dirs = graph
                     .and_then(|graph| graph.packages[package].manifest.cpp.as_ref())
                     .map_or(&[][..], |cpp| cpp.include_dirs.as_slice());

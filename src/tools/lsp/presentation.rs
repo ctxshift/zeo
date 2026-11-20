@@ -28,7 +28,7 @@ fn token_kind(kind: SymbolKind) -> u32 {
 }
 
 impl Workspace {
-    pub(super) fn semantic_tokens(&self, analysis: &Analysis, path: &Path) -> Value {
+    pub(super) fn semantic_tokens(analysis: &Analysis, path: &Path) -> Value {
         let Some(document) = analysis.document(path) else {
             return json!({"data":[]});
         };

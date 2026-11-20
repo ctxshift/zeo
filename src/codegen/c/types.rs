@@ -1,4 +1,4 @@
-use super::*;
+use super::{Emitter, Function, Type};
 
 pub(super) fn c_type(ty: Type) -> String {
     match ty {
@@ -86,7 +86,7 @@ impl Emitter<'_> {
                 crate::sync::Kind::RwLock => self.line(&format!("typedef zeo_rwlock {name};")),
                 crate::sync::Kind::Condvar => self.line(&format!("typedef zeo_condvar {name};")),
                 crate::sync::Kind::Thread => {
-                    self.line(&format!("typedef zeo_thread_handle {name};"))
+                    self.line(&format!("typedef zeo_thread_handle {name};"));
                 }
                 crate::sync::Kind::MutexValue(inner) => {
                     self.line(&format!(
@@ -231,10 +231,8 @@ impl Emitter<'_> {
                 Kind::HeapAllocator => "zeo_heap_allocator",
                 Kind::Arena => "zeo_arena",
                 Kind::Region => "zeo_region",
-                Kind::Buffer | Kind::UninitBuffer => "zeo_buffer",
-                Kind::Text => "zeo_slice",
-                Kind::String | Kind::CString => "zeo_buffer",
-                Kind::Slice => "zeo_slice",
+                Kind::Buffer | Kind::UninitBuffer | Kind::String | Kind::CString => "zeo_buffer",
+                Kind::Text | Kind::Slice => "zeo_slice",
                 Kind::SliceMut => "zeo_slice_mut",
                 Kind::RawPointer | Kind::SendRawPtr => "uint8_t *",
                 Kind::ExecBuffer => "zeo_exec_buffer",

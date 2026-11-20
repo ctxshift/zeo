@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    Diagnostic, Environment, Expansion, Failure, HashMap, HashSet, P, Result, Token, Type,
+    TypeExpr, TypeKind, interfaces, rewrite,
+};
 
 impl Expansion {
     fn abstract_environment(
@@ -253,7 +256,7 @@ impl Expansion {
             })();
             result.map_err(|e| self.project.sources[*file].diagnostic(e))?;
         }
-        abstracted.install_methods()?;
+        abstracted.install_methods();
         let program = crate::check::check_expanded(&abstracted.project, abstracted.types)?;
         self.bindings = program.dispatch_bindings;
         Ok(())

@@ -69,7 +69,9 @@ pub(super) fn lifetime<'a>(
             LifetimeUse::Elided
         }));
     }
-    if crate::memory::objects::Kind::parse(&ty.token.text).is_some_and(|kind| kind.owns()) {
+    if crate::memory::objects::Kind::parse(&ty.token.text)
+        .is_some_and(super::super::memory::objects::Kind::owns)
+    {
         return Ok(Some(if let TypeKind::Applied(arguments) = &ty.kind {
             arguments
                 .first()
@@ -88,7 +90,7 @@ pub(super) fn lifetime<'a>(
                 .map_or(LifetimeUse::Elided, LifetimeUse::Named),
         ));
     }
-    if crate::memory::Kind::parse(&ty.token.text).is_some_and(|kind| kind.borrows())
+    if crate::memory::Kind::parse(&ty.token.text).is_some_and(super::super::memory::Kind::borrows)
         && Types::builtin_generic(project, file, &ty.token.text)
     {
         return Ok(Some(if let TypeKind::Applied(arguments) = &ty.kind {

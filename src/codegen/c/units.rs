@@ -1,4 +1,4 @@
-use super::*;
+use super::{E, Emitter, Expression, Program, S, Type, c_type, dynamic, signature, tasks, types};
 
 pub struct Unit {
     pub threads: bool,

@@ -597,8 +597,7 @@ fn expression(
         _ => return Err(invalid()),
     };
     match (ty, &data) {
-        (Type::Bool, Data::Bool(_)) => {}
-        (Type::Float(_), Data::Float(_)) => {}
+        (Type::Bool, Data::Bool(_)) | (Type::Float(_), Data::Float(_)) => {}
         (Type::Integer(integer), Data::Integer(number)) => {
             crate::check::integer(&number.to_string(), value.token.offset, integer)?;
         }

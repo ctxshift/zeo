@@ -1,5 +1,8 @@
 //! Type and lifetime contracts for explicit byte-storage operations.
-use super::*;
+use super::{
+    Checker, Diagnostic, Expression, ExpressionKind, Place, Result, Token, Type, borrow, statics,
+    syntax,
+};
 use crate::memory::{Kind, Operation as Op};
 
 impl Checker<'_> {

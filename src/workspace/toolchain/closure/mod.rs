@@ -429,20 +429,17 @@ fn recipe(
     )
 }
 
-pub(super) fn validate_context(
-    toolchain: &Toolchain,
-    context: &ToolchainContext,
-) -> Result<bool, String> {
+pub(super) fn validate_context(toolchain: &Toolchain, context: &ToolchainContext) -> bool {
     if context.schema != CONTEXT_SCHEMA
         || context.environment.iter().any(|(name, expected)| {
             environment_value(toolchain, name).as_slice() != expected.as_slice()
         })
     {
-        return Ok(false);
+        return false;
     }
-    Ok(validate_paths(&context.include_roots)?
-        && validate_paths(&context.library_roots)?
-        && validate_files(&context.components)?)
+    validate_paths(&context.include_roots)
+        && validate_paths(&context.library_roots)
+        && validate_files(&context.components)
 }
 
 pub(super) fn validate(
@@ -450,7 +447,7 @@ pub(super) fn validate(
     dependency: &DependencyClosure,
 ) -> Result<Option<String>, String> {
     let source_valid = match &dependency.preprocessor {
-        Some(witness) => validate_files(std::slice::from_ref(&witness.source))?,
+        Some(witness) => validate_files(std::slice::from_ref(&witness.source)),
         None => true,
     };
     if dependency.schema != CLOSURE_SCHEMA
@@ -459,7 +456,7 @@ pub(super) fn validate(
             recipe if recipe == context.compile_recipe || recipe == context.link_recipe
         )
         || !is_sorted_unique(dependency.files.iter().map(|file| &file.path))
-        || !validate_files(&dependency.files)?
+        || !validate_files(&dependency.files)
         || !validate_absent(&dependency.absent)?
         || (dependency.recipe == context.compile_recipe && dependency.preprocessor.is_none())
         || (dependency.recipe != context.compile_recipe && dependency.preprocessor.is_some())

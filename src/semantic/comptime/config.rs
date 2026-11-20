@@ -19,8 +19,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            cancellation: Default::default(),
-            pointer_bits: usize::BITS as u8,
+            cancellation: std::sync::Arc::default(),
+            pointer_bits: u8::try_from(usize::BITS).expect("pointer bits fit in u8"),
             atomic32: cfg!(any(
                 target_arch = "x86",
                 target_arch = "x86_64",
@@ -155,6 +155,7 @@ impl Settings {
     /// # Errors
     /// Returns an error if `value` is not valid UTF-8, exceeds limits, or fails parsing.
     pub fn option(&mut self, name: &str, value: &std::ffi::OsStr) -> Result<(), String> {
+        use std::io::Read as _;
         let value = value.to_str().ok_or("comptime options must be UTF-8")?;
         if name == "--target-atomics" {
             self.atomic32 = match value {
@@ -175,7 +176,6 @@ impl Settings {
             {
                 return Err("comptime input needs an identifier".into());
             }
-            use std::io::Read;
             let mut contents = String::new();
             std::fs::File::open(path)
                 .map_err(|e| format!("comptime input {name}: {e}"))?
@@ -195,7 +195,8 @@ impl Settings {
             .map_err(|_| format!("{name} expects a nonnegative integer"))?;
         match name {
             "--target-pointer-bits" if matches!(number, 16 | 32 | 64) => {
-                self.pointer_bits = number as u8
+                self.pointer_bits =
+                    u8::try_from(number).map_err(|_| "target pointer bits must be 16, 32 or 64")?;
             }
             "--target-pointer-bits" => {
                 return Err("target pointer bits must be 16, 32 or 64".into());

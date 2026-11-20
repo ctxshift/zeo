@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    BoundRequirement, Diagnostic, E, Environment, Expansion, Expression, Failure, P, Result, Type,
+    TypeExpr, TypeKind, Types, interfaces, renamed, rewrite,
+};
+use std::fmt::Write as _;
 
 impl Expansion {
     pub(super) fn check_bound_requirement(
@@ -235,7 +239,6 @@ impl Expansion {
                 let mut child_env = Environment::default();
                 let mut check_key = format!("{decl_file}:{decl_name}");
                 let mut substituted_args = all_arguments.to_vec();
-                use std::fmt::Write as _;
                 for (index, (parameter, argument)) in
                     parameters.iter().zip(rest_arguments).enumerate()
                 {
