@@ -28,6 +28,14 @@ impl Checker<'_> {
         })
     }
 
+    fn u32_type() -> Type {
+        Type::Integer(Integer {
+            signed: false,
+            bits: 32,
+            index: false,
+        })
+    }
+
     pub(super) fn net_operation(
         &mut self,
         name: &str,
@@ -41,10 +49,20 @@ impl Checker<'_> {
             "set_nonblocking" => (Op::ListenerSetNonblocking, 2),
             "listener_fd" => (Op::ListenerFd, 1),
             "listener_port" => (Op::ListenerPort, 1),
+            "listener_addr4" => (Op::ListenerAddr4, 1),
             "close_listener" => (Op::CloseListener, 1),
             "connect" => (Op::Connect, 2),
+            "connect_nonblocking" => (Op::ConnectNonblocking, 2),
             "read" => (Op::Read, 2),
             "write" => (Op::Write, 2),
+            "stream_set_nodelay" => (Op::StreamSetNodelay, 2),
+            "stream_set_keepalive" => (Op::StreamSetKeepalive, 2),
+            "stream_set_send_buffer" => (Op::StreamSetSendBuffer, 2),
+            "stream_set_recv_buffer" => (Op::StreamSetRecvBuffer, 2),
+            "stream_error" => (Op::StreamError, 1),
+            "stream_shutdown" => (Op::StreamShutdown, 2),
+            "stream_local_addr4" => (Op::StreamLocalAddr4, 1),
+            "stream_peer_addr4" => (Op::StreamPeerAddr4, 1),
             "stream_fd" => (Op::StreamFd, 1),
             "close_stream" => (Op::CloseStream, 1),
             "udp_bind" => (Op::UdpBind, 2),
@@ -78,7 +96,7 @@ impl Checker<'_> {
             };
         let net_error = self.types.net_error();
         match op {
-            Op::Bind | Op::Connect | Op::UdpBind => {
+            Op::Bind | Op::Connect | Op::ConnectNonblocking | Op::UdpBind => {
                 let text_ty = self.types.memory(crate::memory::Kind::Text);
                 let host = self.expression_with(&args[0], Some(text_ty))?;
                 self.require(host.ty, text_ty, args[0].span())?;
@@ -87,7 +105,7 @@ impl Checker<'_> {
                 self.require(port.ty, u16_ty, args[1].span())?;
                 let ok_ty = match op {
                     Op::Bind => self.types.net(Kind::TcpListener),
-                    Op::Connect => self.types.net(Kind::TcpStream),
+                    Op::Connect | Op::ConnectNonblocking => self.types.net(Kind::TcpStream),
                     Op::UdpBind => self.types.net(Kind::UdpSocket),
                     _ => unreachable!(),
                 };
@@ -229,6 +247,96 @@ impl Checker<'_> {
                 Ok(Expression {
                     ty: self.usize_type(),
                     kind: ExpressionKind::Net(op, vec![stream]),
+                })
+            }
+            Op::StreamSetNodelay | Op::StreamSetKeepalive => {
+                let stream = self.expression(&args[0])?;
+                require_net_ref(
+                    self,
+                    stream.ty,
+                    Kind::TcpStream,
+                    false,
+                    "std.net stream option requires a shared reference to a TcpStream",
+                )?;
+                let enabled = self.expression_with(&args[1], Some(Type::Bool))?;
+                self.require(enabled.ty, Type::Bool, args[1].span())?;
+                let result_ty = self.types.result(Type::Void, net_error, token)?;
+                Ok(Expression {
+                    ty: result_ty,
+                    kind: ExpressionKind::Net(op, vec![stream, enabled]),
+                })
+            }
+            Op::StreamSetSendBuffer | Op::StreamSetRecvBuffer => {
+                let stream = self.expression(&args[0])?;
+                require_net_ref(
+                    self,
+                    stream.ty,
+                    Kind::TcpStream,
+                    false,
+                    "std.net stream buffer option requires a shared reference to a TcpStream",
+                )?;
+                let usize_ty = self.usize_type();
+                let size = self.expression_with(&args[1], Some(usize_ty))?;
+                self.require(size.ty, usize_ty, args[1].span())?;
+                let result_ty = self.types.result(Type::Void, net_error, token)?;
+                Ok(Expression {
+                    ty: result_ty,
+                    kind: ExpressionKind::Net(op, vec![stream, size]),
+                })
+            }
+            Op::StreamError => {
+                let stream = self.expression(&args[0])?;
+                require_net_ref(
+                    self,
+                    stream.ty,
+                    Kind::TcpStream,
+                    false,
+                    "std.net.stream_error requires a shared reference to a TcpStream",
+                )?;
+                let result_ty = self.types.result(Type::I32, net_error, token)?;
+                Ok(Expression {
+                    ty: result_ty,
+                    kind: ExpressionKind::Net(op, vec![stream]),
+                })
+            }
+            Op::StreamShutdown => {
+                let stream = self.expression(&args[0])?;
+                require_net_ref(
+                    self,
+                    stream.ty,
+                    Kind::TcpStream,
+                    false,
+                    "std.net.stream_shutdown requires a shared reference to a TcpStream",
+                )?;
+                let how = self.expression_with(&args[1], Some(Type::I32))?;
+                self.require(how.ty, Type::I32, args[1].span())?;
+                let result_ty = self.types.result(Type::Void, net_error, token)?;
+                Ok(Expression {
+                    ty: result_ty,
+                    kind: ExpressionKind::Net(op, vec![stream, how]),
+                })
+            }
+            Op::StreamLocalAddr4 | Op::StreamPeerAddr4 | Op::ListenerAddr4 => {
+                let target = self.expression(&args[0])?;
+                let expected = if matches!(op, Op::ListenerAddr4) {
+                    Kind::TcpListener
+                } else {
+                    Kind::TcpStream
+                };
+                require_net_ref(
+                    self,
+                    target.ty,
+                    expected,
+                    false,
+                    "std.net address query requires a shared reference to the socket",
+                )?;
+                let addr_ty = self
+                    .types
+                    .tuple(vec![Self::u32_type(), Self::u16_type()], token)?;
+                let result_ty = self.types.result(addr_ty, net_error, token)?;
+                Ok(Expression {
+                    ty: result_ty,
+                    kind: ExpressionKind::Net(op, vec![target]),
                 })
             }
             Op::CloseStream => {

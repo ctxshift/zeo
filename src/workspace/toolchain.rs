@@ -17,6 +17,7 @@ pub struct Toolchain {
     floating: bool,
     threads: bool,
     net: bool,
+    dl: bool,
     aggressive_inlining: bool,
     cpp_linker: bool,
     #[cfg(windows)]
@@ -66,6 +67,7 @@ impl Toolchain {
             floating,
             threads,
             net: false,
+            dl: false,
             aggressive_inlining: false,
             cpp_linker: false,
             #[cfg(windows)]
@@ -92,6 +94,11 @@ impl Toolchain {
 
     pub fn with_net(mut self, enabled: bool) -> Self {
         self.net = enabled;
+        self
+    }
+
+    pub fn with_dl(mut self, enabled: bool) -> Self {
+        self.dl = enabled;
         self
     }
     pub fn separate_debug(&self) -> bool {
@@ -609,6 +616,9 @@ impl Toolchain {
         }
         if self.net && !self.msvc && cfg!(windows) {
             command.arg("-lws2_32");
+        }
+        if self.dl && !self.msvc && cfg!(target_os = "linux") {
+            command.arg("-ldl");
         }
         if self.msvc {
             command.args(["/link", "/INCREMENTAL:NO"]);

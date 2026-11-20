@@ -33,7 +33,10 @@ pub fn permitted(program: &Program, tasks: &[bool], ty: Type, shared: bool) -> b
             | crate::sync::Kind::RwWriteGuard(_)
             | crate::sync::Kind::ScopedThread(_) => false,
         },
-        Shape::HostOs(crate::host_os::Kind::File) => !shared,
+        Shape::HostOs(kind) => match *kind {
+            crate::host_os::Kind::File => !shared,
+            crate::host_os::Kind::MappedFile | crate::host_os::Kind::DynLib => true,
+        },
         Shape::Net(_) => !shared,
         Shape::Record { local, fields, .. } => !local && fields.iter().all(|f| check(f.ty)),
         Shape::Tuple(fields) => fields.iter().all(|t| check(*t)),

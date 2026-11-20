@@ -81,6 +81,8 @@ pub(crate) struct CachedCodegen {
     pub(crate) floating: bool,
     #[serde(default)]
     pub(crate) net: bool,
+    #[serde(default)]
+    pub(crate) dl: bool,
 }
 
 #[derive(Serialize, Deserialize)]

@@ -497,9 +497,14 @@ impl Types {
             }
             if let Some(kind) = crate::host_os::Kind::parse(&token.text) {
                 if project.settings.platform.is_wasm() {
+                    let qualified = match kind {
+                        crate::host_os::Kind::File => "std.fs.File",
+                        crate::host_os::Kind::MappedFile => "std.fs.MappedFile",
+                        crate::host_os::Kind::DynLib => "std.os.DynLib",
+                    };
                     return Err(Diagnostic::new(
                         token.offset,
-                        "std.fs.File is not supported on WASM targets",
+                        format!("{qualified} is not supported on WASM targets"),
                     ));
                 }
                 return Ok(self.host_os(kind));

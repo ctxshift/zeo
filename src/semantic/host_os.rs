@@ -6,12 +6,16 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
     File,
+    MappedFile,
+    DynLib,
 }
 
 impl Kind {
     pub fn parse(name: &str) -> Option<Self> {
         match name {
             "File" => Some(Self::File),
+            "MappedFile" => Some(Self::MappedFile),
+            "DynLib" => Some(Self::DynLib),
             _ => None,
         }
     }
@@ -19,6 +23,8 @@ impl Kind {
     pub fn name(self) -> &'static str {
         match self {
             Self::File => "File",
+            Self::MappedFile => "MappedFile",
+            Self::DynLib => "DynLib",
         }
     }
 }
@@ -42,6 +48,15 @@ pub enum Operation {
     FsStatSize,
     FsReadDir,
     FsClose,
+    FsMmapRead,
+    FsMappedSlice,
+    FsMappedLen,
+    FsUnmap,
+    OsCpuCount,
+    OsCurrentExe,
+    OsDlopen,
+    OsDlsym,
+    OsDlclose,
     OsRandomBytes,
     TimeMonotonicNs,
     TimeSleepMs,

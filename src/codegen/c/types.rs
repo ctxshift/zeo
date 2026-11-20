@@ -122,6 +122,8 @@ impl Emitter<'_> {
         if let Shape::HostOs(kind) = &definition.shape {
             let c_name = match kind {
                 crate::host_os::Kind::File => "zeo_file",
+                crate::host_os::Kind::MappedFile => "zeo_mapped_file",
+                crate::host_os::Kind::DynLib => "zeo_dynlib",
             };
             self.line(&format!("typedef {c_name} {name};"));
             return;

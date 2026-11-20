@@ -583,9 +583,11 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
         let floating = generated.iter().any(|unit| unit.floating);
         let threads = generated.iter().any(|unit| unit.threads);
         let net = generated.iter().any(|unit| unit.net);
+        let dl = generated.iter().any(|unit| unit.dl);
         let toolchain =
             crate::toolchain::Toolchain::new(&profile, floating, threads, project.kind)?
-                .with_net(net);
+                .with_net(net)
+                .with_dl(dl);
         let context = toolchain.context()?;
         let native_objects = cache.root.join("native-objects");
         std::fs::create_dir_all(&native_objects).map_err(|error| error.to_string())?;

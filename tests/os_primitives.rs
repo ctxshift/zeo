@@ -173,3 +173,344 @@ fn main() -> i32 {{
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn cpu_count_current_exe_and_mmap_read_work_end_to_end() {
+    let tmp = common::next_temp_dir("zeo-os-mmap");
+    let data_path = tmp.join("payload.bin");
+    let empty_path = tmp.join("empty.bin");
+    std::fs::write(&data_path, b"BEAM-MMAP").unwrap();
+    std::fs::write(&empty_path, b"").unwrap();
+
+    let src = tmp.join("main.zeo");
+    let exe = tmp.join(if cfg!(windows) { "app.exe" } else { "app" });
+
+    let data_str = data_path.to_str().unwrap().replace('\\', "/");
+    let empty_str = empty_path.to_str().unwrap().replace('\\', "/");
+    let missing_str = tmp.join("missing.bin").to_str().unwrap().replace('\\', "/");
+
+    let code = format!(
+        r#"use std;
+
+fn main() -> i32 {{
+    const cpus: usize = std.os.cpu_count();
+    if cpus < 1 {{ return 1; }}
+
+    var exe_buf_storage: [u8; 4096] = [0; 4096];
+    var alloc = std.mem.fixed(&mut exe_buf_storage);
+    defer std.mem.end(move alloc);
+
+    {{
+        var small_buf = std.mem.allocate_or_panic(&mut alloc, 1, 0);
+        defer std.mem.release(move small_buf);
+        match std.os.current_exe(std.mem.slice_mut(&mut small_buf)) {{
+            Result.Ok(_) => return 2,
+            Result.Err(err) => match err {{
+                IoError.InvalidInput => {{}}
+                _ => return 3,
+            }},
+        }}
+    }}
+
+    {{
+        var exe_buf = std.mem.allocate_or_panic(&mut alloc, 4000, 0);
+        defer std.mem.release(move exe_buf);
+        const exe_len: usize = match std.os.current_exe(std.mem.slice_mut(&mut exe_buf)) {{
+            Result.Ok(n) => n,
+            Result.Err(_) => return 4,
+        }};
+        if exe_len == 0 {{ return 5; }}
+    }}
+
+    match std.fs.mmap_read("{missing_str}") {{
+        Result.Ok(m) => {{
+            std.fs.unmap(move m);
+            return 6;
+        }}
+        Result.Err(err) => match err {{
+            IoError.NotFound => {{}}
+            _ => return 7,
+        }},
+    }}
+
+    match std.fs.mmap_read("{data_str}") {{
+        Result.Ok(mapped) => {{
+            defer std.fs.unmap(move mapped);
+            std.thread.require_send(&mapped);
+            std.thread.require_sync(&mapped);
+            if std.fs.mapped_len(&mapped) != 9 {{ return 8; }}
+            const view = std.fs.mapped_slice(&mapped);
+            if std.mem.len(view) != 9 {{ return 9; }}
+            if view[0] != 66 || view[4] != 45 || view[8] != 80 {{ return 10; }}
+        }}
+        Result.Err(_) => return 11,
+    }}
+
+    match std.fs.mmap_read("{empty_str}") {{
+        Result.Ok(empty_map) => {{
+            defer std.fs.unmap(move empty_map);
+            if std.fs.mapped_len(&empty_map) != 0 {{ return 12; }}
+            const empty_view = std.fs.mapped_slice(&empty_map);
+            if std.mem.len(empty_view) != 0 {{ return 13; }}
+        }}
+        Result.Err(_) => return 14,
+    }}
+
+    return 42;
+}}
+"#
+    );
+    std::fs::write(&src, code).unwrap();
+
+    let built = common::zeo_bin()
+        .args(["build", src.to_str().unwrap(), "-o", exe.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "zeo build failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&built.stdout),
+        String::from_utf8_lossy(&built.stderr)
+    );
+
+    let run = std::process::Command::new(&exe).output().unwrap();
+    assert_eq!(
+        run.status.code(),
+        Some(42),
+        "app exited with {:?}\nstdout: {}\nstderr: {}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn dlopen_dlsym_dlclose_and_raw_to_callback_work_end_to_end() {
+    let tmp = common::next_temp_dir("zeo-os-dlopen");
+    let lib_src = tmp.join("plugin.zeo");
+    let lib_ext = if cfg!(windows) {
+        "dll"
+    } else if cfg!(target_os = "macos") {
+        "dylib"
+    } else {
+        "so"
+    };
+    let lib_out = tmp.join(format!("plugin.{lib_ext}"));
+    std::fs::write(
+        &lib_src,
+        "export C fn add_one(x: i32) -> i32 { return x + 1; }\n",
+    )
+    .unwrap();
+
+    let lib_build = common::zeo_bin()
+        .args([
+            "build",
+            lib_src.to_str().unwrap(),
+            "-o",
+            lib_out.to_str().unwrap(),
+            "--kind",
+            "shared-library",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        lib_build.status.success(),
+        "shared-library build failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&lib_build.stdout),
+        String::from_utf8_lossy(&lib_build.stderr)
+    );
+
+    let lib_str = lib_out.to_str().unwrap().replace('\\', "/");
+    let missing_str = tmp
+        .join(format!("missing.{lib_ext}"))
+        .to_str()
+        .unwrap()
+        .replace('\\', "/");
+
+    let app_src = tmp.join("app.zeo");
+    let app_exe = tmp.join(format!("app{}", std::env::consts::EXE_SUFFIX));
+    let app_code = format!(
+        r#"use std;
+
+fn close_lib(lib: DynLib) -> void {{
+    std.os.dlclose(move lib);
+}}
+
+fn main() -> i32 {{
+    unsafe {{
+        match std.os.dlopen("{missing_str}") {{
+            Result.Ok(missing) => {{
+                close_lib(move missing);
+                return 1;
+            }}
+            Result.Err(_) => {{}}
+        }}
+        match std.os.dlopen("{lib_str}") {{
+            Result.Ok(lib) => {{
+                defer close_lib(move lib);
+                std.thread.require_send(&lib);
+                std.thread.require_sync(&lib);
+                match std.os.dlsym(&lib, "no_such_symbol_xyz") {{
+                    Option.Some(_) => return 3,
+                    Option.None => {{}}
+                }}
+                match std.os.dlsym(&lib, "add_one") {{
+                    Option.Some(sym) => {{
+                        const cb = std.mem.raw_to_callback(Callback<i32, i32>, sym);
+                        return cb(41);
+                    }}
+                    Option.None => return 4,
+                }}
+            }}
+            Result.Err(_) => return 2,
+        }}
+    }}
+}}
+"#
+    );
+    std::fs::write(&app_src, app_code).unwrap();
+
+    let app_build = common::zeo_bin()
+        .args([
+            "build",
+            app_src.to_str().unwrap(),
+            "-o",
+            app_exe.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        app_build.status.success(),
+        "app build failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&app_build.stdout),
+        String::from_utf8_lossy(&app_build.stderr)
+    );
+
+    let run = std::process::Command::new(&app_exe).output().unwrap();
+    assert_eq!(
+        run.status.code(),
+        Some(42),
+        "app exited with {:?}\nstdout: {}\nstderr: {}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn mapped_file_and_dynlib_enforce_ownership_borrows_unsafe_and_wasm() {
+    for (bad_source, expected_err) in [
+        // Unclosed MappedFile
+        (
+            r#"fn main() -> i32 {
+            match std.fs.mmap_read("x") {
+                Result.Ok(m) => { return 0; }
+                Result.Err(_) => { return 1; }
+            }
+        }"#,
+            "unreleased resource owner",
+        ),
+        // Unmapping while mapped_slice borrow is still live
+        (
+            r#"fn main() -> i32 {
+            match std.fs.mmap_read("x") {
+                Result.Ok(m) => {
+                    const s = std.fs.mapped_slice(&m);
+                    std.fs.unmap(move m);
+                    if std.mem.len(s) > 0 { return 1; }
+                    return 0;
+                }
+                Result.Err(_) => { return 1; }
+            }
+        }"#,
+            "borrow",
+        ),
+        // Unclosed DynLib
+        (
+            r#"fn main() -> i32 {
+            unsafe {
+                match std.os.dlopen("plugin.so") {
+                    Result.Ok(lib) => { return 0; }
+                    Result.Err(_) => { return 1; }
+                }
+            }
+        }"#,
+            "unreleased resource owner",
+        ),
+        // dlopen outside unsafe
+        (
+            r#"fn main() -> i32 {
+            match std.os.dlopen("plugin.so") {
+                Result.Ok(lib) => { std.os.dlclose(move lib); return 0; }
+                Result.Err(_) => { return 1; }
+            }
+        }"#,
+            "std.os.dlopen requires an unsafe block",
+        ),
+        // dlsym outside unsafe
+        (
+            r#"fn look(lib: &DynLib) -> usize {
+            match std.os.dlsym(lib, "sym") {
+                Option.Some(_) => return 1,
+                Option.None => return 0,
+            }
+        }
+        fn main() -> i32 { return 0; }"#,
+            "std.os.dlsym requires an unsafe block",
+        ),
+    ] {
+        let work = common::Workspace::new("zeo-os-reject");
+        let output = work.program_command(bad_source, false);
+        assert!(
+            !output.status.success(),
+            "unexpectedly accepted invalid os primitive program: {bad_source}"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(expected_err),
+            "expected stderr containing '{expected_err}' for:\n{bad_source}\nactual stderr:\n{stderr}"
+        );
+    }
+
+    let ws = common::Workspace::new("zeo-os-wasm-reject");
+    std::fs::write(
+        ws.0.join("package.toml"),
+        "manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\nplatform = 'wasm32-freestanding'\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(ws.0.join("src/app")).unwrap();
+    for (wasm_source, expected) in [
+        (
+            "use std; fn take(m: MappedFile) -> void { std.fs.unmap(move m); } fn main() -> i32 { return 0; }",
+            "std.fs.MappedFile is not supported on WASM targets",
+        ),
+        (
+            "use std; fn take(d: DynLib) -> void { std.os.dlclose(move d); } fn main() -> i32 { return 0; }",
+            "std.os.DynLib is not supported on WASM targets",
+        ),
+        (
+            "use std; fn main() -> i32 { const _ = std.os.cpu_count(); return 0; }",
+            "std.os is not supported on WASM targets",
+        ),
+        (
+            "use std; fn main() -> i32 { unsafe { match std.os.dlopen(\"a\") { Result.Ok(d) => { std.os.dlclose(move d); return 0; } Result.Err(_) => return 1, } } }",
+            "std.os is not supported on WASM targets",
+        ),
+    ] {
+        std::fs::write(ws.0.join("src/app/main.zeo"), wasm_source).unwrap();
+        let output = ws.zeo(&["check", "package.toml", "--target", "app"]);
+        assert!(
+            !output.status.success(),
+            "wasm32-freestanding unexpectedly accepted: {wasm_source}"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(expected),
+            "wasm32-freestanding stderr did not contain '{expected}': {stderr}"
+        );
+    }
+}

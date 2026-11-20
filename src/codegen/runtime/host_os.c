@@ -19,9 +19,13 @@
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #if defined(__linux__)
 #include <sys/random.h>
+#endif
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
 #endif
 #include <time.h>
 #include <unistd.h>
@@ -33,6 +37,25 @@ extern char **zeo_process_argv;
 typedef struct {
     intptr_t handle;
 } zeo_file;
+
+typedef struct {
+    const uint8_t *data;
+    uintptr_t length;
+    void *unmap_ptr;
+} zeo_mapped_file;
+
+static const uint8_t zeo_empty_mmap_byte = 0;
+
+static inline zeo_slice zeo_fs_mapped_slice(const zeo_mapped_file *mapped) {
+    zeo_slice out;
+    out.data = mapped->data;
+    out.length = mapped->length;
+    return out;
+}
+
+static inline uintptr_t zeo_fs_mapped_len(const zeo_mapped_file *mapped) {
+    return mapped->length;
+}
 
 /* IoError tags:
  * 0 = NotFound, 1 = PermissionDenied, 2 = AlreadyExists,
@@ -76,6 +99,7 @@ static inline uint32_t zeo_win32_io_error(DWORD err) {
     switch (err) {
         case ERROR_FILE_NOT_FOUND:
         case ERROR_PATH_NOT_FOUND:
+        case ERROR_MOD_NOT_FOUND:
             return 0;
         case ERROR_ACCESS_DENIED:
         case ERROR_SHARING_VIOLATION:
@@ -412,6 +436,125 @@ static inline void zeo_fs_close(zeo_file file) {
     }
 }
 
+static inline uintptr_t zeo_os_cpu_count(void) {
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    return si.dwNumberOfProcessors > 0 ? (uintptr_t)si.dwNumberOfProcessors : 1;
+}
+
+static inline bool zeo_os_current_exe(zeo_slice_mut buf, uintptr_t *out_len, uint32_t *out_err) {
+    char stack_buf[4096];
+    char *tmp = stack_buf;
+    DWORD cap = (DWORD)sizeof(stack_buf);
+    bool heap_tmp = false;
+    for (;;) {
+        SetLastError(0);
+        DWORD got = GetModuleFileNameA(NULL, tmp, cap);
+        DWORD err = GetLastError();
+        if (got == 0) {
+            if (heap_tmp) free(tmp);
+            *out_err = zeo_win32_io_error(err);
+            return false;
+        }
+        if (got < cap && err != ERROR_INSUFFICIENT_BUFFER) {
+            if ((uintptr_t)got > buf.length) {
+                if (heap_tmp) free(tmp);
+                *out_err = 3;
+                return false;
+            }
+            if (got > 0) memcpy(buf.data, tmp, (size_t)got);
+            if (heap_tmp) free(tmp);
+            *out_len = (uintptr_t)got;
+            return true;
+        }
+        if (cap >= 32768u) {
+            if (heap_tmp) free(tmp);
+            *out_err = 3;
+            return false;
+        }
+        DWORD next_cap = cap * 2u;
+        char *next = (char *)malloc((size_t)next_cap);
+        if (next == NULL) {
+            if (heap_tmp) free(tmp);
+            *out_err = 6;
+            return false;
+        }
+        if (heap_tmp) free(tmp);
+        tmp = next;
+        cap = next_cap;
+        heap_tmp = true;
+    }
+}
+
+static inline bool zeo_fs_mmap_read(zeo_slice path, zeo_mapped_file *out, uint32_t *out_err) {
+    char stack_path[1024];
+    bool heap_path = false;
+    const char *cpath = zeo_host_cstr(path, stack_path, sizeof(stack_path), &heap_path);
+    if (cpath == NULL) {
+        *out_err = 3;
+        return false;
+    }
+    HANDLE hfile = CreateFileA(
+        cpath,
+        GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        NULL
+    );
+    DWORD err = (hfile == INVALID_HANDLE_VALUE) ? GetLastError() : 0;
+    if (heap_path) free((void *)cpath);
+    if (hfile == INVALID_HANDLE_VALUE) {
+        *out_err = zeo_win32_io_error(err);
+        return false;
+    }
+    LARGE_INTEGER sz;
+    if (!GetFileSizeEx(hfile, &sz)) {
+        err = GetLastError();
+        CloseHandle(hfile);
+        *out_err = zeo_win32_io_error(err);
+        return false;
+    }
+    if (sz.QuadPart < 0 || (uint64_t)sz.QuadPart > (uint64_t)SIZE_MAX) {
+        CloseHandle(hfile);
+        *out_err = 3;
+        return false;
+    }
+    if (sz.QuadPart == 0) {
+        CloseHandle(hfile);
+        out->data = &zeo_empty_mmap_byte;
+        out->length = 0;
+        out->unmap_ptr = NULL;
+        return true;
+    }
+    HANDLE hmap = CreateFileMappingA(hfile, NULL, PAGE_READONLY, 0, 0, NULL);
+    if (hmap == NULL) {
+        err = GetLastError();
+        CloseHandle(hfile);
+        *out_err = zeo_win32_io_error(err);
+        return false;
+    }
+    void *view = MapViewOfFile(hmap, FILE_MAP_READ, 0, 0, 0);
+    err = (view == NULL) ? GetLastError() : 0;
+    CloseHandle(hmap);
+    CloseHandle(hfile);
+    if (view == NULL) {
+        *out_err = zeo_win32_io_error(err);
+        return false;
+    }
+    out->data = (const uint8_t *)view;
+    out->length = (uintptr_t)sz.QuadPart;
+    out->unmap_ptr = view;
+    return true;
+}
+
+static inline void zeo_fs_unmap(zeo_mapped_file mapped) {
+    if (mapped.unmap_ptr != NULL) {
+        UnmapViewOfFile(mapped.unmap_ptr);
+    }
+}
+
 static inline uint64_t zeo_time_monotonic_ns(void) {
     LARGE_INTEGER freq, counter;
     QueryPerformanceFrequency(&freq);
@@ -712,6 +855,157 @@ static inline bool zeo_os_random_bytes(zeo_slice_mut buf, uint32_t *out_err) {
 static inline void zeo_fs_close(zeo_file file) {
     if (file.handle >= 0) {
         close((int)file.handle);
+    }
+}
+
+static inline uintptr_t zeo_os_cpu_count(void) {
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    return n > 0 ? (uintptr_t)n : 1;
+}
+
+static inline bool zeo_os_current_exe(zeo_slice_mut buf, uintptr_t *out_len, uint32_t *out_err) {
+#if defined(__APPLE__)
+    uint32_t needed = 0;
+    (void)_NSGetExecutablePath(NULL, &needed);
+    if (needed == 0) {
+        *out_err = 6;
+        return false;
+    }
+    char stack_buf[4096];
+    char *tmp = stack_buf;
+    uint32_t tmp_cap = (uint32_t)sizeof(stack_buf);
+    bool heap_tmp = false;
+    if (needed > sizeof(stack_buf)) {
+        tmp = (char *)malloc((size_t)needed);
+        if (tmp == NULL) {
+            *out_err = 6;
+            return false;
+        }
+        tmp_cap = needed;
+        heap_tmp = true;
+    }
+    if (_NSGetExecutablePath(tmp, &tmp_cap) != 0) {
+        if (heap_tmp) free(tmp);
+        *out_err = 6;
+        return false;
+    }
+    size_t len = strlen(tmp);
+    if (len > buf.length) {
+        if (heap_tmp) free(tmp);
+        *out_err = 3;
+        return false;
+    }
+    if (len > 0) memcpy(buf.data, tmp, len);
+    if (heap_tmp) free(tmp);
+    *out_len = (uintptr_t)len;
+    return true;
+#elif defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__DragonFly__)
+    char stack_buf[4096];
+    char *tmp = stack_buf;
+    size_t cap = sizeof(stack_buf);
+    bool heap_tmp = false;
+#if defined(__linux__)
+    const char *link_path = "/proc/self/exe";
+#else
+    const char *link_path = "/proc/curproc/file";
+#endif
+    for (;;) {
+        ssize_t n = readlink(link_path, tmp, cap);
+        if (n < 0) {
+            int saved = errno;
+            if (heap_tmp) free(tmp);
+            *out_err = zeo_posix_io_error(saved);
+            return false;
+        }
+        if ((size_t)n < cap) {
+            if ((uintptr_t)n > buf.length) {
+                if (heap_tmp) free(tmp);
+                *out_err = 3;
+                return false;
+            }
+            if (n > 0) memcpy(buf.data, tmp, (size_t)n);
+            if (heap_tmp) free(tmp);
+            *out_len = (uintptr_t)n;
+            return true;
+        }
+        if (cap >= 65536u) {
+            if (heap_tmp) free(tmp);
+            *out_err = 3;
+            return false;
+        }
+        size_t next_cap = cap * 2u;
+        char *next = (char *)malloc(next_cap);
+        if (next == NULL) {
+            if (heap_tmp) free(tmp);
+            *out_err = 6;
+            return false;
+        }
+        if (heap_tmp) free(tmp);
+        tmp = next;
+        cap = next_cap;
+        heap_tmp = true;
+    }
+#else
+    (void)buf;
+    (void)out_len;
+    *out_err = 6;
+    return false;
+#endif
+}
+
+static inline bool zeo_fs_mmap_read(zeo_slice path, zeo_mapped_file *out, uint32_t *out_err) {
+    char stack_path[1024];
+    bool heap_path = false;
+    const char *cpath = zeo_host_cstr(path, stack_path, sizeof(stack_path), &heap_path);
+    if (cpath == NULL) {
+        *out_err = 3;
+        return false;
+    }
+    int fd;
+    do {
+        fd = open(cpath, O_RDONLY);
+    } while (fd < 0 && errno == EINTR);
+    int saved_err = (fd < 0) ? errno : 0;
+    if (heap_path) free((void *)cpath);
+    if (fd < 0) {
+        *out_err = zeo_posix_io_error(saved_err);
+        return false;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0) {
+        saved_err = errno;
+        close(fd);
+        *out_err = zeo_posix_io_error(saved_err);
+        return false;
+    }
+    if (!S_ISREG(st.st_mode) || st.st_size < 0 || (uint64_t)st.st_size > (uint64_t)SIZE_MAX) {
+        close(fd);
+        *out_err = 3;
+        return false;
+    }
+    if (st.st_size == 0) {
+        close(fd);
+        out->data = &zeo_empty_mmap_byte;
+        out->length = 0;
+        out->unmap_ptr = NULL;
+        return true;
+    }
+    void *mapped = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    saved_err = (mapped == MAP_FAILED) ? errno : 0;
+    close(fd);
+    if (mapped == MAP_FAILED) {
+        *out_err = zeo_posix_io_error(saved_err);
+        return false;
+    }
+    out->data = (const uint8_t *)mapped;
+    out->length = (uintptr_t)st.st_size;
+    out->unmap_ptr = mapped;
+    return true;
+}
+
+static inline void zeo_fs_unmap(zeo_mapped_file mapped) {
+    if (mapped.unmap_ptr != NULL && mapped.length > 0) {
+        munmap(mapped.unmap_ptr, (size_t)mapped.length);
     }
 }
 

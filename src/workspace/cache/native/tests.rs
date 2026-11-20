@@ -86,6 +86,7 @@ fn owns_native_reuse_validation_and_publication_outcomes() {
         cached_digest: None,
         floating: false,
         net: false,
+        dl: false,
     };
     let units = [unit];
     let profile = Profile::named("iteration").unwrap();

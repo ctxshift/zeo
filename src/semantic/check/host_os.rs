@@ -33,6 +33,15 @@ impl Checker<'_> {
             ("fs", "stat_size") => (Op::FsStatSize, 1),
             ("fs", "read_dir") => (Op::FsReadDir, 2),
             ("fs", "close") => (Op::FsClose, 1),
+            ("fs", "mmap_read") => (Op::FsMmapRead, 1),
+            ("fs", "mapped_slice") => (Op::FsMappedSlice, 1),
+            ("fs", "mapped_len") => (Op::FsMappedLen, 1),
+            ("fs", "unmap") => (Op::FsUnmap, 1),
+            ("os", "cpu_count") => (Op::OsCpuCount, 0),
+            ("os", "current_exe") => (Op::OsCurrentExe, 1),
+            ("os", "dlopen") => (Op::OsDlopen, 1),
+            ("os", "dlsym") => (Op::OsDlsym, 2),
+            ("os", "dlclose") => (Op::OsDlclose, 1),
             ("os", "random_bytes") => (Op::OsRandomBytes, 1),
             ("time", "monotonic_ns") => (Op::TimeMonotonicNs, 0),
             ("time", "sleep_ms") => (Op::TimeSleepMs, 1),
@@ -66,9 +75,23 @@ impl Checker<'_> {
         let text_ty = self.types.memory(crate::memory::Kind::Text);
         let slice_ty = self.types.memory(crate::memory::Kind::Slice);
         let slice_mut_ty = self.types.memory(crate::memory::Kind::SliceMut);
+        let raw_ptr_ty = self.types.memory(crate::memory::Kind::RawPointer);
+        let require_host_ref =
+            |checker: &Self, ty: Type, expected: Kind, want_mut: bool, msg: &str, offset: usize| {
+                if !checker
+                    .types
+                    .reference_parts(ty)
+                    .is_some_and(|(inner, mutable)| {
+                        mutable == want_mut && checker.types.host_os_kind(inner) == Some(expected)
+                    })
+                {
+                    return Err(Diagnostic::new(offset, msg));
+                }
+                Ok(())
+            };
 
         match op {
-            Op::EnvArgCount => Ok(Expression {
+            Op::EnvArgCount | Op::OsCpuCount => Ok(Expression {
                 ty: usize_ty,
                 kind: ExpressionKind::HostOs(op, vec![]),
             }),
@@ -101,7 +124,7 @@ impl Checker<'_> {
                     kind: ExpressionKind::HostOs(op, vec![data]),
                 })
             }
-            Op::IoStdinRead => {
+            Op::IoStdinRead | Op::OsCurrentExe => {
                 let buf = self.expression_with(&args[0], Some(slice_mut_ty))?;
                 self.require(buf.ty, slice_mut_ty, args[0].span())?;
                 let err_ty = self.types.io_error();
@@ -120,20 +143,64 @@ impl Checker<'_> {
                     kind: ExpressionKind::HostOs(op, vec![path]),
                 })
             }
+            Op::FsMmapRead => {
+                let path = self.expression_with(&args[0], Some(text_ty))?;
+                self.require(path.ty, text_ty, args[0].span())?;
+                let mapped_ty = self.types.host_os(Kind::MappedFile);
+                let err_ty = self.types.io_error();
+                Ok(Expression {
+                    ty: self.types.result(mapped_ty, err_ty, token)?,
+                    kind: ExpressionKind::HostOs(op, vec![path]),
+                })
+            }
+            Op::FsMappedSlice => {
+                let mapped = self.expression(&args[0])?;
+                require_host_ref(
+                    self,
+                    mapped.ty,
+                    Kind::MappedFile,
+                    false,
+                    "std.fs.mapped_slice requires a shared reference to a MappedFile",
+                    args[0].span().start,
+                )?;
+                let mut src = self
+                    .reference_origin(&mapped)
+                    .unwrap_or_else(|| self.new_loan(Vec::new(), false, Default::default()));
+                for origin in &mut src.origins {
+                    origin.opaque = true;
+                }
+                let loan = self.combine_loans(vec![src], false);
+                let expr = Expression {
+                    ty: slice_ty,
+                    kind: ExpressionKind::HostOs(op, vec![mapped]),
+                };
+                Ok(self.attach_loan(expr, loan))
+            }
+            Op::FsMappedLen => {
+                let mapped = self.expression(&args[0])?;
+                require_host_ref(
+                    self,
+                    mapped.ty,
+                    Kind::MappedFile,
+                    false,
+                    "std.fs.mapped_len requires a shared reference to a MappedFile",
+                    args[0].span().start,
+                )?;
+                Ok(Expression {
+                    ty: usize_ty,
+                    kind: ExpressionKind::HostOs(op, vec![mapped]),
+                })
+            }
             Op::FsRead => {
                 let file = self.expression(&args[0])?;
-                if !self
-                    .types
-                    .reference_parts(file.ty)
-                    .is_some_and(|(inner, mutable)| {
-                        mutable && self.types.host_os_kind(inner) == Some(Kind::File)
-                    })
-                {
-                    return Err(Diagnostic::new(
-                        args[0].span().start,
-                        "std.fs.read requires a mutable reference to a File",
-                    ));
-                }
+                require_host_ref(
+                    self,
+                    file.ty,
+                    Kind::File,
+                    true,
+                    "std.fs.read requires a mutable reference to a File",
+                    args[0].span().start,
+                )?;
                 let buf = self.expression_with(&args[1], Some(slice_mut_ty))?;
                 self.require(buf.ty, slice_mut_ty, args[1].span())?;
                 let err_ty = self.types.io_error();
@@ -144,18 +211,14 @@ impl Checker<'_> {
             }
             Op::FsWrite => {
                 let file = self.expression(&args[0])?;
-                if !self
-                    .types
-                    .reference_parts(file.ty)
-                    .is_some_and(|(inner, mutable)| {
-                        mutable && self.types.host_os_kind(inner) == Some(Kind::File)
-                    })
-                {
-                    return Err(Diagnostic::new(
-                        args[0].span().start,
-                        "std.fs.write requires a mutable reference to a File",
-                    ));
-                }
+                require_host_ref(
+                    self,
+                    file.ty,
+                    Kind::File,
+                    true,
+                    "std.fs.write requires a mutable reference to a File",
+                    args[0].span().start,
+                )?;
                 let data = self.expression_with(&args[1], Some(slice_ty))?;
                 self.require(data.ty, slice_ty, args[1].span())?;
                 let err_ty = self.types.io_error();
@@ -166,18 +229,14 @@ impl Checker<'_> {
             }
             Op::FsSize => {
                 let file = self.expression(&args[0])?;
-                if !self
-                    .types
-                    .reference_parts(file.ty)
-                    .is_some_and(|(inner, mutable)| {
-                        !mutable && self.types.host_os_kind(inner) == Some(Kind::File)
-                    })
-                {
-                    return Err(Diagnostic::new(
-                        args[0].span().start,
-                        "std.fs.size requires a shared reference to a File",
-                    ));
-                }
+                require_host_ref(
+                    self,
+                    file.ty,
+                    Kind::File,
+                    false,
+                    "std.fs.size requires a shared reference to a File",
+                    args[0].span().start,
+                )?;
                 let err_ty = self.types.io_error();
                 Ok(Expression {
                     ty: self.types.result(u64_ty, err_ty, token)?,
@@ -221,10 +280,55 @@ impl Checker<'_> {
                     kind: ExpressionKind::HostOs(op, vec![buf]),
                 })
             }
-            Op::FsClose => {
-                let file_ty = self.types.host_os(Kind::File);
-                let target = self.expression_with(&args[0], Some(file_ty))?;
-                self.require(target.ty, file_ty, args[0].span())?;
+            Op::OsDlopen => {
+                if self.unsafe_depth == 0 {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        "std.os.dlopen requires an unsafe block",
+                    ));
+                }
+                let path = self.expression_with(&args[0], Some(text_ty))?;
+                self.require(path.ty, text_ty, args[0].span())?;
+                let lib_ty = self.types.host_os(Kind::DynLib);
+                let err_ty = self.types.io_error();
+                Ok(Expression {
+                    ty: self.types.result(lib_ty, err_ty, token)?,
+                    kind: ExpressionKind::HostOs(op, vec![path]),
+                })
+            }
+            Op::OsDlsym => {
+                if self.unsafe_depth == 0 {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        "std.os.dlsym requires an unsafe block",
+                    ));
+                }
+                let lib = self.expression(&args[0])?;
+                require_host_ref(
+                    self,
+                    lib.ty,
+                    Kind::DynLib,
+                    false,
+                    "std.os.dlsym requires a shared reference to a DynLib",
+                    args[0].span().start,
+                )?;
+                let symbol = self.expression_with(&args[1], Some(text_ty))?;
+                self.require(symbol.ty, text_ty, args[1].span())?;
+                Ok(Expression {
+                    ty: self.types.optional(raw_ptr_ty, token)?,
+                    kind: ExpressionKind::HostOs(op, vec![lib, symbol]),
+                })
+            }
+            Op::FsClose | Op::FsUnmap | Op::OsDlclose => {
+                let kind = match op {
+                    Op::FsClose => Kind::File,
+                    Op::FsUnmap => Kind::MappedFile,
+                    Op::OsDlclose => Kind::DynLib,
+                    _ => unreachable!(),
+                };
+                let target_ty = self.types.host_os(kind);
+                let target = self.expression_with(&args[0], Some(target_ty))?;
+                self.require(target.ty, target_ty, args[0].span())?;
                 Ok(Expression {
                     ty: Type::Void,
                     kind: ExpressionKind::HostOs(op, vec![target]),

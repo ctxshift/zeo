@@ -228,7 +228,13 @@ impl Emitter<'_> {
                 self.line(&format!("zeo_free_exec({first});"));
                 String::new()
             }
-            Op::RawToCallback => self.temporary(ty, &format!("(({})(void *){first})", c_type(ty))),
+            Op::RawToCallback => {
+                let result = self.storage(ty);
+                self.line(&format!(
+                    "{{ void *zeo_raw_cb = (void *){first}; _Static_assert(sizeof(zeo_raw_cb) == sizeof({result}), \"callback and raw pointer sizes must match\"); memcpy(&{result}, &zeo_raw_cb, sizeof({result})); }}"
+                ));
+                result
+            }
         }
     }
 }

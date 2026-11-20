@@ -219,6 +219,15 @@ fn nonblocking_would_block_and_error_variants() {
                                 }
                             }
 
+                            match std.poll.poll_fd(
+                                std.net.listener_fd(&listener),
+                                std.poll.POLLIN,
+                                1000,
+                            ) {
+                                Result.Ok(_) => {}
+                                Result.Err(_) => { return 12; }
+                            }
+
                             match std.net.accept(&listener) {
                                 Result.Ok(server) => {
                                     std.net.close_stream(move server);
@@ -350,4 +359,122 @@ fn wasm_target_rejects_net_and_poll() {
             "wasm32-freestanding unexpectedly accepted: {source}"
         );
     }
+}
+
+#[test]
+fn tcp_nonblocking_connect_options_shutdown_and_addr4() {
+    Workspace::new("zeo-net-ext").run_program(
+        r#"
+        fn main() -> i32 {
+            var listener = match std.net.bind("127.0.0.1", 0) {
+                Result.Ok(l) => move l,
+                Result.Err(_) => return 1,
+            };
+            defer std.net.close_listener(move listener);
+
+            const lport = std.net.listener_port(&listener);
+            if lport == 0 { return 2; }
+
+            match std.net.listener_addr4(&listener) {
+                Result.Ok(addr) => {
+                    if addr.0 != 2130706433 { return 3; }
+                    if addr.1 != lport { return 4; }
+                }
+                Result.Err(_) => return 5,
+            }
+
+            var client = match std.net.connect_nonblocking("127.0.0.1", lport) {
+                Result.Ok(c) => move c,
+                Result.Err(_) => return 6,
+            };
+            defer std.net.close_stream(move client);
+
+            const cfd = std.net.stream_fd(&client);
+            match std.poll.poll_fd(cfd, std.poll.POLLOUT, 2000) {
+                Result.Ok(rev) => {
+                    if (rev & std.poll.POLLOUT) == 0 { return 7; }
+                }
+                Result.Err(_) => return 8,
+            }
+            match std.net.stream_error(&client) {
+                Result.Ok(so_err) => {
+                    if so_err != 0 { return 9; }
+                }
+                Result.Err(_) => return 10,
+            }
+
+            var server = match std.net.accept(&listener) {
+                Result.Ok(s) => move s,
+                Result.Err(_) => return 11,
+            };
+            defer std.net.close_stream(move server);
+
+            match std.net.stream_set_nodelay(&client, true) {
+                Result.Ok => {}
+                Result.Err(_) => return 12,
+            }
+            match std.net.stream_set_keepalive(&client, true) {
+                Result.Ok => {}
+                Result.Err(_) => return 13,
+            }
+            match std.net.stream_set_send_buffer(&client, 65536) {
+                Result.Ok => {}
+                Result.Err(_) => return 14,
+            }
+            match std.net.stream_set_recv_buffer(&client, 65536) {
+                Result.Ok => {}
+                Result.Err(_) => return 15,
+            }
+
+            const cl = match std.net.stream_local_addr4(&client) {
+                Result.Ok(a) => a,
+                Result.Err(_) => return 16,
+            };
+            const cp = match std.net.stream_peer_addr4(&client) {
+                Result.Ok(a) => a,
+                Result.Err(_) => return 17,
+            };
+            const sl = match std.net.stream_local_addr4(&server) {
+                Result.Ok(a) => a,
+                Result.Err(_) => return 18,
+            };
+            const sp = match std.net.stream_peer_addr4(&server) {
+                Result.Ok(a) => a,
+                Result.Err(_) => return 19,
+            };
+            if cl.0 != 2130706433 || cp.0 != 2130706433 || sl.0 != 2130706433 || sp.0 != 2130706433 {
+                return 20;
+            }
+            if cp.1 != lport || sl.1 != lport { return 21; }
+            if cl.1 == 0 || cl.1 != sp.1 { return 22; }
+
+            match std.net.stream_shutdown(&client, 99) {
+                Result.Ok => return 23,
+                Result.Err(err) => match err {
+                    NetError.InvalidAddress => {}
+                    _ => return 24,
+                },
+            }
+
+            match std.net.stream_shutdown(&client, 1) {
+                Result.Ok => {}
+                Result.Err(_) => return 25,
+            }
+
+            var buf_storage: [u8; 32] = [0; 32];
+            var alloc = std.mem.fixed(&mut buf_storage);
+            defer std.mem.end(move alloc);
+            var rx = std.mem.allocate_or_panic(&mut alloc, 16, 0);
+            defer std.mem.release(move rx);
+            match std.net.read(&mut server, std.mem.slice_mut(&mut rx)) {
+                Result.Ok(n) => {
+                    if n != 0 { return 26; }
+                }
+                Result.Err(_) => return 27,
+            }
+
+            return 42;
+        }
+        "#,
+    );
 }

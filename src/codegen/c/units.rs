@@ -8,6 +8,7 @@ pub struct Unit {
     pub cached_digest: Option<String>,
     pub floating: bool,
     pub net: bool,
+    pub dl: bool,
 }
 
 impl Unit {
@@ -26,6 +27,7 @@ pub(super) struct Features {
     pub(super) sync: bool,
     pub(super) thread_entries: Vec<(usize, Type, Type)>,
     pub(super) host_os: bool,
+    pub(super) dl: bool,
     pub(super) net: bool,
     pub(super) frames: std::collections::BTreeSet<usize>,
     pub(super) tables: Vec<dynamic::Table>,
@@ -90,8 +92,9 @@ impl Features {
                         }
                     }
                 }
-                crate::aggregate::Shape::HostOs(_) => {
+                crate::aggregate::Shape::HostOs(kind) => {
                     self.host_os = true;
+                    self.dl |= *kind == crate::host_os::Kind::DynLib;
                     self.memory = true;
                     self.indices = true;
                     vec![]
@@ -341,7 +344,7 @@ pub fn emit(
             && unit_input(&saved.frames).as_deref() == Some(saved.input.as_str())
         {
             crate::metrics::count("c_units_reused", 1);
-            return Ok(Unit { threads: saved.threads, identity, specialization, code: String::new(), cached_digest: Some(saved.digest), floating: saved.floating, net: saved.net });
+            return Ok(Unit { threads: saved.threads, identity, specialization, code: String::new(), cached_digest: Some(saved.digest), floating: saved.floating, net: saved.net, dl: saved.dl });
         }
         let mut needed = std::collections::BTreeSet::new();
         let mut features = Features::default();
@@ -392,6 +395,7 @@ pub fn emit(
         if features.sync { emitter.output.push_str(include_str!("../runtime/sync.c")); }
         if features.threads { emitter.output.push_str(include_str!("../runtime/cpu.c")); }
         if features.host_os { emitter.output.push_str(include_str!("../runtime/host_os.c")); }
+        if features.dl { emitter.output.push_str(include_str!("../runtime/dl.c")); }
         if features.heap { emitter.output.push_str(include_str!("../runtime/heap.c")); }
         if features.map { emitter.output.push_str(include_str!("../runtime/map.c")); }
         if features.buffer_ops { emitter.output.push_str(include_str!("../runtime/buffer.c")); }
@@ -464,10 +468,11 @@ pub fn emit(
                     threads: unit_threads,
                     floating: features.floating,
                     net: features.net,
+                    dl: features.dl,
                 },
             )?;
         }
-        Ok(Unit { threads: unit_threads, identity, specialization, code: emitter.output, cached_digest: None, floating: features.floating, net: features.net })
+        Ok(Unit { threads: unit_threads, identity, specialization, code: emitter.output, cached_digest: None, floating: features.floating, net: features.net, dl: features.dl })
     }).collect()
 }
 
@@ -697,8 +702,14 @@ fn collect_expression(
                 collect_expression(arg, calls, features);
             }
         }
-        E::HostOs(_, args) => {
+        E::HostOs(op, args) => {
             features.host_os = true;
+            features.dl |= matches!(
+                op,
+                crate::host_os::Operation::OsDlopen
+                    | crate::host_os::Operation::OsDlsym
+                    | crate::host_os::Operation::OsDlclose
+            );
             features.memory = true;
             features.indices = true;
             for arg in args {

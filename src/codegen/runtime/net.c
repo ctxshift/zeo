@@ -64,6 +64,7 @@ typedef SOCKET zeo_raw_socket;
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -306,6 +307,56 @@ static inline bool zeo_net_connect(
     return false;
 }
 
+static inline bool zeo_net_connect_nonblocking(
+    zeo_slice host,
+    uint16_t port,
+    zeo_tcp_stream *out,
+    uint32_t *err_out
+) {
+    if (!zeo_net_ensure_init(err_out)) return false;
+    struct addrinfo *res = NULL;
+    if (!zeo_net_resolve(host, port, false, &res, err_out)) return false;
+
+    uint32_t last_err = 4;
+    for (struct addrinfo *it = res; it != NULL; it = it->ai_next) {
+        zeo_raw_socket s = socket(it->ai_family, it->ai_socktype, it->ai_protocol);
+        if (s == ZEO_INVALID_SOCKET) {
+            last_err = zeo_net_last_error();
+            continue;
+        }
+        if (!zeo_net_set_nonblocking_raw(s, true, &last_err)) {
+            zeo_close_raw_socket(s);
+            continue;
+        }
+        if (connect(s, it->ai_addr, (int)it->ai_addrlen) == 0) {
+            out->fd = s;
+            freeaddrinfo(res);
+            return true;
+        }
+#if defined(_WIN32)
+        int code = WSAGetLastError();
+        if (code == WSAEWOULDBLOCK || code == WSAEINPROGRESS || code == WSAEALREADY || code == WSAEISCONN) {
+            out->fd = s;
+            freeaddrinfo(res);
+            return true;
+        }
+        last_err = zeo_net_map_wsa_error(code);
+#else
+        int code = errno;
+        if (code == EINPROGRESS || code == EWOULDBLOCK || code == EALREADY || code == EISCONN || code == EINTR) {
+            out->fd = s;
+            freeaddrinfo(res);
+            return true;
+        }
+        last_err = zeo_net_map_errno(code);
+#endif
+        zeo_close_raw_socket(s);
+    }
+    freeaddrinfo(res);
+    *err_out = last_err;
+    return false;
+}
+
 static inline bool zeo_net_read(
     zeo_tcp_stream *stream,
     zeo_slice_mut buf,
@@ -366,6 +417,178 @@ static inline bool zeo_net_stream_set_nonblocking(
     uint32_t *err_out
 ) {
     return zeo_net_set_nonblocking_raw(stream->fd, nonblocking, err_out);
+}
+
+static inline bool zeo_net_set_int_sockopt(
+    zeo_raw_socket fd,
+    int level,
+    int optname,
+    int val,
+    uint32_t *err_out
+) {
+#if defined(_WIN32)
+    if (setsockopt(fd, level, optname, (const char *)&val, (int)sizeof(val)) != 0) {
+        *err_out = zeo_net_last_error();
+        return false;
+    }
+#else
+    if (setsockopt(fd, level, optname, &val, (socklen_t)sizeof(val)) != 0) {
+        *err_out = zeo_net_last_error();
+        return false;
+    }
+#endif
+    return true;
+}
+
+static inline bool zeo_net_stream_set_nodelay(
+    const zeo_tcp_stream *stream,
+    bool enabled,
+    uint32_t *err_out
+) {
+    return zeo_net_set_int_sockopt(stream->fd, IPPROTO_TCP, TCP_NODELAY, enabled ? 1 : 0, err_out);
+}
+
+static inline bool zeo_net_stream_set_keepalive(
+    const zeo_tcp_stream *stream,
+    bool enabled,
+    uint32_t *err_out
+) {
+    return zeo_net_set_int_sockopt(stream->fd, SOL_SOCKET, SO_KEEPALIVE, enabled ? 1 : 0, err_out);
+}
+
+static inline bool zeo_net_stream_set_send_buffer(
+    const zeo_tcp_stream *stream,
+    uintptr_t size,
+    uint32_t *err_out
+) {
+    if (size == 0 || size > (uintptr_t)INT_MAX) {
+        *err_out = 3;
+        return false;
+    }
+    return zeo_net_set_int_sockopt(stream->fd, SOL_SOCKET, SO_SNDBUF, (int)size, err_out);
+}
+
+static inline bool zeo_net_stream_set_recv_buffer(
+    const zeo_tcp_stream *stream,
+    uintptr_t size,
+    uint32_t *err_out
+) {
+    if (size == 0 || size > (uintptr_t)INT_MAX) {
+        *err_out = 3;
+        return false;
+    }
+    return zeo_net_set_int_sockopt(stream->fd, SOL_SOCKET, SO_RCVBUF, (int)size, err_out);
+}
+
+static inline bool zeo_net_stream_error(
+    const zeo_tcp_stream *stream,
+    int32_t *out_err,
+    uint32_t *err_out
+) {
+    int optval = 0;
+#if defined(_WIN32)
+    int optlen = (int)sizeof(optval);
+    if (getsockopt(stream->fd, SOL_SOCKET, SO_ERROR, (char *)&optval, &optlen) != 0) {
+        *err_out = zeo_net_last_error();
+        return false;
+    }
+#else
+    socklen_t optlen = (socklen_t)sizeof(optval);
+    if (getsockopt(stream->fd, SOL_SOCKET, SO_ERROR, &optval, &optlen) != 0) {
+        *err_out = zeo_net_last_error();
+        return false;
+    }
+#endif
+    *out_err = (int32_t)optval;
+    return true;
+}
+
+static inline bool zeo_net_stream_shutdown(
+    const zeo_tcp_stream *stream,
+    int32_t how,
+    uint32_t *err_out
+) {
+    int sys_how;
+#if defined(_WIN32)
+    if (how == 0) sys_how = SD_RECEIVE;
+    else if (how == 1) sys_how = SD_SEND;
+    else if (how == 2) sys_how = SD_BOTH;
+    else {
+        *err_out = 3;
+        return false;
+    }
+#else
+    if (how == 0) sys_how = SHUT_RD;
+    else if (how == 1) sys_how = SHUT_WR;
+    else if (how == 2) sys_how = SHUT_RDWR;
+    else {
+        *err_out = 3;
+        return false;
+    }
+#endif
+    if (shutdown(stream->fd, sys_how) != 0) {
+        *err_out = zeo_net_last_error();
+        return false;
+    }
+    return true;
+}
+
+static inline bool zeo_net_socket_addr4(
+    zeo_raw_socket fd,
+    bool peer,
+    uint32_t *out_ip,
+    uint16_t *out_port,
+    uint32_t *err_out
+) {
+    struct sockaddr_storage addr;
+    memset(&addr, 0, sizeof(addr));
+#if defined(_WIN32)
+    int len = (int)sizeof(addr);
+#else
+    socklen_t len = (socklen_t)sizeof(addr);
+#endif
+    int rc = peer
+        ? getpeername(fd, (struct sockaddr *)&addr, &len)
+        : getsockname(fd, (struct sockaddr *)&addr, &len);
+    if (rc != 0) {
+        *err_out = zeo_net_last_error();
+        return false;
+    }
+    if (addr.ss_family != AF_INET) {
+        *err_out = 3;
+        return false;
+    }
+    const struct sockaddr_in *in4 = (const struct sockaddr_in *)&addr;
+    *out_ip = (uint32_t)ntohl(in4->sin_addr.s_addr);
+    *out_port = (uint16_t)ntohs(in4->sin_port);
+    return true;
+}
+
+static inline bool zeo_net_stream_local_addr4(
+    const zeo_tcp_stream *stream,
+    uint32_t *out_ip,
+    uint16_t *out_port,
+    uint32_t *err_out
+) {
+    return zeo_net_socket_addr4(stream->fd, false, out_ip, out_port, err_out);
+}
+
+static inline bool zeo_net_stream_peer_addr4(
+    const zeo_tcp_stream *stream,
+    uint32_t *out_ip,
+    uint16_t *out_port,
+    uint32_t *err_out
+) {
+    return zeo_net_socket_addr4(stream->fd, true, out_ip, out_port, err_out);
+}
+
+static inline bool zeo_net_listener_addr4(
+    const zeo_tcp_listener *listener,
+    uint32_t *out_ip,
+    uint16_t *out_port,
+    uint32_t *err_out
+) {
+    return zeo_net_socket_addr4(listener->fd, false, out_ip, out_port, err_out);
 }
 
 static inline uintptr_t zeo_net_stream_fd(const zeo_tcp_stream *stream) {

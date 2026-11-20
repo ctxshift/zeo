@@ -49,6 +49,14 @@ impl Emitter<'_> {
                 ));
                 result
             }
+            Op::ConnectNonblocking => {
+                let result = self.temporary(ty, "{0}");
+                self.line(&format!(
+                    "if (zeo_net_connect_nonblocking({}, {}, &{result}.payload.v0.f0, &{result}.payload.v1.f0.tag)) {{ {result}.tag = 0; }} else {{ {result}.tag = 1; }}",
+                    values[0], values[1]
+                ));
+                result
+            }
             Op::Read => {
                 let result = self.temporary(ty, "{0}");
                 self.line(&format!(
@@ -70,6 +78,48 @@ impl Emitter<'_> {
                 self.line(&format!(
                     "if (zeo_net_stream_set_nonblocking({}, {}, &{result}.payload.v1.f0.tag)) {{ {result}.tag = 0; {result}.payload.zeo_empty = 0; }} else {{ {result}.tag = 1; }}",
                     values[0], values[1]
+                ));
+                result
+            }
+            Op::StreamSetNodelay
+            | Op::StreamSetKeepalive
+            | Op::StreamSetSendBuffer
+            | Op::StreamSetRecvBuffer
+            | Op::StreamShutdown => {
+                let helper = match op {
+                    Op::StreamSetNodelay => "zeo_net_stream_set_nodelay",
+                    Op::StreamSetKeepalive => "zeo_net_stream_set_keepalive",
+                    Op::StreamSetSendBuffer => "zeo_net_stream_set_send_buffer",
+                    Op::StreamSetRecvBuffer => "zeo_net_stream_set_recv_buffer",
+                    Op::StreamShutdown => "zeo_net_stream_shutdown",
+                    _ => unreachable!(),
+                };
+                let result = self.temporary(ty, "{0}");
+                self.line(&format!(
+                    "if ({helper}({}, {}, &{result}.payload.v1.f0.tag)) {{ {result}.tag = 0; {result}.payload.zeo_empty = 0; }} else {{ {result}.tag = 1; }}",
+                    values[0], values[1]
+                ));
+                result
+            }
+            Op::StreamError => {
+                let result = self.temporary(ty, "{0}");
+                self.line(&format!(
+                    "if (zeo_net_stream_error({}, &{result}.payload.v0.f0, &{result}.payload.v1.f0.tag)) {{ {result}.tag = 0; }} else {{ {result}.tag = 1; }}",
+                    values[0]
+                ));
+                result
+            }
+            Op::StreamLocalAddr4 | Op::StreamPeerAddr4 | Op::ListenerAddr4 => {
+                let helper = match op {
+                    Op::StreamLocalAddr4 => "zeo_net_stream_local_addr4",
+                    Op::StreamPeerAddr4 => "zeo_net_stream_peer_addr4",
+                    Op::ListenerAddr4 => "zeo_net_listener_addr4",
+                    _ => unreachable!(),
+                };
+                let result = self.temporary(ty, "{0}");
+                self.line(&format!(
+                    "if ({helper}({}, &{result}.payload.v0.f0.f0, &{result}.payload.v0.f0.f1, &{result}.payload.v1.f0.tag)) {{ {result}.tag = 0; }} else {{ {result}.tag = 1; }}",
+                    values[0]
                 ));
                 result
             }
