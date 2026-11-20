@@ -39,6 +39,10 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Applies target platform defaults and checks explicit CLI overrides.
+    ///
+    /// # Errors
+    /// Returns an error if pointer-width or atomics flags conflict with `platform`.
     pub fn apply_platform(
         &mut self,
         platform: crate::config::Platform,
@@ -96,6 +100,10 @@ impl Settings {
         self.validate()
     }
 
+    /// Updates target-specific comptime settings from a manifest target.
+    ///
+    /// # Errors
+    /// Returns an error if a single-threaded target is combined with shared atomics or invalid flags.
     pub fn select_target(
         &mut self,
         target: &crate::config::Target,
@@ -120,9 +128,15 @@ impl Settings {
         )
     }
 
+    #[must_use]
     pub fn cancelled(&self) -> bool {
         self.cancellation.load(std::sync::atomic::Ordering::Relaxed)
     }
+
+    /// Validates configured pointer width, threading mode, and input sizes.
+    ///
+    /// # Errors
+    /// Returns an error if any setting violates Zeo's comptime target limits.
     pub fn validate(&self) -> Result<(), String> {
         if !matches!(self.pointer_bits, 16 | 32 | 64) {
             return Err("target pointer bits must be 16, 32 or 64".into());
@@ -135,6 +149,11 @@ impl Settings {
         }
         Ok(())
     }
+
+    /// Applies one `--target-*` or `--comptime-*` CLI flag.
+    ///
+    /// # Errors
+    /// Returns an error if `value` is not valid UTF-8, exceeds limits, or fails parsing.
     pub fn option(&mut self, name: &str, value: &std::ffi::OsStr) -> Result<(), String> {
         let value = value.to_str().ok_or("comptime options must be UTF-8")?;
         if name == "--target-atomics" {

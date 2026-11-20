@@ -34,19 +34,23 @@ fn document_key(path: &Path) -> std::io::Result<PathBuf> {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Document {
     pub text: String,
     pub version: Option<i32>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Overlays {
     documents: BTreeMap<PathBuf, Document>,
     aliases: BTreeMap<PathBuf, PathBuf>,
 }
 
 impl Overlays {
+    /// Stores an in-memory overlay document for `path` at `version`.
+    ///
+    /// # Errors
+    /// Returns an error if lexical key normalization or filesystem canonicalization fails.
     pub fn set(
         &mut self,
         path: &Path,
@@ -69,6 +73,11 @@ impl Overlays {
         );
         Ok(())
     }
+
+    /// Removes any in-memory overlay for `path`.
+    ///
+    /// # Errors
+    /// Returns an error if lexical key normalization or filesystem canonicalization fails.
     pub fn remove(&mut self, path: &Path) -> std::io::Result<()> {
         let alias = lexical_key(path)?;
         let key = self
@@ -146,7 +155,7 @@ impl SourceProvider for Capture<'_> {
     }
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Session {
     pub settings: Settings,
     pub target: Option<String>,
@@ -162,6 +171,18 @@ pub struct Snapshot {
     aliases: BTreeMap<PathBuf, PathBuf>,
 }
 
+impl std::fmt::Debug for Snapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Snapshot")
+            .field("has_project", &self.project.is_some())
+            .field("module_only", &self.module_only)
+            .field("diagnostics", &self.diagnostics)
+            .field("documents", &self.documents.len())
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct Declaration {
     pub path: PathBuf,
     pub name: String,
@@ -172,6 +193,7 @@ pub struct Declaration {
     pub signature: Option<Signature>,
 }
 
+#[derive(Clone, Debug)]
 pub struct Signature {
     pub parameters: Vec<String>,
     pub result: String,
@@ -195,6 +217,17 @@ pub struct Analysis {
     program: Option<check::Program>,
     documents: BTreeMap<PathBuf, Document>,
     aliases: BTreeMap<PathBuf, PathBuf>,
+}
+
+impl std::fmt::Debug for Analysis {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Analysis")
+            .field("diagnostics", &self.diagnostics)
+            .field("declarations", &self.declarations)
+            .field("complete", &self.program.is_some())
+            .field("documents", &self.documents.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Session {
@@ -256,6 +289,7 @@ impl Session {
         }
     }
 
+    #[must_use]
     pub fn capture(&self, input: &Path, overlays: &Overlays) -> Snapshot {
         let provider = Capture {
             overlays,
@@ -277,6 +311,7 @@ impl Session {
 }
 
 impl Snapshot {
+    #[must_use]
     pub fn contains_document(&self, path: &Path) -> bool {
         lexical_key(path)
             .ok()
@@ -284,9 +319,12 @@ impl Snapshot {
             .is_some_and(|key| self.documents.contains_key(key))
     }
 
+    #[must_use]
     pub fn analyze(self) -> Analysis {
         self.analyze_at(None)
     }
+
+    #[must_use]
     pub fn complete(self, path: &Path, byte_offset: usize) -> Analysis {
         let key = lexical_key(path)
             .ok()
@@ -705,6 +743,7 @@ impl Analysis {
     pub fn completions(&self) -> impl Iterator<Item = &Completion> {
         self.index.completions.values()
     }
+    #[must_use]
     pub fn is_editable(&self, path: &Path) -> bool {
         self.document(path).is_some_and(|document| {
             self.writable.iter().any(|candidate| {
@@ -718,16 +757,20 @@ impl Analysis {
             .iter()
             .map(|(path, document)| (path.as_path(), document))
     }
+    #[must_use]
     pub fn symbols(&self) -> &[Symbol] {
         &self.index.symbols
     }
+    #[must_use]
     pub fn references(&self) -> &[Reference] {
         &self.index.references
     }
+    #[must_use]
     pub fn symbol_at(&self, path: &Path, offset: usize) -> Option<&Symbol> {
         let symbols = self.symbols_at(path, offset);
         (symbols.len() == 1).then(|| symbols[0])
     }
+    #[must_use]
     pub fn symbols_at(&self, path: &Path, offset: usize) -> Vec<&Symbol> {
         let Some(document) = self.document(path) else {
             return Vec::new();
@@ -760,9 +803,11 @@ impl Analysis {
             .filter(|symbol| matches(&symbol.location))
             .collect()
     }
+    #[must_use]
     pub fn is_complete(&self) -> bool {
         self.program.is_some()
     }
+    #[must_use]
     pub fn document(&self, path: &Path) -> Option<&Document> {
         let key = self.aliases.get(&lexical_key(path).ok()?)?;
         self.documents.get(key)

@@ -582,7 +582,10 @@ impl Emitter<'_> {
         true
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "threaded-dispatch lowering consumes all unpacked match-loop fields"
+    )]
     fn try_threaded_dispatch_while_inner(
         &mut self,
         id: usize,

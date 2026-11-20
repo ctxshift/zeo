@@ -9,6 +9,18 @@ fn octal_escape(bytes: &[u8]) -> String {
     encoded
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PlaceAccess {
+    Read,
+    Write,
+}
+
+impl PlaceAccess {
+    fn from_mutable(mutable: bool) -> Self {
+        if mutable { Self::Write } else { Self::Read }
+    }
+}
+
 impl Emitter<'_> {
     pub(super) fn expression(&mut self, expression: &Expression) -> String {
         match &expression.kind {
@@ -278,13 +290,15 @@ impl Emitter<'_> {
                 result
             }
             E::Field(_, _) | E::Index(_, _, _) | E::SliceIndex(_, _) | E::RawPtrIndex(_, _) => {
-                self.place(expression, false)
+                self.place(expression, PlaceAccess::Read)
             }
             E::Memory(op, arguments) => self.memory(*op, arguments, expression.ty),
             E::Borrow(place) => {
                 let place = self.place(
                     place,
-                    self.program.types.reference_parts(expression.ty).unwrap().1,
+                    PlaceAccess::from_mutable(
+                        self.program.types.reference_parts(expression.ty).unwrap().1,
+                    ),
                 );
                 format!("&({place})")
             }
@@ -707,7 +721,7 @@ impl Emitter<'_> {
             E::Assign(place, value) => {
                 let value = self.expression(value);
                 let value = self.temporary(place.ty, &value);
-                let target = self.place(place, true);
+                let target = self.place(place, PlaceAccess::Write);
                 let target =
                     self.temporary_c(&format!("{} *", c_type(place.ty)), &format!("&({target})"));
                 self.line(&format!("*{target} = {value};"));
@@ -721,7 +735,7 @@ impl Emitter<'_> {
                 };
                 let rhs = self.expression(value);
                 let rhs = self.temporary(right_type, &rhs);
-                let target = self.place(place, true);
+                let target = self.place(place, PlaceAccess::Write);
                 let target_ptr =
                     self.temporary_c(&format!("{} *", c_type(place.ty)), &format!("&({target})"));
                 let current = self.temporary(place.ty, &format!("*{target_ptr}"));
@@ -748,7 +762,7 @@ impl Emitter<'_> {
         }
     }
 
-    pub(super) fn place(&mut self, expression: &Expression, mutable: bool) -> String {
+    pub(super) fn place(&mut self, expression: &Expression, access: PlaceAccess) -> String {
         match &expression.kind {
             E::SliceIndex(base, index) => {
                 let value = self.expression(base);
@@ -781,7 +795,7 @@ impl Emitter<'_> {
                         let inner = self.expression(inner);
                         format!("(*({inner}))")
                     } else {
-                        let base = self.place(base, mutable);
+                        let base = self.place(base, access);
                         format!("({base})")
                     }
                 } else {
@@ -790,15 +804,18 @@ impl Emitter<'_> {
                         let inner = self.expression(inner);
                         format!("({inner})->{member}")
                     } else {
-                        let base = self.place(base, mutable);
+                        let base = self.place(base, access);
                         format!("({base}).{member}")
                     }
                 }
             }
             E::Index(base, index, length) => {
                 let base_type = base.ty;
-                let base = self.place(base, mutable);
-                let qualifier = if mutable { "" } else { "const " };
+                let base = self.place(base, access);
+                let qualifier = match access {
+                    PlaceAccess::Write => "",
+                    PlaceAccess::Read => "const ",
+                };
                 let base = self.temporary_c(
                     &format!("{} {qualifier}*", c_type(base_type)),
                     &format!("&({base})"),

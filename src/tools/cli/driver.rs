@@ -289,11 +289,14 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
         profile.runtime_checks = checks;
     }
     let cache = if args[0] == "build" || manifest.is_some() {
-        Some(cache::Cache::open(
-            &cache_directory,
-            explain,
-            json_diagnostics(),
-        )?)
+        let explain_mode = if !explain {
+            cache::ExplainMode::Off
+        } else if json_diagnostics() {
+            cache::ExplainMode::Stdout
+        } else {
+            cache::ExplainMode::Stderr
+        };
+        Some(cache::Cache::open(&cache_directory, explain_mode)?)
     } else {
         None
     };

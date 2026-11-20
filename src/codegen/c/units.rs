@@ -408,7 +408,7 @@ pub fn emit(
         let shared = project.kind == crate::config::ArtifactKind::SharedLibrary
             || project.settings.platform.is_freestanding_wasm();
         emitter.line(if shared { "#if defined(_WIN32)\n#define ZEO_EXPORT __declspec(dllexport)\n#else\n#define ZEO_EXPORT __attribute__((visibility(\"default\")))\n#endif" } else { "#define ZEO_EXPORT" });
-        for id in needed { if program.statics.iter().any(|value| value.initializer == id) { continue; } emitter.line(&format!("{};", signature(&program.functions[id], separate || cross_unit.contains(&id)))); }
+        for id in needed { if program.statics.iter().any(|value| value.initializer == id) { continue; } emitter.line(&format!("{};", signature(&program.functions[id], types::Linkage::from_separate(separate || cross_unit.contains(&id))))); }
         emitter.statics(&features, &members);
         for &id in &features.frames { emitter.line(&format!("bool {}_poll({}_frame *zeo_frame);", program.functions[id].symbol, program.functions[id].symbol)); }
         if features.threads { for &id in &features.frames { emitter.worker_adapter(id); } }
@@ -426,7 +426,7 @@ pub fn emit(
             let path = std::path::absolute(&source.path).unwrap_or_else(|_| source.path.clone());
             let path = path.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\r', "\\r");
             emitter.mapping = format!("#line {line} \"{path}\"\n");
-            emitter.line(&format!("{} {{", signature(function, separate || cross_unit.contains(&id))));
+            emitter.line(&format!("{} {{", signature(function, types::Linkage::from_separate(separate || cross_unit.contains(&id)))));
             let mut function_features = Features::default();
             collect_statements(&function.body, &mut std::collections::BTreeSet::new(), &mut function_features);
             function_features.observe(function.result);

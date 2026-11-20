@@ -6,6 +6,7 @@ use std::sync::Mutex;
 
 static CLANG_LOCK: Mutex<()> = Mutex::new(());
 
+#[derive(Clone, Debug)]
 pub struct Declaration {
     pub name: String,
     pub zeo_type: String,
@@ -13,6 +14,7 @@ pub struct Declaration {
     pub location: crate::cpp_import::Location,
 }
 
+#[derive(Clone, Debug)]
 pub struct Candidate {
     pub name: String,
     pub macro_constant: bool,
@@ -45,6 +47,10 @@ impl Candidate {
     }
 }
 
+/// Discovers C declarations and integer macro candidates from `header`.
+///
+/// # Errors
+/// Returns an error if `libclang` cannot be initialized or the header fails to parse.
 pub fn candidates(header: &Path, arguments: &[String]) -> Result<Vec<Candidate>, String> {
     let _guard = CLANG_LOCK.lock().map_err(|error| error.to_string())?;
     let clang = Clang::new().map_err(|error| format!("C import requires libclang: {error}"))?;
@@ -102,6 +108,10 @@ pub fn candidates(header: &Path, arguments: &[String]) -> Result<Vec<Candidate>,
     Ok(found.into_values().collect())
 }
 
+/// Resolves a quoted C `header` path relative to `source` and configured include directories.
+///
+/// # Errors
+/// Returns an error if no matching header file exists or path canonicalization fails.
 pub fn resolve_header(
     package_root: &Path,
     source: &Path,
@@ -115,6 +125,10 @@ pub fn resolve_header(
     })
 }
 
+/// Inspects the selected C functions, enums, and macro constants in `header`.
+///
+/// # Errors
+/// Returns an error if `libclang` fails to parse `header` or any selected item is unsupported.
 pub fn inspect(
     header: &Path,
     selections: &[(String, bool)],

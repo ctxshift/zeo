@@ -35,6 +35,7 @@ pub fn cli_main() {
     cli::main();
 }
 
+#[must_use]
 pub fn manifest_parser_id() -> String {
     config::manifest_parser_id()
 }

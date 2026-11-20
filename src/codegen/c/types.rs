@@ -10,7 +10,23 @@ pub(super) fn c_type(ty: Type) -> String {
     }
 }
 
-pub(super) fn signature(function: &Function, separate: bool) -> String {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Linkage {
+    Internal,
+    Separate,
+}
+
+impl Linkage {
+    pub(super) fn from_separate(separate: bool) -> Self {
+        if separate {
+            Self::Separate
+        } else {
+            Self::Internal
+        }
+    }
+}
+
+pub(super) fn signature(function: &Function, linkage: Linkage) -> String {
     let parameters = if function.parameters.is_empty() {
         "void".into()
     } else {
@@ -25,7 +41,7 @@ pub(super) fn signature(function: &Function, separate: bool) -> String {
         "{}{} {}({parameters})",
         if function.boundary == Some(crate::syntax::Boundary::Export) {
             "ZEO_EXPORT "
-        } else if function.private && !separate && function.boundary.is_none() {
+        } else if function.private && linkage == Linkage::Internal && function.boundary.is_none() {
             "static "
         } else {
             ""

@@ -282,6 +282,7 @@ impl Report {
 }
 
 impl Failure {
+    #[must_use]
     pub fn source(diagnostic: Diagnostic, path: &Path, source: &str) -> Self {
         Self {
             diagnostics: vec![diagnostic.locate(path, source)],

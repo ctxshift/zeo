@@ -45,7 +45,10 @@ fn target_triple_flag(platform: config::Platform) -> Result<&'static str, String
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper carries target flags, cache hooks, and directory context"
+)]
 fn compile_c_sources(
     sdk_path: &Path,
     target_flag: &str,

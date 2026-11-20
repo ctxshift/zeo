@@ -4,9 +4,15 @@ mod driver;
 use crate::metrics;
 
 pub(crate) fn main() {
-    metrics::start(std::env::args_os().any(|arg| arg == "--timings"));
+    if std::env::args_os().any(|arg| arg == "--timings") {
+        metrics::enable();
+    }
     let result = driver::run();
-    metrics::finish(result.is_ok());
+    metrics::finish(if result.is_ok() {
+        metrics::Outcome::Success
+    } else {
+        metrics::Outcome::Failure
+    });
     if let Err(failure) = result {
         if json_diagnostics() {
             eprintln!(

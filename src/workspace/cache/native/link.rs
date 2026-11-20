@@ -1,6 +1,7 @@
 use super::objects::{PreparedObjects, load_closure, verified};
 use super::*;
-use crate::{fingerprint, identity, toolchain::ToolchainContext};
+use crate::fingerprint;
+use crate::identity;
 
 pub(super) struct LinkedArtifacts {
     pub(super) executable: PathBuf,
@@ -14,20 +15,22 @@ where
     O: Fn(&str, &[(&str, String)]) -> Result<(), String>,
     F: FnMut(Event),
 {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn link_artifacts<'a>(
         &mut self,
         prepared: &mut PreparedObjects<'a>,
-        toolchain: &Toolchain,
-        context: Option<&ToolchainContext>,
-        scratch: &Path,
+        params: BuildParams<'_>,
         output: &Path,
-        profile: &crate::config::Profile,
-        profile_input: &str,
-        kind: crate::config::ArtifactKind,
         link_inputs: &'a [PathBuf],
-        debug_location: &str,
     ) -> Result<LinkedArtifacts, String> {
+        let BuildParams {
+            toolchain,
+            context,
+            scratch,
+            profile,
+            profile_input,
+            kind,
+            debug_location,
+        } = params;
         // Snapshot explicit native inputs before linking and hash their exact
         // bytes. Source paths alone never authorize reuse of an old link.
         for (index, input) in link_inputs.iter().enumerate() {

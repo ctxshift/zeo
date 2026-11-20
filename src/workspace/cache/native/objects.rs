@@ -1,5 +1,5 @@
 use super::*;
-use crate::{fingerprint, identity, project, toolchain::ToolchainContext};
+use crate::{fingerprint, identity, project};
 use std::collections::HashMap;
 
 pub(super) struct PreparedObjects<'a> {
@@ -18,18 +18,20 @@ where
     O: Fn(&str, &[(&str, String)]) -> Result<(), String>,
     F: FnMut(Event),
 {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare_objects<'a>(
         &mut self,
         units: &[c::Unit],
-        toolchain: &Toolchain,
-        context: Option<&ToolchainContext>,
-        scratch: &Path,
-        profile: &crate::config::Profile,
-        profile_input: &str,
-        kind: crate::config::ArtifactKind,
-        debug_location: &str,
+        params: BuildParams<'_>,
     ) -> Result<PreparedObjects<'a>, String> {
+        let BuildParams {
+            toolchain,
+            context,
+            scratch,
+            profile,
+            profile_input,
+            kind,
+            debug_location,
+        } = params;
         let mut objects = Vec::new();
         let mut pending = Vec::new();
         let mut pending_closures = Vec::new();

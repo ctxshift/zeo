@@ -5,11 +5,17 @@ use std::path::{Path, PathBuf};
 
 mod native;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExplainMode {
+    Off,
+    Stderr,
+    Stdout,
+}
+
 pub struct Cache {
     pub root: PathBuf,
     _lock: File,
-    explain: bool,
-    explain_stdout: bool,
+    explain: ExplainMode,
     compiler: String,
     summary: std::sync::Mutex<BuildSummary>,
 }
@@ -140,7 +146,11 @@ impl PreparedProject {
 }
 
 impl Cache {
-    pub fn open(root: &Path, explain: bool, explain_stdout: bool) -> Result<Self, String> {
+    /// Opens or creates the on-disk build cache at `root` under an exclusive file lock.
+    ///
+    /// # Errors
+    /// Returns an error if the directory cannot be created, locked, or initialized.
+    pub fn open(root: &Path, explain: ExplainMode) -> Result<Self, String> {
         let root = std::path::absolute(root).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
         let lock = OpenOptions::new()
@@ -174,27 +184,27 @@ impl Cache {
             root,
             _lock: lock,
             explain,
-            explain_stdout,
             summary: std::sync::Mutex::new(BuildSummary::default()),
             compiler: fingerprint::file(&std::env::current_exe().map_err(|e| e.to_string())?)?,
         })
     }
     pub fn report(&self, message: impl AsRef<str>) {
-        if self.explain {
-            self.summary
-                .lock()
-                .expect("build summary lock poisoned")
-                .record(message.as_ref());
-            if self.explain_stdout {
-                println!("{}", message.as_ref());
-            } else {
-                eprintln!("{}", message.as_ref());
-            }
+        if self.explain == ExplainMode::Off {
+            return;
+        }
+        self.summary
+            .lock()
+            .expect("build summary lock poisoned")
+            .record(message.as_ref());
+        match self.explain {
+            ExplainMode::Stdout => println!("{}", message.as_ref()),
+            ExplainMode::Stderr => eprintln!("{}", message.as_ref()),
+            ExplainMode::Off => {}
         }
     }
 
     pub fn explain_summary(&self, output: &Path) {
-        if !self.explain {
+        if self.explain == ExplainMode::Off {
             return;
         }
         let summary = self.summary.lock().expect("build summary lock poisoned");
@@ -236,7 +246,7 @@ impl Cache {
     }
 
     pub fn reset_summary(&self) {
-        if self.explain {
+        if self.explain != ExplainMode::Off {
             *self.summary.lock().expect("build summary lock poisoned") = BuildSummary::default();
         }
     }
@@ -581,7 +591,10 @@ impl Cache {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "forwards native build arguments into internal builder struct"
+    )]
     pub fn build(
         &self,
         units: &[c::Unit],

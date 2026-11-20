@@ -75,7 +75,7 @@ fn owns_native_reuse_validation_and_publication_outcomes() {
     ));
     std::fs::create_dir(&root).unwrap();
     let _cleanup = crate::Scratch(root.clone());
-    let cache = Cache::open(&root.join("cache"), false, false).unwrap();
+    let cache = Cache::open(&root.join("cache"), crate::cache::ExplainMode::Off).unwrap();
     let header = cache.root.join("generated/value.h");
     std::fs::write(&header, "#define VALUE 42\n").unwrap();
     let unit = c::Unit {

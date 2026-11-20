@@ -296,6 +296,7 @@ fn zeo_parameters(parameters: &[ValueType], names: &[String]) -> Result<Vec<Stri
         .collect()
 }
 
+#[must_use]
 pub fn zeo_parameter_names(function: &Function, has_self: bool) -> Vec<String> {
     let mut used = BTreeSet::from(["outcome".to_owned()]);
     if has_self {

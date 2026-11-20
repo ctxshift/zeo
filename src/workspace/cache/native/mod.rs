@@ -5,7 +5,7 @@ mod publish;
 mod tests;
 
 use super::*;
-use crate::toolchain::Toolchain;
+use crate::toolchain::{Toolchain, ToolchainContext};
 
 pub(super) struct Build<'a> {
     pub(super) root: &'a Path,
@@ -15,6 +15,17 @@ pub(super) struct Build<'a> {
     pub(super) kind: crate::config::ArtifactKind,
     pub(super) link_inputs: &'a [PathBuf],
     pub(super) cpp_linker: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct BuildParams<'a> {
+    pub(super) toolchain: &'a Toolchain,
+    pub(super) context: Option<&'a ToolchainContext>,
+    pub(super) scratch: &'a Path,
+    pub(super) profile: &'a crate::config::Profile,
+    pub(super) profile_input: &'a str,
+    pub(super) kind: crate::config::ArtifactKind,
+    pub(super) debug_location: &'a str,
 }
 
 pub(super) fn build<R, O>(
@@ -118,28 +129,17 @@ where
         let scratch = self.root.join(format!("work-{}", std::process::id()));
         std::fs::create_dir(&scratch).map_err(|e| e.to_string())?;
         let scratch = crate::Scratch(scratch);
-        let mut prepared = self.prepare_objects(
-            units,
-            &toolchain,
-            context.as_ref(),
-            &scratch.0,
+        let params = BuildParams {
+            toolchain: &toolchain,
+            context: context.as_ref(),
+            scratch: &scratch.0,
             profile,
-            &profile_input,
+            profile_input: &profile_input,
             kind,
-            &debug_location,
-        )?;
-        let linked = self.link_artifacts(
-            &mut prepared,
-            &toolchain,
-            context.as_ref(),
-            &scratch.0,
-            output,
-            profile,
-            &profile_input,
-            kind,
-            link_inputs,
-            &debug_location,
-        )?;
+            debug_location: &debug_location,
+        };
+        let mut prepared = self.prepare_objects(units, params)?;
+        let linked = self.link_artifacts(&mut prepared, params, output, link_inputs)?;
         self.publish_artifacts(&prepared, linked, &toolchain, context.as_ref(), output)
     }
 }

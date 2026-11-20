@@ -315,7 +315,7 @@ impl Evaluator<'_> {
             E::Unary(operator, inner) => self.eval_unary(operator, inner, expression.ty, locals)?,
             E::Binary(operator, left, right) => self.eval_binary(operator, left, right, locals)?,
             E::Variant(tag, inner) if self.program.types.option_parts(expression.ty).is_some() => {
-                self.eval_variant(*tag, inner, locals)?
+                self.eval_variant(*tag, inner.as_deref(), locals)?
             }
             E::ConvertedLiteral(mode, inner, error) => {
                 let value = self.expression(inner, locals)?;
@@ -432,7 +432,7 @@ impl Evaluator<'_> {
     fn eval_variant(
         &mut self,
         tag: usize,
-        inner: &Option<Box<Expression>>,
+        inner: Option<&Expression>,
         locals: &mut BTreeMap<usize, Value>,
     ) -> Result<Value, String> {
         if tag == 0 {

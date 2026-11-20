@@ -13,21 +13,27 @@ thread_local! {
     static ACTIVE: RefCell<Option<(Instant, Measurements)>> = const { RefCell::new(None) };
 }
 
-pub fn start(enabled: bool) {
-    if enabled {
-        ACTIVE.with_borrow_mut(|slot| *slot = Some((Instant::now(), Measurements::default())));
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Success,
+    Failure,
 }
 
-pub fn finish(success: bool) {
+pub fn enable() {
+    ACTIVE.with_borrow_mut(|slot| *slot = Some((Instant::now(), Measurements::default())));
+}
+
+pub fn finish(outcome: Outcome) {
     ACTIVE.with_borrow_mut(|slot| {
         if let Some((start, data)) = slot.take() {
             eprintln!(
                 "{}",
                 serde_json::json!({
-                    "kind": "zeo.timings.v1", "success": success,
+                    "kind": "zeo.timings.v1",
+                    "success": outcome == Outcome::Success,
                     "total_seconds": start.elapsed().as_secs_f64(),
-                    "phases_seconds": data.phases_seconds, "counts": data.counts,
+                    "phases_seconds": data.phases_seconds,
+                    "counts": data.counts,
                 })
             );
         }
@@ -70,7 +76,9 @@ mod tests {
     use std::hint::black_box;
 
     fn traversal_calls(enabled: bool) -> std::time::Duration {
-        start(enabled);
+        if enabled {
+            enable();
+        }
         let started = Instant::now();
         for _ in 0..2_491 {
             for (phase_name, counters) in [

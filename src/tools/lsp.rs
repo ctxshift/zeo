@@ -19,6 +19,13 @@ use workspace::Workspace;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
+/// Runs the Zeo language server over stdio until the client shuts it down.
+///
+/// # Errors
+/// Returns an error if LSP initialization, message decoding, or stdio I/O fails.
+///
+/// # Panics
+/// Panics if the underlying LSP channel or worker state invariants are broken.
 pub fn run() -> Result<(), Error> {
     let (connection, io) = Connection::stdio();
     let (id, params) = connection.initialize_start()?;
