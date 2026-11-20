@@ -84,3 +84,11 @@ quiet = true
 raw = true
 run = "printf '{}\\n'"
 run_windows = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/compiler-env.ps1"
+
+[tasks."skills:sync"]
+description = "Sync Zeo language skills from .agents/skills to ~/.agents/skills"
+run = "python scripts/sync_skills.py"
+
+[tasks."skills:check"]
+description = "Verify ~/.agents/skills Zeo skills match .agents/skills"
+run = "python scripts/sync_skills.py --check"
