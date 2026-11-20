@@ -175,8 +175,8 @@ fn main() -> i32 {
     if bytes[0] != 42 { return 1; }
     unsafe {
         if foreign_pointer_callback(std.ffi.callback(callback_echo), std.mem.raw(&mut buffer)) != 42 { return 3; }
-        const pair = foreign_pair(new Pair { first: 2, second: 40 });
-        var packets = [new Packet { tag: 1, value: 39 }; 2];
+        const pair = foreign_pair(Pair { first: 2, second: 40 });
+        var packets = [Packet { tag: 1, value: 39 }; 2];
         packets[1].value = 40;
         const packet = foreign_packet(packets[1]);
         if pair.second != 42 || packet.value != 41 { return 2; }
@@ -281,7 +281,7 @@ fn rejects_invalid_c_boundaries_and_packed_references() {
             "C-compatible fields",
         ),
         (
-            "repr(C, packed) struct P { pub x: i32 } fn main() -> i32 { const p = new P { x: 1 }; const r = &p.x; return *r; }",
+            "repr(C, packed) struct P { pub x: i32 } fn main() -> i32 { const p = P { x: 1 }; const r = &p.x; return *r; }",
             "cannot form aligned references",
         ),
         (

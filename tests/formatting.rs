@@ -256,7 +256,7 @@ fn keeps_array_types_inline_and_wraps_long_record_values() {
     let source = trial.0.join("records.zeo");
     std::fs::write(
         &source,
-        "struct Wide { first: usize, second: usize, third: usize, fourth: usize }\nfn make() -> Wide { var slots: [u8; 256] = [0; 256]; return new Wide { first: 123456789, second: 123456789, third: 123456789, fourth: 123456789 }; }\n",
+        "struct Wide { first: usize, second: usize, third: usize, fourth: usize }\nfn make() -> Wide { var slots: [u8; 256] = [0; 256]; return Wide { first: 123456789, second: 123456789, third: 123456789, fourth: 123456789 }; }\n",
     )
     .unwrap();
     let result = trial.zeo(&["fmt", "records.zeo"]);
@@ -270,7 +270,7 @@ fn keeps_array_types_inline_and_wraps_long_record_values() {
         formatted.contains("var slots: [u8; 256] = [0; 256];"),
         "{formatted}"
     );
-    assert!(formatted.contains("return new Wide {\n"), "{formatted}");
+    assert!(formatted.contains("return Wide {\n"), "{formatted}");
     assert!(
         formatted.contains("        fourth: 123456789,\n    };"),
         "{formatted}"
@@ -383,5 +383,51 @@ fn formats_comptime_if_chains_idempotently() {
             .success()
     );
     assert!(trial.zeo(&["fmt", "comptime_if.zeo"]).status.success());
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), formatted);
+}
+
+#[test]
+fn formats_bare_struct_literals_tuple_structs_and_generic_blocks_idempotently() {
+    let trial = Workspace::new("zeo-fmt-test");
+    let source = trial.0.join("structs.zeo");
+    std::fs::write(
+        &source,
+        "pub struct Port(private u16);\nstruct Point { x: i32, y: i32 }\nfn build_pair(flag: bool) -> Result<i32, i32> { return Result.Ok(1); }\nfn use_literals(r: i32, x: i32, y: i32) -> Point {\n\tconst p = Point { x, y };\n\tconst sum = Point { x: 1, y: 2 } + Point { x: 3, y: 4 };\n\tmatch r {\n\t\tReading.Point { x, y } => Point { x, y },\n\t\t_ => p,\n\t}\n\treturn sum;\n}\n",
+    )
+    .unwrap();
+    let result = trial.zeo(&["fmt", "structs.zeo"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let formatted = std::fs::read_to_string(&source).unwrap();
+    assert!(
+        formatted.contains("pub struct Port(private u16);"),
+        "{formatted}"
+    );
+    assert!(
+        formatted.contains("const p = Point { x, y };"),
+        "{formatted}"
+    );
+    assert!(
+        formatted.contains("const sum = Point { x: 1, y: 2 } + Point { x: 3, y: 4 };"),
+        "{formatted}"
+    );
+    assert!(
+        formatted.contains("Reading.Point { x, y } => Point { x, y },"),
+        "{formatted}"
+    );
+    assert!(
+        formatted.contains("fn build_pair(flag: bool) -> Result<i32, i32> {\n"),
+        "{formatted}"
+    );
+    assert!(
+        trial
+            .zeo(&["fmt", "structs.zeo", "--check"])
+            .status
+            .success()
+    );
+    assert!(trial.zeo(&["fmt", "structs.zeo"]).status.success());
     assert_eq!(std::fs::read_to_string(&source).unwrap(), formatted);
 }

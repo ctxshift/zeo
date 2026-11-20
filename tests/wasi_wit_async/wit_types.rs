@@ -25,7 +25,7 @@ fn record_round_trip(zeo_imports: bool) {
         (
             "world app { import math; export run: func(a: s32, b: s32) -> s32; }",
             "world provider { export math; }",
-            "use wit; pub fn run(a: i32, b: i32) -> i32 { const pair = new wit.MathPair { x: a, y: b }; const answer = wit.math_add(pair); return answer.x + answer.y; }",
+            "use wit; pub fn run(a: i32, b: i32) -> i32 { const pair = wit.MathPair { x: a, y: b }; const answer = wit.math_add(pair); return answer.x + answer.y; }",
             "#include \"provider.h\"\nvoid exports_demo_shapes_math_add(exports_demo_shapes_math_pair_t *value, exports_demo_shapes_math_pair_t *ret) { ret->x = value->x + 1; ret->y = value->y + 1; }",
             "provider",
         )
@@ -33,7 +33,7 @@ fn record_round_trip(zeo_imports: bool) {
         (
             "world app { export math; }",
             "world consumer { import math; export run: func(a: s32, b: s32) -> s32; }",
-            "use wit; pub fn math_add(value: wit.MathPair) -> wit.MathPair { return new wit.MathPair { x: value.x + 1, y: value.y + 1 }; }",
+            "use wit; pub fn math_add(value: wit.MathPair) -> wit.MathPair { return wit.MathPair { x: value.x + 1, y: value.y + 1 }; }",
             "#include \"consumer.h\"\nint32_t exports_consumer_run(int32_t a, int32_t b) { demo_shapes_math_pair_t input = { a, b }; demo_shapes_math_pair_t output; demo_shapes_math_add(&input, &output); return output.x + output.y; }",
             "consumer",
         )

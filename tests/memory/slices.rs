@@ -241,7 +241,7 @@ fn rejects_invalid_memory_lifetimes_and_raw_access() {
     }
     for (source, expected) in [
         (
-            "struct Inner { buffer: Buffer } struct Outer { inner: Inner } fn escape<'a>(input: &'a mut i32) -> Buffer<'a> { var storage: [u8; 8] = [0; 8]; var allocator = std.mem.fixed(&mut storage); const outer = new Outer { inner: new Inner { buffer: std.mem.allocate_or_panic(&mut allocator, 4, 0) } }; const b = move outer.inner.buffer; std.mem.end(move allocator); return move b; }",
+            "struct Inner { buffer: Buffer } struct Outer { inner: Inner } fn escape<'a>(input: &'a mut i32) -> Buffer<'a> { var storage: [u8; 8] = [0; 8]; var allocator = std.mem.fixed(&mut storage); const outer = Outer { inner: Inner { buffer: std.mem.allocate_or_panic(&mut allocator, 4, 0) } }; const b = move outer.inner.buffer; std.mem.end(move allocator); return move b; }",
             "live borrow",
         ),
         (

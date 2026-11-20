@@ -45,10 +45,10 @@ fn prepare<'a>(
 ) -> Result<OwnedView<'a, Reader, i32>, AllocError> {
     if first {
         const slot = try std.region.reserve_owner(a);
-        return Result.Ok(dyn own Reader(std.region.place(move slot, new First { value: 20 })));
+        return Result.Ok(dyn own Reader(std.region.place(move slot, First { value: 20 })));
     }
     const slot = try std.region.reserve_owner(b);
-    return Result.Ok(dyn own Reader(std.region.place(move slot, new Second { value: 21 })));
+    return Result.Ok(dyn own Reader(std.region.place(move slot, Second { value: 21 })));
 }
 
 fn fail_after_owner<'a>(

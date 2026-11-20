@@ -140,7 +140,7 @@ defer std.arena.end(move arena);
 var session = std.arena.begin(&mut arena);
 defer std.region.end(move session);
 const slot = try std.region.reserve_owner(&session);
-const file = new File { id: 42 };
+const file = File { id: 42 };
 const stored = std.region.place(move slot, move file);
 const view = std.region.borrow(&stored);
 const id = (*view).id;

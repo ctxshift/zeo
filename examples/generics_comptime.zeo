@@ -53,6 +53,6 @@ fn seed() -> i32 {
 }
 
 fn main() -> i32 {
-    const packet = new Packet { x: std.comptime.eval(seed()), y: 22 };
+    const packet = Packet { x: std.comptime.eval(seed()), y: 22 };
     return add::<i32>(score::<Packet, comptime 1>(&packet), 0);
 }

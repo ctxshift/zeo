@@ -531,8 +531,8 @@ fn malformed_and_stale_semantic_facts_fail_closed_across_semantic_categories() {
         ),
         (
             "layout",
-            "struct Value{value:i32}fn main()->i32{const v=new Value{value:42};return v.value;}",
-            "struct Value{value:bool}fn main()->i32{const v=new Value{value:42};return 0;}",
+            "struct Value{value:i32}fn main()->i32{const v=Value{value:42};return v.value;}",
+            "struct Value{value:bool}fn main()->i32{const v=Value{value:42};return 0;}",
             "expected bool",
             Damage::Truncated,
         ),
@@ -545,7 +545,7 @@ fn malformed_and_stale_semantic_facts_fail_closed_across_semantic_categories() {
         ),
         (
             "reflection",
-            "struct Source{x:i32}schema Shape=reflect.fields(Source);comptime struct Generated=reflect.record(Shape);fn main()->i32{const v=new Generated{x:42};return v.x;}",
+            "struct Source{x:i32}schema Shape=reflect.fields(Source);comptime struct Generated=reflect.record(Shape);fn main()->i32{const v=Generated{x:42};return v.x;}",
             "struct Source{x:i32}schema Shape=reflect.select(reflect.fields(Source),missing);comptime struct Generated=reflect.record(Shape);fn main()->i32{return 0;}",
             "unknown schema field",
             Damage::WrongSymbol,

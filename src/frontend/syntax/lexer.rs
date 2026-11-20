@@ -334,7 +334,6 @@ pub(super) fn reserved(text: &str) -> bool {
             | "move"
             | "try"
             | "await"
-            | "new"
             | "ref"
             | "dyn"
             | "closure"

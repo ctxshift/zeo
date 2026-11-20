@@ -16,7 +16,11 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
             return (unit, vec![error]);
         }
     };
-    let mut parser = Parser { tokens, index: 0 };
+    let mut parser = Parser {
+        tokens,
+        index: 0,
+        allow_struct_literal: true,
+    };
     let mut functions = Vec::new();
     let mut tests = Vec::new();
     let mut constants = Vec::new();
@@ -331,7 +335,11 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                 let name = parser.name()?;
                 let (lifetimes, generics) =
                     parser.generic_parameters_named("duplicate type parameter")?;
-                let fields = parser.fields()?;
+                let (fields, tuple) = if parser.at("(") {
+                    (parser.tuple_fields()?, true)
+                } else {
+                    (parser.fields()?, false)
+                };
                 records.push(Record {
                     local,
                     representation,
@@ -340,6 +348,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                     generics,
                     visibility,
                     fields,
+                    tuple,
                     resource,
                 });
                 return Ok(());

@@ -342,7 +342,7 @@ fn watched_inputs_reload_and_project_errors_do_not_write_files() {
 fn ownership_related_locations_and_close_clearing_use_editor_uri() {
     let mut client = Client::new();
     let uri = "untitled:ownership.zeo";
-    client.notify("textDocument/didOpen",json!({"textDocument":{"uri":uri,"version":1,"text":"use std; resource struct Thing { value: i32 }\r\nfn main() -> i32 { const value = new Thing { value: 1 }; std.ownership.leak(move value); return value.value; }"}}));
+    client.notify("textDocument/didOpen",json!({"textDocument":{"uri":uri,"version":1,"text":"use std; resource struct Thing { value: i32 }\r\nfn main() -> i32 { const value = Thing { value: 1 }; std.ownership.leak(move value); return value.value; }"}}));
     let diagnostics = client.diagnostics(uri, 1);
     let related: Vec<_> = diagnostics
         .as_array()

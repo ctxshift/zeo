@@ -185,12 +185,14 @@ blocks. They can nest, pass to functions, and return by value:
 
 ```text
 struct Point { x: i32, y: i32 }
+struct Port(u16);
 fn main() -> i32 {
     var point: Point;
     point.x = 12;
     point.y = 30;
-    const points = [point, new Point { x: 0, y: 0 }];
-    const pair: (i32, bool) = (points[0].x + points[0].y, true);
+    const port = Port(80);
+    const points = [point, Point { x: 0, y: 0 }];
+    const pair: (i32, u16) = (points[0].x + points[0].y, port.0);
     return pair.0;
 }
 ```
@@ -200,10 +202,13 @@ each element. Lengths accept nonnegative integer literals and visible module
 constants and local `const` values whose initializer can be evaluated at compile
 time, such as `const CAPACITY: usize = 64;`. Module constants are evaluated at
 compile time and inlined without native static storage. Empty
-arrays need an element type from context. Records are nominal types; tuples and
-arrays with equal element types and lengths are the same structural type.
-Fields follow module/public/file-private visibility. Tuple fields use `.0`,
-`.1`, and so on. C storage uses naturally aligned structs, including wrappers
+arrays need an element type from context. Records (including tuple structs such
+as `struct Port(private u16);` constructed with `Port(80)` and accessed via `.0`)
+are nominal types; tuples and arrays with equal element types and lengths are
+the same structural type. Named record literals support field shorthand (`Point { x, y }`),
+and unparenthesized braced struct literals are disallowed directly in `if`,
+`while`, `for`, and `match` headers. Fields follow module/public/file-private
+visibility. Tuple fields use `.0`, `.1`, and so on. C storage uses naturally aligned structs, including wrappers
 for arrays so that copies and function boundaries preserve value semantics.
 Empty records and arrays use a dummy byte. Native layout is compiler-controlled;
 there is no C ABI, packing, or exact byte-size promise for these types.
@@ -251,7 +256,7 @@ dispatch lowering when writing interpreter or state-machine loops.
 
 Unit construction accepts `Reading.Missing` or `Reading.Missing()`; positional
 construction uses `Reading.Number(42)` and named construction uses
-`new Reading.Point { x: 12, y: 30 }`. Named payload fields obey field visibility.
+`Reading.Point { x: 12, y: 30 }`. Named payload fields obey field visibility.
 Every constructed payload must be completely initialized. Payload fields cannot
 be accessed directly on an enum; matches expose only the selected variant.
 
@@ -323,7 +328,7 @@ each initialized owner. The compiler inserts no destructor.
 
 ```text
 resource struct Handle { id: i32 }
-fn acquire() -> Handle { return new Handle { id: 1 }; }
+fn acquire() -> Handle { return Handle { id: 1 }; }
 fn transfer(handle: Handle) -> Handle { return move handle; }
 fn use_handle() -> void {
     const handle = acquire();

@@ -174,11 +174,15 @@ impl Types {
                     );
                     let mut shape = self.record_shape(project, *record_file, &fields)?;
                     if let Shape::Record {
-                        resource, local, ..
+                        resource,
+                        local,
+                        tuple,
+                        ..
                     } = &mut shape
                     {
                         *resource = record.resource;
                         *local = record.local;
+                        *tuple = record.tuple;
                     }
                     Ok(shape)
                 }
@@ -290,6 +294,7 @@ impl Types {
             local: false,
             file,
             fields: checked,
+            tuple: false,
             resource: false,
         })
     }
@@ -369,6 +374,7 @@ impl Types {
             Shape::Record {
                 file: owner,
                 fields,
+                tuple,
                 ..
             } => {
                 let (index, field) = fields
@@ -414,7 +420,8 @@ impl Types {
                     }
                     return Err(diagnostic);
                 }
-                if project.symbols.is_some()
+                if !*tuple
+                    && project.symbols.is_some()
                     && let Some(definition) = self
                         .definitions
                         .iter()

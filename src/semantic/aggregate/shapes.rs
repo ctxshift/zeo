@@ -84,6 +84,7 @@ pub enum Shape {
         local: bool,
         file: usize,
         fields: Vec<Field>,
+        tuple: bool,
         resource: bool,
     },
     Tuple(Vec<Type>),

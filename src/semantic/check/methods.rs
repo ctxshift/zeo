@@ -50,7 +50,9 @@ impl Checker<'_> {
                     .ok()
             }
             E::Move(inner) => self.receiver_raw_type(inner),
-            E::Record(name, _) => self.types.resolve(self.project, self.file, name).ok(),
+            E::Record(name, _) | E::TupleRecord(name, _) => {
+                self.types.resolve(self.project, self.file, name).ok()
+            }
             E::Deref(inner) => {
                 let inner_ty = self.receiver_raw_type(inner)?;
                 self.types
@@ -122,6 +124,24 @@ impl Checker<'_> {
                                     .ok();
                             }
                         }
+                    }
+                    if matches!(callee.kind, E::Name)
+                        && !self.signatures.contains_key(&callee.token.text)
+                        && !self.forbidden.contains_key(&callee.token.text)
+                        && self
+                            .lookup(&Token {
+                                text: callee.token.text.split('.').next().unwrap().into(),
+                                ..callee.token.clone()
+                            })
+                            .is_none()
+                        && let Ok(ty @ Type::Aggregate(key)) =
+                            self.types.named(self.project, self.file, &callee.token)
+                        && matches!(
+                            self.types.get(key),
+                            crate::aggregate::Shape::Record { tuple: true, .. }
+                        )
+                    {
+                        return Some(ty);
                     }
                     self.hint(expression)
                 }

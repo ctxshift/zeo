@@ -15,7 +15,7 @@ fn read(value: Reading) -> i32 {
     }
 }
 fn optional(ok: bool) -> Option<Reading> {
-    if ok { return Option.Some(new Reading.Point { y: 30, x: 12 }); }
+    if ok { return Option.Some(Reading.Point { y: 30, x: 12 }); }
     return Option.None();
 }
 fn main() -> i32 {
@@ -59,7 +59,7 @@ fn evaluate(choice: Choice) -> i32 {
     return result;
 }
 fn main() -> i32 {
-    var choice = new Choice.Pair { values: [12, 30], enabled: true };
+    var choice = Choice.Pair { values: [12, 30], enabled: true };
     const copy = choice;
     choice = Choice.Empty;
     if evaluate(choice) != 0 || evaluate(Choice.Number(-42)) != 42 { return 1; }
@@ -201,7 +201,7 @@ fn rejects_invalid_variant_construction_and_matches() {
 #[test]
 fn preserves_variant_visibility_and_option_shadowing() {
     let workspace = Workspace::new("zeo-programs");
-    let declaration = "pub enum Answer { Missing, Number(i32), Pair { pub x: i32, pub y: i32 } } pub fn make() -> Answer { return new Answer.Pair { x: 12, y: 30 }; }";
+    let declaration = "pub enum Answer { Missing, Number(i32), Pair { pub x: i32, pub y: i32 } } pub fn make() -> Answer { return Answer.Pair { x: 12, y: 30 }; }";
     workspace.write_file("app/lib/answer.zeo", declaration);
     let source = workspace.write_file("app/main.zeo", "use lib; fn main() -> i32 { match lib.make() { lib.Answer.Missing => { return 1; } lib.Answer.Number(n) => { return n; } lib.Answer.Pair { x: a, y: b } => { return a + b; } } }");
     let build = workspace.build_program(&source);
@@ -244,7 +244,7 @@ enum Choice { Missing, Number(i32), Pair { x: i32, y: i32 } }
 fn choose(n: i32) -> i32 {
     var value: Choice;
     if n < 0 { value = Choice.Missing; }
-    else if n == 100 { value = new Choice.Pair { x: 12, y: 30 }; }
+    else if n == 100 { value = Choice.Pair { x: 12, y: 30 }; }
     else { value = Choice.Number(n); }
     match value {
         Choice.Missing => { return 5; }
@@ -307,7 +307,7 @@ fn main() -> i32 {
     var p: Point;
     p.x = 10;
     p.y = 20;
-    var shape = new Shape { extra: (3, 0.5), points: [p, new Point { y: 9, x: 8 }] };
+    var shape = Shape { extra: (3, 0.5), points: [p, Point { y: 9, x: 8 }] };
     const original = copy(shape);
     shape.points[0].x = 100;
     const borrowed = &original;
@@ -404,17 +404,14 @@ fn rejects_invalid_structured_construction_and_initialization() {
             "var a: [i32; 2]; const i: usize = 0; a[i] = 1; return a[0];",
             "uninitialized",
         ),
-        ("const p = new Pair { x: 1 }; return 0;", "every field"),
+        ("const p = Pair { x: 1 }; return 0;", "every field"),
         (
-            "const p = new Pair { x: 1, x: 2 }; return 0;",
+            "const p = Pair { x: 1, x: 2 }; return 0;",
             "duplicate field",
         ),
+        ("const p = Pair { x: 1, z: 2 }; return 0;", "unknown field"),
         (
-            "const p = new Pair { x: 1, z: 2 }; return 0;",
-            "unknown field",
-        ),
-        (
-            "const p = new Pair { x: 1, y: true }; return 0;",
+            "const p = Pair { x: 1, y: true }; return 0;",
             "expected i32",
         ),
         (
@@ -430,7 +427,7 @@ fn rejects_invalid_structured_construction_and_initialization() {
             "cannot assign",
         ),
         (
-            "var p = new Pair { x: 1, y: 2 }; const r = &p; p.x = 2; return (*r).x;",
+            "var p = Pair { x: 1, y: 2 }; const r = &p; p.x = 2; return (*r).x;",
             "live borrow",
         ),
         ("const t = (1, 2); return t.2;", "out of bounds"),
@@ -443,7 +440,7 @@ fn rejects_invalid_structured_construction_and_initialization() {
         ("const a = [1, true]; return 0;", "expected i32"),
         ("const a: [i32; 3] = [1, 2]; return 0;", "expected"),
         (
-            "const p: Pair = new Other { x: 1, y: 2 }; return 0;",
+            "const p: Pair = Other { x: 1, y: 2 }; return 0;",
             "expected",
         ),
     ];
@@ -476,7 +473,10 @@ fn rejects_invalid_structured_construction_and_initialization() {
 fn enforces_structured_visibility_across_modules() {
     let workspace = Workspace::new("zeo-programs");
     workspace.write_file("app/lib/point.zeo", "pub struct Point { pub x: i32, pub y: i32 } pub fn sum(p: Point) -> i32 { return p.x + p.y; }");
-    let source = workspace.write_file("app/main.zeo", "use lib; fn main() -> i32 { const p = new lib.Point { x: 12, y: 30 }; return lib.sum(p); }");
+    let source = workspace.write_file(
+        "app/main.zeo",
+        "use lib; fn main() -> i32 { const p = lib.Point { x: 12, y: 30 }; return lib.sum(p); }",
+    );
     let build = workspace.build_program(&source);
     assert!(
         build.status.success(),
@@ -608,7 +608,7 @@ fn renders_structured_source_diagnostics_and_validated_repairs() {
 #[test]
 fn validates_structured_layout_and_indices_in_independent_c() {
     let workspace = Workspace::new("zeo-programs");
-    let source = workspace.source("struct Value { flag: bool, small: u7, wide: i128 } fn sample() -> Value { return new Value { flag: true, small: 42, wide: -170141183460469231731687303715884105728 }; } fn at(index: u128) -> i32 { const a = [40, 42]; return a[index]; } fn main() -> i32 { return 0; }");
+    let source = workspace.source("struct Value { flag: bool, small: u7, wide: i128 } fn sample() -> Value { return Value { flag: true, small: 42, wide: -170141183460469231731687303715884105728 }; } fn at(index: u128) -> i32 { const a = [40, 42]; return a[index]; } fn main() -> i32 { return 0; }");
     let generated = workspace.0.join("generated.c");
     for checks in ["on", "off"] {
         let emit = common::zeo_bin()
@@ -679,5 +679,299 @@ fn validates_structured_layout_and_indices_in_independent_c() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn supports_bare_struct_literals_shorthand_and_unreserved_new() {
+    let workspace = Workspace::new("zeo-programs");
+    let source = workspace.source(
+        r#"
+use std;
+struct Point { x: i32, y: i32 }
+struct Pair<T, U> { first: T, second: U }
+struct Fixed<T, comptime Enabled: bool> { items: [T; 1] }
+struct BoxNew { new: i32 }
+enum Expr { Lit(i32), Point { x: i32, y: i32 } }
+
+impl BoxNew {
+    pub fn new(v: i32) -> Self { return BoxNew { new: v }; }
+}
+
+fn new(v: i32) -> i32 { return v + 1; }
+
+fn eval(e: Expr, flag: bool, limit: i32) -> i32 {
+    if flag {
+        const x = 1;
+        const y = 2;
+        const p = Point { x, y: y + 1 };
+        const q = Point { x: 4, y };
+        var sum = p.x + p.y + q.x + q.y;
+        while flag && (Point { x: 1, y: 2 }).x == 0 {
+            sum = sum + 1;
+        }
+        for i in 0..limit {
+            sum = sum + i;
+        }
+        return sum;
+    }
+    if (Point { x: 1, y: 2 }).y != 2 {
+        return 0;
+    }
+    return match e {
+        Expr.Lit(v) => v,
+        Expr.Point { x, y } => x + y,
+    };
+}
+
+fn check_local_new(v: i32) -> i32 {
+    const new: i32 = v;
+    return new;
+}
+
+fn main() -> i32 {
+    const val = check_local_new(10);
+    const boxed = BoxNew.new(val);
+    const pair = Pair::<i32, bool> { first: 5, second: true };
+    const fixed = Fixed::<i32, true> { items: [7] };
+    const a = eval(Expr.Point { x: 3, y: 4 }, true, 2);
+    const b = eval(Expr.Point { x: 3, y: 4 }, false, 0);
+    if !pair.second { return 1; }
+    if a != 10 + 1 { return 2; }
+    if b != 7 { return 3; }
+    if new(boxed.new) != 11 { return 4; }
+    if fixed.items[0] != 7 { return 5; }
+    return 42;
+}
+"#,
+    );
+    let build = workspace.build_program(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run_exe().code(), Some(42));
+
+    let bad = workspace.source(
+        r#"
+use std;
+resource struct Handle { id: i32 }
+struct Session { handle: Handle, id: i32 }
+fn release(handle: Handle) -> void { unsafe { std.ownership.assume_released(move handle); } }
+fn main() -> i32 {
+    const handle = Handle { id: 1 };
+    const s = Session { handle, id: 2 };
+    release(move s.handle);
+    return 0;
+}
+"#,
+    );
+    let fail = workspace.build_program(&bad);
+    assert!(!fail.status.success());
+
+    let header_struct = workspace.source(
+        r#"
+struct Cond { ok: bool }
+fn main() -> i32 {
+    if Cond { ok: true }.ok { return 1; }
+    return 0;
+}
+"#,
+    );
+    assert!(!workspace.build_program(&header_struct).status.success());
+}
+
+#[test]
+fn supports_tuple_structs_visibility_resources_generics_and_c_abi() {
+    let workspace = Workspace::new("zeo-programs");
+    let source = workspace.source(
+        r#"
+use std;
+struct Marker();
+struct Port(u16);
+struct Color(u8, u8, u8);
+struct Pair<T, U>(T, U);
+struct Inner(i32);
+struct Outer(Inner);
+resource struct Fd(private i32);
+local struct ThreadId(u64);
+repr(C) struct RawPort(pub u16);
+
+impl Port {
+    pub fn raw(self: Self) -> u16 { return self.0; }
+}
+
+impl Fd {
+    pub fn open(v: i32) -> Self { return Fd(v); }
+    pub fn close(self: Self) -> i32 {
+        const raw = self.0;
+        unsafe { std.ownership.assume_released(move self); }
+        return raw;
+    }
+}
+
+fn make_pair_explicit<T, U>(a: T, b: U) -> Pair<T, U> {
+    return Pair::<T, U>(move a, move b);
+}
+
+fn make_pair_inferred<T, U>(a: T, b: U) -> Pair<T, U> {
+    return Pair(move a, move b);
+}
+
+export C fn c_echo_port(port: RawPort) -> RawPort {
+    return port;
+}
+
+fn main() -> i32 {
+    const m = Marker();
+    _ = m;
+    var p: Port;
+    p.0 = 80;
+    if Port(443).raw() != 443 || Port(12).0 != 12 { return 1; }
+    const color = Color(1, 2, 3);
+    if color.0 + color.1 + color.2 != 6 { return 2; }
+    if Outer(Inner(21)).0.0 != 21 { return 3; }
+    const g1 = Pair::<i32, bool>(10, true);
+    const g2: Pair<i32, bool> = Pair(11, false);
+    const g3 = make_pair_explicit::<i32, u16>(5, 6);
+    const g4 = make_pair_inferred::<i32, u16>(7, 8);
+    if !g1.1 || g2.1 { return 4; }
+    if g1.0 + g2.0 + g3.0 + g4.0 != 33 { return 5; }
+    const tid = ThreadId(99);
+    if tid.0 != 99 { return 6; }
+    const raw = RawPort(8080);
+    if c_echo_port(raw).0 != 8080 { return 7; }
+    const fd = Fd.open(9);
+    if Fd.close(move fd) != 9 { return 8; }
+    if p.0 == 80 && g3.1 + g4.1 == 14 { return 42; }
+    return 9;
+}
+"#,
+    );
+    let build = workspace.build_program(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run_exe().code(), Some(42));
+
+    let generated_c = workspace.0.join("tuple_c.c");
+    let emit = common::zeo_bin()
+        .arg("emit-c")
+        .arg(&source)
+        .arg("-o")
+        .arg(&generated_c)
+        .output()
+        .unwrap();
+    assert!(
+        emit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&emit.stderr)
+    );
+    let c_text = std::fs::read_to_string(&generated_c).unwrap();
+    assert!(c_text.contains("uint16_t f0;"), "{c_text}");
+
+    for (bad_source, expected) in [
+        (
+            "struct Port(u16); fn main() -> i32 { const p = Port { f0: 80 }; return 0; }",
+            "tuple struct requires positional construction",
+        ),
+        (
+            "struct Point { x: i32 } fn main() -> i32 { const p = Point(1); return 0; }",
+            "named struct requires brace construction",
+        ),
+        (
+            "struct Pair(i32, i32); fn main() -> i32 { const p = Pair(1); return 0; }",
+            "expected 2 arguments, found 1",
+        ),
+        (
+            "struct Port(u16); schema S = reflect.fields(Port); fn main() -> i32 { return 0; }",
+            "field reflection requires a named record",
+        ),
+        (
+            "use std; local struct ThreadId(u64); fn main() -> i32 { const t = ThreadId(1); std.thread.require_send(&t); return 0; }",
+            "thread-affine",
+        ),
+        (
+            "resource struct Fd(i32); fn main() -> i32 { const f = Fd(1); return 0; }",
+            "Fd",
+        ),
+    ] {
+        let bad = workspace.source(bad_source);
+        let fail = workspace.build_program(&bad);
+        let stderr = String::from_utf8_lossy(&fail.stderr);
+        assert!(
+            !fail.status.success() && stderr.contains(expected),
+            "{bad_source}: {stderr}"
+        );
+    }
+
+    workspace.write_file(
+        "pkg/package.toml",
+        "manifest-version = 1\n[package]\nname = \"tuple-vis\"\nversion = \"0.1.0\"\nsource-root = \"src\"\n[targets.app]\nkind = \"executable\"\nroot-module = \"app\"\n",
+    );
+    workspace.write_file(
+        "pkg/src/net/port.zeo",
+        "pub struct Port(private u16);\nimpl Port {\n    pub fn new(raw: u16) -> Self { return Port(raw); }\n    pub fn raw(self: Self) -> u16 { return self.0; }\n}\n",
+    );
+    workspace.write_file(
+        "pkg/src/net/port_test.zeo",
+        "use std;\ntest \"paired tuple field\" {\n    const p = Port(80);\n    std.test.expect(p.0 == 80);\n}\n",
+    );
+    workspace.write_file(
+        "pkg/src/app/main.zeo",
+        "use net;\nfn main() -> i32 {\n    const p = net.Port.new(42);\n    match p.raw() {\n        42 => { return 42; }\n        _ => { return 1; }\n    }\n}\n",
+    );
+    let manifest = workspace.0.join("pkg/package.toml");
+    let test_run = common::zeo_bin()
+        .current_dir(workspace.0.join("pkg"))
+        .args(["test", "package.toml", "--target", "app"])
+        .output()
+        .unwrap();
+    assert!(
+        test_run.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&test_run.stdout),
+        String::from_utf8_lossy(&test_run.stderr)
+    );
+    let exe = workspace.0.join(if cfg!(windows) {
+        "pkg/app.exe"
+    } else {
+        "pkg/app"
+    });
+    let pkg_build = common::zeo_bin()
+        .args(["build"])
+        .arg(&manifest)
+        .args(["-o"])
+        .arg(&exe)
+        .args(["--target", "app"])
+        .output()
+        .unwrap();
+    assert!(
+        pkg_build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pkg_build.stderr)
+    );
+    assert_eq!(Command::new(&exe).output().unwrap().status.code(), Some(42));
+
+    for bad_main in [
+        "use net;\nfn main() -> i32 { const p = net.Port(80); return 0; }\n",
+        "use net;\nfn main() -> i32 { const p = net.Port.new(80); if p.0 == 80 { return 1; } return 0; }\n",
+    ] {
+        workspace.write_file("pkg/src/app/main.zeo", bad_main);
+        let check = common::zeo_bin()
+            .args(["check"])
+            .arg(&manifest)
+            .args(["--target", "app"])
+            .output()
+            .unwrap();
+        assert!(
+            !check.status.success()
+                && String::from_utf8_lossy(&check.stderr).contains("not visible"),
+            "{bad_main}: {}",
+            String::from_utf8_lossy(&check.stderr)
+        );
     }
 }

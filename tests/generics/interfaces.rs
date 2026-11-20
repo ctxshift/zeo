@@ -70,7 +70,7 @@ fn score<T: Source>(value: &T) -> i32 { return T.score(value); }
 fn item<T: Source>(value: &T) -> T.Item { return T.get(value); }
 fn relay<T: Source>(value: &T) -> T.Item { return item::<T>(value); }
 fn main() -> i32 {
-    const value = new Counter { value: 20 };
+    const value = Counter { value: 20 };
     if relay::<Counter>(&value) != 20 { return 1; }
     return score::<Counter>(&value);
 }
@@ -137,7 +137,7 @@ impl contracts.Source for Wrapper {
     fn consume(value: Self.Item) -> i32 { return value; }
 }
 fn main() -> i32 {
-    const value = new Wrapper { inner: new models.Value { value: 20 } };
+    const value = Wrapper { inner: models.Value { value: 20 } };
     return contracts.score::<Wrapper>(&value);
 }
 "#;
@@ -311,8 +311,8 @@ impl Left for B { fn read(value: &Self) -> i32 { return (*value).value; } }
 fn choose<T: Left + Right>(value: &T) -> i32 { return T.Left.read(value); }
 fn read<T: Left>(value: &T) -> i32 { return value.read(); }
 fn main() -> i32 {
-    const a = new A { value: 19 };
-    const b = new B { value: 23 };
+    const a = A { value: 19 };
+    const b = B { value: 23 };
     if Left.read::<A>(&a) != read::<A>(&a) { return 1; }
     return choose::<A>(&a) + (&b).read();
 }
@@ -336,24 +336,27 @@ fn main() -> i32 {
 #[test]
 fn binds_operators_to_interfaces_before_specialization() {
     let workspace = Workspace::new("zeo-generics");
-    let result = workspace.compile(r#"
+    let result = workspace.compile(
+        r#"
 interface Add { fn add(left: Self, right: Self) -> Self; }
 impl Add for i32 { fn add(left: Self, right: Self) -> Self { return left + right + 1; } }
 struct Value { number: i32 }
 impl Add for Value {
-    fn add(left: Self, right: Self) -> Self { return new Value { number: left.number + right.number }; }
+    fn add(left: Self, right: Self) -> Self { return Value { number: left.number + right.number }; }
 }
 fn sum<T: Add>(left: T, right: T) -> T { return move left + move right; }
 fn both<T: Add>(left: T, right: T, ordinary: i32) -> (T, i32) {
     return (move left + move right, ordinary + 1);
 }
 fn main() -> i32 {
-    const value = sum::<Value>(new Value { number: 20 }, new Value { number: 22 });
+    const value = sum::<Value>(Value { number: 20 }, Value { number: 22 });
     if value.number != 42 { return 1; }
     const pair = both::<i32>(19, 21, 0);
     return pair.0 + pair.1;
 }
-"#, "build");
+"#,
+        "build",
+    );
     assert!(
         result.status.success(),
         "{}",
@@ -418,11 +421,11 @@ fn resolves_chained_method_results_without_repeating_calls() {
 interface Advance { fn advance(value: Self) -> Self; fn finish(value: Self) -> i32; }
 struct Value { number: i32 }
 impl Advance for Value {
-    fn advance(value: Self) -> Self { return new Value { number: value.number + 1 }; }
+    fn advance(value: Self) -> Self { return Value { number: value.number + 1 }; }
     fn finish(value: Self) -> i32 { return value.number; }
 }
 fn chain<T: Advance>(value: T) -> i32 { return (move value).advance().advance().finish(); }
-fn main() -> i32 { return chain::<Value>(new Value { number: 40 }); }
+fn main() -> i32 { return chain::<Value>(Value { number: 40 }); }
 "#,
         "build",
     );
@@ -457,7 +460,7 @@ impl CounterOps for Counter {
     fn into_value(self: Self) -> i32 { return self.count; }
 }
 fn main() -> i32 {
-    var counter = new Counter { count: 10 };
+    var counter = Counter { count: 10 };
     counter.add(5);
     const first = counter.get();
     const exclusive = &mut counter;
@@ -467,7 +470,7 @@ fn main() -> i32 {
     const shared: &Counter = &counter;
     const third = shared.get();
     const fourth = shared.into_value();
-    const fixed = new Counter { count: 42 };
+    const fixed = Counter { count: 42 };
     // 15 + 22 + 22 + 22 + 22 - (42 + 19) = 42
     return first + second + third + fourth + fifth - (fixed.get() + 19);
 }
@@ -501,7 +504,7 @@ impl Scorer for Point {
     fn score(self: &Self) -> i32 { return 100; }
 }
 impl Point {
-    pub fn origin() -> Self { return new Point { x: 1, y: 2 }; }
+    pub fn origin() -> Self { return Point { x: 1, y: 2 }; }
     pub fn sum(self: &Self) -> i32 { return self.x + self.y; }
     pub fn into_sum(self: Self) -> i32 { return self.x + self.y; }
     pub fn scale(self: &mut Self, factor: i32) -> void {
@@ -525,13 +528,13 @@ impl Point {
 struct Pair<T> { first: T, second: T }
 impl<T> Pair<T> {
     pub fn make(first: T, second: T) -> Self {
-        return new Pair<T> { first: move first, second: move second };
+        return Pair::<T> { first: move first, second: move second };
     }
     pub fn first_ref(self: &Self) -> &T { return &self.first; }
 }
 struct Boxed<T> { value: T }
 impl<T> Boxed<T> {
-    pub fn make(value: T) -> Self { return new Boxed<T> { value: move value }; }
+    pub fn make(value: T) -> Self { return Boxed::<T> { value: move value }; }
     pub fn unwrap(self: Self) -> T { return move self.value; }
 }
 fn peek<T>(pair: &Pair<T>) -> &T { return pair.first_ref(); }
@@ -592,7 +595,7 @@ fn enforces_inherent_impl_visibility_ownership_and_diagnostics() {
         r#"
 pub struct Item { value: i32 }
 impl Item {
-    pub fn make(value: i32) -> Self { return new Item { value: value }; }
+    pub fn make(value: i32) -> Self { return Item { value: value }; }
     pub fn get(self: &Self) -> i32 { return self.value + self.priv_bias(); }
     fn module_bias(self: &Self) -> i32 { return self.value + 1; }
     private fn priv_bias(self: &Self) -> i32 { return 1; }
@@ -742,7 +745,7 @@ fn main() -> i32 {
             "visibility modifiers belong on inherent methods",
         ),
         (
-            "struct Point { x: i32 } impl Point { fn origin() -> Self { return new Point { x: 0 }; } } fn main() -> i32 { const p = Point.origin(); return p.origin().x; }",
+            "struct Point { x: i32 } impl Point { fn origin() -> Self { return Point { x: 0 }; } } fn main() -> i32 { const p = Point.origin(); return p.origin().x; }",
             "no visible method",
         ),
     ] {
@@ -813,14 +816,14 @@ fn work() -> Result<i32, AllocError> {
         vec_end::<Pair>(move v_pair);
         return Result.Ok(1);
     }
-    if !vec_push::<Pair>(&mut v_pair, new Pair { a: 7, b: 8 }) {
+    if !vec_push::<Pair>(&mut v_pair, Pair { a: 7, b: 8 }) {
         vec_end::<i32>(move v_i32);
         vec_end::<Pair>(move v_pair);
         return Result.Ok(2);
     }
     const sum_i32 = *std.storage.get(&v_i32, 0) + *std.storage.get(&v_i32, 1);
     const pair_sum = std.storage.get(&v_pair, 0).a + std.storage.get(&v_pair, 0).b;
-    const w = new Wrapper<i32> { val: forward_copy::<i32>(5) };
+    const w = Wrapper::<i32> { val: forward_copy::<i32>(5) };
     vec_end::<i32>(move v_i32);
     vec_end::<Pair>(move v_pair);
     return Result.Ok(sum_i32 + pair_sum + w.val);
@@ -850,7 +853,7 @@ fn main() -> i32 {
 
     for (source, expected) in [
         (
-            "resource struct R { x: i32 } fn id<T: Copy>(x: T) -> T { return x; } fn main() -> i32 { const r = new R { x: 1 }; const r2 = id::<R>(move r); unsafe { std.ownership.assume_released(move r2); } return 0; }",
+            "resource struct R { x: i32 } fn id<T: Copy>(x: T) -> T { return x; } fn main() -> i32 { const r = R { x: 1 }; const r2 = id::<R>(move r); unsafe { std.ownership.assume_released(move r2); } return 0; }",
             "Copy requires a copyable value type",
         ),
         (

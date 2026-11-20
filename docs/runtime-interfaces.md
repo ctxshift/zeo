@@ -23,7 +23,7 @@ fn use_view(value: View<Read, i32>) -> i32 {
     return value.read() + value.bias();
 }
 fn main() -> i32 {
-    const number = new Number { value: 41 };
+    const number = Number { value: 41 };
     return use_view(view(&number));
 }
 ```

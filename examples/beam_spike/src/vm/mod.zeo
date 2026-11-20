@@ -92,65 +92,65 @@ pub repr(C) struct VmState {
 }
 
 pub fn op_none() -> Operand {
-    return new Operand { tag: OP_U_IMM, value: 0 };
+    return Operand { tag: OP_U_IMM, value: 0 };
 }
 
 pub fn op_u(val: i64) -> Operand {
-    return new Operand { tag: OP_U_IMM, value: val };
+    return Operand { tag: OP_U_IMM, value: val };
 }
 
 pub fn op_i(val: i64) -> Operand {
-    return new Operand { tag: OP_I_INT, value: val };
+    return Operand { tag: OP_I_INT, value: val };
 }
 
 pub fn op_atom(val: i64) -> Operand {
-    return new Operand { tag: OP_ATOM, value: val };
+    return Operand { tag: OP_ATOM, value: val };
 }
 
 pub fn op_x(reg: i64) -> Operand {
-    return new Operand { tag: OP_X_REG, value: reg };
+    return Operand { tag: OP_X_REG, value: reg };
 }
 
 pub fn op_y(reg: i64) -> Operand {
-    return new Operand { tag: OP_Y_REG, value: reg };
+    return Operand { tag: OP_Y_REG, value: reg };
 }
 
 pub fn op_label(lbl: i64) -> Operand {
-    return new Operand { tag: OP_LABEL, value: lbl };
+    return Operand { tag: OP_LABEL, value: lbl };
 }
 
 pub fn make_instr0(opcode: u8) -> Instr {
     const z = op_none();
-    return new Instr { opcode: opcode, arity: 0, op0: z, op1: z, op2: z, op3: z, op4: z, op5: z };
+    return Instr { opcode: opcode, arity: 0, op0: z, op1: z, op2: z, op3: z, op4: z, op5: z };
 }
 
 pub fn make_instr1(opcode: u8, a0: Operand) -> Instr {
     const z = op_none();
-    return new Instr { opcode: opcode, arity: 1, op0: a0, op1: z, op2: z, op3: z, op4: z, op5: z };
+    return Instr { opcode: opcode, arity: 1, op0: a0, op1: z, op2: z, op3: z, op4: z, op5: z };
 }
 
 pub fn make_instr2(opcode: u8, a0: Operand, a1: Operand) -> Instr {
     const z = op_none();
-    return new Instr { opcode: opcode, arity: 2, op0: a0, op1: a1, op2: z, op3: z, op4: z, op5: z };
+    return Instr { opcode: opcode, arity: 2, op0: a0, op1: a1, op2: z, op3: z, op4: z, op5: z };
 }
 
 pub fn make_instr3(opcode: u8, a0: Operand, a1: Operand, a2: Operand) -> Instr {
     const z = op_none();
-    return new Instr { opcode: opcode, arity: 3, op0: a0, op1: a1, op2: a2, op3: z, op4: z, op5: z };
+    return Instr { opcode: opcode, arity: 3, op0: a0, op1: a1, op2: a2, op3: z, op4: z, op5: z };
 }
 
 pub fn make_instr4(opcode: u8, a0: Operand, a1: Operand, a2: Operand, a3: Operand) -> Instr {
     const z = op_none();
-    return new Instr { opcode: opcode, arity: 4, op0: a0, op1: a1, op2: a2, op3: a3, op4: z, op5: z };
+    return Instr { opcode: opcode, arity: 4, op0: a0, op1: a1, op2: a2, op3: a3, op4: z, op5: z };
 }
 
 pub fn make_instr5(opcode: u8, a0: Operand, a1: Operand, a2: Operand, a3: Operand, a4: Operand) -> Instr {
     const z = op_none();
-    return new Instr { opcode: opcode, arity: 5, op0: a0, op1: a1, op2: a2, op3: a3, op4: a4, op5: z };
+    return Instr { opcode: opcode, arity: 5, op0: a0, op1: a1, op2: a2, op3: a3, op4: a4, op5: z };
 }
 
 pub fn make_instr6(opcode: u8, a0: Operand, a1: Operand, a2: Operand, a3: Operand, a4: Operand, a5: Operand) -> Instr {
-    return new Instr { opcode: opcode, arity: 6, op0: a0, op1: a1, op2: a2, op3: a3, op4: a4, op5: a5 };
+    return Instr { opcode: opcode, arity: 6, op0: a0, op1: a1, op2: a2, op3: a3, op4: a4, op5: a5 };
 }
 
 fn eval_op(vm: RawPtr<VmState>, op: Operand) -> usize {
@@ -324,7 +324,7 @@ fn compile_fast_instrs(vm: RawPtr<VmState>, out: RawPtr<FastInstr>, count: usize
     unsafe {
         for i in 0..count {
             const ins = (*vm).instrs[i];
-            var fi = new FastInstr {
+            var fi = FastInstr {
                 op: ins.opcode,
                 a: 0,
                 b: 0,
@@ -994,7 +994,7 @@ test "hello answer 6 * 7 == 42" {
 
         lptr[1] = 1;
         lptr[2] = 2;
-        imptr[0] = new Import { mod_atom: 1, func_atom: 2, arity: 2 };
+        imptr[0] = Import { mod_atom: 1, func_atom: 2, arity: 2 };
 
         // 0: func_info, 1: label 1, 2: label 2, 3: gc_bif2 '*', 4: return, 5: int_code_end
         iptr[0] = make_instr3(2, op_atom(1), op_atom(3), op_u(0));
@@ -1006,7 +1006,7 @@ test "hello answer 6 * 7 == 42" {
 
         cursor = align8(cursor + 6 * 128);
         const vm_ptr = std.mem.raw_ptr_from_addr(VmState, cursor);
-        *vm_ptr = new VmState {
+        *vm_ptr = VmState {
             xregs: xptr,
             stack: sptr,
             sp: 0,
@@ -1067,8 +1067,8 @@ test "fib(20) == 6765" {
         lptr[3] = 4;
 
         // imports[0] = '-', imports[1] = '+'
-        imptr[0] = new Import { mod_atom: 1, func_atom: 11, arity: 2 };
-        imptr[1] = new Import { mod_atom: 1, func_atom: 10, arity: 2 };
+        imptr[0] = Import { mod_atom: 1, func_atom: 11, arity: 2 };
+        imptr[1] = Import { mod_atom: 1, func_atom: 10, arity: 2 };
 
         iptr[0] = make_instr1(1, op_label(1));
         iptr[1] = make_instr1(1, op_label(2));
@@ -1091,7 +1091,7 @@ test "fib(20) == 6765" {
 
         cursor = align8(cursor + 18 * 128);
         const vm_ptr = std.mem.raw_ptr_from_addr(VmState, cursor);
-        *vm_ptr = new VmState {
+        *vm_ptr = VmState {
             xregs: xptr,
             stack: sptr,
             sp: 0,
@@ -1164,8 +1164,8 @@ test "tail calls guards and comparisons" {
         lptr[2] = 4;
         lptr[3] = 8;
 
-        imptr[0] = new Import { mod_atom: 1, func_atom: 11, arity: 2 };
-        imptr[1] = new Import { mod_atom: 1, func_atom: 10, arity: 2 };
+        imptr[0] = Import { mod_atom: 1, func_atom: 11, arity: 2 };
+        imptr[1] = Import { mod_atom: 1, func_atom: 10, arity: 2 };
 
         iptr[0] = make_instr1(1, op_label(1));
         iptr[1] = make_instr3(43, op_label(2), op_x(0), op_i(0));
@@ -1180,7 +1180,7 @@ test "tail calls guards and comparisons" {
 
         cursor = align8(cursor + 10 * 128);
         const vm_ptr = std.mem.raw_ptr_from_addr(VmState, cursor);
-        *vm_ptr = new VmState {
+        *vm_ptr = VmState {
             xregs: xptr,
             stack: sptr,
             sp: 0,

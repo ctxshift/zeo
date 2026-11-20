@@ -32,7 +32,7 @@ fn main() -> i32 {
         values[0] = saved;
         break;
     }
-    const handle = new Handle { id: 1 };
+    const handle = Handle { id: 1 };
     const borrowed = &handle;
     var observed = 0;
     {
@@ -60,7 +60,7 @@ fn rejects_conflicting_borrows_and_unjustified_lifetimes() {
             "live borrow",
         ),
         (
-            "struct P { value: i32, pending: Result<i32, i32> } fn get(p: &P) -> &i32 { return &(*p).value; } fn bad() -> i32 { const p = new P { value: 0, pending: Result.Err(1) }; return move *get(&p); }",
+            "struct P { value: i32, pending: Result<i32, i32> } fn get(p: &P) -> &i32 { return &(*p).value; } fn bad() -> i32 { const p = P { value: 0, pending: Result.Err(1) }; return move *get(&p); }",
             "unhandled Result",
         ),
         (
@@ -68,7 +68,7 @@ fn rejects_conflicting_borrows_and_unjustified_lifetimes() {
             "live borrow",
         ),
         (
-            "struct Inner { x: i32 } struct Outer { dummy: i32, inner: Inner } fn get(p: &mut Outer) -> &mut Inner { return &mut (*p).inner; } fn bad() -> void { var v = new Outer { dummy: 0, inner: new Inner { x: 0 } }; const p = get(&mut v); const a = &mut (*p).x; const b = &mut v.inner.x; *a = 1; *b = 2; }",
+            "struct Inner { x: i32 } struct Outer { dummy: i32, inner: Inner } fn get(p: &mut Outer) -> &mut Inner { return &mut (*p).inner; } fn bad() -> void { var v = Outer { dummy: 0, inner: Inner { x: 0 } }; const p = get(&mut v); const a = &mut (*p).x; const b = &mut v.inner.x; *a = 1; *b = 2; }",
             "live borrow",
         ),
         (
@@ -92,7 +92,7 @@ fn rejects_conflicting_borrows_and_unjustified_lifetimes() {
             "live borrow",
         ),
         (
-            "resource struct H { id: i32 } fn bad() -> void { const h = new H { id: 1 }; const p = &h; defer { const y = (*p).id; } defer { std.ownership.leak(move h); } }",
+            "resource struct H { id: i32 } fn bad() -> void { const h = H { id: 1 }; const p = &h; defer { const y = (*p).id; } defer { std.ownership.leak(move h); } }",
             "live borrow",
         ),
         (
@@ -428,7 +428,7 @@ fn main() -> i32 {
         s[1] = 22;
     }
     const opt: Option<Slice> = Option.Some(std.mem.slice(&buf));
-    const pair = new SlicePair { head: std.mem.slice(&buf), label: "ok" };
+    const pair = SlicePair { head: std.mem.slice(&buf), label: "ok" };
     const tuple: (Slice, Text) = (pair.head, pair.label);
     const either: EitherView = EitherView.Bytes(tuple.0);
     var total: i32 = 0;
@@ -479,11 +479,11 @@ fn rejects_aliasing_and_escape_through_borrow_containers() {
             "live borrow",
         ),
         (
-            "struct BoxedSlice { slice: Slice } fn bad() -> void { var storage: [u8; 8] = [0; 8]; var alloc = std.mem.fixed(&mut storage); var buf = std.mem.allocate_or_panic(&mut alloc, 4, 0); const boxed = new BoxedSlice { slice: std.mem.slice(&buf) }; std.mem.release(move buf); const _x = boxed.slice[0]; std.mem.end(move alloc); }",
+            "struct BoxedSlice { slice: Slice } fn bad() -> void { var storage: [u8; 8] = [0; 8]; var alloc = std.mem.fixed(&mut storage); var buf = std.mem.allocate_or_panic(&mut alloc, 4, 0); const boxed = BoxedSlice { slice: std.mem.slice(&buf) }; std.mem.release(move buf); const _x = boxed.slice[0]; std.mem.end(move alloc); }",
             "live borrow",
         ),
         (
-            "struct MutBox { slice: SliceMut } fn bad() -> void { var storage: [u8; 8] = [0; 8]; var alloc = std.mem.fixed(&mut storage); var buf = std.mem.allocate_or_panic(&mut alloc, 4, 0); const boxed = new MutBox { slice: std.mem.slice_mut(&mut buf) }; const other = std.mem.slice(&buf); const _y = other[0]; const _x = boxed.slice[0]; std.mem.release(move buf); std.mem.end(move alloc); }",
+            "struct MutBox { slice: SliceMut } fn bad() -> void { var storage: [u8; 8] = [0; 8]; var alloc = std.mem.fixed(&mut storage); var buf = std.mem.allocate_or_panic(&mut alloc, 4, 0); const boxed = MutBox { slice: std.mem.slice_mut(&mut buf) }; const other = std.mem.slice(&buf); const _y = other[0]; const _x = boxed.slice[0]; std.mem.release(move buf); std.mem.end(move alloc); }",
             "live borrow",
         ),
         (
@@ -599,7 +599,7 @@ fn rejects_second_pass_assign_continue_and_defer_borrow_holes() {
             "live borrow",
         ),
         (
-            "resource struct Idx { val: usize } fn drop_idx(i: Idx) -> i32 { unsafe { std.ownership.assume_released(move i); } return 1; } fn bad() -> i32 { var arr = [0, 0]; const r = new Idx { val: 0 }; arr[r.val] = drop_idx(move r); return arr[0]; }",
+            "resource struct Idx { val: usize } fn drop_idx(i: Idx) -> i32 { unsafe { std.ownership.assume_released(move i); } return 1; } fn bad() -> i32 { var arr = [0, 0]; const r = Idx { val: 0 }; arr[r.val] = drop_idx(move r); return arr[0]; }",
             "moved value",
         ),
         (
@@ -743,10 +743,10 @@ fn bump_inner(outer: &mut Outer, delta: i32) -> i32 {
     return shared.inner.value;
 }
 fn main() -> i32 {
-    var outer = new Outer {
+    var outer = Outer {
         left: 10,
         right: 5,
-        inner: new Inner { value: 4 },
+        inner: Inner { value: 4 },
     };
     const r = &mut outer;
     r.left = 12;
@@ -760,7 +760,7 @@ fn main() -> i32 {
     const arr_mut = &mut pair;
     arr_mut[1] += 3;
     const arr_ref = &pair;
-    var items = [new Inner { value: 6 }, new Inner { value: 2 }];
+    var items = [Inner { value: 6 }, Inner { value: 2 }];
     const items_mut = &mut items;
     items_mut[1].value += 3;
     const items_ref = &items;
@@ -858,13 +858,13 @@ fn get_sbox_ref<'a>(b: &'a SliceBox<'a>) -> &'a SliceBox<'a> { return b; }
 fn get_sub_ref<'a>(item: &'a Item) -> &'a Sub { return &item.sub; }
 fn get_sub_mut<'a>(item: &'a mut Item) -> &'a mut Sub { return &mut item.sub; }
 
-fn make_sub(v: i32) -> Sub { return new Sub { val: v, arr: [1, 2] }; }
+fn make_sub(v: i32) -> Sub { return Sub { val: v, arr: [1, 2] }; }
 
 fn work() -> Result<i32, AllocError> {
     var heap = std.mem.heap();
     defer std.mem.end(move heap);
     var items = try std.storage.heap(Item, &heap, 2);
-    _ = std.storage.push(&mut items, new Item { sub: new Sub { val: 3, arr: [1, 2] }, count: 4 });
+    _ = std.storage.push(&mut items, Item { sub: Sub { val: 3, arr: [1, 2] }, count: 4 });
 
     std.storage.get_mut(&mut items, 0).count = 5;
     std.storage.get_mut(&mut items, 0).count += 1;
@@ -890,7 +890,7 @@ fn work() -> Result<i32, AllocError> {
         ref_total += *mf;
     }
 
-    var local_item = new Item { sub: new Sub { val: 2, arr: [0, 0] }, count: 1 };
+    var local_item = Item { sub: Sub { val: 2, arr: [0, 0] }, count: 1 };
     get_sub_mut(&mut local_item).arr[0] = 3;
     const via_fn = get_sub_ref(&local_item).val + get_sub_ref(&local_item).arr[0];
     const copied_sub = *get_sub_ref(&local_item);
@@ -904,7 +904,7 @@ fn work() -> Result<i32, AllocError> {
         sm[0] = 2;
         sm[1] = 3;
     }
-    const sbox = new SliceBox { bytes: std.mem.slice(&buf) };
+    const sbox = SliceBox { bytes: std.mem.slice(&buf) };
     const slice_byte = std.num.assert_exact(i32, get_sbox_ref(&sbox).bytes[0]);
     const rvalue_field = make_sub(1).arr[1];
     std.mem.release(move buf);
@@ -933,27 +933,27 @@ fn main() -> i32 {
 
     let rejected = [
         (
-            "use std; struct P { x: i32 } fn bad() -> void { var b = [std.region.storage(P); 1]; var v = std.storage.fixed(&mut b); _ = std.storage.push(&mut v, new P { x: 1 }); std.storage.get(&v, 0).x = 2; std.storage.clear(&mut v); std.storage.end(move v); }",
+            "use std; struct P { x: i32 } fn bad() -> void { var b = [std.region.storage(P); 1]; var v = std.storage.fixed(&mut b); _ = std.storage.push(&mut v, P { x: 1 }); std.storage.get(&v, 0).x = 2; std.storage.clear(&mut v); std.storage.end(move v); }",
             "cannot mutate through a shared reference",
         ),
         (
-            "use std; struct P { x: i32 } fn bad() -> i32 { var b = [std.region.storage(P); 1]; var v = std.storage.fixed(&mut b); _ = std.storage.push(&mut v, new P { x: 1 }); const r = &mut std.storage.get(&v, 0).x; const out = *r; std.storage.clear(&mut v); std.storage.end(move v); return out; }",
+            "use std; struct P { x: i32 } fn bad() -> i32 { var b = [std.region.storage(P); 1]; var v = std.storage.fixed(&mut b); _ = std.storage.push(&mut v, P { x: 1 }); const r = &mut std.storage.get(&v, 0).x; const out = *r; std.storage.clear(&mut v); std.storage.end(move v); return out; }",
             "exclusive parent reference",
         ),
         (
-            "struct P { x: i32 } fn mk() -> P { return new P { x: 1 }; } fn bad() -> void { mk().x = 2; }",
+            "struct P { x: i32 } fn mk() -> P { return P { x: 1 }; } fn bad() -> void { mk().x = 2; }",
             "requires a local place",
         ),
         (
-            "use std; resource struct R { x: i32 } fn drop_r(r: R) -> void { unsafe { std.ownership.assume_released(move r); } } fn bad() -> void { var b = [std.region.storage(R); 1]; var v = std.storage.fixed(&mut b); match std.storage.push(&mut v, new R { x: 1 }) { Result.Ok => {} Result.Err(x) => drop_r(move x) } drop_r(std.storage.get(&v, 0)); match std.storage.pop(&mut v) { Option.Some(x) => drop_r(move x), Option.None => {} } std.storage.end(move v); }",
+            "use std; resource struct R { x: i32 } fn drop_r(r: R) -> void { unsafe { std.ownership.assume_released(move r); } } fn bad() -> void { var b = [std.region.storage(R); 1]; var v = std.storage.fixed(&mut b); match std.storage.push(&mut v, R { x: 1 }) { Result.Ok => {} Result.Err(x) => drop_r(move x) } drop_r(std.storage.get(&v, 0)); match std.storage.pop(&mut v) { Option.Some(x) => drop_r(move x), Option.None => {} } std.storage.end(move v); }",
             "expected ::R, found &::R",
         ),
         (
-            "use std; resource struct R { x: i32 } struct W { r: R } fn drop_r(r: R) -> void { unsafe { std.ownership.assume_released(move r); } } fn drop_w(w: W) -> void { drop_r(move w.r); } fn bad() -> void { var b = [std.region.storage(W); 1]; var v = std.storage.fixed(&mut b); match std.storage.push(&mut v, new W { r: new R { x: 1 } }) { Result.Ok => {} Result.Err(x) => drop_w(move x) } drop_r(std.storage.get(&v, 0).r); match std.storage.pop(&mut v) { Option.Some(x) => drop_w(move x), Option.None => {} } std.storage.end(move v); }",
+            "use std; resource struct R { x: i32 } struct W { r: R } fn drop_r(r: R) -> void { unsafe { std.ownership.assume_released(move r); } } fn drop_w(w: W) -> void { drop_r(move w.r); } fn bad() -> void { var b = [std.region.storage(W); 1]; var v = std.storage.fixed(&mut b); match std.storage.push(&mut v, W { r: R { x: 1 } }) { Result.Ok => {} Result.Err(x) => drop_w(move x) } drop_r(std.storage.get(&v, 0).r); match std.storage.pop(&mut v) { Option.Some(x) => drop_w(move x), Option.None => {} } std.storage.end(move v); }",
             "explicit move or reborrow",
         ),
         (
-            "use std; struct P { x: i32 } fn bad() -> i32 { var b = [std.region.storage(P); 2]; var v = std.storage.fixed(&mut b); _ = std.storage.push(&mut v, new P { x: 1 }); const r = &std.storage.get(&v, 0).x; _ = std.storage.push(&mut v, new P { x: 2 }); const out = *r; std.storage.clear(&mut v); std.storage.end(move v); return out; }",
+            "use std; struct P { x: i32 } fn bad() -> i32 { var b = [std.region.storage(P); 2]; var v = std.storage.fixed(&mut b); _ = std.storage.push(&mut v, P { x: 1 }); const r = &std.storage.get(&v, 0).x; _ = std.storage.push(&mut v, P { x: 2 }); const out = *r; std.storage.clear(&mut v); std.storage.end(move v); return out; }",
             "live borrow",
         ),
     ];
@@ -1015,7 +1015,7 @@ impl Holder {
 fn mutate_holder(h: &mut Holder, vh: &mut VecHolder) -> i32 {
     h.slot_mut(0).val = 10;
     h.slot_mut(0).arr[1] = 12;
-    *h.slot_mut(1) = new Slot { val: 5, arr: [6, 0] };
+    *h.slot_mut(1) = Slot { val: 5, arr: [6, 0] };
     std.storage.get_mut(&mut vh.slots, 0).val = 9;
     return h.slot(0).val + h.slot(0).arr[1] + h.slot(1).val + h.slot(1).arr[0] + std.storage.get(&vh.slots, 0).val;
 }
@@ -1029,12 +1029,12 @@ fn main() -> i32 {
             return 1;
         }
     };
-    _ = std.storage.push(&mut slots, new Slot { val: 1, arr: [0, 0] });
-    var h = new Holder {
-        inline_slot: new Slot { val: 0, arr: [0, 0] },
-        fallback_slot: new Slot { val: 0, arr: [0, 0] },
+    _ = std.storage.push(&mut slots, Slot { val: 1, arr: [0, 0] });
+    var h = Holder {
+        inline_slot: Slot { val: 0, arr: [0, 0] },
+        fallback_slot: Slot { val: 0, arr: [0, 0] },
     };
-    var vh = new VecHolder { slots: move slots };
+    var vh = VecHolder { slots: move slots };
     const total = mutate_holder(&mut h, &mut vh);
     std.storage.clear(&mut vh.slots);
     std.storage.end(move vh.slots);

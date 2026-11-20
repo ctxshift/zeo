@@ -61,10 +61,10 @@ fn work() -> Result<i32, AllocError> {
     var session = std.arena.begin(&mut arena);
     defer std.region.end(move session);
     const first_slot = try std.region.reserve_owner(&session);
-    const first = std.region.place(move first_slot, new File { id: 20 });
+    const first = std.region.place(move first_slot, File { id: 20 });
     errdefer { close(std.region.take(move first)); }
     const second_slot = try std.region.reserve_owner(&session);
-    const second = std.region.place(move second_slot, new File { id: 22 });
+    const second = std.region.place(move second_slot, File { id: 22 });
     const view = std.region.borrow(&first);
     if (*view).id != 20 { close(std.region.take(move first)); close(std.region.take(move second)); return Result.Ok(1); }
     match std.region.reserve_owner(&session) {
@@ -153,15 +153,15 @@ fn rejects_invalid_region_invalidation_and_view_copies() {
 fn rejects_region_resource_loss_and_invalid_handle_access() {
     for (body, expected) in [
         (
-            "const handle = std.region.place(move slot, new File { id: 1 }); std.region.reset(&mut session); close(std.region.take(move handle));",
+            "const handle = std.region.place(move slot, File { id: 1 }); std.region.reset(&mut session); close(std.region.take(move handle));",
             "live borrow",
         ),
         (
-            "const handle = std.region.place(move slot, new File { id: 1 }); std.region.end(move session); close(std.region.take(move handle));",
+            "const handle = std.region.place(move slot, File { id: 1 }); std.region.end(move session); close(std.region.take(move handle));",
             "live borrow",
         ),
         (
-            "const handle = std.region.place(move slot, new File { id: 1 });",
+            "const handle = std.region.place(move slot, File { id: 1 });",
             "unreleased resource owner",
         ),
         (
@@ -174,23 +174,23 @@ fn rejects_region_resource_loss_and_invalid_handle_access() {
         ),
         ("std.region.take(move slot);", "does not accept"),
         (
-            "const handle = std.region.place(move slot, new File { id: 1 }); std.region.cancel(move handle);",
+            "const handle = std.region.place(move slot, File { id: 1 }); std.region.cancel(move handle);",
             "does not accept",
         ),
         (
-            "std.region.cancel(move slot); const handle = std.region.place(move slot, new File { id: 1 });",
+            "std.region.cancel(move slot); const handle = std.region.place(move slot, File { id: 1 });",
             "moved value",
         ),
         (
-            "const handle = std.region.place(move slot, new File { id: 1 }); const view = std.region.borrow(&handle); close(std.region.take(move handle)); const x = (*view).id;",
+            "const handle = std.region.place(move slot, File { id: 1 }); const view = std.region.borrow(&handle); close(std.region.take(move handle)); const x = (*view).id;",
             "live borrow",
         ),
         (
-            "const handle = std.region.place(move slot, new File { id: 1 }); const copy = handle;",
+            "const handle = std.region.place(move slot, File { id: 1 }); const copy = handle;",
             "explicit move",
         ),
         (
-            "const handle = std.region.place(move slot, new File { id: 1 }); const copy = backing; close(std.region.take(move handle));",
+            "const handle = std.region.place(move slot, File { id: 1 }); const copy = backing; close(std.region.take(move handle));",
             "live borrow",
         ),
         (

@@ -19,7 +19,7 @@ async fn shutdown(token: CancelToken, count: &mut i32)->void {
 }
 
 async fn work(token: CancelToken, count: &mut i32)->Result<File, Cancelled> {
-    const file=new File { id: 42 };
+    const file=File { id: 42 };
     match std.cancel.check(token) {
         Result.Err(error) => {
             await shutdown(std.cancel.shield(token), &mut *count);

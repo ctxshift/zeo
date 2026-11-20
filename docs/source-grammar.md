@@ -7,7 +7,7 @@ This document describes the concrete source grammar currently parsed by `src/fro
 Source files are UTF-8, with an optional leading BOM (`U+FEFF`). Whitespace separates tokens and carries no indentation or block meaning. Line comments use `//` to end of line; block comments use non-nesting `/* ... */`.
 
 - **Identifiers**: `[A-Za-z_][A-Za-z0-9_]*`, case-sensitive, excluding reserved keywords.
-- **Reserved keywords**: `fn`, `const`, `var`, `return`, `if`, `else`, `while`, `break`, `continue`, `true`, `false`, `pub`, `private`, `use`, `cpp`, `import`, `from`, `as`, `type`, `static`, `mut`, `resource`, `struct`, `enum`, `interface`, `impl`, `for`, `in`, `comptime`, `unsafe`, `async`, `where`, `extern`, `yield`, `match`, `defer`, `errdefer`, `move`, `try`, `await`, `new`, `ref`, `dyn`, `closure`.
+- **Reserved keywords**: `fn`, `const`, `var`, `return`, `if`, `else`, `while`, `break`, `continue`, `true`, `false`, `pub`, `private`, `use`, `cpp`, `import`, `from`, `as`, `type`, `static`, `mut`, `resource`, `struct`, `enum`, `interface`, `impl`, `for`, `in`, `comptime`, `unsafe`, `async`, `where`, `extern`, `yield`, `match`, `defer`, `errdefer`, `move`, `try`, `await`, `ref`, `dyn`, `closure`.
   - `yield` is a reserved keyword not currently active in statements.
   - `c`, `export`, `repr`, `local`, `portable`, `test`, `own`, `macro`, `C`, `packed`, `align`, `dispatch` (before `match`), and `tail` (before `return`) are contextual keywords recognized in their declaration, statement, or expression positions.
   - `comptime`, `test`, and `closure` are permitted as segment names after `.` in qualified paths and field accesses (for example, `std.comptime.eval` or `std.closure.call`).
@@ -58,8 +58,9 @@ foreign_decl    = ("extern" | "export") "C" "fn" name "(" list(parameter) ")"
 
 repr_attr       = "repr" "(" "C" ("," ("packed" | "align" "(" integer ")"))? ")" ;
 struct_decl     = repr_attr? "local"? "resource"? "struct" name generic_params?
-                  "{" list(field) "}" ;
+                  ("{" list(field) "}" | "(" list(tuple_field) ")" ";") ;
 field           = visibility? name ":" type_expr ;
+tuple_field     = visibility? type_expr ;
 
 enum_decl       = "enum" name generic_params? "{" list(variant) "}" ;
 variant         = name ("(" list(type_expr) ")" | "{" list(field) "}")? ;
@@ -69,7 +70,7 @@ interface_member = "type" name ("=" type_expr)? ";" |
                    "const" name ":" type_expr ("=" expression)? ";" |
                    fn_signature (";" | block) ;
 
-impl_decl       = "impl" generic_params? path "for" type_expr
+impl_decl       = "impl" generic_params? (path "for")? type_expr
                   "{" impl_member* "}" ;
 impl_member     = "type" name "=" type_expr ";" |
                   "const" name ":" type_expr "=" expression ";" |
@@ -94,7 +95,7 @@ Notes on declarations:
 - `local` applies only to `struct` or `resource struct` declarations.
 - `portable` applies only to `async fn` declarations. `async` is rejected on interface requirements and `impl` methods.
 - Generic parameters (`<...>`), including interface bounds (`T: Bound1 + Bound2`), `comptime` value parameters (`comptime N: usize`), and lifetime parameters (`'a`), are supported symmetrically on `fn`, `struct`, `enum`, and `impl` declarations.
-- `impl` always implements a named interface for a target type (`impl ... Interface for Type`); standalone inherent `impl Type` blocks are not part of the grammar.
+- `impl` supports both interface implementations (`impl ... Interface for Type`) and inherent blocks (`impl ... Type`, with optional visibility modifiers on individual inherent methods).
 
 ## Type grammar
 
@@ -138,7 +139,7 @@ if_stmt         = "comptime"? "if" expression block ("else" (block | if_stmt))? 
 if_expr         = "comptime"? "if" expression block "else" (block | if_expr) ;
 match_expr      = "match" expression "{" match_arm* "}" ;
 match_arm       = path pattern_args? ("if" expression)? "=>" (block | expression) ","? ;
-pattern_args    = "(" list(name) ")" | "{" list(name ":" name) "}" ;
+pattern_args    = "(" list(name) ")" | "{" list(name (":" name)?) "}" ;
 
 expression      = assignment ;
 assignment      = binary (assign_op assignment)? ;
@@ -153,13 +154,14 @@ dyn_expr        = "dyn" "own"? path "(" expression ")" ;
 
 postfix         = primary ( "." (name | integer | "comptime" | "test" | "closure") |
                             "::<" specialize_arg ("," specialize_arg)* ">" |
+                            "{" list(field_init) "}" |
                             "[" expression "]" |
                             "(" list(expression) ")" )* ;
-specialize_arg  = "comptime" prefix | type_expr ;
+field_init      = name (":" expression)? ;
+specialize_arg  = "comptime" prefix | "true" | "false" | type_expr ;
 
 primary         = if_expr |
                   match_expr |
-                  "new" type_expr "{" list(name ":" expression) "}" |
                   "[" list(expression) "]" |
                   "[" expression ";" length_token "]" |
                   "(" ")" |

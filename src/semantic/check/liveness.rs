@@ -270,7 +270,7 @@ pub(super) fn expression_with_loops(
                 expression_with_loops(ctx, argument, names, loops);
             }
         }
-        E::Tuple(values) | E::Array(values) => {
+        E::Tuple(values) | E::Array(values) | E::TupleRecord(_, values) => {
             for value in values {
                 expression_with_loops(ctx, value, names, loops);
             }

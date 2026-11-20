@@ -35,7 +35,7 @@ fn generated_wit_record_and_interface_function_are_navigable() {
     std::fs::create_dir_all(workspace.0.join("wit")).unwrap();
     common::write_source(&manifest, "manifest-version = 1\n[package]\nname = 'wit-record-nav'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'component'\nroot-module = 'app'\nworld = 'demo:shapes/app@0.1.0'\n").unwrap();
     common::write_source(workspace.0.join("wit/api.wit"), "package demo:shapes@0.1.0; interface math { record pair { x: s32, y: s32 } add: func(value: pair) -> pair; } world app { import math; export run: func(value: s32) -> s32; }").unwrap();
-    let source = "use wit; pub fn run(value: i32) -> i32 { const input = new wit.MathPair { x: value, y: 1 }; const answer = wit.math_add(input); return answer.x + answer.y; }";
+    let source = "use wit; pub fn run(value: i32) -> i32 { const input = wit.MathPair { x: value, y: 1 }; const answer = wit.math_add(input); return answer.x + answer.y; }";
     common::write_source(&source_path, source).unwrap();
     let result = Session::default()
         .capture(&manifest, &Overlays::default())
@@ -206,14 +206,14 @@ fn semantic_symbols_follow_imports_and_shadowed_local_bindings() {
 fn semantic_record_and_field_references_use_the_resolved_owner() {
     let workspace = Workspace::new("zeo-analysis");
     let path = workspace.0.join("main.zeo");
-    let source = "struct First { value: i32 } struct Second { value: i32 } fn main() -> i32 { const item = new Second { value: 42 }; return item.value; }";
+    let source = "struct First { value: i32 } struct Second { value: i32 } fn main() -> i32 { const item = Second { value: 42 }; return item.value; }";
     common::write_source(&path, source).unwrap();
     let result = Session::default()
         .capture(&path, &Overlays::default())
         .analyze();
     assert!(result.is_complete(), "{}", result.diagnostics.render());
     let ty = result
-        .symbol_at(&path, source.find("new Second").unwrap() + 4)
+        .symbol_at(&path, source.find("= Second").unwrap() + 2)
         .unwrap();
     assert_eq!(ty.location.byte_start, source.find("Second").unwrap());
     let field = result
@@ -239,7 +239,7 @@ fn semantic_generics_associated_items_and_generated_records_keep_source_origins(
     for (usage, skip, definition) in [
         ("add::<i32>", 0, "fn add<"),
         ("total(value)", 0, "comptime fn total("),
-        ("new Packet", 4, "comptime struct Packet"),
+        ("= Packet", 2, "comptime struct Packet"),
         ("Self.BONUS", 5, "const BONUS"),
         ("-> Self.Output", 8, "type Output"),
         (
@@ -271,7 +271,7 @@ fn semantic_generics_associated_items_and_generated_records_keep_source_origins(
 fn generated_fields_navigate_to_the_builder_in_the_correct_file() {
     let workspace = Workspace::new("zeo-analysis");
     let path = workspace.0.join("main.zeo");
-    let source = "struct Original { x: i32 } schema Fields = reflect.fields(Original); comptime struct Made = reflect.record(Fields); fn main() -> i32 { const value = new Made { x: 42 }; return value.x; }";
+    let source = "struct Original { x: i32 } schema Fields = reflect.fields(Original); comptime struct Made = reflect.record(Fields); fn main() -> i32 { const value = Made { x: 42 }; return value.x; }";
     common::write_source(&path, source).unwrap();
     let result = Session::default()
         .capture(&path, &Overlays::default())
@@ -291,7 +291,7 @@ fn semantic_trivia_compound_fields_and_cross_file_generation() {
     std::fs::create_dir(helper.parent().unwrap()).unwrap();
     let library = "pub fn value() -> i32 { return 42; } struct Original { x: i32 } pub schema Fields = reflect.fields(Original);";
     common::write_source(&helper, library).unwrap();
-    let source = "use helper as h; struct Array { values: [i32; 2] } comptime struct Made = reflect.record(h.Fields); fn main() -> i32 { const a = new Array { values: [1, 2] }; const item = new Made { x: h /* π */ . value() }; return item /* π */ . x + a . values[0]; }";
+    let source = "use helper as h; struct Array { values: [i32; 2] } comptime struct Made = reflect.record(h.Fields); fn main() -> i32 { const a = Array { values: [1, 2] }; const item = Made { x: h /* π */ . value() }; return item /* π */ . x + a . values[0]; }";
     common::write_source(&path, source).unwrap();
     let result = Session::default()
         .capture(&path, &Overlays::default())
@@ -667,7 +667,7 @@ fn syntax_and_ownership_diagnostics_keep_cli_ranges_and_related_locations() {
     for text in [
         "// \u{1f4a1}\r\nfn first() -> i32 { return 1; }\r\nfn main(\r\n",
         "fn available() -> i32 { return 1; } /* unterminated",
-        "resource struct Thing { value: i32 } fn main() -> i32 { const value = new Thing { value: 1 }; return 0; }",
+        "resource struct Thing { value: i32 } fn main() -> i32 { const value = Thing { value: 1 }; return 0; }",
         "fn bad() -> i32 { return false; } fn also_bad() -> bool { return 42; } fn main() -> i32 { return 0; }",
     ] {
         common::write_source(&path, text).unwrap();

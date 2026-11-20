@@ -14,7 +14,7 @@ fn awaits_worker_completion_and_preserves_owning_results() {
         portable async fn job(file:File)->File{await std.task.suspend();return move file;}
         async fn launch()->i32{
             var executor=std.cpu.storage(job);
-            match std.cpu.start(&mut executor,job(new File{id:42})){
+            match std.cpu.start(&mut executor,job(File{id:42})){
                 Result.Ok(worker)=>{
                     const file=await std.cpu.join(move worker);
                     const id=file.id;close(move file);std.cpu.shutdown(&mut executor);return id;
@@ -52,7 +52,7 @@ fn rejects_affine_inputs_leaks_and_premature_shutdown() {
         );
     }
     for source in [
-        "local struct Handle{id:i32}async fn job(h:Handle)->i32{return h.id;}fn main()->i32{var executor=std.cpu.storage(job);match std.cpu.start(&mut executor,job(new Handle{id:42})){Result.Ok(w)=>{return std.cpu.run(move w);}Result.Err(f)=>{std.task.discard(move f);return 1;}}}",
+        "local struct Handle{id:i32}async fn job(h:Handle)->i32{return h.id;}fn main()->i32{var executor=std.cpu.storage(job);match std.cpu.start(&mut executor,job(Handle{id:42})){Result.Ok(w)=>{return std.cpu.run(move w);}Result.Err(f)=>{std.task.discard(move f);return 1;}}}",
         "async fn job(value:&CellI32)->i32{return std.cell.get(value);}fn main()->i32{const c=std.cell.i32(42);var executor=std.cpu.storage(job);match std.cpu.start(&mut executor,job(&c)){Result.Ok(w)=>{return std.cpu.run(move w);}Result.Err(f)=>{std.task.discard(move f);return 1;}}}",
     ] {
         let output = Workspace::new("zeo-cpu").program_command(source, false);
@@ -74,7 +74,7 @@ fn failed_worker_admission_returns_the_original_owning_task() {
         portable async fn job(file:File)->File{return move file;}
         async fn launch()->i32{
             var executor=std.cpu.storage(job);
-            match std.cpu.start(&mut executor,job(new File{id:42})){
+            match std.cpu.start(&mut executor,job(File{id:42})){
                 Result.Ok(worker)=>{const file=await std.cpu.join(move worker);close(move file);return 1;}
                 Result.Err(future)=>{const file=await move future;const id=file.id;close(move file);std.cpu.shutdown(&mut executor);return id;}
             }

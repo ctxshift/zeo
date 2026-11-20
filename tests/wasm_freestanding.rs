@@ -205,7 +205,7 @@ fn freestanding_wasm_elides_atomics_without_fences() {
             au64: AtomicU64,
         }
         export C fn step(delta: i32) -> i32 {
-            const c = new Counters {
+            const c = Counters {
                 a32: std.atomic.i32(10),
                 ausize: std.atomic.usize(20),
                 a64: std.atomic.i64(30),
@@ -599,7 +599,7 @@ fn freestanding_wasm_supports_typed_sync_locks_and_arc() {
             }
         }
         export C fn run_sync_checks() -> i32 {
-            const arc_val: Arc<Shared> = std.sync.arc(new Shared {
+            const arc_val: Arc<Shared> = std.sync.arc(Shared {
                 mu: std.sync.mutex(10),
                 rw: std.sync.rwlock(12),
             });

@@ -62,7 +62,7 @@ fn sibling_task_failure_cancels_earlier_tasks() {
 
 #[test]
 fn rejects_implicit_completion_conflicting_captures_and_lost_results() {
-    let prefix = "resource struct File{id:i32} async fn body()->Result<i32,i32>{return Result.Err(2);}async fn child(value:&mut i32)->Result<File,i32>{await std.task.suspend();*value=40;return Result.Ok(new File{id:40});}";
+    let prefix = "resource struct File{id:i32} async fn body()->Result<i32,i32>{return Result.Err(2);}async fn child(value:&mut i32)->Result<File,i32>{await std.task.suspend();*value=40;return Result.Ok(File{id:40});}";
     for body in [
         "async fn scope(value:&mut i32)->void{const source=std.cancel.source();defer {await std.task.scoped(body(),child(value),&source);}}",
         "async fn scope(value:&mut i32)->void{const source=std.cancel.source();const results=await std.task.scoped(child(&mut *value),child(&mut *value),&source);}",

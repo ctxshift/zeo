@@ -78,7 +78,7 @@ async fn root(loop: &Loop) -> i32 {
     return (*loop).value;
 }
 fn drive<T: AsyncTask>() -> T.Output {
-    const loop = new Loop { value: 42 };
+    const loop = Loop { value: 42 };
     const pending: T = std.task.create(&loop);
     var storage = std.task.storage_for(&pending);
     const running = std.task.start(&mut storage, move pending);
@@ -118,7 +118,7 @@ fn main() -> i32 {
             match std.text.validate(&output_bytes) {
                 Result.Err(_) => { return 3; }
                 Result.Ok(output) => {
-                    const paths = new Paths { input: input, output: output };
+                    const paths = Paths { input: input, output: output };
                     return drive::<Task<root>, Paths>(&paths);
                 }
             }
@@ -146,7 +146,7 @@ fn main() -> i32 {
     match std.text.validate(&bytes) {
         Result.Err(_) => { return 1; }
         Result.Ok(input) => {
-            const paths = new Paths { input: input };
+            const paths = Paths { input: input };
             bytes[0] = 0;
             return drive::<Task<root>, Paths>(&paths);
         }
@@ -241,7 +241,7 @@ fn runs_control_flow_results_and_explicit_cleanup_after_suspension() {
         fn close(file:File)->void {unsafe{std.ownership.assume_released(move file);}}
         async fn child(value:i32)->Result<i32,i32> {await std.task.suspend();if value==2{return Result.Err(42);}return Result.Ok(value);}
         async fn work(fail:bool)->Result<i32,i32> {
-            const file=new File{id:42}; defer close(move file);
+            const file=File{id:42}; defer close(move file);
             var i=0;
             while i<2 {const number=try await child(i);i=number+1;}
             if fail {const bad=try await child(2);return Result.Ok(bad);}
@@ -350,7 +350,7 @@ fn invalidates_allocating_callers_only_when_observed_frame_changes() {
 fn preserves_external_borrows_and_returns_owning_results() {
     Workspace::new("zeo-async").run_program(r#"
         resource struct File {id:i32}
-        async fn work(value:&mut i32)->File {await std.task.suspend();*value=*value+2;return new File{id:*value};}
+        async fn work(value:&mut i32)->File {await std.task.suspend();*value=*value+2;return File{id:*value};}
         fn main()->i32 {var value=40;const future=work(&mut value);var slot=std.task.storage(work);const handle=std.task.start(&mut slot,move future);const file=std.task.run(move handle);const answer=file.id;unsafe{std.ownership.assume_released(move file);}if value!=42{return 1;}return answer;}
     "#);
     let source = "async fn work(value:&mut i32)->i32{await std.task.suspend();*value=42;return *value;}fn main()->i32{var value=0;const future=work(&mut value);var slot=std.task.storage(work);const handle=std.task.start(&mut slot,move future);value=1;return std.task.run(move handle);}";

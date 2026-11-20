@@ -197,21 +197,48 @@ fn classify(tokens: &[Token], parent: &[Option<usize>], open: usize) -> GroupKin
     if open > 0 && tokens[open - 1].text == "=>" {
         return GroupKind::MatchArm;
     }
+    if open == 0
+        || matches!(
+            tokens[open - 1].text.as_str(),
+            ";" | "{" | "}" | "(" | "[" | ","
+        )
+    {
+        return GroupKind::Block;
+    }
     let mut index = open;
+    let mut angle_depth = 0usize;
     while index > 0 {
         index -= 1;
+        if Some(index) == parent[open] {
+            break;
+        }
         if parent[index] != parent[open] {
             continue;
         }
         match tokens[index].text.as_str() {
-            ";" | "{" | "}" => break,
-            "new" => return GroupKind::RecordValue,
+            ">" => angle_depth += 1,
+            ">>" => angle_depth += 2,
+            "<" => angle_depth = angle_depth.saturating_sub(1),
             "struct" => return GroupKind::RecordDecl,
             "enum" => return GroupKind::EnumDecl,
+            "fn" | "if" | "else" | "while" | "for" | "match" | "unsafe" | "defer" | "errdefer"
+            | "impl" | "interface" | "test" | "import" => return GroupKind::Block,
+            ";" | "{" | "}" | "=>" => break,
+            "," if angle_depth == 0 => break,
             _ => {}
         }
     }
-    GroupKind::Block
+    let previous = tokens[open - 1].text.as_str();
+    if matches!(previous, ">" | ">>")
+        || previous
+            .as_bytes()
+            .first()
+            .is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_')
+    {
+        GroupKind::RecordValue
+    } else {
+        GroupKind::Block
+    }
 }
 
 fn gaps_contain_comment(source: &str, tokens: &[Token], open: usize, close: usize) -> bool {
@@ -262,7 +289,10 @@ fn break_before(
             return Some(current != "use");
         }
     }
-    if before == "}" && !matches!(current, ";" | "," | ")" | "]" | ".") {
+    let closing_record_value = opening[previous]
+        .and_then(|open| groups[open])
+        .is_some_and(|group| group.kind == GroupKind::RecordValue);
+    if before == "}" && !closing_record_value && !matches!(current, ";" | "," | ")" | "]" | ".") {
         if parent[previous].is_none() && parent[index].is_none() {
             return Some(true);
         }

@@ -622,7 +622,7 @@ struct StaticFloats {
     subnormal64: f64,
     exact64: f64,
 }
-static FLOATS: StaticFloats = new StaticFloats {
+static FLOATS: StaticFloats = StaticFloats {
     neg_zero32: -0.0,
     neg_zero64: -0.0,
     subnormal32: std.num.from_bits(f32, 0x0000_0001),

@@ -49,7 +49,7 @@ fn store() -> Result<i32, AllocError> {
     defer std.region.end(move session);
     // Storage is requested before constructing the ordinary closure value.
     const slot = try std.region.reserve_owner(&session);
-    const owner = std.region.place(move slot, new File { id: 40 });
+    const owner = std.region.place(move slot, File { id: 40 });
     const done = closure[move owner] finish_slot;
     return Result.Ok(std.closure.call(move done, 2));
 }
@@ -88,7 +88,7 @@ fn main() -> i32 {
     if counter != 42 {
         return 6;
     }
-    const file = new File { id: 40 };
+    const file = File { id: 40 };
     const done = closure[move file] finish;
     if std.closure.call(move done, 2) != 42 {
         return 7;

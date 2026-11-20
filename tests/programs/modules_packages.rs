@@ -19,7 +19,7 @@ fn resolves_locked_package_namespaces_without_root_sources() {
     );
     workspace.write_file(
         "dep/src/tools/math/math.zeo",
-        "pub struct Value { pub number: i32 } pub enum State { Ready } pub fn ready(value: State) -> i32 { match value { State.Ready => { return 1; } } } pub fn make() -> Value { return new Value { number: 42 }; } private fn hidden() -> i32 { return 7; }",
+        "pub struct Value { pub number: i32 } pub enum State { Ready } pub fn ready(value: State) -> i32 { match value { State.Ready => { return 1; } } } pub fn make() -> Value { return Value { number: 42 }; } private fn hidden() -> i32 { return 7; }",
     );
     workspace.write_file(
         "dep/src/testing/testing.zeo",

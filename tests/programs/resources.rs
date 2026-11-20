@@ -18,7 +18,7 @@ fn work(fail: bool) -> Result<Handle, i32> {
         if fail { if released != 42 { std.num.assert_exact(i8, 1000); } }
         else { if released != 0 { std.num.assert_exact(i8, 1000); } }
     }
-    const handle = new Handle { id: 42 };
+    const handle = Handle { id: 42 };
     errdefer { released = release(move handle); }
     if fail { return Result.Err(7); }
     return Result.Ok(move handle);
@@ -86,7 +86,7 @@ fn transfers_resources_and_runs_explicit_release() {
         r#"
 resource struct Handle { id: i32 }
 struct Pair { first: Handle, second: Handle }
-fn acquire(id: i32) -> Handle { return new Handle { id: id }; }
+fn acquire(id: i32) -> Handle { return Handle { id: id }; }
 fn release(handle: Handle) -> i32 {
     const id = handle.id;
     unsafe { std.ownership.assume_released(move handle); }
@@ -102,7 +102,7 @@ fn return_from_loop(stop: bool) -> i32 {
 fn main() -> i32 {
     var order = 0;
     {
-        const pair = new Pair { first: acquire(1), second: transfer(acquire(2)) };
+        const pair = Pair { first: acquire(1), second: transfer(acquire(2)) };
         defer { order = order * 10 + release(move pair.first); }
         defer { order = order * 10 + release(move pair.second); }
         if pair.first.id != 1 || pair.second.id != 2 { return 1; }
@@ -145,7 +145,7 @@ struct Pair { first: Handle, second: Handle }
 struct Retry { code: i32, handle: Handle }
 fn acquire(id: i32, fail: bool) -> Result<Handle, i32> {
     if fail { return Result.Err(id); }
-    return Result.Ok(new Handle { id: id });
+    return Result.Ok(Handle { id: id });
 }
 fn release(handle: Handle) -> i32 {
     const id = handle.id;
@@ -170,7 +170,7 @@ fn close_consuming(handle: Handle) -> Result<void, i32> {
     return Result.Err(id);
 }
 fn close_retry(handle: Handle, fail: bool) -> Result<void, Retry> {
-    if fail { return Result.Err(new Retry { code: 7, handle: move handle }); }
+    if fail { return Result.Err(Retry { code: 7, handle: move handle }); }
     release(move handle);
     return Result.Ok();
 }
@@ -209,7 +209,7 @@ fn main() -> i32 {
 
 #[test]
 fn rejects_lost_copied_reserved_and_moved_resources() {
-    let prefix = "resource struct Handle { id: i32 } struct Pair { a: Handle, b: Handle } fn acquire() -> Handle { return new Handle { id: 1 }; } fn release(handle: Handle) -> void { unsafe { std.ownership.assume_released(move handle); } } fn fail() -> Result<void,i32> { return Result.Err(7); } ";
+    let prefix = "resource struct Handle { id: i32 } struct Pair { a: Handle, b: Handle } fn acquire() -> Handle { return Handle { id: 1 }; } fn release(handle: Handle) -> void { unsafe { std.ownership.assume_released(move handle); } } fn fail() -> Result<void,i32> { return Result.Err(7); } ";
     for (body, expected) in [
         (
             "fn main() -> i32 { var h = acquire(); var i = 0; while i < 2 { release(move h); i = i + 1; } h.id = 1; release(move h); return 0; }",
@@ -264,7 +264,7 @@ fn rejects_lost_copied_reserved_and_moved_resources() {
             "owning payload",
         ),
         (
-            "fn main() -> i32 { const pair = new Pair { a: acquire(), b: acquire() }; release(move pair.a); release(move pair.b); return pair.a.id; }",
+            "fn main() -> i32 { const pair = Pair { a: acquire(), b: acquire() }; release(move pair.a); release(move pair.b); return pair.a.id; }",
             "moved value",
         ),
         (

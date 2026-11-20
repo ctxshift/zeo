@@ -6,7 +6,7 @@ struct Vec<T> {
 
 fn init<'a, T>(heap: &'a HeapAllocator) -> Result<Vec<T>, AllocError> {
     var slots: VectorStorage<T> = try std.storage.heap(heap, 0);
-    return Result.Ok(new Vec<T> { storage: move slots });
+    return Result.Ok(Vec::<T> { storage: move slots });
 }
 
 fn push<T>(vec: &mut Vec<T>, value: T) -> Result<void, T> {

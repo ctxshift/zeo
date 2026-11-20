@@ -101,7 +101,7 @@ pub(super) fn generated_source(
         ));
     }
     if has_byte_stream {
-        source.push_str("pub resource struct WitByteStream { handle: u32 }\npub enum WitStreamError { Cancelled }\npub struct WitStreamRead { pub count: usize, pub eof: bool }\nrepr(C) struct WitStreamOutcome { status: u32, count: usize }\nconst STREAM_COMPLETED: u32 = 0;\nconst STREAM_DROPPED: u32 = 1;\nextern C fn zeo_wit_stream_u8_drop(handle: u32) -> void;\nextern C fn zeo_wit_stream_u8_start(handle: u32, output: RawPointer, capacity: usize) -> RawPointer;\nextern C fn zeo_wit_stream_u8_ready(call: RawPointer) -> bool;\nextern C fn zeo_wit_stream_u8_release(call: RawPointer) -> WitStreamOutcome;\nfn stream_start(handle: u32, output: &SliceMut) -> RawPointer { const capacity = std.mem.len(*output); unsafe { return zeo_wit_stream_u8_start(handle, std.mem.raw_slice_mut(output), capacity); } }\nfn stream_ready(call: RawPointer) -> bool { unsafe { return zeo_wit_stream_u8_ready(call); } }\nfn stream_release(call: RawPointer) -> WitStreamOutcome { unsafe { return zeo_wit_stream_u8_release(call); } }\npub fn stream_u8_drop(value: WitByteStream) -> void { const handle = value.handle; unsafe { std.ownership.assume_released(move value); zeo_wit_stream_u8_drop(handle); } }\npub async fn stream_u8_read(value: &WitByteStream, output: SliceMut) -> Result<WitStreamRead, WitStreamError> { const call = stream_start((*value).handle, &output); while !stream_ready(call) { await std.task.suspend(); } const outcome = stream_release(call); _ = std.mem.len(output); if outcome.status == STREAM_COMPLETED { return Result.Ok(new WitStreamRead { count: outcome.count, eof: false }); } if outcome.status == STREAM_DROPPED { return Result.Ok(new WitStreamRead { count: outcome.count, eof: true }); } return Result.Err(WitStreamError.Cancelled); }\n");
+        source.push_str("pub resource struct WitByteStream { handle: u32 }\npub enum WitStreamError { Cancelled }\npub struct WitStreamRead { pub count: usize, pub eof: bool }\nrepr(C) struct WitStreamOutcome { status: u32, count: usize }\nconst STREAM_COMPLETED: u32 = 0;\nconst STREAM_DROPPED: u32 = 1;\nextern C fn zeo_wit_stream_u8_drop(handle: u32) -> void;\nextern C fn zeo_wit_stream_u8_start(handle: u32, output: RawPointer, capacity: usize) -> RawPointer;\nextern C fn zeo_wit_stream_u8_ready(call: RawPointer) -> bool;\nextern C fn zeo_wit_stream_u8_release(call: RawPointer) -> WitStreamOutcome;\nfn stream_start(handle: u32, output: &SliceMut) -> RawPointer { const capacity = std.mem.len(*output); unsafe { return zeo_wit_stream_u8_start(handle, std.mem.raw_slice_mut(output), capacity); } }\nfn stream_ready(call: RawPointer) -> bool { unsafe { return zeo_wit_stream_u8_ready(call); } }\nfn stream_release(call: RawPointer) -> WitStreamOutcome { unsafe { return zeo_wit_stream_u8_release(call); } }\npub fn stream_u8_drop(value: WitByteStream) -> void { const handle = value.handle; unsafe { std.ownership.assume_released(move value); zeo_wit_stream_u8_drop(handle); } }\npub async fn stream_u8_read(value: &WitByteStream, output: SliceMut) -> Result<WitStreamRead, WitStreamError> { const call = stream_start((*value).handle, &output); while !stream_ready(call) { await std.task.suspend(); } const outcome = stream_release(call); _ = std.mem.len(output); if outcome.status == STREAM_COMPLETED { return Result.Ok(WitStreamRead { count: outcome.count, eof: false }); } if outcome.status == STREAM_DROPPED { return Result.Ok(WitStreamRead { count: outcome.count, eof: true }); } return Result.Err(WitStreamError.Cancelled); }\n");
     }
     if imports.iter().any(|function| {
         function
@@ -123,8 +123,8 @@ pub(super) fn generated_source(
             "fn stream_write_start<'a>(handle: u32, input: Slice<'a>) -> RawPointer { unsafe { return zeo_wit_stream_u8_write_start(handle, input); } }\n",
             "fn stream_write_ready(call: RawPointer) -> bool { unsafe { return zeo_wit_stream_u8_write_ready(call); } }\n",
             "fn stream_write_release(call: RawPointer) -> WitStreamOutcome { unsafe { return zeo_wit_stream_u8_write_release(call); } }\n",
-            "pub fn stream_u8_new() -> WitByteStreamWriter { const handles = stream_new(); return new WitByteStreamWriter { handle: handles.writer, reader: handles.reader, reader_taken: false }; }\n",
-            "pub fn stream_u8_take_reader(value: &mut WitByteStreamWriter) -> Result<WitByteStream, WitStreamWriteError> { if (*value).reader_taken { return Result.Err(WitStreamWriteError.ReaderTaken); } (*value).reader_taken = true; return Result.Ok(new WitByteStream { handle: (*value).reader }); }\n",
+            "pub fn stream_u8_new() -> WitByteStreamWriter { const handles = stream_new(); return WitByteStreamWriter { handle: handles.writer, reader: handles.reader, reader_taken: false }; }\n",
+            "pub fn stream_u8_take_reader(value: &mut WitByteStreamWriter) -> Result<WitByteStream, WitStreamWriteError> { if (*value).reader_taken { return Result.Err(WitStreamWriteError.ReaderTaken); } (*value).reader_taken = true; return Result.Ok(WitByteStream { handle: (*value).reader }); }\n",
             "pub fn stream_u8_drop_writer(value: WitByteStreamWriter) -> void { const handle = value.handle; const reader = value.reader; const reader_taken = value.reader_taken; unsafe { std.ownership.assume_released(move value); if !reader_taken { zeo_wit_stream_u8_drop(reader); } zeo_wit_stream_u8_drop_writer(handle); } }\n",
             "pub async fn stream_u8_write<'a>(value: &WitByteStreamWriter, input: Slice<'a>) -> Result<usize, WitStreamWriteError> { const call = stream_write_start((*value).handle, input); while !stream_write_ready(call) { await std.task.suspend(); } const outcome = stream_write_release(call); _ = std.mem.len(input); if outcome.status == STREAM_COMPLETED { return Result.Ok(outcome.count); } if outcome.status == STREAM_DROPPED { return Result.Err(WitStreamWriteError.Closed); } return Result.Err(WitStreamWriteError.Cancelled); }\n"
         ));
@@ -279,7 +279,7 @@ pub(super) fn generated_source(
                 format!("{}_release(call); return;", function.c_name)
             } else if owned_result {
                 format!(
-                    "const outcome = {}_release(call); if outcome.status != 0 {{ return Result.Err(WitAsyncError.Cancelled); }} return Result.Ok(new {} {{ handle: outcome.handle }});",
+                    "const outcome = {}_release(call); if outcome.status != 0 {{ return Result.Err(WitAsyncError.Cancelled); }} return Result.Ok({} {{ handle: outcome.handle }});",
                     function.c_name, function.result
                 )
             } else {
@@ -378,7 +378,7 @@ pub(super) fn generated_source(
                 ty.shape.record() == Some(record.wit_id) && record_owns_resource(record, resources)
             }) {
                 source.push_str(&format!(
-                    "const raw{index} = new {} {{ ",
+                    "const raw{index} = {} {{ ",
                     raw_record_name(record)
                 ));
                 for (field, nested) in &record.fields {
@@ -455,21 +455,21 @@ pub(super) fn generated_source(
             .join(", ");
         if matches!(function.result.shape, Shape::FutureU32) {
             source.push_str(&format!(
-                "return new WitFutureU32 {{ handle: {}({arguments}) }}; }}\n}}\n",
+                "return WitFutureU32 {{ handle: {}({arguments}) }}; }}\n}}\n",
                 function.c_name
             ));
             continue;
         }
         if matches!(function.result.shape, Shape::FutureResultU32) {
             source.push_str(&format!(
-                "return new WitFutureResultU32 {{ handle: {}({arguments}) }}; }}\n}}\n",
+                "return WitFutureResultU32 {{ handle: {}({arguments}) }}; }}\n}}\n",
                 function.c_name
             ));
             continue;
         }
         if matches!(function.result.shape, Shape::ByteStream) {
             source.push_str(&format!(
-                "return new WitByteStream {{ handle: {}({arguments}) }}; }}\n}}\n",
+                "return WitByteStream {{ handle: {}({arguments}) }}; }}\n}}\n",
                 function.c_name
             ));
             continue;
@@ -479,14 +479,14 @@ pub(super) fn generated_source(
             .any(|resource| function.result.shape.resource() == Some((resource.wit_id, false)))
         {
             source.push_str(&format!(
-                "return new {} {{ handle: {}({arguments}) }}; }}\n}}\n",
+                "return {} {{ handle: {}({arguments}) }}; }}\n}}\n",
                 function.result, function.c_name
             ));
             continue;
         }
         if let Some((resource, _)) = owned_resource_result(resources, &function.result) {
             source.push_str(&format!(
-                "const raw = {}({arguments}); match raw {{ Result.Ok(handle) => {{ return Result.Ok(new {} {{ handle: handle }}); }} Result.Err(error) => {{ return Result.Err(error); }} }} }}\n}}\n",
+                "const raw = {}({arguments}); match raw {{ Result.Ok(handle) => {{ return Result.Ok({} {{ handle: handle }}); }} Result.Err(error) => {{ return Result.Err(error); }} }} }}\n}}\n",
                 function.c_name, resource.name
             ));
             continue;
@@ -503,7 +503,7 @@ pub(super) fn generated_source(
                 let case = pascal(case_name).unwrap();
                 if let Some(payload) = payload {
                     if resources.iter().any(|resource| resource.name == *payload) {
-                        source.push_str(&format!("{}.{case}(handle) => {{ return {}.{case}(new {payload} {{ handle: handle }}); }} ", raw_variant_name(variant), variant.name));
+                        source.push_str(&format!("{}.{case}(handle) => {{ return {}.{case}({payload} {{ handle: handle }}); }} ", raw_variant_name(variant), variant.name));
                     } else {
                         source.push_str(&format!(
                             "{}.{case}(value) => {{ return {}.{case}(value); }} ",

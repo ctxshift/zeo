@@ -13,7 +13,7 @@ fn noncooperating_work_finishes_and_returns_its_owning_result() {
         async fn foreign_operation(token:CancelToken, value:&mut i32)->Result<File,Cancelled>{
             await std.task.suspend();
             *value=42;
-            return Result.Ok(new File{id:42});
+            return Result.Ok(File{id:42});
         }
         fn main()->i32{
             const source=std.cancel.source();var value=0;

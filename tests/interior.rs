@@ -12,7 +12,7 @@ fn accesses_shared_atomics_and_local_cells() {
             const old=std.atomic.wrapping_fetch_add(&counter,1);
             if old!=2147483647 || std.atomic.load(&counter)!=-2147483648{return 1;}
             std.atomic.store(&counter,42);
-            const state=new State{counter:move counter};
+            const state=State{counter:move counter};
             std.thread.require_send(&state);std.thread.require_sync(&state);
             return inspect(&state.counter);
         }
@@ -26,7 +26,7 @@ fn rejects_cell_sharing_state_copies_and_aliasing_even_in_unsafe() {
         "fn main()->i32{const local=std.cell.i32(42);std.thread.require_sync(&local);return std.cell.get(&local);}",
         "fn main()->i32{const local=std.cell.i32(42);const shared=&local;std.thread.require_send(&shared);return std.cell.get(shared);}",
         "fn main()->i32{const value=std.atomic.i32(42);const copy=value;return std.atomic.load(&copy);}",
-        "struct S{value:AtomicI32}fn main()->i32{const value=new S{value:std.atomic.i32(42)};const copy=value;return 42;}",
+        "struct S{value:AtomicI32}fn main()->i32{const value=S{value:std.atomic.i32(42)};const copy=value;return 42;}",
         "fn main()->i32{const value=std.atomic.i32(42);const shared=&value;const moved=move value;return std.atomic.load(shared);}",
         "fn main()->i32{var value=std.atomic.i32(42);const exclusive=&mut value;unsafe{std.atomic.store(&value,1);}return std.atomic.load(&*exclusive);}",
         "fn main()->i32{const value=std.cell.i64(42);return 42;}",
@@ -110,7 +110,7 @@ fn atomic_widths_cas_and_orderings() {
             u64v: AtomicU64,
         }
         fn main() -> i32 {
-            const c = new Counters {
+            const c = Counters {
                 u: std.atomic.usize(10),
                 s64: std.atomic.i64(-5),
                 u64v: std.atomic.u64(100),
@@ -158,7 +158,7 @@ fn single_threaded_elides_atomics_to_plain_c_and_runs() {
             u64v: AtomicU64,
         }
         fn main() -> i32 {
-            const c = new Counters {
+            const c = Counters {
                 i32v: std.atomic.i32(10),
                 u: std.atomic.usize(10),
                 s64: std.atomic.i64(-5),

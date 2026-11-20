@@ -11,7 +11,7 @@ struct Source { x: i32, y: i32 }
 schema Shape = reflect.fields(Source);
 comptime struct Generated = reflect.record(Shape);
 fn main() -> i32 {
-    const value = new Generated { x: 19, y: 23 };
+    const value = Generated { x: 19, y: 23 };
     return value.x + value.y;
 }
 "#,
@@ -48,7 +48,7 @@ fn keeps_reflection_at_the_defining_scope_and_checks_generated_fields() {
             .unwrap()
     };
     let output = compile(
-        "use model; comptime struct View = reflect.record(model.Public); fn main() -> i32 { const value = new View { value: 42 }; return value.value; }",
+        "use model; comptime struct View = reflect.record(model.Public); fn main() -> i32 { const value = View { value: 42 }; return value.value; }",
     );
     assert!(
         output.status.success(),
@@ -68,7 +68,7 @@ fn keeps_reflection_at_the_defining_scope_and_checks_generated_fields() {
             "not visible",
         ),
         (
-            "use model; comptime struct View = reflect.record(model.Public); fn main() -> i32 { const value = new View { value: true }; return 0; }",
+            "use model; comptime struct View = reflect.record(model.Public); fn main() -> i32 { const value = View { value: true }; return 0; }",
             "expected i32",
         ),
         (
@@ -109,7 +109,7 @@ comptime struct Final = reflect.record(Shape);
 comptime struct Intermediate = reflect.record(reflect.fields(Source));
 fn identity<T>(value: T) -> T { return move value; }
 fn main() -> i32 {
-    const value = identity::<Final>(new Final { inner: new Inner { value: 42 } });
+    const value = identity::<Final>(Final { inner: Inner { value: 42 } });
     return value.inner.value;
 }
 "#,
@@ -155,7 +155,7 @@ fn scales_independent_reflection_roots_without_raising_limits() {
 #[test]
 fn resolves_nested_generator_dependencies_and_bounds_schema_copies() {
     let workspace = Workspace::new("zeo-generics");
-    let nested = workspace.compile("struct Seed { x: i32 } struct Source { inner: Generated } schema S = reflect.fields(Source); comptime struct Generated = reflect.record(reflect.fields(Seed)); comptime struct View = reflect.record(S); fn main() -> i32 { const value = new View { inner: new Generated { x: 42 } }; return value.inner.x; }", "emit-c");
+    let nested = workspace.compile("struct Seed { x: i32 } struct Source { inner: Generated } schema S = reflect.fields(Source); comptime struct Generated = reflect.record(reflect.fields(Seed)); comptime struct View = reflect.record(S); fn main() -> i32 { const value = View { inner: Generated { x: 42 } }; return value.inner.x; }", "emit-c");
     assert!(
         nested.status.success(),
         "{}",
@@ -236,7 +236,7 @@ struct Source { x: i32, y: i32 }
 schema Shape = reflect.fields(Source);
 comptime struct Packet = reflect.record(Shape);
 comptime fn total(value: &Packet) -> i32 = reflect.sum(Shape);
-fn main() -> i32 { const packet = new Packet { x: 19, y: 23 }; return total(&packet); }
+fn main() -> i32 { const packet = Packet { x: 19, y: 23 }; return total(&packet); }
 "#,
         "build",
     );
@@ -263,7 +263,7 @@ struct Data { value: i32 }
 schema Shape = reflect.fields(Data);
 comptime fn borrow<'a>(value: &'a Data) -> &'a i32 = reflect.borrow(Shape, value);
 comptime fn project(value: &Data) -> i32 = reflect.project(Shape, value);
-fn main() -> i32 { const data = new Data { value: 21 }; return *borrow(&data) + project(&data); }
+fn main() -> i32 { const data = Data { value: 21 }; return *borrow(&data) + project(&data); }
 "#,
         "build",
     );
@@ -314,7 +314,7 @@ fn main() -> i32 { const data = new Data { value: 21 }; return *borrow(&data) + 
 fn reuses_generated_functions_and_invalidates_schema_and_builder_changes() {
     let workspace = Workspace::new("zeo-generics");
     let input = workspace.0.join("main.zeo");
-    let source = "struct Data { x: i32, y: i32 }\nschema Shape = reflect.fields(Data);\ncomptime fn total(value: &Data) -> i32 = reflect.sum(Shape);\nfn main() -> i32 { const value = new Data { x: 19, y: 23 }; return total(&value); }";
+    let source = "struct Data { x: i32, y: i32 }\nschema Shape = reflect.fields(Data);\ncomptime fn total(value: &Data) -> i32 = reflect.sum(Shape);\nfn main() -> i32 { const value = Data { x: 19, y: 23 }; return total(&value); }";
     let build = |source: &str| {
         common::write_source(&input, source).unwrap();
         let output = common::zeo_bin()

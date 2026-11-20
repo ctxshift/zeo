@@ -79,12 +79,12 @@ struct Second { value: i32 }
 impl Reader for First {
     type Output = i32;
     fn read(value: &Self) -> i32 { return (*value).value; }
-    fn duplicate(value: &Self) -> Self { return new First { value: (*value).value }; }
+    fn duplicate(value: &Self) -> Self { return First { value: (*value).value }; }
 }
 impl Reader for Second {
     type Output = i32;
     fn read(value: &Self) -> i32 { return (*value).value + 1; }
-    fn duplicate(value: &Self) -> Self { return new Second { value: (*value).value }; }
+    fn duplicate(value: &Self) -> Self { return Second { value: (*value).value }; }
 }
 "#;
 
@@ -100,8 +100,8 @@ fn choose<'a>(first: bool, a: &'a First, b: &'a Second) -> View<'a, Reader, i32>
 }
 fn use_view(value: View<Reader, i32>) -> i32 { return value.read() + value.bias(); }
 fn main() -> i32 {
-    const first = new First { value: 20 };
-    const second = new Second { value: 19 };
+    const first = First { value: 20 };
+    const second = Second { value: 19 };
     return use_view(choose(true, &first, &second)) + use_view(choose(false, &first, &second));
 }
 "#
@@ -138,7 +138,7 @@ impl Counter for Number {
 }
 fn operate(view: ViewMut<Counter>) -> i32 { view.add(std.comptime.eval(1 + 1)); return view.read(); }
 fn main() -> i32 {
-    var number = new Number { value: 40 };
+    var number = Number { value: 40 };
     const view = dyn Counter(&mut number);
     return operate(move view);
 }
@@ -154,11 +154,11 @@ fn rejects_view_escapes_conflicts_unbound_types_and_static_only_calls() {
             "static-only",
         ),
         (
-            "fn main() -> i32 { var first = new First { value: 20 }; const view = dyn Reader(&mut first); const copied = view; return copied.read(); }",
+            "fn main() -> i32 { var first = First { value: 20 }; const view = dyn Reader(&mut first); const copied = view; return copied.read(); }",
             "explicit move",
         ),
         (
-            "fn main() -> i32 { const first = new First { value: 20 }; const view = dyn Reader(&first); return view.BIAS; }",
+            "fn main() -> i32 { const first = First { value: 20 }; const view = dyn Reader(&first); return view.BIAS; }",
             "field",
         ),
         (
@@ -166,11 +166,11 @@ fn rejects_view_escapes_conflicts_unbound_types_and_static_only_calls() {
             "non-generic",
         ),
         (
-            "fn main() -> i32 { var first = new First { value: 20 }; const view = dyn Reader(&first); first.value = 2; return view.read(); }",
+            "fn main() -> i32 { var first = First { value: 20 }; const view = dyn Reader(&first); first.value = 2; return view.read(); }",
             "borrow",
         ),
         (
-            "fn main() -> i32 { const first = new First { value: 20 }; const view = dyn Reader(&first); const copy = view.duplicate(); return 0; }",
+            "fn main() -> i32 { const first = First { value: 20 }; const view = dyn Reader(&first); const copy = view.duplicate(); return 0; }",
             "static-only",
         ),
         (
@@ -178,11 +178,11 @@ fn rejects_view_escapes_conflicts_unbound_types_and_static_only_calls() {
             "every associated type",
         ),
         (
-            "fn bad<'a>(outer: &'a First) -> View<'a, Reader, i32> { const local = new First { value: 20 }; return dyn Reader(&local); } fn main() -> i32 { return 0; }",
+            "fn bad<'a>(outer: &'a First) -> View<'a, Reader, i32> { const local = First { value: 20 }; return dyn Reader(&local); } fn main() -> i32 { return 0; }",
             "borrow",
         ),
         (
-            "fn main() -> i32 { const first = new First { value: 20 }; const view: View<Reader, u32> = dyn Reader(&first); return 0; }",
+            "fn main() -> i32 { const first = First { value: 20 }; const view: View<Reader, u32> = dyn Reader(&first); return 0; }",
             "expected",
         ),
         (
@@ -218,11 +218,13 @@ impl Read for Number { fn read(value: &Self) -> i32 { return (*value).value; } }
 "#,
     )
     .unwrap();
-    work.run_program(r#"
+    work.run_program(
+        r#"
 use api;
 fn read(view: View<api.Read>) -> i32 { return view.read(); }
-fn main() -> i32 { const number = new api.Number { value: 42 }; return read(dyn api.Read(&number)); }
-"#);
+fn main() -> i32 { const number = api.Number { value: 42 }; return read(dyn api.Read(&number)); }
+"#,
+    );
 }
 
 #[test]
@@ -235,7 +237,7 @@ struct Number { value: i32 }
 impl Sink for Number { fn consume(value: &Self, amount: i32) -> i32 { return amount; } }
 fn take(value: ViewMut<Sink>) -> i32 { return 0; }
 fn main() -> i32 {
-    var number = new Number { value: 42 };
+    var number = Number { value: 42 };
     const view = dyn Sink(&mut number);
     return view.consume(take(move view));
 }
@@ -256,19 +258,19 @@ fn respects_user_types_shadowing_view_names() {
         r#"
         struct View { value: i32 }
         struct ViewMut { value: i32 }
-        fn make() -> View { return new View { value: 40 }; }
+        fn make() -> View { return View { value: 40 }; }
         interface Combine { fn add(value: &Self, other: ViewMut) -> View; }
         struct Number { value: i32 }
         impl Combine for Number {
             fn add(value: &Self, other: ViewMut) -> View {
-                return new View { value: (*value).value + other.value };
+                return View { value: (*value).value + other.value };
             }
         }
         fn main() -> i32 {
             const value = make();
-            const number = new Number { value: value.value };
+            const number = Number { value: value.value };
             const view = dyn Combine(&number);
-            return view.add(new ViewMut { value: 2 }).value;
+            return view.add(ViewMut { value: 2 }).value;
         }
     "#,
     );
@@ -365,7 +367,7 @@ fn supports_and_tracks_loans_for_dynamic_methods_returning_references() {
         }
         fn borrow_through<'a>(view: View<'a, Slot>) -> &'a i32 { return view.get(); }
         fn main() -> i32 {
-            var cell = new Cell { value: 40 };
+            var cell = Cell { value: 40 };
             const mut_view = dyn Slot(&mut cell);
             const rmut = mut_view.get_mut();
             *rmut = *rmut + 2;
@@ -383,7 +385,7 @@ fn supports_and_tracks_loans_for_dynamic_methods_returning_references() {
             struct Cell { value: i32 }
             impl Slot for Cell { fn get(value: &Self) -> &i32 { return &(*value).value; } }
             fn main() -> i32 {
-                var cell = new Cell { value: 40 };
+                var cell = Cell { value: 40 };
                 const view = dyn Slot(&cell);
                 const r = view.get();
                 cell.value = 10;
@@ -398,7 +400,7 @@ fn supports_and_tracks_loans_for_dynamic_methods_returning_references() {
             struct Cell { value: i32 }
             impl Slot for Cell { fn get_mut(value: &mut Self) -> &mut i32 { return &mut (*value).value; } }
             fn main() -> i32 {
-                var cell = new Cell { value: 40 };
+                var cell = Cell { value: 40 };
                 const view = dyn Slot(&mut cell);
                 const a = view.get_mut();
                 const b = view.get_mut();
@@ -413,7 +415,7 @@ fn supports_and_tracks_loans_for_dynamic_methods_returning_references() {
             struct Cell { value: i32 }
             impl Slot for Cell { fn get(value: &Self) -> &i32 { return &(*value).value; } }
             fn leak<'a>(other: &'a i32) -> &'a i32 {
-                const cell = new Cell { value: 40 };
+                const cell = Cell { value: 40 };
                 const view = dyn Slot(&cell);
                 return view.get();
             }

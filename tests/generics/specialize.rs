@@ -9,11 +9,11 @@ fn specializes_generic_value_records() {
         r#"
 struct Pair<T, U> { first: T, second: U }
 fn make_pair<T, U>(first: T, second: U) -> Pair<T, U> {
-    return new Pair<T, U> { first: move first, second: move second };
+    return Pair::<T, U> { first: move first, second: move second };
 }
 fn main() -> i32 {
     const first = make_pair::<i32, bool>(42, true);
-    const second = new Pair<bool, i32> { first: false, second: 9 };
+    const second = Pair::<bool, i32> { first: false, second: 9 };
     if !first.second || second.first { return 1; }
     return first.first;
 }
@@ -68,11 +68,11 @@ fn main() -> i32 {
 fn rejects_invalid_generic_value_specializations() {
     for (source, message) in [
         (
-            "struct Box<T> { value: T } fn main() -> i32 { const item = new Box { value: 1 }; return 0; }",
+            "struct Box<T> { value: T } fn main() -> i32 { const item = Box { value: 1 }; return 0; }",
             "expects 1 type arguments",
         ),
         (
-            "struct Box<T> { value: T } fn main() -> i32 { const item = new Box<i32, bool> { value: 1 }; return 0; }",
+            "struct Box<T> { value: T } fn main() -> i32 { const item = Box::<i32, bool> { value: 1 }; return 0; }",
             "expects 1 type arguments",
         ),
         (
@@ -103,7 +103,7 @@ fn score<T: Measure, comptime Bonus: i32>(value: &T) -> i32 {
 
 fn main() -> i32 {
     const number = 20;
-    const count = new Count { value: 21 };
+    const count = Count { value: 21 };
     return score::<i32, comptime 1>(&number) + score::<Count, comptime 0>(&count);
 }
 "#,
@@ -217,7 +217,7 @@ fn add<comptime Amount: u8>(value: u8) -> u8 { return value + Amount; }
 fn more<comptime Amount: u8>(value: u8) -> u8 { return add::<comptime Amount>(value); }
 fn main() -> i32 {
     if more::<comptime 1>(40) != 41 { return 1; }
-    const h = identity::<Handle>(new Handle { value: 41 });
+    const h = identity::<Handle>(Handle { value: 41 });
     const value = 1;
     const p = borrow::<i32>(&value);
     return forward::<Handle>(move h) + *p;

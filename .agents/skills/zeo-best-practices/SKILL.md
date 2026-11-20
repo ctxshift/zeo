@@ -25,8 +25,10 @@ instead of duplicating fragile C patterns. Detailed examples and patterns live i
   sentinels, manual byte offsets, or manual copy loops.
 - **Make invalid states unrepresentable (`Z-INVALID-STATE`).** Push invariants into
   the type system: `enum` variants instead of `i32` tag codes or `u8` state bytes,
-  data-carrying enum variants instead of "field B is only valid when flag A == 1", and
-  fallible constructors instead of comments explaining caller preconditions.
+  data-carrying enum variants instead of "field B is only valid when flag A == 1",
+  tuple/newtype structs (`pub struct Port(private u16);`, `pub resource struct Fd(private i32);`)
+  instead of bare interchangeable integers, and fallible constructors (`Port.new(...)`)
+  instead of comments explaining caller preconditions.
 - **Application code vs library code (`Z-APP-VS-LIB`).** Module-public and package
   library APIs must strictly use typed errors, named `enum`/`struct` types, explicit
   lifetimes, narrow visibility, and zero magic numbers or `bool` parameters. CLI/binary
@@ -111,9 +113,11 @@ zeo test
   `std.mem.align_of(T)`.
 - **Naming & visibility (`Z-NAMING`).** Use `UpperCamelCase` for types, interfaces,
   and enum variants; `snake_case` for functions, methods, modules, and locals;
-  `SCREAMING_SNAKE_CASE` for constants and statics. Omit `get_` on getters (`len`,
-  `digest_len`); avoid weasel suffixes (`Helper`, `Util`, `Manager`); keep symbols
-  module-default or `private` unless external modules genuinely call them.
+  `SCREAMING_SNAKE_CASE` for constants and statics. Prefer `Type.new(...)` for primary
+  constructors, omit `get_` on getters (`len`, `digest_len`), use field shorthand
+  (`Point { x, y }`) in record literals and patterns, avoid weasel suffixes (`Helper`,
+  `Util`, `Manager`), and keep symbols module-default or `private` unless external
+  modules genuinely call them.
 
 ## 4. Numeric safety & explicit conversions
 

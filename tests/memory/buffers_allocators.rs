@@ -143,12 +143,12 @@ fn work() -> Result<i32, AllocError> {
     defer std.mem.end(move heap);
     var values = try std.storage.heap(Ticket, &heap, 1);
     defer std.storage.end(move values);
-    match std.storage.push(&mut values, new Ticket { id: 20 }) {
+    match std.storage.push(&mut values, Ticket { id: 20 }) {
         Result.Ok => {}
         Result.Err(ticket) => { return Result.Ok(close(move ticket)); }
     }
     try std.storage.grow(&mut values, 2);
-    match std.storage.push(&mut values, new Ticket { id: 22 }) {
+    match std.storage.push(&mut values, Ticket { id: 22 }) {
         Result.Ok => {}
         Result.Err(ticket) => { return Result.Ok(close(move ticket)); }
     }
@@ -396,11 +396,11 @@ fn work() -> Result<i32, AllocError> {
     defer std.mem.end(move heap);
     var hvec = try std.storage.heap(PodPair, &heap, 2);
     defer std.storage.end(move hvec);
-    _ = std.storage.push(&mut hvec, new PodPair { x: 3, y: 4 });
-    _ = std.storage.push(&mut hvec, new PodPair { x: 5, y: 6 });
+    _ = std.storage.push(&mut hvec, PodPair { x: 3, y: 4 });
+    _ = std.storage.push(&mut hvec, PodPair { x: 5, y: 6 });
     std.storage.clear(&mut hvec);
     if std.storage.len(&hvec) != 0 { return Result.Ok(2); }
-    _ = std.storage.push(&mut hvec, new PodPair { x: 10, y: 12 });
+    _ = std.storage.push(&mut hvec, PodPair { x: 10, y: 12 });
     const hval = std.storage.get(&hvec, 0).x + std.storage.get(&hvec, 0).y;
     std.storage.clear(&mut hvec);
     return Result.Ok(fval + hval);
@@ -433,7 +433,7 @@ fn main() -> i32 {
 
     for (src, expected) in [
         (
-            "use std; resource struct R { x: i32 } fn main() -> i32 { var b = [std.region.storage(R); 1]; var v = std.storage.fixed(&mut b); match std.storage.push(&mut v, new R { x: 1 }) { Result.Ok => {} Result.Err(r) => { unsafe { std.ownership.assume_released(move r); } } } std.storage.clear(&mut v); std.storage.end(move v); return 0; }",
+            "use std; resource struct R { x: i32 } fn main() -> i32 { var b = [std.region.storage(R); 1]; var v = std.storage.fixed(&mut b); match std.storage.push(&mut v, R { x: 1 }) { Result.Ok => {} Result.Err(r) => { unsafe { std.ownership.assume_released(move r); } } } std.storage.clear(&mut v); std.storage.end(move v); return 0; }",
             "without owned resources",
         ),
         (

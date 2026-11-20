@@ -10,7 +10,7 @@ portable async fn work(job: Job)->i32 {
 }
 
 fn main()->i32 {
-    const job=new Job { value: 42 };
+    const job=Job { value: 42 };
     std.thread.require_send(&job);
     std.thread.require_sync(&job);
     const future=work(job);

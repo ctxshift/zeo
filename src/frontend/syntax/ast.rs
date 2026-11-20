@@ -122,6 +122,7 @@ pub struct Record {
     pub generics: Vec<GenericParameter>,
     pub visibility: Visibility,
     pub fields: Vec<(Token, TypeExpr, Visibility)>,
+    pub tuple: bool,
     pub resource: bool,
 }
 
@@ -344,6 +345,7 @@ pub enum ExpressionKind {
     Assign(Box<Expression>, Box<Expression>),
     CompoundAssign(Box<Expression>, Box<Expression>),
     Record(TypeExpr, Vec<(Token, Expression)>),
+    TupleRecord(TypeExpr, Vec<Expression>),
     Tuple(Vec<Expression>),
     Array(Vec<Expression>),
     Repeat(Box<Expression>, Token),

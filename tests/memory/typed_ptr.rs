@@ -58,8 +58,8 @@ fn typed_ptr_repr_c_read_write_offset_cast_and_raw_roundtrip() {
                 return 5;
             }
 
-            std.mem.raw_ptr_write(p0, new Pair { first: 10, second: 20 });
-            std.mem.raw_ptr_write(p1, new Pair { first: 30, second: 40 });
+            std.mem.raw_ptr_write(p0, Pair { first: 10, second: 20 });
+            std.mem.raw_ptr_write(p1, Pair { first: 30, second: 40 });
 
             const r0 = std.mem.raw_ptr_read(p0);
             const r1 = std.mem.raw_ptr_read(p1);
@@ -85,7 +85,7 @@ fn typed_ptr_repr_c_read_write_offset_cast_and_raw_roundtrip() {
                 return 8;
             }
 
-            const node = new Node { tag: 7, next: p0 };
+            const node = Node { tag: 7, next: p0 };
             if node.tag != 7 || std.mem.raw_ptr_read(node.next).first != 10 {
                 std.mem.release(move buffer);
                 std.mem.end(move allocator);
@@ -195,11 +195,11 @@ fn typed_ptr_deref_field_and_index_in_place() {
 
         var vec_backing = [std.region.storage(Pair); 2];
         var vec = std.storage.fixed(&mut vec_backing);
-        match std.storage.push(&mut vec, new Pair { first: 11, second: 22 }) {
+        match std.storage.push(&mut vec, Pair { first: 11, second: 22 }) {
             Result.Ok => {}
             Result.Err(_) => { std.storage.end(move vec); std.mem.release(move buffer); std.mem.end(move allocator); return 1; }
         }
-        match std.storage.push(&mut vec, new Pair { first: 33, second: 44 }) {
+        match std.storage.push(&mut vec, Pair { first: 33, second: 44 }) {
             Result.Ok => {}
             Result.Err(_) => { std.storage.end(move vec); std.mem.release(move buffer); std.mem.end(move allocator); return 2; }
         }
@@ -222,7 +222,7 @@ fn typed_ptr_deref_field_and_index_in_place() {
                 return 3;
             }
 
-            p[1] = new Pair { first: 30, second: 40 };
+            p[1] = Pair { first: 30, second: 40 };
             p[1].first = 35;
             if p[1].first != 35 || p[1].second != 40 {
                 std.storage.end(move vec);

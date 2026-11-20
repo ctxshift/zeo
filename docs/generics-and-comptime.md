@@ -155,7 +155,7 @@ arguments can be scalars, aggregates, or borrow-bearing `Slice`, `SliceMut`, and
 
 The subset supports function templates, generic `struct` and `enum` types, and generic `impl` blocks. Interface bounds (`T: Measure`), `comptime` value parameters (`comptime N: usize`), and lifetime parameters (`'a`) are supported symmetrically on `fn`, `struct`, `enum`, and `impl` declarations. Generic interface methods, arbitrary comptime expressions, and value-dependent types remain outside this subset. Comptime parameters keep their declared types inside specialized bodies. Generic-parameter shadowing is rejected, and each compilation is limited to 256 concrete specializations.
 
-Value declarations accept type, bound, comptime, and lifetime parameters: `struct Pair<T, U> { first: T, second: U }`, `struct Fixed<T, comptime N: usize>`, `struct RefBox<'a, T: Measure>`, and `enum Maybe<T> { None, Some(T) }`. Instantiate a record with `new Pair<i32, bool> { first: 42, second: true }`. Enum variants use the expected instantiated type, for example `const value: Maybe<i32> = Maybe.Some(42);`. Every specialization has its own layout, and a generic type without its arguments is an error.
+Value declarations accept type, bound, comptime, and lifetime parameters: `struct Pair<T, U> { first: T, second: U }`, `struct Fixed<T, comptime N: usize>`, `struct RefBox<'a, T: Measure>`, and `enum Maybe<T> { None, Some(T) }`. Instantiate a record with `Pair::<i32, bool> { first: 42, second: true }` (or `TuplePair::<i32, bool>(42, true)` for a tuple struct). Enum variants use the expected instantiated type, for example `const value: Maybe<i32> = Maybe.Some(42);`. Every specialization has its own layout, and a generic type without its arguments is an error.
 
 ### Methods and operators
 
@@ -168,13 +168,13 @@ argument evaluation rules; non-place temporaries cannot be auto-borrowed.
 
 Types owned by the current package also support inherent `impl Type { ... }`
 and generic `impl<...> Type<...> { ... }` blocks for receiver methods and
-associated functions (`Type.make(...)`, `Type::<T>.make(...)`, or
-`Self.make(...)` inside `impl`):
+associated functions (`Type.new(...)`, `Type::<T>.new(...)`, or
+`Self.new(...)` inside `impl`):
 
 ```text
 struct Counter { count: i32 }
 impl Counter {
-    pub fn make(initial: i32) -> Self { return new Counter { count: initial }; }
+    pub fn new(initial: i32) -> Self { return Counter { count: initial }; }
     pub fn value(self: &Self) -> i32 { return self.count; }
 }
 ```

@@ -18,7 +18,7 @@ async fn child(token: CancelToken, buffer: &mut i32)->Result<File, Cancelled> {
     await std.task.suspend();
     // This simulated foreign operation finishes even after a cancellation request.
     *buffer=40;
-    return Result.Ok(new File { id: 40 });
+    return Result.Ok(File { id: 40 });
 }
 
 async fn scoped(buffer: &mut i32)->i32 {

@@ -17,7 +17,7 @@ fn open(id: i32, fail: bool) -> Result<File, AllocError> {
     if fail {
         return Result.Err(AllocError.OutOfMemory);
     }
-    return Result.Ok(new File { id: id });
+    return Result.Ok(File { id: id });
 }
 
 fn prepare<'a>(
@@ -60,7 +60,7 @@ fn prepare_pair<'a>(
     fail_second: bool,
 ) -> Result<(RegionOwner<'a, File>, RegionOwner<'a, File>), AllocError> {
     const slot = try std.region.reserve_owner(session);
-    const first = std.region.place(move slot, new File { id: 10 });
+    const first = std.region.place(move slot, File { id: 10 });
     errdefer {
         close(std.region.take(move first));
     }
@@ -106,17 +106,17 @@ fn scenario(fail_open: bool) -> Result<i32, AllocError> {
         }
     }
     const first_slot = try std.region.reserve_owner(&session);
-    const first = std.region.place(move first_slot, new File { id: 10 });
+    const first = std.region.place(move first_slot, File { id: 10 });
     errdefer {
         close(std.region.take(move first));
     }
     const second_slot = try std.region.reserve_owner(&session);
-    const second = std.region.place(move second_slot, new File { id: 12 });
+    const second = std.region.place(move second_slot, File { id: 12 });
     errdefer {
         close(std.region.take(move second));
     }
     const third_slot = try std.region.reserve_owner(&session);
-    const third = std.region.place(move third_slot, new File { id: 20 });
+    const third = std.region.place(move third_slot, File { id: 20 });
 
     const empty: (Option<RegionOwner<File>>, Option<RegionOwner<File>>) = (Option.None, Option.None);
     match insert(move empty, move first) {

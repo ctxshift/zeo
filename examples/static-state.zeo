@@ -13,7 +13,7 @@ resource struct Application {
 }
 
 fn initialize() -> Application {
-    return new Application { seed: TABLE[0] };
+    return Application { seed: TABLE[0] };
 }
 
 fn use_application(app: &Application) -> i32 {

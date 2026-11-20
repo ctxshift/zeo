@@ -177,10 +177,10 @@ fn peel(value: Maybe<Maybe<i32>>) -> i32 {
     }
 }
 fn main() -> i32 {
-    const deep: Wrap<Wrap<Wrap<Wrap<i32>>>> = new Wrap<Wrap<Wrap<Wrap<i32>>>> {
-        value: new Wrap<Wrap<Wrap<i32>>> {
-            value: new Wrap<Wrap<i32>> {
-                value: new Wrap<i32> { value: 20 },
+    const deep: Wrap<Wrap<Wrap<Wrap<i32>>>> = Wrap::<Wrap<Wrap<Wrap<i32>>>> {
+        value: Wrap::<Wrap<Wrap<i32>>> {
+            value: Wrap::<Wrap<i32>> {
+                value: Wrap::<i32> { value: 20 },
             },
         },
     };
@@ -303,7 +303,7 @@ fn first_fixed<'a, T, comptime N: usize>(fixed: &'a Fixed<T, N>) -> &'a T {
 }
 
 fn wrap_ref<'a, T>(slice: Slice<'a>, item: T) -> RefBox<'a, T> {
-    return new RefBox<'a, T> { slice: slice, item: move item };
+    return RefBox::<'a, T> { slice: slice, item: move item };
 }
 
 fn pick_ref<'a>(flag: bool, slice: Slice<'a>) -> RefChoice<'a> {
@@ -314,18 +314,18 @@ fn pick_ref<'a>(flag: bool, slice: Slice<'a>) -> RefChoice<'a> {
 }
 
 fn main() -> i32 {
-    const boxed = new BoundedBox<Metric> {
-        inner: new Metric { value: 10 },
-        tag: new TagInfo { id: 5 },
+    const boxed = BoundedBox::<Metric> {
+        inner: Metric { value: 10 },
+        tag: TagInfo { id: 5 },
     };
-    const outer = new OuterBox<Metric> { boxed: boxed };
-    const choice: BoundedChoice<Metric> = BoundedChoice.Present(new Metric { value: 4 });
+    const outer = OuterBox::<Metric> { boxed: boxed };
+    const choice: BoundedChoice<Metric> = BoundedChoice.Present(Metric { value: 4 });
     var choice_val: i32 = 0;
     match choice {
         BoundedChoice.Present(m) => { choice_val = (&m).measure(); }
         BoundedChoice.Empty => { choice_val = 0; }
     }
-    const arr: Fixed<i32, 3> = new Fixed<i32, 3> { items: [7, 8, 9] };
+    const arr: Fixed<i32, 3> = Fixed::<i32, 3> { items: [7, 8, 9] };
     const mode: Mode<i32, true> = Mode.Marked(2);
     var mode_val: i32 = 0;
     match mode {
@@ -335,7 +335,7 @@ fn main() -> i32 {
     var storage: [u8; 4] = [0; 4];
     var allocator = std.mem.fixed(&mut storage);
     var buffer = std.mem.allocate_or_panic(&mut allocator, 2, 0);
-    const ref_box = wrap_ref::<Metric>(std.mem.slice(&buffer), new Metric { value: 4 });
+    const ref_box = wrap_ref::<Metric>(std.mem.slice(&buffer), Metric { value: 4 });
     const ref_choice = pick_ref(true, std.mem.slice(&buffer));
     var ref_choice_len: i32 = 0;
     match ref_choice {
@@ -385,7 +385,7 @@ fn main() -> i32 {
 fn rejects_unsatisfied_type_and_impl_generic_constraints() {
     for (source, expected) in [
         (
-            "interface Bound { fn read(value: &Self) -> i32; } struct NoBound { x: i32 } struct Box<T: Bound> { item: T } fn main() -> i32 { const b = new Box<NoBound> { item: new NoBound { x: 1 } }; return 0; }",
+            "interface Bound { fn read(value: &Self) -> i32; } struct NoBound { x: i32 } struct Box<T: Bound> { item: T } fn main() -> i32 { const b = Box::<NoBound> { item: NoBound { x: 1 } }; return 0; }",
             "type does not implement required interface 'Bound'",
         ),
         (
@@ -401,11 +401,11 @@ fn rejects_unsatisfied_type_and_impl_generic_constraints() {
             "type does not implement required interface 'Bound'",
         ),
         (
-            "struct Fixed<T, comptime N: u8> { items: [T; N] } fn main() -> i32 { const f = new Fixed<i32, true> { items: [1] }; return 0; }",
+            "struct Fixed<T, comptime N: u8> { items: [T; N] } fn main() -> i32 { const f = Fixed::<i32, true> { items: [1] }; return 0; }",
             "integer",
         ),
         (
-            "struct Fixed<T, comptime N: u8> { items: [T; N] } fn main() -> i32 { const f = new Fixed<i32, 300> { items: [1] }; return 0; }",
+            "struct Fixed<T, comptime N: u8> { items: [T; N] } fn main() -> i32 { const f = Fixed::<i32, 300> { items: [1] }; return 0; }",
             "range",
         ),
         (
@@ -417,11 +417,11 @@ fn rejects_unsatisfied_type_and_impl_generic_constraints() {
             "undeclared lifetime parameter",
         ),
         (
-            "struct RefBox<'a> { slice: Slice<'a> } fn bad<'a, 'b>(s: Slice<'a>) -> RefBox<'b> { return new RefBox<'b> { slice: s }; } fn main() -> i32 { return 0; }",
+            "struct RefBox<'a> { slice: Slice<'a> } fn bad<'a, 'b>(s: Slice<'a>) -> RefBox<'b> { return RefBox::<'b> { slice: s }; } fn main() -> i32 { return 0; }",
             "returned borrow has no input lifetime that outlives it",
         ),
         (
-            "interface Show { fn show(value: &Self) -> i32; } struct NoShow { x: i32 } struct Box<T> { item: T } impl<T: Show> Show for Box<T> { fn show(value: &Self) -> i32 { return T.show(&(*value).item); } } fn take<S: Show>(v: &S) -> i32 { return S.show(v); } fn main() -> i32 { const b = new Box<NoShow> { item: new NoShow { x: 1 } }; return take::<Box<NoShow>>(&b); }",
+            "interface Show { fn show(value: &Self) -> i32; } struct NoShow { x: i32 } struct Box<T> { item: T } impl<T: Show> Show for Box<T> { fn show(value: &Self) -> i32 { return T.show(&(*value).item); } } fn take<S: Show>(v: &S) -> i32 { return S.show(v); } fn main() -> i32 { const b = Box::<NoShow> { item: NoShow { x: 1 } }; return take::<Box<NoShow>>(&b); }",
             "type does not implement required interface 'Show'",
         ),
         (
@@ -429,7 +429,7 @@ fn rejects_unsatisfied_type_and_impl_generic_constraints() {
             "operation is not declared by the generic parameter's interface constraints",
         ),
         (
-            "interface Show { fn show(value: &Self) -> i32; } impl Show for i32 { fn show(value: &Self) -> i32 { return *value; } } struct Box<T> { item: T } impl<T> Show for Box<T> { fn show(value: &Self) -> i32 { return 1; } } impl Show for Box<i32> { fn show(value: &Self) -> i32 { return 2; } } fn main() -> i32 { const b = new Box<i32> { item: 3 }; return (&b).show(); }",
+            "interface Show { fn show(value: &Self) -> i32; } impl Show for i32 { fn show(value: &Self) -> i32 { return *value; } } struct Box<T> { item: T } impl<T> Show for Box<T> { fn show(value: &Self) -> i32 { return 1; } } impl Show for Box<i32> { fn show(value: &Self) -> i32 { return 2; } } fn main() -> i32 { const b = Box::<i32> { item: 3 }; return (&b).show(); }",
             "overlapping interface implementation",
         ),
         (

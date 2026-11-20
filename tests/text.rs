@@ -280,7 +280,7 @@ fn permits_user_types_to_shadow_text_names() {
     let workspace = Workspace::new("zeo-text");
     for name in ["Text", "OwnedString", "CString", "TextError"] {
         let source = format!(
-            "struct {name} {{ value: i32 }} fn make() -> {name} {{ return new {name} {{ value: 42 }}; }} fn main() -> i32 {{ const value = make(); return value.value; }}"
+            "struct {name} {{ value: i32 }} fn make() -> {name} {{ return {name} {{ value: 42 }}; }} fn main() -> i32 {{ const value = make(); return value.value; }}"
         );
         let output = workspace.compile(&source, false, true);
         assert!(

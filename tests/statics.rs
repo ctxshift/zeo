@@ -179,7 +179,7 @@ fn raw_mutable_static_access_still_checks_aliasing() {
             "comptime division by zero",
         ),
         (
-            "resource struct Owner { value: i32 } static VALUE: Owner = new Owner { value: 42 }; fn main() -> i32 { return 42; }",
+            "resource struct Owner { value: i32 } static VALUE: Owner = Owner { value: 42 }; fn main() -> i32 { return 42; }",
             "static storage cannot own resources",
         ),
         (
@@ -212,7 +212,7 @@ fn shares_one_static_across_modules_and_invalidates_initializer_changes() {
 
 #[test]
 fn initializes_structured_and_wide_data_without_runtime_calls() {
-    Workspace::new("zeo-static").run("struct Data { count: i128, fraction: f32 } static VALUE: Data = new Data { count: -42, fraction: 0.5 }; static COPIES: [i32; 3] = [14; 3]; fn main() -> i32 { if VALUE.count != -42 || VALUE.fraction != 0.5 { return 1; } return COPIES[0] + COPIES[1] + COPIES[2]; }");
+    Workspace::new("zeo-static").run("struct Data { count: i128, fraction: f32 } static VALUE: Data = Data { count: -42, fraction: 0.5 }; static COPIES: [i32; 3] = [14; 3]; fn main() -> i32 { if VALUE.count != -42 || VALUE.fraction != 0.5 { return 1; } return COPIES[0] + COPIES[1] + COPIES[2]; }");
 }
 
 #[test]

@@ -106,7 +106,7 @@ fn main() -> i32 {
     };
     sum = sum + eval_expr(Expr.Lit(12));
     sum = sum + eval_expr(Expr.Lit(3));
-    sum = sum + eval_expr(new Expr.Pair { left: 4, right: 6 });
+    sum = sum + eval_expr(Expr.Pair { left: 4, right: 6 });
     sum = sum + eval_expr(Expr.None());
     sum = sum + int_match_expr(1);
     // 5 + 7 + 24 + 4 + 10 + 0 + 20 = 70

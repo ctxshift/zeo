@@ -372,7 +372,7 @@ fn emit_jit_instr(
             if !emit_u8(code, max_len, pos, 73) || !emit_u8(code, max_len, pos, 255) || !emit_u8(code, max_len, pos, 198) { return false; }
             if !emit_red_check(code, max_len, pos, t, yield_off) { return false; }
             if !emit_u8(code, max_len, pos, 233) { return false; }
-            fixups[*fixup_len] = new Fixup { off: *pos, target_pc: t };
+            fixups[*fixup_len] = Fixup { off: *pos, target_pc: t };
             *fixup_len += 1;
             return emit_i32(code, max_len, pos, 0);
         }
@@ -387,7 +387,7 @@ fn emit_jit_instr(
             };
             if !emit_red_check(code, max_len, pos, t, yield_off) { return false; }
             if !emit_u8(code, max_len, pos, 233) { return false; }
-            fixups[*fixup_len] = new Fixup { off: *pos, target_pc: t };
+            fixups[*fixup_len] = Fixup { off: *pos, target_pc: t };
             *fixup_len += 1;
             return emit_i32(code, max_len, pos, 0);
         }
@@ -399,7 +399,7 @@ fn emit_jit_instr(
             };
             if !emit_red_check(code, max_len, pos, t, yield_off) { return false; }
             if !emit_u8(code, max_len, pos, 233) { return false; }
-            fixups[*fixup_len] = new Fixup { off: *pos, target_pc: t };
+            fixups[*fixup_len] = Fixup { off: *pos, target_pc: t };
             *fixup_len += 1;
             return emit_i32(code, max_len, pos, 0);
         }
@@ -456,7 +456,7 @@ fn emit_jit_instr(
             };
             const jcc: u8 = if op == 39 { 141 } else { 140 }; // is_lt -> jge fail; is_ge -> jl fail
             if !emit_u8(code, max_len, pos, 15) || !emit_u8(code, max_len, pos, jcc) { return false; }
-            fixups[*fixup_len] = new Fixup { off: *pos, target_pc: t };
+            fixups[*fixup_len] = Fixup { off: *pos, target_pc: t };
             *fixup_len += 1;
             return emit_i32(code, max_len, pos, 0);
         }
@@ -470,7 +470,7 @@ fn emit_jit_instr(
             };
             const jcc: u8 = if op == 43 { 133 } else { 132 }; // is_eq_exact -> jne fail; is_ne_exact -> je fail
             if !emit_u8(code, max_len, pos, 15) || !emit_u8(code, max_len, pos, jcc) { return false; }
-            fixups[*fixup_len] = new Fixup { off: *pos, target_pc: t };
+            fixups[*fixup_len] = Fixup { off: *pos, target_pc: t };
             *fixup_len += 1;
             return emit_i32(code, max_len, pos, 0);
         }
@@ -727,7 +727,7 @@ pub fn compile(vm_ptr: RawPtr<vm.VmState>) -> Option<JitProgram> {
             }
         }
         const entry_off: usize = if is_win64_host() { 0 } else { 16 };
-        return Option.Some(new JitProgram {
+        return Option.Some(JitProgram {
             exec_buf: move exec_buf,
             pc_off_ptr: pc_off,
             instr_len: count,
@@ -752,7 +752,7 @@ pub fn run_program(prog: &JitProgram, vm_ptr: RawPtr<vm.VmState>) -> i32 {
         defer std.mem.release(move frame_buf);
         const frame_raw = std.mem.raw(&mut frame_buf);
         const fptr = std.mem.raw_ptr_from_raw(JitFrame, frame_raw);
-        *fptr = new JitFrame {
+        *fptr = JitFrame {
             xregs: (*vm_ptr).xregs,
             stack: (*vm_ptr).stack,
             cp_stack: (*vm_ptr).cp_stack,

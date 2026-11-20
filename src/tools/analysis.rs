@@ -413,8 +413,10 @@ impl Snapshot {
                         SymbolKind::Record,
                         format!("struct {}", record.name.text),
                     );
-                    for (name, _, _) in &record.fields {
-                        index.define(&project, file, name, SymbolKind::Field, String::new());
+                    if !record.tuple {
+                        for (name, _, _) in &record.fields {
+                            index.define(&project, file, name, SymbolKind::Field, String::new());
+                        }
                     }
                 }
                 for item in &source.unit.enumerations {

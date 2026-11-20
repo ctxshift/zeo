@@ -427,6 +427,12 @@ impl Checker<'_> {
         {
             return Ok(value);
         }
+        if !self.signatures.contains_key(&callee.token.text)
+            && !self.forbidden.contains_key(&callee.token.text)
+            && let Some(value) = self.tuple_record_call(&callee.token, arguments, expected)?
+        {
+            return Ok(value);
+        }
         let signature = self.signatures.get(&callee.token.text).ok_or_else(|| {
             if let Some((message, file, offset, label)) = self.forbidden.get(&callee.token.text) {
                 Diagnostic::new(callee.token.offset, message.clone())
@@ -536,7 +542,7 @@ impl Checker<'_> {
             let crate::aggregate::Shape::Tuple(types) = self.types.get(key) else {
                 return Err(Diagnostic::new(
                     name.offset,
-                    "named variant payload requires new Type.Variant { fields }",
+                    "named variant payload requires Type.Variant { fields }",
                 ));
             };
             let types = types.clone();
@@ -573,6 +579,44 @@ impl Checker<'_> {
             ty,
             kind: ExpressionKind::Variant(tag, payload),
         }))
+    }
+
+    pub(super) fn tuple_record_call(
+        &mut self,
+        name: &Token,
+        args: &[syntax::Expression],
+        expected: Option<Type>,
+    ) -> Result<Option<Expression>> {
+        let (candidates, inaccessible) =
+            crate::aggregate::lookup_declaration(self.project, self.file, name);
+        let is_record = match candidates.as_slice() {
+            [(_, crate::aggregate::Declaration::Record(_))] => true,
+            [] => matches!(
+                inaccessible,
+                Some((_, crate::aggregate::Declaration::Record(_)))
+            ),
+            _ => false,
+        };
+        if !is_record {
+            return Ok(None);
+        }
+        let ty = match self.types.named(self.project, self.file, name) {
+            Ok(ty) => ty,
+            Err(err) => {
+                if let [(_, crate::aggregate::Declaration::Record(rec))] = candidates.as_slice()
+                    && let Some(expected_ty @ Type::Aggregate(key)) = expected
+                    && let Some((inst_file, inst_name, _, _)) =
+                        self.types.instantiated_from.get(&key.c_name())
+                    && candidates[0].0 == *inst_file
+                    && inst_name == &rec.name.text
+                {
+                    expected_ty
+                } else {
+                    return Err(err);
+                }
+            }
+        };
+        Ok(Some(self.tuple_record_value(ty, args, name)?))
     }
 
     pub(super) fn test_expect(

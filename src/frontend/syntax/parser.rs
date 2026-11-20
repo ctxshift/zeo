@@ -1,16 +1,36 @@
 use super::lexer::{decode_string, is_identifier};
 use super::{
     Arm, AssociatedConstant, AssociatedType, Block, CImport, CppImport, CppSelection, Diagnostic,
-    Function, GenericParameter, PatternBindings, Result, Statement, Token, TypeExpr, TypeKind,
-    Visibility,
+    Expression, Function, GenericParameter, PatternBindings, Result, Statement, Token, TypeExpr,
+    TypeKind, Visibility,
 };
 
 pub(super) struct Parser {
     pub(super) tokens: Vec<Token>,
     pub(super) index: usize,
+    pub(super) allow_struct_literal: bool,
 }
 
 impl Parser {
+    fn with_struct_literals<T>(
+        &mut self,
+        allow: bool,
+        parse: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let saved = self.allow_struct_literal;
+        self.allow_struct_literal = allow;
+        let result = parse(self);
+        self.allow_struct_literal = saved;
+        result
+    }
+
+    pub(super) fn expression_no_struct(&mut self) -> Result<Expression> {
+        self.with_struct_literals(false, |this| this.expression(0))
+    }
+
+    pub(super) fn expression_allow_struct(&mut self) -> Result<Expression> {
+        self.with_struct_literals(true, |this| this.expression(0))
+    }
     pub(super) fn c_import(&mut self) -> Result<CImport> {
         self.expect("c")?;
         self.expect("import")?;
@@ -337,6 +357,37 @@ impl Parser {
         self.expect("}")?;
         Ok(fields)
     }
+
+    pub(super) fn tuple_fields(&mut self) -> Result<Vec<(Token, TypeExpr, Visibility)>> {
+        self.expect("(")?;
+        let mut fields = Vec::new();
+        let mut index = 0usize;
+        while !self.at(")") {
+            let visibility = if self.at("pub") {
+                self.take();
+                Visibility::Public
+            } else if self.at("private") {
+                self.take();
+                Visibility::Private
+            } else {
+                Visibility::Module
+            };
+            let ty = self.type_expr()?;
+            let name = Token {
+                text: index.to_string(),
+                offset: ty.token.offset,
+                end: ty.token.end,
+            };
+            fields.push((name, ty, visibility));
+            index += 1;
+            if !self.comma()? {
+                break;
+            }
+        }
+        self.expect(")")?;
+        self.expect(";")?;
+        Ok(fields)
+    }
     pub(super) fn generic_parameters(&mut self) -> Result<(Vec<Token>, Vec<GenericParameter>)> {
         self.generic_parameters_named("duplicate generic parameter")
     }
@@ -603,91 +654,97 @@ impl Parser {
 
     pub(super) fn block(&mut self) -> Result<Vec<Statement>> {
         self.expect("{")?;
-        let mut statements = Vec::new();
-        while !self.at("}") {
-            if self.at("") {
-                return Err(Diagnostic::new(
-                    self.tokens[self.index].offset,
-                    "expected '}'",
-                ));
+        let statements = self.with_struct_literals(true, |this| {
+            let mut statements = Vec::new();
+            while !this.at("}") {
+                if this.at("") {
+                    return Err(Diagnostic::new(
+                        this.tokens[this.index].offset,
+                        "expected '}'",
+                    ));
+                }
+                statements.push(this.statement()?);
             }
-            statements.push(self.statement()?);
-        }
+            Ok(statements)
+        })?;
         self.expect("}")?;
         Ok(statements)
     }
 
     pub(super) fn expr_block(&mut self) -> Result<Block> {
         self.expect("{")?;
-        let mut statements = Vec::new();
-        let mut tail = None;
-        while !self.at("}") {
-            if self.at("") {
-                return Err(Diagnostic::new(
-                    self.tokens[self.index].offset,
-                    "expected '}'",
-                ));
-            }
-            match self.tokens[self.index].text.as_str() {
-                "unsafe" | "defer" | "errdefer" | "const" | "var" | "return" | "while"
-                | "break" | "continue" | "{" | "dispatch" => {
-                    statements.push(self.statement()?);
+        let (statements, tail) = self.with_struct_literals(true, |this| {
+            let mut statements = Vec::new();
+            let mut tail = None;
+            while !this.at("}") {
+                if this.at("") {
+                    return Err(Diagnostic::new(
+                        this.tokens[this.index].offset,
+                        "expected '}'",
+                    ));
                 }
-                "tail"
-                    if self
-                        .tokens
-                        .get(self.index + 1)
-                        .is_some_and(|t| t.text == "return") =>
-                {
-                    statements.push(self.statement()?);
-                }
-                token
-                    if token.starts_with('\'')
-                        && self
+                match this.tokens[this.index].text.as_str() {
+                    "unsafe" | "defer" | "errdefer" | "const" | "var" | "return" | "while"
+                    | "break" | "continue" | "{" | "dispatch" => {
+                        statements.push(this.statement()?);
+                    }
+                    "tail"
+                        if this
                             .tokens
-                            .get(self.index + 1)
-                            .is_some_and(|next| next.text == ":") =>
-                {
-                    statements.push(self.statement()?);
-                }
-                "if" => {
-                    let token = self.take();
-                    if let Some(expr) = self.parse_block_if(token, false, &mut statements)? {
-                        tail = Some(Box::new(expr));
-                        break;
+                            .get(this.index + 1)
+                            .is_some_and(|t| t.text == "return") =>
+                    {
+                        statements.push(this.statement()?);
                     }
-                }
-                "comptime" if self.at_comptime_if() => {
-                    let token = self.take();
-                    self.take();
-                    if let Some(expr) = self.parse_block_if(token, true, &mut statements)? {
-                        tail = Some(Box::new(expr));
-                        break;
+                    token
+                        if token.starts_with('\'')
+                            && this
+                                .tokens
+                                .get(this.index + 1)
+                                .is_some_and(|next| next.text == ":") =>
+                    {
+                        statements.push(this.statement()?);
                     }
-                }
-                "match" => {
-                    let token = self.take();
-                    let expr = self.parse_match_expr(token)?;
-                    if self.at("}") {
-                        tail = Some(Box::new(expr));
-                        break;
+                    "if" => {
+                        let token = this.take();
+                        if let Some(expr) = this.parse_block_if(token, false, &mut statements)? {
+                            tail = Some(Box::new(expr));
+                            break;
+                        }
                     }
-                    if self.at(";") {
-                        self.take();
+                    "comptime" if this.at_comptime_if() => {
+                        let token = this.take();
+                        this.take();
+                        if let Some(expr) = this.parse_block_if(token, true, &mut statements)? {
+                            tail = Some(Box::new(expr));
+                            break;
+                        }
                     }
-                    statements.push(Statement::Expression(expr));
-                }
-                _ => {
-                    let expr = self.expression(0)?;
-                    if self.at("}") {
-                        tail = Some(Box::new(expr));
-                        break;
+                    "match" => {
+                        let token = this.take();
+                        let expr = this.parse_match_expr(token)?;
+                        if this.at("}") {
+                            tail = Some(Box::new(expr));
+                            break;
+                        }
+                        if this.at(";") {
+                            this.take();
+                        }
+                        statements.push(Statement::Expression(expr));
                     }
-                    self.expect(";")?;
-                    statements.push(Statement::Expression(expr));
+                    _ => {
+                        let expr = this.expression(0)?;
+                        if this.at("}") {
+                            tail = Some(Box::new(expr));
+                            break;
+                        }
+                        this.expect(";")?;
+                        statements.push(Statement::Expression(expr));
+                    }
                 }
             }
-        }
+            Ok((statements, tail))
+        })?;
         self.expect("}")?;
         Ok(Block { statements, tail })
     }
@@ -787,13 +844,13 @@ impl Parser {
                     self.parse_for(Some(label))?
                 } else {
                     self.expect("while")?;
-                    let condition = self.expression(0)?;
+                    let condition = self.expression_no_struct()?;
                     Statement::While(Some(label), condition, self.block()?)
                 }
             }
             "while" => {
                 self.take();
-                let condition = self.expression(0)?;
+                let condition = self.expression_no_struct()?;
                 Statement::While(None, condition, self.block()?)
             }
             "for" => self.parse_for(None)?,
@@ -834,7 +891,7 @@ impl Parser {
         self.take();
         let var = self.name()?;
         self.expect("in")?;
-        let start = self.expression(0)?;
+        let start = self.expression_no_struct()?;
         let inclusive = if self.at("..=") {
             self.take();
             true
@@ -842,7 +899,7 @@ impl Parser {
             self.expect("..")?;
             false
         };
-        let end = self.expression(0)?;
+        let end = self.expression_no_struct()?;
         let body = self.block()?;
         Ok(Statement::For {
             label,
@@ -856,7 +913,7 @@ impl Parser {
 
     fn parse_match(&mut self, dispatch: bool) -> Result<Statement> {
         self.take();
-        let value = self.expression(0)?;
+        let value = self.expression_no_struct()?;
         let (arms, _) = self.parse_match_arms()?;
         Ok(Statement::Match {
             dispatch,
@@ -867,108 +924,116 @@ impl Parser {
 
     pub(super) fn parse_match_arms(&mut self) -> Result<(Vec<Arm>, usize)> {
         self.expect("{")?;
-        let mut arms = Vec::new();
-        while !self.at("}") {
-            let (name, integer, bindings) = if self.at("-")
-                && self
-                    .tokens
-                    .get(self.index + 1)
-                    .is_some_and(|t| t.text.starts_with(|c: char| c.is_ascii_digit()))
-            {
-                let minus = self.take();
-                let mut token = self.take();
-                token.offset = minus.offset;
-                (token, Some(true), PatternBindings::Unit)
-            } else if self.tokens[self.index]
-                .text
-                .starts_with(|c: char| c.is_ascii_digit())
-            {
-                (self.take(), Some(false), PatternBindings::Unit)
-            } else {
-                let name = self.path()?;
-                let bindings = if self.at("(") {
-                    self.take();
-                    let mut values = Vec::new();
-                    while !self.at(")") {
-                        values.push(self.name()?);
-                        if !self.comma()? {
-                            break;
-                        }
-                    }
-                    self.expect(")")?;
-                    PatternBindings::Tuple(values)
-                } else if self.at("{") {
-                    self.take();
-                    let mut fields = Vec::new();
-                    while !self.at("}") {
-                        let field = self.name()?;
-                        self.expect(":")?;
-                        fields.push((field, self.name()?));
-                        if !self.comma()? {
-                            break;
-                        }
-                    }
-                    self.expect("}")?;
-                    PatternBindings::Record(fields)
+        let arms = self.with_struct_literals(true, |this| {
+            let mut arms = Vec::new();
+            while !this.at("}") {
+                let (name, integer, bindings) = if this.at("-")
+                    && this
+                        .tokens
+                        .get(this.index + 1)
+                        .is_some_and(|t| t.text.starts_with(|c: char| c.is_ascii_digit()))
+                {
+                    let minus = this.take();
+                    let mut token = this.take();
+                    token.offset = minus.offset;
+                    (token, Some(true), PatternBindings::Unit)
+                } else if this.tokens[this.index]
+                    .text
+                    .starts_with(|c: char| c.is_ascii_digit())
+                {
+                    (this.take(), Some(false), PatternBindings::Unit)
                 } else {
-                    PatternBindings::Unit
+                    let name = this.path()?;
+                    let bindings = if this.at("(") {
+                        this.take();
+                        let mut values = Vec::new();
+                        while !this.at(")") {
+                            values.push(this.name()?);
+                            if !this.comma()? {
+                                break;
+                            }
+                        }
+                        this.expect(")")?;
+                        PatternBindings::Tuple(values)
+                    } else if this.at("{") {
+                        this.take();
+                        let mut fields = Vec::new();
+                        while !this.at("}") {
+                            let field = this.name()?;
+                            let binding = if this.at(":") {
+                                this.take();
+                                this.name()?
+                            } else {
+                                field.clone()
+                            };
+                            fields.push((field, binding));
+                            if !this.comma()? {
+                                break;
+                            }
+                        }
+                        this.expect("}")?;
+                        PatternBindings::Record(fields)
+                    } else {
+                        PatternBindings::Unit
+                    };
+                    (name, None, bindings)
                 };
-                (name, None, bindings)
-            };
-            let guard = if self.at("if") {
-                self.take();
-                Some(self.expression(0)?)
-            } else {
-                None
-            };
-            self.expect("=>")?;
-            let (body, tail) = if self.at("{") {
-                let block = self.expr_block()?;
-                if self.at(",") {
-                    self.take();
-                }
-                (block.statements, block.tail)
-            } else {
-                let (body, tail) = match self.tokens[self.index].text.as_str() {
-                    "return" => {
-                        let token = self.take();
-                        let value = if self.at(",") || self.at("}") {
-                            None
-                        } else {
-                            Some(self.expression(0)?)
-                        };
-                        (vec![Statement::Return(token, value)], None)
-                    }
-                    "break" | "continue" => {
-                        let token = self.take();
-                        let label = if self.tokens[self.index].text.starts_with('\'') {
-                            Some(self.take())
-                        } else {
-                            None
-                        };
-                        let stmt = if token.text == "break" {
-                            Statement::Break(token, label)
-                        } else {
-                            Statement::Continue(token, label)
-                        };
-                        (vec![stmt], None)
-                    }
-                    _ => (Vec::new(), Some(Box::new(self.expression(0)?))),
+                let guard = if this.at("if") {
+                    this.take();
+                    Some(this.expression(0)?)
+                } else {
+                    None
                 };
-                if !self.at("}") {
-                    self.expect(",")?;
-                }
-                (body, tail)
-            };
-            arms.push(Arm {
-                name,
-                integer,
-                bindings,
-                guard,
-                body,
-                tail,
-            });
-        }
+                this.expect("=>")?;
+                let (body, tail) = if this.at("{") {
+                    let block = this.expr_block()?;
+                    if this.at(",") {
+                        this.take();
+                    }
+                    (block.statements, block.tail)
+                } else {
+                    let (body, tail) = match this.tokens[this.index].text.as_str() {
+                        "return" => {
+                            let token = this.take();
+                            let value = if this.at(",") || this.at("}") {
+                                None
+                            } else {
+                                Some(this.expression(0)?)
+                            };
+                            (vec![Statement::Return(token, value)], None)
+                        }
+                        "break" | "continue" => {
+                            let token = this.take();
+                            let label = if this.tokens[this.index].text.starts_with('\'') {
+                                Some(this.take())
+                            } else {
+                                None
+                            };
+                            let stmt = if token.text == "break" {
+                                Statement::Break(token, label)
+                            } else {
+                                Statement::Continue(token, label)
+                            };
+                            (vec![stmt], None)
+                        }
+                        _ => (Vec::new(), Some(Box::new(this.expression(0)?))),
+                    };
+                    if !this.at("}") {
+                        this.expect(",")?;
+                    }
+                    (body, tail)
+                };
+                arms.push(Arm {
+                    name,
+                    integer,
+                    bindings,
+                    guard,
+                    body,
+                    tail,
+                });
+            }
+            Ok(arms)
+        })?;
         let close = self.expect("}")?;
         Ok((arms, close.end))
     }

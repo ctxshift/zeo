@@ -57,7 +57,7 @@ pub struct BeamModule {
 }
 
 fn empty_operand() -> Operand {
-    return new Operand { tag: OP_U_IMM, value: 0 };
+    return Operand { tag: OP_U_IMM, value: 0 };
 }
 
 fn read_u32_be(bytes: Slice, offset: usize) -> u32 {
@@ -112,7 +112,7 @@ fn decode_compact_term(bytes: Slice, cursor_ref: &mut usize, end: usize, depth: 
                     return Result.Err(ERR_INVALID_CODE);
                 }
                 *cursor_ref = offset + 9;
-                return Result.Ok(new Operand { tag: OP_EXT_OTHER, value: 0 });
+                return Result.Ok(Operand { tag: OP_EXT_OTHER, value: 0 });
             }
             if high == 1 {
                 *cursor_ref = offset + 1;
@@ -124,7 +124,7 @@ fn decode_compact_term(bytes: Slice, cursor_ref: &mut usize, end: usize, depth: 
                 for _idx in 0..list_len {
                     const _elem = try decode_compact_term(bytes, cursor_ref, end, depth + 1);
                 }
-                return Result.Ok(new Operand { tag: OP_EXT_OTHER, value: std.num.assert_exact(i64, list_len) });
+                return Result.Ok(Operand { tag: OP_EXT_OTHER, value: std.num.assert_exact(i64, list_len) });
             }
             if high == 2 {
                 if offset + 2 > end {
@@ -132,7 +132,7 @@ fn decode_compact_term(bytes: Slice, cursor_ref: &mut usize, end: usize, depth: 
                 }
                 const fr = std.num.assert_exact(i64, bytes[offset + 1] >> 4);
                 *cursor_ref = offset + 2;
-                return Result.Ok(new Operand { tag: OP_EXT_OTHER, value: fr });
+                return Result.Ok(Operand { tag: OP_EXT_OTHER, value: fr });
             }
             if high == 3 {
                 if offset + 2 > end {
@@ -143,12 +143,12 @@ fn decode_compact_term(bytes: Slice, cursor_ref: &mut usize, end: usize, depth: 
                 for _idx in 0..pair_count {
                     const _item = try decode_compact_term(bytes, cursor_ref, end, depth + 1);
                 }
-                return Result.Ok(new Operand { tag: OP_EXT_OTHER, value: std.num.assert_exact(i64, pair_count / 2) });
+                return Result.Ok(Operand { tag: OP_EXT_OTHER, value: std.num.assert_exact(i64, pair_count / 2) });
             }
             if high == 4 {
                 *cursor_ref = offset + 1;
                 const inner = try decode_compact_term(bytes, cursor_ref, end, depth + 1);
-                return Result.Ok(new Operand { tag: OP_EXT_OTHER, value: inner.value });
+                return Result.Ok(Operand { tag: OP_EXT_OTHER, value: inner.value });
             }
             if high == 5 {
                 *cursor_ref = offset + 1;
@@ -157,18 +157,18 @@ fn decode_compact_term(bytes: Slice, cursor_ref: &mut usize, end: usize, depth: 
                 return Result.Ok(reg_op);
             }
             *cursor_ref = offset + 1;
-            return Result.Ok(new Operand { tag: OP_EXT_OTHER, value: 0 });
+            return Result.Ok(Operand { tag: OP_EXT_OTHER, value: 0 });
         } else {
             if high == 1 {
                 *cursor_ref = offset + 1;
-                return Result.Ok(new Operand { tag: OP_LABEL, value: 0 });
+                return Result.Ok(Operand { tag: OP_LABEL, value: 0 });
             }
             if offset + 2 > end {
                 return Result.Err(ERR_INVALID_CODE);
             }
             const val = decode_two_byte(tag_byte, bytes[offset + 1]);
             *cursor_ref = offset + 2;
-            return Result.Ok(new Operand { tag: OP_EXT_OTHER, value: std.num.truncate(i64, val) });
+            return Result.Ok(Operand { tag: OP_EXT_OTHER, value: std.num.truncate(i64, val) });
         }
     }
 
@@ -184,7 +184,7 @@ fn decode_compact_term(bytes: Slice, cursor_ref: &mut usize, end: usize, depth: 
 
     if ext == 0 {
         *cursor_ref = offset + 1;
-        return Result.Ok(new Operand { tag: out_tag, value: std.num.assert_exact(i64, high) });
+        return Result.Ok(Operand { tag: out_tag, value: std.num.assert_exact(i64, high) });
     }
 
     if (tag_byte & 0x10) == 0 {
@@ -193,7 +193,7 @@ fn decode_compact_term(bytes: Slice, cursor_ref: &mut usize, end: usize, depth: 
         }
         const val = decode_two_byte(tag_byte, bytes[offset + 1]);
         *cursor_ref = offset + 2;
-        return Result.Ok(new Operand { tag: out_tag, value: std.num.truncate(i64, val) });
+        return Result.Ok(Operand { tag: out_tag, value: std.num.truncate(i64, val) });
     }
 
     if tag == 1 && high == 15 {
@@ -218,7 +218,7 @@ fn decode_compact_term(bytes: Slice, cursor_ref: &mut usize, end: usize, depth: 
             return Result.Err(ERR_INVALID_CODE);
         }
         *cursor_ref = offset + total;
-        return Result.Ok(new Operand { tag: OP_EXT_OTHER, value: std.num.assert_exact(i64, num_bytes) });
+        return Result.Ok(Operand { tag: OP_EXT_OTHER, value: std.num.assert_exact(i64, num_bytes) });
     }
 
     const num_bytes = std.num.assert_exact(usize, (tag_byte >> 5) & 0x07) + 2;
@@ -227,7 +227,7 @@ fn decode_compact_term(bytes: Slice, cursor_ref: &mut usize, end: usize, depth: 
     }
     if num_bytes > 8 {
         *cursor_ref = offset + 1 + num_bytes;
-        return Result.Ok(new Operand { tag: OP_EXT_OTHER, value: std.num.assert_exact(i64, num_bytes) });
+        return Result.Ok(Operand { tag: OP_EXT_OTHER, value: std.num.assert_exact(i64, num_bytes) });
     }
     var acc: u64 = 0;
     for i in 0..num_bytes {
@@ -235,9 +235,9 @@ fn decode_compact_term(bytes: Slice, cursor_ref: &mut usize, end: usize, depth: 
     }
     *cursor_ref = offset + 1 + num_bytes;
     if tag == 1 {
-        return Result.Ok(new Operand { tag: OP_I_INT, value: sign_extend_u64(acc, num_bytes) });
+        return Result.Ok(Operand { tag: OP_I_INT, value: sign_extend_u64(acc, num_bytes) });
     }
-    return Result.Ok(new Operand { tag: out_tag, value: std.num.truncate(i64, acc) });
+    return Result.Ok(Operand { tag: out_tag, value: std.num.truncate(i64, acc) });
 }
 
 fn opcode_arity(opcode: u8) -> i32 {
@@ -447,7 +447,7 @@ fn parse_atoms(bytes: Slice, chunk_start: usize, chunk_len: usize, atoms: &mut V
         }
         const sub = std.mem.subslice(bytes, cursor, atom_len);
         match std.text.validate(sub) {
-            Result.Ok(_view) => try push_atom(atoms, new AtomSpan { offset: cursor, len: atom_len }),
+            Result.Ok(_view) => try push_atom(atoms, AtomSpan { offset: cursor, len: atom_len }),
             Result.Err(_e) => return Result.Err(ERR_INVALID_ATOM),
         }
         cursor += atom_len;
@@ -468,7 +468,7 @@ fn parse_exports(bytes: Slice, chunk_start: usize, chunk_len: usize, exports: &m
         const func_atom = read_u32_be(bytes, cursor);
         const arity = read_u32_be(bytes, cursor + 4);
         const label = read_u32_be(bytes, cursor + 8);
-        try push_export(exports, new Export { func_atom: func_atom, arity: arity, label: label });
+        try push_export(exports, Export { func_atom: func_atom, arity: arity, label: label });
         cursor += 12;
     }
     return Result.Ok;
@@ -487,7 +487,7 @@ fn parse_imports(bytes: Slice, chunk_start: usize, chunk_len: usize, imports: &m
         const mod_atom = read_u32_be(bytes, cursor);
         const func_atom = read_u32_be(bytes, cursor + 4);
         const arity = read_u32_be(bytes, cursor + 8);
-        try push_import(imports, new Import { mod_atom: mod_atom, func_atom: func_atom, arity: arity });
+        try push_import(imports, Import { mod_atom: mod_atom, func_atom: func_atom, arity: arity });
         cursor += 12;
     }
     return Result.Ok;
@@ -539,7 +539,7 @@ fn parse_code(bytes: Slice, chunk_start: usize, chunk_len: usize, instrs: &mut V
             }
         }
         const pc = std.storage.len(&*instrs);
-        try push_instr(instrs, new Instr {
+        try push_instr(instrs, Instr {
             opcode: opcode,
             arity: arity,
             op0: op0,
@@ -667,7 +667,7 @@ pub fn parse_beam<'a>(bytes: Slice<'a>, heap: &'a HeapAllocator) -> Result<BeamM
                                             var atoms = move v_atoms;
                                             match parse_beam_inner(bytes, &mut instrs, &mut exports, &mut imports, &mut label_to_pc, &mut atoms) {
                                                 Result.Ok => {
-                                                    return Result.Ok(new BeamModule {
+                                                    return Result.Ok(BeamModule {
                                                         instrs: move instrs,
                                                         exports: move exports,
                                                         imports: move imports,

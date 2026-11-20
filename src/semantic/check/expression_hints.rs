@@ -15,7 +15,9 @@ impl Checker<'_> {
             ));
         };
         let crate::aggregate::Shape::Record {
-            fields: declared, ..
+            fields: declared,
+            tuple,
+            ..
         } = self.types.get(key)
         else {
             return Err(Diagnostic::new(
@@ -23,6 +25,12 @@ impl Checker<'_> {
                 "record construction requires a record type",
             ));
         };
+        if *tuple {
+            return Err(Diagnostic::new(
+                token.offset,
+                "tuple struct requires positional construction Type(...)",
+            ));
+        }
         let count = declared.len();
         let mut values = Vec::new();
         for (name, value) in fields {
@@ -39,6 +47,63 @@ impl Checker<'_> {
                 token.offset,
                 "record construction must initialize every field",
             ));
+        }
+        self.reference_value(Expression {
+            ty,
+            kind: ExpressionKind::Aggregate(values),
+        })
+    }
+
+    pub(super) fn tuple_record_value(
+        &mut self,
+        ty: Type,
+        args: &[syntax::Expression],
+        token: &Token,
+    ) -> Result<Expression> {
+        let Type::Aggregate(key) = ty else {
+            return Err(Diagnostic::new(
+                token.offset,
+                "tuple struct construction requires a record type",
+            ));
+        };
+        let crate::aggregate::Shape::Record {
+            fields: declared,
+            tuple,
+            ..
+        } = self.types.get(key)
+        else {
+            return Err(Diagnostic::new(
+                token.offset,
+                "tuple struct construction requires a record type",
+            ));
+        };
+        if !*tuple {
+            return Err(Diagnostic::new(
+                token.offset,
+                "named struct requires brace construction Type { fields }",
+            ));
+        }
+        let count = declared.len();
+        if args.len() != count {
+            return Err(Diagnostic::new(
+                token.offset,
+                format!("expected {count} arguments, found {}", args.len()),
+            )
+            .code("E0302"));
+        }
+        let mut values = Vec::new();
+        for (index, arg) in args.iter().enumerate() {
+            let field_token = Token {
+                text: index.to_string(),
+                offset: token.offset,
+                end: token.end,
+            };
+            let (_, expected) = self
+                .types
+                .field(self.project, self.file, ty, &field_token)?;
+            let checked = self.expression_with(arg, Some(expected))?;
+            self.require(checked.ty, expected, arg.span())?;
+            values.push((index, checked));
         }
         self.reference_value(Expression {
             ty,

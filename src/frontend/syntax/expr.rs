@@ -1,6 +1,9 @@
 use super::lexer::reserved;
 use super::parser::Parser;
-use super::{Block, Diagnostic, Expression, ExpressionKind, GenericArgument, Result, Token};
+use super::{
+    Block, Diagnostic, Expression, ExpressionKind, GenericArgument, Result, Token, TypeExpr,
+    TypeKind,
+};
 
 impl Parser {
     pub(super) fn expression(&mut self, minimum: u8) -> Result<Expression> {
@@ -64,7 +67,7 @@ impl Parser {
                             "captures require explicit & or move",
                         ));
                     }
-                    captures.push(self.expression(0)?);
+                    captures.push(self.expression_allow_struct()?);
                     if !self.at(",") {
                         break;
                     }
@@ -96,7 +99,7 @@ impl Parser {
                     interface.text
                 );
                 self.expect("(")?;
-                let value = self.expression(0)?;
+                let value = self.expression_allow_struct()?;
                 self.expect(")")?;
                 Expression {
                     token,
@@ -144,28 +147,10 @@ impl Parser {
                 token,
                 kind: ExpressionKind::Deref(Box::new(self.prefix()?)),
             },
-            "new" => {
-                let name = self.type_expr()?;
-                self.expect("{")?;
-                let mut fields = Vec::new();
-                while !self.at("}") {
-                    let field = self.name()?;
-                    self.expect(":")?;
-                    fields.push((field, self.expression(0)?));
-                    if !self.comma()? {
-                        break;
-                    }
-                }
-                let end = self.expect("}")?.end;
-                Expression {
-                    token: Token { end, ..token },
-                    kind: ExpressionKind::Record(name, fields),
-                }
-            }
             "[" => {
                 let mut values = Vec::new();
                 while !self.at("]") {
-                    values.push(self.expression(0)?);
+                    values.push(self.expression_allow_struct()?);
                     if values.len() == 1 && self.at(";") {
                         break;
                     }
@@ -220,13 +205,13 @@ impl Parser {
                         kind: ExpressionKind::Void,
                     }
                 } else {
-                    self.expression(0)?
+                    self.expression_allow_struct()?
                 };
                 if self.at(",") {
                     self.take();
                     let mut values = vec![inner];
                     while !self.at(")") {
-                        values.push(self.expression(0)?);
+                        values.push(self.expression_allow_struct()?);
                         if !self.comma()? {
                             break;
                         }
@@ -328,6 +313,11 @@ impl Parser {
                     arguments.push(if self.at("comptime") {
                         self.take();
                         GenericArgument::Value(self.prefix()?)
+                    } else if self.at("true") || self.at("false") {
+                        GenericArgument::Type(TypeExpr {
+                            token: self.take(),
+                            kind: TypeKind::Name,
+                        })
                     } else {
                         GenericArgument::Type(self.type_expr()?)
                     });
@@ -343,7 +333,7 @@ impl Parser {
                 };
             } else if self.at("[") {
                 let mut token = self.take();
-                let index = self.expression(0)?;
+                let index = self.expression_allow_struct()?;
                 token.end = self.expect("]")?.end;
                 expression = Expression {
                     token,
@@ -353,7 +343,7 @@ impl Parser {
                 let mut token = self.take();
                 let mut arguments = Vec::new();
                 while !self.at(")") {
-                    arguments.push(self.expression(0)?);
+                    arguments.push(self.expression_allow_struct()?);
                     if !self.comma()? {
                         break;
                     }
@@ -362,6 +352,38 @@ impl Parser {
                 expression = Expression {
                     token,
                     kind: ExpressionKind::Call(Box::new(expression), arguments),
+                };
+            } else if self.allow_struct_literal && self.at("{") {
+                let Some(ty_expr) = record_type_expr(&expression) else {
+                    break;
+                };
+                self.take();
+                let mut fields = Vec::new();
+                while !self.at("}") {
+                    let field = self.name()?;
+                    let value = if self.at(":") {
+                        self.take();
+                        self.expression_allow_struct()?
+                    } else {
+                        Expression {
+                            token: field.clone(),
+                            kind: ExpressionKind::Name,
+                        }
+                    };
+                    fields.push((field, value));
+                    if !self.comma()? {
+                        break;
+                    }
+                }
+                let end = self.expect("}")?.end;
+                let offset = ty_expr.token.offset;
+                expression = Expression {
+                    token: Token {
+                        text: ty_expr.token.text.clone(),
+                        offset,
+                        end,
+                    },
+                    kind: ExpressionKind::Record(ty_expr, fields),
                 };
             } else {
                 break;
@@ -379,7 +401,7 @@ impl Parser {
     }
 
     pub(super) fn parse_if_stmt(&mut self, comptime: bool) -> Result<super::Statement> {
-        let condition = self.expression(0)?;
+        let condition = self.expression_no_struct()?;
         let yes = self.block()?;
         let no = if self.at("else") {
             self.take();
@@ -431,7 +453,7 @@ impl Parser {
         comptime: bool,
         statements: &mut Vec<super::Statement>,
     ) -> Result<Option<Expression>> {
-        let condition = self.expression(0)?;
+        let condition = self.expression_no_struct()?;
         let yes = self.expr_block()?;
         if self.at("else") {
             self.take();
@@ -468,7 +490,7 @@ impl Parser {
     }
 
     pub(super) fn parse_if_expr(&mut self, token: Token, comptime: bool) -> Result<Expression> {
-        let condition = self.expression(0)?;
+        let condition = self.expression_no_struct()?;
         let yes = self.expr_block()?;
         self.expect("else")?;
         let no = self.parse_if_else_block(comptime)?;
@@ -485,7 +507,7 @@ impl Parser {
     }
 
     pub(super) fn parse_match_expr(&mut self, token: Token) -> Result<Expression> {
-        let value = self.expression(0)?;
+        let value = self.expression_no_struct()?;
         let (arms, end) = self.parse_match_arms()?;
         Ok(Expression {
             token: Token { end, ..token },
@@ -494,5 +516,36 @@ impl Parser {
                 arms,
             },
         })
+    }
+}
+
+fn record_type_expr(expression: &Expression) -> Option<TypeExpr> {
+    match &expression.kind {
+        ExpressionKind::Name => Some(TypeExpr {
+            token: expression.token.clone(),
+            kind: TypeKind::Name,
+        }),
+        ExpressionKind::Specialize(inner, args) if matches!(inner.kind, ExpressionKind::Name) => {
+            let mut type_args = Vec::with_capacity(args.len());
+            for arg in args {
+                match arg {
+                    GenericArgument::Type(ty) => type_args.push(ty.clone()),
+                    GenericArgument::Value(expr)
+                        if matches!(expr.kind, ExpressionKind::Name | ExpressionKind::Literal) =>
+                    {
+                        type_args.push(TypeExpr {
+                            token: expr.token.clone(),
+                            kind: TypeKind::Name,
+                        });
+                    }
+                    GenericArgument::Value(_) => return None,
+                }
+            }
+            Some(TypeExpr {
+                token: inner.token.clone(),
+                kind: TypeKind::Applied(type_args),
+            })
+        }
+        _ => None,
     }
 }

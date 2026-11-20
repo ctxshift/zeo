@@ -21,6 +21,7 @@ impl Expansion {
                 generics: Vec::new(),
                 visibility: Visibility::Private,
                 fields: Vec::new(),
+                tuple: false,
                 resource,
             });
         let ty = self.types.named(&self.project, file, &token)?;

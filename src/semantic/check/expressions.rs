@@ -323,6 +323,10 @@ impl Checker<'_> {
                 let ty = self.types.resolve(self.project, self.file, name)?;
                 return self.record_value(ty, fields, &value.token);
             }
+            E::TupleRecord(name, args) => {
+                let ty = self.types.resolve(self.project, self.file, name)?;
+                return self.tuple_record_value(ty, args, &value.token);
+            }
             E::Tuple(values) | E::Array(values) => {
                 let tuple = matches!(value.kind, E::Tuple(_));
                 let mut checked = Vec::new();

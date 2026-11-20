@@ -248,7 +248,7 @@ fn explicit_integration_target_sees_only_public_package_exports() {
             "{error}"
         );
     }
-    fixture_write(&integration, "use dep;\ncomptime struct View = reflect.record(dep.Fields);\ntest \"public schema\" { const item = new View { value: dep.open() }; try testing.expect(item.value == 42); }\n").unwrap();
+    fixture_write(&integration, "use dep;\ncomptime struct View = reflect.record(dep.Fields);\ntest \"public schema\" { const item = View { value: dep.open() }; try testing.expect(item.value == 42); }\n").unwrap();
     let checked = trial.run(&["check", "package.toml", "--target", "verify_api"]);
     assert!(
         checked.status.success(),
@@ -711,7 +711,7 @@ fn sibling_private_access_stays_with_its_exact_implementation_file() {
     let sidecar = trial.0.join("src/app/main_test.zeo");
     fixture_write(
         &sidecar,
-        "test \"paired private\" { const item = new Secret { value: secret() }; try testing.expect(item.value == 42); }\n",
+        "test \"paired private\" { const item = Secret { value: secret() }; try testing.expect(item.value == 42); }\n",
     )
     .unwrap();
     let run = trial.run(&["test", "--filter", "paired private"]);
@@ -740,7 +740,7 @@ fn sibling_private_access_stays_with_its_exact_implementation_file() {
     .unwrap();
     fixture_write(
         &sidecar,
-        "test \"unpaired type\" { const item = new OtherSecret { value: 7 }; try testing.expect(item.value == 7); }\n",
+        "test \"unpaired type\" { const item = OtherSecret { value: 7 }; try testing.expect(item.value == 7); }\n",
     )
     .unwrap();
     let checked = trial.run(&["check", "package.toml", "--target", "app"]);
@@ -751,7 +751,7 @@ fn sibling_private_access_stays_with_its_exact_implementation_file() {
 
     fixture_write(
         trial.0.join("src/app/other.zeo"),
-        "pub struct OtherSecret { private value: i32 }\nfn make_other() -> OtherSecret { return new OtherSecret { value: 7 }; }\n",
+        "pub struct OtherSecret { private value: i32 }\nfn make_other() -> OtherSecret { return OtherSecret { value: 7 }; }\n",
     )
     .unwrap();
     fixture_write(

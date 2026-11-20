@@ -29,11 +29,11 @@ fn rejects_capture_escapes_copies_conflicts_and_missing_cleanup() {
             "move",
         ),
         (
-            "fn main() -> i32 {const f=new File{id:42}; const c=closure [move f] close; return 42;}",
+            "fn main() -> i32 {const f=File{id:42}; const c=closure [move f] close; return 42;}",
             "resource",
         ),
         (
-            "fn main() -> i32 {const f=new File{id:42}; const c=closure [move f] close; return std.closure.call(c);}",
+            "fn main() -> i32 {const f=File{id:42}; const c=closure [move f] close; return std.closure.call(c);}",
             "move",
         ),
         (
@@ -49,7 +49,7 @@ fn rejects_capture_escapes_copies_conflicts_and_missing_cleanup() {
             "argument count",
         ),
         (
-            "fn main() -> i32 {const f=new File{id:42}; const c=closure [move f] close; std.closure.call(move c); return std.closure.call(move c);}",
+            "fn main() -> i32 {const f=File{id:42}; const c=closure [move f] close; std.closure.call(move c); return std.closure.call(move c);}",
             "moved",
         ),
     ];
@@ -85,7 +85,7 @@ fn closes_owned_captures_on_success_and_error_exits() {
         resource struct Token { id: i32 }
         fn release(value: Token) -> void { unsafe {std.ownership.assume_released(move value);} }
         fn attempt(fail: bool) -> Result<i32, i32> {
-            const token = new Token { id: 42 };
+            const token = Token { id: 42 };
             const cleanup = closure [move token] release;
             defer std.closure.call(move cleanup);
             if fail { return Result.Err(42); }

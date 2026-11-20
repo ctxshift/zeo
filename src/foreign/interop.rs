@@ -32,6 +32,7 @@ impl Types {
             | Shape::Callback { .. } => true,
             Shape::Record {
                 fields,
+                tuple,
                 resource: false,
                 ..
             } => {
@@ -39,7 +40,7 @@ impl Types {
                     && !fields.is_empty()
                     && fields
                         .iter()
-                        .all(|f| c_identifier(&f.name) && self.c_value(f.ty))
+                        .all(|f| (*tuple || c_identifier(&f.name)) && self.c_value(f.ty))
             }
             _ => false,
         }

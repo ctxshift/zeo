@@ -39,7 +39,11 @@ impl Emitter<'_> {
     pub(super) fn member(&self, ty: Type, index: usize) -> String {
         if self.program.types.representation(ty).is_some()
             && let Type::Aggregate(key) = ty
-            && let crate::aggregate::Shape::Record { fields, .. } = self.program.types.get(key)
+            && let crate::aggregate::Shape::Record {
+                fields,
+                tuple: false,
+                ..
+            } = self.program.types.get(key)
         {
             return fields[index].name.clone();
         }

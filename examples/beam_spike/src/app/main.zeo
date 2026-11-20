@@ -9,11 +9,11 @@ fn align8(addr: usize) -> usize {
 }
 
 fn convert_operand(op: beam.Operand) -> vm.Operand {
-    return new vm.Operand { tag: op.tag, value: op.value };
+    return vm.Operand { tag: op.tag, value: op.value };
 }
 
 fn convert_instr(ins: beam.Instr) -> vm.Instr {
-    return new vm.Instr {
+    return vm.Instr {
         opcode: ins.opcode,
         arity: ins.arity,
         op0: convert_operand(ins.op0),
@@ -164,7 +164,7 @@ fn run_beam_file(
 
         for ii in 0..import_len {
             const imp = *std.storage.get(&(*module).imports, ii);
-            imptr[ii] = new vm.Import { mod_atom: imp.mod_atom, func_atom: imp.func_atom, arity: imp.arity };
+            imptr[ii] = vm.Import { mod_atom: imp.mod_atom, func_atom: imp.func_atom, arity: imp.arity };
         }
 
         for ci in 0..instr_len {
@@ -172,7 +172,7 @@ fn run_beam_file(
             iptr[ci] = convert_instr(ins);
         }
 
-        *vm_ptr = new vm.VmState {
+        *vm_ptr = vm.VmState {
             xregs: xptr,
             stack: sptr,
             sp: 0,

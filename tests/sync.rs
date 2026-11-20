@@ -50,7 +50,7 @@ fn mutex_coordinates_shared_worker_access() {
             return 1;
         }
         fn main() -> i32 {
-            const shared = new Shared {
+            const shared = Shared {
                 lock: std.sync.mutex(),
                 count: std.atomic.i32(0),
             };
@@ -266,7 +266,7 @@ fn condvar_and_rwlock_coordinate_workers() {
             return 1;
         }
         fn main() -> i32 {
-            const shared = new Shared {
+            const shared = Shared {
                 mu: std.sync.mutex(),
                 cv: std.sync.condvar(),
                 rw: std.sync.rwlock(),
@@ -378,7 +378,7 @@ fn typed_mutex_guards_try_lock_and_into_inner_with_resource_struct() {
             if std.sync.try_lock(&bare) { return 2; }
             std.sync.unlock(&bare);
 
-            const m: Mutex<Ticket> = std.sync.mutex(new Ticket { id: 20 });
+            const m: Mutex<Ticket> = std.sync.mutex(Ticket { id: 20 });
             {
                 var g: MutexGuard<Ticket> = std.sync.lock(&m);
                 match std.sync.try_lock(&m) {
@@ -420,7 +420,7 @@ fn typed_mutex_guards_try_lock_and_into_inner_with_resource_struct() {
 
     for (source, expected) in [
         (
-            "resource struct Ticket { id: i32 } fn main() -> i32 { const m = std.sync.mutex(new Ticket { id: 1 }); std.sync.destroy(move m); return 0; }",
+            "resource struct Ticket { id: i32 } fn main() -> i32 { const m = std.sync.mutex(Ticket { id: 1 }); std.sync.destroy(move m); return 0; }",
             "into_inner",
         ),
         (
@@ -565,7 +565,7 @@ fn condvar_guard_wait_and_timed_wait() {
             }
             std.sync.unlock(&bare_mu);
 
-            const st = std.sync.arc(new WaitState {
+            const st = std.sync.arc(WaitState {
                 mu: std.sync.mutex(0),
                 cv: std.sync.condvar(),
             });
@@ -642,7 +642,7 @@ fn arc_shared_ownership_release_and_borrow_checks() {
             }
         }
         fn main() -> i32 {
-            var res: Result<Arc<Token>, Token> = std.sync.try_arc(new Token { value: 42 });
+            var res: Result<Arc<Token>, Token> = std.sync.try_arc(Token { value: 42 });
             const a1 = match move res {
                 Result.Ok(v) => move v,
                 Result.Err(left) => { return close_token(move left); }
@@ -679,7 +679,7 @@ fn arc_shared_ownership_release_and_borrow_checks() {
 
     for (source, expected) in [
         (
-            "resource struct Token { id: i32 } fn main() -> i32 { const a = std.sync.arc(new Token { id: 1 }); std.sync.arc_drop(move a); return 0; }",
+            "resource struct Token { id: i32 } fn main() -> i32 { const a = std.sync.arc(Token { id: 1 }); std.sync.arc_drop(move a); return 0; }",
             "arc_release",
         ),
         (
@@ -757,7 +757,7 @@ fn persistent_worker_pool_with_arc_mutex_condvar_and_spawn() {
             return local_handled;
         }
         fn make_packet(v: i32) -> Packet {
-            return new Packet { value: v };
+            return Packet { value: v };
         }
         fn main() -> i32 {
             const pv: i32 = 10;
@@ -774,8 +774,8 @@ fn persistent_worker_pool_with_arc_mutex_condvar_and_spawn() {
             };
             defer std.storage.end(move handles);
 
-            const pool = std.sync.arc(new Pool {
-                queue: std.sync.mutex(new Queue { remaining: 0, completed: 0, sum: 0, stop: false }),
+            const pool = std.sync.arc(Pool {
+                queue: std.sync.mutex(Queue { remaining: 0, completed: 0, sum: 0, stop: false }),
                 work_cv: std.sync.condvar(),
                 done_cv: std.sync.condvar(),
             });
@@ -897,7 +897,7 @@ fn scoped_threads_borrow_stack_and_enforce_join_before_destroy() {
             "thread-affine",
         ),
         (
-            "local struct Local { v: i32 } fn work(l: Local) -> i32 { return l.v; } fn main() -> i32 { const l = new Local { v: 1 }; const h = std.sync.spawn(closure [move l] work); return std.sync.join(move h); }",
+            "local struct Local { v: i32 } fn work(l: Local) -> i32 { return l.v; } fn main() -> i32 { const l = Local { v: 1 }; const h = std.sync.spawn(closure [move l] work); return std.sync.join(move h); }",
             "thread-affine",
         ),
         (

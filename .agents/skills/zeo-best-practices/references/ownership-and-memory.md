@@ -21,7 +21,7 @@ impl NativeHandle {
         if id <= 0 {
             return Result.Err(1);
         }
-        return Result.Ok(new NativeHandle { id: id });
+        return Result.Ok(NativeHandle { id });
     }
 
     pub fn close(handle: NativeHandle) -> void {

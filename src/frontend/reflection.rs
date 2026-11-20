@@ -201,6 +201,7 @@ impl Reflection {
                 generics: Vec::new(),
                 visibility: declaration.visibility,
                 fields: schema.fields,
+                tuple: false,
                 resource: schema.resource,
             });
         self.active.remove(&(false, id));
@@ -275,7 +276,10 @@ impl Reflection {
             ));
         };
         let Shape::Record {
-            fields, resource, ..
+            fields,
+            tuple,
+            resource,
+            ..
         } = self.types.get(key).clone()
         else {
             return Err(Diagnostic::new(
@@ -283,6 +287,12 @@ impl Reflection {
                 "field reflection requires a concrete record",
             ));
         };
+        if tuple {
+            return Err(Diagnostic::new(
+                name.offset,
+                "field reflection requires a named record",
+            ));
+        }
         let mut reflected = Vec::new();
         self.charge(fields.len() as u64, name)?;
         for field in fields {

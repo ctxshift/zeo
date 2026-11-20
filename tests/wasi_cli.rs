@@ -510,7 +510,7 @@ fn main() -> i32 {
 resource struct Handle { id: i32 }
 fn release(handle: Handle) -> void { unsafe { std.ownership.assume_released(move handle); } }
 fn compute() -> Result<i32, i32> {
-    const handle = new Handle { id: 42 };
+    const handle = Handle { id: 42 };
     const answer = handle.id;
     release(move handle);
     return Result.Ok(answer);

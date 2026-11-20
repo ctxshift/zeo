@@ -149,7 +149,7 @@ fn expr_mentions_value_param(expr: &Expression, env: &Environment) -> bool {
             expr_mentions_value_param(callee, env)
                 || arguments.iter().any(|a| expr_mentions_value_param(a, env))
         }
-        E::Tuple(values) | E::Array(values) => {
+        E::Tuple(values) | E::Array(values) | E::TupleRecord(_, values) => {
             values.iter().any(|v| expr_mentions_value_param(v, env))
         }
         E::Record(_, fields) => fields
@@ -203,7 +203,7 @@ fn substitute_env_values(expr: &mut Expression, env: &Environment) {
                 substitute_env_values(arg, env);
             }
         }
-        E::Tuple(values) | E::Array(values) => {
+        E::Tuple(values) | E::Array(values) | E::TupleRecord(_, values) => {
             for val in values {
                 substitute_env_values(val, env);
             }
@@ -463,6 +463,51 @@ impl Expansion {
                         self.qualified_method(file, &target.token, parameters, env)?
                     {
                         name
+                    } else if !self.templates.iter().any(|(owner, f)| {
+                        visible(
+                            &self.project,
+                            file,
+                            *owner,
+                            &f.name,
+                            f.visibility,
+                            &target.token.text,
+                        )
+                    }) && matches!(
+                        crate::aggregate::lookup_declaration(&self.project, file, &target.token)
+                            .0
+                            .as_slice(),
+                        [(_, crate::aggregate::Declaration::Record(_))]
+                    ) {
+                        let mut type_args = Vec::with_capacity(parameters.len());
+                        for param in parameters {
+                            match param {
+                                A::Type(ty) => type_args.push(ty.clone()),
+                                A::Value(expr) if matches!(expr.kind, E::Name | E::Literal) => {
+                                    type_args.push(TypeExpr {
+                                        token: expr.token.clone(),
+                                        kind: TypeKind::Name,
+                                    });
+                                }
+                                A::Value(expr) => {
+                                    return Err(Diagnostic::new(
+                                        expr.token.offset,
+                                        "generic type argument requires a constant or type",
+                                    ));
+                                }
+                            }
+                        }
+                        let mut ty_expr = TypeExpr {
+                            token: target.token.clone(),
+                            kind: TypeKind::Applied(type_args),
+                        };
+                        self.rewrite_ty(file, &mut ty_expr, env)?;
+                        let mut args = std::mem::take(arguments);
+                        for arg in &mut args {
+                            self.expression(file, arg, env)?;
+                        }
+                        value.token.offset = target.token.offset;
+                        value.kind = E::TupleRecord(ty_expr, args);
+                        return Ok(());
                     } else {
                         self.specialize(file, &target.token, parameters, env)?
                     };
@@ -614,6 +659,18 @@ impl Expansion {
                 self.rewrite_ty(file, name, env)?;
                 for (_, field) in fields {
                     self.expression(file, field, env)?;
+                }
+            }
+            E::TupleRecord(name, args) => {
+                if env.types.contains_key(&name.token.text) {
+                    return Err(Diagnostic::new(
+                        name.token.offset,
+                        "ordinary generics cannot construct unknown fields",
+                    ));
+                }
+                self.rewrite_ty(file, name, env)?;
+                for arg in args {
+                    self.expression(file, arg, env)?;
                 }
             }
             E::Not(inner)

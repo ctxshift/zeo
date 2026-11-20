@@ -57,7 +57,7 @@ fn code_actions_preserve_compiler_applicability_and_snapshot_versions() {
 fn semantic_tokens_preserve_scopes_generated_origins_and_invalidation() {
     let mut client = Client::new();
     let uri = "untitled:tokens.zeo";
-    let source = "// 💡\r\nstruct Seed { x:i32 } schema Fields=reflect.fields(Seed); comptime struct Made=reflect.record(Fields); fn main()->i32 { const value=new Made { x:42 }; {const value=0; const ignore=value;} return value.x; }";
+    let source = "// 💡\r\nstruct Seed { x:i32 } schema Fields=reflect.fields(Seed); comptime struct Made=reflect.record(Fields); fn main()->i32 { const value=Made { x:42 }; {const value=0; const ignore=value;} return value.x; }";
     client.notify(
         "textDocument/didOpen",
         json!({"textDocument":{"uri":uri,"version":1,"text":source}}),
@@ -187,7 +187,7 @@ fn rename_rejects_builtin_types_and_implicit_import_paths() {
     project.write("helper/lib.zeo", "pub fn answer()->i32{return 42;}");
     let uri = project.uri("main.zeo");
     let mut client = Client::new();
-    let source = "use helper; struct Item { value: i32 } fn main()->i32 { const item=new Item { value: helper.answer() }; return item.value; }";
+    let source = "use helper; struct Item { value: i32 } fn main()->i32 { const item=Item { value: helper.answer() }; return item.value; }";
     client.notify(
         "textDocument/didOpen",
         json!({"textDocument":{"uri":uri,"version":1,"text":source}}),
@@ -302,7 +302,7 @@ fn completion_uses_checker_scopes_import_visibility_and_member_types() {
         ),
         (
             3,
-            "struct Item { count: i32 } fn main() -> i32 { const item = new Item { count: 42 }; return item.co; }",
+            "struct Item { count: i32 } fn main() -> i32 { const item = Item { count: 42 }; return item.co; }",
             "co;",
             "count",
             "main",
@@ -310,7 +310,7 @@ fn completion_uses_checker_scopes_import_visibility_and_member_types() {
         ),
         (
             4,
-            "struct Item { count: i32 } fn main() -> i32 { const item = new Item { count: 42 }; return item.; }",
+            "struct Item { count: i32 } fn main() -> i32 { const item = Item { count: 42 }; return item.; }",
             "; }",
             "count",
             "main",

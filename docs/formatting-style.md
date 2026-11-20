@@ -39,7 +39,7 @@ extern C fn zstd_service_request_header(
     capacity: usize,
 ) -> NativeRead;
 
-var result = new NativeRead { count: 0, code: -1, eof: 0 };
+var result = NativeRead { count: 0, code: -1, eof: 0 };
 
 repr(C) struct NativeRead {
     pub count: usize,

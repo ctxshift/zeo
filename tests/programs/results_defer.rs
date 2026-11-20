@@ -29,7 +29,7 @@ fn preserve() -> Result<void, Both> {
         defer { match fail() { Result.Err(code) => { cleanup = code; } Result.Ok => {} } }
         match fail() { Result.Err(code) => { operation = code; } Result.Ok => {} }
     }
-    return Result.Err(new Both { operation: operation, cleanup: cleanup });
+    return Result.Err(Both { operation: operation, cleanup: cleanup });
 }
 fn main() -> i32 {
     _ = success();
@@ -329,7 +329,7 @@ fn main() -> i32 {{
 
 #[test]
 fn rejects_unsound_deferred_blocks_and_conflicting_assignment_rhs() {
-    let prefix = "resource struct Handle { id: i32 }\nfn acquire() -> Handle { return new Handle { id: 1 }; }\nfn release(h: Handle) -> void { unsafe { std.ownership.assume_released(move h); } }\nfn consume(h: Handle) -> i32 { release(move h); return 1; }\nstruct Boxed { field: i32, handle: Handle }\nfn consume_boxed(b: Boxed) -> i32 { release(move b.handle); return 1; }\nfn mutate_arr(arr: &mut [i32; 2]) -> i32 { (*arr)[0] = 9; return 1; }\nstruct Pair { a: i32, b: i32 }\nfn mutate_pair(p: &mut Pair) -> i32 { (*p).a = 9; return 1; }\n";
+    let prefix = "resource struct Handle { id: i32 }\nfn acquire() -> Handle { return Handle { id: 1 }; }\nfn release(h: Handle) -> void { unsafe { std.ownership.assume_released(move h); } }\nfn consume(h: Handle) -> i32 { release(move h); return 1; }\nstruct Boxed { field: i32, handle: Handle }\nfn consume_boxed(b: Boxed) -> i32 { release(move b.handle); return 1; }\nfn mutate_arr(arr: &mut [i32; 2]) -> i32 { (*arr)[0] = 9; return 1; }\nstruct Pair { a: i32, b: i32 }\nfn mutate_pair(p: &mut Pair) -> i32 { (*p).a = 9; return 1; }\n";
     for (body, expected) in [
         (
             "fn ok_only() -> Result<i32, i32> { var n: i32; errdefer { const x = n; } return Result.Ok(0); } fn main() -> i32 { return 0; }",
@@ -372,7 +372,7 @@ fn rejects_unsound_deferred_blocks_and_conflicting_assignment_rhs() {
             "live borrow",
         ),
         (
-            "fn bad() -> void { var x = new Boxed { field: 0, handle: acquire() }; x.field = consume_boxed(move x); } fn main() -> i32 { return 0; }",
+            "fn bad() -> void { var x = Boxed { field: 0, handle: acquire() }; x.field = consume_boxed(move x); } fn main() -> i32 { return 0; }",
             "live borrow",
         ),
         (
@@ -380,7 +380,7 @@ fn rejects_unsound_deferred_blocks_and_conflicting_assignment_rhs() {
             "live borrow",
         ),
         (
-            "fn bad() -> void { var pair = new Pair { a: 1, b: 2 }; const p = &mut pair; (*p).a = mutate_pair(&mut *p); } fn main() -> i32 { return 0; }",
+            "fn bad() -> void { var pair = Pair { a: 1, b: 2 }; const p = &mut pair; (*p).a = mutate_pair(&mut *p); } fn main() -> i32 { return 0; }",
             "live borrow",
         ),
     ] {
@@ -409,7 +409,7 @@ fn validates_sound_deferred_locals_errdefer_ok_moves_and_assignment_order() {
 resource struct Handle { id: i32 }
 fn release(h: Handle) -> void { unsafe { std.ownership.assume_released(move h); } }
 fn make_ok(id: i32) -> Result<Handle, i32> {
-    const h = new Handle { id: id };
+    const h = Handle { id: id };
     errdefer { release(move h); }
     return Result.Ok(move h);
 }
@@ -431,7 +431,7 @@ fn main() -> i32 {
             local = 4;
             const p = &local;
             total = total + *p;
-            const h = new Handle { id: 1 };
+            const h = Handle { id: 1 };
             release(move h);
         }
     }
@@ -439,7 +439,7 @@ fn main() -> i32 {
         Result.Ok(h) => { total = total + h.id; release(move h); }
         Result.Err(_) => { return 100; }
     }
-    var pair = new Pair { a: 0, b: 0 };
+    var pair = Pair { a: 0, b: 0 };
     pair.a = bump(&mut pair.b);
     var arr = [0, 0];
     var idx: usize = 0;
@@ -499,7 +499,7 @@ fn forward(fail: bool, err_count: &mut i32) -> Result<i32, i32> {
     return helper(fail);
 }
 fn checked_ok(fail: bool) -> Result<i32, i32> {
-    const h = new Inner { id: 5 };
+    const h = Inner { id: 5 };
     errdefer { _ = release_inner(move h); }
     const v = try helper(fail);
     return Result.Ok(v + release_inner(move h));
@@ -526,18 +526,18 @@ fn main() -> i32 {
         Result.Ok(v) => { checked = v; }
         Result.Err(_) => { return 105; }
     }
-    const w = new Wrapper {
-        first: new Inner { id: 3 },
-        second: new Inner { id: 4 },
+    const w = Wrapper {
+        first: Inner { id: 3 },
+        second: Inner { id: 4 },
         tag: 2,
     };
-    const o = new Outer {
-        wrapper: new Wrapper {
-            first: new Inner { id: 5 },
-            second: new Inner { id: 6 },
+    const o = Outer {
+        wrapper: Wrapper {
+            first: Inner { id: 5 },
+            second: Inner { id: 6 },
             tag: 7,
         },
-        extra: new Inner { id: 8 },
+        extra: Inner { id: 8 },
     };
     return close_wrapper(move w) + close_outer(move o) + ok_val + checked - 25;
 }
@@ -565,11 +565,11 @@ fn rejects_incomplete_composite_resource_release_and_split_errdefer_return() {
             "moved value",
         ),
         (
-            "fn bad() -> Result<i32, i32> { const h = new Inner { id: 1 }; errdefer release_inner(move h); return helper(); } fn main() -> i32 { return 0; }",
+            "fn bad() -> Result<i32, i32> { const h = Inner { id: 1 }; errdefer release_inner(move h); return helper(); } fn main() -> i32 { return 0; }",
             "unbranched Result",
         ),
         (
-            "fn bad() -> Result<i32, i32> { const h = new Inner { id: 1 }; errdefer release_inner(move h); release_inner(move h); return helper(); } fn main() -> i32 { return 0; }",
+            "fn bad() -> Result<i32, i32> { const h = Inner { id: 1 }; errdefer release_inner(move h); release_inner(move h); return helper(); } fn main() -> i32 { return 0; }",
             "unbranched Result",
         ),
     ] {
@@ -592,7 +592,7 @@ fn rejects_incomplete_composite_resource_release_and_split_errdefer_return() {
     let workspace = Workspace::new("zeo-programs");
     workspace.write_file(
         "app/lib/wrapper.zeo",
-        "pub resource struct Inner { pub id: i32 }\npub resource struct Wrapper { pub inner: Inner }\npub fn release_inner(i: Inner) -> void { unsafe { std.ownership.assume_released(move i); } }\npub fn make() -> Wrapper { return new Wrapper { inner: new Inner { id: 1 } }; }\n",
+        "pub resource struct Inner { pub id: i32 }\npub resource struct Wrapper { pub inner: Inner }\npub fn release_inner(i: Inner) -> void { unsafe { std.ownership.assume_released(move i); } }\npub fn make() -> Wrapper { return Wrapper { inner: Inner { id: 1 } }; }\n",
     );
     let source = workspace.write_file(
         "app/main.zeo",

@@ -153,7 +153,7 @@ fn main() -> i32 {
     x ^= 6;   // 12
     if x != 12 { return 1; }
 
-    var vm = new Vm { pc: 2, acc: 10 };
+    var vm = Vm { pc: 2, acc: 10 };
     step_vm(&mut vm);
     if vm.pc != 3 { return 2; }
     if vm.acc != 7 { return 3; }
