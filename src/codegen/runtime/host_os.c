@@ -4,12 +4,8 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
-#include <bcrypt.h>
 #include <stdlib.h>
 #include <string.h>
-#ifdef _MSC_VER
-#pragma comment(lib, "bcrypt.lib")
-#endif
 #else
 #if !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
@@ -415,12 +411,42 @@ static inline bool zeo_fs_read_dir(zeo_slice path, zeo_slice_mut buf, uintptr_t 
     return true;
 }
 
+typedef LONG (WINAPI *zeo_bcrypt_gen_random_fn)(PVOID, PUCHAR, ULONG, ULONG);
+static void *volatile zeo_win32_bcrypt_gen_random = NULL;
+
 static inline bool zeo_os_random_bytes(zeo_slice_mut buf, uint32_t *out_err) {
+    if (buf.length == 0) {
+        return true;
+    }
+    void *raw = InterlockedCompareExchangePointer(&zeo_win32_bcrypt_gen_random, NULL, NULL);
+    if (raw == NULL) {
+        HMODULE h = LoadLibraryA("bcrypt.dll");
+        if (h == NULL) {
+            *out_err = 6;
+            return false;
+        }
+        FARPROC sym = GetProcAddress(h, "BCryptGenRandom");
+        if (sym == NULL) {
+            FreeLibrary(h);
+            *out_err = 6;
+            return false;
+        }
+        _Static_assert(sizeof(raw) == sizeof(sym), "function pointer and void* sizes must match");
+        memcpy(&raw, &sym, sizeof(raw));
+        void *prev = InterlockedCompareExchangePointer(&zeo_win32_bcrypt_gen_random, raw, NULL);
+        if (prev != NULL) {
+            FreeLibrary(h);
+            raw = prev;
+        }
+    }
+    zeo_bcrypt_gen_random_fn gen_random = NULL;
+    _Static_assert(sizeof(gen_random) == sizeof(raw), "function pointer and void* sizes must match");
+    memcpy(&gen_random, &raw, sizeof(gen_random));
     uintptr_t offset = 0;
     while (offset < buf.length) {
         uintptr_t rem = buf.length - offset;
         ULONG chunk = rem > 0x7FFFFFFFUL ? 0x7FFFFFFFUL : (ULONG)rem;
-        NTSTATUS status = BCryptGenRandom(NULL, (PUCHAR)(buf.data + offset), chunk, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+        LONG status = gen_random(NULL, (PUCHAR)(buf.data + offset), chunk, 0x00000002UL);
         if (status != 0) {
             *out_err = 6;
             return false;

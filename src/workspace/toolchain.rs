@@ -623,7 +623,12 @@ impl Toolchain {
         if self.msvc {
             command.args(["/link", "/INCREMENTAL:NO"]);
             if self.net {
-                command.arg("ws2_32.lib");
+                command.args([
+                    "ws2_32.lib",
+                    "delayimp.lib",
+                    "/DELAYLOAD:ws2_32.dll",
+                    "/IGNORE:4199",
+                ]);
             }
             // Async task frames are caller-owned and bounded, but a server can
             // legitimately keep many frames live in one scope. Reserve virtual
