@@ -1,12 +1,13 @@
 use crate::GenericsExt;
 use crate::common::{self, Workspace};
+use std::fmt::Write as _;
 use std::process::Command;
 
 #[test]
 fn generates_records_from_authorized_schemas() {
     let workspace = Workspace::new("zeo-generics");
     let output = workspace.compile(
-        r#"
+        r"
 struct Source { x: i32, y: i32 }
 schema Shape = reflect.fields(Source);
 comptime struct Generated = reflect.record(Shape);
@@ -14,7 +15,7 @@ fn main() -> i32 {
     const value = Generated { x: 19, y: 23 };
     return value.x + value.y;
 }
-"#,
+",
         "build",
     );
     assert!(
@@ -101,7 +102,7 @@ fn keeps_reflection_at_the_defining_scope_and_checks_generated_fields() {
 fn resolves_forward_generators_and_preserves_nested_types() {
     let workspace = Workspace::new("zeo-generics");
     let output = workspace.compile(
-        r#"
+        r"
 struct Inner { value: i32 }
 struct Source { inner: Inner }
 schema Shape = reflect.fields(Intermediate);
@@ -112,7 +113,7 @@ fn main() -> i32 {
     const value = identity::<Final>(Final { inner: Inner { value: 42 } });
     return value.inner.value;
 }
-"#,
+",
         "build",
     );
     assert!(
@@ -138,9 +139,15 @@ fn scales_independent_reflection_roots_without_raising_limits() {
         .join(", ");
     let mut source = String::new();
     for module in 0..80 {
-        source.push_str(&format!("struct Source{module} {{ {fields} }} schema S{module} = reflect.fields(Source{module}); comptime struct R{module} = reflect.record(S{module});\n"));
+        let _ = writeln!(
+            source,
+            "struct Source{module} {{ {fields} }} schema S{module} = reflect.fields(Source{module}); comptime struct R{module} = reflect.record(S{module});"
+        );
         for field in 0..16 {
-            source.push_str(&format!("comptime fn project{module}_{field}(value: &R{module}) -> i32 = reflect.project(S{module}, field{field});\n"));
+            let _ = writeln!(
+                source,
+                "comptime fn project{module}_{field}(value: &R{module}) -> i32 = reflect.project(S{module}, field{field});"
+            );
         }
     }
     source.push_str("fn main() -> i32 { return 42; }");
@@ -202,11 +209,12 @@ fn bounds_work_while_resolving_shared_type_dependencies() {
     let workspace = Workspace::new("zeo-generics");
     let mut source = String::from("struct T0 { value: i32 }\n");
     for i in 1..=10 {
-        source.push_str(&format!(
-            "struct T{i} {{ left: T{}, right: T{} }}\n",
+        let _ = writeln!(
+            source,
+            "struct T{i} {{ left: T{}, right: T{} }}",
             i - 1,
             i - 1
-        ));
+        );
     }
     source.push_str("schema Shape = reflect.fields(T10); fn main() -> i32 { return 0; }");
     let input = workspace.0.join("main.zeo");
@@ -231,13 +239,13 @@ fn bounds_work_while_resolving_shared_type_dependencies() {
 fn generates_a_checked_function_from_a_schema() {
     let workspace = Workspace::new("zeo-generics");
     let output = workspace.compile(
-        r#"
+        r"
 struct Source { x: i32, y: i32 }
 schema Shape = reflect.fields(Source);
 comptime struct Packet = reflect.record(Shape);
 comptime fn total(value: &Packet) -> i32 = reflect.sum(Shape);
 fn main() -> i32 { const packet = Packet { x: 19, y: 23 }; return total(&packet); }
-"#,
+",
         "build",
     );
     assert!(
@@ -258,13 +266,13 @@ fn main() -> i32 { const packet = Packet { x: 19, y: 23 }; return total(&packet)
 fn checks_generated_function_lifetimes_ownership_and_signatures() {
     let workspace = Workspace::new("zeo-generics");
     let output = workspace.compile(
-        r#"
+        r"
 struct Data { value: i32 }
 schema Shape = reflect.fields(Data);
 comptime fn borrow<'a>(value: &'a Data) -> &'a i32 = reflect.borrow(Shape, value);
 comptime fn project(value: &Data) -> i32 = reflect.project(Shape, value);
 fn main() -> i32 { const data = Data { value: 21 }; return *borrow(&data) + project(&data); }
-"#,
+",
         "build",
     );
     assert!(

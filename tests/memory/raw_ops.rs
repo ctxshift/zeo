@@ -3,7 +3,7 @@ use super::Workspace;
 #[test]
 fn raw_addr_roundtrip_and_word_sized_ops() {
     Workspace::new("zeo-raw-ops").run_program(
-        r#"
+        r"
         fn main() -> i32 {
             var storage: [u8; 64] = [0; 64];
             var allocator = std.mem.fixed(&mut storage);
@@ -47,7 +47,7 @@ fn raw_addr_roundtrip_and_word_sized_ops() {
             std.mem.end(move allocator);
             return 42;
         }
-        "#,
+        ",
     );
 }
 

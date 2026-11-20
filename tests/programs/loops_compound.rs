@@ -4,7 +4,7 @@ use crate::common::{self, Workspace};
 fn for_range_loops_exclusive_inclusive_and_labeled_control_flow() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
-        r#"
+        r"
 use std;
 
 fn main() -> i32 {
@@ -92,7 +92,7 @@ fn main() -> i32 {
 
     return 42;
 }
-"#,
+",
     );
     let build = workspace.build_program(&source);
     assert!(build.status.success(), "{build:?}");
@@ -104,14 +104,14 @@ fn main() -> i32 {
 fn for_loop_variable_is_immutable() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
-        r#"
+        r"
 fn main() -> i32 {
     for i in 0..5 {
         i += 1;
     }
     return 0;
 }
-"#,
+",
     );
     let output = workspace.build_program(&source);
     assert!(!output.status.success());
@@ -126,7 +126,7 @@ fn main() -> i32 {
 fn compound_assignments_on_locals_pointers_slices_and_floats() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
-        r#"
+        r"
 use std;
 
 struct Vm {
@@ -187,7 +187,7 @@ fn main() -> i32 {
 
     return 42;
 }
-"#,
+",
     );
     let build = workspace.build_program(&source);
     assert!(build.status.success(), "{build:?}");
@@ -199,7 +199,7 @@ fn main() -> i32 {
 fn compound_assignments_enforce_checked_overflow_and_initialization() {
     let workspace = Workspace::new("zeo-programs");
     let overflow = workspace.source(
-        r#"
+        r"
 fn bump(x: u8, d: u8) -> u8 {
     var v: u8 = x;
     v += d;
@@ -210,7 +210,7 @@ fn main() -> i32 {
     var _r: u8 = bump(250, 10);
     return 0;
 }
-"#,
+",
     );
     let exe = workspace.0.join("overflow.exe");
     let build = common::zeo_bin()
@@ -228,13 +228,13 @@ fn main() -> i32 {
     );
 
     let uninit = workspace.source(
-        r#"
+        r"
 fn main() -> i32 {
     var x: i32;
     x += 1;
     return x;
 }
-"#,
+",
     );
     let build_uninit = workspace.build_program(&uninit);
     assert!(!build_uninit.status.success());

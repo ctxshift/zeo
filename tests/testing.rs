@@ -69,11 +69,13 @@ impl TestingExt for Workspace {
         self.zeo(args)
     }
     fn add_test(&self, name: &str, source: &str) {
+        use std::fmt::Write as _;
         let manifest = self.0.join("package.toml");
         let mut text = std::fs::read_to_string(&manifest).unwrap();
-        text.push_str(&format!(
+        let _ = write!(
+            text,
             "\n[targets.test_{name}]\nkind = 'executable'\nroot-module = 'tests.{name}'\n"
-        ));
+        );
         fixture_write(manifest, text).unwrap();
         let directory = self.0.join("src/tests").join(name);
         std::fs::create_dir_all(&directory).unwrap();

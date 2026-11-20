@@ -5,7 +5,7 @@ use std::process::Command;
 fn executes_resource_transfer_with_runtime_c_inputs() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
-        r#"
+        r"
 resource struct Handle { id: i32 }
 fn release(handle: Handle) -> i32 {
     const id = handle.id;
@@ -30,7 +30,7 @@ fn scenario(input: i32) -> i32 {
     }
 }
 fn main() -> i32 { return 0; }
-"#,
+",
     );
     for checks in ["on", "off"] {
         let generated = workspace.0.join("generated.c");
@@ -83,7 +83,7 @@ fn main() -> i32 { return 0; }
 fn transfers_resources_and_runs_explicit_release() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
-        r#"
+        r"
 resource struct Handle { id: i32 }
 struct Pair { first: Handle, second: Handle }
 fn acquire(id: i32) -> Handle { return Handle { id: id }; }
@@ -125,7 +125,7 @@ fn main() -> i32 {
     release(move repeated);
     return 42;
 }
-"#,
+",
     );
     let build = workspace.build_program(&source);
     assert!(
@@ -139,7 +139,7 @@ fn main() -> i32 {
 #[test]
 fn releases_partial_resources_and_preserves_retry_owners() {
     let workspace = Workspace::new("zeo-programs");
-    let source = workspace.source(r#"
+    let source = workspace.source(r"
 resource struct Handle { id: i32 }
 struct Pair { first: Handle, second: Handle }
 struct Retry { code: i32, handle: Handle }
@@ -197,7 +197,7 @@ fn main() -> i32 {
         }
     }
 }
-"#);
+");
     let build = workspace.build_program(&source);
     assert!(
         build.status.success(),

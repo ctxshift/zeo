@@ -4,7 +4,7 @@ use common::Workspace;
 fn accesses_shared_atomics_and_local_cells() {
     Workspace::new("zeo-interior").run_program(include_str!("../examples/atomics.zeo"));
     Workspace::new("zeo-interior").run_program(
-        r#"
+        r"
         struct State{counter:AtomicI32}
         fn inspect(value:&AtomicI32)->i32{return std.atomic.load(value);}
         fn main()->i32{
@@ -16,7 +16,7 @@ fn accesses_shared_atomics_and_local_cells() {
             std.thread.require_send(&state);std.thread.require_sync(&state);
             return inspect(&state.counter);
         }
-    "#,
+    ",
     );
 }
 
@@ -84,7 +84,7 @@ fn rejects_missing_target_capabilities_without_lock_fallback() {
 #[test]
 fn atomic_borrows_remain_portable_across_suspension() {
     Workspace::new("zeo-interior").run_program(
-        r#"
+        r"
         portable async fn work(counter:&AtomicI32)->i32{
             await std.task.suspend();
             std.atomic.wrapping_fetch_add(counter,2);
@@ -96,14 +96,14 @@ fn atomic_borrows_remain_portable_across_suspension() {
             var slot=std.task.storage(work);const running=std.task.start(&mut slot,move future);
             return std.task.run(move running);
         }
-    "#,
+    ",
     );
 }
 
 #[test]
 fn atomic_widths_cas_and_orderings() {
     Workspace::new("zeo-interior").run_program(
-        r#"
+        r"
         struct Counters {
             u: AtomicUsize,
             s64: AtomicI64,
@@ -142,7 +142,7 @@ fn atomic_widths_cas_and_orderings() {
             if std.atomic.load(&c.u64v) != 142 { return 9; }
             return 42;
         }
-    "#,
+    ",
     );
 }
 
@@ -150,7 +150,7 @@ fn atomic_widths_cas_and_orderings() {
 fn single_threaded_elides_atomics_to_plain_c_and_runs() {
     let work = Workspace::new("zeo-interior-single-threaded");
     let input = work.0.join("input.zeo");
-    let source = r#"
+    let source = r"
         struct Counters {
             i32v: AtomicI32,
             u: AtomicUsize,
@@ -188,7 +188,7 @@ fn single_threaded_elides_atomics_to_plain_c_and_runs() {
             if std.atomic.load(&c.u64v) != 142 { return 11; }
             return 42;
         }
-    "#;
+    ";
     common::write_source(&input, source).unwrap();
 
     let out_c = work.0.join("out.c");

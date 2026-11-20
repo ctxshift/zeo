@@ -615,6 +615,7 @@ fn source_manifest_anchors_package_generated_sources_across_cwd_changes() {
 
 #[test]
 fn rechecks_semantics_but_reuses_native_artifacts_across_compiler_revisions() {
+    use std::io::Write as _;
     let workspace = Workspace::new("zeo-build-cache");
     workspace.write_file("app/main.zeo", "fn main() -> i32 { return answer(); }");
     workspace.write_file("app/helper.zeo", "fn answer() -> i32 { return 42; }");
@@ -624,7 +625,6 @@ fn rechecks_semantics_but_reuses_native_artifacts_across_compiler_revisions() {
         .0
         .join(format!("zeo-distinct{}", std::env::consts::EXE_SUFFIX));
     std::fs::copy(compiler, &distinct_compiler).unwrap();
-    use std::io::Write;
     std::fs::OpenOptions::new()
         .append(true)
         .open(&distinct_compiler)

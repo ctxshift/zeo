@@ -214,13 +214,13 @@ fn fs_file_enforces_close_noncopy_send_and_not_sync() {
         assert!(!out.status.success(), "unexpectedly accepted: {bad}");
     }
 
-    let send_ok = r#"
+    let send_ok = r"
         fn check_send(f: File) -> void {
             std.thread.require_send(&f);
             std.fs.close(move f);
         }
         fn main() -> i32 { return 0; }
-    "#;
+    ";
     let out = ws.program_command(send_ok, false);
     assert!(
         out.status.success(),
@@ -232,7 +232,7 @@ fn fs_file_enforces_close_noncopy_send_and_not_sync() {
 #[test]
 fn time_monotonic_ns_and_sleep_ms() {
     let ws = Workspace::new("zeo-host-time");
-    let source = r#"
+    let source = r"
         fn main() -> i32 {
             const t0 = std.time.monotonic_ns();
             std.time.sleep_ms(15);
@@ -245,7 +245,7 @@ fn time_monotonic_ns_and_sleep_ms() {
             }
             return 42;
         }
-    "#;
+    ";
     ws.run_program(source);
 }
 

@@ -4,7 +4,7 @@ use crate::common::{self, Workspace};
 fn labeled_while_break_and_continue_across_nested_match_and_if() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
-        r#"
+        r"
 enum Step { NextOuter, SkipInner, StopOuter, Count }
 
 fn classify(outer: i32, inner: i32) -> Step {
@@ -76,7 +76,7 @@ fn main() -> i32 {
     if sum != 10 { return 2; }
     return 42;
 }
-"#,
+",
     );
     let build = workspace.build_program(&source);
     assert!(
@@ -91,7 +91,7 @@ fn main() -> i32 {
 fn dispatch_match_integer_and_enum_with_loop_and_labels() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
-        r#"
+        r"
 enum Mode { Add, Sub, Done }
 
 fn run_enum(limit: i32) -> i32 {
@@ -132,7 +132,7 @@ fn main() -> i32 {
     if s != 42 { return 2; }
     return 42;
 }
-"#,
+",
     );
     let c_out = workspace.0.join("dispatch_out.c");
     let emit = common::zeo_bin()
@@ -170,7 +170,7 @@ fn main() -> i32 {
 fn dispatch_match_bytecode_loop_runs_over_10000_iterations_in_debug_without_stack_overflow() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
-        r#"
+        r"
 // Bytecode opcodes:
 // 0: HALT
 // 1: INC_ACC (acc += 1)
@@ -225,7 +225,7 @@ fn main() -> i32 {
     }
     return 42;
 }
-"#,
+",
     );
     for profile in ["debug", "iteration", "shipping"] {
         let build = common::zeo_bin()
@@ -296,7 +296,7 @@ fn rejects_invalid_labeled_loops_and_dispatch_matches() {
 fn direct_threaded_dispatch_wide_tables_sparse_fallback_and_exhaustive_enum() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
-        r#"
+        r"
 enum Op { Inc, Mul2, Done }
 
 fn run_threaded_vm(limit: i32) -> i32 {
@@ -377,7 +377,7 @@ fn main() -> i32 {
     }
     return 42;
 }
-"#,
+",
     );
 
     let c_out = workspace.0.join("threaded_dispatch.c");

@@ -5,7 +5,7 @@ use std::process::Command;
 fn shortens_exclusive_borrows_across_fields_loops_and_cleanup() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
-        r#"
+        r"
 fn increment(value: &mut i32) -> void { *value = *value + 1; }
 fn shorten<'a, 'b>(value: &'a mut i32) -> &'b mut i32 where 'a: 'b {
     return move value;
@@ -41,7 +41,7 @@ fn main() -> i32 {
     }
     return values[0] + values[1] - observed - 1;
 }
-"#,
+",
     );
     let build = workspace.build_program(&source);
     assert!(
@@ -173,7 +173,7 @@ fn rejects_conflicting_borrows_and_unjustified_lifetimes() {
 fn returns_borrows_using_declared_lifetime_relationships() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
-        r#"
+        r"
 fn choose<'a>(left: &'a i32, right: &'a i32, take_left: bool) -> &'a i32 {
     if take_left { return left; }
     return right;
@@ -187,7 +187,7 @@ fn main() -> i32 {
     left = 1;
     return value + left;
 }
-"#,
+",
     );
     let build = workspace.build_program(&source);
     assert!(
@@ -202,7 +202,7 @@ fn main() -> i32 {
 fn executes_returned_borrows_with_runtime_c_inputs() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
-        r#"
+        r"
 fn choose<'a>(a: &'a i32, b: &'a i32, first: bool) -> &'a i32 {
     if first { return a; } return b;
 }
@@ -217,7 +217,7 @@ fn scenario(input: i32) -> i32 {
     return *second + 2;
 }
 fn main() -> i32 { return 0; }
-"#,
+",
     );
     for checks in ["on", "off"] {
         let generated = workspace.0.join("generated.c");
@@ -513,7 +513,7 @@ fn rejects_aliasing_and_escape_through_borrow_containers() {
 fn validates_second_pass_assign_continue_and_defer_borrows() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
-        r#"
+        r"
 use std;
 fn next_slice_idx(idx: &mut usize) -> u8 {
     *idx = 2;
@@ -560,7 +560,7 @@ fn main() -> i32 {
     if a != 9 || *dr != 2 { return 4; }
     return *r + a + std.num.assert_exact(i32, s[2]) + 3;
 }
-"#,
+",
     );
     let build = workspace.build_program(&source);
     assert!(
@@ -649,7 +649,7 @@ fn rejects_second_pass_assign_continue_and_defer_borrow_holes() {
 fn auto_reborrows_mut_ref_arguments_across_nested_calls() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
-        r#"
+        r"
 use std;
 fn leaf(pos: &mut usize) -> void {
     *pos = *pos + 1;
@@ -675,7 +675,7 @@ fn main() -> i32 {
     leaf(p);
     return std.num.assert_exact(i32, count);
 }
-"#,
+",
     );
     let build = workspace.build_program(&source);
     assert!(
@@ -733,7 +733,7 @@ fn rejects_double_mut_borrow_and_aliasing_with_auto_reborrow() {
 fn autoderefs_checked_references_for_fields_nested_paths_arrays_and_slices() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
-        r#"
+        r"
 use std;
 struct Inner { value: i32 }
 struct Outer { left: i32, right: i32, inner: Inner }
@@ -788,7 +788,7 @@ fn main() -> i32 {
         + slice_sum
         - 2;
 }
-"#,
+",
     );
     let build = workspace.build_program(&source);
     assert!(
@@ -834,7 +834,7 @@ fn main() -> i32 {
 fn autoderefs_reference_returning_expressions_and_preserves_borrow_safety() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
-        r#"
+        r"
 use std;
 
 struct Sub { val: i32, arr: [i32; 2] }
@@ -921,7 +921,7 @@ fn main() -> i32 {
         Result.Err(_) => 99,
     };
 }
-"#,
+",
     );
     let build = workspace.build_program(&source);
     assert!(
@@ -979,7 +979,7 @@ fn main() -> i32 {
 fn mutates_through_borrowed_parameter_method_and_field_autoderef() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
-        r#"
+        r"
 use std;
 
 struct Slot {
@@ -1041,7 +1041,7 @@ fn main() -> i32 {
     std.mem.end(move heap);
     return total;
 }
-"#,
+",
     );
     let build = workspace.build_program(&source);
     assert!(

@@ -1,5 +1,6 @@
 mod common;
 use common::Workspace;
+use std::fmt::Write as _;
 use std::process::{Command, Output};
 
 trait TextExt {
@@ -103,14 +104,14 @@ fn string_literals_reject_malformed_escapes_and_invalid_utf8() {
 #[test]
 fn byte_character_literals_have_u8_type_and_checked_escapes() {
     let workspace = Workspace::new("zeo-text");
-    let source = r#"
+    let source = r"
         fn main() -> i32 {
             const a: u8 = b'A';
             if a != 65 || b'\n' != 10 || b'\'' != 39 || b'\\' != 92
                 || b'\xFF' != 255 || b'0' != 48 { return 1; }
             return 42;
         }
-    "#;
+    ";
     workspace.run(source, true);
     for (literal, reason) in [
         ("b''", "exactly one byte"),
@@ -167,7 +168,15 @@ fn validates_utf8_boundaries_even_without_runtime_checks() {
     ];
     let mut source = String::from("fn main() -> i32 {");
     for (bytes, valid) in cases {
-        source.push_str(&format!("{{ const bytes: [u8; {}] = {:?}; match std.text.validate(&bytes) {{ Result.Ok(value) => {{ if {} {{ return 1; }} if std.text.len(value) != {} {{ return 2; }} }} Result.Err(error) => {{ if {} {{ return 3; }} match error {{ TextError.InvalidUtf8 => {{}} _ => {{ return 4; }} }} }} }} }}", bytes.len(), bytes, !valid, bytes.len(), valid));
+        let _ = write!(
+            source,
+            "{{ const bytes: [u8; {}] = {:?}; match std.text.validate(&bytes) {{ Result.Ok(value) => {{ if {} {{ return 1; }} if std.text.len(value) != {} {{ return 2; }} }} Result.Err(error) => {{ if {} {{ return 3; }} match error {{ TextError.InvalidUtf8 => {{}} _ => {{ return 4; }} }} }} }} }}",
+            bytes.len(),
+            bytes,
+            !valid,
+            bytes.len(),
+            valid
+        );
     }
     source.push_str("return 42; }");
     let workspace = Workspace::new("zeo-text");
@@ -178,7 +187,7 @@ fn validates_utf8_boundaries_even_without_runtime_checks() {
 #[test]
 fn validates_borrowed_buffer_slices_without_allocating() {
     Workspace::new("zeo-text").run(
-        r#"
+        r"
         fn main() -> i32 {
             var storage: [u8; 3] = [0; 3];
             var allocator = std.mem.fixed(&mut storage);
@@ -199,7 +208,7 @@ fn validates_borrowed_buffer_slices_without_allocating() {
                 }
             }
         }
-        "#,
+        ",
         true,
     );
 }
@@ -214,7 +223,7 @@ fn copies_text_and_c_strings_with_explicit_allocator_cleanup() {
 
 #[test]
 fn handles_empty_text_capacity_failure_and_independent_owned_storage() {
-    Workspace::new("zeo-text").run(r#"
+    Workspace::new("zeo-text").run(r"
         fn copy<'a>(allocator: &'a mut FixedAllocator) -> Result<OwnedString<'a>, TextError> {
             const source: [u8; 2] = [65, 66];
             match std.text.validate(&source) {
@@ -272,7 +281,7 @@ fn handles_empty_text_capacity_failure_and_independent_owned_storage() {
             }
             return 42;
         }
-    "#, true);
+    ", true);
 }
 
 #[test]

@@ -5,7 +5,7 @@ use std::process::Command;
 fn matches_tagged_variants_and_nested_options() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
-        r#"
+        r"
 enum Reading { Missing, Value(i32), Point { x: i32, y: i32 } }
 fn read(value: Reading) -> i32 {
     match value {
@@ -30,7 +30,7 @@ fn main() -> i32 {
         Option.None => { return 2; }
     }
 }
-"#,
+",
     );
     let build = workspace.build_program(&source);
     assert!(
@@ -45,7 +45,7 @@ fn main() -> i32 {
 fn matches_variant_guards_copies_and_loop_exits() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
-        r#"
+        r"
 enum Choice { Number(i32), Pair { values: [i32; 2], enabled: bool }, Empty }
 fn evaluate(choice: Choice) -> i32 {
     const result: i32;
@@ -79,7 +79,7 @@ fn main() -> i32 {
         _ => { return 3; }
     }
 }
-"#,
+",
     );
     for profile in ["debug", "shipping"] {
         for checks in ["on", "off"] {
@@ -239,7 +239,7 @@ fn preserves_variant_visibility_and_option_shadowing() {
 fn executes_variant_selection_with_runtime_c_inputs() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
-        r#"
+        r"
 enum Choice { Missing, Number(i32), Pair { x: i32, y: i32 } }
 fn choose(n: i32) -> i32 {
     var value: Choice;
@@ -254,7 +254,7 @@ fn choose(n: i32) -> i32 {
     }
 }
 fn main() -> i32 { return 0; }
-"#,
+",
     );
     let generated = workspace.0.join("generated.c");
     let emit = common::zeo_bin()
@@ -299,7 +299,7 @@ fn main() -> i32 { return 0; }
 fn constructs_and_copies_structured_values() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
-        r#"
+        r"
 struct Point { x: i32, y: i32 }
 struct Shape { points: [Point; 2], extra: (i7, f32) }
 fn copy(value: Shape) -> Shape { return value; }
@@ -314,7 +314,7 @@ fn main() -> i32 {
     if (*borrowed).extra.0 != 3 || original.extra.1 != 0.5 { return 1; }
     return original.points[0].x + original.points[0].y + original.points[1].x + 4;
 }
-"#,
+",
     );
     let output = workspace.build_program(&source);
     assert!(
@@ -329,7 +329,7 @@ fn main() -> i32 {
 fn tracks_structured_initialization_across_control_flow() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
-        r#"
+        r"
 struct Pair { x: i32, y: i32 }
 struct Empty {}
 fn choose(ok: bool) -> Pair {
@@ -351,7 +351,7 @@ fn main() -> i32 {
     const tuple: ((i32,), bool) = ((6,), true);
     return p.y + p.x + matrix[1][1] + std.num.assert_exact(i32, repeated[2]) + tuple.0.0 - 1;
 }
-"#,
+",
     );
     let build = workspace.build_program(&source);
     assert!(
@@ -591,8 +591,8 @@ fn renders_structured_source_diagnostics_and_validated_repairs() {
     assert_eq!(suggestion["applicability"], "machine-applicable");
     let mut repaired = broken.to_owned();
     repaired.replace_range(
-        suggestion["byte_start"].as_u64().unwrap() as usize
-            ..suggestion["byte_end"].as_u64().unwrap() as usize,
+        usize::try_from(suggestion["byte_start"].as_u64().unwrap()).unwrap()
+            ..usize::try_from(suggestion["byte_end"].as_u64().unwrap()).unwrap(),
         suggestion["replacement"].as_str().unwrap(),
     );
     workspace.source(&repaired);
@@ -686,7 +686,7 @@ fn validates_structured_layout_and_indices_in_independent_c() {
 fn supports_bare_struct_literals_shorthand_and_unreserved_new() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
-        r#"
+        r"
 use std;
 struct Point { x: i32, y: i32 }
 struct Pair<T, U> { first: T, second: U }
@@ -743,7 +743,7 @@ fn main() -> i32 {
     if fixed.items[0] != 7 { return 5; }
     return 42;
 }
-"#,
+",
     );
     let build = workspace.build_program(&source);
     assert!(
@@ -754,7 +754,7 @@ fn main() -> i32 {
     assert_eq!(workspace.run_exe().code(), Some(42));
 
     let bad = workspace.source(
-        r#"
+        r"
 use std;
 resource struct Handle { id: i32 }
 struct Session { handle: Handle, id: i32 }
@@ -765,19 +765,19 @@ fn main() -> i32 {
     release(move s.handle);
     return 0;
 }
-"#,
+",
     );
     let fail = workspace.build_program(&bad);
     assert!(!fail.status.success());
 
     let header_struct = workspace.source(
-        r#"
+        r"
 struct Cond { ok: bool }
 fn main() -> i32 {
     if Cond { ok: true }.ok { return 1; }
     return 0;
 }
-"#,
+",
     );
     assert!(!workspace.build_program(&header_struct).status.success());
 }
@@ -786,7 +786,7 @@ fn main() -> i32 {
 fn supports_tuple_structs_visibility_resources_generics_and_c_abi() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
-        r#"
+        r"
 use std;
 struct Marker();
 struct Port(u16);
@@ -847,7 +847,7 @@ fn main() -> i32 {
     if p.0 == 80 && g3.1 + g4.1 == 14 { return 42; }
     return 9;
 }
-"#,
+",
     );
     let build = workspace.build_program(&source);
     assert!(

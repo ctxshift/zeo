@@ -195,7 +195,7 @@ fn beam_spike_vm_builds_and_runs_freestanding_wasm32_and_wasm64() {
     let runner = tmp.join("run_wasm.mjs");
     std::fs::write(
         &runner,
-        r#"import fs from 'node:fs';
+        r"import fs from 'node:fs';
 import assert from 'node:assert/strict';
 
 const opNone = () => ({ tag: 0, value: 0n });
@@ -381,7 +381,7 @@ async function runTest(wasmPath, is64) {
 
 await runTest(process.argv[2], false);
 await runTest(process.argv[3], true);
-"#,
+",
     )
     .unwrap();
 

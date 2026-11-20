@@ -8,7 +8,7 @@ fn executes_parallel_jobs_on_explicit_worker_storage() {
 
 #[test]
 fn awaits_worker_completion_and_preserves_owning_results() {
-    Workspace::new("zeo-cpu").run_program(r#"
+    Workspace::new("zeo-cpu").run_program(r"
         resource struct File{id:i32}
         fn close(file:File)->void{unsafe{std.ownership.assume_released(move file);}}
         portable async fn job(file:File)->File{await std.task.suspend();return move file;}
@@ -25,7 +25,7 @@ fn awaits_worker_completion_and_preserves_owning_results() {
             }
         }
         fn main()->i32{var slot=std.task.storage(launch);const running=std.task.start(&mut slot,launch());return std.task.run(move running);}
-    "#);
+    ");
 }
 
 #[test]
@@ -68,7 +68,7 @@ fn rejects_affine_inputs_leaks_and_premature_shutdown() {
 #[test]
 fn failed_worker_admission_returns_the_original_owning_task() {
     let work = Workspace::new("zeo-cpu");
-    let source = r#"
+    let source = r"
         resource struct File{id:i32}
         fn close(file:File)->void{unsafe{std.ownership.assume_released(move file);}}
         portable async fn job(file:File)->File{return move file;}
@@ -80,7 +80,7 @@ fn failed_worker_admission_returns_the_original_owning_task() {
             }
         }
         fn main()->i32{var slot=std.task.storage(launch);const running=std.task.start(&mut slot,launch());return std.task.run(move running);}
-    "#;
+    ";
     let output = work.program_command(source, false);
     assert!(
         output.status.success(),

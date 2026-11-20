@@ -421,7 +421,7 @@ fn cpp_manifest_defines_rebuild_imports_and_native_sources() {
     std::fs::create_dir_all(work.0.join("src/native")).unwrap();
     let manifest = work.0.join("package.toml");
     let write_manifest = |base| {
-        common::write_source(&manifest, format!("manifest-version = 1\n[package]\nname = 'cpp-defines'\nversion = '0.1.0'\nsource-root = 'src'\n[cpp]\ninclude-dirs = ['src/native']\nsources = ['src/native/flags.cpp']\ndefines = {{ DEMO_BASE = '{base}' }}\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n")).unwrap()
+        common::write_source(&manifest, format!("manifest-version = 1\n[package]\nname = 'cpp-defines'\nversion = '0.1.0'\nsource-root = 'src'\n[cpp]\ninclude-dirs = ['src/native']\nsources = ['src/native/flags.cpp']\ndefines = {{ DEMO_BASE = '{base}' }}\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n")).unwrap();
     };
     write_manifest(40);
     common::write_source(

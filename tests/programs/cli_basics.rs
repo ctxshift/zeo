@@ -1,4 +1,5 @@
 use crate::common::{self, Workspace};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -581,7 +582,7 @@ fn recovers_at_function_boundaries_without_type_cascades() {
     assert_eq!(duplicates["diagnostics"][0]["related"][0]["byte_start"], 3);
     let mut many = String::from("fn main() -> i32 { return 42; }");
     for index in 0..30 {
-        many.push_str(&format!("fn f{index}() -> i32 {{ return missing; }}"));
+        let _ = write!(many, "fn f{index}() -> i32 {{ return missing; }}");
     }
     let bounded = diagnose(&many);
     assert_eq!(bounded["diagnostics"].as_array().unwrap().len(), 20);

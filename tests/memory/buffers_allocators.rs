@@ -36,7 +36,7 @@ fn hosted_heap_supports_multiple_owned_buffers_and_resize() {
 #[test]
 fn typed_vector_storage_moves_values_and_grows() {
     let workspace = Workspace::new("zeo-memory");
-    let source = workspace.source(r#"
+    let source = workspace.source(r"
 fn work() -> Result<i32, AllocError> {
     var heap = std.mem.heap();
     defer std.mem.end(move heap);
@@ -67,7 +67,7 @@ fn work() -> Result<i32, AllocError> {
 }
 
 fn main() -> i32 { match work() { Result.Ok(value) => { return value; } Result.Err(error) => { return 6; } } }
-"#);
+");
     let executable = workspace
         .0
         .join(format!("vector{}", std::env::consts::EXE_SUFFIX));
@@ -90,7 +90,7 @@ fn main() -> i32 { match work() { Result.Ok(value) => { return value; } Result.E
 fn fixed_typed_storage_returns_failed_push_values() {
     let workspace = Workspace::new("zeo-memory");
     let source = workspace.source(
-        r#"
+        r"
 fn main() -> i32 {
     var backing = [std.region.storage(i32); 1];
     var values = std.storage.fixed(&mut backing);
@@ -108,7 +108,7 @@ fn main() -> i32 {
         }
     }
 }
-"#,
+",
     );
     let executable = workspace
         .0
@@ -131,7 +131,7 @@ fn main() -> i32 {
 #[test]
 fn typed_storage_transfers_resource_owners() {
     let workspace = Workspace::new("zeo-memory");
-    let source = workspace.source(r#"
+    let source = workspace.source(r"
 resource struct Ticket { id: i32 }
 fn close(ticket: Ticket) -> i32 {
     const id = ticket.id;
@@ -164,7 +164,7 @@ fn work() -> Result<i32, AllocError> {
     return Result.Ok(answer);
 }
 fn main() -> i32 { match work() { Result.Ok(value) => { return value; } Result.Err(error) => { return 3; } } }
-"#);
+");
     let executable = workspace
         .0
         .join(format!("owners-vector{}", std::env::consts::EXE_SUFFIX));
@@ -221,7 +221,7 @@ fn generic_vec_uses_typed_storage() {
 fn allocates_checks_and_releases_caller_backed_bytes() {
     let workspace = Workspace::new("zeo-memory");
     let source = workspace.source(
-        r#"
+        r"
 fn work() -> Result<i32, AllocError> {
     var storage: [u8; 8] = [0; 8];
     var allocator = std.mem.fixed(&mut storage);
@@ -244,7 +244,7 @@ fn main() -> i32 {
         Result.Err(error) => { return 1; }
     }
 }
-"#,
+",
     );
     let executable = workspace
         .0
@@ -267,7 +267,7 @@ fn main() -> i32 {
 #[test]
 fn returns_allocator_bound_owners_and_initializes_raw_storage() {
     let workspace = Workspace::new("zeo-memory");
-    let source = workspace.source(r#"
+    let source = workspace.source(r"
 fn allocate<'a>(allocator: &'a mut FixedAllocator) -> Result<Buffer<'a>, AllocError> {
     return std.mem.allocate(&mut *allocator, 2, 21);
 }
@@ -295,7 +295,7 @@ fn work() -> Result<i32, AllocError> {
     return Result.Ok(answer);
 }
 fn main() -> i32 { match work() { Result.Ok(value) => { return value; } Result.Err(error) => { return 1; } } }
-"#);
+");
     let executable = workspace
         .0
         .join(format!("program{}", std::env::consts::EXE_SUFFIX));
@@ -320,7 +320,7 @@ fn main() -> i32 { match work() { Result.Ok(value) => { return value; } Result.E
 #[test]
 fn resizes_owned_fixed_buffers_with_preserved_failure_state() {
     let workspace = Workspace::new("zeo-memory");
-    let source = workspace.source(r#"
+    let source = workspace.source(r"
 fn work() -> Result<i32, AllocError> {
     var storage: [u8; 8] = [0; 8];
     var allocator = std.mem.fixed(&mut storage);
@@ -343,7 +343,7 @@ fn work() -> Result<i32, AllocError> {
     return Result.Ok(42);
 }
 fn main() -> i32 { match work() { Result.Ok(value) => { return value; } Result.Err(error) => { return 4; } } }
-"#);
+");
     let executable = workspace
         .0
         .join(format!("program{}", std::env::consts::EXE_SUFFIX));
@@ -375,7 +375,7 @@ fn main() -> i32 { match work() { Result.Ok(value) => { return value; } Result.E
 fn typed_vector_storage_clears_plain_values_and_rejects_resources() {
     let workspace = Workspace::new("zeo-memory");
     let source = workspace.source(
-        r#"
+        r"
 use std;
 
 struct PodPair { x: i32, y: i32 }
@@ -412,7 +412,7 @@ fn main() -> i32 {
         Result.Err(_) => return 99,
     }
 }
-"#,
+",
     );
     let executable = workspace
         .0
@@ -472,7 +472,7 @@ fn mem_size_of_and_align_of_report_layout_metrics() {
     );
     write(
         "src/main.zeo",
-        r#"
+        r"
 use std;
 use sub;
 
@@ -509,7 +509,7 @@ fn main() -> i32 {
     }
     return std.num.assert_exact(i32, g + s_entry + a_entry - 14);
 }
-"#,
+",
     );
     let executable = workspace
         .0

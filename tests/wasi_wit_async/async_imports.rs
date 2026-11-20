@@ -22,7 +22,7 @@ fn concurrent_async_exports_cancel_independently() {
     std::fs::create_dir_all(trial.0.join("src/native")).unwrap();
     std::fs::write(
         trial.0.join("src/native/counter.c"),
-        r#"#include <stdbool.h>
+        r"#include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <wasi/__generated_wasip3.h>
@@ -76,7 +76,7 @@ void native_wait_release(void *raw) {
   wasip3_subtask_drop(wait->task);
   free(wait);
 }
-"#,
+",
     )
     .unwrap();
     std::fs::create_dir_all(trial.0.join("wit")).unwrap();

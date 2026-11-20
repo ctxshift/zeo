@@ -7,7 +7,7 @@ fn cancellation_before_poll_awaits_shielded_shutdown_and_retains_request() {
 
 #[test]
 fn noncooperating_work_finishes_and_returns_its_owning_result() {
-    Workspace::new("zeo-cancellation").run_program(r#"
+    Workspace::new("zeo-cancellation").run_program(r"
         resource struct File { id:i32 }
         fn close(file:File)->void{unsafe{std.ownership.assume_released(move file);}}
         async fn foreign_operation(token:CancelToken, value:&mut i32)->Result<File,Cancelled>{
@@ -27,7 +27,7 @@ fn noncooperating_work_finishes_and_returns_its_owning_result() {
                 Result.Err(error)=>{return 3;}
             }
         }
-    "#);
+    ");
 }
 
 #[test]
@@ -63,7 +63,7 @@ fn cancellation_does_not_waive_completion_or_token_lifetimes() {
 #[test]
 fn explicit_checks_propagate_typed_errors_after_a_suspension() {
     Workspace::new("zeo-cancellation").run_program(
-        r#"
+        r"
         fn token<'a>(source:&'a CancelSource)->CancelToken<'a>{return std.cancel.token(source);}
         async fn work(token:CancelToken)->Result<i32,Cancelled>{
             try std.cancel.check(token);
@@ -81,7 +81,7 @@ fn explicit_checks_propagate_typed_errors_after_a_suspension() {
                 Result.Err(error)=>{if ready{return 1;}return 42;}
             }
         }
-    "#,
+    ",
     );
 }
 
@@ -89,7 +89,7 @@ fn explicit_checks_propagate_typed_errors_after_a_suspension() {
 fn mixed_task_captures_preserve_exclusive_data_access() {
     for access in ["const copied=value;", "value=7;"] {
         let source = format!(
-            r#"
+            r"
             async fn work(token:CancelToken,value:&mut i32)->void{{await std.task.suspend();*value=42;}}
             fn main()->i32{{
                 const source=std.cancel.source();var value=0;var slot=std.task.storage(work);
@@ -97,7 +97,7 @@ fn mixed_task_captures_preserve_exclusive_data_access() {
                 std.cancel.request(&source);{access}
                 std.task.run(move running);return value;
             }}
-        "#
+        "
         );
         let output = Workspace::new("zeo-cancellation").program_command(&source, false);
         let error = String::from_utf8_lossy(&output.stderr);
@@ -111,7 +111,7 @@ fn mixed_task_captures_preserve_exclusive_data_access() {
 #[test]
 fn exclusive_reborrows_of_region_storage_exclude_independent_reads() {
     let output = Workspace::new("zeo-cancellation").program_command(
-        r#"fn run() -> Result<i32,AllocError> {
+        r"fn run() -> Result<i32,AllocError> {
  var backing:[u8;4]=[0,0,0,0];
  var arena=std.arena.init(&mut backing); defer std.arena.end(move arena);
  var session=std.arena.begin(&mut arena); defer std.region.end(move session);
@@ -122,7 +122,7 @@ fn exclusive_reborrows_of_region_storage_exclude_independent_reads() {
  return Result.Ok(std.num.assert_exact(i32,observed));
 }
 fn main()->i32{match run(){Result.Ok(value)=>{return value;}Result.Err(error)=>{return 1;}}}
-"#,
+",
         false,
     );
     let error = String::from_utf8_lossy(&output.stderr);

@@ -124,12 +124,18 @@ fn decode_state(path: &Path) -> (Vec<u8>, serde_json::Value) {
     (schema, state)
 }
 
+fn hex_digest(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut digest = String::with_capacity(64);
+    for byte in Sha256::digest(bytes) {
+        let _ = write!(digest, "{byte:02x}");
+    }
+    digest
+}
+
 fn write_state(path: &Path, schema: &[u8], state: &serde_json::Value) {
     let state = serde_json::to_vec(state).unwrap();
-    let digest = Sha256::digest(&state)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
+    let digest = hex_digest(&state);
     let mut encoded = b"zeo-cache-envelope-v1\n".to_vec();
     encoded.extend_from_slice(schema);
     encoded.push(b'\n');
@@ -151,12 +157,8 @@ fn rewrite_edge_digest(state: &mut serde_json::Value) {
             )
         })
         .collect::<Vec<_>>();
-    state["edge_digest"] = serde_json::Value::String(
-        Sha256::digest(serde_json::to_vec(&edge_inputs).unwrap())
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect(),
-    );
+    state["edge_digest"] =
+        serde_json::Value::String(hex_digest(&serde_json::to_vec(&edge_inputs).unwrap()));
 }
 
 fn manifest(workspace: &Workspace) {

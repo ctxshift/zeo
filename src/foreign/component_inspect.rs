@@ -303,7 +303,7 @@ mod tests {
         // Canonical form produced by `wasm-tools component wit` from a package
         // with versioned dependencies, an inline interface, and another world.
         let artifact = Artifact::from_wit(
-            r#"package root:component;
+            r"package root:component;
 
 world root {
   import wasi:http/client@0.3.10;
@@ -332,7 +332,7 @@ package wasi:http@0.3.10 {
     send: func();
   }
 }
-"#
+"
             .into(),
         )
         .unwrap();

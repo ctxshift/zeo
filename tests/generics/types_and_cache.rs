@@ -161,7 +161,7 @@ fn invalidates_generic_dependencies_and_erases_lifetime_names() {
 fn parses_nested_generic_angle_closers() {
     let workspace = Workspace::new("zeo-generics");
     let output = workspace.compile(
-        r#"
+        r"
 struct Wrap<T> { value: T }
 enum Maybe<T> { None, Some(T) }
 fn id<T>(value: T) -> T { return move value; }
@@ -191,7 +191,7 @@ fn main() -> i32 {
         Result.Err(_) => { return 1; }
     }
 }
-"#,
+",
         "build",
     );
     assert!(
@@ -212,7 +212,7 @@ fn main() -> i32 {
 fn generalizes_generics_bounds_comptime_and_lifetimes_on_types_and_impls() {
     let workspace = Workspace::new("zeo-generics");
     let output = workspace.compile(
-        r#"
+        r"
 use std;
 
 interface Measure {
@@ -364,7 +364,7 @@ fn main() -> i32 {
     // 10 + 5 + 10 + 4 + 7 + 3 + 3 + 4 + 2 = 48
     return total;
 }
-"#,
+",
         "build",
     );
     assert!(
@@ -455,7 +455,7 @@ fn rejects_unsatisfied_type_and_impl_generic_constraints() {
 fn matches_reference_and_aggregate_lifetimes_in_generic_impls() {
     let workspace = Workspace::new("zeo-generics");
     let output = workspace.compile(
-        r#"
+        r"
 static VALUE: i32 = 20;
 
 interface ReadRef {
@@ -498,7 +498,7 @@ fn main() -> i32 {
         + read_with::<&'static i32>(static_ref)
         + read_static::<&'static i32>(static_ref);
 }
-"#,
+",
         "build",
     );
     assert!(

@@ -4,7 +4,7 @@ use common::Workspace;
 #[test]
 fn mutex_lock_unlock_and_destroy() {
     Workspace::new("zeo-sync").run_program(
-        r#"
+        r"
         fn main() -> i32 {
             const m = std.sync.mutex();
             defer std.sync.destroy(move m);
@@ -14,7 +14,7 @@ fn mutex_lock_unlock_and_destroy() {
             std.sync.unlock(&m);
             return 42;
         }
-    "#,
+    ",
     );
 }
 
@@ -33,7 +33,7 @@ fn mutex_enforces_cleanup_obligation_and_noncopy() {
 #[test]
 fn mutex_coordinates_shared_worker_access() {
     Workspace::new("zeo-sync").run_program(
-        r#"
+        r"
         struct Shared {
             lock: Mutex,
             count: AtomicI32,
@@ -80,7 +80,7 @@ fn mutex_coordinates_shared_worker_access() {
                 }
             }
         }
-    "#,
+    ",
     );
 }
 
@@ -90,7 +90,7 @@ fn mutex_compiles_for_single_threaded_no_atomics_target() {
     let input = work.0.join("input.zeo");
     common::write_source(
         &input,
-        r#"
+        r"
         fn main() -> i32 {
             const m = std.sync.mutex();
             defer std.sync.destroy(move m);
@@ -98,7 +98,7 @@ fn mutex_compiles_for_single_threaded_no_atomics_target() {
             std.sync.unlock(&m);
             return 42;
         }
-    "#,
+    ",
     )
     .unwrap();
     let out = work.0.join("out.c");
@@ -122,7 +122,7 @@ fn mutex_compiles_for_single_threaded_no_atomics_target() {
 #[test]
 fn rwlock_read_write_and_destroy() {
     Workspace::new("zeo-sync").run_program(
-        r#"
+        r"
         fn main() -> i32 {
             const rw = std.sync.rwlock();
             defer std.sync.destroy_rwlock(move rw);
@@ -137,7 +137,7 @@ fn rwlock_read_write_and_destroy() {
             std.sync.destroy(move rw2);
             return 42;
         }
-    "#,
+    ",
     );
 }
 
@@ -168,7 +168,7 @@ fn condvar_enforces_cleanup_obligation_and_noncopy() {
 #[test]
 fn thread_enforces_cleanup_obligation_noncopy_and_notsync() {
     for source in [
-        r#"
+        r"
         export C fn entry(arg: RawPointer) -> i32 { return 0; }
         fn main() -> i32 {
             unsafe {
@@ -176,8 +176,8 @@ fn thread_enforces_cleanup_obligation_noncopy_and_notsync() {
             }
             return 0;
         }
-        "#,
-        r#"
+        ",
+        r"
         export C fn entry(arg: RawPointer) -> i32 { return 0; }
         fn main() -> i32 {
             unsafe {
@@ -186,8 +186,8 @@ fn thread_enforces_cleanup_obligation_noncopy_and_notsync() {
                 return std.sync.join_thread(move copy);
             }
         }
-        "#,
-        r#"
+        ",
+        r"
         export C fn entry(arg: RawPointer) -> i32 { return 0; }
         fn main() -> i32 {
             unsafe {
@@ -197,7 +197,7 @@ fn thread_enforces_cleanup_obligation_noncopy_and_notsync() {
             }
             return 0;
         }
-        "#,
+        ",
     ] {
         let output = Workspace::new("zeo-sync").program_command(source, false);
         assert!(!output.status.success(), "accepted {source}");
@@ -207,7 +207,7 @@ fn thread_enforces_cleanup_obligation_noncopy_and_notsync() {
 #[test]
 fn thread_spawn_and_join_with_send_raw_ptr() {
     Workspace::new("zeo-sync").run_program(
-        r#"
+        r"
         export C fn worker(arg: RawPointer) -> i32 {
             unsafe {
                 const cur = std.mem.raw_read_u32(arg, 0);
@@ -239,14 +239,14 @@ fn thread_spawn_and_join_with_send_raw_ptr() {
             }
             return 42;
         }
-        "#,
+        ",
     );
 }
 
 #[test]
 fn condvar_and_rwlock_coordinate_workers() {
     Workspace::new("zeo-sync").run_program(
-        r#"
+        r"
         struct Shared {
             mu: Mutex,
             cv: Condvar,
@@ -307,7 +307,7 @@ fn condvar_and_rwlock_coordinate_workers() {
                 }
             }
         }
-        "#,
+        ",
     );
 }
 
@@ -317,7 +317,7 @@ fn sync_extensions_compile_for_single_threaded_no_atomics_target() {
     let input = work.0.join("input.zeo");
     common::write_source(
         &input,
-        r#"
+        r"
         export C fn worker(arg: RawPointer) -> i32 { return 0; }
         fn main() -> i32 {
             const rw = std.sync.rwlock();
@@ -340,7 +340,7 @@ fn sync_extensions_compile_for_single_threaded_no_atomics_target() {
             }
             return 42;
         }
-    "#,
+    ",
     )
     .unwrap();
     let out = work.0.join("out.c");
@@ -364,7 +364,7 @@ fn sync_extensions_compile_for_single_threaded_no_atomics_target() {
 #[test]
 fn typed_mutex_guards_try_lock_and_into_inner_with_resource_struct() {
     Workspace::new("zeo-sync").run_program(
-        r#"
+        r"
         resource struct Ticket { id: i32 }
         fn close_ticket(t: Ticket) -> i32 {
             const id = t.id;
@@ -415,7 +415,7 @@ fn typed_mutex_guards_try_lock_and_into_inner_with_resource_struct() {
             const out = std.sync.into_inner(move m);
             return close_ticket(move out);
         }
-        "#,
+        ",
     );
 
     for (source, expected) in [
@@ -448,7 +448,7 @@ fn typed_mutex_guards_try_lock_and_into_inner_with_resource_struct() {
 #[test]
 fn rwlock_typed_guards_and_send_sync_permissions() {
     Workspace::new("zeo-sync").run_program(
-        r#"
+        r"
         fn main() -> i32 {
             const bare = std.sync.rwlock();
             defer std.sync.destroy(move bare);
@@ -489,12 +489,12 @@ fn rwlock_typed_guards_and_send_sync_permissions() {
             std.sync.unlock(move rg2);
             return std.sync.into_inner(move rw);
         }
-        "#,
+        ",
     );
 
     // `Mutex<CellI32>` is Sync because access is mutually exclusive; `RwLock<CellI32>` is not Sync.
     Workspace::new("zeo-sync").run_program(
-        r#"
+        r"
         fn main() -> i32 {
             const m = std.sync.mutex(std.cell.i32(42));
             defer std.sync.destroy(move m);
@@ -505,7 +505,7 @@ fn rwlock_typed_guards_and_send_sync_permissions() {
             std.sync.unlock(move g);
             return v;
         }
-        "#,
+        ",
     );
 
     for (source, expected) in [
@@ -530,7 +530,7 @@ fn rwlock_typed_guards_and_send_sync_permissions() {
 #[test]
 fn condvar_guard_wait_and_timed_wait() {
     Workspace::new("zeo-sync").run_program(
-        r#"
+        r"
         struct WaitState {
             mu: Mutex<i32>,
             cv: Condvar,
@@ -600,10 +600,10 @@ fn condvar_guard_wait_and_timed_wait() {
             }
             return out;
         }
-        "#,
+        ",
     );
 
-    let bad = r#"
+    let bad = r"
         fn main() -> i32 {
             const m = std.sync.mutex(1);
             defer std.sync.destroy(move m);
@@ -616,7 +616,7 @@ fn condvar_guard_wait_and_timed_wait() {
             std.sync.unlock(move g);
             return out;
         }
-    "#;
+    ";
     let output = Workspace::new("zeo-sync").program_command(bad, false);
     assert!(
         !output.status.success() && String::from_utf8_lossy(&output.stderr).contains("borrow"),
@@ -628,7 +628,7 @@ fn condvar_guard_wait_and_timed_wait() {
 #[test]
 fn arc_shared_ownership_release_and_borrow_checks() {
     Workspace::new("zeo-sync").run_program(
-        r#"
+        r"
         resource struct Token { value: i32 }
         fn close_token(t: Token) -> i32 {
             const v = t.value;
@@ -674,7 +674,7 @@ fn arc_shared_ownership_release_and_borrow_checks() {
                 Option.None => { return 5; }
             }
         }
-        "#,
+        ",
     );
 
     for (source, expected) in [
@@ -707,7 +707,7 @@ fn arc_shared_ownership_release_and_borrow_checks() {
 #[test]
 fn persistent_worker_pool_with_arc_mutex_condvar_and_spawn() {
     Workspace::new("zeo-sync").run_program(
-        r#"
+        r"
         resource struct Packet { value: i32 }
         fn unpack(p: Packet) -> i32 {
             const v = p.value;
@@ -849,14 +849,14 @@ fn persistent_worker_pool_with_arc_mutex_condvar_and_spawn() {
             if joined_jobs != 8 || total_sum != 20 { return 5; }
             return 42;
         }
-        "#,
+        ",
     );
 }
 
 #[test]
 fn scoped_threads_borrow_stack_and_enforce_join_before_destroy() {
     Workspace::new("zeo-sync").run_program(
-        r#"
+        r"
         fn add_under_lock(mu: &Mutex<i32>, count: &AtomicI32) -> i32 {
             var g = std.sync.lock(mu);
             const vp = std.sync.guard_get_mut(&mut g);
@@ -884,7 +884,7 @@ fn scoped_threads_borrow_stack_and_enforce_join_before_destroy() {
             std.sync.unlock(move g);
             return final_val;
         }
-        "#,
+        ",
     );
 
     for (source, expected) in [

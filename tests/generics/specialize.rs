@@ -6,7 +6,7 @@ use std::process::Command;
 fn specializes_generic_value_records() {
     let workspace = Workspace::new("zeo-generics");
     let output = workspace.compile(
-        r#"
+        r"
 struct Pair<T, U> { first: T, second: U }
 fn make_pair<T, U>(first: T, second: U) -> Pair<T, U> {
     return Pair::<T, U> { first: move first, second: move second };
@@ -17,7 +17,7 @@ fn main() -> i32 {
     if !first.second || second.first { return 1; }
     return first.first;
 }
-"#,
+",
         "build",
     );
     assert!(
@@ -38,7 +38,7 @@ fn main() -> i32 {
 fn specializes_generic_value_enums() {
     let workspace = Workspace::new("zeo-generics");
     let output = workspace.compile(
-        r#"
+        r"
 enum Maybe<T> { None, Some(T) }
 fn main() -> i32 {
     const value: Maybe<i32> = Maybe.Some(42);
@@ -47,7 +47,7 @@ fn main() -> i32 {
         Maybe.None => { return 1; }
     }
 }
-"#,
+",
         "build",
     );
     assert!(
@@ -91,7 +91,7 @@ fn rejects_invalid_generic_value_specializations() {
 fn specializes_constrained_functions_and_value_parameters() {
     let workspace = Workspace::new("zeo-generics");
     let result = workspace.compile(
-        r#"
+        r"
 interface Measure { fn measure(value: &Self) -> i32; }
 impl Measure for i32 { fn measure(value: &Self) -> i32 { return *value; } }
 struct Count { value: i32 }
@@ -106,7 +106,7 @@ fn main() -> i32 {
     const count = Count { value: 21 };
     return score::<i32, comptime 1>(&number) + score::<Count, comptime 0>(&count);
 }
-"#,
+",
         "build",
     );
     assert!(
@@ -199,7 +199,7 @@ fn checks_unused_generic_bodies_and_explicit_contracts() {
 fn specializes_nested_calls_with_resource_and_borrow_contracts() {
     let workspace = Workspace::new("zeo-generics");
     let result = workspace.compile(
-        r#"
+        r"
 resource struct Handle { value: i32 }
 interface Finish { fn finish(value: Self) -> i32; }
 impl Finish for Handle {
@@ -222,7 +222,7 @@ fn main() -> i32 {
     const p = borrow::<i32>(&value);
     return forward::<Handle>(move h) + *p;
 }
-"#,
+",
         "build",
     );
     assert!(
@@ -300,7 +300,7 @@ fn rejects_unsatisfied_or_invalid_specializations() {
 fn specializes_structural_values_and_order_independent_implementations() {
     let workspace = Workspace::new("zeo-generics");
     let result = workspace.compile(
-        r#"
+        r"
 interface I { fn get(value: &Self) -> i32; }
 fn constant<T: I>(value: &T) -> i32 { return 42; }
 impl I for i32 { fn get(value: &Self) -> i32 { return constant::<i32>(value); } }
@@ -312,7 +312,7 @@ fn main() -> i32 {
     if pair.0 + array[1] != 42 { return 1; }
     return read::<i32>(&pair.0);
 }
-"#,
+",
         "build",
     );
     assert!(

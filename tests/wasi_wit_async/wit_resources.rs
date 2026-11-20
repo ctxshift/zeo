@@ -255,7 +255,7 @@ fn imported_wit_resource_preserves_ownership_and_borrows() {
         text.replace("wasi:cli/command@0.3.0", "demo:resourceprobe/app@0.1.0"),
     )
     .unwrap();
-    let interface = r#"interface handles {
+    let interface = r"interface handles {
         resource file { constructor(id: u32); read: func() -> u32; }
         record holder { file: file, marker: u32 }
         variant choice { file(file), empty }
@@ -265,7 +265,7 @@ fn imported_wit_resource_preserves_ownership_and_borrows() {
         hold: func(value: holder) -> u32;
         choose: func(value: choice) -> choice;
         drops: func() -> u32;
-    }"#;
+    }";
     let package = format!("package demo:resourceprobe@0.1.0; {interface}");
     std::fs::create_dir_all(trial.0.join("wit")).unwrap();
     std::fs::write(

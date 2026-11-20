@@ -300,11 +300,11 @@ fn builds_static_and_shared_libraries_with_explicit_exports() {
     let source = work.0.join("library.zeo");
     common::write_source(
         &source,
-        r#"
+        r"
 fn identity<T>(value: T) -> T { return move value; }
 export C fn answer_a() -> i32 { return identity::<i32>(20); }
 export C fn answer_b() -> i32 { return identity::<i32>(22); }
-"#,
+",
     )
     .unwrap();
     let c = work.0.join("consumer.c");
@@ -397,7 +397,7 @@ extern "C" Outcome cpp_calculate(int32_t value) noexcept {
     }
     success(&compile.arg(&cpp).output().unwrap());
     let source = work.0.join("wrapper.zeo");
-    common::write_source(&source, r#"
+    common::write_source(&source, r"
 repr(C) struct Outcome { pub ok: bool, pub value: i32 }
 extern C fn cpp_calculate(value: i32) -> Outcome;
 fn checked(value: i32) -> Result<i32, i32> {
@@ -407,7 +407,7 @@ fn checked(value: i32) -> Result<i32, i32> {
 export C fn translated(value: i32) -> i32 {
     match checked(value) { Result.Ok(answer) => { return answer; } Result.Err(code) => { return 0 - code; } }
 }
-"#).unwrap();
+").unwrap();
     let library = work.0.join(if cfg!(windows) {
         "translated.lib"
     } else {

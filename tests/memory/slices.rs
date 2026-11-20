@@ -34,7 +34,7 @@ fn slice_value_type_argument_suggests_a_byte_view() {
 fn copies_checked_slices_into_mutable_subslices() {
     let workspace = Workspace::new("zeo-memory");
     let source = workspace.source(
-        r#"
+        r"
 use std;
 fn main() -> i32 {
     var allocator = std.mem.heap();
@@ -51,7 +51,7 @@ fn main() -> i32 {
     std.mem.end(move allocator);
     return result;
 }
-"#,
+",
     );
     let executable = workspace
         .0
@@ -75,7 +75,7 @@ fn main() -> i32 {
 fn reborrows_exclusive_slices_for_sequential_helpers() {
     let workspace = Workspace::new("zeo-memory");
     let source = workspace.source(
-        r#"
+        r"
 fn put(output: &mut SliceMut, index: usize, value: u8) -> void {
     (*output)[index] = value;
 }
@@ -91,7 +91,7 @@ fn main() -> i32 {
     std.mem.end(move allocator);
     return result;
 }
-"#,
+",
     );
     let executable = workspace
         .0
@@ -115,7 +115,7 @@ fn main() -> i32 {
 fn borrowed_mutable_slice_exposes_raw_storage() {
     let workspace = Workspace::new("zeo-memory");
     let source = workspace.source(
-        r#"use std;
+        r"use std;
 fn main() -> i32 {
     var storage: [u8; 8] = [0; 8];
     var allocator = std.mem.fixed(&mut storage);
@@ -130,7 +130,7 @@ fn main() -> i32 {
     std.mem.end(move allocator);
     return result;
 }
-"#,
+",
     );
     let executable = workspace
         .0
@@ -279,7 +279,7 @@ fn rejects_invalid_memory_lifetimes_and_raw_access() {
 fn checks_runtime_slice_bounds_and_explicit_allocation_panics() {
     let workspace = Workspace::new("zeo-memory");
     let source = workspace.source(
-        r#"
+        r"
 fn scenario(index: usize, fail: bool) -> i32 {
     var storage: [u8; 4] = [0; 4];
     var allocator = std.mem.fixed(&mut storage);
@@ -297,7 +297,7 @@ fn scenario(index: usize, fail: bool) -> i32 {
 
 
 fn main() -> i32 { return 0; }
-"#,
+",
     );
     let generated = workspace.0.join("generated.c");
     let driver = workspace.0.join("driver.c");
@@ -356,7 +356,7 @@ fn main() -> i32 { return 0; }
 fn forms_bounded_borrowed_subslices_with_checks_on_and_off() {
     let workspace = Workspace::new("zeo-memory");
     let source = workspace.source(
-        r#"
+        r"
 fn main() -> i32 {
     const input: [u8; 3] = [65, 195, 169];
     match std.text.validate(&input) {
@@ -381,7 +381,7 @@ fn main() -> i32 {
         Result.Err(error) => { return 5; }
     }
 }
-"#,
+",
     );
     for checks in ["on", "off"] {
         let executable = workspace.0.join(format!("valid-{checks}.exe"));
@@ -400,7 +400,7 @@ fn main() -> i32 {
     }
 
     let invalid = workspace.source(
-        r#"
+        r"
 fn main() -> i32 {
     const input: [u8; 2] = [65, 66];
     match std.text.validate(&input) {
@@ -411,7 +411,7 @@ fn main() -> i32 {
         Result.Err(error) => { return 1; }
     }
 }
-"#,
+",
     );
     for checks in ["on", "off"] {
         let executable = workspace.0.join(format!("invalid-{checks}.exe"));
@@ -435,7 +435,7 @@ fn main() -> i32 {
 #[test]
 fn rejects_releasing_subslice_storage_while_borrowed() {
     let output = Workspace::new("zeo-memory").emit(
-        r#"
+        r"
 fn main() -> i32 {
     var storage: [u8; 2] = [0; 2];
     var allocator = std.mem.fixed(&mut storage);
@@ -446,7 +446,7 @@ fn main() -> i32 {
     std.mem.end(move allocator);
     return result;
 }
-"#,
+",
     );
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("borrow"));

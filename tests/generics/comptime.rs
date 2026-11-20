@@ -6,7 +6,7 @@ use std::process::Command;
 fn evaluates_typed_functions_at_compile_time() {
     let workspace = Workspace::new("zeo-generics");
     let result = workspace.compile(
-        r#"
+        r"
 fn sum(n: i32) -> i32 {
     var total = 0;
     var i = 0;
@@ -14,7 +14,7 @@ fn sum(n: i32) -> i32 {
     return total;
 }
 fn main() -> i32 { return std.comptime.eval(sum(7)) + 21; }
-"#,
+",
         "build",
     );
     assert!(
@@ -146,7 +146,7 @@ fn rejects_invalid_comptime_arithmetic_and_runtime_effects() {
 fn preserves_comptime_integer_widths_and_short_circuiting() {
     let workspace = Workspace::new("zeo-generics");
     let output = workspace.compile(
-        r#"
+        r"
 fn inverse(x: u8) -> u8 { return ~x; }
 fn remainder(x: i8) -> i8 { return x % -1; }
 fn safe(x: i32) -> bool { return x == 0 || 1 / x == 1; }
@@ -156,7 +156,7 @@ fn main() -> i32 {
     if !std.comptime.eval(safe(0)) { return 3; }
     return 42;
 }
-"#,
+",
         "build",
     );
     assert!(
@@ -222,7 +222,7 @@ fn runs_the_combined_generics_and_comptime_example() {
 fn evaluates_deterministic_numeric_primitives_in_comptime() {
     let workspace = Workspace::new("zeo-generics");
     let output = workspace.compile(
-        r#"
+        r"
 fn num_ops(a: u8, b: i8) -> i32 {
     var zero_u8: u8 = 0;
     var ten_u8: u8 = 10;
@@ -270,7 +270,7 @@ fn num_ops(a: u8, b: i8) -> i32 {
 fn main() -> i32 {
     return std.comptime.eval(num_ops(255, -128));
 }
-"#,
+",
         "build",
     );
     assert!(
@@ -291,7 +291,7 @@ fn main() -> i32 {
 fn unifies_checked_numeric_results_with_option_and_float_comptime() {
     let workspace = Workspace::new("zeo-generics");
     let output = workspace.compile(
-        r#"
+        r"
 static OPT_OK: Option<i32> = std.num.checked_add(10, 5);
 static OPT_OVERFLOW: Option<u8> = std.num.checked_add(255, 1);
 
@@ -375,7 +375,7 @@ fn main() -> i32 {
 
     return 42;
 }
-"#,
+",
         "build",
     );
     assert!(

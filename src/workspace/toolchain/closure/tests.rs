@@ -328,7 +328,7 @@ fn second_validation_detects_mid_build_tool_mutation() {
     let component = tree.write("cl.exe", "old-tool");
     let context = fake_context(&component, Vec::new());
     std::fs::write(component, "new-tool").unwrap();
-    assert!(!validate_context_for_test(&context).unwrap());
+    assert!(!validate_context_for_test(&context));
 }
 
 #[test]
@@ -337,7 +337,7 @@ fn runtime_component_mutation_invalidates_context() {
     let runtime = tree.write("ucrtbase.dll", "old-runtime");
     let context = fake_context(&runtime, Vec::new());
     std::fs::write(runtime, "new-runtime").unwrap();
-    assert!(!validate_context_for_test(&context).unwrap());
+    assert!(!validate_context_for_test(&context));
 }
 
 #[test]
@@ -553,9 +553,9 @@ fn dependency_alias_retarget_invalidates_resolution() {
     assert!(validate(&context, &closure).unwrap().is_none());
 }
 
-fn validate_context_for_test(context: &ToolchainContext) -> Result<bool, String> {
+fn validate_context_for_test(context: &ToolchainContext) -> bool {
     if context.schema != CONTEXT_SCHEMA {
-        return Ok(false);
+        return false;
     }
-    Ok(validate_files(&context.components))
+    validate_files(&context.components)
 }

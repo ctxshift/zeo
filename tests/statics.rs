@@ -219,7 +219,7 @@ fn initializes_structured_and_wide_data_without_runtime_calls() {
 fn lends_static_origins_through_named_lifetimes_and_async_workers() {
     let workspace = Workspace::new("zeo-static");
     workspace.run("static VALUE: i32 = 42; fn choose<'a>(input: &'a i32) -> &'a i32 { const result: &'a i32 = &VALUE; return result; } fn main() -> i32 { const value = 1; return *choose(&value); }");
-    workspace.run(r#"
+    workspace.run(r"
         static VALUE: i32 = 20;
         static TOTAL: AtomicI32 = std.atomic.i32(22);
         portable async fn job(value: &i32) -> i32 { await std.task.suspend(); return *value + std.atomic.load(&TOTAL); }
@@ -231,13 +231,13 @@ fn lends_static_origins_through_named_lifetimes_and_async_workers() {
             }
         }
         fn main() -> i32 { var storage = std.task.storage(launch); const running = std.task.start(&mut storage, launch()); return std.task.run(move running); }
-    "#);
+    ");
 }
 
 #[test]
 fn static_callback_dispatch_tables_and_tail_return_compile_and_run() {
     let workspace = Workspace::new("zeo-static");
-    let source = r#"
+    let source = r"
         use std;
         fn op_add(x: i32) -> i32 { return x + 10; }
         export C fn op_mul(x: i32) -> i32 { return x * 2; }
@@ -267,7 +267,7 @@ fn static_callback_dispatch_tables_and_tail_return_compile_and_run() {
             const d = local_table[1](c);
             return finish(d) + 2;
         }
-    "#;
+    ";
     workspace.run(source);
     let output = workspace.command(source, false);
     assert!(
@@ -322,7 +322,7 @@ fn tail_return_and_callback_tables_reject_invalid_uses() {
 #[test]
 fn comptime_eval_builds_static_and_local_callback_dispatch_tables() {
     let workspace = Workspace::new("zeo-static");
-    let source = r#"
+    let source = r"
         use std;
         fn op_nop(x: i32) -> i32 { return x; }
         fn op_add10(x: i32) -> i32 { return x + 10; }
@@ -362,7 +362,7 @@ fn comptime_eval_builds_static_and_local_callback_dispatch_tables() {
             const d = local_var[255](c);
             return local_var[4](d) - 5;
         }
-    "#;
+    ";
     workspace.run(source);
     let output = workspace.command(source, false);
     assert!(
@@ -378,7 +378,7 @@ fn comptime_eval_builds_static_and_local_callback_dispatch_tables() {
 #[test]
 fn comptime_eval_builds_scalar_lookup_tables() {
     let workspace = Workspace::new("zeo-static");
-    let source = r#"
+    let source = r"
         fn build_squares() -> [i32; 16] {
             var table: [i32; 16] = [0; 16];
             var i: usize = 0;
@@ -417,7 +417,7 @@ fn comptime_eval_builds_scalar_lookup_tables() {
             }
             return SQUARES[5] + std.num.assert_exact(i32, prefix[5]) + 1;
         }
-    "#;
+    ";
     workspace.run(source);
 }
 

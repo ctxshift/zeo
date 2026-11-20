@@ -1,4 +1,7 @@
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "shared WASI helpers are selectively used across integration test targets"
+)]
 
 use std::path::PathBuf;
 
@@ -73,8 +76,10 @@ pub fn installed_tools() -> Option<InstalledTools> {
             .join("Zeo/toolchains/wasm32-wasip3/selection.json")
     } else {
         std::env::var_os("XDG_CACHE_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap()).join(".cache"))
+            .map_or_else(
+                || PathBuf::from(std::env::var_os("HOME").unwrap()).join(".cache"),
+                PathBuf::from,
+            )
             .join("zeo/toolchains/wasm32-wasip3/selection.json")
     };
     let receipt: serde_json::Value =

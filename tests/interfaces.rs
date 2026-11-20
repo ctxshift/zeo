@@ -66,7 +66,7 @@ int main(void) {{ int32_t first = 20, second = 19; ManualView a = {{ &first, &fi
         assert_eq!(Command::new(output).status().unwrap().code(), Some(42));
     }
 }
-const READERS: &str = r#"
+const READERS: &str = r"
 interface Reader {
     type Output;
     const BIAS: i32 = 1;
@@ -86,14 +86,14 @@ impl Reader for Second {
     fn read(value: &Self) -> i32 { return (*value).value + 1; }
     fn duplicate(value: &Self) -> Self { return Second { value: (*value).value }; }
 }
-"#;
+";
 
 #[test]
 fn selects_borrowed_implementations_with_bound_types_and_constant_accessors() {
     let work = Workspace::new("zeo-interfaces");
     let source = format!(
         "{READERS}{}",
-        r#"
+        r"
 fn choose<'a>(first: bool, a: &'a First, b: &'a Second) -> View<'a, Reader, i32> {
     if first { return dyn Reader(a); }
     return dyn Reader(b);
@@ -104,7 +104,7 @@ fn main() -> i32 {
     const second = Second { value: 19 };
     return use_view(choose(true, &first, &second)) + use_view(choose(false, &first, &second));
 }
-"#
+"
     );
     work.run_program(&source);
     let output = work.program_command(&source, false);
@@ -126,7 +126,7 @@ fn main() -> i32 {
 fn invokes_exclusive_views_without_copying_or_allocating() {
     let work = Workspace::new("zeo-interfaces");
     work.run_program(
-        r#"
+        r"
 interface Counter {
     fn add(value: &mut Self, amount: i32) -> void;
     fn read(value: &Self) -> i32;
@@ -142,7 +142,7 @@ fn main() -> i32 {
     const view = dyn Counter(&mut number);
     return operate(move view);
 }
-"#,
+",
     );
 }
 
@@ -211,19 +211,19 @@ fn preserves_runtime_interfaces_across_module_boundaries() {
     std::fs::create_dir(work.0.join("api")).unwrap();
     common::write_source(
         work.0.join("api/api.zeo"),
-        r#"
+        r"
 pub interface Read { fn read(value: &Self) -> i32; }
 pub struct Number { pub value: i32 }
 impl Read for Number { fn read(value: &Self) -> i32 { return (*value).value; } }
-"#,
+",
     )
     .unwrap();
     work.run_program(
-        r#"
+        r"
 use api;
 fn read(view: View<api.Read>) -> i32 { return view.read(); }
 fn main() -> i32 { const number = api.Number { value: 42 }; return read(dyn api.Read(&number)); }
-"#,
+",
     );
 }
 
@@ -231,7 +231,7 @@ fn main() -> i32 { const number = api.Number { value: 42 }; return read(dyn api.
 fn keeps_a_dynamic_receiver_live_while_checking_arguments() {
     let work = Workspace::new("zeo-interfaces");
     let output = work.program_command(
-        r#"
+        r"
 interface Sink { fn consume(value: &Self, amount: i32) -> i32; }
 struct Number { value: i32 }
 impl Sink for Number { fn consume(value: &Self, amount: i32) -> i32 { return amount; } }
@@ -241,7 +241,7 @@ fn main() -> i32 {
     const view = dyn Sink(&mut number);
     return view.consume(take(move view));
 }
-"#,
+",
         false,
     );
     assert!(!output.status.success());
@@ -255,7 +255,7 @@ fn main() -> i32 {
 #[test]
 fn respects_user_types_shadowing_view_names() {
     Workspace::new("zeo-interfaces").run_program(
-        r#"
+        r"
         struct View { value: i32 }
         struct ViewMut { value: i32 }
         fn make() -> View { return View { value: 40 }; }
@@ -272,7 +272,7 @@ fn respects_user_types_shadowing_view_names() {
             const view = dyn Combine(&number);
             return view.add(ViewMut { value: 2 }).value;
         }
-    "#,
+    ",
     );
 }
 
@@ -355,7 +355,7 @@ fn rejects_erased_owner_copies_drops_and_live_borrow_release() {
 #[test]
 fn supports_and_tracks_loans_for_dynamic_methods_returning_references() {
     Workspace::new("zeo-interfaces").run_program(
-        r#"
+        r"
         interface Slot {
             fn get(value: &Self) -> &i32;
             fn get_mut(value: &mut Self) -> &mut i32;
@@ -375,12 +375,12 @@ fn supports_and_tracks_loans_for_dynamic_methods_returning_references() {
             const r = borrow_through(shared_view);
             return *r;
         }
-    "#,
+    ",
     );
 
     let cases = [
         (
-            r#"
+            r"
             interface Slot { fn get(value: &Self) -> &i32; }
             struct Cell { value: i32 }
             impl Slot for Cell { fn get(value: &Self) -> &i32 { return &(*value).value; } }
@@ -391,11 +391,11 @@ fn supports_and_tracks_loans_for_dynamic_methods_returning_references() {
                 cell.value = 10;
                 return *r;
             }
-            "#,
+            ",
             "live borrow",
         ),
         (
-            r#"
+            r"
             interface Slot { fn get_mut(value: &mut Self) -> &mut i32; }
             struct Cell { value: i32 }
             impl Slot for Cell { fn get_mut(value: &mut Self) -> &mut i32 { return &mut (*value).value; } }
@@ -406,11 +406,11 @@ fn supports_and_tracks_loans_for_dynamic_methods_returning_references() {
                 const b = view.get_mut();
                 return *a + *b;
             }
-            "#,
+            ",
             "live borrow",
         ),
         (
-            r#"
+            r"
             interface Slot { fn get(value: &Self) -> &i32; }
             struct Cell { value: i32 }
             impl Slot for Cell { fn get(value: &Self) -> &i32 { return &(*value).value; } }
@@ -420,7 +420,7 @@ fn supports_and_tracks_loans_for_dynamic_methods_returning_references() {
                 return view.get();
             }
             fn main() -> i32 { return 0; }
-            "#,
+            ",
             "returned borrow",
         ),
     ];

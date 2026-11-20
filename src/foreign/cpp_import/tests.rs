@@ -107,7 +107,7 @@ fn invalid_or_conflicting_header_names_get_unique_fallbacks() {
         result: ValueType::Void,
         parameters: vec![ValueType::Signed(32); 7],
         parameter_names: vec![
-            "".into(),
+            String::new(),
             "p0".into(),
             "fn".into(),
             "self".into(),

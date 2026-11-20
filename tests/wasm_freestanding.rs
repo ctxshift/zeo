@@ -196,7 +196,7 @@ fn freestanding_wasm_elides_atomics_without_fences() {
     let source = directory.join("atomics.zeo");
     std::fs::write(
         &source,
-        r#"
+        r"
         use std;
         struct Counters {
             a32: AtomicI32,
@@ -217,7 +217,7 @@ fn freestanding_wasm_elides_atomics_without_fences() {
             _ = std.atomic.compare_exchange_weak(&c.au64, 40, 45, Ordering.SeqCst, Ordering.Relaxed);
             return prev + std.atomic.load(&c.a32, Ordering.Acquire);
         }
-        "#,
+        ",
     )
     .unwrap();
 
@@ -278,7 +278,7 @@ fn freestanding_wasm_heap_allocator_and_vector_storage() {
     let source = directory.join("heap.zeo");
     std::fs::write(
         &source,
-        r#"
+        r"
         use std;
         fn test_buffer_heap() -> Result<i32, AllocError> {
             var heap = std.mem.heap();
@@ -353,7 +353,7 @@ fn freestanding_wasm_heap_allocator_and_vector_storage() {
                 Result.Err(_) => { return 99; }
             }
         }
-        "#,
+        ",
     )
     .unwrap();
 
@@ -583,7 +583,7 @@ fn freestanding_wasm_supports_typed_sync_locks_and_arc() {
     let source = directory.join("sync_wasm.zeo");
     std::fs::write(
         &source,
-        r#"
+        r"
         use std;
         struct Shared {
             mu: Mutex<i32>,
@@ -658,7 +658,7 @@ fn freestanding_wasm_supports_typed_sync_locks_and_arc() {
                 Option.None => { return 5; }
             }
         }
-        "#,
+        ",
     )
     .unwrap();
 

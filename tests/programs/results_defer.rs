@@ -4,7 +4,7 @@ use std::process::Command;
 #[test]
 fn runs_result_cleanup_on_every_structured_exit() {
     let workspace = Workspace::new("zeo-programs");
-    let source = workspace.source(r#"
+    let source = workspace.source(r"
 fn fail() -> Result<void, i32> { return Result.Err(7); }
 fn work(propagate: bool) -> Result<i32, i32> {
     var order = 0;
@@ -54,7 +54,7 @@ fn main() -> i32 {
     }
     return saved;
 }
-"#);
+");
     for profile in ["debug", "shipping"] {
         for checks in ["on", "off"] {
             let build = common::zeo_bin()
@@ -161,13 +161,13 @@ fn rejects_invalid_error_and_deferred_control_flow() {
 fn panic_terminates_without_running_deferred_cleanup() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
-        r#"
+        r"
 fn main() -> i32 {
     defer { std.num.assert_exact(i8, 1000); }
     var zero = 0;
     return 1 / zero;
 }
-"#,
+",
     );
     let build = workspace.build_program(&source);
     assert!(
@@ -188,7 +188,7 @@ fn main() -> i32 {
 fn propagates_typed_results_and_runs_deferred_cleanup() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
-        r#"
+        r"
 enum Failure { Bad(i32) }
 fn operation(ok: bool) -> Result<i32, Failure> {
     if ok { return Result.Ok(42); }
@@ -222,7 +222,7 @@ fn main() -> i32 {
         Result.Err(_) => { return 4; }
     }
 }
-"#,
+",
     );
     let build = workspace.build_program(&source);
     assert!(
@@ -286,7 +286,7 @@ fn keeps_results_pending_through_aggregates_and_evaluation() {
     }
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(&format!(
-        r#"{prefix}
+        r"{prefix}
 fn main() -> i32 {{
     var pair = (fail(), fail());
     _ = pair.0;
@@ -316,7 +316,7 @@ fn main() -> i32 {{
     defer {{ _ = result; }}
     return 42;
 }}
-"#
+"
     ));
     let build = workspace.build_program(&source);
     assert!(
@@ -405,7 +405,7 @@ fn rejects_unsound_deferred_blocks_and_conflicting_assignment_rhs() {
 fn validates_sound_deferred_locals_errdefer_ok_moves_and_assignment_order() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
-        r#"
+        r"
 resource struct Handle { id: i32 }
 fn release(h: Handle) -> void { unsafe { std.ownership.assume_released(move h); } }
 fn make_ok(id: i32) -> Result<Handle, i32> {
@@ -450,7 +450,7 @@ fn main() -> i32 {
     }
     return total + pair.a + arr[1];
 }
-"#,
+",
     );
     let build = workspace.build_program(&source);
     assert!(
@@ -465,7 +465,7 @@ fn main() -> i32 {
 fn releases_composite_resource_structs_and_non_literal_errdefer_returns() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
-        r#"
+        r"
 resource struct Inner { id: i32 }
 fn release_inner(inner: Inner) -> i32 {
     const id = inner.id;
@@ -541,7 +541,7 @@ fn main() -> i32 {
     };
     return close_wrapper(move w) + close_outer(move o) + ok_val + checked - 25;
 }
-"#,
+",
     );
     let build = workspace.build_program(&source);
     assert!(

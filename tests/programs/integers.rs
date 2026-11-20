@@ -4,22 +4,24 @@ use std::process::Command;
 
 #[test]
 fn executes_native_integer_operations() {
+    use std::fmt::Write as _;
     let workspace = Workspace::new("zeo-programs");
     let mut source = String::new();
     let mut calls = Vec::new();
     for ty in ["i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64"] {
-        source.push_str(&format!(
+        let _ = writeln!(
+            source,
             "fn check_{ty}(a: {ty}, b: {ty}) -> bool {{
             return a + b == 9 && a - b == 5 && a * b == 14 && a / b == 3 && a % b == 1
                 && (a << b) == 28 && (a >> b) == 1 && (a & b) == 2 && (a | b) == 7
                 && (a ^ b) == 5 && ~~a == a && 1 + 2 * 3 == a;
-        }}\n"
-        ));
+        }}"
+        );
         calls.push(format!("check_{ty}(7, 2)"));
     }
     source.push_str("fn main() -> i32 {\n");
     for call in calls {
-        source.push_str(&format!("if !({call}) {{ return 1; }}\n"));
+        let _ = writeln!(source, "if !({call}) {{ return 1; }}");
     }
     source.push_str("return 42; }");
     let source = workspace.source(&source);
@@ -328,6 +330,7 @@ fn executes_emitted_integer_code_with_runtime_inputs() {
 
 #[test]
 fn executes_every_logical_integer_width() {
+    use std::fmt::Write as _;
     let workspace = Workspace::new("zeo-programs");
     let mut source = String::new();
     let mut calls = Vec::new();
@@ -338,7 +341,8 @@ fn executes_every_logical_integer_width() {
             (1_u128 << bits) - 1
         };
         let sign = 1_u128 << (bits - 1);
-        source.push_str(&format!(
+        let _ = writeln!(
+            source,
             "fn unsigned_{bits}(a: u{bits}) -> bool {{
             return std.num.wrapping_add(a, 1) == 0 && !std.num.is_ok(std.num.checked_add(a, 1))
                 && std.num.saturating_add(a, 1) == a && a >> {} == 1;
@@ -347,10 +351,10 @@ fn executes_every_logical_integer_width() {
             return a < 0 && a >> {} == -1 && std.num.wrapping_sub(b, -1) == a
                 && !std.num.is_ok(std.num.checked_sub(b, -1)) && std.num.saturating_sub(b, -1) == b
                 && std.num.wrapping_neg(a) == a;
-        }}\n",
+        }}",
             bits - 1,
             bits - 1
-        ));
+        );
         calls.push(format!(
             "unsigned_{bits}({unsigned_max}) && signed_{bits}(-{sign}, {})",
             sign - 1
@@ -358,7 +362,7 @@ fn executes_every_logical_integer_width() {
     }
     source.push_str("fn main() -> i32 {\n");
     for call in calls {
-        source.push_str(&format!("if !({call}) {{ return 1; }}\n"));
+        let _ = writeln!(source, "if !({call}) {{ return 1; }}");
     }
     source.push_str("return 42; }");
     let source = workspace.source(&source);

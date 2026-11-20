@@ -2,7 +2,7 @@ use super::{MemoryExt, Workspace};
 
 #[test]
 fn typed_ptr_repr_c_read_write_offset_cast_and_raw_roundtrip() {
-    let source = r#"
+    let source = r"
     repr(C) struct Pair {
         pub first: u32,
         pub second: u32,
@@ -96,7 +96,7 @@ fn typed_ptr_repr_c_read_write_offset_cast_and_raw_roundtrip() {
         std.mem.end(move allocator);
         return 42;
     }
-    "#;
+    ";
 
     let workspace = Workspace::new("zeo-typed-ptr");
     let emitted = workspace.emit(source);
@@ -158,7 +158,7 @@ fn typed_ptr_is_local_non_send_and_non_sync() {
 
 #[test]
 fn typed_ptr_rejects_resource_read_write() {
-    let source = r#"
+    let source = r"
     fn main() -> i32 {
         unsafe {
             const p = std.mem.raw_ptr_null(Buffer);
@@ -167,7 +167,7 @@ fn typed_ptr_rejects_resource_read_write() {
         }
         return 0;
     }
-    "#;
+    ";
     let output = Workspace::new("zeo-typed-ptr").program_command(source, false);
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -176,7 +176,7 @@ fn typed_ptr_rejects_resource_read_write() {
 
 #[test]
 fn typed_ptr_deref_field_and_index_in_place() {
-    let source = r#"
+    let source = r"
     repr(C) struct Pair {
         pub first: u32,
         pub second: u32,
@@ -295,7 +295,7 @@ fn typed_ptr_deref_field_and_index_in_place() {
         std.mem.end(move allocator);
         return 42;
     }
-    "#;
+    ";
 
     let workspace = Workspace::new("zeo-typed-ptr-ergo");
     let emitted = workspace.emit(source);
@@ -314,7 +314,7 @@ fn typed_ptr_deref_field_and_index_in_place() {
 
 #[test]
 fn typed_ptr_deref_index_and_storage_require_unsafe() {
-    let prefix = r#"
+    let prefix = r"
     repr(C) struct Pair { pub first: u32, pub second: u32 }
     fn main() -> i32 {
         var storage: [u8; 32] = [0; 32];
@@ -326,14 +326,14 @@ fn typed_ptr_deref_index_and_storage_require_unsafe() {
         var vec = std.storage.fixed(&mut vec_backing);
         var ptr: RawPtr<u32> = unsafe { std.mem.raw_ptr_null(u32) };
         var pair_ptr: RawPtr<Pair> = unsafe { std.mem.raw_ptr_null(Pair) };
-    "#;
-    let suffix = r#"
+    ";
+    let suffix = r"
         std.storage.end(move vec);
         std.mem.release(move buffer);
         std.mem.end(move allocator);
         return 0;
     }
-    "#;
+    ";
     for snippet in [
         "const x = *ptr;",
         "*ptr = 1;",
@@ -358,7 +358,7 @@ fn typed_ptr_deref_index_and_storage_require_unsafe() {
 
 #[test]
 fn typed_ptr_index_rejects_non_index_type() {
-    let source = r#"
+    let source = r"
     fn main() -> i32 {
         unsafe {
             const p = std.mem.raw_ptr_null(u32);
@@ -368,7 +368,7 @@ fn typed_ptr_index_rejects_non_index_type() {
         }
         return 0;
     }
-    "#;
+    ";
     let output = Workspace::new("zeo-typed-ptr-idx").program_command(source, false);
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);

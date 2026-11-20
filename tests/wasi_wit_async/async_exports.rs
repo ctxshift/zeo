@@ -699,7 +699,7 @@ fn zeo_async_export_waits_for_registered_native_subtask() {
     std::fs::create_dir_all(trial.0.join("src/native")).unwrap();
     std::fs::write(
         trial.0.join("src/native/wait.c"),
-        r#"#include <stdbool.h>
+        r"#include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <wasi/__generated_wasip3.h>
@@ -743,7 +743,7 @@ uint32_t native_wait_release(void *raw) {
     free(wait);
     return count;
 }
-"#,
+",
     )
     .unwrap();
     std::fs::create_dir_all(trial.0.join("wit")).unwrap();

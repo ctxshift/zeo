@@ -3,7 +3,7 @@ use super::{MemoryExt, Workspace, common};
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn jit_exec_alloc_write_protect_and_invoke_x86_64_stub() {
-    let source = r#"
+    let source = r"
     fn main() -> i32 {
         match std.mem.alloc_exec(4096) {
             Result.Ok(b) => {
@@ -39,7 +39,7 @@ fn jit_exec_alloc_write_protect_and_invoke_x86_64_stub() {
             }
         }
     }
-    "#;
+    ";
 
     let workspace = Workspace::new("zeo-jit-exec");
     let emitted = workspace.emit(source);
@@ -58,7 +58,7 @@ fn jit_exec_alloc_write_protect_and_invoke_x86_64_stub() {
 
 #[test]
 fn jit_exec_alloc_zero_returns_err() {
-    let source = r#"
+    let source = r"
     fn main() -> i32 {
         match std.mem.alloc_exec(0) {
             Result.Ok(b) => {
@@ -70,14 +70,14 @@ fn jit_exec_alloc_zero_returns_err() {
             }
         }
     }
-    "#;
+    ";
     Workspace::new("zeo-jit-exec-zero").run_program(source);
 }
 
 #[test]
 fn jit_exec_free_exec_cleanup_obligation_noncopy_and_local() {
     // Missing free_exec fails resource cleanup check
-    let missing_free = r#"
+    let missing_free = r"
     fn main() -> i32 {
         match std.mem.alloc_exec(4096) {
             Result.Ok(b) => {
@@ -89,7 +89,7 @@ fn jit_exec_free_exec_cleanup_obligation_noncopy_and_local() {
             }
         }
     }
-    "#;
+    ";
     let output = Workspace::new("zeo-jit-exec-cleanup").program_command(missing_free, false);
     assert!(
         !output.status.success(),
@@ -97,7 +97,7 @@ fn jit_exec_free_exec_cleanup_obligation_noncopy_and_local() {
     );
 
     // Calling free_exec without move fails
-    let missing_move = r#"
+    let missing_move = r"
     fn main() -> i32 {
         match std.mem.alloc_exec(4096) {
             Result.Ok(b) => {
@@ -110,14 +110,14 @@ fn jit_exec_free_exec_cleanup_obligation_noncopy_and_local() {
             }
         }
     }
-    "#;
+    ";
     let output = Workspace::new("zeo-jit-exec-move").program_command(missing_move, false);
     assert!(!output.status.success(), "expected move error");
 
     // ExecBuffer is local (non-Send, non-Sync)
     for check in ["require_send", "require_sync"] {
         let local_src = format!(
-            r#"
+            r"
             fn main() -> i32 {{
                 match std.mem.alloc_exec(4096) {{
                     Result.Ok(b) => {{
@@ -131,7 +131,7 @@ fn jit_exec_free_exec_cleanup_obligation_noncopy_and_local() {
                     }}
                 }}
             }}
-            "#
+            "
         );
         let output = Workspace::new("zeo-jit-exec-local").program_command(&local_src, false);
         assert!(!output.status.success(), "expected {check} failure");
@@ -146,7 +146,7 @@ fn jit_exec_free_exec_cleanup_obligation_noncopy_and_local() {
 #[test]
 fn jit_exec_raw_to_callback_requires_unsafe_and_callback_type() {
     // Requires unsafe
-    let no_unsafe = r#"
+    let no_unsafe = r"
     fn main() -> i32 {
         match std.mem.alloc_exec(4096) {
             Result.Ok(b) => {
@@ -161,14 +161,14 @@ fn jit_exec_raw_to_callback_requires_unsafe_and_callback_type() {
             }
         }
     }
-    "#;
+    ";
     let output = Workspace::new("zeo-jit-exec-unsafe").program_command(no_unsafe, false);
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("unsafe"), "{stderr}");
 
     // Requires Callback<A..., R> type argument
-    let bad_type = r#"
+    let bad_type = r"
     fn main() -> i32 {
         match std.mem.alloc_exec(4096) {
             Result.Ok(b) => {
@@ -185,7 +185,7 @@ fn jit_exec_raw_to_callback_requires_unsafe_and_callback_type() {
             }
         }
     }
-    "#;
+    ";
     let output = Workspace::new("zeo-jit-exec-bad-type").program_command(bad_type, false);
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);

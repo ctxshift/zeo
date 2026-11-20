@@ -1,5 +1,6 @@
 use crate::common::{self, Workspace};
 use crate::{InteropExt, success};
+use std::fmt::Write as _;
 use std::process::Command;
 
 #[test]
@@ -111,7 +112,7 @@ fn builds_and_reuses_a_generic_wrapper_around_platform_c() {
     let source = work.0.join("input.zeo");
     common::write_source(
         &source,
-        r#"
+        r"
 extern C fn abs(value: i32) -> i32;
 fn identity<T>(value: T) -> T { return move value; }
 fn absolute(value: i32) -> i32 {
@@ -120,7 +121,7 @@ fn absolute(value: i32) -> i32 {
     unsafe { return abs(value); }
 }
 fn main() -> i32 { return identity::<i32>(absolute(-42)); }
-"#,
+",
     )
     .unwrap();
     let executable = work
@@ -144,7 +145,7 @@ fn main() -> i32 { return identity::<i32>(absolute(-42)); }
 fn calls_c_with_checked_wrapper_records_packed_values_and_callback() {
     let work = Workspace::new("zeo-interop");
     success(&work.emit(
-        r#"
+        r"
 repr(C) struct Pair { pub first: u8, pub second: i32 }
 repr(C, packed) struct Packet { pub tag: u8, pub value: i32 }
 repr(C, align(16)) struct Aligned { pub value: i32 }
@@ -183,7 +184,7 @@ fn main() -> i32 {
         return foreign_callback(std.ffi.callback(callback_increment), packet.value);
     }
 }
-"#,
+",
     ));
     let output = work.0.join("output.c");
     let mut generated = std::fs::read_to_string(&output).unwrap();
@@ -202,16 +203,20 @@ fn main() -> i32 {
             .find(|word| word.starts_with("zeo_type_"))
             .unwrap()
             .to_owned();
-        generated.push_str(&format!("\n_Static_assert(sizeof({ty}) == {size}, \"size\");\n_Static_assert(_Alignof({ty}) == {alignment}, \"alignment\");\n"));
+        let _ = writeln!(
+            generated,
+            "\n_Static_assert(sizeof({ty}) == {size}, \"size\");\n_Static_assert(_Alignof({ty}) == {alignment}, \"alignment\");"
+        );
         if let Some(offset) = offset {
             let field = if function == "layout_pair" {
                 "second"
             } else {
                 "value"
             };
-            generated.push_str(&format!(
-                "_Static_assert(offsetof({ty}, {field}) == {offset}, \"offset\");\n"
-            ));
+            let _ = writeln!(
+                generated,
+                "_Static_assert(offsetof({ty}, {field}) == {offset}, \"offset\");"
+            );
         }
     }
     common::write_source(&output, generated).unwrap();
@@ -311,7 +316,7 @@ fn rejects_invalid_c_boundaries_and_packed_references() {
 fn supports_repr_transparent_c_abi_and_rejects_invalid_layouts() {
     let work = Workspace::new("zeo-interop");
     success(&work.emit(
-        r#"
+        r"
 repr(transparent) struct Port(pub u16);
 repr(transparent) struct NamedPort { pub raw: u16 }
 repr(transparent) struct OuterPort(pub Port);
@@ -350,7 +355,7 @@ fn main() -> i32 {
     }
     return 42;
 }
-"#,
+",
     ));
     let output = work.0.join("output.c");
     let generated = std::fs::read_to_string(&output).unwrap();
@@ -361,12 +366,12 @@ fn main() -> i32 {
     let foreign = work.0.join("foreign_transparent.c");
     common::write_source(
         &foreign,
-        r#"
+        r"
 #include <stdint.h>
 uint16_t c_bump_port(uint16_t p) { return (uint16_t)(p + 2); }
 void c_swap_ports(uint16_t *a, uint16_t *b) { uint16_t tmp = *a; *a = *b; *b = tmp; }
 uint16_t c_apply_cb(uint16_t (*cb)(uint16_t), uint16_t p) { return cb(p); }
-"#,
+",
     )
     .unwrap();
     for optimized in [false, true] {

@@ -5,7 +5,7 @@ use std::process::Command;
 #[test]
 fn allocates_disjoint_region_bytes_and_resets_after_last_use() {
     let workspace = Workspace::new("zeo-memory");
-    let source = workspace.source(r#"
+    let source = workspace.source(r"
 fn work() -> Result<i32, AllocError> {
     var backing: [u8; 4] = [0; 4];
     var arena = std.arena.init(&mut backing);
@@ -29,7 +29,7 @@ fn work() -> Result<i32, AllocError> {
     return Result.Ok(answer);
 }
 fn main() -> i32 { match work() { Result.Ok(value) => { return value; } Result.Err(error) => { return 1; } } }
-"#);
+");
     let executable = workspace
         .0
         .join(format!("program{}", std::env::consts::EXE_SUFFIX));
@@ -51,7 +51,7 @@ fn main() -> i32 { match work() { Result.Ok(value) => { return value; } Result.E
 #[test]
 fn reserves_places_borrows_and_takes_region_owners() {
     let workspace = Workspace::new("zeo-memory");
-    let source = workspace.source(r#"
+    let source = workspace.source(r"
 resource struct File { id: i32 }
 fn close(file: File) -> i32 { const id = file.id; unsafe { std.ownership.assume_released(move file); } return id; }
 fn work() -> Result<i32, AllocError> {
@@ -77,7 +77,7 @@ fn work() -> Result<i32, AllocError> {
     return Result.Ok(answer);
 }
 fn main() -> i32 { match work() { Result.Ok(value) => { return value; } Result.Err(error) => { return 1; } } }
-"#);
+");
     let executable = workspace
         .0
         .join(format!("program{}", std::env::consts::EXE_SUFFIX));
@@ -261,7 +261,7 @@ fn preserves_failed_collection_insertions_and_partial_owner_construction() {
 #[test]
 fn runs_region_exhaustion_and_reuse_with_runtime_inputs() {
     let workspace = Workspace::new("zeo-memory");
-    let source = workspace.source(r#"
+    let source = workspace.source(r"
 fn scenario(length: usize) -> i32 {
     var backing: [u8; 4] = [0; 4];
     var arena = std.arena.init(&mut backing);
@@ -291,7 +291,7 @@ fn scenario(length: usize) -> i32 {
     }
 }
 fn main() -> i32 { return 0; }
-"#);
+");
     let generated = workspace.0.join("generated.c");
     let driver = workspace.0.join("driver.c");
     let executable = workspace

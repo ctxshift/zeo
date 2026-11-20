@@ -1,4 +1,7 @@
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "shared helpers are selectively used across integration test targets"
+)]
 
 pub mod wasi;
 

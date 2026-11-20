@@ -81,7 +81,7 @@ fn retains_capture_borrows_while_evaluating_call_arguments() {
 
 #[test]
 fn closes_owned_captures_on_success_and_error_exits() {
-    Workspace::new("zeo-closures").run_program(r#"
+    Workspace::new("zeo-closures").run_program(r"
         resource struct Token { id: i32 }
         fn release(value: Token) -> void { unsafe {std.ownership.assume_released(move value);} }
         fn attempt(fail: bool) -> Result<i32, i32> {
@@ -95,7 +95,7 @@ fn closes_owned_captures_on_success_and_error_exits() {
             match attempt(true) {Result.Ok(value)=>{return 1;} Result.Err(error)=>{if error!=42{return 2;}}}
             match attempt(false) {Result.Ok(value)=>{return value;} Result.Err(error)=>{return 3;}}
         }
-    "#);
+    ");
 }
 
 #[test]

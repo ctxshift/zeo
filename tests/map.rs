@@ -51,7 +51,7 @@ fn check_fails(source: &str, name: &str) -> String {
 #[test]
 fn insert_overwrite_get_remove_integer_keys() {
     let code = run_zeo(
-        r#"
+        r"
 fn work() -> Result<i32, AllocError> {
     var heap = std.mem.heap();
     defer std.mem.end(move heap);
@@ -114,7 +114,7 @@ fn main() -> i32 {
         Result.Err(_) => { return 99; }
     }
 }
-"#,
+",
         "zeo-map-int",
     );
     assert_eq!(code, 42);
@@ -123,7 +123,7 @@ fn main() -> i32 {
 #[test]
 fn get_mut_updates_value_in_place() {
     let code = run_zeo(
-        r#"
+        r"
 fn work() -> Result<i32, AllocError> {
     var heap = std.mem.heap();
     defer std.mem.end(move heap);
@@ -149,7 +149,7 @@ fn main() -> i32 {
         Result.Err(_) => { return 99; }
     }
 }
-"#,
+",
         "zeo-map-get-mut",
     );
     assert_eq!(code, 42);
@@ -158,7 +158,7 @@ fn main() -> i32 {
 #[test]
 fn rehash_and_tombstone_growth() {
     let code = run_zeo(
-        r#"
+        r"
 fn work() -> Result<i32, AllocError> {
     var heap = std.mem.heap();
     defer std.mem.end(move heap);
@@ -221,7 +221,7 @@ fn main() -> i32 {
         Result.Err(_) => { return 99; }
     }
 }
-"#,
+",
         "zeo-map-rehash",
     );
     assert_eq!(code, 42);
@@ -314,7 +314,7 @@ fn main() -> i32 {
 #[test]
 fn bool_and_wide_integer_keys() {
     let code = run_zeo(
-        r#"
+        r"
 fn work() -> Result<i32, AllocError> {
     var heap = std.mem.heap();
     defer std.mem.end(move heap);
@@ -351,7 +351,7 @@ fn main() -> i32 {
         Result.Err(_) => { return 99; }
     }
 }
-"#,
+",
         "zeo-map-wide-bool",
     );
     assert_eq!(code, 42);
@@ -360,7 +360,7 @@ fn main() -> i32 {
 #[test]
 fn rejects_missing_cleanup_and_invalid_borrows() {
     let missing_end = check_fails(
-        r#"
+        r"
 fn main() -> i32 {
     var heap = std.mem.heap();
     match std.map.heap(i32, i32, &heap, 4) {
@@ -374,13 +374,13 @@ fn main() -> i32 {
         }
     }
 }
-"#,
+",
         "zeo-map-missing-end",
     );
     assert!(!missing_end.is_empty());
 
     let borrow_across_end = check_fails(
-        r#"
+        r"
 fn main() -> i32 {
     var heap = std.mem.heap();
     match std.map.heap(i32, i32, &heap, 4) {
@@ -399,13 +399,13 @@ fn main() -> i32 {
         }
     }
 }
-"#,
+",
         "zeo-map-borrow-end",
     );
     assert!(!borrow_across_end.is_empty());
 
     let end_with_ref = check_fails(
-        r#"
+        r"
 fn main() -> i32 {
     var heap = std.mem.heap();
     match std.map.heap(i32, i32, &heap, 4) {
@@ -421,7 +421,7 @@ fn main() -> i32 {
         }
     }
 }
-"#,
+",
         "zeo-map-end-ref",
     );
     assert!(end_with_ref.contains("map.end consumes its map owner"));

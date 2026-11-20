@@ -78,7 +78,7 @@ struct Entry {
 #[cfg(test)]
 fn hash_files(entries: &[(PathBuf, Entry)]) -> Result<Vec<Option<String>>, String> {
     let workers = std::thread::available_parallelism()
-        .map_or(1, |count| count.get())
+        .map_or(1, std::num::NonZero::get)
         .min(8)
         .min(entries.len().div_ceil(64))
         .max(1);
@@ -109,7 +109,7 @@ fn hash_files(entries: &[(PathBuf, Entry)]) -> Result<Vec<Option<String>>, Strin
             .collect();
         handles
             .into_iter()
-            .map(|handle| handle.join())
+            .map(std::thread::ScopedJoinHandle::join)
             .collect::<Vec<_>>()
     });
     let mut contents = vec![None; entries.len()];
@@ -156,7 +156,7 @@ fn collect(
         .map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
-    entries.sort_by_key(|entry| entry.file_name());
+    entries.sort_by_key(std::fs::DirEntry::file_name);
     for entry in entries {
         // Directory enumeration supplies regular-file type and spelling without
         // reopening each file. Resolve directories and links through the OS.

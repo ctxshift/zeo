@@ -79,7 +79,7 @@ fn preserves_float_rounding_special_values_and_explicit_fma() {
 fn preserves_exact_float_bits_across_profiles() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
-        r#"use std;
+        r"use std;
 fn f32_bits(value: f32) -> u32 { return std.num.to_bits(value); }
 fn f64_bits(value: f64) -> u64 { return std.num.to_bits(value); }
 fn main() -> i32 {
@@ -93,7 +93,7 @@ fn main() -> i32 {
     if f64_bits(std.num.from_bits(f64, 0x7ff8000000001234)) != 0x7ff8000000001234 { return 8; }
     if std.num.to_bits(-0.0) != 0x8000000000000000 { return 9; }
     return 42;
-}"#,
+}",
     );
     for profile in ["debug", "iteration", "shipping"] {
         let build = common::zeo_bin()
@@ -265,21 +265,21 @@ fn establishes_float_state_at_function_entry_for_runtime_inputs() {
         let build = crate::compile_float_driver(&workspace, &driver, optimized);
         assert!(build.status.success(), "{build:?}");
         for (ty, a, b, expected) in [
-            ("s", 0x4b800000_u64, 0x3f800000_u64, 0x4b800000_u64),
+            ("s", 0x4b80_0000_u64, 0x3f80_0000_u64, 0x4b80_0000_u64),
             ("s", 1, 0, 1),
-            ("s", 0x80000000, 0x80000000, 0x80000000),
+            ("s", 0x8000_0000, 0x8000_0000, 0x8000_0000),
             (
                 "d",
-                0x4340000000000000,
-                0x3ff0000000000000,
-                0x4340000000000000,
+                0x4340_0000_0000_0000,
+                0x3ff0_0000_0000_0000,
+                0x4340_0000_0000_0000,
             ),
             ("d", 1, 0, 1),
             (
                 "d",
-                0x8000000000000000,
-                0x8000000000000000,
-                0x8000000000000000,
+                0x8000_0000_0000_0000,
+                0x8000_0000_0000_0000,
+                0x8000_0000_0000_0000,
             ),
         ] {
             let result = Command::new(workspace.executable())
@@ -487,7 +487,7 @@ fn executes_numeric_conversions_with_runtime_inputs() {
         let build = crate::compile_float_driver(&workspace, &driver, optimized);
         assert!(build.status.success(), "{build:?}");
         for (mode, floor, high, low, expected) in [
-            ("w", "0", 0x8000008000000000_u64, 1_u64, "2130706433"),
+            ("w", "0", 0x8000_0080_0000_0000_u64, 1_u64, "2130706433"),
             ("w", "0", u64::MAX, u64::MAX, "2139095040"),
             ("w", "1", u64::MAX, u64::MAX, "2139095039"),
             ("n", "0", 0, 2.5_f64.to_bits(), "2"),
@@ -495,7 +495,7 @@ fn executes_numeric_conversions_with_runtime_inputs() {
             ("n", "0", 0, (-1.5_f64).to_bits(), "-2"),
             ("n", "0", 0, f64::NAN.to_bits(), "-1"),
             ("n", "0", 0, f64::INFINITY.to_bits(), "-1"),
-            ("n", "0", 0, 2147483648_f64.to_bits(), "-1"),
+            ("n", "0", 0, 2_147_483_648_f64.to_bits(), "-1"),
         ] {
             let result = Command::new(workspace.executable())
                 .args([mode, floor, &high.to_string(), &low.to_string()])
@@ -513,6 +513,7 @@ fn executes_numeric_conversions_with_runtime_inputs() {
 
 #[test]
 fn converts_all_integer_widths_without_losing_sign_or_range() {
+    use std::fmt::Write as _;
     let workspace = Workspace::new("zeo-programs");
     let mut source = String::new();
     let mut calls = Vec::new();
@@ -523,7 +524,8 @@ fn converts_all_integer_widths_without_losing_sign_or_range() {
             (1_u128 << bits) - 1
         };
         let sign = 1_u128 << (bits - 1);
-        source.push_str(&format!(
+        let _ = writeln!(
+            source,
             "fn width_{bits}(a: u128, b: i128) -> bool {{
             const u = std.num.exact(u{bits}, a); const s = std.num.exact(i{bits}, b);
             return std.num.is_ok(u) && std.num.is_ok(s)
@@ -532,16 +534,17 @@ fn converts_all_integer_widths_without_losing_sign_or_range() {
                 && !std.num.is_ok(std.num.exact(u{bits}, b))
                 && !std.num.is_ok(std.num.exact(i{bits}, {sign}))
                 && std.num.truncate(i{bits}, a) == -1;
-        }}\n"
-        ));
+        }}"
+        );
         calls.push(format!(
             "if !width_{bits}({unsigned_max}, -{sign}) {{ return 1; }}\n"
         ));
     }
-    source.push_str(&format!(
+    let _ = write!(
+        source,
         "fn main() -> i32 {{ {} return 42; }}",
         calls.join("")
-    ));
+    );
     let build = workspace.build_program(&workspace.source(&source));
     assert!(build.status.success(), "{build:?}");
     assert_eq!(workspace.run_exe().code(), Some(42));
@@ -614,7 +617,7 @@ fn preserves_asserted_conversion_failures_and_rejects_invalid_conversion_request
 fn preserves_exact_ieee_bits_in_static_float_initializers() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
-        r#"
+        r"
 struct StaticFloats {
     neg_zero32: f32,
     neg_zero64: f64,
@@ -637,7 +640,7 @@ fn main() -> i32 {
     if std.num.to_bits(FLOATS.exact64) != 0x3ff0_0000_0000_0001 { return 5; }
     return 0;
 }
-"#,
+",
     );
     let emit = common::zeo_bin()
         .arg("emit-c")

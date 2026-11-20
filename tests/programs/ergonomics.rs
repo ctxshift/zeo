@@ -4,7 +4,7 @@ use crate::common::Workspace;
 fn if_and_else_if_expressions_with_diverging_branches() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
-        r#"
+        r"
 fn classify(x: i32) -> i32 {
     const base = if x < 0 {
         return -1;
@@ -42,7 +42,7 @@ fn main() -> i32 {
     // -1 + 15 + 14 + (1 + 2 + 4) = 35
     return a + b + c + d;
 }
-"#,
+",
     );
     let build = workspace.build_program(&source);
     assert!(
@@ -57,7 +57,7 @@ fn main() -> i32 {
 fn match_expressions_shorthand_arms_and_generics() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
-        r#"
+        r"
 enum Expr {
     Lit(i32),
     Pair { left: i32, right: i32 },
@@ -112,7 +112,7 @@ fn main() -> i32 {
     // 5 + 7 + 24 + 4 + 10 + 0 + 20 = 70
     return sum;
 }
-"#,
+",
     );
     let build = workspace.build_program(&source);
     assert!(
@@ -127,7 +127,7 @@ fn main() -> i32 {
 fn try_on_option_with_errdefer_cleanup() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
-        r#"
+        r"
 fn bump(counter: &mut i32, delta: i32) -> void {
     *counter = *counter + delta;
 }
@@ -163,7 +163,7 @@ fn main() -> i32 {
     // total = 14 + 5 + 102 = 121
     return ok_val + fail_val + log;
 }
-"#,
+",
     );
     let build = workspace.build_program(&source);
     assert!(
@@ -178,7 +178,7 @@ fn main() -> i32 {
 fn if_and_match_expressions_enforce_borrow_and_move_safety() {
     let workspace = Workspace::new("zeo-programs");
     let valid = workspace.source(
-        r#"
+        r"
 fn pick_ref<'a>(cond: bool, a: &'a i32, b: &'a i32) -> &'a i32 {
     return if cond { a } else { b };
 }
@@ -189,7 +189,7 @@ fn main() -> i32 {
     const r = pick_ref(true, &x, &y);
     return *r;
 }
-"#,
+",
     );
     let build = workspace.build_program(&valid);
     assert!(
@@ -200,7 +200,7 @@ fn main() -> i32 {
     assert_eq!(workspace.run_exe().code(), Some(11));
 
     let escaping_borrow = workspace.source(
-        r#"
+        r"
 fn bad(cond: bool, outer: &i32) -> &i32 {
     return if cond {
         const local: i32 = 5;
@@ -213,7 +213,7 @@ fn main() -> i32 {
     const x: i32 = 1;
     return *bad(true, &x);
 }
-"#,
+",
     );
     let fail = workspace.build_program(&escaping_borrow);
     assert!(
@@ -222,12 +222,12 @@ fn main() -> i32 {
     );
 
     let mismatched_types = workspace.source(
-        r#"
+        r"
 fn main() -> i32 {
     const x = if true { 1 } else { false };
     return 0;
 }
-"#,
+",
     );
     let fail = workspace.build_program(&mismatched_types);
     assert!(
@@ -236,14 +236,14 @@ fn main() -> i32 {
     );
 
     let mismatched_try = workspace.source(
-        r#"
+        r"
 fn opt() -> Option<i32> { return Option.Some(1); }
 fn bad() -> Result<i32, i32> {
     const v = try opt();
     return Result.Ok(v);
 }
 fn main() -> i32 { return 0; }
-"#,
+",
     );
     let fail = workspace.build_program(&mismatched_try);
     assert!(

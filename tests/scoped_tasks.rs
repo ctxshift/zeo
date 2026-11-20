@@ -7,7 +7,7 @@ fn body_failure_preserves_owning_child_success_and_borrowed_buffer() {
 
 #[test]
 fn cooperative_children_complete_shutdown_before_scope_returns() {
-    Workspace::new("zeo-scoped").run_program(r#"
+    Workspace::new("zeo-scoped").run_program(r"
         async fn body(fail:bool)->Result<i32,i32>{await std.task.suspend();if fail{return Result.Err(40);}return Result.Ok(40);}
         async fn shutdown(value:&mut i32)->void{await std.task.suspend();*value=*value+1;}
         async fn child(token:CancelToken,value:&mut i32)->Result<i32,Cancelled>{
@@ -34,12 +34,12 @@ fn cooperative_children_complete_shutdown_before_scope_returns() {
         }
         fn run(fail:bool)->i32{var value=0;var slot=std.task.storage(scope);const future=scope(fail,&mut value);const running=std.task.start(&mut slot,move future);return std.task.run(move running);}
         fn main()->i32{if run(false)!=42{return 1;}return run(true);}
-    "#);
+    ");
 }
 
 #[test]
 fn sibling_task_failure_cancels_earlier_tasks() {
-    Workspace::new("zeo-scoped").run_program(r#"
+    Workspace::new("zeo-scoped").run_program(r"
         async fn earlier(token:CancelToken,saw_cancel:&mut i32)->Result<i32,Cancelled>{
             await std.task.suspend();
             await std.task.suspend();
@@ -57,7 +57,7 @@ fn sibling_task_failure_cancels_earlier_tasks() {
             match results.1{Result.Ok(v)=>{return out+v;}Result.Err(e)=>{return out+e;}}
         }
         fn main()->i32{var saw_cancel=0;var slot=std.task.storage(scope);const future=scope(&mut saw_cancel);const running=std.task.start(&mut slot,move future);return std.task.run(move running);}
-    "#);
+    ");
 }
 
 #[test]

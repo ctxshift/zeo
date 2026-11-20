@@ -3,6 +3,7 @@ use crate::config::{ArtifactKind, Profile};
 
 #[test]
 fn compiles_batches_with_unicode_paths_and_reports_errors() {
+    use std::fmt::Write as _;
     let root = std::env::temp_dir().join(format!("zeo batch Ω {}", std::process::id()));
     std::fs::create_dir(&root).unwrap();
     let _cleanup = crate::Scratch(root.clone());
@@ -12,14 +13,15 @@ fn compiles_batches_with_unicode_paths_and_reports_errors() {
     for index in 0..100 {
         let source = root.join(format!("part {index}.c"));
         std::fs::write(&source, format!("int part{index}(void) {{ return 1; }}\n")).unwrap();
-        main.push_str(&format!("int part{index}(void);\n"));
+        let _ = writeln!(main, "int part{index}(void);");
         calls.push(format!("part{index}()"));
         inputs.push((source.clone(), source.with_extension("obj")));
     }
-    main.push_str(&format!(
-        "int main(void) {{ return {} - 58; }}\n",
+    let _ = writeln!(
+        main,
+        "int main(void) {{ return {} - 58; }}",
         calls.join(" + ")
-    ));
+    );
     let source = root.join("main.c");
     std::fs::write(&source, main).unwrap();
     inputs.push((source.clone(), source.with_extension("obj")));

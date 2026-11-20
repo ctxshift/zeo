@@ -3,11 +3,11 @@ use common::Workspace;
 #[test]
 fn derives_permissions_for_records_closures_and_async_tasks() {
     Workspace::new("zeo-permissions").run_program(include_str!("../examples/transfer.zeo"));
-    Workspace::new("zeo-permissions").run_program(r#"
+    Workspace::new("zeo-permissions").run_program(r"
         struct Job{value:i32}
         fn add(job:Job,value:i32)->i32{return job.value+value;}
         fn main()->i32{const job=Job{value:40};const environment=closure [move job] add;std.thread.require_send(&environment);std.thread.require_sync(&environment);return std.closure.call(environment,2);}
-    "#);
+    ");
 }
 
 #[test]
@@ -104,7 +104,7 @@ fn send_raw_ptr_provides_audited_send_sync_escape_hatch() {
     }
 
     Workspace::new("zeo-permissions").run_program(
-        r#"
+        r"
         struct SharedSlot { ptr: SendRawPtr }
         fn update_slot(ptr: SendRawPtr) -> u32 {
             const raw = std.thread.raw_ptr(ptr);
@@ -154,6 +154,6 @@ fn send_raw_ptr_provides_audited_send_sync_escape_hatch() {
             std.mem.end(move allocator);
             return 42;
         }
-        "#,
+        ",
     );
 }

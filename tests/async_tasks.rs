@@ -20,7 +20,7 @@ fn suspends_and_resumes_in_stable_caller_storage() {
 #[test]
 fn specializes_generic_async_tasks_with_inferred_storage() {
     Workspace::new("zeo-async").run_program(
-        r#"
+        r"
 use std;
 async fn identity<T>(value: T) -> T {
     await std.task.suspend();
@@ -32,13 +32,13 @@ fn main() -> i32 {
     const running = std.task.start(&mut storage, move pending);
     return std.task.run(move running);
 }
-"#,
+",
     );
 }
 #[test]
 fn specializes_typed_task_driver() {
     Workspace::new("zeo-async").run_program(
-        r#"
+        r"
 use std;
 async fn answer() -> i32 {
     await std.task.suspend();
@@ -64,13 +64,13 @@ fn main() -> i32 {
     const value = 40;
     return drive::<Task<answer>>(answer()) - 40 + drive::<Task<borrowed>>(borrowed(&value));
 }
-"#,
+",
     );
 }
 #[test]
 fn generic_driver_creates_root_after_opening_borrowed_state() {
     Workspace::new("zeo-async").run_program(
-        r#"
+        r"
 use std;
 resource struct Loop { value: i32 }
 async fn root(loop: &Loop) -> i32 {
@@ -87,14 +87,14 @@ fn drive<T: AsyncTask>() -> T.Output {
     return move result;
 }
 fn main() -> i32 { return drive::<Task<root>>(); }
-"#,
+",
     );
 }
 
 #[test]
 fn generic_async_driver_accepts_borrowed_context_fields() {
     Workspace::new("zeo-async").run_program(
-        r#"
+        r"
 use std;
 struct Paths { input: Text, output: Text }
 async fn root(paths: &Paths) -> i32 {
@@ -125,14 +125,14 @@ fn main() -> i32 {
         }
     }
 }
-"#,
+",
     );
 }
 
 #[test]
 fn generic_async_driver_preserves_borrow_conflicts() {
     let output = Workspace::new("zeo-async").program_command(
-        r#"
+        r"
 use std;
 struct Paths { input: Text }
 async fn root(paths: &Paths) -> i32 { return std.text.len((*paths).input); }
@@ -152,7 +152,7 @@ fn main() -> i32 {
         }
     }
 }
-"#,
+",
         false,
     );
     assert!(!output.status.success());
@@ -236,7 +236,7 @@ fn rejects_running_frame_moves_reclamation_and_leaks() {
 
 #[test]
 fn runs_control_flow_results_and_explicit_cleanup_after_suspension() {
-    Workspace::new("zeo-async").run_program(r#"
+    Workspace::new("zeo-async").run_program(r"
         resource struct File { id:i32 }
         fn close(file:File)->void {unsafe{std.ownership.assume_released(move file);}}
         async fn child(value:i32)->Result<i32,i32> {await std.task.suspend();if value==2{return Result.Err(42);}return Result.Ok(value);}
@@ -249,7 +249,7 @@ fn runs_control_flow_results_and_explicit_cleanup_after_suspension() {
         }
         fn execute(fail:bool)->i32 {const future=work(fail);var slot=std.task.storage(work);const running=std.task.start(&mut slot,move future);match std.task.run(move running){Result.Ok(value)=>{return value;}Result.Err(error)=>{return error;}}}
         fn main()->i32 {if execute(true)!=42{return 1;}return execute(false);}
-    "#);
+    ");
 }
 #[test]
 fn rejects_recursive_frames_and_completion_laundering() {
@@ -348,11 +348,11 @@ fn invalidates_allocating_callers_only_when_observed_frame_changes() {
 
 #[test]
 fn preserves_external_borrows_and_returns_owning_results() {
-    Workspace::new("zeo-async").run_program(r#"
+    Workspace::new("zeo-async").run_program(r"
         resource struct File {id:i32}
         async fn work(value:&mut i32)->File {await std.task.suspend();*value=*value+2;return File{id:*value};}
         fn main()->i32 {var value=40;const future=work(&mut value);var slot=std.task.storage(work);const handle=std.task.start(&mut slot,move future);const file=std.task.run(move handle);const answer=file.id;unsafe{std.ownership.assume_released(move file);}if value!=42{return 1;}return answer;}
-    "#);
+    ");
     let source = "async fn work(value:&mut i32)->i32{await std.task.suspend();*value=42;return *value;}fn main()->i32{var value=0;const future=work(&mut value);var slot=std.task.storage(work);const handle=std.task.start(&mut slot,move future);value=1;return std.task.run(move handle);}";
     let output = Workspace::new("zeo-async").program_command(source, false);
     assert!(!output.status.success());

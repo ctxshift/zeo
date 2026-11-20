@@ -18,7 +18,7 @@ fn zeo_reads_a_wit_future_from_an_independent_component() {
     .unwrap();
     std::fs::create_dir_all(trial.0.join("wit")).unwrap();
     std::fs::write(trial.0.join("wit/app.wit"), "package demo:futures@0.1.0; world hello { import source: func() -> future<u32>; import trigger: func() -> u32; import finish: func() -> u32; import source-result: func(kind: u32) -> future<result<u32, u32>>; import trigger-result: func(kind: u32) -> u32; export run: async func() -> u32; }").unwrap();
-    trial.source(r#"use std;
+    trial.source(r"use std;
 use wit;
 async fn trigger() -> Result<u32, u32> { return Result.Ok(wit.trigger()); }
 async fn trigger_result(kind: u32) -> Result<u32, u32> { return Result.Ok(wit.trigger_result(kind)); }
@@ -54,7 +54,7 @@ pub async fn run() -> u32 {
     if !ok { return 0; }
     return value + 1;
 }
-"#);
+");
     let artifact = trial.build("iteration");
     let peer = trial.0.join("peer");
     let wit = peer.join("wit");
@@ -179,7 +179,7 @@ fn zeo_reads_partial_wit_byte_stream_from_an_independent_component() {
     std::fs::create_dir_all(trial.0.join("wit")).unwrap();
     std::fs::write(trial.0.join("wit/app.wit"), "package demo:streams@0.1.0; world hello { import source: func() -> stream<u8>; import trigger: func() -> u32; import finish: func() -> u32; import terminal: func() -> future<result<u32, u32>>; import trigger-terminal: func() -> u32; export run: async func() -> u32; }").unwrap();
     trial.source(
-        r#"use std;
+        r"use std;
 use wit;
 async fn trigger() -> Result<u32, u32> { return Result.Ok(wit.trigger()); }
 async fn trigger_terminal() -> Result<u32, u32> { return Result.Ok(wit.trigger_terminal()); }
@@ -234,7 +234,7 @@ pub async fn run() -> u32 {
     if terminal_error { return 42; }
     return 0;
 }
-"#,
+",
     );
     let artifact = trial.build("iteration");
     let peer = trial.0.join("peer");
@@ -368,7 +368,7 @@ fn zeo_writes_a_wit_byte_stream_to_an_independent_component() {
     std::fs::create_dir_all(trial.0.join("wit")).unwrap();
     std::fs::write(trial.0.join("wit/app.wit"), "package demo:streamwrite@0.1.0; world hello { import sink: func(input: stream<u8>) -> u32; import trigger: func() -> u32; import finish: func() -> u32; export run: async func() -> u32; }").unwrap();
     trial.source(
-        r#"use std;
+        r"use std;
 use wit;
 pub async fn run() -> u32 {
     var writer = wit.stream_u8_new();
@@ -391,7 +391,7 @@ pub async fn run() -> u32 {
     if !valid { return 0; }
     return 42;
 }
-"#,
+",
     );
     let artifact = trial.build("iteration");
     let peer = trial.0.join("peer");
@@ -497,7 +497,7 @@ fn host_cancels_a_pending_zeo_wit_byte_stream_read() {
     std::fs::create_dir_all(trial.0.join("wit")).unwrap();
     std::fs::write(trial.0.join("wit/app.wit"), "package demo:streamcancel@0.1.0; world hello { import source: func() -> stream<u8>; import ack: func() -> u32; import count: func() -> u32; export run: async func() -> u32; export acks: func() -> u32; }").unwrap();
     trial.source(
-        r#"use std;
+        r"use std;
 use wit;
 pub async fn run() -> u32 {
     var storage: [u8; 8] = [0; 8];
@@ -513,7 +513,7 @@ pub async fn run() -> u32 {
     }
 }
 pub fn acks() -> u32 { return wit.count(); }
-"#,
+",
     );
     let guest = trial.build("iteration");
     let peer = trial.0.join("peer");

@@ -233,7 +233,7 @@ pub(super) fn include_absence_witnesses(
 
     let selected = files
         .iter()
-        .map(|file| file.identity())
+        .map(super::FileDependency::identity)
         .collect::<BTreeSet<_>>();
     let mut absent = BTreeSet::<PathBuf>::new();
     for include in &includes {
@@ -246,9 +246,10 @@ pub(super) fn include_absence_witnesses(
         let local_candidates = if relative.is_absolute() {
             vec![normalize_path(relative)?]
         } else if include.quoted {
-            let candidate_directories = binding
-                .map(|binding| binding.quoted_directories.iter().collect::<Vec<_>>())
-                .unwrap_or_else(|| directories.iter().collect());
+            let candidate_directories = binding.map_or_else(
+                || directories.iter().collect(),
+                |binding| binding.quoted_directories.iter().collect::<Vec<_>>(),
+            );
             candidate_directories
                 .into_iter()
                 .map(|directory| normalize_path(&directory.join(relative)))
@@ -309,19 +310,7 @@ pub(super) fn include_absence_witnesses(
         }
         for candidate in local_candidates {
             match std::fs::metadata(&candidate) {
-                Ok(metadata) if metadata.is_file() => {
-                    if binding.is_none() {
-                        continue;
-                    }
-                    if let Ok(found) = identity(&candidate)
-                        && (binding.is_some_and(|binding| {
-                            identity(&binding.selected)
-                                .is_ok_and(|binding| binding.target == found.target)
-                        }) || (trace.is_none() && selected.contains(&found)))
-                    {
-                        continue;
-                    }
-                }
+                Ok(metadata) if metadata.is_file() => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     absent.insert(candidate);
                 }

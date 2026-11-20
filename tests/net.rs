@@ -339,12 +339,12 @@ fn wasm_target_rejects_net_and_poll() {
                 Result.Err(_) => { return 1; }
             }
         }"#,
-        r#"fn main() -> i32 {
+        r"fn main() -> i32 {
             const _ = std.poll.poll_fd(0, std.poll.POLLIN, 0);
             return 0;
-        }"#,
-        r#"fn takes_err(e: NetError) -> i32 { return 0; }
-        fn main() -> i32 { return 0; }"#,
+        }",
+        r"fn takes_err(e: NetError) -> i32 { return 0; }
+        fn main() -> i32 { return 0; }",
     ] {
         let work = Workspace::new("zeo-net-wasm");
         let input = work.source(source);

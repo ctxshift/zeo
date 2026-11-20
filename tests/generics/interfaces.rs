@@ -9,12 +9,12 @@ fn distinguishes_file_private_interface_identities() {
         common::write_source(
             workspace.0.join(file),
             format!(
-                r#"
+                r"
 private interface I {{ fn read(value: &Self) -> i32; }}
 impl I for i32 {{ fn read(value: &Self) -> i32 {{ return *value; }} }}
 private fn get<T: I>(value: &T) -> i32 {{ return T.read(value); }}
 fn {name}() -> i32 {{ const value = {number}; return get::<i32>(&value); }}
-"#
+"
             ),
         )
         .unwrap();
@@ -49,7 +49,7 @@ fn {name}() -> i32 {{ const value = {number}; return get::<i32>(&value); }}
 fn specializes_associated_items_and_default_methods() {
     let workspace = Workspace::new("zeo-generics");
     let result = workspace.compile(
-        r#"
+        r"
 private fn adjustment() -> i32 { return 21; }
 interface Source {
     type Item;
@@ -74,7 +74,7 @@ fn main() -> i32 {
     if relay::<Counter>(&value) != 20 { return 1; }
     return score::<Counter>(&value);
 }
-"#,
+",
         "build",
     );
     assert!(
@@ -117,7 +117,7 @@ fn keeps_default_lookup_and_coherence_across_packages() {
     );
     write(
         "contracts/src/api.zeo",
-        r#"
+        r"
 private fn adjustment() -> i32 { return 21; }
 pub interface Source {
     type Item = i32;
@@ -127,9 +127,9 @@ pub interface Source {
     fn score(value: &Self) -> i32 { return Self.consume(Self.get(value)) + Self.OFFSET + adjustment(); }
 }
 pub fn score<T: Source>(value: &T) -> i32 { return T.score(value); }
-"#,
+",
     );
-    let body = r#"
+    let body = r"
 private fn adjustment() -> i32 { return 999; }
 struct Wrapper { inner: models.Value }
 impl contracts.Source for Wrapper {
@@ -140,7 +140,7 @@ fn main() -> i32 {
     const value = Wrapper { inner: models.Value { value: 20 } };
     return contracts.score::<Wrapper>(&value);
 }
-"#;
+";
     write(
         "app/src/main.zeo",
         &("use contracts; use models;".to_owned() + body),
@@ -181,14 +181,14 @@ fn main() -> i32 {
     }
     write(
         "app/src/main.zeo",
-        r#"
+        r"
 use contracts; use models;
 impl contracts.Source for models.Value {
     fn get(value: &Self) -> Self.Item { return (*value).value; }
     fn consume(value: Self.Item) -> i32 { return value; }
 }
 fn main() -> i32 { return 0; }
-"#,
+",
     );
     let rejected = common::zeo_bin()
         .arg("emit-c")
@@ -267,7 +267,7 @@ fn checks_associated_contracts_before_concrete_use() {
 fn preserves_signed_associated_constants_and_overrides() {
     let workspace = Workspace::new("zeo-generics");
     let result = workspace.compile(
-        r#"
+        r"
 interface I { const N: i8 = -128; }
 impl I for i32 {}
 impl I for i64 { const N: i8 = -1; }
@@ -279,7 +279,7 @@ fn main() -> i32 {
     if value::<comptime -128>() != -128 { return 3; }
     return 42;
 }
-"#,
+",
         "build",
     );
     assert!(
@@ -300,7 +300,7 @@ fn main() -> i32 {
 fn resolves_receiver_methods_and_qualified_ambiguity() {
     let workspace = Workspace::new("zeo-generics");
     let result = workspace.compile(
-        r#"
+        r"
 interface Left { fn read(value: &Self) -> i32; }
 interface Right { fn read(value: &Self) -> i32; }
 struct A { value: i32 }
@@ -316,7 +316,7 @@ fn main() -> i32 {
     if Left.read::<A>(&a) != read::<A>(&a) { return 1; }
     return choose::<A>(&a) + (&b).read();
 }
-"#,
+",
         "build",
     );
     assert!(
@@ -337,7 +337,7 @@ fn main() -> i32 {
 fn binds_operators_to_interfaces_before_specialization() {
     let workspace = Workspace::new("zeo-generics");
     let result = workspace.compile(
-        r#"
+        r"
 interface Add { fn add(left: Self, right: Self) -> Self; }
 impl Add for i32 { fn add(left: Self, right: Self) -> Self { return left + right + 1; } }
 struct Value { number: i32 }
@@ -354,7 +354,7 @@ fn main() -> i32 {
     const pair = both::<i32>(19, 21, 0);
     return pair.0 + pair.1;
 }
-"#,
+",
         "build",
     );
     assert!(
@@ -417,7 +417,7 @@ fn rejects_ambiguous_methods_and_overload_selection() {
 fn resolves_chained_method_results_without_repeating_calls() {
     let workspace = Workspace::new("zeo-generics");
     let result = workspace.compile(
-        r#"
+        r"
 interface Advance { fn advance(value: Self) -> Self; fn finish(value: Self) -> i32; }
 struct Value { number: i32 }
 impl Advance for Value {
@@ -426,7 +426,7 @@ impl Advance for Value {
 }
 fn chain<T: Advance>(value: T) -> i32 { return (move value).advance().advance().finish(); }
 fn main() -> i32 { return chain::<Value>(Value { number: 40 }); }
-"#,
+",
         "build",
     );
     assert!(
@@ -447,7 +447,7 @@ fn main() -> i32 { return chain::<Value>(Value { number: 40 }); }
 fn adapts_method_receivers_and_autoderefs_fields() {
     let workspace = Workspace::new("zeo-generics");
     let result = workspace.compile(
-        r#"
+        r"
 interface CounterOps {
     fn get(self: &Self) -> i32;
     fn add(self: &mut Self, delta: i32) -> void;
@@ -474,7 +474,7 @@ fn main() -> i32 {
     // 15 + 22 + 22 + 22 + 22 - (42 + 19) = 42
     return first + second + third + fourth + fifth - (fixed.get() + 19);
 }
-"#,
+",
         "build",
     );
     assert!(
@@ -495,7 +495,7 @@ fn main() -> i32 {
 fn supports_inherent_impl_methods_associated_functions_and_generics() {
     let workspace = Workspace::new("zeo-generics");
     let result = workspace.compile(
-        r#"
+        r"
 interface Scorer {
     fn score(self: &Self) -> i32;
 }
@@ -550,7 +550,7 @@ fn main() -> i32 {
     // a(10) + b(15) + prec(11) + generic_part(12) - 6 = 42
     return a + b + prec + generic_part - 6;
 }
-"#,
+",
         "build",
     );
     assert!(
@@ -592,7 +592,7 @@ fn enforces_inherent_impl_visibility_ownership_and_diagnostics() {
     );
     write(
         "models/src/model.zeo",
-        r#"
+        r"
 pub struct Item { value: i32 }
 impl Item {
     pub fn make(value: i32) -> Self { return Item { value: value }; }
@@ -600,7 +600,7 @@ impl Item {
     fn module_bias(self: &Self) -> i32 { return self.value + 1; }
     private fn priv_bias(self: &Self) -> i32 { return 1; }
 }
-"#,
+",
     );
     write(
         "models/src/helper.zeo",
@@ -608,24 +608,24 @@ impl Item {
     );
     write(
         "relay/src/relay.zeo",
-        r#"
+        r"
 use models;
 pub fn forward(v: i32) -> models.Item { return models.Item.make(v); }
 pub fn mod_value(v: i32) -> i32 {
     const item = models.Item.make(v);
     return models.via_module(&item);
 }
-"#,
+",
     );
     write(
         "app/src/main.zeo",
-        r#"
+        r"
 use relay;
 fn main() -> i32 {
     const item = relay.forward(20);
     return item.get() + relay.mod_value(20);
 }
-"#,
+",
     );
     let manifest = workspace.0.join("app/package.toml");
     let lock = common::zeo_bin()
@@ -763,7 +763,7 @@ fn main() -> i32 {
 fn supports_builtin_copy_generic_bound_and_rejects_noncopy_types() {
     let workspace = Workspace::new("zeo-generics");
     let result = workspace.compile(
-        r#"
+        r"
 use std;
 
 struct Pair { a: i32, b: i32 }
@@ -835,7 +835,7 @@ fn main() -> i32 {
         Result.Err(_) => 99,
     };
 }
-"#,
+",
         "build",
     );
     assert!(
@@ -911,7 +911,7 @@ fn supports_builtin_eq_ord_and_derived_comparisons() {
     .unwrap();
     common::write_source(
         workspace.0.join("src/net/types.zeo"),
-        r#"
+        r"
 pub repr(transparent) derive(Eq, Ord) struct Port(private u16);
 pub fn make_port(raw: u16) -> Port { return Port(raw); }
 pub derive(Eq, Ord) struct Pair<T, U>(pub T, pub U);
@@ -923,7 +923,7 @@ pub derive(Eq, Ord) enum Msg<T> {
 pub fn msg_empty() -> Msg<Port> { return Msg.Empty; }
 pub fn msg_code(code: u16) -> Msg<Port> { return Msg.Code(code); }
 pub fn msg_named(tag: u8, val: Port) -> Msg<Port> { return Msg.Named { tag, val }; }
-"#,
+",
     )
     .unwrap();
     common::write_source(

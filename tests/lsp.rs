@@ -25,7 +25,7 @@ impl Client {
     pub(crate) fn new() -> Self {
         Self::initialize(json!({"capabilities":{}}))
     }
-    pub(crate) fn initialize(params: Value) -> Self {
+    pub(crate) fn initialize(params: impl std::borrow::Borrow<Value>) -> Self {
         let mut child = common::zeo_lsp_bin()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -59,7 +59,7 @@ impl Client {
             }
         });
         let mut client = Self { child, messages };
-        client.send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":params}));
+        client.send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":params.borrow()}));
         let result = client.receive();
         assert_eq!(result["id"], 1);
         assert_eq!(
@@ -69,23 +69,27 @@ impl Client {
         client.notify("initialized", json!({}));
         client
     }
-    pub(crate) fn send(&mut self, value: Value) {
-        let bytes = serde_json::to_vec(&value).unwrap();
+    pub(crate) fn send(&mut self, value: impl std::borrow::Borrow<Value>) {
+        let bytes = serde_json::to_vec(value.borrow()).unwrap();
         let input = self.child.stdin.as_mut().unwrap();
         write!(input, "Content-Length: {}\r\n\r\n", bytes.len()).unwrap();
         input.write_all(&bytes).unwrap();
         input.flush().unwrap();
     }
-    pub(crate) fn notify(&mut self, method: &str, params: Value) {
-        self.send(json!({"jsonrpc":"2.0","method":method,"params":params}));
+    pub(crate) fn notify(&mut self, method: &str, params: impl std::borrow::Borrow<Value>) {
+        self.send(json!({"jsonrpc":"2.0","method":method,"params":params.borrow()}));
     }
     pub(crate) fn receive(&self) -> Value {
         self.messages
             .recv_timeout(Duration::from_secs(15))
             .expect("server response")
     }
-    pub(crate) fn request(&mut self, method: &str, params: Value) -> Value {
-        self.send(json!({"jsonrpc":"2.0","id":42,"method":method,"params":params}));
+    pub(crate) fn request(
+        &mut self,
+        method: &str,
+        params: impl std::borrow::Borrow<Value>,
+    ) -> Value {
+        self.send(json!({"jsonrpc":"2.0","id":42,"method":method,"params":params.borrow()}));
         loop {
             let message = self.receive();
             if message["id"] == 42 {

@@ -467,7 +467,7 @@ fn wasm_guest_preserves_numeric_ownership_and_checked_failure_semantics() {
     };
     let trial = Trial::new();
     trial.source(
-        r#"use std;
+        r"use std;
 fn main() -> i32 {
     const tiny: f32 = 1.401298464324817e-45;
     const zero: f32 = 0.0;
@@ -489,7 +489,7 @@ fn main() -> i32 {
     if wide / 2 != 9223372036854775808 { return 4; }
     if !std.num.is_ok(std.num.exact(u8, 255)) { return 5; }
     return 0;
-}"#,
+}",
     );
     for profile in ["debug", "iteration", "shipping"] {
         let artifact = trial.build(profile);
@@ -506,7 +506,7 @@ fn main() -> i32 {
         );
     }
     trial.source(
-        r#"use std;
+        r"use std;
 resource struct Handle { id: i32 }
 fn release(handle: Handle) -> void { unsafe { std.ownership.assume_released(move handle); } }
 fn compute() -> Result<i32, i32> {
@@ -520,7 +520,7 @@ fn main() -> i32 {
         Result.Ok(value) => { return value - 42; }
         Result.Err(_) => { return 1; }
     }
-}"#,
+}",
     );
     let artifact = trial.build("iteration");
     let run = Command::new(&tools.runtime)
