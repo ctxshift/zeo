@@ -166,6 +166,72 @@ impl Emitter<'_> {
                 self.line(&format!("zeo_net_close_udp({});", values[0]));
                 String::new()
             }
+            Op::RawOpenTcp => {
+                let result = self.temporary(ty, "{0}");
+                self.line(&format!(
+                    "if (zeo_net_raw_open_tcp(&{result}.payload.v0.f0, &{result}.payload.v1.f0.tag)) {{ {result}.tag = 0; }} else {{ {result}.tag = 1; }}"
+                ));
+                result
+            }
+            Op::RawBind4 | Op::RawConnect4 => {
+                let helper = if matches!(op, Op::RawBind4) {
+                    "zeo_net_raw_bind4"
+                } else {
+                    "zeo_net_raw_connect4"
+                };
+                let result = self.temporary(ty, "{0}");
+                self.line(&format!(
+                    "if ({helper}({}, {}, {}, &{result}.payload.v1.f0.tag)) {{ {result}.tag = 0; {result}.payload.zeo_empty = 0; }} else {{ {result}.tag = 1; }}",
+                    values[0], values[1], values[2]
+                ));
+                result
+            }
+            Op::RawListen | Op::RawShutdown => {
+                let helper = if matches!(op, Op::RawListen) {
+                    "zeo_net_raw_listen"
+                } else {
+                    "zeo_net_raw_shutdown"
+                };
+                let result = self.temporary(ty, "{0}");
+                self.line(&format!(
+                    "if ({helper}({}, {}, &{result}.payload.v1.f0.tag)) {{ {result}.tag = 0; {result}.payload.zeo_empty = 0; }} else {{ {result}.tag = 1; }}",
+                    values[0], values[1]
+                ));
+                result
+            }
+            Op::RawAccept => {
+                let result = self.temporary(ty, "{0}");
+                self.line(&format!(
+                    "if (zeo_net_raw_accept({}, &{result}.payload.v0.f0, &{result}.payload.v1.f0.tag)) {{ {result}.tag = 0; }} else {{ {result}.tag = 1; }}",
+                    values[0]
+                ));
+                result
+            }
+            Op::RawRecv | Op::RawSend => {
+                let helper = if matches!(op, Op::RawRecv) {
+                    "zeo_net_raw_recv"
+                } else {
+                    "zeo_net_raw_send"
+                };
+                let result = self.temporary(ty, "{0}");
+                self.line(&format!(
+                    "if ({helper}({}, {}, {}, &{result}.payload.v0.f0, &{result}.payload.v1.f0.tag)) {{ {result}.tag = 0; }} else {{ {result}.tag = 1; }}",
+                    values[0], values[1], values[2]
+                ));
+                result
+            }
+            Op::RawAddr4 => {
+                let result = self.temporary(ty, "{0}");
+                self.line(&format!(
+                    "if (zeo_net_raw_addr4({}, {}, &{result}.payload.v0.f0.f0, &{result}.payload.v0.f0.f1, &{result}.payload.v1.f0.tag)) {{ {result}.tag = 0; }} else {{ {result}.tag = 1; }}",
+                    values[0], values[1]
+                ));
+                result
+            }
+            Op::RawClose => {
+                self.line(&format!("zeo_net_raw_close({});", values[0]));
+                String::new()
+            }
             Op::PollIn => "ZEO_POLLIN".into(),
             Op::PollOut => "ZEO_POLLOUT".into(),
             Op::PollErr => "ZEO_POLLERR".into(),

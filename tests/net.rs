@@ -478,3 +478,234 @@ fn tcp_nonblocking_connect_options_shutdown_and_addr4() {
         "#,
     );
 }
+
+#[test]
+fn raw_socket_ops_roundtrip_and_safety_rejections() {
+    Workspace::new("zeo-net-raw").run_program(
+        r#"
+        fn close_raw(fd: usize) -> void {
+            unsafe { std.net.raw_close(fd); }
+        }
+
+        fn main() -> i32 {
+            var lfd: usize = 0;
+            unsafe {
+                lfd = match std.net.raw_open_tcp() {
+                    Result.Ok(fd) => fd,
+                    Result.Err(_) => return 1,
+                };
+            }
+            defer close_raw(lfd);
+
+            var laddr: (u32, u16) = (0, 0);
+            unsafe {
+                match std.net.raw_bind4(lfd, 2130706433, 0) {
+                    Result.Ok => {}
+                    Result.Err(_) => return 2,
+                }
+                match std.net.raw_listen(lfd, 16) {
+                    Result.Ok => {}
+                    Result.Err(_) => return 3,
+                }
+                laddr = match std.net.raw_addr4(lfd, false) {
+                    Result.Ok(a) => a,
+                    Result.Err(_) => return 4,
+                };
+            }
+            if laddr.0 != 2130706433 || laddr.1 == 0 {
+                return 5;
+            }
+
+            // Non-blocking accept on idle listener must fail with WouldBlock.
+            unsafe {
+                match std.net.raw_accept(lfd) {
+                    Result.Ok(extra) => {
+                        std.net.raw_close(extra);
+                        return 6;
+                    }
+                    Result.Err(err) => match err {
+                        NetError.WouldBlock => {}
+                        _ => return 7,
+                    },
+                }
+            }
+
+            var cfd: usize = 0;
+            unsafe {
+                cfd = match std.net.raw_open_tcp() {
+                    Result.Ok(fd) => fd,
+                    Result.Err(_) => return 8,
+                };
+            }
+            defer close_raw(cfd);
+
+            var connect_blocked = false;
+            unsafe {
+                match std.net.raw_connect4(cfd, 2130706433, laddr.1) {
+                    Result.Ok => {}
+                    Result.Err(err) => match err {
+                        NetError.WouldBlock => { connect_blocked = true; }
+                        _ => return 11,
+                    },
+                }
+            }
+            if connect_blocked {
+                match std.poll.poll_fd(cfd, std.poll.POLLOUT, 1000) {
+                    Result.Ok(rev) => {
+                        if (rev & std.poll.POLLOUT) == 0 {
+                            return 9;
+                        }
+                    }
+                    Result.Err(_) => return 10,
+                }
+            }
+
+            match std.poll.poll_fd(lfd, std.poll.POLLIN, 1000) {
+                Result.Ok(rev) => {
+                    if (rev & std.poll.POLLIN) == 0 {
+                        return 12;
+                    }
+                }
+                Result.Err(_) => return 13,
+            }
+
+            var sfd: usize = 0;
+            unsafe {
+                sfd = match std.net.raw_accept(lfd) {
+                    Result.Ok(fd) => fd,
+                    Result.Err(_) => return 14,
+                };
+            }
+            defer close_raw(sfd);
+
+            var c_local: (u32, u16) = (0, 0);
+            var s_peer: (u32, u16) = (0, 0);
+            unsafe {
+                c_local = match std.net.raw_addr4(cfd, false) {
+                    Result.Ok(a) => a,
+                    Result.Err(_) => return 15,
+                };
+                s_peer = match std.net.raw_addr4(sfd, true) {
+                    Result.Ok(a) => a,
+                    Result.Err(_) => return 16,
+                };
+            }
+            if c_local.0 != 2130706433 || s_peer.0 != 2130706433 || c_local.1 != s_peer.1 {
+                return 17;
+            }
+
+            const payload = std.text.bytes("raw_ok");
+            const plen = std.mem.len(payload);
+            var sent: usize = 0;
+            unsafe {
+                sent = match std.net.raw_send(cfd, std.mem.slice_as_raw_ptr(u8, payload), plen) {
+                    Result.Ok(n) => n,
+                    Result.Err(_) => return 18,
+                };
+            }
+            if sent != plen {
+                return 19;
+            }
+
+            match std.poll.poll_fd(sfd, std.poll.POLLIN, 1000) {
+                Result.Ok(rev) => {
+                    if (rev & std.poll.POLLIN) == 0 {
+                        return 20;
+                    }
+                }
+                Result.Err(_) => return 21,
+            }
+
+            var storage: [u8; 32] = [0; 32];
+            var alloc = std.mem.fixed(&mut storage);
+            defer std.mem.end(move alloc);
+            var rx = std.mem.allocate_or_panic(&mut alloc, 16, 0);
+            defer std.mem.release(move rx);
+            var got: usize = 0;
+            unsafe {
+                const rx_ptr = std.mem.raw_ptr_from_raw(u8, std.mem.raw(&mut rx));
+                got = match std.net.raw_recv(sfd, rx_ptr, 16) {
+                    Result.Ok(n) => n,
+                    Result.Err(_) => return 22,
+                };
+            }
+            if got != plen {
+                return 23;
+            }
+            const rs = std.mem.subslice(std.mem.slice(&rx), 0, plen);
+            for i in 0..plen {
+                if rs[i] != payload[i] {
+                    return 24;
+                }
+            }
+
+            unsafe {
+                match std.net.raw_shutdown(cfd, 1) {
+                    Result.Ok => {}
+                    Result.Err(_) => return 25,
+                }
+            }
+            match std.poll.poll_fd(sfd, std.poll.POLLIN, 1000) {
+                Result.Ok(_) => {}
+                Result.Err(_) => return 26,
+            }
+            unsafe {
+                const rx_ptr = std.mem.raw_ptr_from_raw(u8, std.mem.raw(&mut rx));
+                match std.net.raw_recv(sfd, rx_ptr, 16) {
+                    Result.Ok(n) => {
+                        if n != 0 {
+                            return 27;
+                        }
+                    }
+                    Result.Err(_) => return 28,
+                }
+            }
+            return 42;
+        }
+        "#,
+    );
+
+    for (source, expected) in [
+        (
+            "fn main() -> i32 { _ = std.net.raw_open_tcp(); return 0; }",
+            "requires an unsafe block",
+        ),
+        (
+            "fn main() -> i32 { unsafe { const p = std.mem.raw_ptr_null(u32); _ = std.net.raw_recv(0, p, 4); } return 0; }",
+            "RawPtr<u8>",
+        ),
+        (
+            "fn main() -> i32 { unsafe { const p = std.mem.raw_ptr_null(u32); _ = std.net.raw_send(0, p, 4); } return 0; }",
+            "RawPtr<u8>",
+        ),
+    ] {
+        let work = Workspace::new("zeo-net-raw-reject");
+        let input = work.source(source);
+        let output = work.zeo(&["check", input.to_str().unwrap()]);
+        assert!(!output.status.success(), "unexpectedly accepted: {source}");
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(err.contains(expected), "expected '{expected}', got: {err}");
+    }
+
+    let wasm_work = Workspace::new("zeo-net-raw-wasm");
+    let wasm_src = wasm_work.source(
+        "export C fn check_wasm() -> i32 { unsafe { _ = std.net.raw_open_tcp(); } return 0; }",
+    );
+    let wasm_c = wasm_work.0.join("out.c");
+    let wasm_out = wasm_work.zeo(&[
+        "emit-c",
+        wasm_src.to_str().unwrap(),
+        "-o",
+        wasm_c.to_str().unwrap(),
+        "--platform",
+        "wasm32-freestanding",
+        "--kind",
+        "shared-library",
+    ]);
+    assert!(!wasm_out.status.success());
+    assert!(
+        String::from_utf8_lossy(&wasm_out.stderr).contains("WebAssembly"),
+        "{}",
+        String::from_utf8_lossy(&wasm_out.stderr)
+    );
+}

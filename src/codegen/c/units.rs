@@ -290,7 +290,7 @@ pub fn emit(
         .collect();
     let global_input = crate::fingerprint::bytes(
         &serde_json::to_vec(&(
-            "zeo-c-input-v2",
+            "zeo-c-input-v3",
             &program.types,
             &declarations,
             &statics,

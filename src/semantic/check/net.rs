@@ -20,6 +20,14 @@ impl Checker<'_> {
         })
     }
 
+    fn u8_type() -> Type {
+        Type::Integer(Integer {
+            signed: false,
+            bits: 8,
+            index: false,
+        })
+    }
+
     fn u16_type() -> Type {
         Type::Integer(Integer {
             signed: false,
@@ -71,10 +79,39 @@ impl Checker<'_> {
             "udp_fd" => (Op::UdpFd, 1),
             "udp_port" => (Op::UdpPort, 1),
             "close_udp" => (Op::CloseUdp, 1),
+            "raw_open_tcp" => (Op::RawOpenTcp, 0),
+            "raw_bind4" => (Op::RawBind4, 3),
+            "raw_listen" => (Op::RawListen, 2),
+            "raw_accept" => (Op::RawAccept, 1),
+            "raw_connect4" => (Op::RawConnect4, 3),
+            "raw_recv" => (Op::RawRecv, 3),
+            "raw_send" => (Op::RawSend, 3),
+            "raw_addr4" => (Op::RawAddr4, 2),
+            "raw_shutdown" => (Op::RawShutdown, 2),
+            "raw_close" => (Op::RawClose, 1),
             _ => {
                 return Err(Diagnostic::new(token.offset, "unknown net operation"));
             }
         };
+        if matches!(
+            op,
+            Op::RawOpenTcp
+                | Op::RawBind4
+                | Op::RawListen
+                | Op::RawAccept
+                | Op::RawConnect4
+                | Op::RawRecv
+                | Op::RawSend
+                | Op::RawAddr4
+                | Op::RawShutdown
+                | Op::RawClose
+        ) && self.unsafe_depth == 0
+        {
+            return Err(Diagnostic::new(
+                token.offset,
+                "raw socket operation requires an unsafe block",
+            ));
+        }
         if args.len() != arity {
             return Err(Diagnostic::new(
                 token.offset,
@@ -427,6 +464,110 @@ impl Checker<'_> {
                 Ok(Expression {
                     ty: Type::Void,
                     kind: ExpressionKind::Net(op, vec![target]),
+                })
+            }
+            Op::RawOpenTcp => {
+                let usize_ty = self.usize_type();
+                let result_ty = self.types.result(usize_ty, net_error, token)?;
+                Ok(Expression {
+                    ty: result_ty,
+                    kind: ExpressionKind::Net(op, vec![]),
+                })
+            }
+            Op::RawBind4 | Op::RawConnect4 => {
+                let usize_ty = self.usize_type();
+                let fd = self.expression_with(&args[0], Some(usize_ty))?;
+                self.require(fd.ty, usize_ty, args[0].span())?;
+                let u32_ty = Self::u32_type();
+                let ip_be = self.expression_with(&args[1], Some(u32_ty))?;
+                self.require(ip_be.ty, u32_ty, args[1].span())?;
+                let u16_ty = Self::u16_type();
+                let port = self.expression_with(&args[2], Some(u16_ty))?;
+                self.require(port.ty, u16_ty, args[2].span())?;
+                let result_ty = self.types.result(Type::Void, net_error, token)?;
+                Ok(Expression {
+                    ty: result_ty,
+                    kind: ExpressionKind::Net(op, vec![fd, ip_be, port]),
+                })
+            }
+            Op::RawListen => {
+                let usize_ty = self.usize_type();
+                let fd = self.expression_with(&args[0], Some(usize_ty))?;
+                self.require(fd.ty, usize_ty, args[0].span())?;
+                let backlog = self.expression_with(&args[1], Some(Type::I32))?;
+                self.require(backlog.ty, Type::I32, args[1].span())?;
+                let result_ty = self.types.result(Type::Void, net_error, token)?;
+                Ok(Expression {
+                    ty: result_ty,
+                    kind: ExpressionKind::Net(op, vec![fd, backlog]),
+                })
+            }
+            Op::RawAccept => {
+                let usize_ty = self.usize_type();
+                let lfd = self.expression_with(&args[0], Some(usize_ty))?;
+                self.require(lfd.ty, usize_ty, args[0].span())?;
+                let result_ty = self.types.result(usize_ty, net_error, token)?;
+                Ok(Expression {
+                    ty: result_ty,
+                    kind: ExpressionKind::Net(op, vec![lfd]),
+                })
+            }
+            Op::RawRecv | Op::RawSend => {
+                let usize_ty = self.usize_type();
+                let fd = self.expression_with(&args[0], Some(usize_ty))?;
+                self.require(fd.ty, usize_ty, args[0].span())?;
+                let ptr_ty = self.types.raw_ptr(Self::u8_type());
+                let buf = self.expression_with(&args[1], Some(ptr_ty))?;
+                if self.types.raw_ptr_element(buf.ty) != Some(Self::u8_type()) {
+                    let msg = if matches!(op, Op::RawRecv) {
+                        "std.net.raw_recv requires RawPtr<u8>"
+                    } else {
+                        "std.net.raw_send requires RawPtr<u8>"
+                    };
+                    return Err(Diagnostic::new(args[1].span().start, msg));
+                }
+                let len = self.expression_with(&args[2], Some(usize_ty))?;
+                self.require(len.ty, usize_ty, args[2].span())?;
+                let result_ty = self.types.result(usize_ty, net_error, token)?;
+                Ok(Expression {
+                    ty: result_ty,
+                    kind: ExpressionKind::Net(op, vec![fd, buf, len]),
+                })
+            }
+            Op::RawAddr4 => {
+                let usize_ty = self.usize_type();
+                let fd = self.expression_with(&args[0], Some(usize_ty))?;
+                self.require(fd.ty, usize_ty, args[0].span())?;
+                let peer = self.expression_with(&args[1], Some(Type::Bool))?;
+                self.require(peer.ty, Type::Bool, args[1].span())?;
+                let addr_ty = self
+                    .types
+                    .tuple(vec![Self::u32_type(), Self::u16_type()], token)?;
+                let result_ty = self.types.result(addr_ty, net_error, token)?;
+                Ok(Expression {
+                    ty: result_ty,
+                    kind: ExpressionKind::Net(op, vec![fd, peer]),
+                })
+            }
+            Op::RawShutdown => {
+                let usize_ty = self.usize_type();
+                let fd = self.expression_with(&args[0], Some(usize_ty))?;
+                self.require(fd.ty, usize_ty, args[0].span())?;
+                let how = self.expression_with(&args[1], Some(Type::I32))?;
+                self.require(how.ty, Type::I32, args[1].span())?;
+                let result_ty = self.types.result(Type::Void, net_error, token)?;
+                Ok(Expression {
+                    ty: result_ty,
+                    kind: ExpressionKind::Net(op, vec![fd, how]),
+                })
+            }
+            Op::RawClose => {
+                let usize_ty = self.usize_type();
+                let fd = self.expression_with(&args[0], Some(usize_ty))?;
+                self.require(fd.ty, usize_ty, args[0].span())?;
+                Ok(Expression {
+                    ty: Type::Void,
+                    kind: ExpressionKind::Net(op, vec![fd]),
                 })
             }
             Op::StreamSetNonblocking
