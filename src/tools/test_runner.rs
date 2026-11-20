@@ -92,7 +92,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
     };
     let package = config::Manifest::load(&manifest)?;
     let _ = package.profile(&profile)?;
-    let directory = manifest.parent().unwrap();
+    let directory = manifest.parent().unwrap_or(Path::new("."));
     let mut tests = Vec::new();
     for (name, selected) in &package.targets {
         if !selected.is_integration_test(name) {
@@ -426,7 +426,7 @@ fn discover_units(
     let mut cases = Vec::new();
     let mut names = BTreeMap::new();
     while let Some(directory) = pending.pop() {
-        let relative = directory.strip_prefix(source_root).unwrap();
+        let relative = directory.strip_prefix(source_root).unwrap_or(&directory);
         let module = relative.to_string_lossy().replace('\\', "/");
         if excluded
             .iter()
@@ -457,7 +457,10 @@ fn discover_units(
             if path.extension().is_none_or(|extension| extension != "zeo") {
                 continue;
             }
-            let stem = path.file_stem().unwrap().to_string_lossy();
+            let stem = path
+                .file_stem()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy();
             if let Some(pair) = stem.strip_suffix("_test") {
                 let expected = format!("{pair}.zeo");
                 if pair.ends_with("_test") || !filenames.contains(std::ffi::OsStr::new(&expected)) {
@@ -475,7 +478,10 @@ fn discover_units(
             if let Some(error) = errors.into_iter().next() {
                 return Err(diagnostics::Failure::source(error, &path, &source));
             }
-            let filename = path.file_name().unwrap().to_string_lossy();
+            let filename = path
+                .file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy();
             let module_name = module.replace('/', ".");
             for test in unit.tests {
                 let label = if module.is_empty() {

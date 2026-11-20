@@ -190,8 +190,9 @@ impl Label {
             base += raw.len() + 1;
         }
         // Bound output for a long unterminated comment without losing its range.
-        if snippet.len() > 4 {
-            let last = snippet.pop().unwrap();
+        if snippet.len() > 4
+            && let Some(last) = snippet.pop()
+        {
             snippet.truncate(3);
             snippet.push(last);
         }
@@ -294,8 +295,10 @@ impl Failure {
             let note = format!(
                 "Stopped after {LIMIT} errors; fix these before checking the remaining declarations."
             );
-            if !self.diagnostics.last().unwrap().notes.contains(&note) {
-                self.diagnostics.last_mut().unwrap().notes.push(note);
+            if let Some(last) = self.diagnostics.last_mut()
+                && !last.notes.contains(&note)
+            {
+                last.notes.push(note);
             }
         }
     }
@@ -339,7 +342,11 @@ fn position(source: &str, offset: usize) -> (usize, usize) {
     let before = &source[..offset];
     (
         before.bytes().filter(|b| *b == b'\n').count() + 1,
-        before.rsplit('\n').next().unwrap().chars().count() + 1,
+        before
+            .rsplit('\n')
+            .next()
+            .map_or(0, |line| line.chars().count())
+            + 1,
     )
 }
 fn infer_end(source: &str, start: usize) -> usize {

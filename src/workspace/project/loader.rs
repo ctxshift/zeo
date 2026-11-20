@@ -318,7 +318,13 @@ impl Project {
             if let Some((node, payload)) = published {
                 let relative = path
                     .strip_prefix(&node.directory)
-                    .unwrap()
+                    .map_err(|_| {
+                        format!(
+                            "{}: source outside package directory {}",
+                            path.display(),
+                            node.directory.display()
+                        )
+                    })?
                     .to_str()
                     .ok_or("source path must be UTF-8")?
                     .replace('\\', "/");
@@ -349,8 +355,13 @@ impl Project {
                     .and_then(|graph| graph.packages[package].manifest.cpp.as_ref())
                     .map_or(&[][..], |cpp| cpp.include_dirs.as_slice());
                 for import in &unit.cpp_imports {
-                    let header =
-                        String::from_utf8(syntax::decode_string(&import.header).unwrap()).unwrap();
+                    let header = match syntax::decode_utf8_string(&import.header, "C++ header") {
+                        Ok(header) => header,
+                        Err(error) => {
+                            failures.append(Failure::source(error.code("E0205"), &path, &text));
+                            continue;
+                        }
+                    };
                     if let Err(error) = crate::cpp_import::resolve_header(
                         package_root,
                         &path,
@@ -370,8 +381,13 @@ impl Project {
                     .and_then(|graph| graph.packages[package].manifest.c.as_ref())
                     .map_or(&[][..], |c| c.include_dirs.as_slice());
                 for import in &unit.c_imports {
-                    let header =
-                        String::from_utf8(syntax::decode_string(&import.header).unwrap()).unwrap();
+                    let header = match syntax::decode_utf8_string(&import.header, "C header") {
+                        Ok(header) => header,
+                        Err(error) => {
+                            failures.append(Failure::source(error.code("E0205"), &path, &text));
+                            continue;
+                        }
+                    };
                     if let Err(error) = crate::c_import::resolve_header(
                         package_root,
                         &path,

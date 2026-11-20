@@ -166,7 +166,11 @@ fn check_named_tests(project: &project::Project) -> Result<(), diagnostics::Fail
                     .map_or("", |(package, _)| package)
         })
         .flat_map(|source| {
-            let filename = source.path.file_name().unwrap().to_string_lossy();
+            let filename = source
+                .path
+                .file_name()
+                .unwrap_or(source.path.as_os_str())
+                .to_string_lossy();
             source
                 .unit
                 .tests

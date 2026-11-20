@@ -52,7 +52,11 @@ impl Checker<'_> {
                         SymbolKind::Enumeration,
                     );
                 }
-                index.lock().unwrap().completions.extend(items);
+                index
+                    .lock()
+                    .expect("symbol index lock poisoned")
+                    .completions
+                    .extend(items);
                 return;
             }
             let components = prefix.split('.').count();
@@ -98,14 +102,18 @@ impl Checker<'_> {
                 {
                     add(method.name.clone(), "method".into(), SymbolKind::Function);
                 }
-                index.lock().unwrap().completions.extend(items);
+                index
+                    .lock()
+                    .expect("symbol index lock poisoned")
+                    .completions
+                    .extend(items);
                 return;
             }
             // A local receiver shadows a namespace even if its type is incomplete.
             if self
                 .scopes
                 .iter()
-                .any(|scope| scope.contains_key(prefix.split('.').next().unwrap()))
+                .any(|scope| scope.contains_key(prefix.split('.').next().unwrap_or(prefix)))
             {
                 return;
             }
@@ -193,7 +201,9 @@ impl Checker<'_> {
                 }
             }
         }
-        for (owner, name, visibility) in &index.lock().unwrap().templates {
+        for (owner, name, visibility) in
+            &index.lock().expect("symbol index lock poisoned").templates
+        {
             let qualified = prefix.map_or_else(
                 || name.text.clone(),
                 |prefix| format!("{prefix}.{}", name.text),
@@ -257,6 +267,10 @@ impl Checker<'_> {
                 }
             }
         }
-        index.lock().unwrap().completions.extend(items);
+        index
+            .lock()
+            .expect("symbol index lock poisoned")
+            .completions
+            .extend(items);
     }
 }

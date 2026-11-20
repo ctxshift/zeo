@@ -212,7 +212,7 @@ fn download(asset: Asset, destination: &Path) -> Result<(), String> {
     let mut output = File::create(destination).map_err(|e| e.to_string())?;
     let mut hash = Sha256::new();
     let mut count = 0u64;
-    let mut buffer = [0u8; 64 * 1024];
+    let mut buffer = vec![0u8; 64 * 1024];
     loop {
         let size = input.read(&mut buffer).map_err(|e| e.to_string())?;
         if size == 0 {

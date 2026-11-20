@@ -158,7 +158,7 @@ impl Workspace {
         if let Some(manifest) = options["manifest"].as_str() {
             let base = root
                 .map(PathBuf::as_path)
-                .unwrap_or_else(|| path.parent().unwrap());
+                .unwrap_or_else(|| path.parent().unwrap_or(Path::new(".")));
             return (base.join(manifest), options);
         }
         for ancestor in path.ancestors().skip(1) {
@@ -263,6 +263,7 @@ impl Workspace {
             {
                 continue;
             }
+            let input_dir = input.parent().unwrap_or(Path::new("."));
             let selection = options["target"]
                 .as_str()
                 .filter(|name| !name.is_empty())
@@ -274,9 +275,7 @@ impl Workspace {
                                 &input,
                                 &buffer.path,
                                 &overlays,
-                                options["packageCache"]
-                                    .as_str()
-                                    .map(|p| input.parent().unwrap().join(p)),
+                                options["packageCache"].as_str().map(|p| input_dir.join(p)),
                             )
                         })
                         .flatten()
@@ -305,7 +304,7 @@ impl Workspace {
             if let Some(inputs) = options["comptimeInputs"].as_object() {
                 for (name, file) in inputs {
                     if let Some(file) = file.as_str() {
-                        let path = input.parent().unwrap().join(file);
+                        let path = input_dir.join(file);
                         if let Some(parent) = path.parent() {
                             input_directories.insert(parent.to_owned());
                         }
@@ -329,9 +328,7 @@ impl Workspace {
                     Some(ManifestSelection::Module(name)) => Some(name.clone()),
                     _ => None,
                 },
-                package_cache: options["packageCache"]
-                    .as_str()
-                    .map(|p| input.parent().unwrap().join(p)),
+                package_cache: options["packageCache"].as_str().map(|p| input_dir.join(p)),
             };
             let snapshot = session.capture(&input, &overlays);
             let mut analysis = if let Some((path, offset)) = completion {

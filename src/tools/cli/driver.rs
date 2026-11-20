@@ -66,17 +66,19 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
     if args.first().is_some_and(|arg| arg == "env") {
         return toolchain_env::run(&args[1..]).map_err(Into::into);
     }
-    if args
+    if let Some(command) = args
         .first()
-        .is_some_and(|arg| arg == "setup" || arg == "doctor")
+        .and_then(|arg| arg.to_str())
+        .filter(|arg| matches!(*arg, "setup" | "doctor"))
     {
-        return wasm_toolchain::run(args[0].to_str().unwrap(), &args[1..]).map_err(Into::into);
+        return wasm_toolchain::run(command, &args[1..]).map_err(Into::into);
     }
-    if args
+    if let Some(command) = args
         .first()
-        .is_some_and(|arg| arg == "check" || arg == "lint")
+        .and_then(|arg| arg.to_str())
+        .filter(|arg| matches!(*arg, "check" | "lint"))
     {
-        return source_tools::run(args[0].to_str().unwrap(), &args[1..], json_diagnostics());
+        return source_tools::run(command, &args[1..], json_diagnostics());
     }
     if args.first().is_some_and(|arg| arg == "lock") {
         if args.len() != 2 && !(args.len() == 4 && args[2] == "--package-cache") {
@@ -143,7 +145,8 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
         args
     };
     if args.len() < 4 || args[2] != "-o" || (args[0] != "build" && args[0] != "emit-c") {
-        return Err(format!("usage: {}", command_help(args[0].to_str().unwrap())).into());
+        let command = args.first().and_then(|arg| arg.to_str()).unwrap_or("build");
+        return Err(format!("usage: {}", command_help(command)).into());
     }
     let source_path = Path::new(&args[1]);
     let output = Path::new(&args[3]);
@@ -173,19 +176,17 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
     let mut comptime = comptime::config::Settings::default();
     let mut index = 4;
     while index < args.len() {
-        if matches!(
-            args[index].to_str(),
-            Some(
-                "--target-pointer-bits"
-                    | "--target-atomics"
-                    | "--comptime-steps"
-                    | "--comptime-memory"
-                    | "--comptime-ms"
-                    | "--comptime-input"
-            )
-        ) && index + 1 < args.len()
+        if let Some(
+            flag @ ("--target-pointer-bits"
+            | "--target-atomics"
+            | "--comptime-steps"
+            | "--comptime-memory"
+            | "--comptime-ms"
+            | "--comptime-input"),
+        ) = args[index].to_str()
+            && index + 1 < args.len()
         {
-            comptime.option(args[index].to_str().unwrap(), &args[index + 1])?;
+            comptime.option(flag, &args[index + 1])?;
             index += 1;
         } else if args[index] == "--kind" && index + 1 < args.len() {
             index += 1;

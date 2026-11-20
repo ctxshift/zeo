@@ -284,7 +284,10 @@ impl Graph {
         require_lock: bool,
     ) -> Result<Self, String> {
         let manifest = manifest.canonicalize().map_err(|e| e.to_string())?;
-        let workspace = manifest.parent().unwrap().to_owned();
+        let workspace = manifest
+            .parent()
+            .ok_or_else(|| format!("{}: missing workspace directory", manifest.display()))?
+            .to_owned();
         let lock_path = workspace.join("package.lock");
         let saved = if (!update || require_lock) && lock_path.exists() {
             let text = std::fs::read_to_string(&lock_path).map_err(|e| e.to_string())?;
@@ -366,7 +369,11 @@ impl Resolver<'_> {
         manifest_path: &Path,
         published: Option<(&str, &str, &str)>,
     ) -> Result<String, String> {
-        let directory = manifest_path.parent().unwrap().canonicalize().map_err(|e| format!("{}: missing locked package source ({e}); populate the package cache explicitly", manifest_path.display()))?;
+        let directory = manifest_path
+            .parent()
+            .ok_or_else(|| format!("{}: missing package directory", manifest_path.display()))?
+            .canonicalize()
+            .map_err(|e| format!("{}: missing locked package source ({e}); populate the package cache explicitly", manifest_path.display()))?;
         if !manifest_path.is_file() {
             return Err(format!(
                 "{}: missing locked package manifest; populate the package cache explicitly",

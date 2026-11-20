@@ -19,8 +19,8 @@ impl Project {
             .map(|graph| graph.packages[package].directory.as_path())
             .unwrap_or(root);
         let settings = graph.and_then(|graph| graph.packages[package].manifest.c.as_ref());
-        let header_name =
-            String::from_utf8(syntax::decode_string(&import.header).unwrap()).unwrap();
+        let header_name = syntax::decode_utf8_string(&import.header, "C header")
+            .map_err(|error| source.diagnostic(error.code("E0205")))?;
         let header = crate::c_import::resolve_header(
             package_root,
             &source.path,
@@ -162,8 +162,8 @@ impl Project {
         let package_root = graph
             .map(|graph| graph.packages[package].directory.as_path())
             .unwrap_or(root);
-        let header_name =
-            String::from_utf8(syntax::decode_string(&import.header).unwrap()).unwrap();
+        let header_name = syntax::decode_utf8_string(&import.header, "C++ header")
+            .map_err(|error| source.diagnostic(error.code("E0205")))?;
         let header = crate::cpp_import::resolve_header(
             package_root,
             &source.path,

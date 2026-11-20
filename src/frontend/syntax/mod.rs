@@ -8,6 +8,13 @@ pub(crate) use lexer::{decode_byte_character, decode_string, is_identifier, lex}
 
 use parser::Parser;
 
+pub(crate) fn decode_utf8_string(token: &Token, label: &str) -> Result<String> {
+    let bytes = decode_string(token)?;
+    String::from_utf8(bytes).map_err(|_| {
+        Diagnostic::new(token.offset, format!("{label} must be valid UTF-8")).end(token.end)
+    })
+}
+
 pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
     let tokens = match lex(source) {
         Ok(tokens) => tokens,
@@ -54,7 +61,12 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                     parser.name()?
                 } else {
                     Token {
-                        text: path.text.rsplit('.').next().unwrap().into(),
+                        text: path
+                            .text
+                            .rsplit('.')
+                            .next()
+                            .unwrap_or(path.text.as_str())
+                            .into(),
                         offset: parser.tokens[parser.index - 1].offset,
                         end: path.end,
                     }
@@ -69,8 +81,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                 if !label.text.starts_with('"') {
                     return Err(Diagnostic::new(label.offset, "test requires a quoted name"));
                 }
-                let name = String::from_utf8(decode_string(&label)?)
-                    .map_err(|_| Diagnostic::new(label.offset, "test name must be valid UTF-8"))?;
+                let name = decode_utf8_string(&label, "test name")?;
                 if name.is_empty() {
                     return Err(Diagnostic::new(label.offset, "test name must not be empty"));
                 }
@@ -644,4 +655,40 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
         },
         errors,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_utf8_string_reports_diagnostics_without_panicking() {
+        let invalid_text = Token {
+            offset: 4,
+            end: 10,
+            text: "\"\\xFF\"".to_owned(),
+        };
+        let error =
+            decode_utf8_string(&invalid_text, "C header").expect_err("invalid UTF-8 must fail");
+        assert_eq!(error.offset, 4);
+        assert!(
+            error.message.contains("text literal is not valid UTF-8"),
+            "unexpected diagnostic: {}",
+            error.message
+        );
+
+        let invalid_bytes = Token {
+            offset: 4,
+            end: 11,
+            text: "b\"\\xFF\"".to_owned(),
+        };
+        let error =
+            decode_utf8_string(&invalid_bytes, "C header").expect_err("non-UTF-8 bytes must fail");
+        assert_eq!(error.offset, 4);
+        assert!(
+            error.message.contains("C header must be valid UTF-8"),
+            "unexpected diagnostic: {}",
+            error.message
+        );
+    }
 }

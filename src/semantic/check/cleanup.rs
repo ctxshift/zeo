@@ -24,12 +24,13 @@ impl<'a> Checker<'a> {
             .scopes
             .iter()
             .flat_map(|scope| scope.values())
-            .find(|binding| {
+            .filter(|binding| {
                 binding.id < frame.locals
                     && self
                         .flow
                         .has_new_move(&frame.entry, binding.id, binding.ty, self.types)
             })
+            .min_by_key(|binding| binding.offset)
         {
             return Err(Diagnostic::new(
                 binding.offset,
@@ -57,12 +58,13 @@ impl<'a> Checker<'a> {
             .scopes
             .iter()
             .flat_map(|scope| scope.values())
-            .find(|binding| {
+            .filter(|binding| {
                 binding.id < frame.locals
                     && self
                         .flow
                         .has_new_owner(&frame.entry, binding.id, binding.ty, self.types)
             })
+            .min_by_key(|binding| binding.offset)
         {
             return Err(Diagnostic::new(
                 binding.offset,

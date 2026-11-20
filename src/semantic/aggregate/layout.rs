@@ -276,7 +276,7 @@ impl Types {
             if let Some(index) = &project.symbols
                 && project.sources[file].text.get(name.offset..name.end) == Some(name.text.as_str())
             {
-                index.lock().unwrap().define(
+                index.lock().expect("symbol index lock poisoned").define(
                     project,
                     file,
                     name,

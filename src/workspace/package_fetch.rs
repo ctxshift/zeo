@@ -41,7 +41,7 @@ fn fetch_dependencies(
         return Ok(());
     }
     let manifest = Manifest::load(&manifest_path)?;
-    let directory = manifest_path.parent().unwrap();
+    let directory = manifest_path.parent().unwrap_or(Path::new("."));
     for dependency in manifest.dependencies.values() {
         let child = if let Some(path) = &dependency.path {
             directory.join(path).join("package.toml")
@@ -175,7 +175,9 @@ fn download_private(repo: &str, name: &str, version: &str) -> Result<Vec<u8>, St
 }
 
 fn install(archive: &[u8], destination: &Path, name: &str, version: &str) -> Result<(), String> {
-    let parent = destination.parent().unwrap();
+    let parent = destination
+        .parent()
+        .ok_or_else(|| format!("{}: missing parent directory", destination.display()))?;
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let staging = parent.join(format!(
         ".fetch-{}-{}",

@@ -222,8 +222,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
     let mut index = 1;
     while index < args.len() {
         match args[index].to_str() {
-            Some("--target" | "--world") => {
-                let flag = args[index].to_str().unwrap();
+            Some(flag @ ("--target" | "--world")) => {
                 index += 1;
                 let value = args.get(index).and_then(|value| value.to_str()).ok_or(format!("{flag} needs a UTF-8 value"))?;
                 if flag == "--target" { target = Some(value.to_owned()); } else { world = Some(value.to_owned()); }

@@ -395,7 +395,7 @@ fn run_mode(args: &[OsString], serve: bool) -> Result<(), diagnostics::Failure> 
             config::Platform::Host
         },
     );
-    let build_directory = executable.parent().unwrap();
+    let build_directory = executable.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(build_directory)
         .map_err(|error| format!("{}: {error}", build_directory.display()))?;
     let compiler = std::env::current_exe().map_err(|error| error.to_string())?;

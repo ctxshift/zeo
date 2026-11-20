@@ -181,7 +181,10 @@ impl Cache {
     }
     pub fn report(&self, message: impl AsRef<str>) {
         if self.explain {
-            self.summary.lock().unwrap().record(message.as_ref());
+            self.summary
+                .lock()
+                .expect("build summary lock poisoned")
+                .record(message.as_ref());
             if self.explain_stdout {
                 println!("{}", message.as_ref());
             } else {
@@ -194,7 +197,7 @@ impl Cache {
         if !self.explain {
             return;
         }
-        let summary = self.summary.lock().unwrap();
+        let summary = self.summary.lock().expect("build summary lock poisoned");
         let link = match summary.link {
             Some("linked") if summary.cold_link => "linked (cold cache)".to_owned(),
             Some("linked") => {
@@ -234,7 +237,7 @@ impl Cache {
 
     pub fn reset_summary(&self) {
         if self.explain {
-            *self.summary.lock().unwrap() = BuildSummary::default();
+            *self.summary.lock().expect("build summary lock poisoned") = BuildSummary::default();
         }
     }
 

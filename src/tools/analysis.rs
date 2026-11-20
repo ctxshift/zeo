@@ -121,7 +121,7 @@ impl SourceProvider for Capture<'_> {
                 path.parent() == Some(directory_key.as_path())
                     && path.extension().is_some_and(|e| e == "zeo")
             })
-            .map(|path| directory.join(path.file_name().unwrap()))
+            .filter_map(|path| path.file_name().map(|name| directory.join(name)))
             .collect();
         let mut paths = match Disk.files(directory) {
             Ok(paths) => paths,
@@ -308,7 +308,7 @@ impl Snapshot {
         let mut program = None;
         let mut writable = std::collections::BTreeSet::new();
         let index = std::sync::Arc::new(std::sync::Mutex::new(symbols::Index::default()));
-        index.lock().unwrap().completion = completion;
+        index.lock().expect("symbol index lock poisoned").completion = completion;
         if let Some(mut project) = self.project {
             writable.extend(
                 project
@@ -319,7 +319,7 @@ impl Snapshot {
             );
             project.symbols = Some(index.clone());
             for (file, source) in project.sources.iter().enumerate() {
-                let mut index = index.lock().unwrap();
+                let mut index = index.lock().expect("symbol index lock poisoned");
                 for function in &source.unit.functions {
                     if !function.generics.is_empty() {
                         index
@@ -618,7 +618,7 @@ impl Snapshot {
                 }
                 for signature in signatures {
                     let token = project.source_token(signature.file, signature.offset);
-                    index.lock().unwrap().define(
+                    index.lock().expect("symbol index lock poisoned").define(
                         &project,
                         signature.file,
                         &token,
@@ -655,7 +655,11 @@ impl Snapshot {
                                 .map_or("", |(package, _)| package)
                     })
                     .flat_map(|source| {
-                        let filename = source.path.file_name().unwrap().to_string_lossy();
+                        let filename = source
+                            .path
+                            .file_name()
+                            .unwrap_or(source.path.as_os_str())
+                            .to_string_lossy();
                         source
                             .unit
                             .tests
@@ -687,7 +691,7 @@ impl Snapshot {
         }
         Analysis {
             writable,
-            index: std::mem::take(&mut *index.lock().unwrap()),
+            index: std::mem::take(&mut *index.lock().expect("symbol index lock poisoned")),
             diagnostics,
             declarations,
             program,

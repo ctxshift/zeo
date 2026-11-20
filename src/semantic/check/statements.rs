@@ -371,7 +371,20 @@ impl<'a> Checker<'a> {
                     let condition_result = self.condition(condition);
                     let condition_accesses = self.pending_loop_accesses.pop().unwrap();
                     let condition = condition_result?;
-                    if let Some(binding) = self.scopes.iter().flat_map(|scope| scope.values()).find(|binding| self.flow.has_new_move(&before_condition, binding.id, binding.ty, self.types)) {
+                    if let Some(binding) = self
+                        .scopes
+                        .iter()
+                        .flat_map(|scope| scope.values())
+                        .filter(|binding| {
+                            self.flow.has_new_move(
+                                &before_condition,
+                                binding.id,
+                                binding.ty,
+                                self.types,
+                            )
+                        })
+                        .min_by_key(|binding| binding.offset)
+                    {
                         return Err(Diagnostic::new(binding.offset, "loop condition cannot consume an outer resource; use a loop body with explicit break"));
                     }
                     let before = self.flow.clone();
