@@ -51,8 +51,9 @@ numbers and design smells):
   wrapping safe loops and control flow (`Z-MINIMAL-UNSAFE`).
 - Handwritten `extern C fn` mismatching C ABI types across TUs under LTO (prefer
   `c import` or exact scalar/`uintptr_t`/`RawPointer` types) (`Z-C-IMPORT-FIRST`).
-- `std.mem.raw_to_callback` with `RawPtr<T>`, references, or undocumented calling
-  conventions (`Z-CALLBACK-CONTRACT`).
+- `Callback<...>` / `std.mem.raw_to_callback` with `RawPtr<T>`, references, or
+  undocumented calling conventions (`Callback<...>` allows C scalars, `RawPointer`, and
+  `repr(transparent)` wrappers around them) (`Z-CALLBACK-CONTRACT`).
 - Unsynchronized or overly broad `static mut` state (`Z-AVOID-STATIC-MUT`), or mutexes
   not unlocked immediately via `defer std.sync.unlock(move guard)` (`Z-THREAD-PERMS`).
 - Thread-affine native handles missing `local resource struct` (`Z-THREAD-PERMS`).
@@ -81,6 +82,10 @@ numbers and design smells):
   `std.mem.size_of` / `align_of` (`Z-REPR-C-OVER-OFFSETS`).
 - Multiple `&mut` out-parameters where a returned `struct` or `Result` is clearer
   (`Z-STRUCT-OVER-OUTPARAMS`).
+- Interchangeable raw scalar IDs/handles where a newtype tuple struct
+  (`repr(transparent) derive(Eq, Ord) struct Port(private u16);`) prevents mix-ups
+  (`Z-INVALID-STATE`), or manual field-by-field comparison helpers where
+  `derive(Eq, Ord)` or `impl Eq` / `impl Ord` applies.
 
 ### Ownership, allocation & performance ergonomics
 
@@ -96,9 +101,10 @@ numbers and design smells):
 - Wildcard `_` arms on package-owned enums masking unhandled cases (`Z-MATCH-EXHAUSTIVE`).
 - Manual counter `while` loops where `for i in 0..len` is clearer (`Z-RANGE-LOOPS`), or
   hand-written slice copy loops instead of `std.mem.copy` (`Z-NO-UNNECESSARY-COPY`).
-- Overlong functions, duplicated platform blocks, or non-standard naming (`get_` prefix,
-  `Helper`/`Util` names, `var` instead of `const`) (`Z-KEEP-FUNCTIONS-SMALL`,
-  `Z-NAMING`).
+- Overlong functions, duplicated platform blocks, verbose `x: x` in record
+  literals/patterns where field shorthand (`Point { x, y }`) fits, or non-standard naming
+  (`get_` prefix, `Helper`/`Util` names, `var` instead of `const`)
+  (`Z-KEEP-FUNCTIONS-SMALL`, `Z-NAMING`).
 
 ### Tests
 

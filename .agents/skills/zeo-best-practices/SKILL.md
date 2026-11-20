@@ -201,9 +201,9 @@ zeo test
   pointee types across TUs causes UB under `/LTCG` or `-flto`.
 - **Isolate dynamic callbacks (`Z-CALLBACK-CONTRACT`).** Keep `std.mem.raw_to_callback`
   in thin platform-adapter helpers documenting the C signature and calling convention.
-  `Callback<Args..., Ret>` accepts C scalars and `RawPointer` (never `RawPtr<T>`), with
-  the last type argument as the return type (`void` for none, single arg `Callback<R>`
-  for 0-arg returning `R`).
+  `Callback<Args..., Ret>` accepts C scalars, `RawPointer`, and `repr(transparent)`
+  single-field wrappers around them (never `RawPtr<T>`), with the last type argument
+  as the return type (`void` for none, single arg `Callback<R>` for 0-arg returning `R`).
 - **Avoid `static mut` (`Z-AVOID-STATIC-MUT`).** Pass state structs cleanly instead of
   mutable globals. When shared concurrent state is needed, use `AtomicI32`, `Mutex<T>`,
   `RwLock<T>`, or `Arc<T>`. If `static mut` is strictly required (such as a single-
@@ -255,10 +255,12 @@ Before finishing `.zeo` changes, confirm:
 Read these digests for full patterns, before/after examples, and Zeo compiler details:
 
 - `references/types-and-errors.md`: replacing magic numbers (`crypto_alg_want`), `enum`
-  modeling, `std.num.exact`, sentinels -> `Result`, structs vs out-parameters.
+  modeling, `std.num.exact`, sentinels -> `Result`, structs vs out-parameters, and
+  newtype tuple structs with `derive(Eq, Ord)` / `HashMap` wrapper keys.
 - `references/ownership-and-memory.md`: `resource struct`, `defer`/`errdefer` rules,
   allocators, `Arena`/`VectorStorage`, `raw_slice`, `std.mem.copy`, and `Text`/`CString`.
-- `references/ffi-and-targets.md`: `c import` vs `extern C fn`, `repr(C)`, `Callback`,
-  `dlopen`/`leak`, `comptime if` WASM target rules, and `std.sync` concurrency.
+- `references/ffi-and-targets.md`: `c import` vs `extern C fn`, `repr(C)` /
+  `repr(transparent)`, `Callback`, `dlopen`/`leak`, `comptime if` WASM rules, and
+  `std.sync` concurrency.
 - `references/style-and-testing.md`: formatting conventions, visibility, `for` loops,
   and test organization with `try std.testing.expect`.

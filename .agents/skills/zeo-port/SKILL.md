@@ -48,6 +48,7 @@ Follow `zeo-best-practices` rules while mapping constructs from the source langu
 | `NULL` / `-1` / `-2` / `errno` return conventions | `Option<T>` and `Result<T, ErrorEnum>` + `try` (`Z-OPTION-RESULT-OVER-SENTINEL`) |
 | `foo(int in, size_t *out_a, uint32_t *out_b)` | Return a named `struct` or `Result<Struct, Err>` (`Z-STRUCT-OVER-OUTPARAMS`) |
 | `const uint8_t *ptr, size_t len` (read-only) | Pass `Slice`; cross C synchronously via `unsafe { std.mem.raw_slice(s) }` |
+| Distinct scalar `typedef` handles/IDs (`typedef uint16_t port_t;`) | `repr(transparent) derive(Eq, Ord) struct Port(private u16);` (zero-cost C ABI `typedef`, direct `HashMap` key) |
 | NUL-terminated `const char *` argument | `std.text.validate` -> `std.text.c_string(&mut alloc, txt)` + `c_ptr(&owner)` |
 | Manual byte offsets into scratch buffers | `repr(C) struct` + `std.mem.size_of` / `align_of` (`Z-REPR-C-OVER-OFFSETS`) |
 | `(ULONG)len` guarded by `len <= 4294967295` | `std.num.exact(u32, len)` (`Z-EXACT-OVER-TRUNCATE`) |
@@ -65,6 +66,8 @@ Follow `zeo-best-practices` rules while mapping constructs from the source langu
 | `String` / `&str` | `OwnedString` (`std.text.copy`) and borrowed `Text` (`std.text.validate`) |
 | `#[cfg(...)]` | `comptime if std.comptime.*()` (keep host types out of WASM-reachable signatures) |
 | Traits / methods | `interface` + `impl Interface for Type` or inherent `impl Type` methods |
+| Newtype tuple structs & `#[repr(transparent)]` (`struct Port(u16);`) | `repr(transparent) struct Port(private u16);` (nominal N-field tuple structs; single-field non-resource wrappers work directly as `HashMap<K, V>` keys) |
+| `#[derive(PartialEq, Eq, PartialOrd, Ord)]` / `Ordering` | `derive(Eq, Ord)` or manual `impl Eq` / `impl Ord` returning `Order` (`Order.Less`, `Order.Equal`, `Order.Greater`) |
 | `Arc<Mutex<T>>` | `std.sync.arc` / `std.sync.mutex` with explicit `unlock`, `destroy`, `arc_drop` |
 
 ### From Zig

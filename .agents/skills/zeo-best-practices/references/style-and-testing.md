@@ -13,7 +13,10 @@ aligned with `docs/formatting-style.md` and `docs/testing.md`.
 - Trailing commas: add them when parameter, argument, tuple, record, or list items wrap
   one item per line; omit them when items sit cleanly on one line.
 - Keep indexing (`arr[i]`) and fixed array types (`[u8; 256]`) inline.
-- Record *declarations* put one field per line; small record *values* stay on one line.
+- Record *declarations* put one field per line; small record *values* stay on one line,
+  using field shorthand (`Point { x, y }`) in literals and patterns when names match.
+- Keep tuple structs compact (`struct Port(u16);`) and place `repr(...)` / `derive(...)`
+  attributes inline on the `struct`/`enum` declaration header.
 - Put `{` on the declaration/control-flow header line and `} else {` on one line. A
   `match` arm with one short statement or expression stays on one line (`=> { ... }` or
   `=> expr,`).
