@@ -55,6 +55,8 @@ pub struct Program {
     pub types: crate::aggregate::Types,
     pub functions: Vec<Function>,
     pub main: Option<usize>,
+    #[serde(default)]
+    pub test_cases: Vec<usize>,
     #[serde(skip)]
     pub dispatch_bindings: HashMap<(usize, usize), DispatchBinding>,
 }

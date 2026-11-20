@@ -69,6 +69,7 @@ pub struct Project {
     pub kind: crate::config::ArtifactKind,
     pub entry: String,
     pub test_entry: Option<String>,
+    pub test_harness: Vec<String>,
     pub sources: Vec<Source>,
     pub modules: BTreeMap<String, Vec<usize>>,
     pub cpp_bindings: Vec<crate::cpp_import::Binding>,
@@ -87,7 +88,7 @@ impl Source {
 }
 
 impl Project {
-    pub(crate) fn select_test(&mut self, name: &str) -> Result<(), Failure> {
+    fn resolve_test(&self, name: &str) -> Result<(usize, syntax::Function), Failure> {
         let qualified = name.split_once("::").filter(|(filename, _)| {
             std::path::Path::new(filename)
                 .extension()
@@ -124,7 +125,7 @@ impl Project {
                             test.name == name
                         }
                     })
-                    .map(move |test| (file, test.clone()))
+                    .map(move |test| (file, test.function.clone()))
             })
             .collect();
         if matches.len() != 1 {
@@ -134,8 +135,12 @@ impl Project {
             )
             .into());
         }
-        let (file, test) = &matches[0];
-        self.entry = self.sources[*file].module.clone();
+        Ok(matches.into_iter().next().unwrap())
+    }
+
+    pub(crate) fn select_test(&mut self, name: &str) -> Result<(), Failure> {
+        let (file, function) = self.resolve_test(name)?;
+        self.entry = self.sources[file].module.clone();
         for source in &mut self.sources {
             if source.module == self.entry {
                 source
@@ -144,11 +149,42 @@ impl Project {
                     .retain(|function| function.name.text != "main");
             }
         }
-        self.sources[*file]
-            .unit
-            .functions
-            .push(test.function.clone());
+        self.sources[file].unit.functions.push(function);
+        self.test_harness.clear();
         self.test_entry = Some(name.into());
+        Ok(())
+    }
+
+    pub(crate) fn select_test_harness(&mut self, names: &[String]) -> Result<(), Failure> {
+        if names.is_empty() {
+            return Err("expected at least one named test for --test-harness".into());
+        }
+        let resolved: Vec<_> = names
+            .iter()
+            .map(|name| self.resolve_test(name))
+            .collect::<Result<_, _>>()?;
+        let entry = self.sources[resolved[0].0].module.clone();
+        if resolved
+            .iter()
+            .any(|(file, _)| self.sources[*file].module != entry)
+        {
+            return Err("all --test-harness tests must belong to the same module".into());
+        }
+        self.entry = entry;
+        for source in &mut self.sources {
+            if source.module == self.entry {
+                source
+                    .unit
+                    .functions
+                    .retain(|function| function.name.text != "main");
+            }
+        }
+        for (index, (file, mut function)) in resolved.into_iter().enumerate() {
+            function.name.text = format!("__zeo_test_case_{index}");
+            self.sources[file].unit.functions.push(function);
+        }
+        self.test_entry = None;
+        self.test_harness = names.to_vec();
         Ok(())
     }
 }

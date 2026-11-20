@@ -165,7 +165,8 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
         .unwrap_or(Path::new("."))
         .join(".zeo-packages");
     let mut target = None;
-    let mut test_name = None;
+    let mut test_names = Vec::new();
+    let mut test_harness = false;
     let mut test_module = None;
     let mut kind = None;
     let mut platform = None;
@@ -230,12 +231,14 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
             });
         } else if args[index] == "--test-name" && index + 1 < args.len() {
             index += 1;
-            test_name = Some(
+            test_names.push(
                 args[index]
                     .to_str()
                     .ok_or("test name must be UTF-8")?
                     .to_owned(),
             );
+        } else if args[index] == "--test-harness" {
+            test_harness = true;
         } else if args[index] == "--test-module" && index + 1 < args.len() {
             index += 1;
             test_module = Some(
@@ -275,6 +278,16 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
         comptime.atomic32 = false;
     }
     comptime.validate()?;
+    if !test_harness && test_names.len() > 1 {
+        return Err("multiple --test-name flags require --test-harness".into());
+    }
+    if test_harness && test_names.is_empty() {
+        return Err("--test-harness requires at least one --test-name".into());
+    }
+    let single_test = (!test_harness)
+        .then(|| test_names.first().map(String::as_str))
+        .flatten();
+    let harness_tests: &[String] = if test_harness { &test_names } else { &[] };
     let manifest = if source_path.extension().is_some_and(|e| e == "toml") {
         Some(config::Manifest::load(source_path)?)
     } else {
@@ -325,7 +338,7 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
         }) {
             return Err("output must differ from the package lockfile".into());
         }
-        if test_module.is_some() && (test_name.is_none() || kind.is_some()) {
+        if test_module.is_some() && (test_names.is_empty() || kind.is_some()) {
             return Err("--test-module requires --test-name and cannot combine with --kind".into());
         }
         let selected = if test_module.is_none() || target.is_some() {
@@ -363,7 +376,8 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
             },
             comptime.clone(),
             selected.map_or(config::ArtifactKind::Executable, |selected| selected.kind),
-            test_name.as_deref(),
+            single_test,
+            harness_tests,
         )?);
     } else {
         if test_module.is_some() {
@@ -399,7 +413,8 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
                 project::Input::Source(source_path),
                 comptime.clone(),
                 resolved_kind,
-                test_name.as_deref(),
+                single_test,
+                harness_tests,
             )?);
         } else {
             let mut project = project::Project::load(source_path)?;
@@ -409,7 +424,13 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
         }
     }
     drop(load_phase);
-    if let Some(name) = &test_name {
+    if test_harness {
+        if let Some(prepared) = &mut prepared {
+            prepared.select_test_harness(&test_names)?;
+        } else if let Some(project) = &mut plain_project {
+            project.select_test_harness(&test_names)?;
+        }
+    } else if let Some(name) = single_test {
         if let Some(prepared) = &mut prepared {
             prepared.select_test(name)?;
         } else if let Some(project) = &mut plain_project {

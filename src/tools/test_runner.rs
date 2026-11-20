@@ -14,11 +14,146 @@ struct TestCase {
     column: usize,
 }
 
+struct TestBatch {
+    target: String,
+    module: Option<String>,
+    indices: Vec<usize>,
+}
+
+struct RunSpec {
+    orig_idx: usize,
+    executable: PathBuf,
+    component: bool,
+    harness_index: Option<usize>,
+}
+
+enum TestOutcome {
+    Passed,
+    Failed {
+        reason: String,
+        output: std::process::Output,
+    },
+}
+
+struct BuildContext<'a> {
+    compiler: &'a Path,
+    manifest: &'a Path,
+    output_directory: &'a Path,
+    profile: &'a str,
+    locked: bool,
+    package_cache: Option<&'a Path>,
+}
+
+fn append_common_build_args(
+    build: &mut Command,
+    ctx: &BuildContext<'_>,
+    executable: &Path,
+    target: &str,
+    module: Option<&str>,
+) {
+    build
+        .arg("build")
+        .arg(ctx.manifest)
+        .arg("-o")
+        .arg(executable);
+    if let Some(module) = module {
+        build.arg("--test-module").arg(module);
+        if !target.is_empty() {
+            build.arg("--target").arg(target);
+        }
+    } else {
+        build.arg("--target").arg(target);
+    }
+    build.arg("--profile").arg(ctx.profile);
+    if ctx.locked {
+        build.arg("--locked");
+    }
+    if let Some(cache) = ctx.package_cache {
+        build.arg("--package-cache").arg(cache);
+    }
+}
+
+fn artifact_extension(component: bool) -> &'static str {
+    if component {
+        ".wasm"
+    } else if cfg!(windows) {
+        ".exe"
+    } else {
+        ""
+    }
+}
+
+fn build_single(
+    ctx: &BuildContext<'_>,
+    case: &TestCase,
+    orig_idx: usize,
+    component: bool,
+    queue: &mut Vec<RunSpec>,
+    outcomes: &mut [Option<TestOutcome>],
+) -> Result<(), diagnostics::Failure> {
+    let executable = ctx.output_directory.join(format!(
+        "{}{}",
+        project::symbol(&case.label),
+        artifact_extension(component)
+    ));
+    let mut build = Command::new(ctx.compiler);
+    append_common_build_args(
+        &mut build,
+        ctx,
+        &executable,
+        &case.target,
+        case.module.as_deref(),
+    );
+    if let Some(name) = &case.test_name {
+        build.arg("--test-name").arg(name);
+    }
+    let result = build
+        .output()
+        .map_err(|error| format!("launch test build: {error}"))?;
+    if result.status.success() {
+        queue.push(RunSpec {
+            orig_idx,
+            executable,
+            component,
+            harness_index: None,
+        });
+    } else {
+        outcomes[orig_idx] = Some(TestOutcome::Failed {
+            reason: "compilation failed".to_owned(),
+            output: result,
+        });
+    }
+    Ok(())
+}
+
+fn classify_failure(case: &TestCase, result: &std::process::Output) -> String {
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    if stderr.contains("Zeo test assertion failed at ") {
+        "assertion failed".to_owned()
+    } else if stderr.contains("Zeo test failure at ") || stderr.contains("Zeo test error code: ") {
+        "propagated Result error".to_owned()
+    } else {
+        format!(
+            "{} {}",
+            if case.test_name.is_some() {
+                "runtime trap; exit"
+            } else {
+                "runtime exited"
+            },
+            result
+                .status
+                .code()
+                .map_or_else(|| "without an exit code".into(), |code| code.to_string())
+        )
+    }
+}
+
 pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
     let mut manifest = None;
     let mut target = None;
     let mut filter = None;
     let mut list = false;
+    let mut jobs: Option<usize> = None;
     let mut profile = "debug".to_owned();
     let mut locked = false;
     let mut package_cache = None;
@@ -44,6 +179,17 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
             );
         } else if args[index] == "--list" {
             list = true;
+        } else if (args[index] == "--jobs" || args[index] == "-j") && index + 1 < args.len() {
+            index += 1;
+            let raw = args[index]
+                .to_str()
+                .ok_or("--jobs expects a positive integer")?;
+            let parsed = raw
+                .parse::<usize>()
+                .ok()
+                .filter(|&value| value > 0)
+                .ok_or("--jobs expects a positive integer")?;
+            jobs = Some(parsed);
         } else if args[index] == "--profile" && index + 1 < args.len() {
             index += 1;
             args[index]
@@ -217,85 +363,203 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
     std::fs::create_dir_all(&output_directory)
         .map_err(|error| format!("{}: {error}", output_directory.display()))?;
     let compiler = std::env::current_exe().map_err(|error| error.to_string())?;
-    let mut passed = 0;
-    let mut failed = 0;
-    for case in tests {
-        let component = package
+    let ctx = BuildContext {
+        compiler: &compiler,
+        manifest: &manifest,
+        output_directory: &output_directory,
+        profile: &profile,
+        locked,
+        package_cache: package_cache.as_deref(),
+    };
+    let is_component = |case: &TestCase| {
+        package
             .targets
             .get(&case.target)
-            .is_some_and(|target| target.kind == config::ArtifactKind::Component);
-        let extension = if component {
-            ".wasm"
-        } else if cfg!(windows) {
-            ".exe"
-        } else {
-            ""
-        };
-        let executable =
-            output_directory.join(format!("{}{}", project::symbol(&case.label), extension));
-        let mut build = Command::new(&compiler);
-        build.arg("build").arg(&manifest).arg("-o").arg(&executable);
-        if let Some(module) = &case.module {
-            build.arg("--test-module").arg(module);
-            if !case.target.is_empty() {
-                build.arg("--target").arg(&case.target);
+            .is_some_and(|target| target.kind == config::ArtifactKind::Component)
+    };
+    let mut outcomes: Vec<Option<TestOutcome>> = (0..tests.len()).map(|_| None).collect();
+    let mut queue = Vec::with_capacity(tests.len());
+    let mut batch_map: BTreeMap<(String, Option<String>), usize> = BTreeMap::new();
+    let mut batches: Vec<TestBatch> = Vec::new();
+    let mut standalone = Vec::new();
+    for (orig_idx, case) in tests.iter().enumerate() {
+        let component = is_component(case);
+        if !component && case.test_name.is_some() {
+            let key = (case.target.clone(), case.module.clone());
+            if let Some(&slot) = batch_map.get(&key) {
+                batches[slot].indices.push(orig_idx);
+            } else {
+                let slot = batches.len();
+                batch_map.insert(key, slot);
+                batches.push(TestBatch {
+                    target: case.target.clone(),
+                    module: case.module.clone(),
+                    indices: vec![orig_idx],
+                });
             }
         } else {
-            build.arg("--target").arg(&case.target);
+            standalone.push((orig_idx, component));
         }
-        build.arg("--profile").arg(&profile);
-        if let Some(name) = &case.test_name {
-            build.arg("--test-name").arg(name);
+    }
+    for (orig_idx, component) in standalone {
+        build_single(
+            &ctx,
+            &tests[orig_idx],
+            orig_idx,
+            component,
+            &mut queue,
+            &mut outcomes,
+        )?;
+    }
+    for batch in batches {
+        let TestBatch {
+            target: group_target,
+            module: group_module,
+            indices,
+        } = batch;
+        if indices.len() == 1 {
+            let orig_idx = indices[0];
+            build_single(
+                &ctx,
+                &tests[orig_idx],
+                orig_idx,
+                false,
+                &mut queue,
+                &mut outcomes,
+            )?;
+            continue;
         }
-        if locked {
-            build.arg("--locked");
+        let mut harness_key = format!(
+            "harness\0{group_target}\0{}",
+            group_module.as_deref().unwrap_or("")
+        );
+        for &idx in &indices {
+            harness_key.push('\0');
+            harness_key.push_str(tests[idx].test_name.as_deref().unwrap_or(""));
         }
-        if let Some(cache) = &package_cache {
-            build.arg("--package-cache").arg(cache);
+        let executable = output_directory.join(format!(
+            "{}{}",
+            project::symbol(&harness_key),
+            artifact_extension(false)
+        ));
+        let mut build = Command::new(ctx.compiler);
+        append_common_build_args(
+            &mut build,
+            &ctx,
+            &executable,
+            &group_target,
+            group_module.as_deref(),
+        );
+        build.arg("--test-harness");
+        for &idx in &indices {
+            build
+                .arg("--test-name")
+                .arg(tests[idx].test_name.as_deref().unwrap());
         }
         let result = build
             .output()
             .map_err(|error| format!("launch test build: {error}"))?;
-        if !result.status.success() {
-            failed += 1;
-            report_failure(&case, "compilation failed", &result);
-            continue;
-        }
-        let mut command = if component {
-            run_command::component_command(&executable, &grants)?
-        } else {
-            Command::new(&executable)
-        };
-        let result = command
-            .output()
-            .map_err(|error| format!("launch test '{}': {error}", case.label))?;
         if result.status.success() {
-            passed += 1;
-            println!("PASS {}", case.label);
+            for (slot, &orig_idx) in indices.iter().enumerate() {
+                queue.push(RunSpec {
+                    orig_idx,
+                    executable: executable.clone(),
+                    component: false,
+                    harness_index: Some(slot),
+                });
+            }
         } else {
-            failed += 1;
-            let stderr = String::from_utf8_lossy(&result.stderr);
-            let reason = if stderr.contains("Zeo test assertion failed at ") {
-                "assertion failed".to_owned()
-            } else if stderr.contains("Zeo test failure at ")
-                || stderr.contains("Zeo test error code: ")
-            {
-                "propagated Result error".to_owned()
-            } else {
-                format!(
-                    "{} {}",
-                    if case.test_name.is_some() {
-                        "runtime trap; exit"
-                    } else {
-                        "runtime exited"
-                    },
-                    result
-                        .status
-                        .code()
-                        .map_or_else(|| "without an exit code".into(), |code| code.to_string())
-                )
-            };
-            report_failure(&case, &reason, &result);
+            for orig_idx in indices {
+                build_single(
+                    &ctx,
+                    &tests[orig_idx],
+                    orig_idx,
+                    false,
+                    &mut queue,
+                    &mut outcomes,
+                )?;
+            }
+        }
+    }
+    if !queue.is_empty() {
+        let jobs = jobs.unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map_or(1, std::num::NonZeroUsize::get)
+                .min(8)
+        });
+        let worker_count = jobs.min(queue.len());
+        let next = &std::sync::atomic::AtomicUsize::new(0);
+        let queue_ref = queue.as_slice();
+        let tests_ref = tests.as_slice();
+        let grants_ref = &grants;
+        let parts = std::thread::scope(|scope| {
+            let handles = (0..worker_count)
+                .map(|_| {
+                    scope.spawn(
+                        move || -> Result<Vec<(usize, TestOutcome)>, diagnostics::Failure> {
+                            let mut local = Vec::new();
+                            loop {
+                                let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                let Some(spec) = queue_ref.get(idx) else {
+                                    break;
+                                };
+                                let case = &tests_ref[spec.orig_idx];
+                                let mut command = if spec.component {
+                                    run_command::component_command(&spec.executable, grants_ref)?
+                                } else {
+                                    Command::new(&spec.executable)
+                                };
+                                if let Some(index) = spec.harness_index {
+                                    command.env("ZEO_TEST_INDEX", index.to_string());
+                                }
+                                let result = command.output().map_err(|error| {
+                                    format!("launch test '{}': {error}", case.label)
+                                })?;
+                                let outcome = if result.status.success() {
+                                    TestOutcome::Passed
+                                } else {
+                                    TestOutcome::Failed {
+                                        reason: classify_failure(case, &result),
+                                        output: result,
+                                    }
+                                };
+                                local.push((spec.orig_idx, outcome));
+                            }
+                            Ok(local)
+                        },
+                    )
+                })
+                .collect::<Vec<_>>();
+            let mut results = Vec::with_capacity(worker_count);
+            for handle in handles {
+                let part = handle
+                    .join()
+                    .map_err(|_| diagnostics::Failure::from("test runner worker panicked"))??;
+                results.push(part);
+            }
+            Ok::<_, diagnostics::Failure>(results)
+        })?;
+        for part in parts {
+            for (orig_idx, outcome) in part {
+                outcomes[orig_idx] = Some(outcome);
+            }
+        }
+    }
+    let mut passed = 0;
+    let mut failed = 0;
+    for (orig_idx, case) in tests.iter().enumerate() {
+        match outcomes[orig_idx]
+            .as_ref()
+            .expect("every test has an outcome")
+        {
+            TestOutcome::Passed => {
+                passed += 1;
+                println!("PASS {}", case.label);
+            }
+            TestOutcome::Failed { reason, output } => {
+                failed += 1;
+                report_failure(case, reason, output);
+            }
         }
     }
     println!("{passed} passed; {failed} failed");

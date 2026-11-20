@@ -209,6 +209,7 @@ impl Project {
             kind,
             entry: snapshot.entry.clone(),
             test_entry: None,
+            test_harness: Vec::new(),
             sources,
             modules: snapshot.modules.clone(),
             cpp_bindings: Vec::new(),

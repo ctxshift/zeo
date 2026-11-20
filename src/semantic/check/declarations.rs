@@ -150,14 +150,6 @@ pub(super) fn check_expanded_collect(
             .map(|s| (s.parameters.clone(), s.result))
             .collect::<Vec<_>>(),
     )?;
-    let entries: Vec<_> = declarations
-        .iter()
-        .enumerate()
-        .filter(|(_, (file, function))| {
-            project.sources[*file].module == project.entry && function.name.text == "main"
-        })
-        .map(|(id, _)| id)
-        .collect();
     let executable = project.kind == crate::config::ArtifactKind::Executable
         || (project.kind == crate::config::ArtifactKind::Component
             && project
@@ -166,36 +158,84 @@ pub(super) fn check_expanded_collect(
                 .as_deref()
                 .and_then(crate::config::command_world_version)
                 .is_some());
-    if validate_artifact && executable && entries.len() != 1 {
-        return Err(project.sources[0].diagnostic(Diagnostic::new(
-            0,
-            if entries.is_empty() {
-                "missing entry point: fn main() -> i32"
-            } else {
-                "ambiguous entry point: fn main() -> i32"
-            },
-        )));
-    }
-    let main = if validate_artifact && executable {
-        Some(entries[0])
+    let (main, test_cases) = if project.test_harness.is_empty() {
+        let entries: Vec<_> = declarations
+            .iter()
+            .enumerate()
+            .filter(|(_, (file, function))| {
+                project.sources[*file].module == project.entry && function.name.text == "main"
+            })
+            .map(|(id, _)| id)
+            .collect();
+        if validate_artifact && executable && entries.len() != 1 {
+            return Err(project.sources[0].diagnostic(Diagnostic::new(
+                0,
+                if entries.is_empty() {
+                    "missing entry point: fn main() -> i32"
+                } else {
+                    "ambiguous entry point: fn main() -> i32"
+                },
+            )));
+        }
+        let main = if validate_artifact && executable {
+            Some(entries[0])
+        } else {
+            None
+        };
+        if let Some(main) = main
+            && (!signatures[main].parameters.is_empty()
+                || (signatures[main].result != Type::I32
+                    && !(project.test_entry.is_some()
+                        && types.result_parts(signatures[main].result)
+                            == Some((Type::Void, Type::I32))))
+                || signatures[main].task.is_some())
+        {
+            return Err(
+                project.sources[declarations[main].0].diagnostic(Diagnostic::new(
+                    declarations[main].1.name.offset,
+                    "entry point must be fn main() -> i32",
+                )),
+            );
+        }
+        (main, Vec::new())
     } else {
-        None
+        let mut test_cases = Vec::with_capacity(project.test_harness.len());
+        for index in 0..project.test_harness.len() {
+            let expected = format!("__zeo_test_case_{index}");
+            let matches: Vec<_> = declarations
+                .iter()
+                .enumerate()
+                .filter(|(_, (file, function))| {
+                    project.sources[*file].module == project.entry && function.name.text == expected
+                })
+                .map(|(id, _)| id)
+                .collect();
+            if matches.len() != 1 {
+                return Err(project.sources[0].diagnostic(Diagnostic::new(
+                    0,
+                    format!("missing test harness case '{expected}'"),
+                )));
+            }
+            let id = matches[0];
+            if validate_artifact
+                && executable
+                && (!signatures[id].parameters.is_empty()
+                    || (signatures[id].result != Type::I32
+                        && types.result_parts(signatures[id].result)
+                            != Some((Type::Void, Type::I32)))
+                    || signatures[id].task.is_some())
+            {
+                return Err(
+                    project.sources[declarations[id].0].diagnostic(Diagnostic::new(
+                        declarations[id].1.name.offset,
+                        "test harness case must be fn () -> Result<void, i32>",
+                    )),
+                );
+            }
+            test_cases.push(id);
+        }
+        (None, test_cases)
     };
-    if let Some(main) = main
-        && (!signatures[main].parameters.is_empty()
-            || (signatures[main].result != Type::I32
-                && !(project.test_entry.is_some()
-                    && types.result_parts(signatures[main].result)
-                        == Some((Type::Void, Type::I32))))
-            || signatures[main].task.is_some())
-    {
-        return Err(
-            project.sources[declarations[main].0].diagnostic(Diagnostic::new(
-                declarations[main].1.name.offset,
-                "entry point must be fn main() -> i32",
-            )),
-        );
-    }
     if validate_artifact
         && matches!(
             project.kind,
@@ -331,6 +371,9 @@ pub(super) fn check_expanded_collect(
                 visible.insert(method.target.1.clone(), signatures[id].clone());
             }
         }
+        let is_harness_case = !project.test_harness.is_empty()
+            && source.module == project.entry
+            && function.name.text.starts_with("__zeo_test_case_");
         let signature = &visible[&function.name.text];
         let body = (|| -> Result<Function> {
             let mut checker = Checker {
@@ -376,9 +419,10 @@ pub(super) fn check_expanded_collect(
                     .imports
                     .get("num")
                     .is_none_or(|module| module.starts_with("builtin:")),
-                test_entry: project.test_entry.is_some()
+                test_entry: (project.test_entry.is_some()
                     && source.module == project.entry
-                    && function.name.text == "main",
+                    && function.name.text == "main")
+                    || is_harness_case,
             };
             let mut parameters = Vec::new();
             for ((name, token), &ty) in function.parameters.iter().zip(&signature.parameters) {
@@ -434,7 +478,7 @@ pub(super) fn check_expanded_collect(
                     symbol(&format!("{identity}\0{}", function.name.text))
                 },
                 file,
-                private: function.visibility == Visibility::Private,
+                private: !is_harness_case && function.visibility == Visibility::Private,
                 public: function.visibility == Visibility::Public,
                 specialization: function.name.text.starts_with("$specialize_")
                     || function.generator.is_some(),
@@ -462,6 +506,7 @@ pub(super) fn check_expanded_collect(
             types,
             functions: checked,
             main,
+            test_cases,
             dispatch_bindings,
         },
         contract,

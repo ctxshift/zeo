@@ -143,6 +143,18 @@ impl PreparedProject {
         self.semantic_state = None;
         self.project.select_test(name)
     }
+
+    pub(crate) fn select_test_harness(
+        &mut self,
+        names: &[String],
+    ) -> Result<(), crate::diagnostics::Failure> {
+        if !self.parsed {
+            self.project.parse_cached()?;
+            self.parsed = true;
+        }
+        self.semantic_state = None;
+        self.project.select_test_harness(names)
+    }
 }
 
 impl Cache {
@@ -371,10 +383,17 @@ impl Cache {
         settings: crate::comptime::config::Settings,
         kind: crate::config::ArtifactKind,
         test_entry: Option<&str>,
+        test_harness: &[String],
     ) -> Result<PreparedProject, crate::diagnostics::Failure> {
         let input_identity = Project::input_identity(input)?;
-        let request =
-            identity::source_request(&self.compiler, &input_identity, &settings, kind, test_entry);
+        let request = identity::source_request(
+            &self.compiler,
+            &input_identity,
+            &settings,
+            kind,
+            test_entry,
+            test_harness,
+        );
         let manifest_path = self
             .root
             .join("source-manifests")
@@ -385,6 +404,7 @@ impl Cache {
                 Project::restore(&payload.project, input, settings.clone(), kind)
         {
             project.test_entry = test_entry.map(str::to_owned);
+            project.test_harness = test_harness.to_vec();
             if identity::checked_semantic(&self.compiler, &project) == payload.checked_key {
                 self.report("load: reused checked source manifest; source graph contents match");
                 crate::metrics::count("source_manifest_hits", 1);

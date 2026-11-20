@@ -53,6 +53,7 @@ struct CheckedSemantic<'a> {
     compiler: &'a str,
     entry_module: &'a str,
     test_entry: Option<&'a str>,
+    test_harness: &'a [String],
     artifact_kind: ArtifactKind,
     sources: Vec<CheckedSource<'a>>,
     settings: &'a crate::comptime::config::Settings,
@@ -75,6 +76,7 @@ pub(crate) fn checked_semantic(compiler: &str, project: &crate::project::Project
             compiler,
             entry_module: &project.entry,
             test_entry: project.test_entry.as_deref(),
+            test_harness: &project.test_harness,
             artifact_kind: project.kind,
             sources,
             settings: &project.settings,
@@ -89,6 +91,7 @@ struct SourceRequest<'a> {
     settings: &'a crate::comptime::config::Settings,
     artifact_kind: ArtifactKind,
     test_entry: Option<&'a str>,
+    test_harness: &'a [String],
 }
 
 pub(crate) fn source_request(
@@ -97,6 +100,7 @@ pub(crate) fn source_request(
     settings: &crate::comptime::config::Settings,
     artifact_kind: ArtifactKind,
     test_entry: Option<&str>,
+    test_harness: &[String],
 ) -> String {
     digest(
         SOURCE_REQUEST_SCHEMA,
@@ -106,6 +110,7 @@ pub(crate) fn source_request(
             settings,
             artifact_kind,
             test_entry,
+            test_harness,
         },
     )
 }
@@ -423,6 +428,7 @@ mod tests {
             compiler,
             entry_module: "main",
             test_entry: None,
+            test_harness: &[],
             artifact_kind: ArtifactKind::Executable,
             sources: vec![CheckedSource {
                 logical_name: "/main.zeo",

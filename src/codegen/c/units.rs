@@ -295,6 +295,7 @@ pub fn emit(
             &declarations,
             &statics,
             program.main,
+            &program.test_cases,
             &project.settings,
             project.kind,
             &project.entry,
@@ -324,7 +325,7 @@ pub fn emit(
             )
         })
         .collect();
-    groups.into_iter().map(|(file, members, standalone, specialization)| {
+    let mut units = groups.into_iter().map(|(file, members, standalone, specialization)| {
         let _unit_phase = crate::metrics::phase("emit_unit");
         let identity = if standalone { format!("{}#{}", project.sources[file].logical, program.functions[members[0]].symbol) } else { project.sources[file].logical.clone() };
         let unit_input = |frame_ids: &[usize]| {
@@ -473,7 +474,109 @@ pub fn emit(
             )?;
         }
         Ok(Unit { threads: unit_threads, identity, specialization, code: emitter.output, cached_digest: None, floating: features.floating, net: features.net, dl: features.dl })
-    }).collect()
+    }).collect::<Result<Vec<_>, crate::diagnostics::Failure>>()?;
+    if !program.test_cases.is_empty() {
+        units.push(emit_test_harness_unit(program, &global_input, cache)?);
+    }
+    Ok(units)
+}
+
+fn emit_test_harness_unit(
+    program: &Program,
+    global_input: &str,
+    cache: Option<&crate::cache::Cache>,
+) -> Result<Unit, String> {
+    use std::fmt::Write as _;
+
+    let _unit_phase = crate::metrics::phase("emit_unit");
+    let identity = String::from("$test_harness");
+    let case_refs: Vec<_> = program
+        .test_cases
+        .iter()
+        .map(|&id| (&program.functions[id].symbol, program.functions[id].result))
+        .collect();
+    let input = crate::fingerprint::bytes(
+        &serde_json::to_vec(&(global_input, &case_refs))
+            .expect("test harness codegen input serializes"),
+    );
+    if let Some(saved) = cache.and_then(|cache| cache.cached_codegen(&identity))
+        && saved.input == input
+    {
+        crate::metrics::count("c_units_reused", 1);
+        return Ok(Unit {
+            threads: saved.threads,
+            identity,
+            specialization: false,
+            code: String::new(),
+            cached_digest: Some(saved.digest),
+            floating: saved.floating,
+            net: saved.net,
+            dl: saved.dl,
+        });
+    }
+    let return_types: Vec<_> = program
+        .test_cases
+        .iter()
+        .map(|&id| program.functions[id].result)
+        .collect();
+    let type_defs = emit_type_definitions(program, &return_types, &[])?;
+    let mut code = String::from(
+        "#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#define ZEO_EXPORT\n",
+    );
+    code.push_str(&type_defs);
+    code.push_str("int zeo_process_argc = 0;\nchar **zeo_process_argv = 0;\n");
+    for &id in &program.test_cases {
+        let decl = signature(&program.functions[id], types::Linkage::Separate);
+        if !decl.starts_with("ZEO_EXPORT") {
+            code.push_str("extern ");
+        }
+        code.push_str(&decl);
+        code.push_str(";\n");
+    }
+    code.push_str(
+        "int main(int argc, char **argv) {\n    zeo_process_argc = argc;\n    zeo_process_argv = argv;\n    const char *raw = getenv(\"ZEO_TEST_INDEX\");\n    if (!raw || !*raw) {\n        fprintf(stderr, \"missing ZEO_TEST_INDEX\\n\");\n        return 101;\n    }\n    char *end = NULL;\n    unsigned long index = strtoul(raw, &end, 10);\n    if (!end || *end != '\\0') {\n        fprintf(stderr, \"invalid ZEO_TEST_INDEX: %s\\n\", raw);\n        return 101;\n    }\n    switch (index) {\n",
+    );
+    for (index, &id) in program.test_cases.iter().enumerate() {
+        let function = &program.functions[id];
+        let symbol = &function.symbol;
+        if program.types.result_parts(function.result).is_some() {
+            let result_type = c_type(function.result);
+            let _ = writeln!(
+                code,
+                "        case {index}UL: {{ {result_type} result = {symbol}(); if (result.tag != 0) {{ fprintf(stderr, \"Zeo test error code: %d\\n\", (int)result.payload.v1.f0); return 101; }} return 0; }}"
+            );
+        } else {
+            let _ = writeln!(code, "        case {index}UL: return (int){symbol}();");
+        }
+    }
+    code.push_str(
+        "        default:\n            fprintf(stderr, \"unknown ZEO_TEST_INDEX: %lu\\n\", index);\n            return 101;\n    }\n}\n",
+    );
+    crate::metrics::count("c_units_emitted", 1);
+    if let Some(cache) = cache {
+        cache.record_codegen(
+            &identity,
+            &crate::cache::CachedCodegen {
+                input,
+                digest: crate::fingerprint::bytes(code.as_bytes()),
+                frames: Vec::new(),
+                threads: false,
+                floating: false,
+                net: false,
+                dl: false,
+            },
+        )?;
+    }
+    Ok(Unit {
+        threads: false,
+        identity,
+        specialization: false,
+        code,
+        cached_digest: None,
+        floating: false,
+        net: false,
+        dl: false,
+    })
 }
 
 /// Reuse the exact C layout selected for Zeo aggregates in generated component
