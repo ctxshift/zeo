@@ -177,6 +177,260 @@ fn evaluate(
     })
 }
 
+pub fn is_comptime_bool_property(intrinsic: &str) -> bool {
+    matches!(
+        intrinsic,
+        "comptime.is_host"
+            | "comptime.is_wasm"
+            | "comptime.is_wasi"
+            | "comptime.is_freestanding"
+            | "comptime.is_windows"
+            | "comptime.is_unix"
+            | "comptime.is_linux"
+            | "comptime.is_macos"
+            | "comptime.single_threaded"
+            | "comptime.has_atomics"
+    )
+}
+
+pub fn comptime_property_literal(
+    project: &Project,
+    intrinsic: &str,
+    offset: usize,
+) -> syntax::Result<Option<String>> {
+    let platform = project.settings.platform;
+    let is_host = platform == crate::config::Platform::Host;
+    let bool_text = |flag: bool| if flag { "true" } else { "false" }.to_owned();
+    if intrinsic == "comptime.pointer_bits" {
+        return Ok(Some(project.settings.pointer_bits.to_string()));
+    }
+    match intrinsic {
+        "comptime.is_host" => return Ok(Some(bool_text(is_host))),
+        "comptime.is_wasm" => return Ok(Some(bool_text(platform.is_wasm()))),
+        "comptime.is_wasi" => {
+            return Ok(Some(bool_text(
+                platform == crate::config::Platform::Wasm32Wasip3,
+            )));
+        }
+        "comptime.is_freestanding" => {
+            return Ok(Some(bool_text(platform.is_freestanding_wasm())));
+        }
+        "comptime.is_windows" => return Ok(Some(bool_text(is_host && cfg!(windows)))),
+        "comptime.is_unix" => return Ok(Some(bool_text(is_host && cfg!(unix)))),
+        "comptime.is_linux" => return Ok(Some(bool_text(is_host && cfg!(target_os = "linux")))),
+        "comptime.is_macos" => return Ok(Some(bool_text(is_host && cfg!(target_os = "macos")))),
+        "comptime.single_threaded" => {
+            return Ok(Some(bool_text(project.settings.single_threaded)));
+        }
+        "comptime.has_atomics" => return Ok(Some(bool_text(project.settings.atomic32))),
+        _ => {}
+    }
+    if let Some(name) = intrinsic.strip_prefix("comptime.input.") {
+        let text = project
+            .settings
+            .inputs
+            .get(name)
+            .ok_or_else(|| {
+                Diagnostic::new(
+                    offset,
+                    format!(
+                        "undeclared comptime input '{name}'; declare it with --comptime-input NAME=FILE"
+                    ),
+                )
+            })?
+            .trim()
+            .to_owned();
+        return Ok(Some(text));
+    }
+    Ok(None)
+}
+
+fn parse_untyped_bigint(text: &str) -> Option<BigInt> {
+    let (negative, rest) = text.strip_prefix('-').map_or((false, text), |s| (true, s));
+    let (radix, digits) = if let Some(d) = rest.strip_prefix("0x") {
+        (16, d)
+    } else if let Some(d) = rest.strip_prefix("0o") {
+        (8, d)
+    } else if let Some(d) = rest.strip_prefix("0b") {
+        (2, d)
+    } else {
+        (10, rest)
+    };
+    if digits.is_empty()
+        || digits.starts_with('_')
+        || digits.ends_with('_')
+        || digits.contains("__")
+        || !digits.chars().all(|c| c == '_' || c.is_digit(radix))
+    {
+        return None;
+    }
+    let clean = digits.replace('_', "");
+    let mag = BigInt::parse_bytes(clean.as_bytes(), radix)?;
+    Some(if negative { -mag } else { mag })
+}
+
+fn eval_comptime_call(
+    project: &Project,
+    file: usize,
+    callee: &syntax::Expression,
+    args: &[syntax::Expression],
+    offset: usize,
+) -> syntax::Result<Option<Data>> {
+    let intrinsic =
+        crate::intrinsics::qualified(&callee.token.text, &project.sources[file].imports);
+    if intrinsic == callee.token.text && !project.sources[file].imports.contains_key("comptime") {
+        return Ok(None);
+    }
+    let Some(text) = comptime_property_literal(project, &intrinsic, offset)? else {
+        return Ok(None);
+    };
+    if !args.is_empty() {
+        return Err(Diagnostic::new(
+            offset,
+            "comptime property expects no arguments",
+        ));
+    }
+    let data = match text.as_str() {
+        "true" => Data::Bool(true),
+        "false" => Data::Bool(false),
+        _ => Data::Integer(
+            parse_untyped_bigint(&text)
+                .ok_or_else(|| Diagnostic::new(offset, "malformed compile-time integer"))?,
+        ),
+    };
+    Ok(Some(data))
+}
+
+fn compare_or_arith_ast(op: &str, left: Data, right: Data) -> Option<Data> {
+    match (left, right, op) {
+        (Data::Bool(l), Data::Bool(r), "==") => Some(Data::Bool(l == r)),
+        (Data::Bool(l), Data::Bool(r), "!=") => Some(Data::Bool(l != r)),
+        (Data::Integer(l), Data::Integer(r), op) => Some(match op {
+            "==" => Data::Bool(l == r),
+            "!=" => Data::Bool(l != r),
+            "<" => Data::Bool(l < r),
+            "<=" => Data::Bool(l <= r),
+            ">" => Data::Bool(l > r),
+            ">=" => Data::Bool(l >= r),
+            "+" => Data::Integer(l + r),
+            "-" => Data::Integer(l - r),
+            "*" => Data::Integer(l * r),
+            "/" if r != BigInt::from(0) => Data::Integer(l / r),
+            "%" if r != BigInt::from(0) => Data::Integer(l % r),
+            "&" => Data::Integer(l & r),
+            "|" => Data::Integer(l | r),
+            "^" => Data::Integer(l ^ r),
+            "<<" | ">>" => {
+                let shift: u32 = (&r).try_into().ok()?;
+                if shift > 4096 {
+                    return None;
+                }
+                Data::Integer(if op == "<<" { l << shift } else { l >> shift })
+            }
+            _ => return None,
+        }),
+        _ => None,
+    }
+}
+
+fn eval_ast_scalar(
+    project: &Project,
+    file: usize,
+    value: &syntax::Expression,
+    stack: &mut Vec<(usize, usize)>,
+) -> syntax::Result<Option<Data>> {
+    let data = match &value.kind {
+        E::Call(callee, args) => {
+            return eval_comptime_call(project, file, callee, args, value.token.offset);
+        }
+        E::Literal => match value.token.text.as_str() {
+            "true" => Data::Bool(true),
+            "false" => Data::Bool(false),
+            text if text.starts_with("b'") => {
+                Data::Integer(BigInt::from(syntax::decode_byte_character(&value.token)?))
+            }
+            text => match parse_untyped_bigint(text) {
+                Some(n) => Data::Integer(n),
+                None => return Ok(None),
+            },
+        },
+        E::Name => match resolve(project, file, &value.token, stack)? {
+            Some(other) if matches!(other.data, Data::Bool(_) | Data::Integer(_)) => other.data,
+            _ => return Ok(None),
+        },
+        E::Not(inner) => match eval_ast_scalar(project, file, inner, stack)? {
+            Some(Data::Bool(b)) => Data::Bool(!b),
+            _ => return Ok(None),
+        },
+        E::Unary(inner) if value.token.text == "-" => {
+            match eval_ast_scalar(project, file, inner, stack)? {
+                Some(Data::Integer(n)) => Data::Integer(-n),
+                _ => return Ok(None),
+            }
+        }
+        E::If {
+            comptime: true,
+            condition,
+            yes,
+            no,
+        } => {
+            let Some(Data::Bool(taken)) = eval_ast_scalar(project, file, condition, stack)? else {
+                return Ok(None);
+            };
+            let branch = if taken { yes } else { no };
+            if !branch.statements.is_empty() {
+                return Ok(None);
+            }
+            let Some(tail) = &branch.tail else {
+                return Ok(None);
+            };
+            return eval_ast_scalar(project, file, tail, stack);
+        }
+        E::Binary(left, right) => {
+            let op = value.token.text.as_str();
+            if op == "&&" || op == "||" {
+                let Some(Data::Bool(lb)) = eval_ast_scalar(project, file, left, stack)? else {
+                    return Ok(None);
+                };
+                if op == "&&" && !lb {
+                    return Ok(Some(Data::Bool(false)));
+                }
+                if op == "||" && lb {
+                    return Ok(Some(Data::Bool(true)));
+                }
+                return Ok(match eval_ast_scalar(project, file, right, stack)? {
+                    Some(Data::Bool(rb)) => Some(Data::Bool(rb)),
+                    _ => None,
+                });
+            }
+            let Some(lv) = eval_ast_scalar(project, file, left, stack)? else {
+                return Ok(None);
+            };
+            let Some(rv) = eval_ast_scalar(project, file, right, stack)? else {
+                return Ok(None);
+            };
+            let Some(res) = compare_or_arith_ast(op, lv, rv) else {
+                return Ok(None);
+            };
+            res
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(data))
+}
+
+pub fn try_eval_comptime_bool(
+    project: &Project,
+    file: usize,
+    expr: &syntax::Expression,
+) -> syntax::Result<Option<bool>> {
+    let mut stack = Vec::new();
+    match eval_ast_scalar(project, file, expr, &mut stack)? {
+        Some(Data::Bool(b)) => Ok(Some(b)),
+        _ => Ok(None),
+    }
+}
+
 fn text_expression(
     project: &Project,
     file: usize,
@@ -198,6 +452,33 @@ fn text_expression(
                 ));
             }
             Ok(other.data)
+        }
+        E::If {
+            comptime: true,
+            condition,
+            yes,
+            no,
+        } => {
+            let Data::Bool(taken) = expression(project, file, Type::Bool, condition, stack)? else {
+                return Err(Diagnostic::new(
+                    value.token.offset,
+                    "nonconstant compile-time Text expression",
+                ));
+            };
+            let branch = if taken { yes } else { no };
+            if !branch.statements.is_empty() {
+                return Err(Diagnostic::new(
+                    value.token.offset,
+                    "nonconstant compile-time Text expression",
+                ));
+            }
+            let Some(tail) = &branch.tail else {
+                return Err(Diagnostic::new(
+                    value.token.offset,
+                    "nonconstant compile-time Text expression",
+                ));
+            };
+            text_expression(project, file, tail, stack)
         }
         _ => Err(Diagnostic::new(
             value.token.offset,
@@ -268,10 +549,50 @@ fn expression(
             };
             Data::Integer(-inner)
         }
+        E::Call(callee, args) => {
+            eval_comptime_call(project, file, callee, args, value.token.offset)?
+                .ok_or_else(invalid)?
+        }
+        E::If {
+            comptime: true,
+            condition,
+            yes,
+            no,
+        } => {
+            let Data::Bool(taken) = expression(project, file, Type::Bool, condition, stack)? else {
+                return Err(invalid());
+            };
+            let branch = if taken { yes } else { no };
+            if !branch.statements.is_empty() {
+                return Err(invalid());
+            }
+            let Some(tail) = &branch.tail else {
+                return Err(invalid());
+            };
+            return expression(project, file, ty, tail, stack);
+        }
         E::Binary(left, right) => {
-            let left = expression(project, file, ty, left, stack)?;
-            let right = expression(project, file, ty, right, stack)?;
-            binary(&value.token, left, right)?
+            let op = value.token.text.as_str();
+            if ty == Type::Bool && (op == "&&" || op == "||") {
+                let Data::Bool(lb) = expression(project, file, Type::Bool, left, stack)? else {
+                    return Err(invalid());
+                };
+                if op == "&&" && !lb {
+                    Data::Bool(false)
+                } else if op == "||" && lb {
+                    Data::Bool(true)
+                } else {
+                    expression(project, file, Type::Bool, right, stack)?
+                }
+            } else if ty == Type::Bool && matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=") {
+                let lv = eval_ast_scalar(project, file, left, stack)?.ok_or_else(invalid)?;
+                let rv = eval_ast_scalar(project, file, right, stack)?.ok_or_else(invalid)?;
+                compare_or_arith_ast(op, lv, rv).ok_or_else(invalid)?
+            } else {
+                let left = expression(project, file, ty, left, stack)?;
+                let right = expression(project, file, ty, right, stack)?;
+                binary(&value.token, left, right)?
+            }
         }
         _ => return Err(invalid()),
     };
@@ -392,10 +713,28 @@ pub fn checked(value: &crate::check::Expression, locals: &HashMap<usize, Data>) 
         }
         E::Binary(op, left, right) => {
             let left = checked(left, locals)?;
+            if op == "&&"
+                && let Data::Bool(false) = left
+            {
+                return matches!(value.ty, Type::Bool).then_some(Data::Bool(false));
+            }
+            if op == "||"
+                && let Data::Bool(true) = left
+            {
+                return matches!(value.ty, Type::Bool).then_some(Data::Bool(true));
+            }
             let right = checked(right, locals)?;
             match (left, right, op.as_str()) {
                 (Data::Bool(left), Data::Bool(right), "&&") => Data::Bool(left && right),
                 (Data::Bool(left), Data::Bool(right), "||") => Data::Bool(left || right),
+                (Data::Bool(left), Data::Bool(right), "==") => Data::Bool(left == right),
+                (Data::Bool(left), Data::Bool(right), "!=") => Data::Bool(left != right),
+                (Data::Integer(left), Data::Integer(right), "==") => Data::Bool(left == right),
+                (Data::Integer(left), Data::Integer(right), "!=") => Data::Bool(left != right),
+                (Data::Integer(left), Data::Integer(right), "<") => Data::Bool(left < right),
+                (Data::Integer(left), Data::Integer(right), "<=") => Data::Bool(left <= right),
+                (Data::Integer(left), Data::Integer(right), ">") => Data::Bool(left > right),
+                (Data::Integer(left), Data::Integer(right), ">=") => Data::Bool(left >= right),
                 (Data::Integer(left), Data::Integer(right), "+") => Data::Integer(left + right),
                 (Data::Integer(left), Data::Integer(right), "-") => Data::Integer(left - right),
                 (Data::Integer(left), Data::Integer(right), "*") => Data::Integer(left * right),

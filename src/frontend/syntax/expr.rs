@@ -109,7 +109,11 @@ impl Parser {
                     ),
                 }
             }
-            "if" => self.parse_if_expr(token)?,
+            "comptime" if self.at("if") => {
+                self.take();
+                self.parse_if_expr(token, true)?
+            }
+            "if" => self.parse_if_expr(token, false)?,
             "match" => self.parse_match_expr(token)?,
             "try" => Expression {
                 token,
@@ -366,24 +370,113 @@ impl Parser {
         Ok(expression)
     }
 
-    pub(super) fn parse_if_expr(&mut self, token: Token) -> Result<Expression> {
+    pub(super) fn at_comptime_if(&self) -> bool {
+        self.at("comptime")
+            && self
+                .tokens
+                .get(self.index + 1)
+                .is_some_and(|t| t.text == "if")
+    }
+
+    pub(super) fn parse_if_stmt(&mut self, comptime: bool) -> Result<super::Statement> {
+        let condition = self.expression(0)?;
+        let yes = self.block()?;
+        let no = if self.at("else") {
+            self.take();
+            if self.at("if") {
+                self.take();
+                vec![self.parse_if_stmt(comptime)?]
+            } else if self.at_comptime_if() {
+                self.take();
+                self.take();
+                vec![self.parse_if_stmt(true)?]
+            } else {
+                self.block()?
+            }
+        } else {
+            Vec::new()
+        };
+        Ok(super::Statement::If {
+            comptime,
+            condition,
+            yes,
+            no,
+        })
+    }
+
+    pub(super) fn parse_if_else_block(&mut self, comptime: bool) -> Result<Block> {
+        if self.at("if") {
+            let else_if_token = self.take();
+            let nested = self.parse_if_expr(else_if_token, comptime)?;
+            Ok(Block {
+                statements: Vec::new(),
+                tail: Some(Box::new(nested)),
+            })
+        } else if self.at_comptime_if() {
+            let else_if_token = self.take();
+            self.take();
+            let nested = self.parse_if_expr(else_if_token, true)?;
+            Ok(Block {
+                statements: Vec::new(),
+                tail: Some(Box::new(nested)),
+            })
+        } else {
+            self.expr_block()
+        }
+    }
+
+    pub(super) fn parse_block_if(
+        &mut self,
+        token: Token,
+        comptime: bool,
+        statements: &mut Vec<super::Statement>,
+    ) -> Result<Option<Expression>> {
+        let condition = self.expression(0)?;
+        let yes = self.expr_block()?;
+        if self.at("else") {
+            self.take();
+            let no = self.parse_if_else_block(comptime)?;
+            let end = self.tokens[self.index.saturating_sub(1)].end;
+            let expr = Expression {
+                token: Token { end, ..token },
+                kind: ExpressionKind::If {
+                    comptime,
+                    condition: Box::new(condition),
+                    yes,
+                    no,
+                },
+            };
+            if self.at("}") {
+                return Ok(Some(expr));
+            }
+            if self.at(";") {
+                self.take();
+            }
+            statements.push(super::Statement::Expression(expr));
+        } else {
+            if let Some(t) = yes.tail {
+                return Err(Diagnostic::new(t.token.offset, "expected ';'"));
+            }
+            statements.push(super::Statement::If {
+                comptime,
+                condition,
+                yes: yes.statements,
+                no: Vec::new(),
+            });
+        }
+        Ok(None)
+    }
+
+    pub(super) fn parse_if_expr(&mut self, token: Token, comptime: bool) -> Result<Expression> {
         let condition = self.expression(0)?;
         let yes = self.expr_block()?;
         self.expect("else")?;
-        let no = if self.at("if") {
-            let else_if_token = self.take();
-            let nested = self.parse_if_expr(else_if_token)?;
-            Block {
-                statements: Vec::new(),
-                tail: Some(Box::new(nested)),
-            }
-        } else {
-            self.expr_block()?
-        };
+        let no = self.parse_if_else_block(comptime)?;
         let end = self.tokens[self.index.saturating_sub(1)].end;
         Ok(Expression {
             token: Token { end, ..token },
             kind: ExpressionKind::If {
+                comptime,
                 condition: Box::new(condition),
                 yes,
                 no,

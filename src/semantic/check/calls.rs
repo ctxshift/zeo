@@ -218,32 +218,15 @@ impl Checker<'_> {
                 arguments,
             )?));
         }
-        if intrinsic == "comptime.pointer_bits" || intrinsic.starts_with("comptime.input.") {
+        if let Some(text) =
+            crate::constants::comptime_property_literal(self.project, &intrinsic, offset)?
+        {
             if !arguments.is_empty() {
                 return Err(Diagnostic::new(
                     offset,
                     "comptime property expects no arguments",
                 ));
             }
-            let text = if intrinsic == "comptime.pointer_bits" {
-                self.project.settings.pointer_bits.to_string()
-            } else {
-                let name = &intrinsic[15..];
-                self.project
-                    .settings
-                    .inputs
-                    .get(name)
-                    .ok_or_else(|| {
-                        Diagnostic::new(
-                            offset,
-                            format!(
-                                "undeclared comptime input '{name}'; declare it with --comptime-input NAME=FILE"
-                            ),
-                        )
-                    })?
-                    .trim()
-                    .to_owned()
-            };
             return Ok(Some(self.expression_with(
                 &syntax::Expression {
                     token: Token {

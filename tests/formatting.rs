@@ -354,3 +354,34 @@ fn preserves_byte_character_literals() {
         "fn main() -> i32 {\n    const slash: u8 = b'/';\n    return 0;\n}\n"
     );
 }
+
+#[test]
+fn formats_comptime_if_chains_idempotently() {
+    let trial = Workspace::new("zeo-fmt-test");
+    let source = trial.0.join("comptime_if.zeo");
+    std::fs::write(
+        &source,
+        "fn main() -> i32 {\n\tconst x = comptime if std.comptime.is_host() { 1 } else if false { 2 } else comptime if false { 3 } else { 4 };\n\tcomptime if std.comptime.is_wasm() {\n\t\treturn 99;\n\t} else {\n\t\treturn x;\n\t}\n}\n",
+    )
+    .unwrap();
+    let result = trial.zeo(&["fmt", "comptime_if.zeo"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let formatted = std::fs::read_to_string(&source).unwrap();
+    assert!(
+        formatted.contains("comptime if std.comptime.is_host()"),
+        "{formatted}"
+    );
+    assert!(formatted.contains("else comptime if false"), "{formatted}");
+    assert!(
+        trial
+            .zeo(&["fmt", "comptime_if.zeo", "--check"])
+            .status
+            .success()
+    );
+    assert!(trial.zeo(&["fmt", "comptime_if.zeo"]).status.success());
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), formatted);
+}

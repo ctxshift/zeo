@@ -2,6 +2,32 @@
 use super::*;
 
 impl<'a> Checker<'a> {
+    fn liveness_ctx(&self) -> liveness::Context<'_> {
+        liveness::Context {
+            project: self.project,
+            file: self.file,
+        }
+    }
+
+    pub(super) fn eval_comptime_condition(
+        &mut self,
+        condition: &syntax::Expression,
+    ) -> Result<bool> {
+        if let Some(taken) =
+            crate::constants::try_eval_comptime_bool(self.project, self.file, condition)?
+        {
+            return Ok(taken);
+        }
+        let checked = self.condition(condition)?;
+        match crate::constants::checked(&checked, &self.constant_values) {
+            Some(crate::constants::Data::Bool(taken)) => Ok(taken),
+            _ => Err(Diagnostic::new(
+                condition.token.offset,
+                "comptime if requires a compile-time boolean condition",
+            )),
+        }
+    }
+
     pub(super) fn block(
         &mut self,
         statements: &[syntax::Statement],
@@ -125,11 +151,13 @@ impl<'a> Checker<'a> {
         let mut exit_state = None;
         let continuation = self.live_names.clone();
         let loop_frames: Vec<_> = self.loops.iter().map(|frame| frame.live.clone()).collect();
+        let liveness = self.liveness_ctx();
         let mut after_statements = continuation.clone();
         if let Some(tail) = tail {
-            liveness::expression_with_loops(tail, &mut after_statements, &loop_frames);
+            liveness::expression_with_loops(liveness, tail, &mut after_statements, &loop_frames);
         }
-        let boundaries = liveness::boundaries(statements, &after_statements, &loop_frames);
+        let boundaries =
+            liveness::boundaries(liveness, statements, &after_statements, &loop_frames);
         for (index, statement) in statements.iter().enumerate() {
             self.live_names = boundaries[index + 1].clone();
             self.activate_borrows(&boundaries[index]);
@@ -284,32 +312,45 @@ impl<'a> Checker<'a> {
                     }
                     Statement::Return { value: Some(checked), cleanup, tail: true }
                 }
-                S::If(condition, yes, no) => {
-                    let condition = self.condition(condition)?;
-                    let before = self.flow.clone();
-                    let before_borrowed = self.borrowed.clone();
-                    let (yes, yes_returns) = self.block(yes)?;
-                    let after_yes = self.flow.clone();
-                    let after_yes_borrowed = self.borrowed.clone();
-                    self.flow = before;
-                    self.borrowed = before_borrowed.clone();
-                    let (no, no_returns) = self.block(no)?;
-                    self.flow = match (yes_returns, no_returns) {
-                        (true, false) => self.flow.clone(),
-                        (false, true) => after_yes,
-                        _ => after_yes.merge(&self.flow),
-                    };
-                    match (yes_returns, no_returns) {
-                        (true, false) => {}
-                        (false, true) => self.borrowed = after_yes_borrowed,
-                        (false, false) => {
-                            let after_no_borrowed = std::mem::take(&mut self.borrowed);
-                            self.merge_borrowed(vec![after_yes_borrowed, after_no_borrowed]);
+                S::If {
+                    comptime,
+                    condition,
+                    yes,
+                    no,
+                } => {
+                    if *comptime {
+                        let taken = self.eval_comptime_condition(condition)?;
+                        let (branch, branch_returns) =
+                            if taken { self.block(yes)? } else { self.block(no)? };
+                        exits = branch_returns;
+                        Statement::Block(branch)
+                    } else {
+                        let condition = self.condition(condition)?;
+                        let before = self.flow.clone();
+                        let before_borrowed = self.borrowed.clone();
+                        let (yes, yes_returns) = self.block(yes)?;
+                        let after_yes = self.flow.clone();
+                        let after_yes_borrowed = self.borrowed.clone();
+                        self.flow = before;
+                        self.borrowed = before_borrowed.clone();
+                        let (no, no_returns) = self.block(no)?;
+                        self.flow = match (yes_returns, no_returns) {
+                            (true, false) => self.flow.clone(),
+                            (false, true) => after_yes,
+                            _ => after_yes.merge(&self.flow),
+                        };
+                        match (yes_returns, no_returns) {
+                            (true, false) => {}
+                            (false, true) => self.borrowed = after_yes_borrowed,
+                            (false, false) => {
+                                let after_no_borrowed = std::mem::take(&mut self.borrowed);
+                                self.merge_borrowed(vec![after_yes_borrowed, after_no_borrowed]);
+                            }
+                            (true, true) => self.borrowed = before_borrowed,
                         }
-                        (true, true) => self.borrowed = before_borrowed,
+                        exits = yes_returns && no_returns;
+                        Statement::If(condition, yes, no)
                     }
-                    exits = yes_returns && no_returns;
-                    Statement::If(condition, yes, no)
                 }
                 S::While(label, condition, body) => {
                     let condition_offset = condition.token.offset;
@@ -318,6 +359,7 @@ impl<'a> Checker<'a> {
                     let outer_frames: Vec<_> =
                         self.loops.iter().map(|frame| frame.live.clone()).collect();
                     let header = liveness::loop_header(
+                        self.liveness_ctx(),
                         label_text.as_deref(),
                         condition,
                         body,
@@ -393,6 +435,7 @@ impl<'a> Checker<'a> {
                     let outer_frames: Vec<_> =
                         self.loops.iter().map(|frame| frame.live.clone()).collect();
                     let header = liveness::for_header(
+                        self.liveness_ctx(),
                         label_text.as_deref(),
                         &var.text,
                         body,
@@ -740,13 +783,14 @@ impl<'a> Checker<'a> {
                 self.borrowed = before_borrowed.clone();
                 self.scopes.push(HashMap::new());
                 let mut entry = liveness::block_entry(
+                    self.liveness_ctx(),
                     &arm.body,
                     arm.tail.as_deref(),
                     &self.live_names,
                     &loop_frames,
                 );
                 if let Some(guard) = &arm.guard {
-                    liveness::expression(guard, &mut entry);
+                    liveness::expression(self.liveness_ctx(), guard, &mut entry);
                 }
                 self.activate_borrows(&entry);
                 self.active_bindings.extend(match_bindings.iter().copied());
@@ -908,13 +952,14 @@ impl<'a> Checker<'a> {
                     }
                 }
                 let mut entry = liveness::block_entry(
+                    self.liveness_ctx(),
                     &arm.body,
                     arm.tail.as_deref(),
                     &self.live_names,
                     &loop_frames,
                 );
                 if let Some(guard) = &arm.guard {
-                    liveness::expression(guard, &mut entry);
+                    liveness::expression(self.liveness_ctx(), guard, &mut entry);
                 }
                 self.activate_borrows(&entry);
                 self.active_bindings.extend(match_bindings.iter().copied());

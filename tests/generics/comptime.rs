@@ -403,3 +403,152 @@ fn main() -> i32 {
         String::from_utf8_lossy(&rejected.stderr)
     );
 }
+
+#[test]
+fn supports_comptime_if_and_target_queries() {
+    let workspace = Workspace::new("zeo-comptime-if");
+    let source = r#"
+const IS_HOST: bool = std.comptime.is_host();
+const IS_WASM: bool = std.comptime.is_wasm();
+const IS_WASI: bool = std.comptime.is_wasi();
+const IS_FREESTANDING: bool = std.comptime.is_freestanding();
+const IS_WINDOWS: bool = std.comptime.is_windows();
+const IS_UNIX: bool = std.comptime.is_unix();
+const IS_LINUX: bool = std.comptime.is_linux();
+const IS_MACOS: bool = std.comptime.is_macos();
+const SINGLE_THREADED: bool = std.comptime.single_threaded();
+const HAS_ATOMICS: bool = std.comptime.has_atomics();
+const PTR_IS_64: bool = std.comptime.pointer_bits() == 64;
+const COMPTIME_VAL: i32 = comptime if IS_HOST && !IS_WASM { 11 } else { nonexistent_const_branch };
+const ARCH_NAME: Text = comptime if PTR_IS_64 { "64bit" } else { "32bit" };
+
+fn select_val<comptime FLAG: bool>(x: i32) -> i32 {
+    comptime if FLAG {
+        return x + 10;
+    } else {
+        return x + 20;
+    }
+}
+
+fn select_expr<comptime FLAG: bool>() -> i32 {
+    return comptime if FLAG { 7 } else { 9 };
+}
+
+fn eval_atomics_probe() -> i32 {
+    if std.comptime.has_atomics() || !std.comptime.has_atomics() {
+        return 2;
+    }
+    return 0;
+}
+
+fn with_block_defer() -> i32 {
+    var acc: i32 = 0;
+    const bonus = comptime if IS_HOST {
+        var tmp: i32 = 4;
+        defer { acc = acc + 1; }
+        tmp = tmp + 2;
+        tmp
+    } else {
+        nonexistent_dead_call()
+    };
+    return bonus + acc;
+}
+
+fn main() -> i32 {
+    if !IS_HOST || IS_WASM || IS_WASI || IS_FREESTANDING || SINGLE_THREADED {
+        return 1;
+    }
+    if IS_WINDOWS == IS_UNIX {
+        return 2;
+    }
+    if IS_LINUX && IS_MACOS {
+        return 3;
+    }
+    const local_flag = std.comptime.is_host() && !std.comptime.is_wasm();
+    var sum: i32 = COMPTIME_VAL;
+    comptime if local_flag {
+        sum = sum + 3;
+    } else if false {
+        sum = nonexistent_else_if();
+    } else comptime if false {
+        sum = nonexistent_else_comptime_if();
+    } else {
+        sum = nonexistent_else();
+    }
+    comptime if false {
+        dead_no_else_stmt();
+    }
+    const os_bonus = comptime if IS_WINDOWS {
+        1
+    } else if IS_LINUX || IS_MACOS || IS_UNIX {
+        1
+    } else {
+        bad_dead_branch()
+    };
+    const a_true = select_val::<comptime true>(5);
+    const a_false = select_val::<comptime false>(5);
+    const e_true = select_expr::<comptime true>();
+    const e_false = select_expr::<comptime false>();
+    const b = with_block_defer();
+    const expected_bits = std.comptime.eval(eval_atomics_probe());
+    if std.text.len(ARCH_NAME) != 5 {
+        return 4;
+    }
+    // sum = 11 + 3 = 14; a_true = 15; a_false = 25; e_true = 7; e_false = 9; b = 7; os_bonus = 1; expected_bits = 2
+    // 14 + 15 + 25 + 7 + 9 + 7 + 1 + 2 = 80
+    if HAS_ATOMICS != std.comptime.has_atomics() || sum + a_true + a_false + e_true + e_false + b + os_bonus + expected_bits != 80 {
+        return 5;
+    }
+    return 42;
+}
+"#;
+    let output = workspace.compile(source, "build");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        Command::new(workspace.0.join("out.exe"))
+            .status()
+            .unwrap()
+            .code(),
+        Some(42)
+    );
+
+    let bad_cond = workspace.compile(
+        "fn check(flag: bool) -> i32 { comptime if flag { return 1; } else { return 2; } } fn main() -> i32 { return check(true); }",
+        "emit-c",
+    );
+    assert!(
+        !bad_cond.status.success()
+            && String::from_utf8_lossy(&bad_cond.stderr)
+                .contains("comptime if requires a compile-time boolean condition"),
+        "{}",
+        String::from_utf8_lossy(&bad_cond.stderr)
+    );
+
+    let bad_bare = workspace.compile(
+        "fn main() -> i32 { if comptime.is_wasm() { return 1; } return 0; }",
+        "emit-c",
+    );
+    assert!(
+        !bad_bare.status.success()
+            && String::from_utf8_lossy(&bad_bare.stderr)
+                .contains("unqualified intrinsic namespace 'comptime'"),
+        "{}",
+        String::from_utf8_lossy(&bad_bare.stderr)
+    );
+
+    let bad_args = workspace.compile(
+        "fn main() -> i32 { if std.comptime.is_wasm(1) { return 1; } return 0; }",
+        "emit-c",
+    );
+    assert!(
+        !bad_args.status.success()
+            && String::from_utf8_lossy(&bad_args.stderr)
+                .contains("comptime property expects no arguments"),
+        "{}",
+        String::from_utf8_lossy(&bad_args.stderr)
+    );
+}

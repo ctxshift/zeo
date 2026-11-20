@@ -134,8 +134,8 @@ statement       = "unsafe" block |
                   block |
                   expression ";" ;
 
-if_stmt         = "if" expression block ("else" (block | if_stmt))? ;
-if_expr         = "if" expression block "else" (block | if_expr) ;
+if_stmt         = "comptime"? "if" expression block ("else" (block | if_stmt))? ;
+if_expr         = "comptime"? "if" expression block "else" (block | if_expr) ;
 match_expr      = "match" expression "{" match_arm* "}" ;
 match_arm       = path pattern_args? ("if" expression)? "=>" (block | expression) ","? ;
 pattern_args    = "(" list(name) ")" | "{" list(name ":" name) "}" ;
@@ -193,7 +193,7 @@ Notes on statements and expressions:
 
 - Comparisons cannot be chained (`a < b < c` is a syntax error); use parentheses or `&&`.
 - Compound assignments (`+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`) mutate assignable places using the same checked integer/float rules as the corresponding binary operator.
-- `if`/`else` and `match` may appear in expression position, producing the value of each branch's tail expression (or diverging via `return`, `break`, or `continue`). `match` arms accept either a block `=> { ... }` or a single-expression shorthand `=> expr,`.
+- `if`/`else` and `match` may appear in expression position, producing the value of each branch's tail expression (or diverging via `return`, `break`, or `continue`). `comptime if` evaluates its condition at compile time and only checks/lowers the taken branch. `match` arms accept either a block `=> { ... }` or a single-expression shorthand `=> expr,`.
 - `for i in start..end` binds immutable `i` over the half-open integer range `[start, end)`. Both `while` and `for` loops accept an optional `'label:` prefix targeted by `break 'label;` and `continue 'label;`.
 - `dispatch match` requests jump-table / computed-goto dispatch lowering for opcode-style loops. `tail return call(...)` requests tail-call lowering on direct calls.
 - `try` unwraps `Result<T, E>` (returning `Result.Err` on error) or `Option<T>` (returning `Option.None` on `Option.None`) inside a function returning a matching `Result` or `Option` type.

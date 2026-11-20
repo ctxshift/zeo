@@ -1,8 +1,8 @@
 use super::lexer::{decode_string, is_identifier};
 use super::{
     Arm, AssociatedConstant, AssociatedType, Block, CImport, CppImport, CppSelection, Diagnostic,
-    Expression, ExpressionKind, Function, GenericParameter, PatternBindings, Result, Statement,
-    Token, TypeExpr, TypeKind, Visibility,
+    Function, GenericParameter, PatternBindings, Result, Statement, Token, TypeExpr, TypeKind,
+    Visibility,
 };
 
 pub(super) struct Parser {
@@ -652,42 +652,17 @@ impl Parser {
                 }
                 "if" => {
                     let token = self.take();
-                    let condition = self.expression(0)?;
-                    let yes = self.expr_block()?;
-                    if self.at("else") {
-                        self.take();
-                        let no = if self.at("if") {
-                            let else_if_token = self.take();
-                            let nested = self.parse_if_expr(else_if_token)?;
-                            Block {
-                                statements: Vec::new(),
-                                tail: Some(Box::new(nested)),
-                            }
-                        } else {
-                            self.expr_block()?
-                        };
-                        let end = self.tokens[self.index.saturating_sub(1)].end;
-                        let expr = Expression {
-                            token: Token { end, ..token },
-                            kind: ExpressionKind::If {
-                                condition: Box::new(condition),
-                                yes,
-                                no,
-                            },
-                        };
-                        if self.at("}") {
-                            tail = Some(Box::new(expr));
-                            break;
-                        }
-                        if self.at(";") {
-                            self.take();
-                        }
-                        statements.push(Statement::Expression(expr));
-                    } else {
-                        if let Some(t) = yes.tail {
-                            return Err(Diagnostic::new(t.token.offset, "expected ';'"));
-                        }
-                        statements.push(Statement::If(condition, yes.statements, Vec::new()));
+                    if let Some(expr) = self.parse_block_if(token, false, &mut statements)? {
+                        tail = Some(Box::new(expr));
+                        break;
+                    }
+                }
+                "comptime" if self.at_comptime_if() => {
+                    let token = self.take();
+                    self.take();
+                    if let Some(expr) = self.parse_block_if(token, true, &mut statements)? {
+                        tail = Some(Box::new(expr));
+                        break;
                     }
                 }
                 "match" => {
@@ -790,21 +765,14 @@ impl Parser {
                 self.expect(";")?;
                 Statement::Return(token, value)
             }
+            "comptime" if self.at_comptime_if() => {
+                self.take();
+                self.take();
+                self.parse_if_stmt(true)?
+            }
             "if" => {
                 self.take();
-                let condition = self.expression(0)?;
-                let yes = self.block()?;
-                let no = if self.at("else") {
-                    self.take();
-                    if self.at("if") {
-                        vec![self.statement()?]
-                    } else {
-                        self.block()?
-                    }
-                } else {
-                    Vec::new()
-                };
-                Statement::If(condition, yes, no)
+                self.parse_if_stmt(false)?
             }
             token
                 if token.starts_with('\'')

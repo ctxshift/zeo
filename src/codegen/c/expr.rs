@@ -185,12 +185,22 @@ impl Emitter<'_> {
             } => {
                 let result = (!*diverges && expression.ty != Type::Void)
                     .then(|| self.storage(expression.ty));
-                let condition = self.expression(condition);
-                self.line(&format!("if ({condition}) {{"));
-                self.emit_expr_block(yes, result.as_deref());
-                self.line("} else {");
-                self.emit_expr_block(no, result.as_deref());
-                self.line("}");
+                if matches!(condition.kind, E::Bool(true))
+                    && no.statements.is_empty()
+                    && no.tail.is_none()
+                    && no.cleanup.is_empty()
+                {
+                    self.line("{");
+                    self.emit_expr_block(yes, result.as_deref());
+                    self.line("}");
+                } else {
+                    let condition = self.expression(condition);
+                    self.line(&format!("if ({condition}) {{"));
+                    self.emit_expr_block(yes, result.as_deref());
+                    self.line("} else {");
+                    self.emit_expr_block(no, result.as_deref());
+                    self.line("}");
+                }
                 result.unwrap_or_default()
             }
             E::Match {

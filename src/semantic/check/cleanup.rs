@@ -117,8 +117,17 @@ impl<'a> Checker<'a> {
             error_only,
             unsafe_depth: self.unsafe_depth,
             moves: Vec::new(),
-            live_bindings: self
-                .bindings_for_names(&liveness::boundaries(body, &Default::default(), &[])[0]),
+            live_bindings: self.bindings_for_names(
+                &liveness::boundaries(
+                    liveness::Context {
+                        project: self.project,
+                        file: self.file,
+                    },
+                    body,
+                    &Default::default(),
+                    &[],
+                )[0],
+            ),
             registration_flow: state.clone(),
             registration_borrowed: self.borrowed.clone(),
             exercised: false,

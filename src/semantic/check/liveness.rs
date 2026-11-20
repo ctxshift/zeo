@@ -11,15 +11,27 @@ pub(super) struct LoopNames {
     pub on_continue: Names,
 }
 
-pub(super) fn boundaries(body: &[S], after: &Names, loops: &[LoopNames]) -> Vec<Names> {
+#[derive(Clone, Copy)]
+pub(super) struct Context<'a> {
+    pub project: &'a crate::project::Project,
+    pub file: usize,
+}
+
+pub(super) fn boundaries(
+    ctx: Context<'_>,
+    body: &[S],
+    after: &Names,
+    loops: &[LoopNames],
+) -> Vec<Names> {
     let mut result = vec![after.clone(); body.len() + 1];
     for (index, statement) in body.iter().enumerate().rev() {
-        result[index] = before(statement, result[index + 1].clone(), loops);
+        result[index] = before(ctx, statement, result[index + 1].clone(), loops);
     }
     result
 }
 
 pub(super) fn loop_header(
+    ctx: Context<'_>,
     label: Option<&str>,
     condition: &Expression,
     body: &[S],
@@ -27,7 +39,7 @@ pub(super) fn loop_header(
     outer: &[LoopNames],
 ) -> Names {
     let mut header = after.clone();
-    expression(condition, &mut header);
+    expression(ctx, condition, &mut header);
     let mut loops = outer.to_vec();
     loops.push(LoopNames {
         label: label.map(str::to_owned),
@@ -36,7 +48,7 @@ pub(super) fn loop_header(
     });
     loop {
         loops.last_mut().unwrap().on_continue = header.clone();
-        let entry = boundaries(body, &header, &loops).remove(0);
+        let entry = boundaries(ctx, body, &header, &loops).remove(0);
         let old = header.len();
         header.extend(entry);
         if old == header.len() {
@@ -46,6 +58,7 @@ pub(super) fn loop_header(
 }
 
 pub(super) fn for_header(
+    ctx: Context<'_>,
     label: Option<&str>,
     var: &str,
     body: &[S],
@@ -61,7 +74,7 @@ pub(super) fn for_header(
     });
     loop {
         loops.last_mut().unwrap().on_continue = header.clone();
-        let mut entry = boundaries(body, &header, &loops).remove(0);
+        let mut entry = boundaries(ctx, body, &header, &loops).remove(0);
         entry.remove(var);
         let old = header.len();
         header.extend(entry);
@@ -82,6 +95,7 @@ fn find_loop<'a>(loops: &'a [LoopNames], label: Option<&str>) -> Option<&'a Loop
 }
 
 pub(super) fn block_entry(
+    ctx: Context<'_>,
     statements: &[S],
     tail: Option<&Expression>,
     after: &Names,
@@ -89,28 +103,28 @@ pub(super) fn block_entry(
 ) -> Names {
     let mut names = after.clone();
     if let Some(tail) = tail {
-        expression_with_loops(tail, &mut names, loops);
+        expression_with_loops(ctx, tail, &mut names, loops);
     }
-    boundaries(statements, &names, loops).remove(0)
+    boundaries(ctx, statements, &names, loops).remove(0)
 }
 
-fn before(statement: &S, mut live: Names, loops: &[LoopNames]) -> Names {
+fn before(ctx: Context<'_>, statement: &S, mut live: Names, loops: &[LoopNames]) -> Names {
     match statement {
         S::Local { name, value, .. } => {
             live.remove(&name.text);
             if let Some(value) = value {
-                expression_with_loops(value, &mut live, loops);
+                expression_with_loops(ctx, value, &mut live, loops);
             }
         }
         S::Return(_, value) => {
             live.clear();
             if let Some(value) = value {
-                expression_with_loops(value, &mut live, loops);
+                expression_with_loops(ctx, value, &mut live, loops);
             }
         }
         S::TailReturn(_, value) => {
             live.clear();
-            expression_with_loops(value, &mut live, loops);
+            expression_with_loops(ctx, value, &mut live, loops);
         }
         S::Expression(value) => {
             if let E::Assign(left, right) = &value.kind
@@ -118,27 +132,41 @@ fn before(statement: &S, mut live: Names, loops: &[LoopNames]) -> Names {
                 && !left.token.text.contains('.')
             {
                 live.remove(&left.token.text);
-                expression_with_loops(right, &mut live, loops);
+                expression_with_loops(ctx, right, &mut live, loops);
             } else {
-                expression_with_loops(value, &mut live, loops);
+                expression_with_loops(ctx, value, &mut live, loops);
             }
         }
         S::Block(body) | S::Unsafe(body) => {
-            let entry = boundaries(body, &live, loops).remove(0);
+            let entry = boundaries(ctx, body, &live, loops).remove(0);
             // Declarations inside the child scope cannot kill names that
             // refer to enclosing bindings in the continuation.
             live.extend(entry);
         }
-        S::Defer { body, .. } => live.extend(boundaries(body, &Names::new(), &[]).remove(0)),
-        S::If(condition, yes, no) => {
-            let mut entry = boundaries(yes, &live, loops).remove(0);
-            entry.extend(boundaries(no, &live, loops).remove(0));
-            entry.extend(live);
-            expression_with_loops(condition, &mut entry, loops);
-            live = entry;
+        S::Defer { body, .. } => live.extend(boundaries(ctx, body, &Names::new(), &[]).remove(0)),
+        S::If {
+            comptime,
+            condition,
+            yes,
+            no,
+        } => {
+            if *comptime
+                && let Ok(Some(taken)) =
+                    crate::constants::try_eval_comptime_bool(ctx.project, ctx.file, condition)
+            {
+                let branch = if taken { yes } else { no };
+                live = boundaries(ctx, branch, &live, loops).remove(0);
+            } else {
+                let mut entry = boundaries(ctx, yes, &live, loops).remove(0);
+                entry.extend(boundaries(ctx, no, &live, loops).remove(0));
+                entry.extend(live);
+                expression_with_loops(ctx, condition, &mut entry, loops);
+                live = entry;
+            }
         }
         S::While(label, condition, body) => {
             live = loop_header(
+                ctx,
                 label.as_ref().map(|t| t.text.as_str()),
                 condition,
                 body,
@@ -155,14 +183,15 @@ fn before(statement: &S, mut live: Names, loops: &[LoopNames]) -> Names {
             ..
         } => {
             live = for_header(
+                ctx,
                 label.as_ref().map(|t| t.text.as_str()),
                 &var.text,
                 body,
                 &live,
                 loops,
             );
-            expression(start, &mut live);
-            expression(end, &mut live);
+            expression(ctx, start, &mut live);
+            expression(ctx, end, &mut live);
         }
         S::Break(_, label) => {
             live = find_loop(loops, label.as_ref().map(|t| t.text.as_str()))
@@ -177,9 +206,9 @@ fn before(statement: &S, mut live: Names, loops: &[LoopNames]) -> Names {
         S::Match { value, arms, .. } => {
             let mut entry = live.clone();
             for arm in arms {
-                let mut names = block_entry(&arm.body, arm.tail.as_deref(), &live, loops);
+                let mut names = block_entry(ctx, &arm.body, arm.tail.as_deref(), &live, loops);
                 if let Some(guard) = &arm.guard {
-                    expression_with_loops(guard, &mut names, loops);
+                    expression_with_loops(ctx, guard, &mut names, loops);
                 }
                 match &arm.bindings {
                     PatternBindings::Unit => {}
@@ -196,20 +225,25 @@ fn before(statement: &S, mut live: Names, loops: &[LoopNames]) -> Names {
                 }
                 entry.extend(names);
             }
-            expression_with_loops(value, &mut entry, loops);
+            expression_with_loops(ctx, value, &mut entry, loops);
             live = entry;
         }
     }
     live
 }
 
-pub(super) fn expression(value: &Expression, names: &mut Names) {
-    expression_with_loops(value, names, &[]);
+pub(super) fn expression(ctx: Context<'_>, value: &Expression, names: &mut Names) {
+    expression_with_loops(ctx, value, names, &[]);
 }
 
-pub(super) fn expression_with_loops(value: &Expression, names: &mut Names, loops: &[LoopNames]) {
+pub(super) fn expression_with_loops(
+    ctx: Context<'_>,
+    value: &Expression,
+    names: &mut Names,
+    loops: &[LoopNames],
+) {
     match &value.kind {
-        E::Specialize(callee, _) => expression_with_loops(callee, names, loops),
+        E::Specialize(callee, _) => expression_with_loops(ctx, callee, names, loops),
         E::Name => {
             names.insert(value.token.text.split('.').next().unwrap().to_owned());
         }
@@ -222,52 +256,73 @@ pub(super) fn expression_with_loops(value: &Expression, names: &mut Names, loops
         | E::Move(inner)
         | E::Borrow { inner, .. }
         | E::Repeat(inner, _)
-        | E::Field(inner, _) => expression_with_loops(inner, names, loops),
+        | E::Field(inner, _) => expression_with_loops(ctx, inner, names, loops),
         E::Binary(left, right)
         | E::Assign(left, right)
         | E::CompoundAssign(left, right)
         | E::Index(left, right) => {
-            expression_with_loops(left, names, loops);
-            expression_with_loops(right, names, loops);
+            expression_with_loops(ctx, left, names, loops);
+            expression_with_loops(ctx, right, names, loops);
         }
         E::Call(callee, arguments) => {
-            expression_with_loops(callee, names, loops);
+            expression_with_loops(ctx, callee, names, loops);
             for argument in arguments {
-                expression_with_loops(argument, names, loops);
+                expression_with_loops(ctx, argument, names, loops);
             }
         }
         E::Tuple(values) | E::Array(values) => {
             for value in values {
-                expression_with_loops(value, names, loops);
+                expression_with_loops(ctx, value, names, loops);
             }
         }
         E::Record(_, fields) => {
             for (_, value) in fields {
-                expression_with_loops(value, names, loops);
+                expression_with_loops(ctx, value, names, loops);
             }
         }
-        E::If { condition, yes, no } => {
+        E::If {
+            comptime,
+            condition,
+            yes,
+            no,
+        } => {
             let after = names.clone();
-            names.extend(block_entry(
-                &yes.statements,
-                yes.tail.as_deref(),
-                &after,
-                loops,
-            ));
-            names.extend(block_entry(
-                &no.statements,
-                no.tail.as_deref(),
-                &after,
-                loops,
-            ));
-            expression_with_loops(condition, names, loops);
+            if *comptime
+                && let Ok(Some(taken)) =
+                    crate::constants::try_eval_comptime_bool(ctx.project, ctx.file, condition)
+            {
+                let branch = if taken { yes } else { no };
+                names.extend(block_entry(
+                    ctx,
+                    &branch.statements,
+                    branch.tail.as_deref(),
+                    &after,
+                    loops,
+                ));
+            } else {
+                names.extend(block_entry(
+                    ctx,
+                    &yes.statements,
+                    yes.tail.as_deref(),
+                    &after,
+                    loops,
+                ));
+                names.extend(block_entry(
+                    ctx,
+                    &no.statements,
+                    no.tail.as_deref(),
+                    &after,
+                    loops,
+                ));
+                expression_with_loops(ctx, condition, names, loops);
+            }
         }
         E::Match { value, arms } => {
             let after = names.clone();
             for arm in arms {
-                let mut arm_names = block_entry(&arm.body, arm.tail.as_deref(), &after, loops);
+                let mut arm_names = block_entry(ctx, &arm.body, arm.tail.as_deref(), &after, loops);
                 if let Some(guard) = &arm.guard {
-                    expression_with_loops(guard, &mut arm_names, loops);
+                    expression_with_loops(ctx, guard, &mut arm_names, loops);
                 }
                 match &arm.bindings {
                     PatternBindings::Unit => {}
@@ -284,7 +339,7 @@ pub(super) fn expression_with_loops(value: &Expression, names: &mut Names, loops
                 }
                 names.extend(arm_names);
             }
-            expression_with_loops(value, names, loops);
+            expression_with_loops(ctx, value, names, loops);
         }
     }
 }

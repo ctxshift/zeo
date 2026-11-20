@@ -146,11 +146,24 @@ impl Checker<'_> {
                     .map(|(ty, _)| ty)
                     .or_else(|| self.types.option_parts(ty))
             }),
-            E::If { yes, no, .. } => yes
-                .tail
-                .as_deref()
-                .and_then(|tail| self.hint(tail))
-                .or_else(|| no.tail.as_deref().and_then(|tail| self.hint(tail))),
+            E::If {
+                comptime,
+                condition,
+                yes,
+                no,
+            } => {
+                if *comptime
+                    && let Ok(Some(taken)) =
+                        crate::constants::try_eval_comptime_bool(self.project, self.file, condition)
+                {
+                    let branch = if taken { yes } else { no };
+                    return branch.tail.as_deref().and_then(|tail| self.hint(tail));
+                }
+                yes.tail
+                    .as_deref()
+                    .and_then(|tail| self.hint(tail))
+                    .or_else(|| no.tail.as_deref().and_then(|tail| self.hint(tail)))
+            }
             E::Match { arms, .. } => arms
                 .iter()
                 .find_map(|arm| arm.tail.as_deref().and_then(|tail| self.hint(tail))),
@@ -216,6 +229,8 @@ impl Checker<'_> {
                         } else {
                             Some(ty)
                         }
+                    } else if crate::constants::is_comptime_bool_property(intrinsic.as_ref()) {
+                        Some(Type::Bool)
                     } else if matches!(intrinsic.as_ref(), "mem.size_of" | "mem.align_of") {
                         Some(Type::Integer(Integer {
                             signed: false,

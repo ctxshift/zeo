@@ -271,7 +271,12 @@ pub enum Statement {
     },
     Return(Token, Option<Expression>),
     TailReturn(Token, Expression),
-    If(Expression, Vec<Statement>, Vec<Statement>),
+    If {
+        comptime: bool,
+        condition: Expression,
+        yes: Vec<Statement>,
+        no: Vec<Statement>,
+    },
     While(Option<Token>, Expression, Vec<Statement>),
     For {
         label: Option<Token>,
@@ -353,6 +358,7 @@ pub enum ExpressionKind {
     Await(Box<Expression>),
     Move(Box<Expression>),
     If {
+        comptime: bool,
         condition: Box<Expression>,
         yes: Block,
         no: Block,

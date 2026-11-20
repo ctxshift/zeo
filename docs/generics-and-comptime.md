@@ -26,6 +26,24 @@ evaluator subset. A comptime expression cannot capture runtime locals.
 to the bootstrap host width. Generated C using pointer-sized types asserts that
 the C target agrees; this option alone does not configure a cross C toolchain.
 
+Compile-time target and mode queries are also exposed as zero-argument
+`std.comptime.*()` calls returning `bool`:
+
+- `std.comptime.is_host()`, `std.comptime.is_wasm()`, `std.comptime.is_wasi()`, `std.comptime.is_freestanding()`
+- `std.comptime.is_windows()`, `std.comptime.is_unix()`, `std.comptime.is_linux()`, `std.comptime.is_macos()`
+- `std.comptime.single_threaded()`, `std.comptime.has_atomics()`
+
+### Conditional compilation (`comptime if`)
+
+`comptime if <condition> { ... }` (with optional `else`, `else if`, or `else comptime if`,
+in both statement and expression positions) evaluates its condition at compile time
+using top-level `const` bindings, local `const` scalar constants, generic `comptime`
+value parameters, or `std.comptime.*()` queries. Only the taken branch is specialized,
+typechecked, target-checked, borrow-checked, and lowered to C; untaken branches can
+safely reference target-specific APIs (such as `std.fs` or `std.net` guarded by
+`std.comptime.is_host()`) without failing compilation on WASM or other targets. Top-level
+`const` declarations also accept `comptime if` expressions and `std.comptime.*()` queries.
+
 Declare an integer or boolean input file with `--comptime-input NAME=FILE`, then
 read its value with `std.comptime.input.NAME()`. Each file is limited to 4096 bytes.
 The compiler snapshots declared file contents before checking; contents, target

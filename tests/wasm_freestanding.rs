@@ -420,3 +420,159 @@ fn freestanding_wasm_heap_allocator_and_vector_storage() {
 
     let _ = std::fs::remove_dir_all(&directory);
 }
+
+#[test]
+fn comptime_if_shares_one_source_between_host_and_freestanding_wasm() {
+    let directory = common::next_temp_dir("zeo-comptime-platform-shared");
+    let source = directory.join("shared.zeo");
+    let existing = directory.join("probe.txt");
+    std::fs::write(&existing, "ok").unwrap();
+    let existing_str = existing.to_str().unwrap().replace('\\', "/");
+
+    let shared_src = format!(
+        r#"use std;
+
+fn host_probe(path: Text) -> i32 {{
+    comptime if std.comptime.is_host() {{
+        if std.fs.exists(path) {{
+            match std.net.bind("127.0.0.1", 0) {{
+                Result.Ok(listener) => {{
+                    const port = std.net.listener_port(&listener);
+                    std.net.close_listener(move listener);
+                    if port != 0 {{
+                        return 42;
+                    }}
+                }}
+                Result.Err(_) => {{}}
+            }}
+        }}
+        return 1;
+    }} else {{
+        return 42;
+    }}
+}}
+
+fn generic_target<T: Copy>(x: T) -> i32 {{
+    comptime if std.comptime.is_wasm() {{
+        _ = x;
+        return 42;
+    }} else {{
+        _ = x;
+        if std.fs.exists("{existing_str}") {{
+            return 42;
+        }}
+        return 2;
+    }}
+}}
+
+export C fn shared_entry() -> i32 {{
+    const g = generic_target::<i32>(1);
+    const p = comptime if std.comptime.is_wasm() {{
+        42
+    }} else if std.comptime.is_host() {{
+        host_probe("{existing_str}")
+    }} else {{
+        0
+    }};
+    if g == 42 && p == 42 {{
+        return 42;
+    }}
+    return 1;
+}}
+
+fn main() -> i32 {{
+    return shared_entry();
+}}
+"#
+    );
+    std::fs::write(&source, shared_src).unwrap();
+
+    // 1. Host build and execute
+    let host_exe = directory.join(if cfg!(windows) {
+        "shared_host.exe"
+    } else {
+        "shared_host"
+    });
+    let host_build = common::zeo_bin()
+        .args(["build", source.to_str().unwrap(), "-o"])
+        .arg(&host_exe)
+        .output()
+        .unwrap();
+    assert!(
+        host_build.status.success(),
+        "host build failed: {}",
+        String::from_utf8_lossy(&host_build.stderr)
+    );
+    assert_eq!(Command::new(&host_exe).status().unwrap().code(), Some(42));
+
+    // 2. Freestanding wasm32 & wasm64 emit-c (and wasm32 execution when wasmtime is installed)
+    let tools = installed_tools();
+    for (platform, c_name, wasm_name) in [
+        ("wasm32-freestanding", "shared32.c", "shared32.wasm"),
+        ("wasm64-freestanding", "shared64.c", "shared64.wasm"),
+    ] {
+        let out_c = directory.join(c_name);
+        let emit = common::zeo_bin()
+            .args(["emit-c", source.to_str().unwrap(), "-o"])
+            .arg(&out_c)
+            .args(["--platform", platform, "--kind", "shared-library"])
+            .output()
+            .unwrap();
+        assert!(
+            emit.status.success(),
+            "{platform} emit-c failed: {}",
+            String::from_utf8_lossy(&emit.stderr)
+        );
+        let c = std::fs::read_to_string(&out_c).unwrap();
+        assert!(c.contains("ZEO_EXPORT int32_t shared_entry("), "{c}");
+        assert!(
+            !c.contains("zeo_net_bind"),
+            "host net code leaked to {platform}: {c}"
+        );
+        assert!(
+            !c.contains("zeo_fs_exists"),
+            "host fs code leaked to {platform}: {c}"
+        );
+
+        if let Some(tools) = &tools {
+            let out_wasm = directory.join(wasm_name);
+            let built = common::zeo_bin()
+                .args([
+                    "build",
+                    source.to_str().unwrap(),
+                    "--platform",
+                    platform,
+                    "--kind",
+                    "shared-library",
+                    "-o",
+                ])
+                .arg(&out_wasm)
+                .output()
+                .unwrap();
+            assert!(
+                built.status.success(),
+                "{platform} build failed: {}",
+                String::from_utf8_lossy(&built.stderr)
+            );
+            let bytes = std::fs::read(&out_wasm).unwrap();
+            assert!(bytes.starts_with(b"\0asm\x01\0\0\0"));
+
+            if platform == "wasm32-freestanding" {
+                let run = Command::new(&tools.runtime)
+                    .args(["run", "--invoke", "shared_entry"])
+                    .arg(&out_wasm)
+                    .output()
+                    .unwrap();
+                assert!(
+                    run.status.success(),
+                    "wasmtime failed: {}",
+                    String::from_utf8_lossy(&run.stderr)
+                );
+                let stdout = String::from_utf8_lossy(&run.stdout);
+                assert_eq!(stdout.trim(), "42", "unexpected output: {stdout}");
+            }
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&directory);
+}
