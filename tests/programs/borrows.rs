@@ -974,3 +974,96 @@ fn main() -> i32 {
         );
     }
 }
+
+#[test]
+fn mutates_through_borrowed_parameter_method_and_field_autoderef() {
+    let workspace = Workspace::new("zeo-programs");
+    let source = workspace.source(
+        r#"
+use std;
+
+struct Slot {
+    val: i32,
+    arr: [i32; 2],
+}
+
+resource struct VecHolder {
+    slots: VectorStorage<Slot>,
+}
+
+struct Holder {
+    inline_slot: Slot,
+    fallback_slot: Slot,
+}
+
+impl Holder {
+    pub fn slot<'a>(self: &'a Self, idx: usize) -> &'a Slot {
+        if idx == 0 {
+            return &self.inline_slot;
+        }
+        return &self.fallback_slot;
+    }
+
+    pub fn slot_mut<'a>(self: &'a mut Self, idx: usize) -> &'a mut Slot {
+        if idx == 0 {
+            return &mut self.inline_slot;
+        }
+        return &mut self.fallback_slot;
+    }
+}
+
+fn mutate_holder(h: &mut Holder, vh: &mut VecHolder) -> i32 {
+    h.slot_mut(0).val = 10;
+    h.slot_mut(0).arr[1] = 12;
+    *h.slot_mut(1) = new Slot { val: 5, arr: [6, 0] };
+    std.storage.get_mut(&mut vh.slots, 0).val = 9;
+    return h.slot(0).val + h.slot(0).arr[1] + h.slot(1).val + h.slot(1).arr[0] + std.storage.get(&vh.slots, 0).val;
+}
+
+fn main() -> i32 {
+    var heap = std.mem.heap();
+    var slots = match std.storage.heap(Slot, &heap, 1) {
+        Result.Ok(v) => move v,
+        Result.Err(_) => {
+            std.mem.end(move heap);
+            return 1;
+        }
+    };
+    _ = std.storage.push(&mut slots, new Slot { val: 1, arr: [0, 0] });
+    var h = new Holder {
+        inline_slot: new Slot { val: 0, arr: [0, 0] },
+        fallback_slot: new Slot { val: 0, arr: [0, 0] },
+    };
+    var vh = new VecHolder { slots: move slots };
+    const total = mutate_holder(&mut h, &mut vh);
+    std.storage.clear(&mut vh.slots);
+    std.storage.end(move vh.slots);
+    std.mem.end(move heap);
+    return total;
+}
+"#,
+    );
+    let build = workspace.build_program(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run_exe().code(), Some(42));
+
+    let bad = "struct Slot { val: i32 } struct Holder { s: Slot } impl Holder { pub fn get<'a>(self: &'a Self) -> &'a Slot { return &self.s; } pub fn get_mut<'a>(self: &'a mut Self) -> &'a mut Slot { return &mut self.s; } } fn bad(h: &mut Holder) -> void { h.get_mut().val = h.get().val; } fn main() -> i32 { return 0; }";
+    let workspace = Workspace::new("zeo-programs");
+    let source = workspace.source(bad);
+    let emit = common::zeo_bin()
+        .arg("emit-c")
+        .arg(source)
+        .arg("-o")
+        .arg(workspace.0.join("bad.c"))
+        .output()
+        .unwrap();
+    let diagnostic = String::from_utf8_lossy(&emit.stderr);
+    assert!(
+        !emit.status.success() && diagnostic.contains("live borrow"),
+        "Expected live borrow rejection: {diagnostic}"
+    );
+}

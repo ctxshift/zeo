@@ -68,6 +68,21 @@ impl Checker<'_> {
         Ok(())
     }
 
+    fn effective_through_loan<'a>(
+        through: Option<&'a Loan>,
+        inner: Option<&'a Loan>,
+    ) -> Option<&'a Loan> {
+        match (through, inner) {
+            (Some(outer), Some(inner_loan))
+                if outer.id == inner_loan.id || outer.ancestors.contains(&inner_loan.id) =>
+            {
+                Some(outer)
+            }
+            (_, Some(inner_loan)) => Some(inner_loan),
+            (outer, None) => outer,
+        }
+    }
+
     fn collect_target_place_reads(
         &self,
         expr: &Expression,
@@ -95,7 +110,7 @@ impl Checker<'_> {
                 self.collect_expression_reads(index, through, false, reads);
             }
             ExpressionKind::Reference(inner, id) => {
-                let loan = through.or_else(|| self.loans.get(id));
+                let loan = Self::effective_through_loan(through, self.loans.get(id));
                 self.collect_target_place_reads(inner, loan, reads);
             }
             _ => {}
@@ -167,11 +182,12 @@ impl Checker<'_> {
         match &expr.kind {
             ExpressionKind::Deref(inner) => {
                 if let Some(loan) = self.reference_origin(inner) {
+                    let effective = Self::effective_through_loan(through, Some(&loan)).cloned();
                     for origin in &loan.origins {
                         reads.push(TargetRead {
                             origin: origin.clone(),
                             binding: None,
-                            through: Some(loan.clone()),
+                            through: effective.clone(),
                             protect,
                         });
                     }
@@ -180,11 +196,12 @@ impl Checker<'_> {
             }
             ExpressionKind::SliceIndex(left, right) => {
                 if let Some(loan) = self.reference_origin(left) {
+                    let effective = Self::effective_through_loan(through, Some(&loan)).cloned();
                     for origin in &loan.origins {
                         reads.push(TargetRead {
                             origin: origin.clone(),
                             binding: None,
-                            through: Some(loan.clone()),
+                            through: effective.clone(),
                             protect,
                         });
                     }
@@ -193,7 +210,7 @@ impl Checker<'_> {
                 self.collect_expression_reads(right, through, false, reads);
             }
             ExpressionKind::Reference(inner, id) => {
-                let loan = through.or_else(|| self.loans.get(id));
+                let loan = Self::effective_through_loan(through, self.loans.get(id));
                 self.collect_expression_reads(inner, loan, protect, reads);
             }
             ExpressionKind::Field(inner, _)
