@@ -729,3 +729,137 @@ fn freestanding_wasm_supports_typed_sync_locks_and_arc() {
 
     let _ = std::fs::remove_dir_all(&directory);
 }
+
+#[test]
+fn freestanding_wasm32_and_wasm64_execute_raw_ptr_and_heap_in_node() {
+    if installed_tools().is_none() {
+        return;
+    }
+    let Ok(node_ver) = Command::new("node").arg("--version").output() else {
+        return;
+    };
+    if !node_ver.status.success() {
+        return;
+    }
+
+    let directory = common::next_temp_dir("zeo-wasm64-node-exec");
+    let source = directory.join("exec.zeo");
+    std::fs::write(
+        &source,
+        r"
+        use std;
+
+        export C fn ptr_bits() -> i32 {
+            return std.comptime.pointer_bits();
+        }
+
+        export C fn sum_raw(ptr: RawPtr<i64>, count: usize) -> i64 {
+            var total: i64 = 0;
+            var i: usize = 0;
+            unsafe {
+                while i < count {
+                    total = total + ptr[i];
+                    i = i + 1;
+                }
+            }
+            return total;
+        }
+
+        export C fn heap_sum(n: usize) -> i64 {
+            var heap = std.mem.heap();
+            defer std.mem.end(move heap);
+            var buf = std.mem.allocate_heap_or_panic(&heap, n, 3);
+            defer std.mem.release(move buf);
+            const s = std.mem.slice(&buf);
+            var total: i64 = 0;
+            var i: usize = 0;
+            while i < std.mem.len(s) {
+                total = total + std.num.assert_exact(i64, s[i]);
+                i = i + 1;
+            }
+            return total;
+        }
+        ",
+    )
+    .unwrap();
+
+    let wasm32_out = directory.join("exec32.wasm");
+    let wasm64_out = directory.join("exec64.wasm");
+    for (platform, out) in [
+        ("wasm32-freestanding", &wasm32_out),
+        ("wasm64-freestanding", &wasm64_out),
+    ] {
+        let built = common::zeo_bin()
+            .args([
+                "build",
+                source.to_str().unwrap(),
+                "--platform",
+                platform,
+                "--kind",
+                "shared-library",
+                "--profile",
+                "shipping",
+                "-o",
+            ])
+            .arg(out)
+            .output()
+            .unwrap();
+        assert!(
+            built.status.success(),
+            "zeo build for {platform} failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&built.stdout),
+            String::from_utf8_lossy(&built.stderr)
+        );
+        assert!(out.is_file(), "missing {}", out.display());
+    }
+
+    let runner = directory.join("run_wasm.mjs");
+    std::fs::write(
+        &runner,
+        r"import fs from 'node:fs';
+import assert from 'node:assert/strict';
+
+async function runCase(wasmPath, is64) {
+  const bytes = fs.readFileSync(wasmPath);
+  const { instance } = await WebAssembly.instantiate(bytes, {});
+  const { memory, ptr_bits, sum_raw, heap_sum } = instance.exports;
+  assert.equal(ptr_bits(), is64 ? 64 : 32);
+
+  const pageOffset = memory.buffer.byteLength;
+  memory.grow(is64 ? 1n : 1);
+  const view = new DataView(memory.buffer);
+  const values = [10n, 20n, 30n, -18n];
+  for (let i = 0; i < values.length; i++) {
+    view.setBigInt64(pageOffset + i * 8, values[i], true);
+  }
+
+  const ptrArg = is64 ? BigInt(pageOffset) : pageOffset;
+  const countArg = is64 ? 4n : 4;
+  assert.equal(sum_raw(ptrArg, countArg), 42n);
+
+  const lenArg = is64 ? 14n : 14;
+  assert.equal(heap_sum(lenArg), 42n);
+}
+
+const [wasm32Path, wasm64Path] = process.argv.slice(2);
+await runCase(wasm32Path, false);
+await runCase(wasm64Path, true);
+",
+    )
+    .unwrap();
+
+    let run = Command::new("node")
+        .arg(&runner)
+        .arg(&wasm32_out)
+        .arg(&wasm64_out)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "node wasm execution failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    let _ = std::fs::remove_dir_all(&directory);
+}
