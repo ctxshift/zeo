@@ -2,6 +2,7 @@
 use super::*;
 use crate::tasks::{Kind, Operation as Op, Task};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 
 #[derive(Default)]
 pub(super) struct State {
@@ -64,7 +65,7 @@ pub(super) fn frames(program: &Program, runtime_checks: bool) -> BTreeMap<usize,
             let state = emitter.task_state.take().unwrap();
             let mut dispatch = String::from("switch (zeo_frame->pc) { case 0: break; ");
             for label in 1..=state.labels {
-                dispatch.push_str(&format!("case {label}: goto zeo_resume_{label}; "));
+                let _ = write!(dispatch, "case {label}: goto zeo_resume_{label}; ");
             }
             dispatch.push_str("default: return true; }\n");
             let environment = if features.floating {

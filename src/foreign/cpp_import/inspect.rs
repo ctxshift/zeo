@@ -120,15 +120,11 @@ fn inspect_cached_inner(
         inspect_dependencies(header, selections, arguments, inferred)?;
     let dependencies = dependencies
         .into_iter()
-        .map(|path| {
-            crate::fingerprint::file(&path)
-                .map(|digest| (path, digest))
-                .map_err(|error| error.to_string())
-        })
+        .map(|path| crate::fingerprint::file(&path).map(|digest| (path, digest)))
         .collect::<Result<BTreeMap<_, _>, _>>()?;
     let payload = serde_json::to_string(&InspectionPayload {
         dependencies,
-        importer_digest: crate::fingerprint::file(&importer).map_err(|error| error.to_string())?,
+        importer_digest: crate::fingerprint::file(&importer)?,
         importer,
         declarations: declarations.clone(),
         names: names.clone(),
@@ -482,13 +478,16 @@ fn macro_constant(
                     "C++ macro '{name}' string contains an embedded NUL or is not a UTF-8 literal"
                 ));
             }
+            use std::fmt::Write as _;
             let mut literal = String::from("\"");
             for byte in text.as_bytes() {
                 match byte {
                     b' '..=b'~' if *byte != b'\\' && *byte != b'"' => {
                         literal.push(char::from(*byte))
                     }
-                    _ => literal.push_str(&format!("\\x{byte:02X}")),
+                    _ => {
+                        let _ = write!(literal, "\\x{byte:02X}");
+                    }
                 }
             }
             literal.push('"');

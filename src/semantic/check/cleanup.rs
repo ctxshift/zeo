@@ -366,7 +366,7 @@ impl<'a> Checker<'a> {
                 let mut validation = Ok(());
                 for (index, deferred) in unexercised.iter().rev().enumerate() {
                     self.flow = deferred.registration_flow.clone();
-                    self.borrowed = deferred.registration_borrowed.clone();
+                    self.borrowed.clone_from(&deferred.registration_borrowed);
                     self.pinned_bindings = pinned.clone();
                     self.pinned_bindings.extend(outer.iter().copied());
                     self.pinned_bindings

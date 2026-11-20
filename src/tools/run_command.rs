@@ -217,10 +217,10 @@ fn run_mode(args: &[OsString], serve: bool) -> Result<(), diagnostics::Failure> 
             break;
         } else if serve && args[index] == "--addr" && index + 1 < args.len() {
             index += 1;
-            address = args[index]
+            args[index]
                 .to_str()
                 .ok_or("--addr must be UTF-8")?
-                .to_owned();
+                .clone_into(&mut address);
             if address.parse::<std::net::SocketAddr>().is_err() {
                 return Err("--addr expects an IP:PORT socket address".into());
             }
@@ -243,10 +243,10 @@ fn run_mode(args: &[OsString], serve: bool) -> Result<(), diagnostics::Failure> 
             );
         } else if args[index] == "--profile" && index + 1 < args.len() {
             index += 1;
-            profile = args[index]
+            args[index]
                 .to_str()
                 .ok_or("profile must be UTF-8")?
-                .to_owned();
+                .clone_into(&mut profile);
         } else if args[index] == "--runtime-checks" && index + 1 < args.len() {
             index += 1;
             runtime_checks = Some(match args[index].to_str() {

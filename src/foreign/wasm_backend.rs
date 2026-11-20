@@ -52,7 +52,7 @@ fn compile_c_sources(
     optimization: &str,
     debug_info: bool,
     directory: &Path,
-    sources: Sources<'_>,
+    sources: &Sources<'_>,
     binding_dir: Option<&Path>,
     cache: &cache::Cache,
     regenerate: &impl Fn(&str) -> Result<String, String>,
@@ -119,7 +119,7 @@ fn compile_c_sources(
 }
 
 pub(crate) fn build(
-    sources: Sources<'_>,
+    sources: &Sources<'_>,
     output: &Path,
     profile: &config::Profile,
     world: &str,
@@ -309,7 +309,7 @@ pub(crate) fn build(
 }
 
 pub(crate) fn build_freestanding(
-    sources: Sources<'_>,
+    sources: &Sources<'_>,
     output: &Path,
     profile: &config::Profile,
     platform: config::Platform,

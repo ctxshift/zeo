@@ -47,7 +47,11 @@ pub(super) fn loop_header(
         on_continue: Names::new(),
     });
     loop {
-        loops.last_mut().unwrap().on_continue = header.clone();
+        loops
+            .last_mut()
+            .expect("loop frame pushed above")
+            .on_continue
+            .clone_from(&header);
         let entry = boundaries(ctx, body, &header, &loops).remove(0);
         let old = header.len();
         header.extend(entry);
@@ -73,7 +77,11 @@ pub(super) fn for_header(
         on_continue: Names::new(),
     });
     loop {
-        loops.last_mut().unwrap().on_continue = header.clone();
+        loops
+            .last_mut()
+            .expect("loop frame pushed above")
+            .on_continue
+            .clone_from(&header);
         let mut entry = boundaries(ctx, body, &header, &loops).remove(0);
         entry.remove(var);
         let old = header.len();

@@ -3,6 +3,7 @@ use super::{CBackends, Project, Source};
 use crate::diagnostics::Failure;
 use crate::syntax::{self, Diagnostic};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::path::Path;
 
 impl Project {
@@ -85,14 +86,15 @@ impl Project {
                     .into_iter()
                     .map(|(name, ty)| format!("{name}: {ty}"))
                     .collect::<Vec<_>>();
-                generated.push_str(&format!(
-                    "pub extern C fn {name}({}) -> {};\n",
+                let _ = writeln!(
+                    generated,
+                    "pub extern C fn {name}({}) -> {};",
                     parameters.join(", "),
                     declaration.zeo_type
-                ));
+                );
                 symbols.insert(name.to_owned(), declaration.name);
             } else {
-                generated.push_str(&format!("pub const {name}: {};\n", declaration.zeo_type));
+                let _ = writeln!(generated, "pub const {name}: {};", declaration.zeo_type);
             }
             origins.insert(name.to_owned(), declaration.location);
         }
@@ -370,7 +372,7 @@ impl Project {
                 let ty = crate::cpp_import::zeo_type(&constant.ty).map_err(|error| {
                     source.diagnostic(Diagnostic::new(selection.name.offset, error).code("E0205"))
                 })?;
-                generated.push_str(&format!("pub const {name}: {ty} = {};\n", constant.value));
+                let _ = writeln!(generated, "pub const {name}: {ty} = {};", constant.value);
                 origin_names.insert(name, constant.location.clone());
                 continue;
             }
@@ -486,27 +488,30 @@ impl Project {
                 } else {
                     format!(", pub value: {result}")
                 };
-                generated.push_str(&format!(
-                    "repr(C) struct {outcome} {{ pub error: i32{value_field} }}\nextern C fn {raw}({}) -> {outcome};\n",
+                let _ = writeln!(
+                    generated,
+                    "repr(C) struct {outcome} {{ pub error: i32{value_field} }}\nextern C fn {raw}({}) -> {outcome};",
                     parameters.join(", ")
-                ));
+                );
                 let arguments = names.join(", ");
                 let success = if result == "void" {
                     "Result.Ok".to_owned()
                 } else {
                     "Result.Ok(outcome.value)".to_owned()
                 };
-                generated.push_str(&format!(
-                    "pub fn {name}({}) -> Result<{result}, CppError> {{ unsafe {{ const outcome = {raw}({arguments}); if outcome.error == 0 {{ return {success}; }} if outcome.error == 1 {{ return Result.Err(CppError.AllocationFailure); }} if outcome.error == 2 {{ return Result.Err(CppError.StandardException); }} return Result.Err(CppError.UnknownException); }} }}\n",
+                let _ = writeln!(
+                    generated,
+                    "pub fn {name}({}) -> Result<{result}, CppError> {{ unsafe {{ const outcome = {raw}({arguments}); if outcome.error == 0 {{ return {success}; }} if outcome.error == 1 {{ return Result.Err(CppError.AllocationFailure); }} if outcome.error == 2 {{ return Result.Err(CppError.StandardException); }} return Result.Err(CppError.UnknownException); }} }}",
                     parameters.join(", ")
-                ));
+                );
                 symbols.insert(raw, symbol.clone());
                 unsafe_wrappers.insert(name.clone());
             } else {
-                generated.push_str(&format!(
-                    "pub extern C fn {name}({}) -> {result};\n",
+                let _ = writeln!(
+                    generated,
+                    "pub extern C fn {name}({}) -> {result};",
                     parameters.join(", ")
-                ));
+                );
                 symbols.insert(name.clone(), symbol.clone());
             }
             bindings.push(crate::cpp_import::Binding {

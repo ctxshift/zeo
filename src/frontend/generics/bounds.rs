@@ -3,7 +3,7 @@ use super::*;
 impl Expansion {
     pub(super) fn check_bound_requirement(
         &mut self,
-        requirement: BoundRequirement<'_>,
+        requirement: &BoundRequirement<'_>,
         parent: &Environment,
         env: &mut Environment,
     ) -> Result<()> {
@@ -14,7 +14,7 @@ impl Expansion {
             param_name,
             bound,
             offset,
-        } = requirement;
+        } = *requirement;
         if bound.text == "Copy" {
             if self.types.noncopy(ty)
                 || self.types.carries_borrow(ty)
@@ -235,6 +235,7 @@ impl Expansion {
                 let mut child_env = Environment::default();
                 let mut check_key = format!("{decl_file}:{decl_name}");
                 let mut substituted_args = all_arguments.to_vec();
+                use std::fmt::Write as _;
                 for (index, (parameter, argument)) in
                     parameters.iter().zip(rest_arguments).enumerate()
                 {
@@ -251,10 +252,10 @@ impl Expansion {
                                     "generic type arguments currently require values without pending Results",
                                 ));
                             }
-                            check_key.push_str(&format!("|{arg_ty:?}"));
+                            let _ = write!(check_key, "|{arg_ty:?}");
                             for bound in bounds {
                                 self.check_bound_requirement(
-                                    BoundRequirement {
+                                    &BoundRequirement {
                                         owner: decl_file,
                                         ty: arg_ty,
                                         target_expr: Some(&arg_copy),
@@ -307,7 +308,7 @@ impl Expansion {
                                 };
                                 substituted_args[leading_lifetimes + index].token.text =
                                     dummy.into();
-                                check_key.push_str(&format!("|abs:{actual_resolved:?}"));
+                                let _ = write!(check_key, "|abs:{actual_resolved:?}");
                                 continue;
                             }
                             let value = Types::resolve_comptime_type_arg(
@@ -316,7 +317,7 @@ impl Expansion {
                                 argument,
                                 expected_ty,
                             )?;
-                            check_key.push_str(&format!("|val:{expected_ty:?}={value}"));
+                            let _ = write!(check_key, "|val:{expected_ty:?}={value}");
                             child_env.values.insert(
                                 param_name.text.clone(),
                                 Expression {

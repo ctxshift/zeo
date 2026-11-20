@@ -159,7 +159,7 @@ impl<'a> Checker<'a> {
         let boundaries =
             liveness::boundaries(liveness, statements, &after_statements, &loop_frames);
         for (index, statement) in statements.iter().enumerate() {
-            self.live_names = boundaries[index + 1].clone();
+            self.live_names.clone_from(&boundaries[index + 1]);
             self.activate_borrows(&boundaries[index]);
             let mut exits = false;
             let ignored_breaks = returns.then(|| {
@@ -344,7 +344,7 @@ impl<'a> Checker<'a> {
                             (false, true) => self.borrowed = after_yes_borrowed,
                             (false, false) => {
                                 let after_no_borrowed = std::mem::take(&mut self.borrowed);
-                                self.merge_borrowed(vec![after_yes_borrowed, after_no_borrowed]);
+                                self.merge_borrowed(&[after_yes_borrowed, after_no_borrowed]);
                             }
                             (true, true) => self.borrowed = before_borrowed,
                         }
@@ -428,7 +428,7 @@ impl<'a> Checker<'a> {
                     }
                     if !borrowed_branches.is_empty() {
                         borrowed_branches.push(before_borrowed);
-                        self.merge_borrowed(borrowed_branches);
+                        self.merge_borrowed(&borrowed_branches);
                     } else {
                         self.borrowed = before_borrowed;
                     }
@@ -551,7 +551,7 @@ impl<'a> Checker<'a> {
                     }
                     if !borrowed_branches.is_empty() {
                         borrowed_branches.push(before_borrowed);
-                        self.merge_borrowed(borrowed_branches);
+                        self.merge_borrowed(&borrowed_branches);
                     } else {
                         self.borrowed = before_borrowed;
                     }
@@ -1086,7 +1086,7 @@ impl<'a> Checker<'a> {
         let diverges = after.is_none();
         self.flow = after.unwrap_or(before);
         if !after_borrowed.is_empty() {
-            self.merge_borrowed(after_borrowed);
+            self.merge_borrowed(&after_borrowed);
         } else {
             self.borrowed = before_borrowed;
         }

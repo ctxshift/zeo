@@ -3,6 +3,7 @@ use super::{
     zeo_type,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 
 pub fn render_class(class: &Class, context: &ClassContext<'_>) -> Result<ClassRendered, String> {
     if class.constructors.len() > 1 {
@@ -61,15 +62,17 @@ pub fn render_class(class: &Class, context: &ClassContext<'_>) -> Result<ClassRe
     );
     let raw = format!("raw_{}", symbol.trim_start_matches("zcpp_"));
     let outcome = format!("CppOutcome_{}", symbol.trim_start_matches("zcpp_"));
-    source.push_str(&format!(
-        "repr(C) struct {outcome} {{ pub error: i32, pub value: RawPointer }}\nextern C fn {raw}({}) -> {outcome};\n",
+    let _ = writeln!(
+        source,
+        "repr(C) struct {outcome} {{ pub error: i32, pub value: RawPointer }}\nextern C fn {raw}({}) -> {outcome};",
         parameters.join(", ")
-    ));
+    );
     let arguments = names.join(", ");
-    source.push_str(&format!(
-        "pub fn {ctor}({}) -> Result<{name}, CppError> {{ unsafe {{ const outcome = {raw}({arguments}); if outcome.error == 0 {{ return Result.Ok({name} {{ raw: outcome.value }}); }} if outcome.error == 1 {{ return Result.Err(CppError.AllocationFailure); }} if outcome.error == 2 {{ return Result.Err(CppError.StandardException); }} return Result.Err(CppError.UnknownException); }} }}\n",
+    let _ = writeln!(
+        source,
+        "pub fn {ctor}({}) -> Result<{name}, CppError> {{ unsafe {{ const outcome = {raw}({arguments}); if outcome.error == 0 {{ return Result.Ok({name} {{ raw: outcome.value }}); }} if outcome.error == 1 {{ return Result.Err(CppError.AllocationFailure); }} if outcome.error == 2 {{ return Result.Err(CppError.StandardException); }} return Result.Err(CppError.UnknownException); }} }}",
         parameters.join(", ")
-    ));
+    );
     symbols.insert(raw, symbol);
     unsafe_wrappers.insert(ctor);
     let mut seen = BTreeSet::new();
@@ -126,25 +129,28 @@ pub fn render_class(class: &Class, context: &ClassContext<'_>) -> Result<ClassRe
             } else {
                 format!(", pub value: {result}")
             };
-            source.push_str(&format!(
-                "repr(C) struct {outcome} {{ pub error: i32{field} }}\nextern C fn {raw}({}) -> {outcome};\n",
+            let _ = writeln!(
+                source,
+                "repr(C) struct {outcome} {{ pub error: i32{field} }}\nextern C fn {raw}({}) -> {outcome};",
                 raw_params.join(", ")
-            ));
+            );
             let success = if result == "void" {
                 "Result.Ok".to_owned()
             } else {
                 "Result.Ok(outcome.value)".to_owned()
             };
-            source.push_str(&format!(
-                "pub fn {zeo_name}({}) -> Result<{result}, CppError> {{ unsafe {{ const outcome = {raw}({arguments}); if outcome.error == 0 {{ return {success}; }} if outcome.error == 1 {{ return Result.Err(CppError.AllocationFailure); }} if outcome.error == 2 {{ return Result.Err(CppError.StandardException); }} return Result.Err(CppError.UnknownException); }} }}\n",
+            let _ = writeln!(
+                source,
+                "pub fn {zeo_name}({}) -> Result<{result}, CppError> {{ unsafe {{ const outcome = {raw}({arguments}); if outcome.error == 0 {{ return {success}; }} if outcome.error == 1 {{ return Result.Err(CppError.AllocationFailure); }} if outcome.error == 2 {{ return Result.Err(CppError.StandardException); }} return Result.Err(CppError.UnknownException); }} }}",
                 zeo_params.join(", ")
-            ));
+            );
         } else {
-            source.push_str(&format!(
-                "extern C fn {raw}({}) -> {result};\npub fn {zeo_name}({}) -> {result} {{ unsafe {{ return {raw}({arguments}); }} }}\n",
+            let _ = writeln!(
+                source,
+                "extern C fn {raw}({}) -> {result};\npub fn {zeo_name}({}) -> {result} {{ unsafe {{ return {raw}({arguments}); }} }}",
                 raw_params.join(", "),
                 zeo_params.join(", ")
-            ));
+            );
         }
         symbols.insert(raw, symbol);
         unsafe_wrappers.insert(zeo_name);
@@ -166,9 +172,10 @@ pub fn render_class(class: &Class, context: &ClassContext<'_>) -> Result<ClassRe
         "release",
     );
     let raw = format!("raw_{}", symbol.trim_start_matches("zcpp_"));
-    source.push_str(&format!(
-        "extern C fn {raw}(self: RawPointer) -> void;\npub fn {release}(self: {name}) -> void {{ unsafe {{ const raw = self.raw; std.ownership.assume_released(move self); {raw}(raw); }} }}\n"
-    ));
+    let _ = writeln!(
+        source,
+        "extern C fn {raw}(self: RawPointer) -> void;\npub fn {release}(self: {name}) -> void {{ unsafe {{ const raw = self.raw; std.ownership.assume_released(move self); {raw}(raw); }} }}"
+    );
     symbols.insert(raw, symbol);
     unsafe_wrappers.insert(release);
     Ok(ClassRendered {
@@ -236,15 +243,17 @@ pub fn render_field(
             location: field.location.clone(),
         };
         if setter {
-            source.push_str(&format!(
-                "extern C fn {raw}(self: RawPointer, value: {ty}) -> void;\npub fn {zeo_name}(self: &mut {}, value: {ty}) -> void {{ unsafe {{ {raw}((*self).raw, value); }} }}\n",
+            let _ = writeln!(
+                source,
+                "extern C fn {raw}(self: RawPointer, value: {ty}) -> void;\npub fn {zeo_name}(self: &mut {}, value: {ty}) -> void {{ unsafe {{ {raw}((*self).raw, value); }} }}",
                 context.zeo_name
-            ));
+            );
         } else {
-            source.push_str(&format!(
-                "extern C fn {raw}(self: RawPointer) -> {ty};\npub fn {zeo_name}(self: &{}) -> {ty} {{ unsafe {{ return {raw}((*self).raw); }} }}\n",
+            let _ = writeln!(
+                source,
+                "extern C fn {raw}(self: RawPointer) -> {ty};\npub fn {zeo_name}(self: &{}) -> {ty} {{ unsafe {{ return {raw}((*self).raw); }} }}",
                 context.zeo_name
-            ));
+            );
         }
         symbols.insert(raw, symbol.clone());
         unsafe_wrappers.insert(zeo_name);

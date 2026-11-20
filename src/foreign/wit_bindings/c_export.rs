@@ -10,6 +10,7 @@ use super::model::{
     variant_exports_resource, variant_owns_resource, variant_type,
 };
 use crate::{c, check, diagnostics, project, syntax};
+use std::fmt::Write as _;
 use std::path::Path;
 
 fn export_bridge(
@@ -35,55 +36,79 @@ fn export_bridge(
         } else {
             binding_c_type(bindings, &function.result, true)
         };
-    source.push_str(&format!(
-        "{binder_result} {}({}) {{\n",
+    let _ = writeln!(
+        source,
+        "{binder_result} {}({}) {{",
         function.binder_name,
         binder_parameters(bindings, function, true)
-    ));
+    );
     let mut arguments = Vec::new();
     for (index, name) in function.parameters.iter().enumerate() {
         if let Some((resource, borrowed)) = resource_type(bindings, name) {
             if resource.exported {
                 if borrowed {
-                    source.push_str(&format!("  if (!p{index}) abort();\n"));
+                    let _ = writeln!(source, "  if (!p{index}) abort();");
                     arguments.push(format!("&p{index}->value"));
                 } else {
                     let stem = resource.drop_c.strip_suffix("_drop_own").unwrap();
-                    source.push_str(&format!(
+                    let _ = write!(
+                        source,
                         "  {stem}_t* rep{index} = {stem}_rep(p{index}); if (!rep{index}) abort();\n  {} z{index} = rep{index}->value; rep{index}->transferred = true; {}(p{index});\n",
                         types[&resource.name], resource.drop_c
-                    ));
+                    );
                     arguments.push(format!("z{index}"));
                 }
             } else {
                 arguments.push(format!("p{index}.__handle"));
             }
         } else if name.shape.result().is_some() {
-            source.push_str(&format!(
-                "  {} z{index} = {{0}}; z{index}.tag = p{index}->is_err ? 1 : 0;\n",
+            let _ = writeln!(
+                source,
+                "  {} z{index} = {{0}}; z{index}.tag = p{index}->is_err ? 1 : 0;",
                 types[&name.name]
-            ));
+            );
             let (ok, err) = name.shape.result().unwrap();
             for (arm, field, tag) in [(ok, "ok", 0), (err, "err", 1)] {
                 if let Some((resource, _)) = resource_type(bindings, arm) {
                     if resource.exported {
                         let stem = resource.drop_c.strip_suffix("_drop_own").unwrap();
-                        source.push_str(&format!("  if (z{index}.tag == {tag}) {{ {stem}_t* rep = {stem}_rep(p{index}->val.{field}); if (!rep) abort(); z{index}.payload.v{tag}.f0 = rep->value; rep->transferred = true; {}(p{index}->val.{field}); }}\n", resource.drop_c));
+                        let _ = writeln!(
+                            source,
+                            "  if (z{index}.tag == {tag}) {{ {stem}_t* rep = {stem}_rep(p{index}->val.{field}); if (!rep) abort(); z{index}.payload.v{tag}.f0 = rep->value; rep->transferred = true; {}(p{index}->val.{field}); }}",
+                            resource.drop_c
+                        );
                     } else {
-                        source.push_str(&format!("  if (z{index}.tag == {tag}) z{index}.payload.v{tag}.f0.handle = p{index}->val.{field}.__handle;\n"));
+                        let _ = writeln!(
+                            source,
+                            "  if (z{index}.tag == {tag}) z{index}.payload.v{tag}.f0.handle = p{index}->val.{field}.__handle;"
+                        );
                     }
                 } else if record_type(bindings, arm).is_some() {
-                    source.push_str(&format!("  if (z{index}.tag == {tag}) memcpy(&z{index}.payload.v{tag}.f0, &p{index}->val.{field}, sizeof(p{index}->val.{field}));\n"));
+                    let _ = writeln!(
+                        source,
+                        "  if (z{index}.tag == {tag}) memcpy(&z{index}.payload.v{tag}.f0, &p{index}->val.{field}, sizeof(p{index}->val.{field}));"
+                    );
                 } else {
-                    source.push_str(&format!("  if (z{index}.tag == {tag}) z{index}.payload.v{tag}.f0 = p{index}->val.{field};\n"));
+                    let _ = writeln!(
+                        source,
+                        "  if (z{index}.tag == {tag}) z{index}.payload.v{tag}.f0 = p{index}->val.{field};"
+                    );
                 }
             }
             arguments.push(format!("z{index}"));
         } else if let Some(inner) = name.shape.option() {
             if record_type(bindings, inner).is_some() {
-                source.push_str(&format!("  {} z{index} = {{0}}; if (p{index}) {{ z{index}.tag = 1; memcpy(&z{index}.payload.v1.f0, p{index}, sizeof(*p{index})); }}\n", types[&name.name]));
+                let _ = writeln!(
+                    source,
+                    "  {} z{index} = {{0}}; if (p{index}) {{ z{index}.tag = 1; memcpy(&z{index}.payload.v1.f0, p{index}, sizeof(*p{index})); }}",
+                    types[&name.name]
+                );
             } else {
-                source.push_str(&format!("  {} z{index} = {{0}}; if (p{index}) {{ z{index}.tag = 1; z{index}.payload.v1.f0 = *p{index}; }}\n", types[&name.name]));
+                let _ = writeln!(
+                    source,
+                    "  {} z{index} = {{0}}; if (p{index}) {{ z{index}.tag = 1; z{index}.payload.v1.f0 = *p{index}; }}",
+                    types[&name.name]
+                );
             }
             arguments.push(format!("z{index}"));
         } else if name.shape.list_element().is_some() {
@@ -117,21 +142,26 @@ fn export_bridge(
         } else if let Some(record) = record_type(bindings, name)
             .filter(|record| record_exports_resource(record, &bindings.resources))
         {
-            source.push_str(&format!("  {} z{index} = {{0}};\n", types[&name.name]));
+            let _ = writeln!(source, "  {} z{index} = {{0}};", types[&name.name]);
             for (field_index, (field, ty)) in record.fields.iter().enumerate() {
                 if let Some((resource, _)) = resource(bindings, ty) {
                     let stem = resource.drop_c.strip_suffix("_drop_own").unwrap();
-                    source.push_str(&format!("  {stem}_t* rep{index}_{field} = {stem}_rep(p{index}->{field}); if (!rep{index}_{field}) abort(); z{index}.f{field_index} = rep{index}_{field}->value; rep{index}_{field}->transferred = true; {}(p{index}->{field});\n", resource.drop_c));
+                    let _ = writeln!(
+                        source,
+                        "  {stem}_t* rep{index}_{field} = {stem}_rep(p{index}->{field}); if (!rep{index}_{field}) abort(); z{index}.f{field_index} = rep{index}_{field}->value; rep{index}_{field}->transferred = true; {}(p{index}->{field});",
+                        resource.drop_c
+                    );
                 } else {
-                    source.push_str(&format!("  z{index}.f{field_index} = p{index}->{field};\n"));
+                    let _ = writeln!(source, "  z{index}.f{field_index} = p{index}->{field};");
                 }
             }
             arguments.push(format!("z{index}"));
         } else if record_type(bindings, name).is_some() {
-            source.push_str(&format!(
-                "  {} z{index}; memcpy(&z{index}, p{index}, sizeof(z{index}));\n",
+            let _ = writeln!(
+                source,
+                "  {} z{index}; memcpy(&z{index}, p{index}, sizeof(z{index}));",
                 types[&name.name]
-            ));
+            );
             arguments.push(format!("z{index}"));
         } else {
             arguments.push(format!("p{index}"));
@@ -141,42 +171,61 @@ fn export_bridge(
         && resource.exported
     {
         let stem = resource.drop_c.strip_suffix("_drop_own").unwrap();
-        source.push_str(&format!(
+        let _ = write!(
+            source,
             "  {} value = {symbol}({});\n  {stem}_t* rep = malloc(sizeof(*rep)); if (!rep) abort();\n  rep->value = value; rep->transferred = false;\n  return {stem}_new(rep);\n",
-            types[&resource.name], arguments.join(", ")
-        ));
-    } else if function.result.shape.result().is_some() {
-        source.push_str(&format!(
-            "  {zeo_result} result = {symbol}({}); if (result.tag > 1) abort();\n",
+            types[&resource.name],
             arguments.join(", ")
-        ));
+        );
+    } else if function.result.shape.result().is_some() {
+        let _ = writeln!(
+            source,
+            "  {zeo_result} result = {symbol}({}); if (result.tag > 1) abort();",
+            arguments.join(", ")
+        );
         let (ok, err) = function.result.shape.result().unwrap();
         for (arm, output, tag) in [(ok, "ret", 0), (err, "err", 1)] {
             if let Some((resource, _)) =
                 resource_type(bindings, arm).filter(|(resource, _)| resource.exported)
             {
                 let stem = resource.drop_c.strip_suffix("_drop_own").unwrap();
-                source.push_str(&format!("  if (result.tag == {tag}) {{ {stem}_t* rep = malloc(sizeof(*rep)); if (!rep) abort(); rep->value = result.payload.v{tag}.f0; rep->transferred = false; *{output} = {stem}_new(rep); }}\n"));
+                let _ = writeln!(
+                    source,
+                    "  if (result.tag == {tag}) {{ {stem}_t* rep = malloc(sizeof(*rep)); if (!rep) abort(); rep->value = result.payload.v{tag}.f0; rep->transferred = false; *{output} = {stem}_new(rep); }}"
+                );
             } else if record_type(bindings, arm).is_some() {
-                source.push_str(&format!("  if (result.tag == {tag}) memcpy({output}, &result.payload.v{tag}.f0, sizeof(*{output}));\n"));
+                let _ = writeln!(
+                    source,
+                    "  if (result.tag == {tag}) memcpy({output}, &result.payload.v{tag}.f0, sizeof(*{output}));"
+                );
             } else {
-                source.push_str(&format!(
-                    "  if (result.tag == {tag}) *{output} = result.payload.v{tag}.f0;\n"
-                ));
+                let _ = writeln!(
+                    source,
+                    "  if (result.tag == {tag}) *{output} = result.payload.v{tag}.f0;"
+                );
             }
         }
         source.push_str("  return result.tag == 0;\n");
     } else if let Some(inner) = function.result.shape.option() {
         if record_type(bindings, inner).is_some() {
-            source.push_str(&format!("  {zeo_result} result = {symbol}({}); if (result.tag > 1) abort(); if (result.tag) memcpy(ret, &result.payload.v1.f0, sizeof(*ret)); return result.tag != 0;\n", arguments.join(", ")));
+            let _ = writeln!(
+                source,
+                "  {zeo_result} result = {symbol}({}); if (result.tag > 1) abort(); if (result.tag) memcpy(ret, &result.payload.v1.f0, sizeof(*ret)); return result.tag != 0;",
+                arguments.join(", ")
+            );
         } else {
-            source.push_str(&format!("  {zeo_result} result = {symbol}({}); if (result.tag > 1) abort(); if (result.tag) *ret = result.payload.v1.f0; return result.tag != 0;\n", arguments.join(", ")));
+            let _ = writeln!(
+                source,
+                "  {zeo_result} result = {symbol}({}); if (result.tag > 1) abort(); if (result.tag) *ret = result.payload.v1.f0; return result.tag != 0;",
+                arguments.join(", ")
+            );
         }
     } else if function.result.shape.list_element().is_some() {
-        source.push_str(&format!(
-            "  {zeo_result} result = {symbol}({});\n",
+        let _ = writeln!(
+            source,
+            "  {zeo_result} result = {symbol}({});",
             arguments.join(", ")
-        ));
+        );
         source.push_str(&typed_list_to_c(
             bindings,
             &function.result,
@@ -186,10 +235,11 @@ fn export_bridge(
         ));
         source.push_str("  *ret = c_ret;\n");
     } else if function.result.shape.byte_sequence() {
-        source.push_str(&format!(
-            "  {zeo_result} result = {symbol}({});\n",
+        let _ = writeln!(
+            source,
+            "  {zeo_result} result = {symbol}({});",
             arguments.join(", ")
-        ));
+        );
         if matches!(function.result.shape, Shape::Text { .. }) {
             source.push_str(
                 "  if (!zeo_text_valid((zeo_slice){result.data, result.length})) abort();\n",
@@ -198,44 +248,51 @@ fn export_bridge(
         source.push_str("  if (result.length && !result.data) abort();\n");
         source.push_str("  ret->len = result.length; if (!result.length) { ret->ptr = NULL; zeo_release(result); } else if (!result.allocator) { ret->ptr = result.data; } else { ret->ptr = malloc(result.length); if (!ret->ptr) abort(); memcpy(ret->ptr, result.data, result.length); zeo_release(result); }\n");
     } else if let Some(variant) = variant_type(bindings, &function.result) {
-        source.push_str(&format!(
-            "  {zeo_result} result = {symbol}({});\n",
+        let _ = writeln!(
+            source,
+            "  {zeo_result} result = {symbol}({});",
             arguments.join(", ")
-        ));
+        );
         source.push_str(&variant_to_c(bindings, variant, "result", "c_ret", true));
         source.push_str("  *ret = c_ret;\n");
     } else if let Some(record) = record_type(bindings, &function.result)
         .filter(|record| record_exports_resource(record, &bindings.resources))
     {
-        source.push_str(&format!(
+        let _ = write!(
+            source,
             "  {zeo_result} result = {symbol}({});\n  {} c_ret = {{0}};\n",
             arguments.join(", "),
             record.export_c
-        ));
+        );
         for (field_index, (field, ty)) in record.fields.iter().enumerate() {
             if let Some((resource, _)) = resource(bindings, ty) {
                 let stem = resource.drop_c.strip_suffix("_drop_own").unwrap();
-                source.push_str(&format!("  {stem}_t* rep_{field} = malloc(sizeof(*rep_{field})); if (!rep_{field}) abort(); rep_{field}->value = result.f{field_index}; rep_{field}->transferred = false; c_ret.{field} = {stem}_new(rep_{field});\n"));
+                let _ = writeln!(
+                    source,
+                    "  {stem}_t* rep_{field} = malloc(sizeof(*rep_{field})); if (!rep_{field}) abort(); rep_{field}->value = result.f{field_index}; rep_{field}->transferred = false; c_ret.{field} = {stem}_new(rep_{field});"
+                );
             } else {
-                source.push_str(&format!("  c_ret.{field} = result.f{field_index};\n"));
+                let _ = writeln!(source, "  c_ret.{field} = result.f{field_index};");
             }
         }
         source.push_str("  *ret = c_ret;\n");
     } else if record_type(bindings, &function.result).is_some() {
-        source.push_str(&format!(
-            "  {zeo_result} result = {symbol}({}); memcpy(ret, &result, sizeof(result));\n",
+        let _ = writeln!(
+            source,
+            "  {zeo_result} result = {symbol}({}); memcpy(ret, &result, sizeof(result));",
             arguments.join(", ")
-        ));
+        );
     } else {
-        source.push_str(&format!(
-            "  {}{symbol}({});\n",
+        let _ = writeln!(
+            source,
+            "  {}{symbol}({});",
             if matches!(function.result.shape, Shape::Void) {
                 ""
             } else {
                 "return "
             },
             arguments.join(", ")
-        ));
+        );
     }
     source.push_str("}\n");
     source
@@ -290,10 +347,11 @@ pub(super) fn export_adapters(
         if resource.exported {
             continue;
         }
-        source.push_str(&format!(
-            "void {}_zeo_drop(int32_t handle) {{ {}(({}){{handle}}); }}\n",
+        let _ = writeln!(
+            source,
+            "void {}_zeo_drop(int32_t handle) {{ {}(({}){{handle}}); }}",
             resource.drop_c, resource.drop_c, resource.import_c
-        ));
+        );
     }
     let mut types = std::collections::BTreeMap::new();
     let mut zeo_values = Vec::new();
@@ -411,10 +469,19 @@ pub(super) fn export_adapters(
                 continue;
             }
             let layout = if owns_resource { &layout_name } else { &c_name };
-            assertions.push_str(&format!("_Static_assert(sizeof({layout}) == sizeof({peer}), \"WIT record size mismatch\");\n"));
-            assertions.push_str(&format!("_Static_assert(_Alignof({layout}) == _Alignof({peer}), \"WIT record alignment mismatch\");\n"));
+            let _ = writeln!(
+                assertions,
+                "_Static_assert(sizeof({layout}) == sizeof({peer}), \"WIT record size mismatch\");"
+            );
+            let _ = writeln!(
+                assertions,
+                "_Static_assert(_Alignof({layout}) == _Alignof({peer}), \"WIT record alignment mismatch\");"
+            );
             for (field, _) in &record.fields {
-                assertions.push_str(&format!("_Static_assert(offsetof({layout}, {field}) == offsetof({peer}, {field}), \"WIT record field mismatch\");\n"));
+                let _ = writeln!(
+                    assertions,
+                    "_Static_assert(offsetof({layout}, {field}) == offsetof({peer}, {field}), \"WIT record field mismatch\");"
+                );
             }
         }
         types.insert(record.name.clone(), c_name);
@@ -623,10 +690,11 @@ pub(super) fn export_adapters(
                 contents,
             ));
         };
-        source.push_str(&format!(
+        let _ = write!(
+            source,
             "struct {opaque} {{ {} value; bool transferred; }};\nextern void {}({});\nvoid {stem}_destructor({opaque}* rep) {{ if (!rep->transferred) {}(rep->value); free(rep); }}\n",
             types[&resource.name], destructor.symbol, types[&resource.name], destructor.symbol
-        ));
+        );
     }
     for import in &bindings.imports {
         if import.asynchronous {

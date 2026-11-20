@@ -319,7 +319,7 @@ impl Graph {
             visited: BTreeMap::new(),
         };
         let root = resolver.package(&manifest, None)?;
-        resolver.graph.root = root.clone();
+        resolver.graph.root.clone_from(&root);
         let actual = Lock {
             lock_version: 1,
             root,

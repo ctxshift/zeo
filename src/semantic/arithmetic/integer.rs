@@ -153,6 +153,7 @@ pub fn operation(op: &str) -> u8 {
 // Arithmetic is performed on unsigned bits and magnitudes. No signed C
 // overflow, negative shift, or out-of-range unsigned-to-signed cast is used.
 pub fn helpers(runtime_checks: bool) -> String {
+    use std::fmt::Write as _;
     let mut code = String::new();
     // Instantiate the same arithmetic with and without validation. The C
     // preprocessor removes validation expressions even in unoptimized builds.
@@ -166,7 +167,12 @@ pub fn helpers(runtime_checks: bool) -> String {
         } else {
             "unchecked_calculate"
         };
-        code.push_str(&format!("#define ZEO_CHECKED {}\n#define ZEO_CHECK(expression) {}\n#define ZEO_CALCULATE zeo_{suffix}\n#define ZEO_WIDE_CALCULATE zeo_wide_{suffix}\n", u8::from(checked), if checked { "(expression)" } else { "0" }));
+        let _ = writeln!(
+            code,
+            "#define ZEO_CHECKED {}\n#define ZEO_CHECK(expression) {}\n#define ZEO_CALCULATE zeo_{suffix}\n#define ZEO_WIDE_CALCULATE zeo_wide_{suffix}",
+            u8::from(checked),
+            if checked { "(expression)" } else { "0" }
+        );
         code.push_str(include_str!("../../codegen/runtime/integer.c"));
         code.push_str(include_str!("../../codegen/runtime/wide_integer.c"));
         code.push_str("#undef ZEO_CHECKED\n#undef ZEO_CHECK\n#undef ZEO_CALCULATE\n#undef ZEO_WIDE_CALCULATE\n");

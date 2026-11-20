@@ -429,7 +429,7 @@ pub(super) fn records(
                     }
                 } else {
                     if matches!(item, WorldItem::Type { .. }) {
-                        record.export_c = record.import_c.clone();
+                        record.export_c.clone_from(&record.import_c);
                     }
                     records.push(record);
                 }
@@ -510,7 +510,7 @@ pub(super) fn variants(
                     }
                 } else {
                     if matches!(item, WorldItem::Type { .. }) {
-                        variant.export_c = variant.import_c.clone();
+                        variant.export_c.clone_from(&variant.import_c);
                     }
                     variants.push(variant);
                 }

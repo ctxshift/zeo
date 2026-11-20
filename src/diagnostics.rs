@@ -1,4 +1,5 @@
 use serde::Serialize;
+use std::fmt::Write as _;
 use std::path::Path;
 use unicode_width::UnicodeWidthChar;
 
@@ -211,13 +212,14 @@ impl Label {
     fn render(&self) -> String {
         let mut text = String::new();
         for snippet in &self.snippet {
-            text.push_str(&format!(
-                "{:>4} | {}\n     | {}{}\n",
+            let _ = writeln!(
+                text,
+                "{:>4} | {}\n     | {}{}",
                 snippet.line,
                 snippet.text,
                 " ".repeat(snippet.highlight_start),
                 "^".repeat(snippet.highlight_width)
-            ));
+            );
         }
         text
     }
@@ -259,23 +261,21 @@ impl Report {
             format!("{}: {} [{}]\n", self.severity, self.message, self.code)
         };
         for related in &self.related {
-            text.push_str(&format!(
+            let _ = write!(
+                text,
                 "note: {}:{}:{}: {}\n{}",
                 related.path,
                 related.line,
                 related.column,
                 related.label,
                 related.render()
-            ));
+            );
         }
         for note in &self.notes {
-            text.push_str(&format!("note: {note}\n"));
+            let _ = writeln!(text, "note: {note}");
         }
         for edit in &self.suggestions {
-            text.push_str(&format!(
-                "help ({}): {}\n",
-                edit.applicability, edit.message
-            ));
+            let _ = writeln!(text, "help ({}): {}", edit.applicability, edit.message);
         }
         text.trim_end().into()
     }

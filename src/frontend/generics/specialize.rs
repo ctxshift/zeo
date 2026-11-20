@@ -65,7 +65,7 @@ impl Expansion {
                     }
                     for bound in bounds {
                         self.check_bound_requirement(
-                            BoundRequirement {
+                            &BoundRequirement {
                                 owner,
                                 ty,
                                 target_expr: Some(&target_expr),

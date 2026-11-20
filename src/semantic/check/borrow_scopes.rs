@@ -407,9 +407,9 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn merge_borrowed(&mut self, branches: Vec<HashMap<usize, Loan>>) {
+    pub(super) fn merge_borrowed(&mut self, branches: &[HashMap<usize, Loan>]) {
         let mut ids = BTreeSet::new();
-        for branch in &branches {
+        for branch in branches {
             ids.extend(branch.keys().copied());
         }
         let mut merged = HashMap::new();

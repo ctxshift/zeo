@@ -46,10 +46,10 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
             list = true;
         } else if args[index] == "--profile" && index + 1 < args.len() {
             index += 1;
-            profile = args[index]
+            args[index]
                 .to_str()
                 .ok_or("profile must be UTF-8")?
-                .to_owned();
+                .clone_into(&mut profile);
         } else if args[index] == "--package-cache" && index + 1 < args.len() {
             index += 1;
             package_cache = Some(PathBuf::from(&args[index]));
@@ -149,7 +149,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
             .filter(|name| package.targets[*name].kind == config::ArtifactKind::Component)
         {
             for case in &mut units {
-                case.target = name.to_owned();
+                name.clone_into(&mut case.target);
             }
         }
         tests.extend(units);

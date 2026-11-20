@@ -221,7 +221,7 @@ where
             );
             debug_assert_eq!(base_key, object_identity.base_key());
             let key = object_identity.key(closure_identity.as_deref());
-            object_input.0 = key.clone();
+            object_input.0.clone_from(&key);
             pending.push((
                 object_input.1.clone(),
                 self.root.join("objects").join(format!("{key}.obj")),

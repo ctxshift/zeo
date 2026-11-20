@@ -120,7 +120,7 @@ impl Expansion {
                     for bound in bounds {
                         if self
                             .check_bound_requirement(
-                                BoundRequirement {
+                                &BoundRequirement {
                                     owner: impl_file,
                                     ty: concrete_ty,
                                     target_expr: bindings.type_exprs.get(&param_name.text),

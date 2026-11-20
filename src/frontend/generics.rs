@@ -1,4 +1,4 @@
-﻿//! Check templates with opaque resource types, then elaborate static specializations.
+//! Check templates with opaque resource types, then elaborate static specializations.
 use crate::aggregate::Types;
 use crate::check::Type;
 use crate::diagnostics::Failure;
@@ -541,17 +541,19 @@ fn lifetime_contract(function: &Function) -> String {
             .map_or_else(|| token.text.clone(), |index| index.to_string())
     }
     fn visit(ty: &TypeExpr, function: &Function, output: &mut String) {
+        use std::fmt::Write as _;
         match &ty.kind {
             TypeKind::Name if ty.token.text.starts_with('\'') => {
-                output.push_str(&format!("lifetime:{}", name(&ty.token, function)))
+                let _ = write!(output, "lifetime:{}", name(&ty.token, function));
             }
             TypeKind::Reference {
                 inner, lifetime, ..
             } => {
-                output.push_str(&format!(
+                let _ = write!(
+                    output,
                     "&{:?}",
                     lifetime.as_ref().map(|n| name(n, function))
-                ));
+                );
                 visit(inner, function, output);
             }
             TypeKind::Applied(types) | TypeKind::Tuple(types) => {
@@ -579,6 +581,7 @@ fn lifetime_contract(function: &Function) -> String {
         .map(|(a, b)| (name(a, function), name(b, function)))
         .collect();
     relations.sort();
-    result.push_str(&format!("{relations:?}"));
+    use std::fmt::Write as _;
+    let _ = write!(result, "{relations:?}");
     result
 }

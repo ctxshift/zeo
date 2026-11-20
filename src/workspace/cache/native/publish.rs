@@ -67,10 +67,10 @@ where
             };
             install_cached(candidate, destination, &digest)?;
             if *candidate == executable {
-                published_executable = destination.clone();
+                published_executable.clone_from(destination);
             }
             if *candidate == import_library {
-                published_import_library = destination.clone();
+                published_import_library.clone_from(destination);
             }
         }
         for (path, bytes) in &prepared.pending_closures {

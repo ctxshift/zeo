@@ -4,6 +4,7 @@ use super::model::{
     variant_exports_resource, variant_owns_resource,
 };
 use crate::wit;
+use std::fmt::Write as _;
 use std::path::Path;
 
 pub(super) fn write_if_changed(path: &Path, contents: &[u8]) -> Result<(), String> {
@@ -134,26 +135,28 @@ pub(super) fn generated_source(
             continue;
         }
         let owns_resource = record_owns_resource(record, resources);
-        source.push_str(&format!(
+        let _ = write!(
+            source,
             "pub {}struct {} {{ ",
             if owns_resource { "" } else { "repr(C) " },
             record.name
-        ));
+        );
         for (name, ty) in &record.fields {
-            source.push_str(&format!("pub {name}: {ty}, "));
+            let _ = write!(source, "pub {name}: {ty}, ");
         }
         source.push_str("}\n");
         if owns_resource {
-            source.push_str(&format!("repr(C) struct {} {{ ", raw_record_name(record)));
+            let _ = write!(source, "repr(C) struct {} {{ ", raw_record_name(record));
             for (name, ty) in &record.fields {
-                source.push_str(&format!(
+                let _ = write!(
+                    source,
                     "{name}: {}, ",
                     if resources.iter().any(|resource| resource.name == *ty) {
                         "i32"
                     } else {
                         ty
                     }
-                ));
+                );
             }
             source.push_str("}\n");
         }
@@ -162,28 +165,29 @@ pub(super) fn generated_source(
         if variant_exports_resource(variant, resources) {
             continue;
         }
-        source.push_str(&format!("pub enum {} {{ ", variant.name));
+        let _ = write!(source, "pub enum {} {{ ", variant.name);
         for (name, payload) in &variant.cases {
             source.push_str(&pascal(name).unwrap());
             if let Some(ty) = payload {
-                source.push_str(&format!("({ty})"));
+                let _ = write!(source, "({ty})");
             }
             source.push_str(", ");
         }
         source.push_str("}\n");
         if variant_owns_resource(variant, resources) {
-            source.push_str(&format!("enum {} {{ ", raw_variant_name(variant)));
+            let _ = write!(source, "enum {} {{ ", raw_variant_name(variant));
             for (name, payload) in &variant.cases {
                 source.push_str(&pascal(name).unwrap());
                 if let Some(ty) = payload {
-                    source.push_str(&format!(
+                    let _ = write!(
+                        source,
                         "({}), ",
                         if resources.iter().any(|resource| resource.name == *ty) {
                             "i32"
                         } else {
                             ty
                         }
-                    ));
+                    );
                 } else {
                     source.push_str(", ");
                 }
@@ -195,18 +199,21 @@ pub(super) fn generated_source(
         if resource.exported {
             continue;
         }
-        source.push_str(&format!(
-            "pub resource struct {} {{ handle: i32 }}\n",
+        let _ = writeln!(
+            source,
+            "pub resource struct {} {{ handle: i32 }}",
             resource.name
-        ));
-        source.push_str(&format!(
-            "extern C fn {}_zeo_drop(handle: i32) -> void;\n",
+        );
+        let _ = writeln!(
+            source,
+            "extern C fn {}_zeo_drop(handle: i32) -> void;",
             resource.drop_c
-        ));
-        source.push_str(&format!(
+        );
+        let _ = write!(
+            source,
             "pub fn {}(value: {}) -> void {{\n    const handle = value.handle;\n    unsafe {{ std.ownership.assume_released(move value); }}\n    unsafe {{ {}_zeo_drop(handle); }}\n}}\n",
             resource.drop_zeo, resource.name, resource.drop_c
-        ));
+        );
     }
     if imports.iter().any(|function| {
         function.asynchronous
@@ -249,7 +256,15 @@ pub(super) fn generated_source(
                     !resource.exported && ty.shape.resource() == Some((resource.wit_id, false))
                 })
             };
-            let moved = function.parameters.iter().enumerate().filter(|(_, ty)| owned_parameter(ty)).map(|(index, _)| format!("const h{index} = p{index}.handle; std.ownership.assume_released(move p{index}); ")).collect::<String>();
+            let mut moved = String::new();
+            for (index, ty) in function.parameters.iter().enumerate() {
+                if owned_parameter(ty) {
+                    let _ = write!(
+                        moved,
+                        "const h{index} = p{index}.handle; std.ownership.assume_released(move p{index}); "
+                    );
+                }
+            }
             let arguments = function
                 .parameters
                 .iter()
@@ -264,7 +279,8 @@ pub(super) fn generated_source(
                 .collect::<Vec<_>>()
                 .join(", ");
             let owned_result = owned_parameter(&function.result);
-            source.push_str(&format!(
+            let _ = write!(
+                source,
                 "extern C fn {}({raw_parameters}) -> RawPointer;\nextern C fn {}_ready(call: RawPointer) -> bool;\nextern C fn {}_release(call: RawPointer) -> {};\n",
                 function.c_name,
                 function.c_name,
@@ -274,7 +290,7 @@ pub(super) fn generated_source(
                 } else {
                     &function.result.name
                 }
-            ));
+            );
             let release = if matches!(function.result.shape, Shape::Void) {
                 format!("{}_release(call); return;", function.c_name)
             } else if owned_result {
@@ -285,7 +301,8 @@ pub(super) fn generated_source(
             } else {
                 format!("return {}_release(call);", function.c_name)
             };
-            source.push_str(&format!(
+            let _ = write!(
+                source,
                 "pub async fn {}({parameters}) -> {} {{\n  unsafe {{ {moved}const call = {}({arguments}); while !{}_ready(call) {{ await std.task.suspend(); }} {release} }}\n}}\n",
                 function.zeo_name,
                 if owned_result {
@@ -295,7 +312,7 @@ pub(super) fn generated_source(
                 },
                 function.c_name,
                 function.c_name
-            ));
+            );
             continue;
         }
         let raw_parameters = function
@@ -335,8 +352,9 @@ pub(super) fn generated_source(
         } else {
             ""
         };
-        source.push_str(&format!(
-            "extern C fn {}{lifetime}({raw_parameters}) -> {};\n",
+        let _ = writeln!(
+            source,
+            "extern C fn {}{lifetime}({raw_parameters}) -> {};",
             function.c_name,
             if let Some((_, raw)) = owned_resource_result(resources, &function.result) {
                 raw
@@ -358,68 +376,75 @@ pub(super) fn generated_source(
             } else {
                 function.result.name.clone()
             }
-        ));
-        source.push_str(&format!(
+        );
+        let _ = write!(
+            source,
             "pub fn {}{lifetime}({parameters}) -> {} {{\n    unsafe {{ ",
             function.zeo_name, function.result
-        ));
+        );
         for (index, ty) in function.parameters.iter().enumerate() {
             if matches!(ty.shape, Shape::ByteStream)
                 || ty.shape.resource().is_some_and(|(_, borrowed)| !borrowed)
             {
-                source.push_str(&format!(
+                let _ = write!(
+                    source,
                     "const raw{index} = p{index}.handle; std.ownership.assume_released(move p{index}); "
-                ));
+                );
             } else if let Some((_, raw)) = owned_resource_result(resources, ty) {
-                source.push_str(&format!(
+                let _ = write!(
+                    source,
                     "var raw{index}: {raw}; match move p{index} {{ Result.Ok(value) => {{ const handle = value.handle; std.ownership.assume_released(move value); raw{index} = Result.Ok(handle); }} Result.Err(error) => {{ raw{index} = Result.Err(error); }} }} "
-                ));
+                );
             } else if let Some(record) = records.iter().find(|record| {
                 ty.shape.record() == Some(record.wit_id) && record_owns_resource(record, resources)
             }) {
-                source.push_str(&format!(
-                    "const raw{index} = {} {{ ",
-                    raw_record_name(record)
-                ));
+                let _ = write!(source, "const raw{index} = {} {{ ", raw_record_name(record));
                 for (field, nested) in &record.fields {
-                    source.push_str(&format!(
+                    let _ = write!(
+                        source,
                         "{field}: p{index}.{field}{}, ",
                         if resources.iter().any(|resource| resource.name == *nested) {
                             ".handle"
                         } else {
                             ""
                         }
-                    ));
+                    );
                 }
-                source.push_str(&format!(
-                    "}}; std.ownership.assume_released(move p{index}); "
-                ));
+                let _ = write!(source, "}}; std.ownership.assume_released(move p{index}); ");
             } else if let Some(variant) = variants.iter().find(|variant| {
                 ty.shape.variant() == Some(variant.wit_id)
                     && variant_owns_resource(variant, resources)
             }) {
-                source.push_str(&format!(
+                let _ = write!(
+                    source,
                     "var raw{index}: {}; match move p{index} {{ ",
                     raw_variant_name(variant)
-                ));
+                );
                 for (case_name, payload) in &variant.cases {
                     let case = pascal(case_name).unwrap();
                     if let Some(payload) = payload {
                         if resources.iter().any(|resource| resource.name == *payload) {
-                            source.push_str(&format!("{}.{case}(value) => {{ const handle = value.handle; std.ownership.assume_released(move value); raw{index} = {}.{case}(handle); }} ", variant.name, raw_variant_name(variant)));
+                            let _ = write!(
+                                source,
+                                "{}.{case}(value) => {{ const handle = value.handle; std.ownership.assume_released(move value); raw{index} = {}.{case}(handle); }} ",
+                                variant.name,
+                                raw_variant_name(variant)
+                            );
                         } else {
-                            source.push_str(&format!(
+                            let _ = write!(
+                                source,
                                 "{}.{case}(value) => {{ raw{index} = {}.{case}(value); }} ",
                                 variant.name,
                                 raw_variant_name(variant)
-                            ));
+                            );
                         }
                     } else {
-                        source.push_str(&format!(
+                        let _ = write!(
+                            source,
                             "{}.{case} => {{ raw{index} = {}.{case}; }} ",
                             variant.name,
                             raw_variant_name(variant)
-                        ));
+                        );
                     }
                 }
                 source.push_str("} ");
@@ -454,69 +479,82 @@ pub(super) fn generated_source(
             .collect::<Vec<_>>()
             .join(", ");
         if matches!(function.result.shape, Shape::FutureU32) {
-            source.push_str(&format!(
+            let _ = write!(
+                source,
                 "return WitFutureU32 {{ handle: {}({arguments}) }}; }}\n}}\n",
                 function.c_name
-            ));
+            );
             continue;
         }
         if matches!(function.result.shape, Shape::FutureResultU32) {
-            source.push_str(&format!(
+            let _ = write!(
+                source,
                 "return WitFutureResultU32 {{ handle: {}({arguments}) }}; }}\n}}\n",
                 function.c_name
-            ));
+            );
             continue;
         }
         if matches!(function.result.shape, Shape::ByteStream) {
-            source.push_str(&format!(
+            let _ = write!(
+                source,
                 "return WitByteStream {{ handle: {}({arguments}) }}; }}\n}}\n",
                 function.c_name
-            ));
+            );
             continue;
         }
         if resources
             .iter()
             .any(|resource| function.result.shape.resource() == Some((resource.wit_id, false)))
         {
-            source.push_str(&format!(
+            let _ = write!(
+                source,
                 "return {} {{ handle: {}({arguments}) }}; }}\n}}\n",
                 function.result, function.c_name
-            ));
+            );
             continue;
         }
         if let Some((resource, _)) = owned_resource_result(resources, &function.result) {
-            source.push_str(&format!(
+            let _ = write!(
+                source,
                 "const raw = {}({arguments}); match raw {{ Result.Ok(handle) => {{ return Result.Ok({} {{ handle: handle }}); }} Result.Err(error) => {{ return Result.Err(error); }} }} }}\n}}\n",
                 function.c_name, resource.name
-            ));
+            );
             continue;
         }
         if let Some(variant) = variants.iter().find(|variant| {
             function.result.shape.variant() == Some(variant.wit_id)
                 && variant_owns_resource(variant, resources)
         }) {
-            source.push_str(&format!(
+            let _ = write!(
+                source,
                 "const raw = {}({arguments}); match move raw {{ ",
                 function.c_name
-            ));
+            );
             for (case_name, payload) in &variant.cases {
                 let case = pascal(case_name).unwrap();
                 if let Some(payload) = payload {
                     if resources.iter().any(|resource| resource.name == *payload) {
-                        source.push_str(&format!("{}.{case}(handle) => {{ return {}.{case}({payload} {{ handle: handle }}); }} ", raw_variant_name(variant), variant.name));
+                        let _ = write!(
+                            source,
+                            "{}.{case}(handle) => {{ return {}.{case}({payload} {{ handle: handle }}); }} ",
+                            raw_variant_name(variant),
+                            variant.name
+                        );
                     } else {
-                        source.push_str(&format!(
+                        let _ = write!(
+                            source,
                             "{}.{case}(value) => {{ return {}.{case}(value); }} ",
                             raw_variant_name(variant),
                             variant.name
-                        ));
+                        );
                     }
                 } else {
-                    source.push_str(&format!(
+                    let _ = write!(
+                        source,
                         "{}.{case} => {{ return {}.{case}; }} ",
                         raw_variant_name(variant),
                         variant.name
-                    ));
+                    );
                 }
             }
             source.push_str("} }\n}\n");
@@ -525,7 +563,7 @@ pub(super) fn generated_source(
         if !matches!(function.result.shape, Shape::Void) {
             source.push_str("return ");
         }
-        source.push_str(&format!("{}({arguments}); }}\n", function.c_name));
+        let _ = writeln!(source, "{}({arguments}); }}", function.c_name);
         if matches!(function.result.shape, Shape::Void) {
             source.push_str("    return;\n");
         }

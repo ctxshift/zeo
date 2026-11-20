@@ -177,7 +177,7 @@ impl Workspace {
         manifest_path: &Path,
         document: &Path,
         overlays: &Overlays,
-        package_cache: Option<PathBuf>,
+        package_cache: Option<&Path>,
     ) -> Option<ManifestSelection> {
         let manifest = crate::config::Manifest::load(manifest_path).ok()?;
         let source_root = manifest_path.parent()?.join(&manifest.package.source_root);
@@ -201,7 +201,7 @@ impl Workspace {
         if let Some(name) = manifest.targets.keys().find(|name| {
             Session {
                 target: Some((*name).clone()),
-                package_cache: package_cache.clone(),
+                package_cache: package_cache.map(Path::to_path_buf),
                 ..Session::default()
             }
             .capture(manifest_path, overlays)
@@ -219,12 +219,15 @@ impl Workspace {
         Some(ManifestSelection::Module(module))
     }
 
-    pub fn analyze(&self, cancel: Arc<AtomicBool>) -> (Vec<(String, Analysis)>, BTreeSet<PathBuf>) {
+    pub fn analyze(
+        &self,
+        cancel: &Arc<AtomicBool>,
+    ) -> (Vec<(String, Analysis)>, BTreeSet<PathBuf>) {
         self.analyze_at(cancel, None)
     }
     fn analyze_at(
         &self,
-        cancel: Arc<AtomicBool>,
+        cancel: &Arc<AtomicBool>,
         completion: Option<(&Path, usize)>,
     ) -> (Vec<(String, Analysis)>, BTreeSet<PathBuf>) {
         let mut input_directories = BTreeSet::new();
@@ -275,7 +278,10 @@ impl Workspace {
                                 &input,
                                 &buffer.path,
                                 &overlays,
-                                options["packageCache"].as_str().map(|p| input_dir.join(p)),
+                                options["packageCache"]
+                                    .as_str()
+                                    .map(|p| input_dir.join(p))
+                                    .as_deref(),
                             )
                         })
                         .flatten()
@@ -347,7 +353,7 @@ impl Workspace {
     pub fn completion(
         &self,
         params: &Value,
-        cancel: Arc<AtomicBool>,
+        cancel: &Arc<AtomicBool>,
     ) -> Result<Value, (i32, &'static str)> {
         let uri = params["textDocument"]["uri"]
             .as_str()
@@ -379,8 +385,7 @@ impl Workspace {
             return Ok(json!({"isIncomplete":false,"items":items}));
         }
         let original = if buffer.text.contains("cpp import") || buffer.text.contains("c import") {
-            self.analyze_at(cancel.clone(), Some((&buffer.path, start)))
-                .0
+            self.analyze_at(cancel, Some((&buffer.path, start))).0
         } else {
             Vec::new()
         };
@@ -403,9 +408,7 @@ impl Workspace {
         }) {
             original
         } else {
-            probe
-                .analyze_at(cancel.clone(), Some((&buffer.path, start)))
-                .0
+            probe.analyze_at(cancel, Some((&buffer.path, start))).0
         };
         if line_end_member
             && !results.iter().any(|(_, analysis)| {

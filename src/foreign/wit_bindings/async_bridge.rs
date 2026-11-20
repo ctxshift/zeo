@@ -2,6 +2,7 @@ use super::Prepared;
 use super::c_import::{binding_c_type, result_c_type};
 use super::model::{Function, Shape, c_type, resource_type};
 use crate::check;
+use std::fmt::Write as _;
 
 pub(super) fn async_scalar_export_bridge(
     bindings: &Prepared,
@@ -38,11 +39,13 @@ pub(super) fn async_scalar_export_bridge(
     };
     // WASI SDK C TLS is scoped to the implicit component thread and survives
     // stackless callback turns, including cancellation events with no handle.
-    source.push_str(&format!(
-        "typedef struct {state} {{ app_waitable_set_t set; wasip3_subtask_t timer; bool cancelled; {frame} frame; }} {state};\nstatic _Thread_local {state} *{state}_current;\nstatic void {state}_drop({state} *entry) {{ if ({state}_current != entry) abort(); {state}_current = NULL; app_waitable_set_drop(entry->set); free(entry); }}\nstatic app_callback_code_t {state}_wait({state} *entry) {{ if (entry->timer || zeo_wit_pending(&entry->set)) return APP_CALLBACK_CODE_WAIT(entry->set); wasip3_subtask_status_t status = monotonic_clock_wait_for(1000000); if (WASIP3_SUBTASK_STATE(status) == WASIP3_SUBTASK_RETURNED) return APP_CALLBACK_CODE_YIELD; if (WASIP3_SUBTASK_STATE(status) != WASIP3_SUBTASK_STARTED) abort(); entry->timer = WASIP3_SUBTASK_HANDLE(status); app_waitable_join(entry->timer, entry->set); return APP_CALLBACK_CODE_WAIT(entry->set); }}\n"
-    ));
-    source.push_str(&format!(
-        "app_callback_code_t {}({}) {{\n  if ({state}_current) abort();\n  {state} *entry = calloc(1, sizeof(*entry)); if (!entry) abort();\n  entry->set = app_waitable_set_new();\n  {state}_current = entry;\n  {frame} *zeo_frame = &entry->frame;\n",
+    let _ = writeln!(
+        source,
+        "typedef struct {state} {{ app_waitable_set_t set; wasip3_subtask_t timer; bool cancelled; {frame} frame; }} {state};\nstatic _Thread_local {state} *{state}_current;\nstatic void {state}_drop({state} *entry) {{ if ({state}_current != entry) abort(); {state}_current = NULL; app_waitable_set_drop(entry->set); free(entry); }}\nstatic app_callback_code_t {state}_wait({state} *entry) {{ if (entry->timer || zeo_wit_pending(&entry->set)) return APP_CALLBACK_CODE_WAIT(entry->set); wasip3_subtask_status_t status = monotonic_clock_wait_for(1000000); if (WASIP3_SUBTASK_STATE(status) == WASIP3_SUBTASK_RETURNED) return APP_CALLBACK_CODE_YIELD; if (WASIP3_SUBTASK_STATE(status) != WASIP3_SUBTASK_STARTED) abort(); entry->timer = WASIP3_SUBTASK_HANDLE(status); app_waitable_join(entry->timer, entry->set); return APP_CALLBACK_CODE_WAIT(entry->set); }}"
+    );
+    let _ = writeln!(
+        source,
+        "app_callback_code_t {}({}) {{\n  if ({state}_current) abort();\n  {state} *entry = calloc(1, sizeof(*entry)); if (!entry) abort();\n  entry->set = app_waitable_set_new();\n  {state}_current = entry;\n  {frame} *zeo_frame = &entry->frame;",
         function.binder_name,
         function
             .parameters
@@ -51,35 +54,39 @@ pub(super) fn async_scalar_export_bridge(
             .map(|(index, ty)| format!("{} p{index}", binding_c_type(bindings, ty, true)))
             .collect::<Vec<_>>()
             .join(", ")
-    ));
+    );
     for (index, (id, _)) in implementation.parameters.iter().enumerate() {
         if let Some((resource, _)) = resource_type(bindings, &function.parameters[index]) {
             let stem = resource.drop_c.strip_suffix("_drop_own").unwrap();
-            source.push_str(&format!(
-                "  {stem}_t* rep{index} = {stem}_rep(p{index}); if (!rep{index}) abort(); zeo_frame->zeo_v{id} = rep{index}->value; rep{index}->transferred = true; {}(p{index});\n",
+            let _ = writeln!(
+                source,
+                "  {stem}_t* rep{index} = {stem}_rep(p{index}); if (!rep{index}) abort(); zeo_frame->zeo_v{id} = rep{index}->value; rep{index}->transferred = true; {}(p{index});",
                 resource.drop_c
-            ));
+            );
         } else {
-            source.push_str(&format!("  zeo_frame->zeo_v{id} = p{index};\n"));
+            let _ = writeln!(source, "  zeo_frame->zeo_v{id} = p{index};");
         }
     }
-    source.push_str(&format!(
-        "  zeo_wit_current_set = &entry->set; bool ready = {}_poll(zeo_frame); zeo_wit_current_set = NULL;\n  if (!ready) return {state}_wait(entry);\n",
+    let _ = writeln!(
+        source,
+        "  zeo_wit_current_set = &entry->set; bool ready = {}_poll(zeo_frame); zeo_wit_current_set = NULL;\n  if (!ready) return {state}_wait(entry);",
         implementation.symbol
-    ));
+    );
     source.push_str(&returned);
-    source.push_str(&format!(
-        "  {state}_drop(entry); return APP_CALLBACK_CODE_EXIT;\n}}\n"
-    ));
-    source.push_str(&format!(
-        "app_callback_code_t {}_callback(app_event_t *event) {{\n  {state} *entry = {state}_current; if (!entry) abort();\n  if (event->event >= APP_EVENT_SUBTASK && event->event <= APP_EVENT_FUTURE_WRITE) {{\n    if (event->event == APP_EVENT_SUBTASK && entry->timer == event->waitable) {{ app_subtask_drop(entry->timer); entry->timer = 0; }}\n    else if (!zeo_wit_native_complete(event->waitable, &entry->set, event->event, event->code)) {{ if (event->event != APP_EVENT_SUBTASK) abort(); zeo_wit_async_call *call = zeo_wit_async_calls; while (call && call->handle != event->waitable) call = call->next; if (!call || call->set != &entry->set) abort(); if (event->code == WASIP3_SUBTASK_STARTED) call->starting = false; else {{ call->terminal = event->code; call->ready = true; app_subtask_drop(call->handle); call->handle = 0; }} }}\n  }}\n  else if (event->event == APP_EVENT_CANCEL) {{ entry->cancelled = true; zeo_wit_cancel_native_waits(&entry->set); zeo_wit_cancel_imports(&entry->set); if (entry->timer || zeo_wit_pending(&entry->set)) return APP_CALLBACK_CODE_WAIT(entry->set); }}\n  else if (event->event == APP_EVENT_NONE) {{ if (entry->timer) abort(); }}\n  else abort();\n  {frame} *zeo_frame = &entry->frame;\n  zeo_wit_current_set = &entry->set; bool ready = {}_poll(zeo_frame); zeo_wit_current_set = NULL;\n  if (!ready) return {state}_wait(entry);\n  if (entry->cancelled) {{ {state}_drop(entry); app_task_cancel(); return APP_CALLBACK_CODE_EXIT; }}\n",
-        function.binder_name,
-        implementation.symbol
-    ));
+    let _ = writeln!(
+        source,
+        "  {state}_drop(entry); return APP_CALLBACK_CODE_EXIT;\n}}"
+    );
+    let _ = writeln!(
+        source,
+        "app_callback_code_t {}_callback(app_event_t *event) {{\n  {state} *entry = {state}_current; if (!entry) abort();\n  if (event->event >= APP_EVENT_SUBTASK && event->event <= APP_EVENT_FUTURE_WRITE) {{\n    if (event->event == APP_EVENT_SUBTASK && entry->timer == event->waitable) {{ app_subtask_drop(entry->timer); entry->timer = 0; }}\n    else if (!zeo_wit_native_complete(event->waitable, &entry->set, event->event, event->code)) {{ if (event->event != APP_EVENT_SUBTASK) abort(); zeo_wit_async_call *call = zeo_wit_async_calls; while (call && call->handle != event->waitable) call = call->next; if (!call || call->set != &entry->set) abort(); if (event->code == WASIP3_SUBTASK_STARTED) call->starting = false; else {{ call->terminal = event->code; call->ready = true; app_subtask_drop(call->handle); call->handle = 0; }} }}\n  }}\n  else if (event->event == APP_EVENT_CANCEL) {{ entry->cancelled = true; zeo_wit_cancel_native_waits(&entry->set); zeo_wit_cancel_imports(&entry->set); if (entry->timer || zeo_wit_pending(&entry->set)) return APP_CALLBACK_CODE_WAIT(entry->set); }}\n  else if (event->event == APP_EVENT_NONE) {{ if (entry->timer) abort(); }}\n  else abort();\n  {frame} *zeo_frame = &entry->frame;\n  zeo_wit_current_set = &entry->set; bool ready = {}_poll(zeo_frame); zeo_wit_current_set = NULL;\n  if (!ready) return {state}_wait(entry);\n  if (entry->cancelled) {{ {state}_drop(entry); app_task_cancel(); return APP_CALLBACK_CODE_EXIT; }}",
+        function.binder_name, implementation.symbol
+    );
     source.push_str(&returned);
-    source.push_str(&format!(
-        "  {state}_drop(entry); return APP_CALLBACK_CODE_EXIT;\n}}\n"
-    ));
+    let _ = writeln!(
+        source,
+        "  {state}_drop(entry); return APP_CALLBACK_CODE_EXIT;\n}}"
+    );
     source
         .replace("app_", &format!("{world_c}_"))
         .replace("APP_", &format!("{}_", world_c.to_ascii_uppercase()))
@@ -127,32 +134,30 @@ pub(super) fn async_scalar_import_bridge(
     let captured = if owned_parameters.is_empty() {
         String::new()
     } else {
-        let values = owned_parameters
-            .iter()
-            .enumerate()
-            .map(|(slot, (index, _))| format!("call->owned[{slot}] = p{index}; "))
-            .collect::<String>();
-        format!(
-            "call->owned = calloc({}, sizeof(*call->owned)); if (!call->owned) abort(); {values}",
+        let mut out = format!(
+            "call->owned = calloc({}, sizeof(*call->owned)); if (!call->owned) abort(); ",
             owned_parameters.len()
-        )
+        );
+        for (slot, (index, _)) in owned_parameters.iter().enumerate() {
+            let _ = write!(out, "call->owned[{slot}] = p{index}; ");
+        }
+        out
     };
     let cleanup = if owned_parameters.is_empty() {
         String::new()
     } else {
-        let drops = owned_parameters
-            .iter()
-            .enumerate()
-            .map(|(slot, (_, resource))| {
-                format!(
-                    "{}(({}){{call->owned[{slot}]}}); ",
-                    resource.drop_c, resource.import_c
-                )
-            })
-            .collect::<String>();
-        format!(
-            "if (call->starting && call->terminal == WASIP3_SUBTASK_RETURNED_CANCELLED) {{ {drops} }} free(call->owned); "
-        )
+        let mut out = String::from(
+            "if (call->starting && call->terminal == WASIP3_SUBTASK_RETURNED_CANCELLED) { ",
+        );
+        for (slot, (_, resource)) in owned_parameters.iter().enumerate() {
+            let _ = write!(
+                out,
+                "{}(({}){{call->owned[{slot}]}}); ",
+                resource.drop_c, resource.import_c
+            );
+        }
+        out.push_str("} free(call->owned); ");
+        out
     };
     let arguments = function
         .parameters
@@ -188,14 +193,24 @@ pub(super) fn async_scalar_import_bridge(
         function.c_name, function.binder_name, function.c_name, function.c_name
     );
     if let Some((resource, _)) = resource_type(bindings, &function.result) {
-        source.push_str(&format!("{result} outcome = {{0}}; outcome.status = call->terminal == WASIP3_SUBTASK_RETURNED ? 0 : 1; if (!outcome.status) {{ {} value; memcpy(&value, &call->result, sizeof(value)); outcome.handle = value.__handle; }} free(call); return outcome; }}\n", resource.import_c));
+        let _ = writeln!(
+            source,
+            "{result} outcome = {{0}}; outcome.status = call->terminal == WASIP3_SUBTASK_RETURNED ? 0 : 1; if (!outcome.status) {{ {} value; memcpy(&value, &call->result, sizeof(value)); outcome.handle = value.__handle; }} free(call); return outcome; }}",
+            resource.import_c
+        );
     } else if function.result.shape.result().is_some() {
         let raw = result_c_type(bindings, function, &function.result, false);
-        source.push_str(&format!("_Static_assert(sizeof({raw}) <= sizeof(call->result), \"async WIT result storage\"); {raw} value; memcpy(&value, &call->result, sizeof(value)); {result} output = {{0}}; output.tag = value.is_err ? 1 : 0; if (value.is_err) output.payload.v1.f0 = value.val.err; else output.payload.v0.f0 = value.val.ok; free(call); return output; }}\n"));
+        let _ = writeln!(
+            source,
+            "_Static_assert(sizeof({raw}) <= sizeof(call->result), \"async WIT result storage\"); {raw} value; memcpy(&value, &call->result, sizeof(value)); {result} output = {{0}}; output.tag = value.is_err ? 1 : 0; if (value.is_err) output.payload.v1.f0 = value.val.err; else output.payload.v0.f0 = value.val.ok; free(call); return output; }}"
+        );
     } else if matches!(function.result.shape, Shape::Void) {
         source.push_str("free(call); return; }\n");
     } else {
-        source.push_str(&format!("{result} value; memcpy(&value, &call->result, sizeof(value)); free(call); return value; }}\n"));
+        let _ = writeln!(
+            source,
+            "{result} value; memcpy(&value, &call->result, sizeof(value)); free(call); return value; }}"
+        );
     }
     source.replace("app_", &format!("{world_c}_"))
 }

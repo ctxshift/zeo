@@ -246,7 +246,7 @@ impl Types {
             TypeKind::Applied(arguments) => {
                 if token.text == "CancelToken" && Self::builtin_generic(project, file, &token.text)
                 {
-                    if arguments.len() != 1 || !arguments[0].token.text.starts_with("'") {
+                    if arguments.len() != 1 || !arguments[0].token.text.starts_with('\'') {
                         return Err(Diagnostic::new(
                             token.offset,
                             "CancelToken expects one lifetime",

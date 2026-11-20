@@ -99,7 +99,10 @@ pub(crate) fn run(
                 test_project.settings.single_threaded = true;
                 test_project.settings.atomic32 = false;
             }
-            test_project.settings.wit_identity = project.settings.wit_identity.clone();
+            test_project
+                .settings
+                .wit_identity
+                .clone_from(&project.settings.wit_identity);
             check_named_tests(&test_project)?;
             if command == "lint" {
                 collect_warnings(&project, &mut seen, &mut warnings);

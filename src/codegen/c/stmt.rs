@@ -575,7 +575,7 @@ impl Emitter<'_> {
             preamble,
             value,
             arms,
-            case_values,
+            &case_values,
             min,
             table_len,
         );
@@ -591,7 +591,7 @@ impl Emitter<'_> {
         preamble: &[S],
         value: &Expression,
         arms: &[crate::check::Arm],
-        case_values: Vec<Option<i128>>,
+        case_values: &[Option<i128>],
         min: i128,
         table_len: usize,
     ) {
@@ -663,7 +663,7 @@ impl Emitter<'_> {
         self.inner_loop_depth = 0;
         self.threaded_dispatch.push(td);
 
-        for (arm_idx, (arm, case_val)) in arms.iter().zip(&case_values).enumerate() {
+        for (arm_idx, (arm, case_val)) in arms.iter().zip(case_values).enumerate() {
             self.line("#if defined(__GNUC__) || defined(__clang__)");
             if case_val.is_some() {
                 self.line(&format!("zeo_arm_{table_id}_{arm_idx}:"));
@@ -803,7 +803,7 @@ impl Emitter<'_> {
         self.line("#else");
         self.line(&format!("switch ({key}) {{"));
         self.line("#endif");
-        for (arm_idx, (arm, case_val)) in arms.iter().zip(&case_values).enumerate() {
+        for (arm_idx, (arm, case_val)) in arms.iter().zip(case_values).enumerate() {
             self.line("#if defined(__GNUC__) || defined(__clang__)");
             if case_val.is_some() {
                 self.line(&format!("zeo_arm_{table_id}_{arm_idx}:"));

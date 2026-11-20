@@ -4,6 +4,7 @@ use super::model::{
     raw_variant_name, record_owns_resource, record_type, resource, resource_type,
     variant_owns_resource, variant_type, wit_c_scalar,
 };
+use std::fmt::Write as _;
 
 pub(super) fn zeo_c_type(
     bindings: &Prepared,
@@ -268,16 +269,27 @@ pub(super) fn variant_to_c(
             if let Some((resource, _)) = resource(bindings, payload) {
                 if export && resource.exported {
                     let stem = resource.drop_c.strip_suffix("_drop_own").unwrap();
-                    source.push_str(&format!("  if ({zeo}.tag == {index}) {{ {stem}_t* rep = malloc(sizeof(*rep)); if (!rep) abort(); rep->value = {zeo}.payload.v{index}.f0; rep->transferred = false; {output}.val.{name} = {stem}_new(rep); }}\n"));
+                    let _ = writeln!(
+                        source,
+                        "  if ({zeo}.tag == {index}) {{ {stem}_t* rep = malloc(sizeof(*rep)); if (!rep) abort(); rep->value = {zeo}.payload.v{index}.f0; rep->transferred = false; {output}.val.{name} = {stem}_new(rep); }}"
+                    );
                 } else {
-                    source.push_str(&format!("  if ({zeo}.tag == {index}) {output}.val.{name} = ({}){{{zeo}.payload.v{index}.f0}};\n", resource.import_c));
+                    let _ = writeln!(
+                        source,
+                        "  if ({zeo}.tag == {index}) {output}.val.{name} = ({}){{{zeo}.payload.v{index}.f0}};",
+                        resource.import_c
+                    );
                 }
             } else if c_type(payload) == "void" {
-                source.push_str(&format!("  if ({zeo}.tag == {index}) memcpy(&{output}.val.{name}, &{zeo}.payload.v{index}.f0, sizeof({output}.val.{name}));\n"));
+                let _ = writeln!(
+                    source,
+                    "  if ({zeo}.tag == {index}) memcpy(&{output}.val.{name}, &{zeo}.payload.v{index}.f0, sizeof({output}.val.{name}));"
+                );
             } else {
-                source.push_str(&format!(
-                    "  if ({zeo}.tag == {index}) {output}.val.{name} = {zeo}.payload.v{index}.f0;\n"
-                ));
+                let _ = writeln!(
+                    source,
+                    "  if ({zeo}.tag == {index}) {output}.val.{name} = {zeo}.payload.v{index}.f0;"
+                );
             }
         }
     }
@@ -301,14 +313,27 @@ pub(super) fn variant_from_c(
             if let Some((resource, _)) = resource(bindings, payload) {
                 if export && resource.exported {
                     let stem = resource.drop_c.strip_suffix("_drop_own").unwrap();
-                    source.push_str(&format!("  if ({input}.tag == {index}) {{ {stem}_t* rep = {stem}_rep({input}.val.{name}); if (!rep) abort(); {output}.payload.v{index}.f0 = rep->value; rep->transferred = true; {}({input}.val.{name}); }}\n", resource.drop_c));
+                    let _ = writeln!(
+                        source,
+                        "  if ({input}.tag == {index}) {{ {stem}_t* rep = {stem}_rep({input}.val.{name}); if (!rep) abort(); {output}.payload.v{index}.f0 = rep->value; rep->transferred = true; {}({input}.val.{name}); }}",
+                        resource.drop_c
+                    );
                 } else {
-                    source.push_str(&format!("  if ({input}.tag == {index}) {output}.payload.v{index}.f0 = {input}.val.{name}.__handle;\n"));
+                    let _ = writeln!(
+                        source,
+                        "  if ({input}.tag == {index}) {output}.payload.v{index}.f0 = {input}.val.{name}.__handle;"
+                    );
                 }
             } else if c_type(payload) == "void" {
-                source.push_str(&format!("  if ({input}.tag == {index}) memcpy(&{output}.payload.v{index}.f0, &{input}.val.{name}, sizeof({input}.val.{name}));\n"));
+                let _ = writeln!(
+                    source,
+                    "  if ({input}.tag == {index}) memcpy(&{output}.payload.v{index}.f0, &{input}.val.{name}, sizeof({input}.val.{name}));"
+                );
             } else {
-                source.push_str(&format!("  if ({input}.tag == {index}) {output}.payload.v{index}.f0 = {input}.val.{name};\n"));
+                let _ = writeln!(
+                    source,
+                    "  if ({input}.tag == {index}) {output}.payload.v{index}.f0 = {input}.val.{name};"
+                );
             }
         }
     }
@@ -325,16 +350,21 @@ fn sequence_to_c(bindings: &Prepared, name: &BindingType, input: &str, output: &
 pub(super) fn sequence_from_c(input: &str, output: &str, text: bool, owned: bool) -> String {
     let mut source = format!("  if ({input}.len && !{input}.ptr) abort();\n");
     if text {
-        source.push_str(&format!(
-            "  if (!zeo_text_valid((zeo_slice){{{input}.ptr, {input}.len}})) abort();\n"
-        ));
+        let _ = writeln!(
+            source,
+            "  if (!zeo_text_valid((zeo_slice){{{input}.ptr, {input}.len}})) abort();"
+        );
     }
     if owned {
-        source.push_str(&format!("  zeo_buffer {output} = {{0}}; {output}.length = {input}.len; {output}.data = {input}.len ? {input}.ptr : malloc(1); if (!{output}.data) abort();\n"));
+        let _ = writeln!(
+            source,
+            "  zeo_buffer {output} = {{0}}; {output}.length = {input}.len; {output}.data = {input}.len ? {input}.ptr : malloc(1); if (!{output}.data) abort();"
+        );
     } else {
-        source.push_str(&format!(
-            "  zeo_slice {output} = {{{input}.ptr, {input}.len}};\n"
-        ));
+        let _ = writeln!(
+            source,
+            "  zeo_slice {output} = {{{input}.ptr, {input}.len}};"
+        );
     }
     source
 }
@@ -365,10 +395,13 @@ pub(super) fn typed_list_from_c(
         "  if ({input}.len && !{input}.ptr) abort();\n  {zeo_type} {output} = {{0}};\n  if ({input}.len > SIZE_MAX / sizeof(*{output}.data)) abort();\n  {output}.data = calloc({input}.len ? {input}.len : 1, sizeof(*{output}.data)); if (!{output}.data) abort();\n  {output}.capacity = {output}.length = {input}.len; {output}.heap = true;\n  _Static_assert(sizeof({c_element}) == sizeof({output}.data[0].payload.value), \"WIT list element size mismatch\");\n  for (size_t i = 0; i < {input}.len; ++i) {{ memcpy(&{output}.data[i].payload.value, &{input}.ptr[i], sizeof({c_element})); {output}.data[i].used = true; }}\n"
     );
     if matches!(name.shape, Shape::Map) {
-        source.push_str(&format!("  for (size_t i = 0; i < {input}.len; ++i) for (size_t j = 0; j < i; ++j) if ({input}.ptr[i].key == {input}.ptr[j].key) abort();\n"));
+        let _ = writeln!(
+            source,
+            "  for (size_t i = 0; i < {input}.len; ++i) for (size_t j = 0; j < i; ++j) if ({input}.ptr[i].key == {input}.ptr[j].key) abort();"
+        );
     }
     if release_input {
-        source.push_str(&format!("  if ({input}.len) free({input}.ptr);\n"));
+        let _ = writeln!(source, "  if ({input}.len) free({input}.ptr);");
     }
     source
 }
@@ -385,12 +418,16 @@ pub(super) fn typed_list_to_c(
         "  {c_list} {output} = {{0}};\n  if ({input}.length > SIZE_MAX / sizeof(*{output}.ptr)) abort();\n  if ({input}.length && !{input}.data) abort();\n  {output}.len = {input}.length; if ({output}.len) {{ {output}.ptr = malloc({output}.len * sizeof(*{output}.ptr)); if (!{output}.ptr) abort(); }}\n  _Static_assert(sizeof(*{output}.ptr) == sizeof({input}.data[0].payload.value), \"WIT list element size mismatch\");\n  for (size_t i = 0; i < {output}.len; ++i) {{ if (!{input}.data[i].used) abort(); memcpy(&{output}.ptr[i], &{input}.data[i].payload.value, sizeof(*{output}.ptr)); {input}.data[i].used = false; }}\n  if ({input}.heap) free({input}.data);\n"
     );
     if matches!(name.shape, Shape::Map) {
-        source.push_str(&format!("  for (size_t i = 0; i < {output}.len; ++i) for (size_t j = 0; j < i; ++j) if ({output}.ptr[i].key == {output}.ptr[j].key) abort();\n"));
+        let _ = writeln!(
+            source,
+            "  for (size_t i = 0; i < {output}.len; ++i) for (size_t j = 0; j < i; ++j) if ({output}.ptr[i].key == {output}.ptr[j].key) abort();"
+        );
     }
     if !export {
-        source.push_str(&format!(
-            "  /* {output} is released after the imported call. */\n"
-        ));
+        let _ = writeln!(
+            source,
+            "  /* {output} is released after the imported call. */"
+        );
     }
     source
 }
@@ -428,29 +465,44 @@ pub(super) fn import_bridge(
             } else {
                 &resource.import_c
             };
-            source.push_str(&format!("  {ty} c{index} = {{p{index}}};\n"));
+            let _ = writeln!(source, "  {ty} c{index} = {{p{index}}};");
             arguments.push(format!("c{index}"));
         } else if name.shape.result().is_some() {
-            source.push_str(&format!("  if (p{index}.tag > 1) abort();\n"));
-            source.push_str(&format!(
-                "  {} c{index} = {{0}}; c{index}.is_err = p{index}.tag == 1;\n",
+            let _ = writeln!(source, "  if (p{index}.tag > 1) abort();");
+            let _ = writeln!(
+                source,
+                "  {} c{index} = {{0}}; c{index}.is_err = p{index}.tag == 1;",
                 result_c_type(bindings, function, name, false)
-            ));
+            );
             let (ok, err) = name.shape.result().unwrap();
             for (arm, field, tag) in [(ok, "ok", 0), (err, "err", 1)] {
                 if let Some((resource, _)) = resource_type(bindings, arm) {
-                    source.push_str(&format!("  if (p{index}.tag == {tag}) c{index}.val.{field} = ({}){{p{index}.payload.v{tag}.f0}};\n", resource.import_c));
+                    let _ = writeln!(
+                        source,
+                        "  if (p{index}.tag == {tag}) c{index}.val.{field} = ({}){{p{index}.payload.v{tag}.f0}};",
+                        resource.import_c
+                    );
                 } else if record_type(bindings, arm).is_some() {
-                    source.push_str(&format!("  if (p{index}.tag == {tag}) memcpy(&c{index}.val.{field}, &p{index}.payload.v{tag}.f0, sizeof(c{index}.val.{field}));\n"));
+                    let _ = writeln!(
+                        source,
+                        "  if (p{index}.tag == {tag}) memcpy(&c{index}.val.{field}, &p{index}.payload.v{tag}.f0, sizeof(c{index}.val.{field}));"
+                    );
                 } else {
-                    source.push_str(&format!("  if (p{index}.tag == {tag}) c{index}.val.{field} = p{index}.payload.v{tag}.f0;\n"));
+                    let _ = writeln!(
+                        source,
+                        "  if (p{index}.tag == {tag}) c{index}.val.{field} = p{index}.payload.v{tag}.f0;"
+                    );
                 }
             }
             arguments.push(format!("&c{index}"));
         } else if let Some(inner) = name.shape.option() {
-            source.push_str(&format!("  if (p{index}.tag > 1) abort();\n"));
+            let _ = writeln!(source, "  if (p{index}.tag > 1) abort();");
             if record_type(bindings, inner).is_some() {
-                source.push_str(&format!("  {} c{index}; if (p{index}.tag) memcpy(&c{index}, &p{index}.payload.v1.f0, sizeof(c{index}));\n", binding_c_type(bindings, inner, false)));
+                let _ = writeln!(
+                    source,
+                    "  {} c{index}; if (p{index}.tag) memcpy(&c{index}, &p{index}.payload.v1.f0, sizeof(c{index}));",
+                    binding_c_type(bindings, inner, false)
+                );
                 arguments.push(format!("p{index}.tag ? &c{index} : NULL"));
             } else {
                 arguments.push(format!("p{index}.tag ? &p{index}.payload.v1.f0 : NULL"));
@@ -464,7 +516,7 @@ pub(super) fn import_bridge(
                 false,
             ));
             arguments.push(format!("&c{index}"));
-            cleanup.push_str(&format!("  free(c{index}.ptr);\n"));
+            let _ = writeln!(cleanup, "  free(c{index}.ptr);");
         } else if name.shape.byte_sequence() {
             source.push_str(&sequence_to_c(
                 bindings,
@@ -483,84 +535,106 @@ pub(super) fn import_bridge(
             ));
             arguments.push(format!("&c{index}"));
         } else if let Some(record) = record_type(bindings, name) {
-            source.push_str(&format!(
-                "  {} c{index}; memcpy(&c{index}, &p{index}, sizeof(c{index}));\n",
+            let _ = writeln!(
+                source,
+                "  {} c{index}; memcpy(&c{index}, &p{index}, sizeof(c{index}));",
                 record.import_c
-            ));
+            );
             arguments.push(format!("&c{index}"));
         } else {
             arguments.push(format!("p{index}"));
         }
     }
     if let Some((resource, _)) = resource_type(bindings, &function.result) {
-        source.push_str(&format!(
+        let _ = write!(
+            source,
             "  {} result = {}({});\n  return result.__handle;\n",
             resource.import_c,
             function.binder_name,
             arguments.join(", ")
-        ));
+        );
     } else if let Some((ok, err)) = function.result.shape.result() {
-        source.push_str(&format!(
-            "  {} c_ok; {} c_err;\n",
+        let _ = writeln!(
+            source,
+            "  {} c_ok; {} c_err;",
             binding_c_type(bindings, ok, false),
             binding_c_type(bindings, err, false)
-        ));
+        );
         arguments.push("&c_ok".into());
         arguments.push("&c_err".into());
-        source.push_str(&format!(
-            "  bool is_ok = {}({});\n",
+        let _ = writeln!(
+            source,
+            "  bool is_ok = {}({});",
             function.binder_name,
             arguments.join(", ")
-        ));
+        );
         source.push_str(&cleanup);
         let raw_result = owned_resource_result(&bindings.resources, &function.result)
             .map_or_else(|| function.result.name.clone(), |(_, raw)| raw);
-        source.push_str(&format!(
-            "  {} result = {{0}}; result.tag = is_ok ? 0 : 1;\n",
+        let _ = writeln!(
+            source,
+            "  {} result = {{0}}; result.tag = is_ok ? 0 : 1;",
             types[&raw_result]
-        ));
+        );
         for (arm, field, tag) in [(ok, "ok", 0), (err, "err", 1)] {
             if resource_type(bindings, arm).is_some() {
-                source.push_str(&format!(
-                    "  if (result.tag == {tag}) result.payload.v{tag}.f0 = c_{field}.__handle;\n"
-                ));
+                let _ = writeln!(
+                    source,
+                    "  if (result.tag == {tag}) result.payload.v{tag}.f0 = c_{field}.__handle;"
+                );
             } else if record_type(bindings, arm).is_some() {
-                source.push_str(&format!("  if (result.tag == {tag}) memcpy(&result.payload.v{tag}.f0, &c_{field}, sizeof(c_{field}));\n"));
+                let _ = writeln!(
+                    source,
+                    "  if (result.tag == {tag}) memcpy(&result.payload.v{tag}.f0, &c_{field}, sizeof(c_{field}));"
+                );
             } else {
-                source.push_str(&format!(
-                    "  if (result.tag == {tag}) result.payload.v{tag}.f0 = c_{field};\n"
-                ));
+                let _ = writeln!(
+                    source,
+                    "  if (result.tag == {tag}) result.payload.v{tag}.f0 = c_{field};"
+                );
             }
         }
         source.push_str("  return result;\n");
     } else if let Some(inner) = function.result.shape.option() {
-        source.push_str(&format!(
-            "  {} c_ret;\n",
+        let _ = writeln!(
+            source,
+            "  {} c_ret;",
             binding_c_type(bindings, inner, false)
-        ));
+        );
         arguments.push("&c_ret".into());
-        source.push_str(&format!(
-            "  bool is_some = {}({});\n",
+        let _ = writeln!(
+            source,
+            "  bool is_some = {}({});",
             function.binder_name,
             arguments.join(", ")
-        ));
+        );
         source.push_str(&cleanup);
         if record_type(bindings, inner).is_some() {
-            source.push_str(&format!("  {} result = {{0}}; if (is_some) {{ result.tag = 1; memcpy(&result.payload.v1.f0, &c_ret, sizeof(c_ret)); }} return result;\n", types[&function.result.name]));
+            let _ = writeln!(
+                source,
+                "  {} result = {{0}}; if (is_some) {{ result.tag = 1; memcpy(&result.payload.v1.f0, &c_ret, sizeof(c_ret)); }} return result;",
+                types[&function.result.name]
+            );
         } else {
-            source.push_str(&format!("  {} result = {{0}}; if (is_some) {{ result.tag = 1; result.payload.v1.f0 = c_ret; }} return result;\n", types[&function.result.name]));
+            let _ = writeln!(
+                source,
+                "  {} result = {{0}}; if (is_some) {{ result.tag = 1; result.payload.v1.f0 = c_ret; }} return result;",
+                types[&function.result.name]
+            );
         }
     } else if function.result.shape.byte_sequence() {
-        source.push_str(&format!(
-            "  {} c_ret;\n",
+        let _ = writeln!(
+            source,
+            "  {} c_ret;",
             binding_c_type(bindings, &function.result, false)
-        ));
+        );
         arguments.push("&c_ret".into());
-        source.push_str(&format!(
-            "  {}({});\n",
+        let _ = writeln!(
+            source,
+            "  {}({});",
             function.binder_name,
             arguments.join(", ")
-        ));
+        );
         source.push_str(&cleanup);
         source.push_str(&sequence_from_c(
             "c_ret",
@@ -570,16 +644,18 @@ pub(super) fn import_bridge(
         ));
         source.push_str("  return result;\n");
     } else if function.result.shape.list_element().is_some() {
-        source.push_str(&format!(
-            "  {} c_ret;\n",
+        let _ = writeln!(
+            source,
+            "  {} c_ret;",
             binding_c_type(bindings, &function.result, false)
-        ));
+        );
         arguments.push("&c_ret".into());
-        source.push_str(&format!(
-            "  {}({});\n",
+        let _ = writeln!(
+            source,
+            "  {}({});",
             function.binder_name,
             arguments.join(", ")
-        ));
+        );
         source.push_str(&cleanup);
         source.push_str(&typed_list_from_c(
             bindings,
@@ -591,13 +667,14 @@ pub(super) fn import_bridge(
         ));
         source.push_str("  return result;\n");
     } else if let Some(variant) = variant_type(bindings, &function.result) {
-        source.push_str(&format!("  {} c_ret;\n", variant.import_c));
+        let _ = writeln!(source, "  {} c_ret;", variant.import_c);
         arguments.push("&c_ret".into());
-        source.push_str(&format!(
-            "  {}({});\n",
+        let _ = writeln!(
+            source,
+            "  {}({});",
             function.binder_name,
             arguments.join(", ")
-        ));
+        );
         source.push_str(&cleanup);
         source.push_str(&variant_from_c(
             bindings,
@@ -609,38 +686,43 @@ pub(super) fn import_bridge(
         ));
         source.push_str("  return result;\n");
     } else if let Some(record) = record_type(bindings, &function.result) {
-        source.push_str(&format!("  {} c_ret;\n", record.import_c));
+        let _ = writeln!(source, "  {} c_ret;", record.import_c);
         arguments.push("&c_ret".into());
-        source.push_str(&format!(
-            "  {}({});\n",
+        let _ = writeln!(
+            source,
+            "  {}({});",
             function.binder_name,
             arguments.join(", ")
-        ));
+        );
         source.push_str(&cleanup);
-        source.push_str(&format!(
-            "  {} result; memcpy(&result, &c_ret, sizeof(result)); return result;\n",
+        let _ = writeln!(
+            source,
+            "  {} result; memcpy(&result, &c_ret, sizeof(result)); return result;",
             types[&function.result.name]
-        ));
+        );
     } else if matches!(function.result.shape, Shape::Void) {
-        source.push_str(&format!(
-            "  {}({});\n",
+        let _ = writeln!(
+            source,
+            "  {}({});",
             function.binder_name,
             arguments.join(", ")
-        ));
+        );
         source.push_str(&cleanup);
     } else if cleanup.is_empty() {
-        source.push_str(&format!(
-            "  return {}({});\n",
+        let _ = writeln!(
+            source,
+            "  return {}({});",
             function.binder_name,
             arguments.join(", ")
-        ));
+        );
     } else {
-        source.push_str(&format!(
-            "  {} result = {}({});\n",
+        let _ = writeln!(
+            source,
+            "  {} result = {}({});",
             c_type(&function.result.name),
             function.binder_name,
             arguments.join(", ")
-        ));
+        );
         source.push_str(&cleanup);
         source.push_str("  return result;\n");
     }

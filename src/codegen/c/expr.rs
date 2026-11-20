@@ -1,4 +1,13 @@
 use super::*;
+use std::fmt::Write as _;
+
+fn octal_escape(bytes: &[u8]) -> String {
+    let mut encoded = String::with_capacity(bytes.len() * 4);
+    for byte in bytes {
+        let _ = write!(encoded, "\\{byte:03o}");
+    }
+    encoded
+}
 
 impl Emitter<'_> {
     pub(super) fn expression(&mut self, expression: &Expression) -> String {
@@ -147,10 +156,7 @@ impl Emitter<'_> {
                 self.line(&format!("if ({checked}.tag == {fail_tag}) {{"));
                 if let Some(location) = location {
                     let message = format!("Zeo test failure at {location}\n");
-                    let encoded: String = message
-                        .bytes()
-                        .map(|byte| format!("\\{byte:03o}"))
-                        .collect();
+                    let encoded = octal_escape(message.as_bytes());
                     self.line(&format!(
                         "#if !(defined(__wasm__) && !defined(__wasi__))\nfputs(\"{encoded}\", stderr); fflush(stderr);\n#endif"
                     ));
@@ -312,7 +318,7 @@ impl Emitter<'_> {
                 format!("zeo_f{bits}_literal(UINT{bits}_C({value}))")
             }
             E::String(bytes) => {
-                let encoded: String = bytes.iter().map(|byte| format!("\\{byte:03o}")).collect();
+                let encoded = octal_escape(bytes);
                 self.temporary(
                     expression.ty,
                     &format!("{{(uint8_t const*)\"{encoded}\", {}}}", bytes.len()),
@@ -469,10 +475,7 @@ impl Emitter<'_> {
                 let value = self.expression(condition);
                 let value = self.temporary(condition.ty, &value);
                 let message = format!("Zeo test assertion failed at {location}\n");
-                let encoded: String = message
-                    .bytes()
-                    .map(|byte| format!("\\{byte:03o}"))
-                    .collect();
+                let encoded = octal_escape(message.as_bytes());
                 self.line(&format!(
                     "#if defined(__wasm__) && !defined(__wasi__)\nif (!{value}) {{ __builtin_trap(); }}\n#else\nif (!{value}) {{ fputs(\"{encoded}\", stderr); fflush(stderr); _Exit(101); }}\n#endif"
                 ));

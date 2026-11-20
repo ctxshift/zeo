@@ -102,7 +102,7 @@ impl Settings {
         explicit_pointer_bits: bool,
         explicit_atomics: bool,
     ) -> Result<(), String> {
-        self.world = target.world.clone();
+        self.world.clone_from(&target.world);
         self.wit_identity = None;
         if target.single_threaded {
             if explicit_atomics && self.atomic32 {

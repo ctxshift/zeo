@@ -531,7 +531,7 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
             return Err("WASI components cannot link host libraries or --link-input files; use wasi-sources for target C shims".into());
         }
         wasm_backend::build(
-            wasm_backend::Sources {
+            &wasm_backend::Sources {
                 generated: &generated,
                 native: &native_sources,
             },
@@ -553,7 +553,7 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
             return Err("freestanding WASM modules cannot link host libraries or --link-input files; use wasi-sources for target C shims".into());
         }
         wasm_backend::build_freestanding(
-            wasm_backend::Sources {
+            &wasm_backend::Sources {
                 generated: &generated,
                 native: &native_sources,
             },

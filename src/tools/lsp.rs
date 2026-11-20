@@ -182,7 +182,7 @@ pub fn run() -> Result<(), Error> {
             let send = query_send.clone();
             query_id = Some(request.id.clone());
             query_worker = Some(std::thread::spawn(move || {
-                let result = workspace.completion(&request.params, cancel);
+                let result = workspace.completion(&request.params, &cancel);
                 let _ = send.send((requested, request.id, result));
             }));
         }
@@ -193,7 +193,7 @@ pub fn run() -> Result<(), Error> {
             let workspace = workspace.clone();
             let send = send.clone();
             worker = Some(std::thread::spawn(move || {
-                let results = workspace.analyze(cancel);
+                let results = workspace.analyze(&cancel);
                 let _ = send.send((revision, results));
             }));
         }

@@ -593,7 +593,7 @@ impl Cache {
         regenerate: &dyn Fn(&str) -> Result<String, String>,
     ) -> Result<(), String> {
         native::build(
-            native::Build {
+            &native::Build {
                 root: &self.root,
                 units,
                 output,
@@ -638,6 +638,7 @@ fn decode_envelope(bytes: &[u8]) -> Option<(&str, &str, &[u8])> {
     Some((schema, digest, &rest[digest_end + 1..]))
 }
 
+#[derive(Clone, Copy)]
 enum Publication {
     Cache,
     Output,

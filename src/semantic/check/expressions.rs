@@ -527,7 +527,7 @@ impl Checker<'_> {
                     (false, true) => self.borrowed = after_yes_borrowed,
                     (false, false) => {
                         let after_no_borrowed = std::mem::take(&mut self.borrowed);
-                        self.merge_borrowed(vec![after_yes_borrowed, after_no_borrowed]);
+                        self.merge_borrowed(&[after_yes_borrowed, after_no_borrowed]);
                     }
                     (true, true) => self.borrowed = before_borrowed,
                 }

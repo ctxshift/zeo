@@ -2,19 +2,19 @@ use crate::check::Type;
 use crate::syntax::{Diagnostic, Result, Token, Visibility};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::fmt::Write as _;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Key([u8; 32]);
 
 impl Key {
     pub fn c_name(self) -> String {
-        format!(
-            "zeo_type_{}",
-            self.0
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>()
-        )
+        let mut name = String::with_capacity(9 + self.0.len() * 2);
+        name.push_str("zeo_type_");
+        for byte in self.0 {
+            let _ = write!(name, "{byte:02x}");
+        }
+        name
     }
 
     pub(super) fn from_hash(bytes: [u8; 32]) -> Self {
@@ -236,15 +236,18 @@ impl Types {
                 Shape::Record { .. } => "record payload".into(),
                 Shape::Callback { .. } => "C callback".into(),
                 Shape::OwnedView(view) => format!("Owned{}", self.name(*view)),
-                Shape::View(view) => format!(
-                    "{}<{}{}>",
-                    if view.mutable { "ViewMut" } else { "View" },
-                    view.interface,
-                    view.associated
-                        .iter()
-                        .map(|ty| format!(", {}", self.name(*ty)))
-                        .collect::<String>()
-                ),
+                Shape::View(view) => {
+                    let mut out = format!(
+                        "{}<{}",
+                        if view.mutable { "ViewMut" } else { "View" },
+                        view.interface
+                    );
+                    for ty in &view.associated {
+                        let _ = write!(out, ", {}", self.name(*ty));
+                    }
+                    out.push('>');
+                    out
+                }
             };
             self.definitions.push(Definition {
                 key,

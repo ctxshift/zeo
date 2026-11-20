@@ -228,11 +228,7 @@ fn download(asset: Asset, destination: &Path) -> Result<(), String> {
         hash.update(&buffer[..size]);
     }
     output.sync_all().map_err(|e| e.to_string())?;
-    let actual = hash
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
+    let actual = crate::fingerprint::hex(&hash.finalize());
     if count != asset.bytes || actual != asset.sha256 {
         return Err(format!(
             "{} failed integrity check (expected {} bytes, sha256 {})",
@@ -275,7 +271,7 @@ fn version(path: &Path) -> Result<String, String> {
         .to_owned())
 }
 
-fn tool(path: PathBuf, archive_sha256: Option<String>) -> Result<Tool, String> {
+fn tool(path: &Path, archive_sha256: Option<String>) -> Result<Tool, String> {
     let path = path.canonicalize().map_err(|e| e.to_string())?;
     Ok(Tool {
         sha256: digest(&path)?,
@@ -309,7 +305,7 @@ fn sdk_linker(clang: &Path, archive_sha256: Option<String>) -> Result<Tool, Stri
         .parent()
         .ok_or("SDK Clang has no parent directory")?
         .join(format!("wasm-component-ld{}", std::env::consts::EXE_SUFFIX));
-    tool(path, archive_sha256)
+    tool(&path, archive_sha256)
 }
 
 fn sdk_sysroot(clang: &Path) -> Result<PathBuf, String> {
@@ -508,7 +504,7 @@ fn managed_setup() -> Result<Selection, String> {
             let _ = fs::remove_file(&archive);
             path
         };
-        tools.push(tool(executable, Some(asset.sha256.to_owned()))?);
+        tools.push(tool(&executable, Some(asset.sha256.to_owned()))?);
     }
     let sdk = tools.remove(0);
     let sysroot = sdk_sysroot(&sdk.path)?;
@@ -556,13 +552,19 @@ fn system_setup(args: &[OsString]) -> Result<Selection, String> {
     }
     let sdk = sdk.ok_or("system override needs --sdk-dir DIR")?;
     let executable = find_file(&sdk, ASSETS[0].executable)?;
-    let sdk = tool(executable, None)?;
-    let runtime = tool(runtime.ok_or("system override needs --runtime FILE")?, None)?;
-    let validator = tool(
-        validator.ok_or("system override needs --validator FILE")?,
+    let sdk = tool(&executable, None)?;
+    let runtime = tool(
+        &runtime.ok_or("system override needs --runtime FILE")?,
         None,
     )?;
-    let bindgen = tool(bindgen.ok_or("system override needs --bindgen FILE")?, None)?;
+    let validator = tool(
+        &validator.ok_or("system override needs --validator FILE")?,
+        None,
+    )?;
+    let bindgen = tool(
+        &bindgen.ok_or("system override needs --bindgen FILE")?,
+        None,
+    )?;
     if !runtime.version.starts_with("wasmtime ")
         || !validator.version.starts_with("wasm-tools ")
         || !bindgen.version.starts_with("wit-bindgen-cli ")

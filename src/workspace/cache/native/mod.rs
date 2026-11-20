@@ -18,7 +18,7 @@ pub(super) struct Build<'a> {
 }
 
 pub(super) fn build<R, O>(
-    intent: Build<'_>,
+    intent: &Build<'_>,
     report: R,
     observe: O,
     regenerate: &dyn Fn(&str) -> Result<String, String>,

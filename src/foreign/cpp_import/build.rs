@@ -60,7 +60,7 @@ pub fn compiler_identity() -> Result<String, String> {
             .find(|candidate| candidate.is_file())
             .ok_or_else(|| format!("C++ compiler '{}' was not found", path.display()))?
     };
-    let compiler_digest = crate::fingerprint::file(&resolved).map_err(|error| error.to_string())?;
+    let compiler_digest = crate::fingerprint::file(&resolved)?;
     #[cfg(windows)]
     let environment_digest = crate::fingerprint::bytes(
         &serde_json::to_vec(&environment).map_err(|error| error.to_string())?,
