@@ -350,39 +350,249 @@ pub(super) fn environment_value(toolchain: &Toolchain, name: &str) -> Vec<u16> {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct FingerprintSample {
+    paths: u64,
+    files: u64,
+    bytes: u64,
+}
+
+impl FingerprintSample {
+    fn record(&self) {
+        if self.paths == 0 && self.files == 0 && self.bytes == 0 {
+            return;
+        }
+        crate::metrics::count("fingerprint_paths", self.paths);
+        if self.files > 0 {
+            crate::metrics::count("fingerprint_files", self.files);
+            crate::metrics::count("fingerprint_bytes", self.bytes);
+        }
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.paths += other.paths;
+        self.files += other.files;
+        self.bytes += other.bytes;
+    }
+}
+
+fn closure_workers(item_count: usize) -> usize {
+    if item_count <= 1 {
+        return 1;
+    }
+    std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(8)
+        .min(item_count)
+}
+
+fn measure_dependency_path(
+    path: &Path,
+    sample: &mut FingerprintSample,
+) -> Result<FileDependency, String> {
+    let PathIdentity { path, target } = identity(path)?;
+    sample.paths += 1;
+    let (digest, bytes) = crate::fingerprint::file_with_bytes(&path)?;
+    sample.files += 1;
+    sample.bytes += bytes;
+    Ok(FileDependency {
+        path,
+        target,
+        digest,
+    })
+}
+
+fn measure_file_for_validation(
+    path: &Path,
+    sample: &mut FingerprintSample,
+) -> Option<FileDependency> {
+    let PathIdentity {
+        path: resolved,
+        target,
+    } = identity(path).ok()?;
+    sample.paths += 1;
+    let (digest, bytes) = crate::fingerprint::file_with_bytes(path).ok()?;
+    sample.files += 1;
+    sample.bytes += bytes;
+    Some(FileDependency {
+        path: resolved,
+        target,
+        digest,
+    })
+}
+
 pub(super) fn snapshot_files(
     paths: impl IntoIterator<Item = PathBuf>,
 ) -> Result<Vec<FileDependency>, String> {
-    let mut files = paths
-        .into_iter()
-        .map(|path| {
-            let PathIdentity { path, target } = identity(&path)?;
-            let digest = measured_file(&path)?.0;
-            Ok(FileDependency {
-                path,
-                target,
-                digest,
+    let paths = paths.into_iter().collect::<Vec<_>>();
+    let workers = closure_workers(paths.len());
+    let mut files = if workers <= 1 {
+        paths
+            .into_iter()
+            .map(|path| {
+                let PathIdentity { path, target } = identity(&path)?;
+                let digest = measured_file(&path)?.0;
+                Ok(FileDependency {
+                    path,
+                    target,
+                    digest,
+                })
             })
-        })
-        .collect::<Result<Vec<_>, String>>()?;
+            .collect::<Result<Vec<_>, String>>()?
+    } else {
+        let _phase = crate::metrics::phase("fingerprint_hash");
+        let chunk_size = paths.len().div_ceil(workers);
+        let (files, total) = std::thread::scope(|scope| {
+            let handles = paths
+                .chunks(chunk_size)
+                .map(|chunk| {
+                    scope.spawn(move || {
+                        let mut sample = FingerprintSample::default();
+                        let mut part = Vec::with_capacity(chunk.len());
+                        for path in chunk {
+                            part.push(measure_dependency_path(path, &mut sample)?);
+                        }
+                        Ok::<_, String>((part, sample))
+                    })
+                })
+                .collect::<Vec<_>>();
+            let mut merged = Vec::with_capacity(paths.len());
+            let mut total = FingerprintSample::default();
+            for handle in handles {
+                let (part, sample) = handle
+                    .join()
+                    .map_err(|_| String::from("snapshot worker panicked"))??;
+                merged.extend(part);
+                total.merge(sample);
+            }
+            Ok::<_, String>((merged, total))
+        })?;
+        total.record();
+        files
+    };
     files.sort_by(|left, right| left.path.cmp(&right.path));
     files.dedup_by(|left, right| left.path == right.path);
     Ok(files)
 }
 
-pub(super) fn validate_files(files: &[FileDependency]) -> bool {
-    for file in files {
-        if identity(&file.path).map(|path| path.target) != Ok(file.target.clone()) {
-            return false;
-        }
-        let Ok((digest, _)) = measured_file(&file.path) else {
-            return false;
-        };
-        if digest != file.digest {
-            return false;
-        }
+pub(super) fn snapshot_unique_paths(
+    paths: &[PathBuf],
+) -> std::collections::BTreeMap<PathBuf, Option<FileDependency>> {
+    let workers = closure_workers(paths.len());
+    if workers <= 1 {
+        return paths
+            .iter()
+            .map(|path| {
+                let dep = (|| {
+                    let PathIdentity {
+                        path: resolved,
+                        target,
+                    } = identity(path).ok()?;
+                    let (digest, _) = measured_file(path).ok()?;
+                    Some(FileDependency {
+                        path: resolved,
+                        target,
+                        digest,
+                    })
+                })();
+                (path.clone(), dep)
+            })
+            .collect();
     }
-    true
+
+    let _phase = crate::metrics::phase("fingerprint_hash");
+    let chunk_size = paths.len().div_ceil(workers);
+    let (map, total) = std::thread::scope(|scope| {
+        let handles = paths
+            .chunks(chunk_size)
+            .map(|chunk| {
+                scope.spawn(move || {
+                    let mut sample = FingerprintSample::default();
+                    let entries = chunk
+                        .iter()
+                        .map(|path| (path.clone(), measure_file_for_validation(path, &mut sample)))
+                        .collect::<Vec<_>>();
+                    (entries, sample)
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut map = std::collections::BTreeMap::new();
+        let mut total = FingerprintSample::default();
+        for handle in handles {
+            if let Ok((entries, sample)) = handle.join() {
+                map.extend(entries);
+                total.merge(sample);
+            }
+        }
+        (map, total)
+    });
+    total.record();
+    map
+}
+
+pub(super) fn validate_files(files: &[FileDependency]) -> bool {
+    let workers = closure_workers(files.len());
+    if workers <= 1 {
+        for file in files {
+            if identity(&file.path).map(|path| path.target) != Ok(file.target.clone()) {
+                return false;
+            }
+            let Ok((digest, _)) = measured_file(&file.path) else {
+                return false;
+            };
+            if digest != file.digest {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    let _phase = crate::metrics::phase("fingerprint_hash");
+    let failed = &std::sync::atomic::AtomicBool::new(false);
+    let chunk_size = files.len().div_ceil(workers);
+    let total = std::thread::scope(|scope| {
+        let handles = files
+            .chunks(chunk_size)
+            .map(|chunk| {
+                scope.spawn(move || {
+                    let mut sample = FingerprintSample::default();
+                    for file in chunk {
+                        if failed.load(std::sync::atomic::Ordering::Relaxed) {
+                            break;
+                        }
+                        if identity(&file.path).map(|path| path.target) != Ok(file.target.clone()) {
+                            failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                            break;
+                        }
+                        sample.paths += 1;
+                        let Ok((digest, bytes)) = crate::fingerprint::file_with_bytes(&file.path)
+                        else {
+                            failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                            break;
+                        };
+                        sample.files += 1;
+                        sample.bytes += bytes;
+                        if digest != file.digest {
+                            failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                            break;
+                        }
+                    }
+                    sample
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut total = FingerprintSample::default();
+        for handle in handles {
+            if let Ok(sample) = handle.join() {
+                total.merge(sample);
+            } else {
+                failed.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        total
+    });
+    total.record();
+    !failed.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 pub(super) fn validate_paths(paths: &[PathIdentity]) -> bool {

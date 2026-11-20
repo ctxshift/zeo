@@ -179,10 +179,8 @@ impl Toolchain {
         after_replay: F,
     ) -> Result<Vec<Option<String>>, String> {
         let _phase = crate::metrics::phase("toolchain_identity");
-        let mut identities = dependencies
-            .iter()
-            .map(|dependency| closure::validate(context, dependency))
-            .collect::<Result<Vec<_>, _>>()?;
+        let dependency_refs = dependencies.iter().collect::<Vec<_>>();
+        let mut identities = closure::validate_batch(context, &dependency_refs)?;
         let pending = dependencies
             .iter()
             .enumerate()
@@ -235,9 +233,19 @@ impl Toolchain {
             }
         }
         after_replay();
-        for &index in &pending {
-            if identities[index].is_some() {
-                identities[index] = closure::validate(context, &dependencies[index])?;
+        let recheck_indices = pending
+            .iter()
+            .copied()
+            .filter(|&index| identities[index].is_some())
+            .collect::<Vec<_>>();
+        if !recheck_indices.is_empty() {
+            let recheck_deps = recheck_indices
+                .iter()
+                .map(|&index| &dependencies[index])
+                .collect::<Vec<_>>();
+            let rechecked = closure::validate_batch(context, &recheck_deps)?;
+            for (index, identity) in recheck_indices.into_iter().zip(rechecked) {
+                identities[index] = identity;
             }
         }
         if !closure::validate_context(self, context) {
@@ -424,22 +432,90 @@ impl Toolchain {
                 true,
             )?);
             let mut preprocessed = Vec::with_capacity(inputs.len());
-            if result.is_ok() {
-                for (source, object) in inputs {
-                    let output = object.with_extension("discovery.i");
-                    let mut command = self.compile_command(object);
-                    let mut argument = std::ffi::OsString::from("/Fi");
-                    argument.push(&output);
-                    command.arg("/P").arg(argument).arg(source);
-                    command.current_dir(source_directory);
-                    result = self.run(response::prepare(
-                        command,
-                        &object.with_extension("preprocess.rsp"),
-                        true,
-                    )?);
-                    preprocessed.push(output);
-                    if result.is_err() {
-                        break;
+            if result.is_ok() && !inputs.is_empty() {
+                let worker_count = std::thread::available_parallelism()
+                    .map_or(1, std::num::NonZeroUsize::get)
+                    .min(8)
+                    .min(inputs.len());
+                if worker_count <= 1 {
+                    for (source, object) in inputs {
+                        let output = object.with_extension("discovery.i");
+                        let mut command = self.compile_command(object);
+                        let mut argument = std::ffi::OsString::from("/Fi");
+                        argument.push(&output);
+                        command.arg("/P").arg(argument).arg(source);
+                        command.current_dir(source_directory);
+                        result = self.run(response::prepare(
+                            command,
+                            &object.with_extension("preprocess.rsp"),
+                            true,
+                        )?);
+                        preprocessed.push(output);
+                        if result.is_err() {
+                            break;
+                        }
+                    }
+                } else {
+                    let next = std::sync::atomic::AtomicUsize::new(0);
+                    let failed = std::sync::atomic::AtomicBool::new(false);
+                    let mut outputs = std::thread::scope(|scope| {
+                        let handles = (0..worker_count)
+                            .map(|_| {
+                                scope.spawn(|| {
+                                    let mut local = Vec::new();
+                                    loop {
+                                        if failed.load(std::sync::atomic::Ordering::Relaxed) {
+                                            break;
+                                        }
+                                        let index =
+                                            next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                        if index >= inputs.len() {
+                                            break;
+                                        }
+                                        let (source, object) = &inputs[index];
+                                        let output = object.with_extension("discovery.i");
+                                        let mut command = self.compile_command(object);
+                                        let mut argument = std::ffi::OsString::from("/Fi");
+                                        argument.push(&output);
+                                        command.arg("/P").arg(argument).arg(source);
+                                        command.current_dir(source_directory);
+                                        let prepared = response::prepare(
+                                            command,
+                                            &object.with_extension("preprocess.rsp"),
+                                            true,
+                                        )?;
+                                        match self.run(prepared) {
+                                            Ok(()) => local.push((index, output, None)),
+                                            Err(error) => {
+                                                failed.store(
+                                                    true,
+                                                    std::sync::atomic::Ordering::Relaxed,
+                                                );
+                                                local.push((index, output, Some(error)));
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    Ok::<_, String>(local)
+                                })
+                            })
+                            .collect::<Vec<_>>();
+                        let mut collected = Vec::new();
+                        for handle in handles {
+                            let part = handle
+                                .join()
+                                .map_err(|_| String::from("preprocess worker panicked"))??;
+                            collected.extend(part);
+                        }
+                        Ok::<_, String>(collected)
+                    })?;
+                    outputs.sort_by_key(|(index, _, _)| *index);
+                    for (_, output, error) in outputs {
+                        preprocessed.push(output);
+                        if let Some(error) = error {
+                            result = Err(error);
+                            break;
+                        }
                     }
                 }
             }

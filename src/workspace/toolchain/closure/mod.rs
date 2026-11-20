@@ -442,29 +442,26 @@ pub(super) fn validate_context(toolchain: &Toolchain, context: &ToolchainContext
         && validate_files(&context.components)
 }
 
-pub(super) fn validate(
-    context: &ToolchainContext,
-    dependency: &DependencyClosure,
-) -> Result<Option<String>, String> {
-    let source_valid = match &dependency.preprocessor {
-        Some(witness) => validate_files(std::slice::from_ref(&witness.source)),
-        None => true,
-    };
-    if dependency.schema != CLOSURE_SCHEMA
-        || !matches!(
+fn has_valid_shape(context: &ToolchainContext, dependency: &DependencyClosure) -> bool {
+    dependency.schema == CLOSURE_SCHEMA
+        && matches!(
             dependency.recipe.as_str(),
             recipe if recipe == context.compile_recipe || recipe == context.link_recipe
         )
-        || !is_sorted_unique(dependency.files.iter().map(|file| &file.path))
-        || !validate_files(&dependency.files)
-        || !validate_absent(&dependency.absent)?
-        || (dependency.recipe == context.compile_recipe && dependency.preprocessor.is_none())
-        || (dependency.recipe != context.compile_recipe && dependency.preprocessor.is_some())
-        || !source_valid
-    {
+        && is_sorted_unique(dependency.files.iter().map(|file| &file.path))
+        && (dependency.recipe == context.compile_recipe) == dependency.preprocessor.is_some()
+}
+
+fn finish_validate(
+    context: &ToolchainContext,
+    dependency: &DependencyClosure,
+    resolve_search: &mut impl FnMut(bool, &Path) -> Result<Option<PathIdentity>, String>,
+) -> Result<Option<String>, String> {
+    if !validate_absent(&dependency.absent)? {
         return Ok(None);
     }
-    let expected_roots = if dependency.recipe == context.compile_recipe {
+    let is_compile = dependency.recipe == context.compile_recipe;
+    let expected_roots = if is_compile {
         &context.include_roots
     } else {
         &context.library_roots
@@ -476,13 +473,100 @@ pub(super) fn validate(
                 .files
                 .iter()
                 .any(|file| file.target == search.selected.target)
-            || resolve(&search.roots, &search.relative)? != Some(search.selected.clone())
+            || resolve_search(is_compile, &search.relative)? != Some(search.selected.clone())
         {
             return Ok(None);
         }
     }
     let bytes = serde_json::to_vec(dependency).map_err(|e| e.to_string())?;
     Ok(Some(crate::fingerprint::bytes(&bytes)))
+}
+
+pub(super) fn validate(
+    context: &ToolchainContext,
+    dependency: &DependencyClosure,
+) -> Result<Option<String>, String> {
+    if !has_valid_shape(context, dependency) {
+        return Ok(None);
+    }
+    let source_valid = match &dependency.preprocessor {
+        Some(witness) => validate_files(std::slice::from_ref(&witness.source)),
+        None => true,
+    };
+    if !source_valid || !validate_files(&dependency.files) {
+        return Ok(None);
+    }
+    finish_validate(context, dependency, &mut |is_compile, relative| {
+        let roots = if is_compile {
+            &context.include_roots
+        } else {
+            &context.library_roots
+        };
+        resolve(roots, relative)
+    })
+}
+
+pub(super) fn validate_batch(
+    context: &ToolchainContext,
+    dependencies: &[&DependencyClosure],
+) -> Result<Vec<Option<String>>, String> {
+    let mut results = vec![None; dependencies.len()];
+    let mut unique_paths = std::collections::BTreeSet::new();
+    let mut candidates = Vec::with_capacity(dependencies.len());
+
+    for (index, &dependency) in dependencies.iter().enumerate() {
+        if !has_valid_shape(context, dependency) {
+            continue;
+        }
+        if let Some(witness) = &dependency.preprocessor {
+            unique_paths.insert(witness.source.path.clone());
+        }
+        for file in &dependency.files {
+            unique_paths.insert(file.path.clone());
+        }
+        candidates.push((index, dependency));
+    }
+
+    if candidates.is_empty() {
+        return Ok(results);
+    }
+
+    let unique_list = unique_paths.into_iter().collect::<Vec<_>>();
+    let snapshots = exec::snapshot_unique_paths(&unique_list);
+    let matches_snapshot = |file: &FileDependency| {
+        snapshots
+            .get(&file.path)
+            .and_then(Option::as_ref)
+            .is_some_and(|current| current.target == file.target && current.digest == file.digest)
+    };
+    let mut search_cache: std::collections::BTreeMap<(bool, PathBuf), Option<PathIdentity>> =
+        std::collections::BTreeMap::new();
+
+    for (index, dependency) in candidates {
+        let source_valid = match &dependency.preprocessor {
+            Some(witness) => matches_snapshot(&witness.source),
+            None => true,
+        };
+        if !source_valid || !dependency.files.iter().all(matches_snapshot) {
+            continue;
+        }
+        results[index] = finish_validate(context, dependency, &mut |is_compile, relative| {
+            let key = (is_compile, relative.to_path_buf());
+            if let Some(cached) = search_cache.get(&key) {
+                return Ok(cached.clone());
+            }
+            let roots = if is_compile {
+                &context.include_roots
+            } else {
+                &context.library_roots
+            };
+            let resolved = resolve(roots, relative)?;
+            search_cache.insert(key, resolved.clone());
+            Ok(resolved)
+        })?;
+    }
+
+    Ok(results)
 }
 
 #[cfg(test)]
