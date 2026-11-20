@@ -63,6 +63,8 @@ pub struct Program {
 pub struct DispatchBinding {
     pub method: String,
     pub receiver: bool,
+    #[serde(default)]
+    pub operator: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -224,6 +226,8 @@ pub enum ExpressionKind {
     Field(Box<Expression>, usize),
     Index(Box<Expression>, Box<Expression>, usize),
     Borrow(Box<Expression>),
+    BorrowTemp(Box<Expression>),
+    OrderTest(String, Box<Expression>),
     Deref(Box<Expression>),
     Variant(usize, Option<Box<Expression>>),
     Try(Box<Expression>, Type, Vec<Statement>, Option<String>),

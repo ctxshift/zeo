@@ -473,3 +473,142 @@ export C fn run() -> i32 {
     assert!(emitted.contains("zeo_heap_alloc"));
     assert!(emitted.contains("zeo_map_hash_bytes"));
 }
+
+#[test]
+fn supports_single_field_newtype_keys_and_rejects_invalid_wrappers() {
+    let code = run_zeo(
+        r#"
+struct Port(pub u16);
+repr(transparent) struct TPort(pub u16);
+struct NamedKey { pub id: u32 }
+struct OuterPort(pub Port);
+struct BigId(pub u128);
+struct Flag(pub bool);
+struct Label(pub Text);
+repr(transparent) struct TLabel(pub Text);
+
+fn work() -> Result<i32, AllocError> {
+    var heap = std.mem.heap();
+    defer std.mem.end(move heap);
+
+    var m_port = try std.map.heap(Port, i32, &heap, 4);
+    defer std.map.end(move m_port);
+    var i: u16 = 0;
+    var val: i32 = 0;
+    while i < 25 {
+        try std.map.insert(&mut m_port, Port(i + 1), val);
+        i = i + 1;
+        val = val + 2;
+    }
+    try std.map.insert(&mut m_port, Port(5), 10);
+    if !std.map.contains(&m_port, Port(5)) { return Result.Ok(1); }
+    match std.map.get_mut(&mut m_port, Port(5)) {
+        Option.Some(v) => { *v = *v + 2; }
+        Option.None => { return Result.Ok(2); }
+    }
+    match std.map.remove(&mut m_port, Port(6)) {
+        Option.Some(v) => { if v != 10 { return Result.Ok(3); } }
+        Option.None => { return Result.Ok(4); }
+    }
+
+    var m_tport = try std.map.heap(TPort, i32, &heap, 2);
+    defer std.map.end(move m_tport);
+    try std.map.insert(&mut m_tport, TPort(80), 5);
+
+    var m_named = try std.map.heap(NamedKey, i32, &heap, 2);
+    defer std.map.end(move m_named);
+    try std.map.insert(&mut m_named, NamedKey { id: 99 }, 5);
+
+    var m_outer = try std.map.heap(OuterPort, i32, &heap, 2);
+    defer std.map.end(move m_outer);
+    try std.map.insert(&mut m_outer, OuterPort(Port(7)), 5);
+
+    var m_big = try std.map.heap(BigId, i32, &heap, 2);
+    defer std.map.end(move m_big);
+    try std.map.insert(&mut m_big, BigId(123456789), 5);
+
+    var m_flag = try std.map.heap(Flag, i32, &heap, 2);
+    defer std.map.end(move m_flag);
+    try std.map.insert(&mut m_flag, Flag(true), 5);
+
+    var m_label = try std.map.heap(Label, i32, &heap, 2);
+    defer std.map.end(move m_label);
+    try std.map.insert(&mut m_label, Label("alpha"), 3);
+    try std.map.insert(&mut m_label, Label("beta"), 2);
+
+    var m_tlabel = try std.map.heap(TLabel, i32, &heap, 2);
+    defer std.map.end(move m_tlabel);
+    try std.map.insert(&mut m_tlabel, TLabel("gamma"), 3);
+
+    var sum: i32 = 0;
+    match std.map.get(&m_port, Port(5)) {
+        Option.Some(v) => { sum = sum + *v; }
+        Option.None => { return Result.Ok(5); }
+    }
+    match std.map.get(&m_tport, TPort(80)) {
+        Option.Some(v) => { sum = sum + *v; }
+        Option.None => { return Result.Ok(6); }
+    }
+    match std.map.get(&m_named, NamedKey { id: 99 }) {
+        Option.Some(v) => { sum = sum + *v; }
+        Option.None => { return Result.Ok(7); }
+    }
+    match std.map.get(&m_outer, OuterPort(Port(7))) {
+        Option.Some(v) => { sum = sum + *v; }
+        Option.None => { return Result.Ok(8); }
+    }
+    match std.map.get(&m_big, BigId(123456789)) {
+        Option.Some(v) => { sum = sum + *v; }
+        Option.None => { return Result.Ok(9); }
+    }
+    match std.map.get(&m_flag, Flag(true)) {
+        Option.Some(v) => { sum = sum + *v; }
+        Option.None => { return Result.Ok(10); }
+    }
+    match std.map.get(&m_label, Label("beta")) {
+        Option.Some(v) => { sum = sum + *v; }
+        Option.None => { return Result.Ok(11); }
+    }
+    match std.map.get(&m_tlabel, TLabel("gamma")) {
+        Option.Some(v) => { sum = sum + *v; }
+        Option.None => { return Result.Ok(12); }
+    }
+    return Result.Ok(sum);
+}
+
+fn main() -> i32 {
+    match work() {
+        Result.Ok(code) => { return code; }
+        Result.Err(_) => { return 99; }
+    }
+}
+"#,
+        "zeo-map-newtypes",
+    );
+    assert_eq!(code, 42);
+
+    for (source, name) in [
+        (
+            "struct Two { a: u16, b: u16 } fn main() -> i32 { var heap = std.mem.heap(); defer std.mem.end(move heap); var m: HashMap<Two, i32> = try std.map.heap(&heap, 2); std.map.end(move m); return 0; }",
+            "zeo-map-two-fields",
+        ),
+        (
+            "struct Metric(pub f64); fn main() -> i32 { var heap = std.mem.heap(); defer std.mem.end(move heap); var m: HashMap<Metric, i32> = try std.map.heap(&heap, 2); std.map.end(move m); return 0; }",
+            "zeo-map-float-newtype",
+        ),
+        (
+            "resource struct Handle(pub i32); fn main() -> i32 { var heap = std.mem.heap(); defer std.mem.end(move heap); var m: HashMap<Handle, i32> = try std.map.heap(&heap, 2); std.map.end(move m); return 0; }",
+            "zeo-map-resource-newtype",
+        ),
+        (
+            "struct OwnedWrap(pub OwnedString); fn main() -> i32 { var heap = std.mem.heap(); defer std.mem.end(move heap); var m: HashMap<OwnedWrap, i32> = try std.map.heap(&heap, 2); std.map.end(move m); return 0; }",
+            "zeo-map-owned-wrap",
+        ),
+    ] {
+        let error = check_fails(source, name);
+        assert!(
+            error.contains("single-field non-resource wrapper"),
+            "unexpected error for {name}: {error}"
+        );
+    }
+}

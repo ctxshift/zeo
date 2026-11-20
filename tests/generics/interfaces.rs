@@ -898,3 +898,294 @@ fn main() -> i32 {
         );
     }
 }
+
+#[test]
+fn supports_builtin_eq_ord_and_derived_comparisons() {
+    let workspace = Workspace::new("zeo-generics-eq-ord");
+    std::fs::create_dir_all(workspace.0.join("src/net")).unwrap();
+    std::fs::create_dir_all(workspace.0.join("src/app")).unwrap();
+    common::write_source(
+        workspace.0.join("package.toml"),
+        "manifest-version = 1\n[package]\nname = 'cmp-app'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n",
+    )
+    .unwrap();
+    common::write_source(
+        workspace.0.join("src/net/types.zeo"),
+        r#"
+pub repr(transparent) derive(Eq, Ord) struct Port(private u16);
+pub fn make_port(raw: u16) -> Port { return Port(raw); }
+pub derive(Eq, Ord) struct Pair<T, U>(pub T, pub U);
+pub derive(Eq, Ord) enum Msg<T> {
+    Empty,
+    Code(u16),
+    Named { pub tag: u8, pub val: T },
+}
+pub fn msg_empty() -> Msg<Port> { return Msg.Empty; }
+pub fn msg_code(code: u16) -> Msg<Port> { return Msg.Code(code); }
+pub fn msg_named(tag: u8, val: Port) -> Msg<Port> { return Msg.Named { tag, val }; }
+"#,
+    )
+    .unwrap();
+    common::write_source(
+        workspace.0.join("src/app/main.zeo"),
+        r#"
+use net;
+
+derive(Eq, Ord) struct NamedPoint { pub x: i32, pub y: i32 }
+derive(Eq, Ord) struct Empty {}
+derive(Eq, Ord) repr(C, packed) struct PackedHeader { pub tag: u8, pub seq: u32 }
+derive(Eq) struct Score { pub v: f64 }
+derive(Eq, Ord) enum Alg { Sha256, Blake3 }
+derive(Eq, Ord) enum SingleUnit { Only }
+derive(Eq, Ord) enum SinglePayload { Val(i32) }
+derive(Eq, Ord) struct Fixed<T, comptime N: usize> { pub items: [T; N] }
+derive(Eq, Ord) enum LocalMsg<T> {
+    Empty,
+    Code(u16),
+    Named { pub tag: u8, pub val: T },
+}
+
+struct Rational { pub num: i64, pub den: i64 }
+impl Eq for Rational {
+    fn eq(left: &Self, right: &Self) -> bool {
+        return left.num * right.den == right.num * left.den;
+    }
+}
+impl Ord for Rational {
+    fn cmp(left: &Self, right: &Self) -> Order {
+        const l = left.num * right.den;
+        const r = right.num * left.den;
+        if l < r { return Order.Less; }
+        if l > r { return Order.Greater; }
+        return Order.Equal;
+    }
+}
+
+resource struct Handle { pub fd: i32 }
+impl Eq for Handle {
+    fn eq(left: &Self, right: &Self) -> bool { return left.fd == right.fd; }
+}
+impl Handle {
+    pub fn close(h: Self) -> void {
+        unsafe { std.ownership.assume_released(move h); }
+    }
+}
+
+fn same<T: Eq>(a: &T, b: &T) -> bool { return *a == *b; }
+fn same_ref<T: Eq>(a: &T, b: &T) -> bool { return a == b; }
+fn min_val<T: Ord + Copy>(a: T, b: T) -> T {
+    if a < b { return a; }
+    return b;
+}
+fn less_ref<T: Ord>(a: &T, b: &T) -> bool { return *a < *b; }
+
+fn main() -> i32 {
+    var p = net.make_port(80);
+    const q = net.make_port(443);
+    if !(p == net.make_port(80)) || p != net.make_port(80) { return 1; }
+    if !(p < q && p <= q && q > p && q >= p) { return 2; }
+    if !(net.make_port(80) == net.make_port(80) && net.make_port(80) < net.make_port(443)) { return 3; }
+    p = net.make_port(99);
+    if p != net.make_port(99) { return 4; }
+
+    const e1 = Empty {};
+    const e2 = Empty {};
+    if !(e1 == e2 && e1 <= e2 && !(e1 < e2)) { return 5; }
+
+    const pt1 = NamedPoint { x: 1, y: 2 };
+    const pt2 = NamedPoint { x: 1, y: 5 };
+    if !(pt1 == NamedPoint { x: 1, y: 2 } && pt1 < pt2) { return 6; }
+
+    const pk1 = PackedHeader { tag: 1, seq: 10 };
+    const pk2 = PackedHeader { tag: 1, seq: 20 };
+    if !(pk1 == PackedHeader { tag: 1, seq: 10 } && pk1 < pk2) { return 7; }
+
+    const sc1 = Score { v: 1.5 };
+    const sc2 = Score { v: 1.5 };
+    if !(sc1 == sc2) { return 8; }
+
+    if !(Alg.Sha256 == Alg.Sha256 && Alg.Sha256 < Alg.Blake3) { return 9; }
+    if !(SingleUnit.Only == SingleUnit.Only && !(SingleUnit.Only < SingleUnit.Only)) { return 10; }
+    if !(SinglePayload.Val(3) == SinglePayload.Val(3) && SinglePayload.Val(3) < SinglePayload.Val(9)) { return 11; }
+
+    const m1: net.Msg<net.Port> = net.msg_empty();
+    const m2: net.Msg<net.Port> = net.msg_code(10);
+    const m3: net.Msg<net.Port> = net.msg_named(1, net.make_port(80));
+    const m4: net.Msg<net.Port> = net.msg_named(1, net.make_port(443));
+    const lm1: LocalMsg<net.Port> = LocalMsg.Empty;
+    const lm2: LocalMsg<net.Port> = LocalMsg.Named { tag: 1, val: net.make_port(80) };
+    if !(m1 == net.msg_empty() && m1 < m2 && m2 < m3 && m3 < m4 && lm1 < lm2) { return 12; }
+
+    const half = Rational { num: 1, den: 2 };
+    const two_fourths = Rational { num: 2, den: 4 };
+    const third = Rational { num: 1, den: 3 };
+    if !(half == two_fourths && third < half) { return 13; }
+
+    const h1 = Handle { fd: 7 };
+    const h2 = Handle { fd: 7 };
+    if !(h1 == h2) {
+        Handle.close(move h1);
+        Handle.close(move h2);
+        return 14;
+    }
+    Handle.close(move h1);
+    Handle.close(move h2);
+
+    if !(false < true && true == true) { return 15; }
+    if !("alpha" == "alpha" && "alpha" < "beta" && "beta" > "alpha") { return 16; }
+    if !(Order.Less < Order.Equal && Order.Equal < Order.Greater && Order.Equal == Order.Equal) { return 17; }
+
+    var b1: [u8; 16] = [0; 16];
+    var f1 = std.mem.fixed(&mut b1);
+    defer std.mem.end(move f1);
+    var b2: [u8; 16] = [0; 16];
+    var f2 = std.mem.fixed(&mut b2);
+    defer std.mem.end(move f2);
+    const s1 = match std.text.copy(&mut f1, "alpha") {
+        Result.Ok(s) => move s,
+        Result.Err(_) => { return 18; }
+    };
+    defer std.text.release(move s1);
+    const s2 = match std.text.copy(&mut f2, "beta") {
+        Result.Ok(s) => move s,
+        Result.Err(_) => { return 19; }
+    };
+    defer std.text.release(move s2);
+    if !(&s1 == &s1 && s1 == s1 && s1 < s2 && same::<OwnedString>(&s1, &s1) && less_ref::<OwnedString>(&s1, &s2)) {
+        return 20;
+    }
+
+    const i_a: i32 = 10;
+    const i_b: i32 = 20;
+    const f_a: f64 = 2.5;
+    const txt_a: Text = "aaa";
+    const txt_b: Text = "bbb";
+    const ord_a = Order.Less;
+    const ord_b = Order.Greater;
+    if !(same::<i32>(&i_a, &i_a) && same_ref::<i32>(&i_a, &i_a) && min_val::<i32>(i_b, i_a) == 10) { return 21; }
+    if !(same::<f64>(&f_a, &f_a)) { return 22; }
+    if !(same::<Text>(&txt_a, &txt_a) && less_ref::<Text>(&txt_a, &txt_b)) { return 23; }
+    if !(same::<Order>(&ord_a, &ord_a) && less_ref::<Order>(&ord_a, &ord_b)) { return 24; }
+    if !(same::<net.Port>(&p, &p) && same_ref::<net.Port>(&p, &p) && min_val::<net.Port>(q, p) == p) { return 25; }
+    if !(same::<Rational>(&half, &two_fourths) && less_ref::<Rational>(&third, &half)) { return 26; }
+
+    const pair1 = net.Pair::<net.Port, i32>(net.make_port(1), 2);
+    const pair2 = net.Pair::<net.Port, i32>(net.make_port(1), 5);
+    if !(same::<net.Pair<net.Port, i32>>(&pair1, &pair1) && min_val::<net.Pair<net.Port, i32>>(pair2, pair1) == pair1) { return 27; }
+
+    const tup1 = (net.make_port(1), 2);
+    const tup2 = (net.make_port(1), 3);
+    if !(same::<(net.Port, i32)>(&tup1, &tup1) && less_ref::<(net.Port, i32)>(&tup1, &tup2)) { return 28; }
+
+    const fx1 = Fixed::<net.Port, 2> { items: [net.make_port(1), net.make_port(2)] };
+    const fx2 = Fixed::<net.Port, 2> { items: [net.make_port(1), net.make_port(3)] };
+    if !(fx1 == Fixed::<net.Port, 2> { items: [net.make_port(1), net.make_port(2)] } && fx1 < fx2) { return 29; }
+
+    const o1: Option<net.Port> = Option.Some(net.make_port(80));
+    const o2: Option<net.Port> = Option.None;
+    if !(same::<Option<net.Port>>(&o1, &o1) && !same::<Option<net.Port>>(&o1, &o2)) { return 30; }
+
+    return 42;
+}
+"#,
+    )
+    .unwrap();
+    let executable = workspace
+        .0
+        .join(format!("cmp-app{}", std::env::consts::EXE_SUFFIX));
+    let build = common::zeo_bin()
+        .arg("build")
+        .arg(workspace.0.join("package.toml"))
+        .args(["--target", "app", "-o"])
+        .arg(&executable)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(Command::new(executable).status().unwrap().code(), Some(42));
+}
+
+#[test]
+fn rejects_invalid_derive_and_comparison_uses() {
+    for (source, expected) in [
+        (
+            "struct Raw { x: i32 } fn main() -> i32 { const a = Raw { x: 1 }; if a == a { return 1; } return 0; }",
+            "does not implement Eq",
+        ),
+        (
+            "derive(Eq) struct OnlyEq(i32); fn main() -> i32 { if OnlyEq(1) < OnlyEq(2) { return 1; } return 0; }",
+            "does not implement Ord",
+        ),
+        (
+            "derive(Ord) struct Score(f64); fn main() -> i32 { return 0; }",
+            "does not implement Ord",
+        ),
+        (
+            "struct Raw { x: i32 } derive(Eq) struct Wrap(Raw); fn main() -> i32 { return 0; }",
+            "does not implement Eq",
+        ),
+        (
+            "derive(Eq) resource struct Handle(i32); fn main() -> i32 { return 0; }",
+            "derive cannot be used on resource structs",
+        ),
+        (
+            "derive(Eq) enum Bag { Str(OwnedString) } fn main() -> i32 { return 0; }",
+            "resource",
+        ),
+        (
+            "derive(Eq) struct Dup(i32); impl Eq for Dup { fn eq(left: &Self, right: &Self) -> bool { return true; } } fn main() -> i32 { return 0; }",
+            "overlapping interface implementation",
+        ),
+        (
+            "impl Eq for i32 { fn eq(left: &Self, right: &Self) -> bool { return true; } } fn main() -> i32 { return 0; }",
+            "implementation package must own",
+        ),
+        (
+            "resource struct H(i32); impl Eq for H { fn eq(left: &Self, right: &Self) -> bool { return left.0 == right.0; } } fn main() -> i32 { if H(1) == H(2) { return 1; } return 0; }",
+            "cannot compare temporary resource value",
+        ),
+        (
+            "derive(Eq) struct P(i32); fn main() -> i32 { const p = P(1); const r = &p; if r == p { return 1; } return 0; }",
+            "does not implement Eq",
+        ),
+        (
+            "derive() struct Bad(i32); fn main() -> i32 { return 0; }",
+            "at least one interface",
+        ),
+        (
+            "derive(Foo) struct Bad(i32); fn main() -> i32 { return 0; }",
+            "unknown derive option",
+        ),
+        (
+            "derive(Eq, Eq) struct Bad(i32); fn main() -> i32 { return 0; }",
+            "duplicate derive option",
+        ),
+        (
+            "derive(Eq) derive(Ord) struct Bad(i32); fn main() -> i32 { return 0; }",
+            "duplicate derive modifier",
+        ),
+        (
+            "repr(transparent) derive(Eq) fn f() -> void {} fn main() -> i32 { return 0; }",
+            "requires a struct",
+        ),
+        (
+            "derive(Eq) fn f() -> void {} fn main() -> i32 { return 0; }",
+            "requires a struct or enum",
+        ),
+        (
+            "struct Raw { x: i32 } fn same<T: Eq>(a: &T, b: &T) -> bool { return *a == *b; } fn main() -> i32 { const a = Raw { x: 1 }; if same::<Raw>(&a, &a) { return 1; } return 0; }",
+            "type does not implement required interface 'Eq'",
+        ),
+    ] {
+        let single = Workspace::new("zeo-generics");
+        let output = single.compile(source, "emit-c");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && stderr.contains(expected),
+            "expected '{expected}' for:\n{source}\ngot:\n{stderr}"
+        );
+    }
+}

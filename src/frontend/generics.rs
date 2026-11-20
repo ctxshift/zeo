@@ -10,6 +10,7 @@ use crate::syntax::{
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 mod bounds;
+mod derive;
 mod interfaces;
 mod rewrite;
 mod specialize;
@@ -20,6 +21,7 @@ use specialize::literal;
 #[derive(Clone)]
 struct Interface {
     file: usize,
+    builtin: bool,
     declaration: syntax::Interface,
 }
 
@@ -63,6 +65,8 @@ struct Expansion {
     types: Types,
     templates: Vec<(usize, Function)>,
     interfaces: Vec<Interface>,
+    builtin_eq: usize,
+    builtin_ord: usize,
     implementations: Vec<Implementation>,
     generic_implementations: Vec<(usize, syntax::Implementation)>,
     instantiated_impls: Vec<(usize, Type)>,
@@ -206,7 +210,7 @@ pub(crate) fn validation_fingerprint(project: &Project) -> String {
             .expect("generic binding inputs have infallible encodings"),
     );
     let mut value = serde_json::to_value((
-        "zeo-generic-validation-v3",
+        "zeo-generic-validation-v4",
         project.kind,
         &project.settings,
         sources,
@@ -228,12 +232,12 @@ fn requires_expansion(project: &Project) -> bool {
                 .unit
                 .records
                 .iter()
-                .any(|r| !r.generics.is_empty() || !r.lifetimes.is_empty())
+                .any(|r| !r.generics.is_empty() || !r.lifetimes.is_empty() || !r.derives.is_empty())
             || source
                 .unit
                 .enumerations
                 .iter()
-                .any(|e| !e.generics.is_empty() || !e.lifetimes.is_empty())
+                .any(|e| !e.generics.is_empty() || !e.lifetimes.is_empty() || !e.derives.is_empty())
     })
 }
 
@@ -269,6 +273,8 @@ impl Expansion {
             types,
             templates: Vec::new(),
             interfaces: Vec::new(),
+            builtin_eq: 0,
+            builtin_ord: 0,
             implementations: Vec::new(),
             generic_implementations: Vec::new(),
             instantiated_impls: Vec::new(),
@@ -281,6 +287,94 @@ impl Expansion {
             abstract_mode: false,
             bindings: HashMap::new(),
         };
+        let builtin_token = |text: &str| Token {
+            text: text.into(),
+            offset: 0,
+            end: 0,
+        };
+        let ref_self = TypeExpr {
+            token: builtin_token("&"),
+            kind: TypeKind::Reference {
+                inner: Box::new(TypeExpr {
+                    token: builtin_token("Self"),
+                    kind: TypeKind::Name,
+                }),
+                mutable: false,
+                lifetime: None,
+            },
+        };
+        let eq_decl = syntax::Interface {
+            name: builtin_token("Eq"),
+            visibility: Visibility::Public,
+            methods: vec![Function {
+                asynchronous: false,
+                portable: false,
+                boundary: None,
+                link_name: None,
+                unsafe_call: false,
+                name: builtin_token("eq"),
+                visibility: Visibility::Public,
+                parameters: vec![
+                    (builtin_token("left"), ref_self.clone()),
+                    (builtin_token("right"), ref_self.clone()),
+                ],
+                result: TypeExpr {
+                    token: builtin_token("bool"),
+                    kind: TypeKind::Name,
+                },
+                body: Vec::new(),
+                lifetimes: Vec::new(),
+                outlives: Vec::new(),
+                generics: Vec::new(),
+                signature_only: true,
+                methods: Vec::new(),
+                generator: None,
+            }],
+            types: Vec::new(),
+            constants: Vec::new(),
+        };
+        let ord_decl = syntax::Interface {
+            name: builtin_token("Ord"),
+            visibility: Visibility::Public,
+            methods: vec![Function {
+                asynchronous: false,
+                portable: false,
+                boundary: None,
+                link_name: None,
+                unsafe_call: false,
+                name: builtin_token("cmp"),
+                visibility: Visibility::Public,
+                parameters: vec![
+                    (builtin_token("left"), ref_self.clone()),
+                    (builtin_token("right"), ref_self),
+                ],
+                result: TypeExpr {
+                    token: builtin_token("Order"),
+                    kind: TypeKind::Name,
+                },
+                body: Vec::new(),
+                lifetimes: Vec::new(),
+                outlives: Vec::new(),
+                generics: Vec::new(),
+                signature_only: true,
+                methods: Vec::new(),
+                generator: None,
+            }],
+            types: Vec::new(),
+            constants: Vec::new(),
+        };
+        expansion.builtin_eq = expansion.interfaces.len();
+        expansion.interfaces.push(Interface {
+            file: 0,
+            builtin: true,
+            declaration: eq_decl,
+        });
+        expansion.builtin_ord = expansion.interfaces.len();
+        expansion.interfaces.push(Interface {
+            file: 0,
+            builtin: true,
+            declaration: ord_decl,
+        });
         let mut local = HashSet::new();
         let mut shared = HashSet::new();
         for (file, source) in project.sources.iter().enumerate() {
@@ -345,6 +439,7 @@ impl Expansion {
                 }
                 expansion.interfaces.push(Interface {
                     file,
+                    builtin: false,
                     declaration: interface.clone(),
                 });
             }
@@ -358,6 +453,7 @@ impl Expansion {
                 }
             }
         }
+        expansion.register_derived_implementations()?;
         for (file, source) in project.sources.iter().enumerate() {
             for implementation in &source.unit.implementations {
                 if !implementation.generics.is_empty() || !implementation.lifetimes.is_empty() {
@@ -376,31 +472,46 @@ impl Expansion {
     }
 
     fn interface(&self, file: usize, name: &Token) -> Result<usize> {
+        if name.text == "$builtin_Eq" {
+            return Ok(self.builtin_eq);
+        }
+        if name.text == "$builtin_Ord" {
+            return Ok(self.builtin_ord);
+        }
         let candidates: Vec<_> = self
             .interfaces
             .iter()
             .enumerate()
             .filter(|(_, i)| {
-                visible(
-                    &self.project,
-                    file,
-                    i.file,
-                    &i.declaration.name,
-                    i.declaration.visibility,
-                    &name.text,
-                )
+                !i.builtin
+                    && visible(
+                        &self.project,
+                        file,
+                        i.file,
+                        &i.declaration.name,
+                        i.declaration.visibility,
+                        &name.text,
+                    )
             })
             .collect();
-        if candidates.len() != 1 {
-            return Err(Diagnostic::new(
-                name.offset,
-                format!(
-                    "interface '{}' must have one visible declaration",
-                    name.text
-                ),
-            ));
+        if candidates.len() == 1 {
+            return Ok(candidates[0].0);
         }
-        Ok(candidates[0].0)
+        if candidates.is_empty() {
+            if name.text == "Eq" {
+                return Ok(self.builtin_eq);
+            }
+            if name.text == "Ord" {
+                return Ok(self.builtin_ord);
+            }
+        }
+        Err(Diagnostic::new(
+            name.offset,
+            format!(
+                "interface '{}' must have one visible declaration",
+                name.text
+            ),
+        ))
     }
 
     fn qualify(&mut self, caller: usize, owner: usize, name: &str, token: &Token) -> String {

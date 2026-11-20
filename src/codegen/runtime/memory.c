@@ -106,6 +106,17 @@ static inline bool zeo_slices_equal(zeo_slice a, zeo_slice b) {
     return true;
 }
 
+static inline uint32_t zeo_slices_cmp(zeo_slice a, zeo_slice b) {
+    uintptr_t min_len = a.length < b.length ? a.length : b.length;
+    for (uintptr_t i = 0; i < min_len; ++i) {
+        if (a.data[i] < b.data[i]) return 0;
+        if (a.data[i] > b.data[i]) return 2;
+    }
+    if (a.length < b.length) return 0;
+    if (a.length > b.length) return 2;
+    return 1;
+}
+
 static inline bool zeo_parse_u64(zeo_slice s, uint64_t *out) {
     if (s.length == 0) return false;
     uint64_t acc = 0;

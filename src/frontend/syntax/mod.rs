@@ -264,65 +264,136 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                 functions.push(function);
                 return Ok(());
             }
-            let representation = if parser.at("repr") {
-                parser.take();
-                parser.expect("(")?;
-                parser.expect("C")?;
-                let mut representation = Representation {
-                    packed: false,
-                    alignment: None,
-                };
-                while parser.at(",") {
+            let mut representation: Option<Representation> = None;
+            let mut derives: Vec<Token> = Vec::new();
+            let mut has_derive = false;
+            while parser.at("repr") || parser.at("derive") {
+                if parser.at("repr") {
+                    if representation.is_some() {
+                        return Err(Diagnostic::new(
+                            parser.tokens[parser.index].offset,
+                            "duplicate repr modifier",
+                        ));
+                    }
                     parser.take();
-                    let option = parser.take();
-                    match option.text.as_str() {
-                        "packed" if !representation.packed => representation.packed = true,
-                        "align" if representation.alignment.is_none() => {
-                            parser.expect("(")?;
-                            let value = parser.take();
-                            let alignment: usize = value.text.parse().map_err(|_| {
-                                Diagnostic::new(
-                                    value.offset,
-                                    "alignment must be a decimal power of two",
-                                )
-                            })?;
-                            if !alignment.is_power_of_two() || alignment > 8192 {
-                                return Err(Diagnostic::new(
-                                    value.offset,
-                                    "alignment must be a power of two up to 8192",
-                                ));
-                            }
-                            representation.alignment = Some(alignment);
-                            parser.expect(")")?;
-                        }
-                        _ => {
+                    parser.expect("(")?;
+                    let parsed = if parser.at("transparent") {
+                        parser.take();
+                        if parser.at(",") {
                             return Err(Diagnostic::new(
-                                option.offset,
-                                "unknown or duplicate C representation option",
+                                parser.tokens[parser.index].offset,
+                                "repr(transparent) cannot be combined with other representation options",
                             ));
                         }
+                        parser.expect(")")?;
+                        Representation {
+                            transparent: true,
+                            packed: false,
+                            alignment: None,
+                        }
+                    } else if parser.at("C") {
+                        parser.take();
+                        let mut repr = Representation {
+                            transparent: false,
+                            packed: false,
+                            alignment: None,
+                        };
+                        while parser.at(",") {
+                            parser.take();
+                            let option = parser.take();
+                            match option.text.as_str() {
+                                "packed" if !repr.packed => repr.packed = true,
+                                "align" if repr.alignment.is_none() => {
+                                    parser.expect("(")?;
+                                    let value = parser.take();
+                                    let alignment: usize = value.text.parse().map_err(|_| {
+                                        Diagnostic::new(
+                                            value.offset,
+                                            "alignment must be a decimal power of two",
+                                        )
+                                    })?;
+                                    if !alignment.is_power_of_two() || alignment > 8192 {
+                                        return Err(Diagnostic::new(
+                                            value.offset,
+                                            "alignment must be a power of two up to 8192",
+                                        ));
+                                    }
+                                    repr.alignment = Some(alignment);
+                                    parser.expect(")")?;
+                                }
+                                _ => {
+                                    return Err(Diagnostic::new(
+                                        option.offset,
+                                        "unknown or duplicate C representation option",
+                                    ));
+                                }
+                            }
+                        }
+                        parser.expect(")")?;
+                        if repr.packed && repr.alignment.is_some() {
+                            return Err(Diagnostic::new(
+                                parser.tokens[parser.index - 1].offset,
+                                "packed and explicit alignment cannot be combined",
+                            ));
+                        }
+                        repr
+                    } else {
+                        return Err(Diagnostic::new(
+                            parser.tokens[parser.index].offset,
+                            "expected 'C' or 'transparent' in repr(...)",
+                        ));
+                    };
+                    representation = Some(parsed);
+                } else {
+                    if has_derive {
+                        return Err(Diagnostic::new(
+                            parser.tokens[parser.index].offset,
+                            "duplicate derive modifier",
+                        ));
                     }
+                    has_derive = true;
+                    parser.take();
+                    parser.expect("(")?;
+                    if parser.at(")") {
+                        return Err(Diagnostic::new(
+                            parser.tokens[parser.index].offset,
+                            "derive(...) requires at least one interface",
+                        ));
+                    }
+                    while !parser.at(")") {
+                        let item = parser.name()?;
+                        if !matches!(item.text.as_str(), "Eq" | "Ord") {
+                            return Err(Diagnostic::new(
+                                item.offset,
+                                "unknown derive option; expected 'Eq' or 'Ord'",
+                            ));
+                        }
+                        if derives.iter().any(|existing| existing.text == item.text) {
+                            return Err(Diagnostic::new(item.offset, "duplicate derive option"));
+                        }
+                        derives.push(item);
+                        if !parser.comma()? {
+                            break;
+                        }
+                    }
+                    parser.expect(")")?;
                 }
-                parser.expect(")")?;
-                if representation.packed && representation.alignment.is_some() {
-                    return Err(Diagnostic::new(
-                        parser.tokens[parser.index - 1].offset,
-                        "packed and explicit alignment cannot be combined",
-                    ));
-                }
-                if !parser.at("struct") {
-                    return Err(Diagnostic::new(
-                        parser.tokens[parser.index].offset,
-                        "repr(C) requires a struct",
-                    ));
-                }
-                Some(representation)
-            } else {
-                None
-            };
+            }
             let local = parser.at("local");
             if local {
                 parser.take();
+            }
+            if let Some(repr) = representation
+                && !(parser.at("struct") || (repr.transparent && parser.at("resource")))
+            {
+                return Err(Diagnostic::new(
+                    parser.tokens[parser.index].offset,
+                    if repr.transparent {
+                        "repr(...) requires a struct"
+                    } else {
+                        "repr(C) requires a struct"
+                    },
+                ));
             }
             if parser.at("struct") || parser.at("resource") {
                 let resource = parser.at("resource");
@@ -340,9 +411,22 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                 } else {
                     (parser.fields()?, false)
                 };
+                if representation.is_some_and(|r| r.transparent) && fields.len() != 1 {
+                    return Err(Diagnostic::new(
+                        name.offset,
+                        "repr(transparent) requires a struct with exactly one field",
+                    ));
+                }
+                if !derives.is_empty() && resource {
+                    return Err(Diagnostic::new(
+                        derives[0].offset,
+                        "derive cannot be used on resource structs; write an explicit impl instead",
+                    ));
+                }
                 records.push(Record {
                     local,
                     representation,
+                    derives,
                     name,
                     lifetimes,
                     generics,
@@ -391,6 +475,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                 }
                 parser.expect("}")?;
                 enumerations.push(Enumeration {
+                    derives,
                     name,
                     lifetimes,
                     generics,
@@ -398,6 +483,12 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                     variants,
                 });
                 return Ok(());
+            }
+            if !derives.is_empty() {
+                return Err(Diagnostic::new(
+                    derives[0].offset,
+                    "derive(...) requires a struct or enum",
+                ));
             }
             if parser.at("interface") {
                 parser.take();

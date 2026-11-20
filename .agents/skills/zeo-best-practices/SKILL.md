@@ -26,9 +26,10 @@ instead of duplicating fragile C patterns. Detailed examples and patterns live i
 - **Make invalid states unrepresentable (`Z-INVALID-STATE`).** Push invariants into
   the type system: `enum` variants instead of `i32` tag codes or `u8` state bytes,
   data-carrying enum variants instead of "field B is only valid when flag A == 1",
-  tuple/newtype structs (`pub struct Port(private u16);`, `pub resource struct Fd(private i32);`)
-  instead of bare interchangeable integers, and fallible constructors (`Port.new(...)`)
-  instead of comments explaining caller preconditions.
+  tuple/newtype structs (`pub repr(transparent) derive(Eq, Ord) struct Port(private u16);`,
+  `pub resource struct Fd(private i32);` — single-field newtypes also work directly as
+  `HashMap<K, V>` keys and borrow-compare via `Eq`/`Ord`), and fallible constructors
+  (`Port.new(...)`) instead of comments explaining caller preconditions.
 - **Application code vs library code (`Z-APP-VS-LIB`).** Module-public and package
   library APIs must strictly use typed errors, named `enum`/`struct` types, explicit
   lifetimes, narrow visibility, and zero magic numbers or `bool` parameters. CLI/binary

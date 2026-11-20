@@ -325,8 +325,11 @@ impl Expansion {
                 }
                 self.record_impl_pattern(interface, target_ty, impl_file, &decl);
                 self.implementation_with(impl_file, &decl, Some(target_ty), Some(&impl_env))?;
-            } else if concrete_exists && !self.instantiated_impls.contains(&(interface, target_ty))
-            {
+            } else if !concrete_exists {
+                if self.interfaces[interface].builtin {
+                    self.synthesize_builtin_impl(interface, target_ty, offset, parent_env)?;
+                }
+            } else if !self.instantiated_impls.contains(&(interface, target_ty)) {
                 self.instantiated_impls.push((interface, target_ty));
             }
             Ok(())

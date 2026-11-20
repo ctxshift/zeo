@@ -210,6 +210,8 @@ impl Evaluator<'_> {
             | E::Repeat(inner, _)
             | E::Field(inner, _)
             | E::Borrow(inner)
+            | E::BorrowTemp(inner)
+            | E::OrderTest(_, inner)
             | E::Deref(inner)
             | E::Discard(inner)
             | E::Reference(inner, _) => self.rewrite(inner)?,

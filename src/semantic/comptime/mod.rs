@@ -149,6 +149,8 @@ fn expression_contains_comptime(value: &Expression) -> bool {
         | E::Repeat(value, _)
         | E::Field(value, _)
         | E::Borrow(value)
+        | E::BorrowTemp(value)
+        | E::OrderTest(_, value)
         | E::Deref(value)
         | E::Discard(value)
         | E::TestExpect(value, _)

@@ -44,7 +44,13 @@ impl Expansion {
         .ok_or_else(|| {
             Diagnostic::new(
                 target.offset,
-                "type does not provide the qualified interface method",
+                if interface == self.builtin_eq {
+                    "type does not implement Eq; add derive(Eq) or impl Eq"
+                } else if interface == self.builtin_ord {
+                    "type does not implement Ord; add derive(Ord) or impl Ord"
+                } else {
+                    "type does not provide the qualified interface method"
+                },
             )
         })?;
         Ok(Some(self.qualify(file, selected.0, &selected.1, target)))
@@ -353,6 +359,7 @@ impl Expansion {
                 &name,
                 &contract.declaration.name.text,
                 interface,
+                contract.builtin,
             ) {
                 implementation.candidates.push(candidate);
             }
@@ -562,10 +569,17 @@ impl Expansion {
         Ok(())
     }
 
-    fn implementation_name(&self, interface: usize, ty: Type, name: &str) -> String {
+    pub(in crate::frontend::generics) fn implementation_name(
+        &self,
+        interface: usize,
+        ty: Type,
+        name: &str,
+    ) -> String {
         let contract = &self.interfaces[interface];
         let source = &self.project.sources[contract.file];
-        let owner = if contract.declaration.visibility == Visibility::Private {
+        let owner = if contract.builtin {
+            "builtin"
+        } else if contract.declaration.visibility == Visibility::Private {
             &source.logical
         } else {
             &source.module
@@ -648,7 +662,8 @@ impl Expansion {
         ty: Type,
         token: &Token,
     ) -> Result<()> {
-        if self.package_of(file) == self.package_of(self.interfaces[interface].file)
+        if (!self.interfaces[interface].builtin
+            && self.package_of(file) == self.package_of(self.interfaces[interface].file))
             || self.package_owns_type(file, ty)?
         {
             return Ok(());
@@ -763,17 +778,27 @@ fn is_self_receiver(method: &Function) -> bool {
     matches!(first.kind, TypeKind::Name) && first.token.text == "Self"
 }
 
-pub(super) fn receiver_method(
+pub(in crate::frontend::generics) fn receiver_method(
     method: &Function,
     receiver: Type,
     file: usize,
     target: &str,
     interface: &str,
     interface_id: usize,
+    builtin: bool,
 ) -> Option<syntax::Method> {
     if !is_self_receiver(method) {
         return None;
     }
+    let operator = if interface == "Add" && method.name.text == "add" {
+        Some("+".into())
+    } else if builtin && interface == "Eq" && method.name.text == "eq" {
+        Some("==".into())
+    } else if builtin && interface == "Ord" && method.name.text == "cmp" {
+        Some("<=>".into())
+    } else {
+        None
+    };
     Some(syntax::Method {
         interface: Some(interface_id),
         receiver,
@@ -781,7 +806,7 @@ pub(super) fn receiver_method(
         target: (file, target.into()),
         qualification: format!("{interface}.{}", method.name.text),
         binding: None,
-        operator: (interface == "Add" && method.name.text == "add").then(|| "+".into()),
+        operator,
         has_receiver: true,
     })
 }

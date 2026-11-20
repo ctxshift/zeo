@@ -196,6 +196,7 @@ impl Reflection {
             .push(syntax::Record {
                 local: false,
                 representation: None,
+                derives: Vec::new(),
                 name: declaration.name,
                 lifetimes: Vec::new(),
                 generics: Vec::new(),

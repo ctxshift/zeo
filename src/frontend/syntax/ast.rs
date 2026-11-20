@@ -117,6 +117,7 @@ pub enum TypeKind {
 pub struct Record {
     pub local: bool,
     pub representation: Option<Representation>,
+    pub derives: Vec<Token>,
     pub name: Token,
     pub lifetimes: Vec<Token>,
     pub generics: Vec<GenericParameter>,
@@ -132,14 +133,16 @@ pub enum Boundary {
     Export,
 }
 
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Representation {
+    pub transparent: bool,
     pub packed: bool,
     pub alignment: Option<usize>,
 }
 
 #[derive(Clone, serde::Serialize)]
 pub struct Enumeration {
+    pub derives: Vec<Token>,
     pub name: Token,
     pub lifetimes: Vec<Token>,
     pub generics: Vec<GenericParameter>,
@@ -314,6 +317,7 @@ impl Expression {
     pub fn span(&self) -> std::ops::Range<usize> {
         match &self.kind {
             ExpressionKind::Binary(left, right)
+            | ExpressionKind::BoundCompare { left, right, .. }
             | ExpressionKind::Assign(left, right)
             | ExpressionKind::CompoundAssign(left, right) => left.span().start..right.span().end,
             ExpressionKind::Call(callee, _)
@@ -340,6 +344,12 @@ pub enum ExpressionKind {
     Not(Box<Expression>),
     Unary(Box<Expression>),
     Binary(Box<Expression>, Box<Expression>),
+    BoundCompare {
+        op: String,
+        target: Token,
+        left: Box<Expression>,
+        right: Box<Expression>,
+    },
     Call(Box<Expression>, Vec<Expression>),
     Specialize(Box<Expression>, Vec<GenericArgument>),
     Assign(Box<Expression>, Box<Expression>),

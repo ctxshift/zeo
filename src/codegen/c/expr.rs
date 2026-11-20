@@ -232,6 +232,12 @@ impl Emitter<'_> {
                 result
             }
             E::Aggregate(fields) => {
+                if self.program.types.is_transparent(expression.ty) {
+                    let value = self.expression(&fields[0].1);
+                    let result = self.storage(expression.ty);
+                    self.line(&format!("{result} = {value};"));
+                    return result;
+                }
                 let result = self.storage(expression.ty);
                 let Type::Aggregate(key) = expression.ty else {
                     unreachable!()
@@ -275,6 +281,16 @@ impl Emitter<'_> {
                     self.program.types.reference_parts(expression.ty).unwrap().1,
                 );
                 format!("&({place})")
+            }
+            E::BorrowTemp(inner) => {
+                let value = self.expression(inner);
+                let temp = self.temporary(inner.ty, &value);
+                format!("&({temp})")
+            }
+            E::OrderTest(op, inner) => {
+                let value = self.expression(inner);
+                let temp = self.temporary(inner.ty, &value);
+                self.temporary(Type::Bool, &format!("({temp}.tag {op} 1)"))
             }
             E::Deref(value) => {
                 let value = self.expression(value);
@@ -364,7 +380,40 @@ impl Emitter<'_> {
                         );
                     }
                     if expression.ty == Type::Bool {
-                        let comparison = if let Type::Integer(integer) = left.ty
+                        let comparison = if self.program.types.memory_kind(left.ty)
+                            == Some(crate::memory::Kind::Text)
+                        {
+                            match op.as_str() {
+                                "==" => format!("zeo_slices_equal({left_value}, {right})"),
+                                "!=" => format!("(!zeo_slices_equal({left_value}, {right}))"),
+                                _ => format!("(zeo_slices_cmp({left_value}, {right}) {op} 1)"),
+                            }
+                        } else if self.program.types.reference_parts(left.ty).is_some_and(
+                            |(inner, _)| {
+                                self.program.types.memory_kind(inner)
+                                    == Some(crate::memory::Kind::String)
+                            },
+                        ) {
+                            let left_slice = self.temporary_c(
+                                "zeo_slice",
+                                &format!("{{ {left_value}->data, {left_value}->length }}"),
+                            );
+                            let right_slice = self.temporary_c(
+                                "zeo_slice",
+                                &format!("{{ {right}->data, {right}->length }}"),
+                            );
+                            match op.as_str() {
+                                "==" => format!("zeo_slices_equal({left_slice}, {right_slice})"),
+                                "!=" => {
+                                    format!("(!zeo_slices_equal({left_slice}, {right_slice}))")
+                                }
+                                _ => {
+                                    format!("(zeo_slices_cmp({left_slice}, {right_slice}) {op} 1)")
+                                }
+                            }
+                        } else if self.program.types.is_builtin_unit_enum(left.ty).is_some() {
+                            format!("({left_value}.tag {op} {right}.tag)")
+                        } else if let Type::Integer(integer) = left.ty
                             && integer.bits > 64
                         {
                             format!(
@@ -724,13 +773,23 @@ impl Emitter<'_> {
                 format!("{ptr}[{index_expr}]")
             }
             E::Field(base, index) => {
-                let member = self.member(base.ty, *index);
-                if let E::Deref(inner) = &base.kind {
-                    let inner = self.expression(inner);
-                    format!("({inner})->{member}")
+                if self.program.types.is_transparent(base.ty) {
+                    if let E::Deref(inner) = &base.kind {
+                        let inner = self.expression(inner);
+                        format!("(*({inner}))")
+                    } else {
+                        let base = self.place(base, mutable);
+                        format!("({base})")
+                    }
                 } else {
-                    let base = self.place(base, mutable);
-                    format!("({base}).{member}")
+                    let member = self.member(base.ty, *index);
+                    if let E::Deref(inner) = &base.kind {
+                        let inner = self.expression(inner);
+                        format!("({inner})->{member}")
+                    } else {
+                        let base = self.place(base, mutable);
+                        format!("({base}).{member}")
+                    }
                 }
             }
             E::Index(base, index, length) => {

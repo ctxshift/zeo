@@ -121,8 +121,10 @@ cause undefined behavior. `zeo check` does not link it.
 repr(C) struct Pair { pub first: u8, pub second: i32 }
 repr(C, packed) struct Packet { pub tag: u8, pub value: i32 }
 repr(C, align(16)) struct Aligned { pub value: i32 }
+repr(transparent) struct Port(pub u16);
 
 extern C fn transform(value: Pair) -> Pair;
+extern C fn open_port(port: Port) -> void;
 export C fn increment(value: i32) -> i32 { return value + 1; }
 ```
 
@@ -133,11 +135,16 @@ and reserved C identifiers are rejected. Native Zeo function names remain
 compiler-controlled.
 
 Supported ABI values are `bool`, `f32`, `f64`, signed/unsigned integers of
-8/16/32/64 bits, `usize`/`isize`, `RawPointer`, scalar `Callback` types, and
-nonempty `repr(C)` records recursively containing these values. `void` is a
-result only. Native records, checked references/slices, resource owners, enums,
-arrays, arbitrary-width integers, and variadic calls are outside this boundary.
-Use C wrapper functions for unsupported representations.
+8/16/32/64 bits, `usize`/`isize`, `RawPointer`, `Callback` types (taking ABI
+scalars, `RawPointer`, or `repr(transparent)` wrappers around them), `repr(transparent)`
+single-field value records wrapping an ABI value, and nonempty `repr(C)` records
+recursively containing these values. `void` is a
+result only. Native records without `repr(C)` or `repr(transparent)`, checked
+references/slices, resource owners, enums, arrays, arbitrary-width integers, and
+variadic calls are outside this boundary. Use C wrapper functions for unsupported
+representations. `repr(transparent)` lowers in C directly to a `typedef` of its
+single inner field type (`typedef uint16_t ...`), matching the inner C ABI layout
+across function boundaries and `RawPtr<T>`.
 
 Record fields retain their declared C names and order. Ordinary C records use
 the selected C compiler's layout. `align(N)` requests at least that alignment

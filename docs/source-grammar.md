@@ -56,13 +56,17 @@ comptime_fn     = "comptime" "fn" name generic_params? "(" list(parameter) ")"
 foreign_decl    = ("extern" | "export") "C" "fn" name "(" list(parameter) ")"
                   "->" type_expr where_clause? (";" | block) ;
 
-repr_attr       = "repr" "(" "C" ("," ("packed" | "align" "(" integer ")"))? ")" ;
-struct_decl     = repr_attr? "local"? "resource"? "struct" name generic_params?
+repr_attr       = "repr" "(" ("transparent" |
+                  "C" ("," ("packed" | "align" "(" integer ")"))?) ")" ;
+derive_attr     = "derive" "(" derive_opt ("," derive_opt)* ","? ")" ;
+derive_opt      = "Eq" | "Ord" ;
+decl_modifiers  = (repr_attr | derive_attr)* ;
+struct_decl     = decl_modifiers "local"? "resource"? "struct" name generic_params?
                   ("{" list(field) "}" | "(" list(tuple_field) ")" ";") ;
 field           = visibility? name ":" type_expr ;
 tuple_field     = visibility? type_expr ;
 
-enum_decl       = "enum" name generic_params? "{" list(variant) "}" ;
+enum_decl       = derive_attr? "enum" name generic_params? "{" list(variant) "}" ;
 variant         = name ("(" list(type_expr) ")" | "{" list(field) "}")? ;
 
 interface_decl  = "interface" name "{" interface_member* "}" ;
@@ -91,7 +95,8 @@ where_clause    = "where" lifetime ":" lifetime ("," lifetime ":" lifetime)* ;
 Notes on declarations:
 
 - `extern C fn ...;` requires a semicolon without a body; `export C fn ... { ... }` requires a body block. Neither allows generic parameters.
-- `repr(C, align(N))` requires `N` to be a decimal power of two up to `8192`. `packed` and `align(N)` cannot be combined.
+- `repr(C, align(N))` requires `N` to be a decimal power of two up to `8192`. `packed` and `align(N)` cannot be combined. `repr(transparent)` requires a struct with exactly one field and cannot be combined with `C` options.
+- `derive(Eq, Ord)` applies only to non-resource `struct` and `enum` declarations (`repr` and `derive` may appear in either order before `struct`).
 - `local` applies only to `struct` or `resource struct` declarations.
 - `portable` applies only to `async fn` declarations. `async` is rejected on interface requirements and `impl` methods.
 - Generic parameters (`<...>`), including interface bounds (`T: Bound1 + Bound2`), `comptime` value parameters (`comptime N: usize`), and lifetime parameters (`'a`), are supported symmetrically on `fn`, `struct`, `enum`, and `impl` declarations.

@@ -19,6 +19,27 @@ impl Types {
             || matches!(ty, Type::Integer(i) if i.index || matches!(i.bits, 8 | 16 | 32 | 64))
     }
 
+    fn peel_transparent(&self, mut ty: Type) -> Type {
+        while self.is_transparent(ty) {
+            let Type::Aggregate(key) = ty else {
+                break;
+            };
+            let Shape::Record {
+                fields,
+                resource: false,
+                ..
+            } = self.get(key)
+            else {
+                break;
+            };
+            let [field] = fields.as_slice() else {
+                break;
+            };
+            ty = field.ty;
+        }
+        ty
+    }
+
     pub fn c_value(&self, ty: Type) -> bool {
         if Self::c_scalar(ty) {
             return true;
@@ -36,11 +57,15 @@ impl Types {
                 resource: false,
                 ..
             } => {
-                self.representation(ty).is_some()
-                    && !fields.is_empty()
-                    && fields
-                        .iter()
-                        .all(|f| (*tuple || c_identifier(&f.name)) && self.c_value(f.ty))
+                if self.is_transparent(ty) {
+                    fields.len() == 1 && self.c_value(fields[0].ty)
+                } else {
+                    self.representation(ty).is_some()
+                        && !fields.is_empty()
+                        && fields
+                            .iter()
+                            .all(|f| (*tuple || c_identifier(&f.name)) && self.c_value(f.ty))
+                }
             }
             _ => false,
         }
@@ -48,8 +73,9 @@ impl Types {
 
     pub fn callback(&mut self, parameters: Vec<Type>, result: Type, token: &Token) -> Result<Type> {
         let compatible = |ty| {
-            Self::c_scalar(ty)
-                || matches!(ty, Type::Aggregate(key) if matches!(self.get(key), Shape::Memory(crate::memory::Kind::RawPointer)))
+            let peeled = self.peel_transparent(ty);
+            Self::c_scalar(peeled)
+                || matches!(peeled, Type::Aggregate(key) if matches!(self.get(key), Shape::Memory(crate::memory::Kind::RawPointer)))
         };
         if parameters.iter().any(|ty| !compatible(*ty))
             || !(result == Type::Void || compatible(result))
@@ -121,14 +147,23 @@ pub fn validate(
         }
     }
     for definition in &types.definitions {
-        if definition.representation.is_some() && !types.c_value(Type::Aggregate(definition.key)) {
-            let Shape::Record { file, .. } = definition.shape else {
+        if let Some(repr) = definition.representation {
+            let Shape::Record { file, fields, .. } = &definition.shape else {
                 unreachable!()
             };
-            return Err(project.sources[file].diagnostic(Diagnostic::new(
-                0,
-                "repr(C) records require nonempty C-compatible fields without resource ownership",
-            )));
+            if repr.transparent {
+                if fields.len() != 1 {
+                    return Err(project.sources[*file].diagnostic(Diagnostic::new(
+                        0,
+                        "repr(transparent) requires a struct with exactly one field",
+                    )));
+                }
+            } else if !types.c_value(Type::Aggregate(definition.key)) {
+                return Err(project.sources[*file].diagnostic(Diagnostic::new(
+                    0,
+                    "repr(C) records require nonempty C-compatible fields without resource ownership",
+                )));
+            }
         }
     }
     Ok(())

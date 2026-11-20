@@ -202,16 +202,20 @@ each element. Lengths accept nonnegative integer literals and visible module
 constants and local `const` values whose initializer can be evaluated at compile
 time, such as `const CAPACITY: usize = 64;`. Module constants are evaluated at
 compile time and inlined without native static storage. Empty
-arrays need an element type from context. Records (including tuple structs such
-as `struct Port(private u16);` constructed with `Port(80)` and accessed via `.0`)
-are nominal types; tuples and arrays with equal element types and lengths are
-the same structural type. Named record literals support field shorthand (`Point { x, y }`),
-and unparenthesized braced struct literals are disallowed directly in `if`,
-`while`, `for`, and `match` headers. Fields follow module/public/file-private
-visibility. Tuple fields use `.0`, `.1`, and so on. C storage uses naturally aligned structs, including wrappers
-for arrays so that copies and function boundaries preserve value semantics.
-Empty records and arrays use a dummy byte. Native layout is compiler-controlled;
-there is no C ABI, packing, or exact byte-size promise for these types.
+arrays need an element type from context. Records (including tuple structs such as `struct Port(private u16);` constructed
+with `Port(80)` and accessed via `.0`) are nominal types; tuples and arrays with
+equal element types and lengths are the same structural type. Single-field non-resource
+wrapper structs preserve their inner ABI with `repr(transparent)`, work directly as
+`HashMap<K, V>` keys around valid key types (`integer`, `bool`, `Text`), and opt into
+`==`/`!=` and ordering comparisons (`<`, `<=`, `>`, `>=` via built-in `Order`)
+using `derive(Eq, Ord)` or manual `impl Eq` / `impl Ord` blocks. Named record
+literals support field shorthand (`Point { x, y }`), and unparenthesized braced struct
+literals are disallowed directly in `if`, `while`, `for`, and `match` headers. Fields
+follow module/public/file-private visibility. Tuple fields use `.0`, `.1`, and so on.
+C storage uses naturally aligned structs, including wrappers for arrays so that copies
+and function boundaries preserve value semantics. Empty records and arrays use a dummy
+byte. Native layout is compiler-controlled; there is no C ABI, packing, or exact
+byte-size promise unless `repr(C)` or `repr(transparent)` is specified.
 
 Locals without initializers require an explicit type. The checker tracks nested
 fields and constant array indices, merges initialization across continuing

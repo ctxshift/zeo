@@ -216,6 +216,8 @@ impl Checker<'_> {
             ExpressionKind::Field(inner, _)
             | ExpressionKind::Repeat(inner, _)
             | ExpressionKind::Borrow(inner)
+            | ExpressionKind::BorrowTemp(inner)
+            | ExpressionKind::OrderTest(_, inner)
             | ExpressionKind::Not(inner)
             | ExpressionKind::Unary(_, inner)
             | ExpressionKind::Convert(_, _, inner)

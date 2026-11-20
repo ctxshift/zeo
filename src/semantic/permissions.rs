@@ -248,6 +248,8 @@ fn expression<'a>(value: &'a Expression, visit: &mut impl FnMut(Event<'a>)) {
         | E::Repeat(value, _)
         | E::Field(value, _)
         | E::Borrow(value)
+        | E::BorrowTemp(value)
+        | E::OrderTest(_, value)
         | E::Deref(value)
         | E::Comptime(value, _)
         | E::Convert(_, _, value)

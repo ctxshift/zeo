@@ -2,50 +2,75 @@ use super::*;
 use crate::memory::objects::MapOperation as Op;
 
 impl Emitter<'_> {
-    fn map_key_kind(&self, key: Type) -> MapKeyKind {
-        match key {
-            Type::Bool => MapKeyKind::Bool,
-            Type::Integer(int) if int.bits <= 64 => MapKeyKind::Int64,
-            Type::Integer(_) => MapKeyKind::Wide,
-            _ => match self.program.types.memory_kind(key) {
-                Some(crate::memory::Kind::Text) => MapKeyKind::Text,
-                Some(crate::memory::Kind::String) => MapKeyKind::OwnedString,
-                _ => unreachable!("validated map key type"),
-            },
+    fn map_key_access(&self, mut key: Type, expr: &str) -> (MapKeyKind, String) {
+        let mut access = format!("({expr})");
+        loop {
+            match key {
+                Type::Bool => return (MapKeyKind::Bool, access),
+                Type::Integer(int) if int.bits <= 64 => return (MapKeyKind::Int64, access),
+                Type::Integer(_) => return (MapKeyKind::Wide, access),
+                _ => match self.program.types.memory_kind(key) {
+                    Some(crate::memory::Kind::Text) => return (MapKeyKind::Text, access),
+                    Some(crate::memory::Kind::String) => return (MapKeyKind::OwnedString, access),
+                    _ => {
+                        let Type::Aggregate(agg) = key else {
+                            unreachable!("validated map key type");
+                        };
+                        let crate::aggregate::Shape::Record { fields, .. } =
+                            self.program.types.get(agg)
+                        else {
+                            unreachable!("validated map key type");
+                        };
+                        if !self.program.types.is_transparent(key) {
+                            let member = self.member(key, 0);
+                            access = format!("({access}.{member})");
+                        }
+                        key = fields[0].ty;
+                    }
+                },
+            }
         }
     }
 
-    fn map_hash_expr(&self, kind: MapKeyKind, expr: &str) -> String {
+    fn map_hash_expr(&self, key: Type, expr: &str) -> String {
+        let (kind, access) = self.map_key_access(key, expr);
         match kind {
-            MapKeyKind::Bool => format!("zeo_map_hash_u64((uint64_t)(({expr}) ? 1 : 0))"),
-            MapKeyKind::Int64 => format!("zeo_map_hash_u64((uint64_t)({expr}))"),
+            MapKeyKind::Bool => format!("zeo_map_hash_u64((uint64_t)(({access}) ? 1 : 0))"),
+            MapKeyKind::Int64 => format!("zeo_map_hash_u64((uint64_t)({access}))"),
             MapKeyKind::Wide => format!(
-                "(zeo_map_hash_u64(({expr}).lo) ^ (zeo_map_hash_u64(({expr}).hi) * (uintptr_t)0x9e3779b97f4a7c15ULL))"
+                "(zeo_map_hash_u64(({access}).lo) ^ (zeo_map_hash_u64(({access}).hi) * (uintptr_t)0x9e3779b97f4a7c15ULL))"
             ),
             MapKeyKind::Text | MapKeyKind::OwnedString => {
-                format!("zeo_map_hash_bytes(({expr}).data, ({expr}).length)")
+                format!("zeo_map_hash_bytes(({access}).data, ({access}).length)")
             }
         }
     }
 
-    fn map_eq_expr(&self, kind: MapKeyKind, a: &str, b: &str) -> String {
+    fn map_eq_expr(&self, key: Type, a: &str, b: &str) -> String {
+        let (kind, a_access) = self.map_key_access(key, a);
+        let (_, b_access) = self.map_key_access(key, b);
         match kind {
-            MapKeyKind::Bool | MapKeyKind::Int64 => format!("(({a}) == ({b}))"),
-            MapKeyKind::Wide => format!("(({a}).lo == ({b}).lo && ({a}).hi == ({b}).hi)"),
+            MapKeyKind::Bool | MapKeyKind::Int64 => format!("(({a_access}) == ({b_access}))"),
+            MapKeyKind::Wide => format!(
+                "(({a_access}).lo == ({b_access}).lo && ({a_access}).hi == ({b_access}).hi)"
+            ),
             MapKeyKind::Text | MapKeyKind::OwnedString => {
-                format!("zeo_map_bytes_eq(({a}).data, ({a}).length, ({b}).data, ({b}).length)")
+                format!(
+                    "zeo_map_bytes_eq(({a_access}).data, ({a_access}).length, ({b_access}).data, ({b_access}).length)"
+                )
             }
         }
     }
 
-    fn emit_free_map_key(&mut self, kind: MapKeyKind, slot_key: &str) {
+    fn emit_free_map_key(&mut self, key: Type, slot_key: &str) {
+        let (kind, access) = self.map_key_access(key, slot_key);
         match kind {
             MapKeyKind::Text => {
-                self.line(&format!("free((void *)({slot_key}).data);"));
+                self.line(&format!("free((void *)({access}).data);"));
             }
             MapKeyKind::OwnedString => {
                 self.line(&format!(
-                    "if (({slot_key}).allocator != NULL) ({slot_key}).allocator->used = false; else free(({slot_key}).data);"
+                    "if (({access}).allocator != NULL) ({access}).allocator->used = false; else free(({access}).data);"
                 ));
             }
             MapKeyKind::Bool | MapKeyKind::Int64 | MapKeyKind::Wide => {}
@@ -85,7 +110,7 @@ impl Emitter<'_> {
                 let first = &values[0];
                 let key_val = &values[1];
                 let val_val = &values[2];
-                let key_kind = self.map_key_kind(key);
+                let (key_kind, key_inner) = self.map_key_access(key, key_val);
                 let map_type = self
                     .program
                     .types
@@ -95,9 +120,9 @@ impl Emitter<'_> {
                 let slot_type = format!("{}_slot", c_type(map_type));
                 let result = self.storage(ty);
                 let hash_var = format!("{result}_hash");
-                let hash_expr = self.map_hash_expr(key_kind, key_val);
+                let hash_expr = self.map_hash_expr(key, key_val);
                 let eq_expr =
-                    self.map_eq_expr(key_kind, &format!("{first}->slots[zeo_idx].key"), key_val);
+                    self.map_eq_expr(key, &format!("{first}->slots[zeo_idx].key"), key_val);
 
                 self.line(&format!("uintptr_t {hash_var} = {hash_expr};"));
                 self.line(&format!("bool {result}_found = false;"));
@@ -111,10 +136,7 @@ impl Emitter<'_> {
                     "{result}.tag = 0; {result}.payload.v0.f0.tag = 1; {result}.payload.v0.f0.payload.v1.f0 = {first}->slots[{result}_found_idx].value; {first}->slots[{result}_found_idx].value = {val_val};"
                 ));
                 if key_kind == MapKeyKind::OwnedString {
-                    self.emit_free_map_key(
-                        key_kind,
-                        &format!("{first}->slots[{result}_found_idx].key"),
-                    );
+                    self.emit_free_map_key(key, &format!("{first}->slots[{result}_found_idx].key"));
                     self.line(&format!(
                         "{first}->slots[{result}_found_idx].key = {key_val};"
                     ));
@@ -134,7 +156,7 @@ impl Emitter<'_> {
                 self.line(&format!("if ({result}_alloc_ok) {{"));
                 self.line(&format!(
                     "for (uintptr_t zeo_i = 0; zeo_i < {first}->capacity; ++zeo_i) {{ if ({first}->slots[zeo_i].state == 1) {{ uintptr_t zeo_rh = {}; uintptr_t zeo_rs = zeo_rh % zeo_new_cap; for (uintptr_t zeo_rp = 0; zeo_rp < zeo_new_cap; ++zeo_rp) {{ uintptr_t zeo_ridx = (zeo_rs + zeo_rp) % zeo_new_cap; if (zeo_new_slots[zeo_ridx].state == 0) {{ zeo_new_slots[zeo_ridx] = {first}->slots[zeo_i]; break; }} }} }} }}",
-                    self.map_hash_expr(key_kind, &format!("{first}->slots[zeo_i].key"))
+                    self.map_hash_expr(key, &format!("{first}->slots[zeo_i].key"))
                 ));
                 self.line(&format!(
                     "free({first}->slots); {first}->slots = zeo_new_slots; {first}->capacity = zeo_new_cap; {first}->tombstones = 0;"
@@ -145,7 +167,7 @@ impl Emitter<'_> {
                 self.line(&format!("if (!{result}_alloc_ok) {{ {result}.tag = 1; {result}.payload.v1.f0.tag = 0; }} else {{"));
                 if key_kind == MapKeyKind::Text {
                     self.line(&format!(
-                        "uint8_t *{result}_kcopy = zeo_map_copy_bytes(({key_val}).data, ({key_val}).length); if ({result}_kcopy == NULL) {{ {result}.tag = 1; {result}.payload.v1.f0.tag = 0; }} else {{"
+                        "uint8_t *{result}_kcopy = zeo_map_copy_bytes(({key_inner}).data, ({key_inner}).length); if ({result}_kcopy == NULL) {{ {result}.tag = 1; {result}.payload.v1.f0.tag = 0; }} else {{"
                     ));
                 }
                 self.line(&format!(
@@ -156,8 +178,10 @@ impl Emitter<'_> {
                 ));
                 self.line(&format!("{first}->slots[zeo_target].state = 1;"));
                 if key_kind == MapKeyKind::Text {
+                    let (_, slot_inner) =
+                        self.map_key_access(key, &format!("{first}->slots[zeo_target].key"));
                     self.line(&format!(
-                        "{first}->slots[zeo_target].key.data = {result}_kcopy; {first}->slots[zeo_target].key.length = ({key_val}).length;"
+                        "{slot_inner}.data = {result}_kcopy; {slot_inner}.length = ({key_inner}).length;"
                     ));
                 } else {
                     self.line(&format!("{first}->slots[zeo_target].key = {key_val};"));
@@ -175,11 +199,10 @@ impl Emitter<'_> {
             Op::Get { key, .. } => {
                 let first = &values[0];
                 let key_val = &values[1];
-                let key_kind = self.map_key_kind(key);
                 let result = self.storage(ty);
-                let hash_expr = self.map_hash_expr(key_kind, key_val);
+                let hash_expr = self.map_hash_expr(key, key_val);
                 let eq_expr =
-                    self.map_eq_expr(key_kind, &format!("{first}->slots[zeo_idx].key"), key_val);
+                    self.map_eq_expr(key, &format!("{first}->slots[zeo_idx].key"), key_val);
                 self.line(&format!("{result}.tag = 0;"));
                 self.line(&format!(
                     "if ({first}->capacity > 0) {{ uintptr_t zeo_cap = {first}->capacity; uintptr_t zeo_start = ({hash_expr}) % zeo_cap; for (uintptr_t zeo_p = 0; zeo_p < zeo_cap; ++zeo_p) {{ uintptr_t zeo_idx = (zeo_start + zeo_p) % zeo_cap; uint8_t zeo_st = {first}->slots[zeo_idx].state; if (zeo_st == 0) break; if (zeo_st == 1 && {eq_expr}) {{ {result}.tag = 1; {result}.payload.v1.f0 = &{first}->slots[zeo_idx].value; break; }} }} }}"
@@ -189,16 +212,15 @@ impl Emitter<'_> {
             Op::Remove { key, .. } => {
                 let first = &values[0];
                 let key_val = &values[1];
-                let key_kind = self.map_key_kind(key);
                 let result = self.storage(ty);
-                let hash_expr = self.map_hash_expr(key_kind, key_val);
+                let hash_expr = self.map_hash_expr(key, key_val);
                 let eq_expr =
-                    self.map_eq_expr(key_kind, &format!("{first}->slots[zeo_idx].key"), key_val);
+                    self.map_eq_expr(key, &format!("{first}->slots[zeo_idx].key"), key_val);
                 self.line(&format!("{result}.tag = 0;"));
                 self.line(&format!(
                     "if ({first}->capacity > 0) {{ uintptr_t zeo_cap = {first}->capacity; uintptr_t zeo_start = ({hash_expr}) % zeo_cap; for (uintptr_t zeo_p = 0; zeo_p < zeo_cap; ++zeo_p) {{ uintptr_t zeo_idx = (zeo_start + zeo_p) % zeo_cap; uint8_t zeo_st = {first}->slots[zeo_idx].state; if (zeo_st == 0) break; if (zeo_st == 1 && {eq_expr}) {{ {result}.tag = 1; {result}.payload.v1.f0 = {first}->slots[zeo_idx].value;"
                 ));
-                self.emit_free_map_key(key_kind, &format!("{first}->slots[zeo_idx].key"));
+                self.emit_free_map_key(key, &format!("{first}->slots[zeo_idx].key"));
                 self.line(&format!(
                     "{first}->slots[zeo_idx].state = 2; --{first}->length; ++{first}->tombstones; break; }} }} }}"
                 ));
@@ -207,11 +229,10 @@ impl Emitter<'_> {
             Op::Contains { key } => {
                 let first = &values[0];
                 let key_val = &values[1];
-                let key_kind = self.map_key_kind(key);
                 let result = self.storage(ty);
-                let hash_expr = self.map_hash_expr(key_kind, key_val);
+                let hash_expr = self.map_hash_expr(key, key_val);
                 let eq_expr =
-                    self.map_eq_expr(key_kind, &format!("{first}->slots[zeo_idx].key"), key_val);
+                    self.map_eq_expr(key, &format!("{first}->slots[zeo_idx].key"), key_val);
                 self.line(&format!("{result} = false;"));
                 self.line(&format!(
                     "if ({first}->capacity > 0) {{ uintptr_t zeo_cap = {first}->capacity; uintptr_t zeo_start = ({hash_expr}) % zeo_cap; for (uintptr_t zeo_p = 0; zeo_p < zeo_cap; ++zeo_p) {{ uintptr_t zeo_idx = (zeo_start + zeo_p) % zeo_cap; uint8_t zeo_st = {first}->slots[zeo_idx].state; if (zeo_st == 0) break; if (zeo_st == 1 && {eq_expr}) {{ {result} = true; break; }} }} }}"
@@ -222,7 +243,7 @@ impl Emitter<'_> {
             Op::Capacity => self.temporary(ty, &format!("{}->capacity", values[0])),
             Op::End { key, value } => {
                 let first = &values[0];
-                let key_kind = self.map_key_kind(key);
+                let (key_kind, _) = self.map_key_access(key, first);
                 if self.program.types.owns_resources(value) {
                     self.line(&format!(
                         "if ({first}.length != 0) zeo_memory_panic(\"Zeo panic: hash map still owns values\\n\");"
@@ -232,7 +253,7 @@ impl Emitter<'_> {
                     self.line(&format!(
                         "for (uintptr_t zeo_i = 0; zeo_i < {first}.capacity; ++zeo_i) {{ if ({first}.slots[zeo_i].state == 1) {{"
                     ));
-                    self.emit_free_map_key(key_kind, &format!("{first}.slots[zeo_i].key"));
+                    self.emit_free_map_key(key, &format!("{first}.slots[zeo_i].key"));
                     self.line("} }");
                 }
                 self.line(&format!("free({first}.slots);"));

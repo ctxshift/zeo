@@ -67,7 +67,7 @@ impl BuildSummary {
 
 const CHECKED_SCHEMA: &str = "zeo-checked-artifact-v1";
 const SOURCE_MANIFEST_SCHEMA: &str = "zeo-source-manifest-v2";
-const SEMANTIC_STATE_SCHEMA: &str = "zeo-semantic-state-v2";
+const SEMANTIC_STATE_SCHEMA: &str = "zeo-semantic-state-v3";
 const CODEGEN_SCHEMA: &str = "zeo-codegen-unit-v1";
 const WASM_COMPONENT_SCHEMA: &str = "zeo-wasm-component-v1";
 

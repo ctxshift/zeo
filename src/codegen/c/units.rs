@@ -290,7 +290,7 @@ pub fn emit(
         .collect();
     let global_input = crate::fingerprint::bytes(
         &serde_json::to_vec(&(
-            "zeo-c-input-v1",
+            "zeo-c-input-v2",
             &program.types,
             &declarations,
             &statics,
@@ -761,6 +761,8 @@ fn collect_expression(
         | E::Repeat(value, _)
         | E::Field(value, _)
         | E::Borrow(value)
+        | E::BorrowTemp(value)
+        | E::OrderTest(_, value)
         | E::Deref(value) => collect_expression(value, calls, features),
         E::Binary(_, left, right) | E::Assign(left, right) | E::CompoundAssign(_, left, right) => {
             collect_expression(left, calls, features);

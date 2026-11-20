@@ -166,11 +166,11 @@ provides reusable output buffer storage to avoid allocation.
 
 ## 6. Wrap distinct scalar IDs and handles in newtype tuple structs
 
-Prefer nominal tuple structs (`pub struct Port(private u16);`,
+Prefer nominal tuple structs (`pub repr(transparent) derive(Eq, Ord) struct Port(private u16);`,
 `pub resource struct Fd(private i32);`) over passing interchangeable raw `u16`/`i32` IDs:
 
 ```zeo
-pub struct Port(private u16);
+pub repr(transparent) derive(Eq, Ord) struct Port(private u16);
 
 impl Port {
     pub fn new(raw: u16) -> Option<Port> {
@@ -186,6 +186,13 @@ impl Port {
 }
 ```
 
-Use bare `Type { x, y }` (or `Type::<T> { ... }` / `Tuple::<T>(...)`) for construction,
-and keep non-`pub` fields (`private` or module-default) so outside callers must go
-through validated constructors.
+- Single-field non-resource structs (like `Port`, `NamedKey`, or nested wrappers around
+  integers, `bool`, or `Text`) are accepted directly as `HashMap<K, V>` keys.
+- Use `derive(Eq, Ord)` (or `derive(Eq)`) on value structs/enums for `==`/`!=`/`<`..`>=`,
+  or write manual `impl Eq for Type { fn eq(left: &Self, right: &Self) -> bool { ... } }`
+  / `impl Ord for Type { fn cmp(left: &Self, right: &Self) -> Order { ... } }` (`Order.Less`,
+  `Order.Equal`, `Order.Greater`) — especially for custom equivalence (like `Rational`) or
+  borrowing comparisons on `resource struct` handles without moving them.
+- Use bare `Type { x, y }` (or `Type::<T> { ... }` / `Tuple::<T>(...)`) for construction,
+  and keep non-`pub` fields (`private` or module-default) so outside callers must go
+  through validated constructors.

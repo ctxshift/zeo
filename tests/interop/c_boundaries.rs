@@ -306,3 +306,102 @@ fn rejects_invalid_c_boundaries_and_packed_references() {
         assert!(!work.0.join("output.c").exists());
     }
 }
+
+#[test]
+fn supports_repr_transparent_c_abi_and_rejects_invalid_layouts() {
+    let work = Workspace::new("zeo-interop");
+    success(&work.emit(
+        r#"
+repr(transparent) struct Port(pub u16);
+repr(transparent) struct NamedPort { pub raw: u16 }
+repr(transparent) struct OuterPort(pub Port);
+static DEFAULT_PORT: Port = Port(80);
+extern C fn c_bump_port(p: Port) -> OuterPort;
+extern C fn c_swap_ports(a: RawPtr<Port>, b: RawPtr<NamedPort>) -> void;
+extern C fn c_apply_cb(cb: Callback<Port, Port>, p: Port) -> Port;
+export C fn bump_port_cb(p: Port) -> Port { return Port(p.0 + 1); }
+fn main() -> i32 {
+    var storage: [u8; 32] = [0; 32];
+    var allocator = std.mem.fixed(&mut storage);
+    defer std.mem.end(move allocator);
+    var buffer = std.mem.allocate_or_panic(&mut allocator, 32, 0);
+    defer std.mem.release(move buffer);
+    const base_raw = std.mem.raw(&mut buffer);
+    const a: Port = DEFAULT_PORT;
+    unsafe {
+        const bumped: OuterPort = c_bump_port(a);
+        const base_addr = std.mem.raw_addr(base_raw);
+        const rem = base_addr % 4;
+        var aligned: usize = base_addr;
+        if rem != 0 {
+            aligned = base_addr + (4 - rem);
+        }
+        const pa = std.mem.raw_ptr_from_addr(Port, aligned);
+        const pb = std.mem.raw_ptr_from_addr(NamedPort, aligned + 4);
+        std.mem.raw_ptr_write(pa, a);
+        std.mem.raw_ptr_write(pb, NamedPort { raw: 400 });
+        c_swap_ports(pa, pb);
+        const swapped_a = std.mem.raw_ptr_read(pa);
+        const swapped_b = std.mem.raw_ptr_read(pb);
+        const cb_res = c_apply_cb(std.ffi.callback(bump_port_cb), swapped_a);
+        if bumped.0.0 != 82 || swapped_a.0 != 400 || swapped_b.raw != 80 || cb_res.0 != 401 {
+            return 1;
+        }
+    }
+    return 42;
+}
+"#,
+    ));
+    let output = work.0.join("output.c");
+    let generated = std::fs::read_to_string(&output).unwrap();
+    assert!(
+        generated.contains("typedef uint16_t zeo_type_"),
+        "expected typedef uint16_t in generated C:\n{generated}"
+    );
+    let foreign = work.0.join("foreign_transparent.c");
+    common::write_source(
+        &foreign,
+        r#"
+#include <stdint.h>
+uint16_t c_bump_port(uint16_t p) { return (uint16_t)(p + 2); }
+void c_swap_ports(uint16_t *a, uint16_t *b) { uint16_t tmp = *a; *a = *b; *b = tmp; }
+uint16_t c_apply_cb(uint16_t (*cb)(uint16_t), uint16_t p) { return cb(p); }
+"#,
+    )
+    .unwrap();
+    for optimized in [false, true] {
+        let executable = work.native(&[&output, &foreign], optimized);
+        assert_eq!(Command::new(executable).status().unwrap().code(), Some(42));
+    }
+
+    for (source, expected) in [
+        (
+            "repr(transparent) struct Empty(); fn main() -> i32 { return 0; }",
+            "exactly one field",
+        ),
+        (
+            "repr(transparent) struct Two(pub u16, pub u16); fn main() -> i32 { return 0; }",
+            "exactly one field",
+        ),
+        (
+            "repr(transparent, packed) struct Bad(pub u16); fn main() -> i32 { return 0; }",
+            "cannot be combined",
+        ),
+        (
+            "repr(transparent) enum Kind { A, B } fn main() -> i32 { return 0; }",
+            "requires a struct",
+        ),
+        (
+            "repr(transparent) resource struct Fd(pub i32); extern C fn bad(fd: Fd) -> i32; fn main() -> i32 { return 0; }",
+            "ABI scalars",
+        ),
+    ] {
+        let trial = Workspace::new("zeo-interop");
+        let output = trial.emit(source);
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && error.contains(expected),
+            "expected '{expected}' for:\n{source}\ngot:\n{error}"
+        );
+    }
+}

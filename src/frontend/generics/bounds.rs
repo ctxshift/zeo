@@ -103,7 +103,7 @@ impl Expansion {
                     offset,
                     format!(
                         "type does not implement required interface '{}'",
-                        bound.text
+                        self.interfaces[interface].declaration.name.text
                     ),
                 )
             })?;

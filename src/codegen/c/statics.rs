@@ -45,6 +45,9 @@ impl Emitter<'_> {
             E::FunctionPointer(id) => format!("&{}", self.program.functions[*id].symbol),
             E::Interior(_, args) => format!("{{ {} }}", self.static_initial(&args[0])),
             E::Aggregate(fields) => {
+                if self.program.types.is_transparent(expression.ty) {
+                    return self.static_initial(&fields[0].1);
+                }
                 let Type::Aggregate(key) = expression.ty else {
                     unreachable!()
                 };

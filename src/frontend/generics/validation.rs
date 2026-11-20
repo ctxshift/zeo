@@ -104,6 +104,8 @@ impl Expansion {
             types: self.types.clone(),
             templates: self.templates.clone(),
             interfaces: self.interfaces.clone(),
+            builtin_eq: self.builtin_eq,
+            builtin_ord: self.builtin_ord,
             implementations: self.implementations.clone(),
             generic_implementations: self.generic_implementations.clone(),
             instantiated_impls: Vec::new(),
@@ -122,6 +124,9 @@ impl Expansion {
             }
         }
         for (id, interface) in self.interfaces.iter().enumerate() {
+            if interface.builtin {
+                continue;
+            }
             let file = interface.file;
             let result = (|| -> Result<()> {
                 let identity = format!("interface_{id}");

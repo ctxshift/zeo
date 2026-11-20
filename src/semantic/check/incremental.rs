@@ -496,7 +496,7 @@ pub(super) fn contract_fingerprint(
         })
         .collect();
     contract_digest(&Contract {
-        schema: "zeo-semantic-contract-v1",
+        schema: "zeo-semantic-contract-v2",
         entry: &project.entry,
         kind: project.kind,
         settings: &project.settings,
@@ -670,6 +670,8 @@ fn expression(value: &Expression, comptime: bool, visit: &mut impl FnMut(usize, 
         | E::Repeat(value, _)
         | E::Field(value, _)
         | E::Borrow(value)
+        | E::BorrowTemp(value)
+        | E::OrderTest(_, value)
         | E::Deref(value)
         | E::Discard(value)
         | E::Reference(value, _) => expression(value, comptime, visit),

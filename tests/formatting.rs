@@ -431,3 +431,46 @@ fn formats_bare_struct_literals_tuple_structs_and_generic_blocks_idempotently() 
     assert!(trial.zeo(&["fmt", "structs.zeo"]).status.success());
     assert_eq!(std::fs::read_to_string(&source).unwrap(), formatted);
 }
+
+#[test]
+fn formats_transparent_derive_and_ord_impls_idempotently() {
+    let trial = Workspace::new("zeo-fmt-test");
+    let source = trial.0.join("transparent_derive.zeo");
+    std::fs::write(
+        &source,
+        "pub repr( transparent ) derive( Eq , Ord ) struct Port(private u16);\nderive(Eq, Ord) enum Alg { Sha256, Blake3 }\nstruct Num(pub i32);\nimpl Eq for Num {\nfn eq(left: &Self, right: &Self) -> bool { return left.0 == right.0; }\n}\nimpl Ord for Num {\nfn cmp(left: &Self, right: &Self) -> Order {\n\tif left.0 < right.0 { return Order.Less; }\n\tif left.0 > right.0 { return Order.Greater; }\n\treturn Order.Equal;\n}\n}\n",
+    )
+    .unwrap();
+    let result = trial.zeo(&["fmt", "transparent_derive.zeo"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let formatted = std::fs::read_to_string(&source).unwrap();
+    assert!(
+        formatted.contains("pub repr(transparent) derive(Eq, Ord) struct Port(private u16);"),
+        "{formatted}"
+    );
+    assert!(
+        formatted.contains("derive(Eq, Ord) enum Alg { Sha256, Blake3 }"),
+        "{formatted}"
+    );
+    assert!(
+        formatted.contains("    fn cmp(left: &Self, right: &Self) -> Order {\n"),
+        "{formatted}"
+    );
+    assert!(
+        trial
+            .zeo(&["fmt", "transparent_derive.zeo", "--check"])
+            .status
+            .success()
+    );
+    assert!(
+        trial
+            .zeo(&["fmt", "transparent_derive.zeo"])
+            .status
+            .success()
+    );
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), formatted);
+}

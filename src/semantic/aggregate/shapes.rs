@@ -39,7 +39,7 @@ pub struct Variant {
     pub payload: Option<Type>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EnumerationKind {
     Declared,
     Option,
@@ -47,6 +47,7 @@ pub enum EnumerationKind {
     Allocation,
     Text,
     Cancellation,
+    Order,
     Ordering,
     IoError,
     Net,
@@ -158,6 +159,10 @@ impl Types {
                     kind: EnumerationKind::Cancellation,
                     ..
                 } => "Cancelled".into(),
+                Shape::Enumeration {
+                    kind: EnumerationKind::Order,
+                    ..
+                } => "Order".into(),
                 Shape::Enumeration {
                     kind: EnumerationKind::Ordering,
                     ..
@@ -354,6 +359,20 @@ impl Types {
         } else {
             None
         }
+    }
+
+    pub fn order(&mut self) -> Type {
+        let shape = Shape::Enumeration {
+            kind: EnumerationKind::Order,
+            variants: ["Less", "Equal", "Greater"]
+                .into_iter()
+                .map(|name| Variant {
+                    name: name.into(),
+                    payload: None,
+                })
+                .collect(),
+        };
+        self.insert(&serde_json::to_vec(&shape).unwrap(), shape)
     }
 
     pub fn ordering(&mut self) -> Type {
@@ -824,16 +843,63 @@ impl Types {
         Ok(())
     }
 
+    pub fn is_transparent(&self, ty: Type) -> bool {
+        self.representation(ty).is_some_and(|r| r.transparent)
+    }
+
+    pub fn is_builtin_unit_enum(&self, ty: Type) -> Option<EnumerationKind> {
+        let Type::Aggregate(key) = ty else {
+            return None;
+        };
+        let Shape::Enumeration { kind, .. } = self.get(key) else {
+            return None;
+        };
+        matches!(
+            kind,
+            EnumerationKind::Order
+                | EnumerationKind::Ordering
+                | EnumerationKind::Allocation
+                | EnumerationKind::Text
+                | EnumerationKind::Cancellation
+                | EnumerationKind::IoError
+                | EnumerationKind::Net
+        )
+        .then(|| kind.clone())
+    }
+
+    pub fn map_key_base(&self, mut key: Type) -> Option<Type> {
+        let mut depth = 0usize;
+        loop {
+            if matches!(key, Type::Bool | Type::Integer(_))
+                || self.memory_kind(key) == Some(crate::memory::Kind::Text)
+                || (depth == 0 && self.memory_kind(key) == Some(crate::memory::Kind::String))
+            {
+                return Some(key);
+            }
+            let Type::Aggregate(agg) = key else {
+                return None;
+            };
+            let Shape::Record {
+                fields,
+                resource: false,
+                ..
+            } = self.get(agg)
+            else {
+                return None;
+            };
+            if fields.len() != 1 {
+                return None;
+            }
+            key = fields[0].ty;
+            depth += 1;
+        }
+    }
+
     pub fn validate_map_key(&self, key: Type, token: &Token) -> Result<()> {
-        let valid = matches!(key, Type::Bool | Type::Integer(_))
-            || matches!(
-                self.memory_kind(key),
-                Some(crate::memory::Kind::Text | crate::memory::Kind::String)
-            );
-        if !valid {
+        if self.map_key_base(key).is_none() {
             return Err(Diagnostic::new(
                 token.offset,
-                "HashMap keys must be an integer, bool, Text, or OwnedString",
+                "HashMap keys must be an integer, bool, Text, OwnedString, or a single-field non-resource wrapper around one",
             ));
         }
         Ok(())

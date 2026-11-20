@@ -190,12 +190,29 @@ interface method), qualify the call as
 function, `T.Interface.method(receiver, arguments)` selects a declared bound.
 Free functions allow only one signature per name in each scope.
 
-The initial custom operator is `+`, using the explicit contract
-`interface Add { fn add(left: Self, right: Self) -> Self; }`. A generic body
-with `T: Add` binds `left + right` to that contract before specialization.
-Ordinary concrete integer and float arithmetic retains its primitive semantics.
-Operators do not search for conversions, and other custom operators remain
-outside the current subset.
+Operators include `+` (`interface Add { fn add(left: Self, right: Self) -> Self; }`),
+`==`/`!=` (`Eq`), and `<`/`<=`/`>`/`>=` (`Ord`). Built-in comparison interfaces are
+always in scope when not shadowed by a user interface of the same name:
+
+```text
+// Built-in compiler contracts:
+// enum Order { Less, Equal, Greater }
+// interface Eq { fn eq(left: &Self, right: &Self) -> bool; }
+// interface Ord { fn cmp(left: &Self, right: &Self) -> Order; }
+```
+
+Comparisons use explicit opt-in: structs and enums only support `==`/`!=` or
+`<`/`<=`/`>`/`>=` when decorated with `derive(Eq)`, `derive(Ord)` (or
+`derive(Eq, Ord)`), or when given a manual `impl Eq for Type` / `impl Ord for Type`
+(which borrows operands via `&Self` without moving resources). `derive(Eq, Ord)`
+is rejected on `resource struct` declarations and synthesizes generic bounds on
+type parameters automatically. Built-in `Eq` covers `bool`, integers, floats, `Text`,
+`OwnedString`, built-in unit enums (`Order`, `Ordering`, `AllocError`, `TextError`,
+`Cancelled`, `IoError`, `NetError`), tuples, fixed arrays, and non-resource `Option<T>`.
+Built-in `Ord` covers `bool`, integers, `Text`, `OwnedString`, `Order`, tuples, and
+fixed arrays (floats intentionally do not implement `Ord`). Generic bodies with
+`T: Add`, `T: Eq`, or `T: Ord` bind operators before specialization, while concrete
+integers and floats keep direct primitive codegen. Conversions are never searched.
 
 ### Associated items and defaults
 

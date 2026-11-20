@@ -16,6 +16,7 @@ impl Expansion {
             .push(syntax::Record {
                 local: false,
                 representation: None,
+                derives: Vec::new(),
                 name: token.clone(),
                 lifetimes: Vec::new(),
                 generics: Vec::new(),
@@ -102,6 +103,7 @@ impl Expansion {
                     &required.name.text,
                     &contract.declaration.name.text,
                     interface,
+                    contract.builtin,
                 )
             {
                 candidate.binding = Some(format!("Self.{}", candidate.qualification));
@@ -230,7 +232,9 @@ impl Expansion {
                     Some(interface_id) => {
                         let interface = &self.interfaces[interface_id];
                         let owner = &self.project.sources[interface.file];
-                        let visible = if source.module == owner.module {
+                        let visible = if interface.builtin {
+                            true
+                        } else if source.module == owner.module {
                             interface.declaration.visibility != Visibility::Private
                                 || interface.file == file
                         } else {

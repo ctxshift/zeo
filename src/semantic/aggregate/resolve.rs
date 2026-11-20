@@ -527,6 +527,9 @@ impl Types {
                 }
                 return Ok(self.net_error());
             }
+            if token.text == "Order" {
+                return Ok(self.order());
+            }
             if token.text == "Ordering" {
                 return Ok(self.ordering());
             }

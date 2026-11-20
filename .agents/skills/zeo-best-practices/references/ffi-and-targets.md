@@ -43,12 +43,15 @@ repr(C) struct NifMeta {
 ```
 
 Remember `align(N)` and `packed` are mutually exclusive in `repr(C, ...)` and packed
-fields cannot produce aligned checked references.
+fields cannot produce aligned checked references. For single-field value newtypes that
+must keep exact inner C ABI representation across `extern C fn`, `export C fn`, `RawPtr<T>`,
+and `Callback<...>`, use `repr(transparent) struct Port(pub u16);` (emits a direct C `typedef`).
 
 ## 3. Dynamic symbol lookup & `Callback<...>` rules
 
-- `Callback<Arg1, ..., Ret>` accepts C scalars (`i32`, `u32`, `usize`, etc.) and
-  `RawPointer` ONLY (never `RawPtr<T>`, references, or slices). The **last** type
+- `Callback<Arg1, ..., Ret>` accepts C scalars (`i32`, `u32`, `usize`, etc.),
+  `RawPointer`, and `repr(transparent)` single-field wrappers around them (never `RawPtr<T>`,
+  checked references, or slices). The **last** type
   argument is the return type (`Callback<i32>` or `Callback<RawPointer>` takes zero C
   arguments; `Callback<RawPointer, usize, void>` returns `void`).
 - Guard `std.os.dlopen` / `std.os.dlsym` / `std.os.dlclose` / `std.mem.raw_to_callback`

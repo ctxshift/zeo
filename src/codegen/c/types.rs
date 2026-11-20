@@ -238,6 +238,13 @@ impl Emitter<'_> {
             ));
             return;
         }
+        if definition.representation.is_some_and(|r| r.transparent)
+            && let Shape::Record { fields, .. } = &definition.shape
+            && fields.len() == 1
+        {
+            self.line(&format!("typedef {} {name};", c_type(fields[0].ty)));
+            return;
+        }
         let packed = definition.representation.is_some_and(|r| r.packed);
         if packed {
             self.line("#pragma pack(push, 1)");

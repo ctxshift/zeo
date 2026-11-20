@@ -140,6 +140,7 @@ fn expr_mentions_value_param(expr: &Expression, env: &Environment) -> bool {
         | E::Repeat(inner, _)
         | E::Field(inner, _) => expr_mentions_value_param(inner, env),
         E::Binary(left, right)
+        | E::BoundCompare { left, right, .. }
         | E::Assign(left, right)
         | E::CompoundAssign(left, right)
         | E::Index(left, right) => {
@@ -191,6 +192,7 @@ fn substitute_env_values(expr: &mut Expression, env: &Environment) {
         | E::Repeat(inner, _)
         | E::Field(inner, _) => substitute_env_values(inner, env),
         E::Binary(left, right)
+        | E::BoundCompare { left, right, .. }
         | E::Assign(left, right)
         | E::CompoundAssign(left, right)
         | E::Index(left, right) => {
@@ -403,6 +405,26 @@ impl Expansion {
             let (owner, target) = env.methods.get(&binding.method).ok_or_else(|| {
                 Diagnostic::new(value.token.offset, "missing selected interface operation")
             })?;
+            if let Some(op) = binding.operator {
+                let E::Binary(left, right) = &mut value.kind else {
+                    return Err(Diagnostic::new(
+                        value.token.offset,
+                        "invalid comparison operator binding",
+                    ));
+                };
+                let mut left = left.as_ref().clone();
+                let mut right = right.as_ref().clone();
+                self.expression(file, &mut left, env)?;
+                self.expression(file, &mut right, env)?;
+                let target = self.qualify(file, *owner, target, &value.token);
+                value.kind = E::BoundCompare {
+                    op,
+                    target: renamed(&value.token, target),
+                    left: Box::new(left),
+                    right: Box::new(right),
+                };
+                return Ok(());
+            }
             let mut arguments = match &value.kind {
                 E::Binary(left, right) if !binding.receiver => {
                     vec![left.as_ref().clone(), right.as_ref().clone()]
@@ -683,6 +705,7 @@ impl Expansion {
             | E::Repeat(inner, _)
             | E::Field(inner, _) => self.expression(file, inner, env)?,
             E::Binary(left, right)
+            | E::BoundCompare { left, right, .. }
             | E::Assign(left, right)
             | E::CompoundAssign(left, right)
             | E::Index(left, right) => {

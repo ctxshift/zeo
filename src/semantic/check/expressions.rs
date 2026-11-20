@@ -592,11 +592,56 @@ impl Checker<'_> {
                     ExpressionKind::Unary(value.token.text.clone(), Box::new(inner)),
                 )
             }
+            E::BoundCompare {
+                op,
+                target,
+                left,
+                right,
+            } => {
+                return self.check_compare_call(op, &target.text, left, right, &value.token);
+            }
             E::Binary(left, right) => {
                 let left_span = left.span();
                 let right_span = right.span();
                 let op = &value.token.text;
                 let comparison = matches!(op.as_str(), "==" | "!=" | "<" | "<=" | ">" | ">=");
+                if comparison {
+                    if let Some(expr) =
+                        self.comparison_operator_call(op, left, right, &value.token)?
+                    {
+                        return Ok(expr);
+                    }
+                    let (operand_ty, ref_operands) = self.compare_reference_mode(left, right);
+                    if let Some(string_ty) = operand_ty
+                        .filter(|t| self.types.memory_kind(*t) == Some(crate::memory::Kind::String))
+                    {
+                        let loan_depth = self.temporary_loans.len();
+                        let left_ref = self.adapt_compare_operand(
+                            left,
+                            string_ty,
+                            ref_operands,
+                            &value.token,
+                        )?;
+                        if let Some(loan) = self.reference_origin(&left_ref) {
+                            self.temporary_loans.push(loan);
+                        }
+                        let right_ref = self.adapt_compare_operand(
+                            right,
+                            string_ty,
+                            ref_operands,
+                            &value.token,
+                        )?;
+                        self.temporary_loans.truncate(loan_depth);
+                        return Ok(Expression {
+                            ty: Type::Bool,
+                            kind: ExpressionKind::Binary(
+                                op.clone(),
+                                Box::new(left_ref),
+                                Box::new(right_ref),
+                            ),
+                        });
+                    }
+                }
                 let shift = matches!(op.as_str(), "<<" | ">>");
                 let context = self
                     .hint(left)
@@ -609,13 +654,17 @@ impl Checker<'_> {
                 if matches!(op.as_str(), "&&" | "||") {
                     self.flow = before_right.merge(&self.flow);
                 }
+                let is_text = self.types.memory_kind(left.ty) == Some(crate::memory::Kind::Text);
+                let builtin_enum = self.types.is_builtin_unit_enum(left.ty);
                 match op.as_str() {
                     "&&" | "||" => {
                         self.require(left.ty, Type::Bool, left_span)?;
                         self.require(right.ty, Type::Bool, right_span)?;
                     }
                     "==" | "!="
-                        if matches!(left.ty, Type::Bool | Type::Integer(_) | Type::Float(_)) =>
+                        if matches!(left.ty, Type::Bool | Type::Integer(_) | Type::Float(_))
+                            || is_text
+                            || builtin_enum.is_some() =>
                     {
                         self.require(right.ty, left.ty, right_span).map_err(|e| {
                             e.local(
@@ -625,15 +674,33 @@ impl Checker<'_> {
                         })?
                     }
                     "<" | "<=" | ">" | ">=" => {
-                        if !matches!(left.ty, Type::Integer(_) | Type::Float(_)) {
-                            return Err(Diagnostic::new(offset, "integer operands required"));
+                        if matches!(left.ty, Type::Bool | Type::Integer(_) | Type::Float(_))
+                            || is_text
+                            || builtin_enum == Some(crate::aggregate::EnumerationKind::Order)
+                        {
+                            self.require(right.ty, left.ty, right_span)?;
+                        } else if left.ty == Type::Void
+                            || self.types.result_parts(left.ty).is_some()
+                        {
+                            return Err(Diagnostic::new(
+                                offset,
+                                "cannot compare void or checked-result values",
+                            ));
+                        } else {
+                            return Err(Diagnostic::new(
+                                offset,
+                                "type does not implement Ord; add derive(Ord) or impl Ord",
+                            ));
                         }
-                        self.require(right.ty, left.ty, right_span)?;
                     }
                     "==" | "!=" => {
                         return Err(Diagnostic::new(
                             offset,
-                            "cannot compare void or checked-result values",
+                            if left.ty == Type::Void || self.types.result_parts(left.ty).is_some() {
+                                "cannot compare void or checked-result values"
+                            } else {
+                                "type does not implement Eq; add derive(Eq) or impl Eq"
+                            },
                         ));
                     }
                     _ => {

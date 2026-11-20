@@ -258,6 +258,7 @@ pub(super) fn expression_with_loops(
         | E::Repeat(inner, _)
         | E::Field(inner, _) => expression_with_loops(ctx, inner, names, loops),
         E::Binary(left, right)
+        | E::BoundCompare { left, right, .. }
         | E::Assign(left, right)
         | E::CompoundAssign(left, right)
         | E::Index(left, right) => {

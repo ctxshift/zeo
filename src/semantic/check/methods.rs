@@ -192,6 +192,345 @@ impl Checker<'_> {
         candidates
     }
 
+    fn is_packed_place(&self, expr: &syntax::Expression) -> bool {
+        match &expr.kind {
+            E::Field(base, _) => {
+                self.hint(base)
+                    .map(|t| self.deref_type(t))
+                    .is_some_and(|t| self.types.representation(t).is_some_and(|r| r.packed))
+                    || self.is_packed_place(base)
+            }
+            E::Index(base, _) => self.is_packed_place(base),
+            E::Name => {
+                let mut parts = expr.token.text.split('.');
+                let Some(root) = parts.next() else {
+                    return false;
+                };
+                let rest: Vec<_> = parts.collect();
+                if rest.is_empty() {
+                    return false;
+                }
+                let Some(binding) = self.lookup(&Token {
+                    text: root.into(),
+                    ..expr.token.clone()
+                }) else {
+                    return false;
+                };
+                let mut ty = self.deref_type(binding.ty);
+                for field_name in rest {
+                    if self.types.representation(ty).is_some_and(|r| r.packed) {
+                        return true;
+                    }
+                    let Ok((_, fty)) = self.types.field(
+                        self.project,
+                        self.file,
+                        ty,
+                        &Token {
+                            text: field_name.into(),
+                            ..expr.token.clone()
+                        },
+                    ) else {
+                        break;
+                    };
+                    ty = self.deref_type(fty);
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn is_real_place(&mut self, expr: &syntax::Expression) -> bool {
+        match &expr.kind {
+            E::Name => {
+                if self.static_name(&expr.token.text).is_some() {
+                    return true;
+                }
+                let root = Token {
+                    text: expr.token.text.split('.').next().unwrap().into(),
+                    ..expr.token.clone()
+                };
+                self.lookup(&root).is_some()
+            }
+            E::Deref(_) => true,
+            E::Field(base, _) | E::Index(base, _) => {
+                self.is_real_place(base)
+                    || self
+                        .receiver_raw_type(base)
+                        .is_some_and(|t| self.types.reference_parts(t).is_some())
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn compare_operand_type(&mut self, expr: &syntax::Expression) -> Option<Type> {
+        match &expr.kind {
+            E::Move(inner) => self.compare_operand_type(inner),
+            E::Literal => match expr.token.text.as_str() {
+                "true" | "false" => Some(Type::Bool),
+                text if text.starts_with("b\"") => {
+                    Some(self.types.memory(crate::memory::Kind::Slice))
+                }
+                text if text.starts_with('"') => Some(self.types.memory(crate::memory::Kind::Text)),
+                text if text.starts_with("b'") => Some(Type::Integer(Integer {
+                    signed: false,
+                    bits: 8,
+                    index: false,
+                })),
+                _ => None,
+            },
+            E::If {
+                comptime,
+                condition,
+                yes,
+                no,
+            } => {
+                if *comptime
+                    && let Ok(Some(taken)) =
+                        crate::constants::try_eval_comptime_bool(self.project, self.file, condition)
+                {
+                    let branch = if taken { yes } else { no };
+                    return branch
+                        .tail
+                        .as_deref()
+                        .and_then(|tail| self.compare_operand_type(tail));
+                }
+                yes.tail
+                    .as_deref()
+                    .and_then(|tail| self.compare_operand_type(tail))
+                    .or_else(|| {
+                        no.tail
+                            .as_deref()
+                            .and_then(|tail| self.compare_operand_type(tail))
+                    })
+            }
+            E::Match { arms, .. } => arms.iter().find_map(|arm| {
+                arm.tail
+                    .as_deref()
+                    .and_then(|tail| self.compare_operand_type(tail))
+            }),
+            E::Record(name, _) => self
+                .types
+                .resolve(self.project, self.file, name)
+                .ok()
+                .or_else(|| {
+                    self.types
+                        .variant(self.project, self.file, &name.token, None)
+                        .ok()
+                        .flatten()
+                        .map(|(ty, _, _)| ty)
+                }),
+            E::Name => {
+                let root = Token {
+                    text: expr.token.text.split('.').next().unwrap().into(),
+                    ..expr.token.clone()
+                };
+                if self.lookup(&root).is_some() || self.static_name(&expr.token.text).is_some() {
+                    self.receiver_raw_type(expr)
+                } else if let Ok(Some(constant)) =
+                    crate::constants::lookup(self.project, self.file, &expr.token)
+                {
+                    match constant.ty {
+                        crate::constants::Kind::Scalar(ty) => Some(ty),
+                        crate::constants::Kind::Text => {
+                            Some(self.types.memory(crate::memory::Kind::Text))
+                        }
+                    }
+                } else {
+                    self.types
+                        .variant(self.project, self.file, &expr.token, None)
+                        .ok()
+                        .flatten()
+                        .map(|(ty, _, _)| ty)
+                }
+            }
+            E::Call(callee, _) if matches!(callee.kind, E::Name) => {
+                self.receiver_raw_type(expr).or_else(|| {
+                    self.types
+                        .variant(self.project, self.file, &callee.token, None)
+                        .ok()
+                        .flatten()
+                        .map(|(ty, _, _)| ty)
+                })
+            }
+            _ => self.receiver_raw_type(expr),
+        }
+    }
+
+    pub(super) fn compare_reference_mode(
+        &mut self,
+        left: &syntax::Expression,
+        right: &syntax::Expression,
+    ) -> (Option<Type>, bool) {
+        let left_raw = self.compare_operand_type(left);
+        let right_raw = self.compare_operand_type(right);
+        match (left_raw, right_raw) {
+            (Some(l), Some(r)) => {
+                let l_ref = self.types.reference_parts(l).map(|(inner, _)| inner);
+                let r_ref = self.types.reference_parts(r).map(|(inner, _)| inner);
+                match (l_ref, r_ref) {
+                    (Some(li), Some(_)) => (Some(li), true),
+                    (None, None) => (Some(l), false),
+                    _ => (None, false),
+                }
+            }
+            (Some(t), None) | (None, Some(t)) => {
+                if let Some((inner, _)) = self.types.reference_parts(t) {
+                    (Some(inner), true)
+                } else {
+                    (Some(t), false)
+                }
+            }
+            (None, None) => (None, false),
+        }
+    }
+
+    pub(super) fn adapt_compare_operand(
+        &mut self,
+        arg: &syntax::Expression,
+        expected_ty: Type,
+        ref_operands: bool,
+        token: &Token,
+    ) -> Result<Expression> {
+        let ref_ty = self.types.reference(expected_ty, false, token)?;
+        if ref_operands {
+            let deref = syntax::Expression {
+                token: arg.token.clone(),
+                kind: E::Deref(Box::new(arg.clone())),
+            };
+            let borrowed = self.borrow_place(&deref, false, token)?;
+            self.require(borrowed.ty, ref_ty, arg.span())?;
+            return Ok(borrowed);
+        }
+        if self.is_real_place(arg) && !self.is_packed_place(arg) {
+            let borrowed = self.borrow_place(arg, false, token)?;
+            self.require(borrowed.ty, ref_ty, arg.span())?;
+            return Ok(borrowed);
+        }
+        let checked = self.expression_with(arg, Some(expected_ty))?;
+        self.require(checked.ty, expected_ty, arg.span())?;
+        if self.types.owns_resources(checked.ty) {
+            return Err(Diagnostic::new(
+                arg.span().start,
+                "cannot compare temporary resource value; bind it to a local first",
+            ));
+        }
+        if self.types.contains_result(checked.ty) {
+            return Err(Diagnostic::new(
+                arg.span().start,
+                "cannot compare void or checked-result values",
+            ));
+        }
+        Ok(Expression {
+            ty: ref_ty,
+            kind: ExpressionKind::BorrowTemp(Box::new(checked)),
+        })
+    }
+
+    pub(super) fn check_compare_call(
+        &mut self,
+        op: &str,
+        target_name: &str,
+        left: &syntax::Expression,
+        right: &syntax::Expression,
+        token: &Token,
+    ) -> Result<Expression> {
+        let signature =
+            self.signatures.get(target_name).cloned().ok_or_else(|| {
+                Diagnostic::new(token.offset, "missing comparison implementation")
+            })?;
+        let Some((expected_ty, _)) = signature
+            .parameters
+            .first()
+            .and_then(|param| self.types.reference_parts(*param))
+        else {
+            return Err(Diagnostic::new(
+                token.offset,
+                "invalid comparison implementation signature",
+            ));
+        };
+        let (_, ref_operands) = self.compare_reference_mode(left, right);
+        let loan_depth = self.temporary_loans.len();
+        let left_ref = self.adapt_compare_operand(left, expected_ty, ref_operands, token)?;
+        if let Some(loan) = self.reference_origin(&left_ref) {
+            self.temporary_loans.push(loan);
+        }
+        let right_ref = self.adapt_compare_operand(right, expected_ty, ref_operands, token)?;
+        self.temporary_loans.truncate(loan_depth);
+        let call = Expression {
+            ty: signature.result,
+            kind: ExpressionKind::Call(signature.id, vec![left_ref, right_ref]),
+        };
+        Ok(match op {
+            "==" => call,
+            "!=" => Expression {
+                ty: Type::Bool,
+                kind: ExpressionKind::Not(Box::new(call)),
+            },
+            "<" | "<=" | ">" | ">=" => Expression {
+                ty: Type::Bool,
+                kind: ExpressionKind::OrderTest(op.into(), Box::new(call)),
+            },
+            _ => unreachable!("comparison operator"),
+        })
+    }
+
+    pub(super) fn comparison_operator_call(
+        &mut self,
+        op: &str,
+        left: &syntax::Expression,
+        right: &syntax::Expression,
+        token: &Token,
+    ) -> Result<Option<Expression>> {
+        if !matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=") {
+            return Ok(None);
+        }
+        let (Some(ty), _) = self.compare_reference_mode(left, right) else {
+            return Ok(None);
+        };
+        if matches!(ty, Type::Bool | Type::Integer(_) | Type::Float(_))
+            || matches!(
+                self.types.memory_kind(ty),
+                Some(crate::memory::Kind::Text | crate::memory::Kind::String)
+            )
+            || self.types.is_builtin_unit_enum(ty).is_some()
+        {
+            return Ok(None);
+        }
+        let required = if matches!(op, "==" | "!=") {
+            "=="
+        } else {
+            "<=>"
+        };
+        let candidates = self.method_candidates(ty, |m| m.operator.as_deref() == Some(required));
+        if candidates.is_empty() {
+            return Ok(None);
+        }
+        if candidates.len() != 1 {
+            return Err(Diagnostic::new(
+                token.offset,
+                "ambiguous Eq/Ord interface; call the qualified interface method",
+            ));
+        }
+        if let Some(method) = &candidates[0].binding {
+            self.dispatch_bindings.insert(
+                (self.file, token.offset),
+                DispatchBinding {
+                    method: method.clone(),
+                    receiver: false,
+                    operator: Some(op.into()),
+                },
+            );
+        }
+        Ok(Some(self.check_compare_call(
+            op,
+            &candidates[0].target.1,
+            left,
+            right,
+            token,
+        )?))
+    }
+
     pub(super) fn operator_call(
         &mut self,
         expression: &syntax::Expression,
@@ -240,6 +579,7 @@ impl Checker<'_> {
                 DispatchBinding {
                     method: method.clone(),
                     receiver,
+                    operator: None,
                 },
             );
         }
