@@ -305,6 +305,57 @@ impl Types {
                     self.owner_element(value, token)?;
                     return Ok(self.map(key, value));
                 }
+                if matches!(
+                    token.text.as_str(),
+                    "Mutex" | "MutexGuard" | "RwLock" | "RwReadGuard" | "RwWriteGuard" | "Arc"
+                ) && Self::builtin_generic(project, file, &token.text)
+                {
+                    if arguments.len() != 1 {
+                        return Err(Diagnostic::new(
+                            token.offset,
+                            format!("{} expects one type argument", token.text),
+                        ));
+                    }
+                    let inner = self.resolve(project, file, &arguments[0])?;
+                    self.value_type(inner, token)?;
+                    self.owner_element(inner, token)?;
+                    let kind = match token.text.as_str() {
+                        "Mutex" => crate::sync::Kind::MutexValue(inner),
+                        "MutexGuard" => crate::sync::Kind::MutexGuard(inner),
+                        "RwLock" => crate::sync::Kind::RwLockValue(inner),
+                        "RwReadGuard" => crate::sync::Kind::RwReadGuard(inner),
+                        "RwWriteGuard" => crate::sync::Kind::RwWriteGuard(inner),
+                        "Arc" => crate::sync::Kind::Arc(inner),
+                        _ => unreachable!(),
+                    };
+                    return Ok(self.sync(kind));
+                }
+                if matches!(token.text.as_str(), "JoinHandle" | "ScopedThread")
+                    && Self::builtin_generic(project, file, &token.text)
+                {
+                    if arguments.len() != 1 {
+                        return Err(Diagnostic::new(
+                            token.offset,
+                            format!("{} expects one result type argument", token.text),
+                        ));
+                    }
+                    let result = self.resolve(project, file, &arguments[0])?;
+                    if result != Type::Void {
+                        self.value_type(result, token)?;
+                    }
+                    if self.carries_borrow(result) {
+                        return Err(Diagnostic::new(
+                            token.offset,
+                            "thread return type cannot carry borrowed references",
+                        ));
+                    }
+                    let kind = if token.text == "JoinHandle" {
+                        crate::sync::Kind::JoinHandle(result)
+                    } else {
+                        crate::sync::Kind::ScopedThread(result)
+                    };
+                    return Ok(self.sync(kind));
+                }
                 if let Some(kind) = crate::memory::objects::Kind::parse(&token.text)
                     && Self::builtin_generic(project, file, &token.text)
                 {

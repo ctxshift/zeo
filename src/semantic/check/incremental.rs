@@ -684,7 +684,6 @@ fn expression(value: &Expression, comptime: bool, visit: &mut impl FnMut(usize, 
         }
         E::Cpu(_, values, _)
         | E::Interior(_, values)
-        | E::Sync(_, values)
         | E::Fmt(_, values)
         | E::HostOs(_, values)
         | E::Net(_, values)
@@ -694,6 +693,14 @@ fn expression(value: &Expression, comptime: bool, visit: &mut impl FnMut(usize, 
         | E::Closure(values)
         | E::Numeric(_, values)
         | E::Memory(_, values) => {
+            for value in values {
+                expression(value, comptime, visit);
+            }
+        }
+        E::Sync(op, values) => {
+            if let crate::sync::Operation::SpawnClosure { function, .. } = op {
+                visit(*function, EdgeKind::Call);
+            }
             for value in values {
                 expression(value, comptime, visit);
             }

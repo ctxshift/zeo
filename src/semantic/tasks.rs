@@ -165,6 +165,13 @@ impl Types {
                 kind: Kind::Running | Kind::Worker,
                 ..
             } => true,
+            Shape::Sync(kind) => matches!(
+                kind,
+                crate::sync::Kind::MutexGuard(_)
+                    | crate::sync::Kind::RwReadGuard(_)
+                    | crate::sync::Kind::RwWriteGuard(_)
+                    | crate::sync::Kind::ScopedThread(_)
+            ),
             Shape::Task {
                 kind: Kind::Value,
                 task,

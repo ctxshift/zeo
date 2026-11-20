@@ -12,7 +12,27 @@ pub fn permitted(program: &Program, tasks: &[bool], ty: Type, shared: bool) -> b
     let check = |ty| permitted(program, tasks, ty, shared);
     match program.types.get(key) {
         Shape::Interior(kind) => !shared || kind.is_atomic(),
-        Shape::Sync(kind) => !shared || *kind != crate::sync::Kind::Thread,
+        Shape::Sync(kind) => match *kind {
+            crate::sync::Kind::Mutex | crate::sync::Kind::RwLock | crate::sync::Kind::Condvar => {
+                true
+            }
+            crate::sync::Kind::Thread => !shared,
+            crate::sync::Kind::MutexValue(inner) => permitted(program, tasks, inner, false),
+            crate::sync::Kind::RwLockValue(inner) => {
+                permitted(program, tasks, inner, false)
+                    && (!shared || permitted(program, tasks, inner, true))
+            }
+            crate::sync::Kind::Arc(inner) => {
+                permitted(program, tasks, inner, false) && permitted(program, tasks, inner, true)
+            }
+            crate::sync::Kind::JoinHandle(result) => {
+                !shared && permitted(program, tasks, result, false)
+            }
+            crate::sync::Kind::MutexGuard(_)
+            | crate::sync::Kind::RwReadGuard(_)
+            | crate::sync::Kind::RwWriteGuard(_)
+            | crate::sync::Kind::ScopedThread(_) => false,
+        },
         Shape::HostOs(crate::host_os::Kind::File) => !shared,
         Shape::Net(_) => !shared,
         Shape::Record { local, fields, .. } => !local && fields.iter().all(|f| check(f.ty)),
@@ -118,6 +138,18 @@ pub fn validate(program: &mut Program, project: &Project) -> Result<(), Failure>
                 error = Some(Diagnostic::new(
                     *offset,
                     "worker input is thread-affine and cannot transfer between threads",
+                ));
+            }
+
+            if let Event::Expression(Expression {
+                kind: E::Sync(crate::sync::Operation::SpawnClosure { offset, .. }, args),
+                ..
+            }) = event
+                && !permitted(program, &permissions, args[0].ty, false)
+            {
+                error = Some(Diagnostic::new(
+                    *offset,
+                    "thread closure is thread-affine and cannot transfer between threads",
                 ));
             }
 

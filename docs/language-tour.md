@@ -430,6 +430,28 @@ allocation failures remain active with runtime checks off.
 See [text operations and lifetime contracts](text.md) and the runnable
 [`examples/text.zeo`](../examples/text.zeo) example.
 
+## Concurrency and synchronization
+
+`std.sync` provides explicit-cleanup OS/single-threaded synchronization and typed
+thread handles, checked by Zeo's `Send`/`Sync` rules in
+[Thread-transfer permissions](thread-permissions.md):
+
+- Typed locks and guards: `std.sync.mutex(value)` (`Mutex<T>`) and
+  `std.sync.rwlock(value)` (`RwLock<T>`) alongside bare `Mutex`/`RwLock`, with
+  `lock`/`try_lock`, `read_lock`/`try_read_lock`, `write_lock`/`try_write_lock`,
+  `guard_get(&g)`, `guard_get_mut(&mut g)`, `unlock(move g)`, `into_inner(move lock)`,
+  and `destroy(move lock)`.
+- Condition variables: `std.sync.condvar()`, `cond_signal`, `cond_broadcast`,
+  `cond_wait(&cv, &mu_or_mut_guard)`, and
+  `cond_wait_timeout(&cv, &mu_or_mut_guard, timeout_ms) -> bool`.
+- Shared ownership: `std.sync.arc(val)` / `try_arc(val)` (`Arc<T>`),
+  `arc_clone(&a)`, `arc_get(&a)`, `arc_count(&a)`, `arc_release(move a) -> Option<T>`,
+  and `arc_drop(move a)`.
+- Safe closure threads: `std.sync.spawn(closure) -> JoinHandle<R>` (owned
+  captures; stores cleanly in containers for persistent worker pools) and
+  `std.sync.spawn_scoped(closure) -> ScopedThread<R>` (borrows stack storage until
+  `std.sync.join(move handle)`).
+
 ## Future self-hosting
 
 Zeo is intended eventually to compile a compiler written in Zeo; the Rust

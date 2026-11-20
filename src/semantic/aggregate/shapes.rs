@@ -149,7 +149,7 @@ impl Types {
         if !self.definitions.iter().any(|d| d.key == key) {
             let name = match &shape {
                 Shape::Interior(kind) => kind.name().into(),
-                Shape::Sync(kind) => kind.name().into(),
+                Shape::Sync(kind) => kind.display_name(self),
                 Shape::HostOs(kind) => kind.name().into(),
                 Shape::Net(kind) => kind.name().into(),
                 Shape::Cancellation(kind) => kind.name().into(),
@@ -573,7 +573,14 @@ impl Types {
             }
             Shape::Reference { .. } => true,
             Shape::View(_) | Shape::OwnedView(_) => true,
-            Shape::Interior(_) | Shape::Sync(_) | Shape::HostOs(_) | Shape::Net(_) => false,
+            Shape::Sync(kind) => matches!(
+                kind,
+                crate::sync::Kind::MutexGuard(_)
+                    | crate::sync::Kind::RwReadGuard(_)
+                    | crate::sync::Kind::RwWriteGuard(_)
+                    | crate::sync::Kind::ScopedThread(_)
+            ),
+            Shape::Interior(_) | Shape::HostOs(_) | Shape::Net(_) => false,
             Shape::Cancellation(kind) => *kind == crate::cancellation::Kind::Token,
             Shape::Callback { .. } => false,
             Shape::Memory(kind) => kind.borrows(),
@@ -743,6 +750,7 @@ impl Types {
             || self.memory_kind(ty).is_some_and(|kind| kind.owns())
             || self.object_parts(ty).is_some_and(|(kind, _)| kind.owns())
             || self.map_parts(ty).is_some()
+            || self.sync_kind(ty).is_some()
     }
 
     pub fn owns_resources(&self, ty: Type) -> bool {

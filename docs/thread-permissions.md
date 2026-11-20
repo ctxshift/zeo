@@ -29,6 +29,13 @@ Cancellation sources permit ownership transfer, but cannot be shared concurrentl
 Their borrowed tokens are local because signaling is non-atomic.
 `AtomicI32` permits transfer and concurrent sharing; `CellI32` permits transfer
 but not sharing. See [the primitive contracts](interior-mutability.md).
+The `std.sync` primitives enforce thread permissions and explicit cleanup:
+
+- `Mutex<T>`, `RwLock<T>`, and `Arc<T>` own their inner value and require explicit cleanup via `std.sync.into_inner` / `std.sync.destroy` (locks) or `std.sync.arc_release` / `std.sync.arc_drop` (`Arc<T>`).
+- `Mutex<T>` permits `Send` and `Sync` whenever `T` is `Send`; `RwLock<T>` requires `T` to be both `Send` and `Sync` when shared; `Arc<T>` always requires `T` to be both `Send` and `Sync`.
+- Locking returns borrow-tracked guards (`MutexGuard<T>`, `RwReadGuard<T>`, `RwWriteGuard<T>`) with `guard_get` (`&T`), `guard_get_mut` (`&mut T`), `try_lock` / `try_read_lock` / `try_write_lock` (`Option<Guard>`), `unlock(move guard)`, and `cond_wait` / `cond_wait_timeout(&cv, &mut guard, timeout_ms)`. Guards are thread-affine (`!Send`, `!Sync`) and cannot be leaked.
+- `std.sync.spawn(closure)` spawns a zero-argument transferable closure returning `JoinHandle<R>` (no borrowed captures); `std.sync.spawn_scoped(closure)` returns a borrow-bearing `ScopedThread<R>` that may capture stack references (`!Sync` borrows such as `&CellI32` or `&Local` remain rejected) and must be joined via `std.sync.join(move handle)` before its borrowed storage ends or is destroyed.
+
 The other initial primitive contracts conservatively keep cancellation tokens,
 raw pointers, C callbacks, byte allocators/regions/slices, region owners, erased
 views, and started task handles local. A raw pointer alone proves neither the

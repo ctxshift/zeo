@@ -61,13 +61,62 @@ impl Emitter<'_> {
             return;
         }
         if let Shape::Sync(kind) = &definition.shape {
-            let c_name = match kind {
-                crate::sync::Kind::Mutex => "zeo_mutex",
-                crate::sync::Kind::RwLock => "zeo_rwlock",
-                crate::sync::Kind::Condvar => "zeo_condvar",
-                crate::sync::Kind::Thread => "zeo_thread_handle",
-            };
-            self.line(&format!("typedef {c_name} {name};"));
+            match kind {
+                crate::sync::Kind::Mutex => self.line(&format!("typedef zeo_mutex {name};")),
+                crate::sync::Kind::RwLock => self.line(&format!("typedef zeo_rwlock {name};")),
+                crate::sync::Kind::Condvar => self.line(&format!("typedef zeo_condvar {name};")),
+                crate::sync::Kind::Thread => {
+                    self.line(&format!("typedef zeo_thread_handle {name};"))
+                }
+                crate::sync::Kind::MutexValue(inner) => {
+                    self.line(&format!(
+                        "typedef struct {{ zeo_mutex lock; {} value; }} {name};",
+                        c_type(*inner)
+                    ));
+                }
+                crate::sync::Kind::MutexGuard(inner) => {
+                    self.line(&format!(
+                        "typedef struct {{ zeo_mutex *lock; {} *value; }} {name};",
+                        c_type(*inner)
+                    ));
+                }
+                crate::sync::Kind::RwLockValue(inner) => {
+                    self.line(&format!(
+                        "typedef struct {{ zeo_rwlock lock; {} value; }} {name};",
+                        c_type(*inner)
+                    ));
+                }
+                crate::sync::Kind::RwReadGuard(inner) => {
+                    self.line(&format!(
+                        "typedef struct {{ zeo_rwlock *lock; const {} *value; }} {name};",
+                        c_type(*inner)
+                    ));
+                }
+                crate::sync::Kind::RwWriteGuard(inner) => {
+                    self.line(&format!(
+                        "typedef struct {{ zeo_rwlock *lock; {} *value; }} {name};",
+                        c_type(*inner)
+                    ));
+                }
+                crate::sync::Kind::Arc(inner) => {
+                    self.line(&format!(
+                        "typedef struct {{ zeo_atomic_usize count; {} value; }} {name}_block;",
+                        c_type(*inner)
+                    ));
+                    self.line(&format!(
+                        "typedef struct {{ {name}_block *block; }} {name};"
+                    ));
+                }
+                crate::sync::Kind::JoinHandle(result) | crate::sync::Kind::ScopedThread(result) => {
+                    let slot_field = if *result == Type::Void {
+                        "unsigned char zeo_empty;".into()
+                    } else {
+                        format!("{} value;", c_type(*result))
+                    };
+                    self.line(&format!("typedef struct {{ {slot_field} }} {name}_slot;"));
+                    self.line(&format!("typedef struct {{ zeo_thread_handle handle; {name}_slot *slot; void *ctx; }} {name};"));
+                }
+            }
             return;
         }
         if let Shape::HostOs(kind) = &definition.shape {

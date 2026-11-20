@@ -6,6 +6,7 @@ static inline void zeo_sync_trap(void) { __builtin_trap(); }
 #include <stdlib.h>
 static inline void zeo_sync_trap(void) { abort(); }
 #endif
+static inline void zeo_sync_abort(void) { zeo_sync_trap(); }
 
 typedef struct {
     unsigned char locked;
@@ -16,6 +17,11 @@ static inline zeo_mutex zeo_mutex_init(void) {
 }
 static inline void zeo_mutex_lock(const zeo_mutex *m) {
     ((zeo_mutex *)m)->locked = 1;
+}
+static inline bool zeo_mutex_try_lock(const zeo_mutex *m) {
+    if (((zeo_mutex *)m)->locked != 0) return false;
+    ((zeo_mutex *)m)->locked = 1;
+    return true;
 }
 static inline void zeo_mutex_unlock(const zeo_mutex *m) {
     ((zeo_mutex *)m)->locked = 0;
@@ -34,11 +40,19 @@ static inline zeo_rwlock zeo_rwlock_init(void) {
 static inline void zeo_rwlock_read_lock(const zeo_rwlock *r) {
     (void)r;
 }
+static inline bool zeo_rwlock_try_read_lock(const zeo_rwlock *r) {
+    return ((const zeo_rwlock *)r)->state == 0;
+}
 static inline void zeo_rwlock_read_unlock(const zeo_rwlock *r) {
     (void)r;
 }
 static inline void zeo_rwlock_write_lock(const zeo_rwlock *r) {
     ((zeo_rwlock *)r)->state = 1;
+}
+static inline bool zeo_rwlock_try_write_lock(const zeo_rwlock *r) {
+    if (((zeo_rwlock *)r)->state != 0) return false;
+    ((zeo_rwlock *)r)->state = 1;
+    return true;
 }
 static inline void zeo_rwlock_write_unlock(const zeo_rwlock *r) {
     ((zeo_rwlock *)r)->state = 0;
@@ -58,6 +72,13 @@ static inline void zeo_condvar_wait(const zeo_condvar *c, const zeo_mutex *m) {
     (void)c;
     (void)m;
     zeo_sync_trap();
+}
+static inline bool zeo_condvar_wait_timeout(const zeo_condvar *c, const zeo_mutex *m, uint64_t timeout_ms) {
+    (void)c;
+    (void)m;
+    (void)timeout_ms;
+    zeo_sync_trap();
+    return false;
 }
 static inline void zeo_condvar_signal(const zeo_condvar *c) {
     (void)c;
@@ -86,6 +107,7 @@ static inline int32_t zeo_thread_join(zeo_thread_handle th) {
 #include <windows.h>
 #include <process.h>
 #include <stdlib.h>
+static inline void zeo_sync_abort(void) { abort(); }
 
 typedef struct {
     SRWLOCK lock;
@@ -97,6 +119,9 @@ static inline zeo_mutex zeo_mutex_init(void) {
 }
 static inline void zeo_mutex_lock(const zeo_mutex *m) {
     AcquireSRWLockExclusive(&((zeo_mutex *)m)->lock);
+}
+static inline bool zeo_mutex_try_lock(const zeo_mutex *m) {
+    return TryAcquireSRWLockExclusive(&((zeo_mutex *)m)->lock) != 0;
 }
 static inline void zeo_mutex_unlock(const zeo_mutex *m) {
     ReleaseSRWLockExclusive(&((zeo_mutex *)m)->lock);
@@ -116,11 +141,17 @@ static inline zeo_rwlock zeo_rwlock_init(void) {
 static inline void zeo_rwlock_read_lock(const zeo_rwlock *r) {
     AcquireSRWLockShared(&((zeo_rwlock *)r)->lock);
 }
+static inline bool zeo_rwlock_try_read_lock(const zeo_rwlock *r) {
+    return TryAcquireSRWLockShared(&((zeo_rwlock *)r)->lock) != 0;
+}
 static inline void zeo_rwlock_read_unlock(const zeo_rwlock *r) {
     ReleaseSRWLockShared(&((zeo_rwlock *)r)->lock);
 }
 static inline void zeo_rwlock_write_lock(const zeo_rwlock *r) {
     AcquireSRWLockExclusive(&((zeo_rwlock *)r)->lock);
+}
+static inline bool zeo_rwlock_try_write_lock(const zeo_rwlock *r) {
+    return TryAcquireSRWLockExclusive(&((zeo_rwlock *)r)->lock) != 0;
 }
 static inline void zeo_rwlock_write_unlock(const zeo_rwlock *r) {
     ReleaseSRWLockExclusive(&((zeo_rwlock *)r)->lock);
@@ -139,6 +170,16 @@ static inline zeo_condvar zeo_condvar_init(void) {
 }
 static inline void zeo_condvar_wait(const zeo_condvar *c, const zeo_mutex *m) {
     if (!SleepConditionVariableSRW(&((zeo_condvar *)c)->cond, &((zeo_mutex *)m)->lock, INFINITE, 0)) abort();
+}
+static inline bool zeo_condvar_wait_timeout(const zeo_condvar *c, const zeo_mutex *m, uint64_t timeout_ms) {
+    DWORD ms = timeout_ms >= 0xFFFFFFFEULL ? 0xFFFFFFFEu : (DWORD)timeout_ms;
+    if (SleepConditionVariableSRW(&((zeo_condvar *)c)->cond, &((zeo_mutex *)m)->lock, ms, 0)) {
+        return true;
+    }
+    if (GetLastError() == ERROR_TIMEOUT) {
+        return false;
+    }
+    abort();
 }
 static inline void zeo_condvar_signal(const zeo_condvar *c) {
     WakeConditionVariable(&((zeo_condvar *)c)->cond);
@@ -183,8 +224,11 @@ static inline int32_t zeo_thread_join(zeo_thread_handle th) {
     return res;
 }
 #elif defined(__unix__) || defined(__APPLE__)
+#include <errno.h>
 #include <pthread.h>
 #include <stdlib.h>
+#include <time.h>
+static inline void zeo_sync_abort(void) { abort(); }
 
 typedef struct {
     pthread_mutex_t *lock;
@@ -197,6 +241,12 @@ static inline zeo_mutex zeo_mutex_init(void) {
 }
 static inline void zeo_mutex_lock(const zeo_mutex *m) {
     if (pthread_mutex_lock(m->lock) != 0) abort();
+}
+static inline bool zeo_mutex_try_lock(const zeo_mutex *m) {
+    int rc = pthread_mutex_trylock(m->lock);
+    if (rc == 0) return true;
+    if (rc == EBUSY) return false;
+    abort();
 }
 static inline void zeo_mutex_unlock(const zeo_mutex *m) {
     if (pthread_mutex_unlock(m->lock) != 0) abort();
@@ -218,11 +268,23 @@ static inline zeo_rwlock zeo_rwlock_init(void) {
 static inline void zeo_rwlock_read_lock(const zeo_rwlock *r) {
     if (pthread_rwlock_rdlock(r->lock) != 0) abort();
 }
+static inline bool zeo_rwlock_try_read_lock(const zeo_rwlock *r) {
+    int rc = pthread_rwlock_tryrdlock(r->lock);
+    if (rc == 0) return true;
+    if (rc == EBUSY) return false;
+    abort();
+}
 static inline void zeo_rwlock_read_unlock(const zeo_rwlock *r) {
     if (pthread_rwlock_unlock(r->lock) != 0) abort();
 }
 static inline void zeo_rwlock_write_lock(const zeo_rwlock *r) {
     if (pthread_rwlock_wrlock(r->lock) != 0) abort();
+}
+static inline bool zeo_rwlock_try_write_lock(const zeo_rwlock *r) {
+    int rc = pthread_rwlock_trywrlock(r->lock);
+    if (rc == 0) return true;
+    if (rc == EBUSY) return false;
+    abort();
 }
 static inline void zeo_rwlock_write_unlock(const zeo_rwlock *r) {
     if (pthread_rwlock_unlock(r->lock) != 0) abort();
@@ -238,11 +300,55 @@ typedef struct {
 static inline zeo_condvar zeo_condvar_init(void) {
     zeo_condvar c;
     c.cond = (pthread_cond_t *)malloc(sizeof(pthread_cond_t));
-    if (c.cond == NULL || pthread_cond_init(c.cond, NULL) != 0) abort();
+    if (c.cond == NULL) abort();
+#if defined(__linux__)
+    pthread_condattr_t attr;
+    if (pthread_condattr_init(&attr) != 0) abort();
+    if (pthread_condattr_setclock(&attr, CLOCK_MONOTONIC) != 0) abort();
+    if (pthread_cond_init(c.cond, &attr) != 0) abort();
+    (void)pthread_condattr_destroy(&attr);
+#else
+    if (pthread_cond_init(c.cond, NULL) != 0) abort();
+#endif
     return c;
 }
 static inline void zeo_condvar_wait(const zeo_condvar *c, const zeo_mutex *m) {
     if (pthread_cond_wait(c->cond, m->lock) != 0) abort();
+}
+static inline bool zeo_condvar_wait_timeout(const zeo_condvar *c, const zeo_mutex *m, uint64_t timeout_ms) {
+    struct timespec ts;
+#if defined(__linux__)
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) abort();
+#else
+    if (clock_gettime(CLOCK_REALTIME, &ts) != 0) abort();
+#endif
+    uint64_t add_sec = timeout_ms / 1000ULL;
+    long add_nsec = (long)((timeout_ms % 1000ULL) * 1000000ULL);
+    ts.tv_nsec += add_nsec;
+    if (ts.tv_nsec >= 1000000000L) {
+        ts.tv_nsec -= 1000000000L;
+        add_sec += 1ULL;
+    }
+    if (sizeof(time_t) >= 8) {
+        if (add_sec > (uint64_t)(INT64_MAX - (int64_t)ts.tv_sec)) {
+            ts.tv_sec = (time_t)INT64_MAX;
+            ts.tv_nsec = 999999999L;
+        } else {
+            ts.tv_sec += (time_t)add_sec;
+        }
+    } else {
+        int32_t cur = (int32_t)ts.tv_sec;
+        if (add_sec > (uint64_t)(INT32_MAX - cur)) {
+            ts.tv_sec = (time_t)INT32_MAX;
+            ts.tv_nsec = 999999999L;
+        } else {
+            ts.tv_sec += (time_t)add_sec;
+        }
+    }
+    int rc = pthread_cond_timedwait(c->cond, m->lock, &ts);
+    if (rc == 0) return true;
+    if (rc == ETIMEDOUT) return false;
+    abort();
 }
 static inline void zeo_condvar_signal(const zeo_condvar *c) {
     if (pthread_cond_signal(c->cond) != 0) abort();

@@ -9,6 +9,14 @@ pub enum Kind {
     RwLock,
     Condvar,
     Thread,
+    MutexValue(Type),
+    MutexGuard(Type),
+    RwLockValue(Type),
+    RwReadGuard(Type),
+    RwWriteGuard(Type),
+    Arc(Type),
+    JoinHandle(Type),
+    ScopedThread(Type),
 }
 
 impl Kind {
@@ -22,12 +30,34 @@ impl Kind {
         }
     }
 
-    pub fn name(self) -> &'static str {
+    pub fn inner(self) -> Option<Type> {
         match self {
-            Self::Mutex => "Mutex",
-            Self::RwLock => "RwLock",
-            Self::Condvar => "Condvar",
-            Self::Thread => "Thread",
+            Self::MutexValue(ty)
+            | Self::MutexGuard(ty)
+            | Self::RwLockValue(ty)
+            | Self::RwReadGuard(ty)
+            | Self::RwWriteGuard(ty)
+            | Self::Arc(ty)
+            | Self::JoinHandle(ty)
+            | Self::ScopedThread(ty) => Some(ty),
+            Self::Mutex | Self::RwLock | Self::Condvar | Self::Thread => None,
+        }
+    }
+
+    pub fn display_name(self, types: &Types) -> String {
+        match self {
+            Self::Mutex => "Mutex".into(),
+            Self::RwLock => "RwLock".into(),
+            Self::Condvar => "Condvar".into(),
+            Self::Thread => "Thread".into(),
+            Self::MutexValue(ty) => format!("Mutex<{}>", types.name(ty)),
+            Self::MutexGuard(ty) => format!("MutexGuard<{}>", types.name(ty)),
+            Self::RwLockValue(ty) => format!("RwLock<{}>", types.name(ty)),
+            Self::RwReadGuard(ty) => format!("RwReadGuard<{}>", types.name(ty)),
+            Self::RwWriteGuard(ty) => format!("RwWriteGuard<{}>", types.name(ty)),
+            Self::Arc(ty) => format!("Arc<{}>", types.name(ty)),
+            Self::JoinHandle(ty) => format!("JoinHandle<{}>", types.name(ty)),
+            Self::ScopedThread(ty) => format!("ScopedThread<{}>", types.name(ty)),
         }
     }
 }
@@ -35,22 +65,58 @@ impl Kind {
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub enum Operation {
     Mutex,
+    MutexValue,
     Lock,
+    LockValue,
+    TryLock,
+    TryLockValue,
     Unlock,
+    UnlockMutexGuard,
+    IntoInnerMutex,
     Destroy,
+    DestroyMutexValue,
     RwLock,
+    RwLockValue,
     ReadLock,
+    ReadLockValue,
+    TryReadLock,
+    TryReadLockValue,
     ReadUnlock,
+    UnlockRwReadGuard,
     WriteLock,
+    WriteLockValue,
+    TryWriteLock,
+    TryWriteLockValue,
     WriteUnlock,
+    UnlockRwWriteGuard,
+    IntoInnerRwLock,
     DestroyRwLock,
+    DestroyRwLockValue,
+    GuardGet,
+    GuardGetMut,
     Condvar,
     CondWait,
+    CondWaitGuard,
+    CondWaitTimeout,
+    CondWaitTimeoutGuard,
     CondSignal,
     CondBroadcast,
     DestroyCondvar,
+    Arc,
+    TryArc,
+    ArcClone,
+    ArcGet,
+    ArcCount,
+    ArcRelease,
+    ArcDrop,
     SpawnThread,
     JoinThread,
+    SpawnClosure {
+        function: usize,
+        scoped: bool,
+        offset: usize,
+    },
+    JoinClosure,
 }
 
 impl Types {

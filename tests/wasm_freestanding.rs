@@ -576,3 +576,156 @@ fn main() -> i32 {{
 
     let _ = std::fs::remove_dir_all(&directory);
 }
+
+#[test]
+fn freestanding_wasm_supports_typed_sync_locks_and_arc() {
+    let directory = common::next_temp_dir("zeo-wasm-freestanding-sync");
+    let source = directory.join("sync_wasm.zeo");
+    std::fs::write(
+        &source,
+        r#"
+        use std;
+        struct Shared {
+            mu: Mutex<i32>,
+            rw: RwLock<i32>,
+        }
+        fn drop_shared(a: Arc<Shared>) -> void {
+            match std.sync.arc_release(move a) {
+                Option.Some(owned) => {
+                    std.sync.destroy(move owned.mu);
+                    std.sync.destroy(move owned.rw);
+                }
+                Option.None => {}
+            }
+        }
+        export C fn run_sync_checks() -> i32 {
+            const arc_val: Arc<Shared> = std.sync.arc(new Shared {
+                mu: std.sync.mutex(10),
+                rw: std.sync.rwlock(12),
+            });
+            const clone_val = std.sync.arc_clone(&arc_val);
+            if std.sync.arc_count(&arc_val) != 2 {
+                drop_shared(move clone_val);
+                drop_shared(move arc_val);
+                return 1;
+            }
+            {
+                const s = std.sync.arc_get(&arc_val);
+                var g = std.sync.lock(&(*s).mu);
+                var contended = false;
+                match std.sync.try_lock(&(*s).mu) {
+                    Option.Some(extra) => {
+                        std.sync.unlock(move extra);
+                        contended = true;
+                    }
+                    Option.None => {}
+                }
+                if contended {
+                    std.sync.unlock(move g);
+                    drop_shared(move clone_val);
+                    drop_shared(move arc_val);
+                    return 2;
+                }
+                *std.sync.guard_get_mut(&mut g) = 30;
+                std.sync.unlock(move g);
+            }
+            {
+                const s = std.sync.arc_get(&arc_val);
+                const rg = std.sync.read_lock(&(*s).rw);
+                const bad_rw = *std.sync.guard_get(&rg) != 12;
+                std.sync.unlock(move rg);
+                if bad_rw {
+                    drop_shared(move clone_val);
+                    drop_shared(move arc_val);
+                    return 3;
+                }
+            }
+            match std.sync.arc_release(move clone_val) {
+                Option.Some(early) => {
+                    std.sync.destroy(move early.mu);
+                    std.sync.destroy(move early.rw);
+                    drop_shared(move arc_val);
+                    return 4;
+                }
+                Option.None => {}
+            }
+            match std.sync.arc_release(move arc_val) {
+                Option.Some(owned) => {
+                    const mval = std.sync.into_inner(move owned.mu);
+                    const rval = std.sync.into_inner(move owned.rw);
+                    return mval + rval;
+                }
+                Option.None => { return 5; }
+            }
+        }
+        "#,
+    )
+    .unwrap();
+
+    let tools = installed_tools();
+    for (platform, c_name, wasm_name) in [
+        ("wasm32-freestanding", "sync32.c", "sync32.wasm"),
+        ("wasm64-freestanding", "sync64.c", "sync64.wasm"),
+    ] {
+        let out_c = directory.join(c_name);
+        let emit = common::zeo_bin()
+            .args(["emit-c", source.to_str().unwrap(), "-o"])
+            .arg(&out_c)
+            .args(["--platform", platform, "--kind", "shared-library"])
+            .output()
+            .unwrap();
+        assert!(
+            emit.status.success(),
+            "{platform} emit-c failed: {}",
+            String::from_utf8_lossy(&emit.stderr)
+        );
+        let c = std::fs::read_to_string(&out_c).unwrap();
+        assert!(c.contains("#define ZEO_SINGLE_THREADED 1"), "{c}");
+        assert!(c.contains("zeo_heap_alloc"), "{c}");
+        assert!(
+            !c.contains("__atomic") && !c.contains("_Interlocked"),
+            "{c}"
+        );
+
+        if let Some(tools) = &tools {
+            let out_wasm = directory.join(wasm_name);
+            let built = common::zeo_bin()
+                .args([
+                    "build",
+                    source.to_str().unwrap(),
+                    "--platform",
+                    platform,
+                    "--kind",
+                    "shared-library",
+                    "-o",
+                ])
+                .arg(&out_wasm)
+                .output()
+                .unwrap();
+            assert!(
+                built.status.success(),
+                "{platform} build failed: {}",
+                String::from_utf8_lossy(&built.stderr)
+            );
+            let bytes = std::fs::read(&out_wasm).unwrap();
+            assert!(bytes.starts_with(b"\0asm\x01\0\0\0"));
+
+            if platform == "wasm32-freestanding" {
+                let run = Command::new(&tools.runtime)
+                    .args(["run", "--invoke", "run_sync_checks"])
+                    .arg(&out_wasm)
+                    .output()
+                    .unwrap();
+                assert!(
+                    run.status.success(),
+                    "wasmtime failed: {}",
+                    String::from_utf8_lossy(&run.stderr)
+                );
+                let stdout = String::from_utf8_lossy(&run.stdout);
+                assert_eq!(stdout.trim(), "42", "unexpected output: {stdout}");
+            }
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&directory);
+}

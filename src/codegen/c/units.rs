@@ -24,6 +24,7 @@ pub(super) struct Features {
     pub(super) threads: bool,
     pub(super) atomic: bool,
     pub(super) sync: bool,
+    pub(super) thread_entries: Vec<(usize, Type, Type)>,
     pub(super) host_os: bool,
     pub(super) net: bool,
     pub(super) frames: std::collections::BTreeSet<usize>,
@@ -62,9 +63,32 @@ impl Features {
                     self.atomic |= kind.is_atomic();
                     vec![]
                 }
-                crate::aggregate::Shape::Sync(_) => {
+                crate::aggregate::Shape::Sync(kind) => {
                     self.sync = true;
-                    vec![]
+                    match kind {
+                        crate::sync::Kind::Mutex
+                        | crate::sync::Kind::RwLock
+                        | crate::sync::Kind::Condvar
+                        | crate::sync::Kind::Thread => vec![],
+                        crate::sync::Kind::MutexValue(inner)
+                        | crate::sync::Kind::MutexGuard(inner)
+                        | crate::sync::Kind::RwLockValue(inner)
+                        | crate::sync::Kind::RwReadGuard(inner)
+                        | crate::sync::Kind::RwWriteGuard(inner) => vec![*inner],
+                        crate::sync::Kind::Arc(inner) => {
+                            self.atomic = true;
+                            self.indices = true;
+                            self.heap = true;
+                            self.memory = true;
+                            vec![*inner]
+                        }
+                        crate::sync::Kind::JoinHandle(result)
+                        | crate::sync::Kind::ScopedThread(result) => {
+                            self.heap = true;
+                            self.memory = true;
+                            vec![*result]
+                        }
+                    }
                 }
                 crate::aggregate::Shape::HostOs(_) => {
                     self.host_os = true;
@@ -386,6 +410,9 @@ pub fn emit(
         if features.threads { for &id in &features.frames { emitter.worker_adapter(id); } }
         for table in &features.tables { emitter.view_table(table); }
         for release in &features.releases { emitter.view_release_adapter(*release); }
+        for &(function_id, closure_ty, handle_ty) in &features.thread_entries {
+            emitter.thread_entry_adapter(function_id, closure_ty, handle_ty);
+        }
         for &id in &members {
             let function = &program.functions[id];
             emitter.next = 0;
@@ -687,11 +714,25 @@ fn collect_expression(
         }
         E::Cpu(_, args, _)
         | E::Interior(_, args)
-        | E::Sync(_, args)
         | E::ScopedTasks(args)
         | E::Cancellation(_, args)
         | E::Task(_, args)
         | E::Numeric(_, args) => {
+            for arg in args {
+                collect_expression(arg, calls, features);
+            }
+        }
+        E::Sync(op, args) => {
+            features.sync = true;
+            if let crate::sync::Operation::SpawnClosure { function, .. } = op {
+                calls.insert(*function);
+                features.heap = true;
+                features.memory = true;
+                let entry = (*function, args[0].ty, expression.ty);
+                if !features.thread_entries.contains(&entry) {
+                    features.thread_entries.push(entry);
+                }
+            }
             for arg in args {
                 collect_expression(arg, calls, features);
             }
