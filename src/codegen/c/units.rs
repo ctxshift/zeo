@@ -341,7 +341,7 @@ pub fn emit(
         let frame_ids: Vec<_> = features.frames.iter().copied().collect();
         let input = unit_input(&frame_ids).expect("checked frame ids");
         crate::metrics::count("c_units_emitted", 1);
-        let mut emitter = Emitter { output: String::from("#if !defined(_WIN32) && !defined(__wasm__)\n#ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200809L\n#endif\n#ifndef _DEFAULT_SOURCE\n#define _DEFAULT_SOURCE\n#endif\n#endif\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <limits.h>\n#if defined(__wasm__) && !defined(__wasi__)\n#define memcpy __builtin_memcpy\n#define memset __builtin_memset\n#define memcmp __builtin_memcmp\n#define strlen __builtin_strlen\n#else\n#include <string.h>\n#endif\n_Static_assert(INT_MAX >= INT32_MAX, \"host requires at least 32-bit int\");\n"), next: 0, program, mapping: String::new(), runtime_checks, task_state: None };
+        let mut emitter = Emitter { output: String::from("#if !defined(_WIN32) && !defined(__wasm__)\n#ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200809L\n#endif\n#ifndef _DEFAULT_SOURCE\n#define _DEFAULT_SOURCE\n#endif\n#endif\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <limits.h>\n#if defined(__wasm__) && !defined(__wasi__)\n#define memcpy __builtin_memcpy\n#define memset __builtin_memset\n#define memcmp __builtin_memcmp\n#define strlen __builtin_strlen\n#else\n#include <string.h>\n#endif\n_Static_assert(INT_MAX >= INT32_MAX, \"host requires at least 32-bit int\");\n"), next: 0, program, mapping: String::new(), runtime_checks, task_state: None, threaded_dispatch: Vec::new(), inner_loop_depth: 0 };
         emitter.output.push_str(&crate::arithmetic::integer::helpers(runtime_checks));
         if features.indices {
             emitter.line(&format!("_Static_assert(sizeof(uintptr_t) * CHAR_BIT == {}, \"unsupported C target index width: selected Zeo and C target must agree\");", project.settings.pointer_bits));
@@ -374,7 +374,7 @@ pub fn emit(
         if features.text { emitter.output.push_str(include_str!("../runtime/utf8.c")); emitter.output.push_str(include_str!("../runtime/text.c")); }
         if features.fmt { emitter.output.push_str(include_str!("../runtime/fmt.c")); }
         if features.musttail {
-            emitter.line("#if defined(__clang__) && defined(__has_attribute)\n#if __has_attribute(musttail)\n#define ZEO_MUSTTAIL __attribute__((musttail))\n#else\n#define ZEO_MUSTTAIL\n#endif\n#else\n#define ZEO_MUSTTAIL\n#endif");
+            emitter.line("#if defined(__has_attribute)\n#if __has_attribute(musttail)\n#define ZEO_MUSTTAIL __attribute__((musttail))\n#else\n#define ZEO_MUSTTAIL\n#endif\n#else\n#define ZEO_MUSTTAIL\n#endif");
         }
         emitter.task_definitions(&features, &frames).map_err(|id| project.sources[program.functions[id].file].diagnostic(crate::syntax::Diagnostic::new(program.functions[id].offset,"recursive caller-owned async frames require an explicit indirection and are not supported")))?;
         let shared = project.kind == crate::config::ArtifactKind::SharedLibrary
@@ -466,6 +466,8 @@ pub(crate) fn emit_type_definitions(
         mapping: String::new(),
         runtime_checks: true,
         task_state: None,
+        threaded_dispatch: Vec::new(),
+        inner_loop_depth: 0,
     };
     emitter
         .task_definitions(&features, &task_frames)

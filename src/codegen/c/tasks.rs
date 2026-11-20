@@ -47,6 +47,8 @@ pub(super) fn frames(program: &Program, runtime_checks: bool) -> BTreeMap<usize,
                     fields,
                     ..Default::default()
                 }),
+                threaded_dispatch: Vec::new(),
+                inner_loop_depth: 0,
             };
             let mut features = Features::default();
             collect_statements(&f.body, &mut BTreeSet::new(), &mut features);

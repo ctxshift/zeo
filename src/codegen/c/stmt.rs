@@ -1,5 +1,126 @@
 use super::*;
 
+#[derive(Clone)]
+pub(super) struct ThreadedDispatch {
+    loop_id: usize,
+    table_id: usize,
+    min: i128,
+    table_len: usize,
+    value_ty: Type,
+    condition: Expression,
+    preamble: Vec<S>,
+    value: Expression,
+    subject_var: String,
+    default_label: String,
+    break_label: String,
+    used_break: bool,
+}
+
+fn jump_table_plan(arms: &[crate::check::Arm]) -> Option<(Vec<Option<i128>>, i128, i128, usize)> {
+    let case_values: Vec<Option<i128>> = arms
+        .iter()
+        .map(|arm| {
+            if let Some(lit) = &arm.literal {
+                Some(lit.parse::<i128>().expect("checked integer literal"))
+            } else {
+                arm.tag.map(|tag| tag as i128)
+            }
+        })
+        .collect();
+    let mut bounds: Option<(i128, i128)> = None;
+    let mut non_default_arms = 0usize;
+    for v in case_values.iter().flatten() {
+        non_default_arms += 1;
+        bounds = Some(match bounds {
+            Some((min, max)) => (min.min(*v), max.max(*v)),
+            None => (*v, *v),
+        });
+    }
+    let (min, max) = bounds?;
+    if min < i64::MIN as i128 || max > i64::MAX as i128 {
+        return None;
+    }
+    let span = max - min;
+    let dense_enough = span <= 1024 || (span <= 4096 && (non_default_arms as i128) * 8 >= span);
+    if !dense_enough {
+        return None;
+    }
+    let table_len = (span + 1) as usize;
+    Some((case_values, min, max, table_len))
+}
+
+fn jump_table_index_expr(value_ty: Type, subject: &str, min: i128) -> String {
+    match value_ty {
+        Type::Integer(int) if int.signed => {
+            if min == 0 {
+                format!("(uint64_t)(int64_t){subject}")
+            } else {
+                let min_lit = int.literal(&min.to_string());
+                format!("(uint64_t)(int64_t){subject} - (uint64_t)(int64_t)({min_lit})")
+            }
+        }
+        Type::Integer(_) => {
+            if min == 0 {
+                format!("(uint64_t){subject}")
+            } else {
+                format!("(uint64_t){subject} - (uint64_t)({min}ULL)")
+            }
+        }
+        _ => {
+            if min == 0 {
+                format!("(uint64_t){subject}.tag")
+            } else {
+                format!("(uint64_t){subject}.tag - (uint64_t)({min}ULL)")
+            }
+        }
+    }
+}
+
+fn count_threadable_stmts(stmts: &[S], total: &mut usize) -> bool {
+    for stmt in stmts {
+        *total += 1;
+        if *total > 16 {
+            return false;
+        }
+        match stmt {
+            S::If(_, yes, no) => {
+                if !count_threadable_stmts(yes, total) || !count_threadable_stmts(no, total) {
+                    return false;
+                }
+            }
+            S::Block(inner) => {
+                if !count_threadable_stmts(inner, total) {
+                    return false;
+                }
+            }
+            S::While { .. } | S::For { .. } | S::Match { .. } | S::Break(_) | S::Continue(_) => {
+                return false;
+            }
+            S::Local(_, _) | S::Uninitialized(_, _) | S::Return { .. } | S::Expression(_) => {}
+        }
+    }
+    true
+}
+
+fn preamble_is_threadable(preamble: &[S]) -> bool {
+    let mut total = 0usize;
+    count_threadable_stmts(preamble, &mut total)
+}
+
+fn statements_always_exit(body: &[S]) -> bool {
+    for stmt in body {
+        match stmt {
+            S::Return { .. } | S::Break(_) | S::Continue(_) => return true,
+            S::Block(inner) if statements_always_exit(inner) => return true,
+            S::If(_, yes, no) if statements_always_exit(yes) && statements_always_exit(no) => {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 impl Emitter<'_> {
     pub(super) fn storage(&mut self, ty: Type) -> String {
         let name = format!("zeo_t{}", self.next);
@@ -85,7 +206,7 @@ impl Emitter<'_> {
                         _ => unreachable!("tail return requires a direct or callback call"),
                     };
                     if value.ty == Type::Void {
-                        self.line("#if defined(__clang__) && defined(__has_attribute)");
+                        self.line("#if defined(__has_attribute)");
                         self.line("#if __has_attribute(musttail)");
                         self.line(&format!("__attribute__((musttail)) return {call};"));
                         self.line("#else");
@@ -153,10 +274,17 @@ impl Emitter<'_> {
                     condition,
                     body,
                 } => {
+                    if self.try_threaded_dispatch_while(*id, *targeted, condition, body) {
+                        continue;
+                    }
                     self.line("for (;;) {");
-                    let condition = self.expression(condition);
-                    self.line(&format!("if (!({condition})) break;"));
+                    if !matches!(condition.kind, E::Bool(true)) {
+                        let condition = self.expression(condition);
+                        self.line(&format!("if (!({condition})) break;"));
+                    }
+                    self.inner_loop_depth += 1;
                     self.statements(body);
+                    self.inner_loop_depth -= 1;
                     if *targeted {
                         self.line(&format!("zeo_continue_{id}:;"));
                     }
@@ -222,7 +350,9 @@ impl Emitter<'_> {
                         self.line(&format!("for (; {iter} < {end_tmp}; {iter}++) {{"));
                     }
                     self.local(*var, start.ty, Some(&iter));
+                    self.inner_loop_depth += 1;
                     self.statements(body);
+                    self.inner_loop_depth -= 1;
                     if *targeted {
                         self.line(&format!("zeo_continue_{id}:;"));
                     }
@@ -231,10 +361,48 @@ impl Emitter<'_> {
                         self.line(&format!("zeo_break_{id}:;"));
                     }
                 }
-                S::Break(None) => self.line("break;"),
+                S::Break(None) => {
+                    if self.inner_loop_depth == 0
+                        && let Some(td) = self.threaded_dispatch.last_mut()
+                    {
+                        td.used_break = true;
+                        let label = td.break_label.clone();
+                        self.line(&format!("goto {label};"));
+                    } else {
+                        self.line("break;");
+                    }
+                }
                 S::Break(Some(id)) => self.line(&format!("goto zeo_break_{id};")),
-                S::Continue(None) => self.line("continue;"),
-                S::Continue(Some(id)) => self.line(&format!("goto zeo_continue_{id};")),
+                S::Continue(None) => {
+                    if self.inner_loop_depth == 0
+                        && let Some(td) = self.threaded_dispatch.last().cloned()
+                    {
+                        self.line("#if defined(__GNUC__) || defined(__clang__)");
+                        self.emit_threaded_step(&td);
+                        self.line("#else");
+                        self.line("continue;");
+                        self.line("#endif");
+                    } else {
+                        self.line("continue;");
+                    }
+                }
+                S::Continue(Some(id)) => {
+                    if let Some(td) = self
+                        .threaded_dispatch
+                        .iter()
+                        .rev()
+                        .find(|td| td.loop_id == *id)
+                        .cloned()
+                    {
+                        self.line("#if defined(__GNUC__) || defined(__clang__)");
+                        self.emit_threaded_step(&td);
+                        self.line("#else");
+                        self.line(&format!("goto zeo_continue_{id};"));
+                        self.line("#endif");
+                    } else {
+                        self.line(&format!("goto zeo_continue_{id};"));
+                    }
+                }
                 S::Block(body) => {
                     self.line("{");
                     self.statements(body);
@@ -328,6 +496,242 @@ impl Emitter<'_> {
         self.statements(&block.cleanup);
     }
 
+    fn emit_preamble_hoisted(&mut self, preamble: &[S]) {
+        for (idx, stmt) in preamble.iter().enumerate() {
+            match stmt {
+                S::Local(id, expr) => {
+                    let val = self.expression(expr);
+                    let rhs = if val.starts_with('{') {
+                        format!("({}){val}", c_type(expr.ty))
+                    } else {
+                        val
+                    };
+                    self.line(&format!("zeo_v{id} = {rhs};"));
+                }
+                S::Uninitialized(_, _) => {}
+                _ => self.statements(&preamble[idx..idx + 1]),
+            }
+        }
+    }
+
+    fn emit_threaded_step(&mut self, td: &ThreadedDispatch) {
+        self.line("{");
+        if !matches!(td.condition.kind, E::Bool(true)) {
+            let cond = self.expression(&td.condition);
+            self.line(&format!("if (!({cond})) goto {};", td.break_label));
+        }
+        self.emit_preamble_hoisted(&td.preamble);
+        let subj_val = self.expression(&td.value);
+        self.line(&format!("{} = {subj_val};", td.subject_var));
+        let idx_expr = jump_table_index_expr(td.value_ty, &td.subject_var, td.min);
+        let idx_id = self.next;
+        self.next += 1;
+        self.line(&format!("uint64_t zeo_idx_{idx_id} = {idx_expr};"));
+        self.line(&format!(
+            "if (zeo_idx_{idx_id} >= {}ULL) goto {};",
+            td.table_len, td.default_label
+        ));
+        self.line("#pragma GCC diagnostic push");
+        self.line("#pragma GCC diagnostic ignored \"-Wpedantic\"");
+        self.line(&format!("goto *zeo_jt_{}[zeo_idx_{idx_id}];", td.table_id));
+        self.line("#pragma GCC diagnostic pop");
+        self.line("}");
+    }
+
+    fn try_threaded_dispatch_while(
+        &mut self,
+        id: usize,
+        targeted: bool,
+        condition: &Expression,
+        body: &[S],
+    ) -> bool {
+        if self.task_state.is_some() {
+            return false;
+        }
+        let Some((
+            S::Match {
+                dispatch: true,
+                value,
+                arms,
+            },
+            preamble,
+        )) = body.split_last()
+        else {
+            return false;
+        };
+        if arms.len() < 2 {
+            return false;
+        }
+        let Some((case_values, min, _max, table_len)) = jump_table_plan(arms) else {
+            return false;
+        };
+        if !preamble_is_threadable(preamble) {
+            return false;
+        }
+        self.try_threaded_dispatch_while_inner(
+            id,
+            targeted,
+            condition,
+            preamble,
+            value,
+            arms,
+            case_values,
+            min,
+            table_len,
+        );
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_threaded_dispatch_while_inner(
+        &mut self,
+        id: usize,
+        targeted: bool,
+        condition: &Expression,
+        preamble: &[S],
+        value: &Expression,
+        arms: &[crate::check::Arm],
+        case_values: Vec<Option<i128>>,
+        min: i128,
+        table_len: usize,
+    ) {
+        let table_id = self.next;
+        self.next += 1;
+        let subject_var = format!("zeo_subj_{table_id}");
+        let default_label = format!("zeo_default_{table_id}");
+        let entry_label = format!("zeo_entry_{table_id}");
+        let break_label = format!("zeo_break_{id}");
+        let key = if matches!(value.ty, Type::Integer(_)) {
+            subject_var.clone()
+        } else {
+            format!("{subject_var}.tag")
+        };
+        let has_default = case_values.iter().any(|v| v.is_none());
+        let mut entries = vec![format!("&&{default_label}"); table_len];
+        for (arm_idx, case_val) in case_values.iter().enumerate() {
+            if let Some(v) = case_val {
+                entries[(*v - min) as usize] = format!("&&zeo_arm_{table_id}_{arm_idx}");
+            }
+        }
+
+        self.line("{");
+        for stmt in preamble {
+            match stmt {
+                S::Local(lid, expr) => self.local(*lid, expr.ty, None),
+                S::Uninitialized(lid, ty) => self.local(*lid, *ty, None),
+                _ => {}
+            }
+        }
+        self.line(&format!("{} {subject_var};", c_type(value.ty)));
+
+        self.line("#if defined(__GNUC__) || defined(__clang__)");
+        self.line(&format!(
+            "__extension__ static const void *const zeo_jt_{table_id}[] = {{ {} }};",
+            entries.join(", ")
+        ));
+        self.line(&format!("goto {entry_label};"));
+        self.line("#else");
+        self.line("for (;;) {");
+        if targeted {
+            self.line(&format!("zeo_continue_{id}:;"));
+        }
+        if !matches!(condition.kind, E::Bool(true)) {
+            let cond = self.expression(condition);
+            self.line(&format!("if (!({cond})) break;"));
+        }
+        self.emit_preamble_hoisted(preamble);
+        let init_subj = self.expression(value);
+        self.line(&format!("{subject_var} = {init_subj};"));
+        self.line(&format!("switch ({key}) {{"));
+        self.line("#endif");
+
+        let td = ThreadedDispatch {
+            loop_id: id,
+            table_id,
+            min,
+            table_len,
+            value_ty: value.ty,
+            condition: condition.clone(),
+            preamble: preamble.to_vec(),
+            value: value.clone(),
+            subject_var: subject_var.clone(),
+            default_label: default_label.clone(),
+            break_label: break_label.clone(),
+            used_break: false,
+        };
+        let saved_depth = self.inner_loop_depth;
+        self.inner_loop_depth = 0;
+        self.threaded_dispatch.push(td);
+
+        for (arm_idx, (arm, case_val)) in arms.iter().zip(&case_values).enumerate() {
+            self.line("#if defined(__GNUC__) || defined(__clang__)");
+            if case_val.is_some() {
+                self.line(&format!("zeo_arm_{table_id}_{arm_idx}:"));
+            } else {
+                self.line(&format!("{default_label}:"));
+            }
+            self.line("#else");
+            if let Some(v) = case_val {
+                let case_lit = match (value.ty, &arm.literal) {
+                    (Type::Integer(int), Some(lit)) => int.literal(lit),
+                    _ => v.to_string(),
+                };
+                self.line(&format!("case {case_lit}:"));
+            } else {
+                self.line("default:");
+            }
+            self.line("#endif");
+            self.line("{");
+            for (bid, field, ty) in &arm.bindings {
+                self.local(
+                    *bid,
+                    *ty,
+                    Some(&format!(
+                        "{subject_var}.payload.v{}.f{field}",
+                        arm.tag.unwrap()
+                    )),
+                );
+            }
+            self.statements(&arm.body);
+            self.line("}");
+            if !statements_always_exit(&arm.body) {
+                self.line("#if defined(__GNUC__) || defined(__clang__)");
+                let td_cur = self.threaded_dispatch.last().unwrap().clone();
+                self.emit_threaded_step(&td_cur);
+                self.line("#else");
+                self.line("break;");
+                self.line("#endif");
+            } else {
+                self.line("#if !(defined(__GNUC__) || defined(__clang__))");
+                self.line("break;");
+                self.line("#endif");
+            }
+        }
+
+        let td_done = self.threaded_dispatch.pop().unwrap();
+        self.inner_loop_depth = saved_depth;
+
+        self.line("#if defined(__GNUC__) || defined(__clang__)");
+        if !has_default {
+            self.line(&format!("{default_label}: __builtin_unreachable();"));
+        }
+        self.line(&format!("{entry_label}:"));
+        self.emit_threaded_step(&td_done);
+        self.line("#else");
+        if !has_default {
+            self.line("#ifdef _MSC_VER");
+            self.line("default: __assume(0);");
+            self.line("#endif");
+        }
+        self.line("}");
+        self.line("}");
+        self.line("#endif");
+        if targeted || !matches!(condition.kind, E::Bool(true)) || td_done.used_break {
+            self.line(&format!("{break_label}:;"));
+        }
+        self.line("}");
+    }
+
     fn dispatch_match(&mut self, value: &Expression, arms: &[crate::check::Arm]) {
         let subject_expr = self.expression(value);
         let subject = self.temporary(value.ty, &subject_expr);
@@ -336,27 +740,17 @@ impl Emitter<'_> {
         } else {
             format!("{subject}.tag")
         };
-        let case_values: Vec<Option<i128>> = arms
-            .iter()
-            .map(|arm| {
-                if let Some(lit) = &arm.literal {
-                    Some(lit.parse::<i128>().expect("checked integer literal"))
-                } else {
-                    arm.tag.map(|tag| tag as i128)
-                }
-            })
-            .collect();
-        let mut bounds: Option<(i128, i128)> = None;
-        for v in case_values.iter().flatten() {
-            bounds = Some(match bounds {
-                Some((min, max)) => (min.min(*v), max.max(*v)),
-                None => (*v, *v),
-            });
-        }
-        let use_jump_table = bounds.is_some_and(|(min, max)| {
-            min >= i64::MIN as i128 && max <= i64::MAX as i128 && (max - min) <= 256
-        });
-        if !use_jump_table {
+        let Some((case_values, min, _max, table_len)) = jump_table_plan(arms) else {
+            let case_values: Vec<Option<i128>> = arms
+                .iter()
+                .map(|arm| {
+                    if let Some(lit) = &arm.literal {
+                        Some(lit.parse::<i128>().expect("checked integer literal"))
+                    } else {
+                        arm.tag.map(|tag| tag as i128)
+                    }
+                })
+                .collect();
             self.line(&format!("switch ({key}) {{"));
             for (arm, case_val) in arms.iter().zip(&case_values) {
                 if let Some(v) = case_val {
@@ -380,11 +774,9 @@ impl Emitter<'_> {
             }
             self.line("}");
             return;
-        }
-        let (min, max) = bounds.unwrap();
+        };
         let table_id = self.next;
         self.next += 1;
-        let table_len = (max - min + 1) as usize;
         let default_label = format!("zeo_default_{table_id}");
         let end_label = format!("zeo_match_end_{table_id}");
         let mut entries = vec![format!("&&{default_label}"); table_len];
@@ -393,34 +785,11 @@ impl Emitter<'_> {
                 entries[(*v - min) as usize] = format!("&&zeo_arm_{table_id}_{arm_idx}");
             }
         }
-        let idx_expr = match value.ty {
-            Type::Integer(int) if int.signed => {
-                if min == 0 {
-                    format!("(uint64_t)(int64_t){subject}")
-                } else {
-                    let min_lit = int.literal(&min.to_string());
-                    format!("(uint64_t)(int64_t){subject} - (uint64_t)(int64_t)({min_lit})")
-                }
-            }
-            Type::Integer(_) => {
-                if min == 0 {
-                    format!("(uint64_t){subject}")
-                } else {
-                    format!("(uint64_t){subject} - (uint64_t)({min}ULL)")
-                }
-            }
-            _ => {
-                if min == 0 {
-                    format!("(uint64_t){subject}.tag")
-                } else {
-                    format!("(uint64_t){subject}.tag - (uint64_t)({min}ULL)")
-                }
-            }
-        };
+        let idx_expr = jump_table_index_expr(value.ty, &subject, min);
         let has_default = case_values.iter().any(|v| v.is_none());
         self.line("#if defined(__GNUC__) || defined(__clang__)");
         self.line(&format!(
-            "__extension__ static void *zeo_jt_{table_id}[] = {{ {} }};",
+            "__extension__ static const void *const zeo_jt_{table_id}[] = {{ {} }};",
             entries.join(", ")
         ));
         self.line(&format!("uint64_t zeo_idx_{table_id} = {idx_expr};"));
@@ -470,7 +839,11 @@ impl Emitter<'_> {
         }
         if !has_default {
             self.line("#if defined(__GNUC__) || defined(__clang__)");
-            self.line(&format!("{default_label}:;"));
+            self.line(&format!("{default_label}: __builtin_unreachable();"));
+            self.line("#else");
+            self.line("#ifdef _MSC_VER");
+            self.line("default: __assume(0);");
+            self.line("#endif");
             self.line("#endif");
         }
         self.line("#if defined(__GNUC__) || defined(__clang__)");

@@ -33,4 +33,6 @@ struct Emitter<'a> {
     mapping: String,
     runtime_checks: bool,
     task_state: Option<tasks::State>,
+    threaded_dispatch: Vec<stmt::ThreadedDispatch>,
+    inner_loop_depth: usize,
 }

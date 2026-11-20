@@ -149,7 +149,7 @@ fn main() -> i32 {
     );
     let emitted = std::fs::read_to_string(&c_out).unwrap();
     assert!(
-        emitted.contains("static void *zeo_jt_") && emitted.contains("goto *zeo_jt_"),
+        emitted.contains("static const void *const zeo_jt_") && emitted.contains("goto *zeo_jt_"),
         "expected computed-goto dispatch table in emitted C:\n{emitted}"
     );
     assert!(
@@ -289,5 +289,149 @@ fn rejects_invalid_labeled_loops_and_dispatch_matches() {
             stderr.contains(diagnostic),
             "expected '{diagnostic}' in stderr:\n{stderr}"
         );
+    }
+}
+
+#[test]
+fn direct_threaded_dispatch_wide_tables_sparse_fallback_and_exhaustive_enum() {
+    let workspace = Workspace::new("zeo-programs");
+    let source = workspace.source(
+        r#"
+enum Op { Inc, Mul2, Done }
+
+fn run_threaded_vm(limit: i32) -> i32 {
+    const code: [i32; 5] = [1, 300, 512, 300, 0];
+    var pc: usize = 0;
+    var acc: i32 = 0;
+    var rounds: i32 = limit;
+    'vm: while true {
+        if rounds < 0 {
+            return -99;
+        }
+        const op = code[pc];
+        dispatch match op {
+            0 => {
+                if rounds > 1 {
+                    rounds = rounds - 1;
+                    pc = 0;
+                    continue 'vm;
+                }
+                break 'vm;
+            }
+            1 => {
+                var inner: i32 = 0;
+                while inner < 3 {
+                    inner = inner + 1;
+                    if inner == 3 {
+                        break;
+                    }
+                    acc = acc + 1;
+                }
+                pc = pc + 1;
+                continue 'vm;
+            }
+            300 => {
+                acc = acc + 2;
+                pc = pc + 1;
+            }
+            512 => {
+                acc = acc + 4;
+                pc = pc + 1;
+            }
+            _ => {
+                return -1;
+            }
+        }
+    }
+    return acc;
+}
+
+fn run_sparse(code: i32) -> i32 {
+    dispatch match code {
+        0 => { return 10; }
+        100000 => { return 32; }
+        _ => { return 0; }
+    }
+}
+
+fn run_exhaustive_enum(op: Op) -> i32 {
+    dispatch match op {
+        Op.Inc => { return 1; }
+        Op.Mul2 => { return 2; }
+        Op.Done => { return 3; }
+    }
+}
+
+fn main() -> i32 {
+    // Each round: op 1 (+2), op 300 (+2), op 512 (+4), op 300 (+2) = +10; 4 rounds => 40
+    const vm_res = run_threaded_vm(4);
+    if vm_res != 40 {
+        return 1;
+    }
+    const sparse = run_sparse(0) + run_sparse(100000) + run_sparse(7);
+    if sparse != 42 {
+        return 2;
+    }
+    if run_exhaustive_enum(Op.Inc) + run_exhaustive_enum(Op.Mul2) != 3 {
+        return 3;
+    }
+    return 42;
+}
+"#,
+    );
+
+    let c_out = workspace.0.join("threaded_dispatch.c");
+    let emit = common::zeo_bin()
+        .arg("emit-c")
+        .arg(&source)
+        .arg("-o")
+        .arg(&c_out)
+        .output()
+        .unwrap();
+    assert!(
+        emit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&emit.stderr)
+    );
+    let emitted = std::fs::read_to_string(&c_out).unwrap();
+    assert!(
+        emitted.contains("static const void *const zeo_jt_"),
+        "expected read-only direct-threaded table:\n{emitted}"
+    );
+    assert!(
+        emitted.matches("goto *zeo_jt_").count() >= 3,
+        "expected per-arm direct-threaded jumps in emitted C:\n{emitted}"
+    );
+    let (threaded_part, rest_part) = emitted
+        .split_once("zeo_entry_1:")
+        .expect("expected direct-threaded entry label in emitted C");
+    assert!(
+        !threaded_part.contains("zeo_match_end_"),
+        "unexpected match_end bounce in direct-threaded loop:\n{threaded_part}"
+    );
+    assert!(
+        rest_part.contains("__builtin_unreachable()") && rest_part.contains("__assume(0)"),
+        "expected unreachable default hints for exhaustive enum:\n{rest_part}"
+    );
+    assert!(
+        emitted.contains("case ((int32_t)(UINT64_C(100000))):"),
+        "expected switch fallback for sparse huge range:\n{emitted}"
+    );
+
+    for profile in ["debug", "iteration", "shipping"] {
+        let build = common::zeo_bin()
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(workspace.executable())
+            .args(["--profile", profile])
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "{profile}: {}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        assert_eq!(workspace.run_exe().code(), Some(42), "{profile}");
     }
 }
