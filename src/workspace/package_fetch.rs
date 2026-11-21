@@ -16,16 +16,23 @@ pub fn run(
 ) -> Result<(), String> {
     let github_repo = github_repo.unwrap_or(DEFAULT_GITHUB_REPO);
     validate_github_repo(github_repo)?;
-    let lock_exists = manifest
+    let lock_path = manifest
         .canonicalize()
         .map_err(|e| e.to_string())?
         .parent()
         .unwrap()
-        .join("package.lock")
-        .exists();
+        .join("package.lock");
+    let lock = packages::Lock::read(&lock_path)?;
     let mut seen = BTreeSet::new();
-    fetch_dependencies(manifest, cache, registry_url, github_repo, &mut seen)?;
-    packages::Graph::load(manifest, cache, true, lock_exists)?;
+    fetch_dependencies(
+        manifest,
+        cache,
+        registry_url,
+        github_repo,
+        lock.as_ref(),
+        &mut seen,
+    )?;
+    packages::Graph::load(manifest, cache, true, lock.is_some())?;
     Ok(())
 }
 
@@ -34,6 +41,7 @@ fn fetch_dependencies(
     cache: &Path,
     registry_url: Option<&str>,
     github_repo: &str,
+    lock: Option<&packages::Lock>,
     seen: &mut BTreeSet<PathBuf>,
 ) -> Result<(), String> {
     let manifest_path = manifest_path.canonicalize().map_err(|e| e.to_string())?;
@@ -50,7 +58,17 @@ fn fetch_dependencies(
             let name = dependency.package.as_deref().unwrap();
             let version = dependency.version.as_deref().unwrap();
             let destination = cache.join(registry).join(name).join(version);
-            if !destination.exists() {
+            let expected = lock
+                .map(|lock| lock.registry_hash(registry, name, version))
+                .transpose()?
+                .flatten();
+            if destination.exists() {
+                let cached = Manifest::load(&destination.join("package.toml"))?;
+                packages::validate_published(&cached, name, version)?;
+                if let Some(hash) = expected {
+                    packages::verify_payload(&destination, &cached, hash)?;
+                }
+            } else {
                 let url = archive_url(registry, name, version, registry_url, github_repo)?;
                 let archive = match download(&url) {
                     Err(ureq::Error::StatusCode(404))
@@ -61,11 +79,11 @@ fn fetch_dependencies(
                     Err(error) => return Err(format!("fetch {url}: {error}")),
                     Ok(archive) => archive,
                 };
-                install(&archive, &destination, name, version)?;
+                install(&archive, &destination, name, version, expected)?;
             }
             destination.join("package.toml")
         };
-        fetch_dependencies(&child, cache, registry_url, github_repo, seen)?;
+        fetch_dependencies(&child, cache, registry_url, github_repo, lock, seen)?;
     }
     Ok(())
 }
@@ -174,7 +192,13 @@ fn download_private(repo: &str, name: &str, version: &str) -> Result<Vec<u8>, St
     Ok(bytes)
 }
 
-fn install(archive: &[u8], destination: &Path, name: &str, version: &str) -> Result<(), String> {
+fn install(
+    archive: &[u8],
+    destination: &Path,
+    name: &str,
+    version: &str,
+    expected: Option<&str>,
+) -> Result<(), String> {
     let parent = destination
         .parent()
         .ok_or_else(|| format!("{}: missing parent directory", destination.display()))?;
@@ -238,9 +262,7 @@ fn install(archive: &[u8], destination: &Path, name: &str, version: &str) -> Res
         }
     }
     let manifest = Manifest::load(&staging.join("package.toml"))?;
-    if manifest.package.name != name || manifest.package.version != version {
-        return Err("package archive name/version differs from requested dependency".into());
-    }
+    packages::validate_published(&manifest, name, version)?;
     for path in &names {
         if path != Path::new("package.toml")
             && !path.starts_with(&manifest.package.source_root)
@@ -258,7 +280,22 @@ fn install(archive: &[u8], destination: &Path, name: &str, version: &str) -> Res
     if !source.is_dir() {
         return Err("package archive has no source-root directory".into());
     }
-    std::fs::rename(&staging, destination).map_err(|e| e.to_string())?;
+    if let Some(hash) = expected {
+        packages::verify_payload(&staging, &manifest, hash)?;
+    }
+    if let Err(error) = std::fs::rename(&staging, destination) {
+        if !destination.is_dir() {
+            return Err(error.to_string());
+        }
+        // A concurrent fetch can publish the same package while this one is staged.
+        let winner = Manifest::load(&destination.join("package.toml"))?;
+        packages::validate_published(&winner, name, version)?;
+        packages::verify_payload(
+            destination,
+            &winner,
+            &packages::payload_hash(&staging, &manifest)?,
+        )?;
+    }
     drop(cleanup);
     Ok(())
 }
@@ -313,12 +350,14 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = std::thread::spawn(move || {
-            for _ in 0..2 {
+            for request_index in 0..5 {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut request = [0; 1024];
                 let size = stream.read(&mut request).unwrap();
                 let request = String::from_utf8_lossy(&request[..size]);
-                let body = if request.contains("/zeo/core/0.1.0.tar.gz") {
+                let body = if request_index == 2 {
+                    archive("core", "0.1.0", "# different release contents")
+                } else if request.contains("/zeo/core/0.1.0.tar.gz") {
                     archive(
                         "core",
                         "0.1.0",
@@ -345,6 +384,12 @@ mod tests {
             None,
         )
         .unwrap();
+        let fresh_cache = directory.join("fresh-cache");
+        let url = format!("http://127.0.0.1:{port}");
+        let failure = run(&root, &fresh_cache, Some(&url), None).unwrap_err();
+        assert!(failure.contains("integrity verification"), "{failure}");
+        assert!(!fresh_cache.join("zeo/core/0.1.0").exists());
+        run(&root, &fresh_cache, Some(&url), None).unwrap();
         server.join().unwrap();
         assert!(directory.join("package.lock").exists());
         assert!(cache.join("zeo/data/0.1.0/src/lib.zeo").exists());
@@ -393,9 +438,36 @@ mod tests {
         ));
         let destination = directory.join("zeo/core/0.1.0");
         let cleanup = crate::Scratch(directory);
-        let archive = archive("wrong", "0.1.0", "");
-        assert!(install(&archive, &destination, "core", "0.1.0").is_err());
+        let wrong = archive("wrong", "0.1.0", "");
+        assert!(install(&wrong, &destination, "core", "0.1.0", None).is_err());
         assert!(!destination.exists());
+        let editable = archive(
+            "core",
+            "0.1.0",
+            "[dependencies]\nlocal = { path = 'local' }",
+        );
+        assert!(
+            install(&editable, &destination, "core", "0.1.0", None)
+                .unwrap_err()
+                .contains("editable paths")
+        );
+        assert!(!destination.exists());
+        install(
+            &archive("core", "0.1.0", ""),
+            &destination,
+            "core",
+            "0.1.0",
+            None,
+        )
+        .unwrap();
+        install(
+            &archive("core", "0.1.0", ""),
+            &destination,
+            "core",
+            "0.1.0",
+            None,
+        )
+        .unwrap();
         drop(cleanup);
     }
 }

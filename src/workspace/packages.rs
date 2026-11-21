@@ -31,7 +31,7 @@ pub struct CppSource {
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
-struct Lock {
+pub(super) struct Lock {
     lock_version: u32,
     root: String,
     packages: Vec<LockedPackage>,
@@ -49,6 +49,83 @@ struct LockedPackage {
     #[serde(skip_serializing_if = "Option::is_none")]
     content_hash: Option<String>,
     dependencies: BTreeMap<String, String>,
+}
+
+impl Lock {
+    pub(super) fn read(path: &Path) -> Result<Option<Self>, String> {
+        let text = match std::fs::read_to_string(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            result => result.map_err(|error| format!("{}: {error}", path.display()))?,
+        };
+        let lock: Self =
+            toml::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+        if lock.lock_version != 1 {
+            return Err(format!("{}: unsupported lock-version", path.display()));
+        }
+        Ok(Some(lock))
+    }
+
+    pub(super) fn registry_hash(
+        &self,
+        registry: &str,
+        name: &str,
+        version: &str,
+    ) -> Result<Option<&str>, String> {
+        let id = identity::published_package(name, registry, version);
+        self.packages
+            .iter()
+            .find(|package| package.id == id)
+            .map(|package| {
+                package
+                    .content_hash
+                    .as_deref()
+                    .ok_or_else(|| format!("missing locked content hash for {name} {version}"))
+            })
+            .transpose()
+    }
+}
+
+pub(super) fn validate_published(
+    manifest: &Manifest,
+    name: &str,
+    version: &str,
+) -> Result<(), String> {
+    if manifest.package.name != name || manifest.package.version != version {
+        return Err("published package name/version does not match the requested source".into());
+    }
+    if manifest
+        .dependencies
+        .values()
+        .any(|dependency| dependency.path.is_some())
+    {
+        return Err(format!(
+            "published package '{name}' cannot depend on editable paths"
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn verify_payload(
+    directory: &Path,
+    manifest: &Manifest,
+    expected: &str,
+) -> Result<(), String> {
+    if payload_hash(directory, manifest)? != expected {
+        return Err(format!(
+            "locked package {} {} failed content integrity verification",
+            manifest.package.name, manifest.package.version
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn payload_hash(directory: &Path, manifest: &Manifest) -> Result<String, String> {
+    let root = directory
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    Ok(identity::package_integrity(&content_payload(
+        &root, manifest,
+    )?))
 }
 
 struct Resolver<'a> {
@@ -289,14 +366,8 @@ impl Graph {
             .ok_or_else(|| format!("{}: missing workspace directory", manifest.display()))?
             .to_owned();
         let lock_path = workspace.join("package.lock");
-        let saved = if (!update || require_lock) && lock_path.exists() {
-            let text = std::fs::read_to_string(&lock_path).map_err(|e| e.to_string())?;
-            let saved: Lock =
-                toml::from_str(&text).map_err(|e| format!("{}: {e}", lock_path.display()))?;
-            if saved.lock_version != 1 {
-                return Err(format!("{}: unsupported lock-version", lock_path.display()));
-            }
-            Some(saved)
+        let saved = if !update || require_lock {
+            Lock::read(&lock_path)?
         } else {
             None
         };
@@ -410,12 +481,7 @@ impl Resolver<'_> {
             None
         };
         let (source, path, content_hash) = if let Some((registry, name, version)) = published {
-            if manifest.package.name != name || manifest.package.version != version {
-                return Err(format!(
-                    "{}: published package name/version does not match the requested source",
-                    manifest_path.display()
-                ));
-            }
+            validate_published(&manifest, name, version)?;
             (
                 format!("registry:{registry}"),
                 None,
@@ -436,12 +502,6 @@ impl Resolver<'_> {
         let mut dependencies = BTreeMap::new();
         for (alias, dependency) in &manifest.dependencies {
             let child = if let Some(path) = &dependency.path {
-                if published.is_some() {
-                    return Err(format!(
-                        "published package '{}' cannot depend on editable paths",
-                        manifest.package.name
-                    ));
-                }
                 self.package(&directory.join(path).join("package.toml"), None)?
             } else {
                 let registry = dependency.registry.as_deref().unwrap();
