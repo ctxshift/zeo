@@ -187,6 +187,24 @@ reentrancy, and the lifetime of the containing executable/shared library. C must
 not call into an unloaded image. C++ exceptions must be translated before
 crossing into Zeo; Zeo panic terminates without unwinding through C.
 
+### Retained callbacks
+
+A binding can encode a native retention interval in a non-copy resource.
+The [retained-callback fixture](../tests/fixtures/retained_callback/src/request/api.zeo)
+returns a `Pending<'a>` containing an opaque request handle and the
+`SliceMut<'a>` loaned to C. The native request has a stable heap address.
+Both callback turns receive that address, so moving the Zeo ticket does
+not move the native context. An empty buffer or failed registration returns
+`None` without retaining storage.
+
+`cancel(&mut pending)` requests cancellation. `finish(move pending)` drives
+the fixture's event loop through the close callback, releases the native
+context, and ends the borrow. The compiler rejects releasing the buffer
+while a ticket still needs it, including after cancellation or the first
+completion callback. The native contract guarantees serialization on one
+thread, eventual close, and no access after close. A binding for a real
+event loop must establish those guarantees with that library's API.
+
 ## ABI evidence
 
 `tests/interop.rs` compiles Zeo-generated C and an independently written C

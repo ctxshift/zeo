@@ -410,3 +410,73 @@ uint16_t c_apply_cb(uint16_t (*cb)(uint16_t), uint16_t p) { return cb(p); }
         );
     }
 }
+
+#[test]
+fn retains_callback_storage_until_close() {
+    let work = Workspace::new("zeo-retained-callback");
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/retained_callback");
+    for relative in [
+        "package.toml",
+        "src/app/main.zeo",
+        "src/request/api.zeo",
+        "src/native/queue.c",
+    ] {
+        let path = work.0.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::copy(fixture.join(relative), path).unwrap();
+    }
+    let manifest = work.0.join("package.toml");
+    let executable = work
+        .0
+        .join(format!("request{}", std::env::consts::EXE_SUFFIX));
+    success(
+        &common::zeo_bin()
+            .arg("build")
+            .arg(&manifest)
+            .arg("-o")
+            .arg(&executable)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(Command::new(executable).status().unwrap().code(), Some(0));
+
+    for before_release in [
+        "",
+        "request.cancel(&mut active);",
+        "_ = request.turn(&mut active);",
+    ] {
+        let bad = format!(
+            r"
+use std;
+use request;
+fn main() -> i32 {{
+    var backing: [u8; 1] = [0];
+    var alloc = std.mem.fixed(&mut backing);
+    var buffer = std.mem.allocate_or_panic(&mut alloc, 1, 0);
+    match request.start(std.mem.slice_mut(&mut buffer)) {{
+        Option.None => {{ std.mem.release(move buffer); }}
+        Option.Some(pending) => {{
+            var active = move pending;
+            {before_release}
+            std.mem.release(move buffer);
+            request.finish(move active);
+        }}
+    }}
+    std.mem.end(move alloc);
+    return 0;
+}}"
+        );
+        common::write_source(work.0.join("src/app/main.zeo"), bad).unwrap();
+        let result = common::zeo_bin()
+            .arg("check")
+            .arg(&manifest)
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && error.contains("borrow"),
+            "{before_release}: {error}"
+        );
+    }
+}

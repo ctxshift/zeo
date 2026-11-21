@@ -1,0 +1,54 @@
+use std;
+
+pub resource struct Pending<'a> {
+    context: RawPointer,
+    bytes: SliceMut<'a>,
+}
+
+extern C fn queue_start(bytes: RawPointer, complete: Callback<RawPointer, i32, void>, closed: Callback<RawPointer, void>) -> RawPointer;
+extern C fn queue_bytes(context: RawPointer) -> RawPointer;
+extern C fn queue_cancel(context: RawPointer) -> void;
+extern C fn queue_turn(context: RawPointer) -> bool;
+extern C fn queue_destroy(context: RawPointer) -> void;
+
+// C retains exactly one writable byte through the close callback on this thread.
+export C fn request_complete(context: RawPointer, cancelled: i32) -> void {
+    unsafe {
+        const bytes = queue_bytes(context);
+        if cancelled == 0 { std.mem.raw_write(bytes, 0, 40); }
+        else { std.mem.raw_write(bytes, 0, 5); }
+    }
+}
+
+export C fn request_closed(context: RawPointer) -> void {
+    unsafe {
+        const bytes = queue_bytes(context);
+        std.mem.raw_write(bytes, 0, std.mem.raw_read(bytes, 0) + 2);
+    }
+}
+
+pub fn start<'a>(bytes: SliceMut<'a>) -> Option<Pending<'a>> {
+    if std.mem.len(bytes) == 0 { return Option.None; }
+    unsafe {
+        const ctx = queue_start(std.mem.raw_slice_mut(&bytes),
+            std.ffi.callback(request_complete), std.ffi.callback(request_closed));
+        if std.mem.raw_addr(ctx) == 0 { return Option.None; }
+        return Option.Some(Pending::<'a> { context: ctx, bytes: move bytes });
+    }
+}
+
+pub fn cancel(request: &mut Pending) -> void {
+    unsafe { queue_cancel((*request).context); }
+}
+
+pub fn turn(request: &mut Pending) -> bool {
+    unsafe { return queue_turn((*request).context); }
+}
+
+pub fn finish(request: Pending) -> void {
+    unsafe {
+        while !queue_turn(request.context) {}
+        queue_destroy(request.context);
+        std.ownership.assume_released(move request);
+    }
+}

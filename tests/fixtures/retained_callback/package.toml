@@ -1,0 +1,11 @@
+manifest-version = 1
+native-sources = ["src/native/queue.c"]
+
+[package]
+name = "retained-callback"
+version = "0.1.0"
+source-root = "src"
+
+[targets.app]
+kind = "executable"
+root-module = "app"
