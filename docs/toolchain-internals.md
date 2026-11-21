@@ -140,3 +140,68 @@ opaque frame from thread creation through join. Publishing completion, waiting
 for the native thread and closing its handle remain in the same primitive as
 the platform call. Higher-level cancellation and cleanup still use the checked
 task frame and the existing worker lifetime rules.
+
+## Experimental direct Wasm backend
+
+Build the byte-scan fixture from the repository root with a Zeo executable on
+your path. This produces a core WebAssembly module using Zeo alone.
+
+```sh
+zeo build tests/fixtures/direct_wasm_scan.zeo -o build/scan.wasm --platform wasm32-freestanding --kind shared-library --backend direct-wasm
+node -e "const fs=require('node:fs'); const m=new WebAssembly.Module(fs.readFileSync('build/scan.wasm')); console.log(new WebAssembly.Instance(m).exports.search(0,6,3))"
+```
+
+The command prints `4`, the first offset of the byte `b`. The C backend remains
+the default. Both paths use the same parser, semantic checks and target settings.
+The direct emitter starts from exported functions in the checked program, follows
+direct calls, and writes a module with the Rust `wasm-encoder` library. A fresh
+module is emitted on each build. The usual frontend cache can still be reused.
+
+The spike supports 32-bit integer imports and exports, calls, byte literals,
+immutable slices, explicit subslicing, byte indexing, local variables, conditionals,
+while loops, wrapping 32-bit addition, and construction and matching of
+`Option<usize>`. This is a subset of these language features. Unsupported
+reachable operations fail the build before output publication. The experiment
+targets pure Zeo freestanding Wasm32 shared libraries. The C path handles
+native linking, Wasm64, WASI components and programs using the full runtime.
+
+Internally, a slice packs its address and length into a private 64-bit value.
+An optional index uses the low word for the payload and the high word for the
+tag. Exported functions expose scalar values, and imported functions use the
+`env` module. Both backends export linear memory. The SDK linker also exports
+`__stack_pointer`; the direct emitter uses Wasm locals for these fixtures.
+Explicit subslice checks apply to every profile. Indexed byte loads also check
+the slice length when runtime checks are enabled.
+
+The integration tests validate and instantiate real modules using the Wasmi
+interpreter. They exercise the direct builder with an empty tool search path and
+a missing SDK directory, then check the C reference when its SDK is available.
+The scan covers every subslice of a six-byte input, including empty slices, a
+zero byte, a high-bit byte, and a missing key.
+
+### Spike measurements
+
+Run the comparison with the pinned SDK installed for the C reference.
+
+```sh
+mise run bench -- --direct-wasm --output build/direct-wasm-report --notes "Describe host load"
+```
+
+On Windows x64, five fresh-cache shipping builds per fixture gave the medians
+below. Both backends used the same release Zeo executable with runtime checks
+enabled. Each Node process instantiated its module, warmed it for one million
+calls, then timed one million calls and checked the result. Build time includes
+compiler process startup. Runtime includes the JavaScript-to-Wasm call and,
+for the scalar fixture, the return call to the host.
+
+| Fixture | Backend | Clean build | Module bytes | Time per call |
+| --- | --- | ---: | ---: | ---: |
+| Scalar host import | C via WASI SDK | 306.44 ms | 376 | 6.82 ns |
+| Scalar host import | Direct | 40.69 ms | 80 | 6.52 ns |
+| Borrowed byte scan | C via WASI SDK | 310.97 ms | 476 | 4.80 ns |
+| Borrowed byte scan | Direct | 39.50 ms | 320 | 5.48 ns |
+
+The two tiny fixtures establish SDK-independent compilation and execution.
+They measure primarily fixed build costs. A broader backend decision would
+need a representative multi-module program with realistic memory traffic
+and independently checked arithmetic behavior.

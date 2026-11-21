@@ -169,6 +169,9 @@ match.
 The small fixture is infrastructure validation. It does not establish the
 aggregate corpus performance targets in [the benchmark plan](../docs/benchmark-plan.md).
 
+For the experimental freestanding Wasm32 emitter and the default C backend,
+see the [direct Wasm comparison and measured fixtures](../docs/toolchain-internals.md#spike-measurements).
+
 ## Runtime byte benchmarks
 
 Run `mise run toolchain -- python benchmarks/runtime_map.py PATH_TO_ZEO` to

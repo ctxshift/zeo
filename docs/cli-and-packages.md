@@ -58,6 +58,10 @@ callers must check the compiler's exit status before running it. Neither command
 can overwrite its source file. CLI and compilation failures return status `1` and
 diagnostics on stderr; source diagnostics use `path:line:column: error: message`.
 
+The default build backend emits C. To try the experimental core Wasm emitter on
+a freestanding Wasm32 shared-library target, pass `--backend direct-wasm`.
+See the [supported subset and runnable example](toolchain-internals.md#experimental-direct-wasm-backend).
+
 ## Command overview
 
 | Command | Purpose | Default profile |

@@ -29,6 +29,10 @@ def input_context(args):
 
 def main():
     args = sys.argv[1:]
+    if "--direct-wasm" in args:
+        args.remove("--direct-wasm")
+        runner = benchmark_history.ROOT / "benchmarks/direct_wasm.py"
+        return subprocess.run([sys.executable, str(runner), *args]).returncode
     if "--cpp-interop" in args:
         args.remove("--cpp-interop")
         runner = benchmark_history.ROOT / "benchmarks/cpp_interop.py"
