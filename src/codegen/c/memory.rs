@@ -146,6 +146,7 @@ impl Emitter<'_> {
                 ));
                 String::new()
             }
+            Op::AsciiPrefixLen => self.temporary(ty, &format!("zeo_ascii_prefix_len({first})")),
             Op::SlicesEqual => {
                 self.temporary(ty, &format!("zeo_slices_equal({first}, {})", values[1]))
             }

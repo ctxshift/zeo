@@ -172,7 +172,18 @@ fn validates_utf8_boundaries_even_without_runtime_checks() {
         (&[0x41, 0xc2, 0x42], false),
     ];
     let mut source = String::from("fn main() -> i32 {");
-    for (bytes, valid) in cases {
+    let mut runs = Vec::new();
+    for offset in [7, 8, 15, 16, 31, 32, 63] {
+        for tail in [&b"\xc3\xa9end"[..], &b"\xc3"[..], &b"\x80"[..]] {
+            let mut bytes = vec![b'a'; offset];
+            bytes.extend_from_slice(tail);
+            runs.push(bytes);
+        }
+    }
+    for (bytes, valid) in cases.iter().copied().chain(
+        runs.iter()
+            .map(|bytes| (bytes.as_slice(), std::str::from_utf8(bytes).is_ok())),
+    ) {
         let _ = write!(
             source,
             "{{ const bytes: [u8; {}] = {:?}; match std.text.validate(&bytes) {{ Result.Ok(value) => {{ if {} {{ return 1; }} if std.text.len(value) != {} {{ return 2; }} }} Result.Err(error) => {{ if {} {{ return 3; }} match error {{ TextError.InvalidUtf8 => {{}} _ => {{ return 4; }} }} }} }} }}",

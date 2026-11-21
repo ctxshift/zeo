@@ -139,4 +139,5 @@ pub enum Operation {
     RawToCallback,
     SizeOf(crate::check::Type),
     AlignOf(crate::check::Type),
+    AsciiPrefixLen,
 }

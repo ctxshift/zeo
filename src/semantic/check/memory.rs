@@ -218,7 +218,7 @@ impl Checker<'_> {
             | "raw_slice_mut" | "raw_from_addr" | "raw_addr" | "raw_ptr_addr" | "raw_ptr_null"
             | "raw_ptr_is_null" | "raw_ptr_read" | "raw_ptr_to_raw" | "assume_init"
             | "alloc_exec" | "exec_ptr" | "exec_slice_mut" | "protect_exec" | "free_exec"
-            | "size_of" | "align_of" => 1,
+            | "size_of" | "align_of" | "ascii_prefix_len" => 1,
             "heap" => 0,
             _ => return Err(Diagnostic::new(token.offset, "unknown memory operation")),
         };
@@ -398,6 +398,16 @@ impl Checker<'_> {
                 values.push(destination);
                 values.push(source);
                 (Op::Copy, Type::Void)
+            }
+            "ascii_prefix_len" => {
+                let value = self.expression(&arguments[0])?;
+                let slice = self.types.memory(Kind::Slice);
+                self.require(value.ty, slice, arguments[0].span())?;
+                values.push(value);
+                (
+                    Op::AsciiPrefixLen,
+                    index_type(self.project.settings.pointer_bits),
+                )
             }
             "slices_equal" => {
                 let a = self.expression(&arguments[0])?;
