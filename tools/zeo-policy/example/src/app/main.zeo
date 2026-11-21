@@ -1,0 +1,21 @@
+extern C fn asset_probe(mode: i32) -> i32;
+
+export C fn read_asset() -> i32 {
+    unsafe { return asset_probe(0); }
+}
+
+export C fn request_write() -> i32 {
+    unsafe { return asset_probe(1); }
+}
+
+export C fn read_parent() -> i32 {
+    unsafe { return asset_probe(2); }
+}
+
+export C fn read_link() -> i32 {
+    unsafe { return asset_probe(3); }
+}
+
+export C fn truncate_asset() -> i32 {
+    unsafe { return asset_probe(4); }
+}

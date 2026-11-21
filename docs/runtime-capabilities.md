@@ -91,6 +91,10 @@ Use the results to choose call granularity within the required isolation model.
 
 ## First demonstration
 
+The [read-only assets prototype](../tools/zeo-policy/README.md) implements
+directory preflight and execution for a single linked Zeo/C guest. The
+listener and separate decoder described below are later steps.
+
 Build one guest containing Zeo and C calls to the same host interfaces. Run
 the identical artifact on Windows and Linux (including WSL2) under two policies.
 With no grants, reads and outbound connections from either language must fail.
