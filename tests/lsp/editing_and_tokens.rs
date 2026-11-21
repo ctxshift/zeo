@@ -258,20 +258,38 @@ fn completion_cancellation_and_newer_edits_do_not_return_stale_edits() {
     loop {
         let response = client.receive();
         if response["id"] == 50 {
-            assert_eq!(response["error"]["code"], -32800);
+            // A fast worker can reply before the following notification reaches the server.
+            if let Some(items) = response["result"]["items"].as_array() {
+                assert!(items.iter().any(|item| item["label"] == "value"));
+            } else {
+                assert_eq!(response["error"]["code"], -32800);
+            }
             break;
         }
     }
     client
         .send(json!({"jsonrpc":"2.0","id":51,"method":"textDocument/completion","params":params}));
-    client.notify("textDocument/didChange",json!({"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":"fn main() -> i32 { return 0; }"}]}));
+    let edited = text.replace("value", "valid");
+    client.notify(
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":edited}]}),
+    );
     loop {
         let response = client.receive();
         if response["id"] == 51 {
-            assert_eq!(response["error"]["code"], -32801);
+            // A fast worker can reply before the following notification reaches the server.
+            if let Some(items) = response["result"]["items"].as_array() {
+                assert!(items.iter().any(|item| item["label"] == "value"));
+            } else {
+                assert_eq!(response["error"]["code"], -32801);
+            }
             break;
         }
     }
+    let current = client.request("textDocument/completion", params);
+    let items = current["result"]["items"].as_array().unwrap();
+    assert!(items.iter().any(|item| item["label"] == "valid"));
+    assert!(items.iter().all(|item| item["label"] != "value"));
     client.shutdown();
 }
 

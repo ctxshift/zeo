@@ -60,7 +60,7 @@ pub fn run() -> Result<(), Error> {
     let mut revision = 0_u64;
     let mut analyzed_revision = 0_u64;
     let mut analyses = Vec::new();
-    let mut pending = None;
+    let mut pending: Option<Instant> = None;
     let mut published = BTreeMap::<String, Value>::new();
     let mut shutdown = false;
     let mut clean_exit = false;
@@ -80,6 +80,9 @@ pub fn run() -> Result<(), Error> {
     let mut query_id = None;
     let mut query_pending: Option<(u64, Request)> = None;
     loop {
+        let timer = pending
+            .filter(|_| !shutdown && worker.is_none())
+            .map_or_else(crossbeam_channel::never, crossbeam_channel::at);
         crossbeam_channel::select! {
             recv(connection.receiver) -> message => {
                 let Ok(message) = message else { break; };
@@ -90,27 +93,27 @@ pub fn run() -> Result<(), Error> {
                             if let Some((_,previous))=query_pending.replace((revision,request)) {
                                 connection.sender.send(Response::new_err(previous.id,-32800,"superseded completion request".into()).into())?;
                             }
-                            continue;
-                        }
-                        let response = if request.method == "shutdown" && !shutdown {
-                            shutdown = true;
-                            cancellation.store(true, Ordering::Relaxed);
-                            query_cancel.store(true,Ordering::Relaxed);
-                            Response::new_ok(request.id, Value::Null)
-                        } else if !shutdown {
-                            if analyzed_revision == revision {
-                                match workspace.feature(&analyses,&request.method,&request.params) {
-                                    Ok(value) => Response::new_ok(request.id,value),
-                                    Err((code,message)) => Response::new_err(request.id,code,message.into()),
+                        } else {
+                            let response = if request.method == "shutdown" && !shutdown {
+                                shutdown = true;
+                                cancellation.store(true, Ordering::Relaxed);
+                                query_cancel.store(true,Ordering::Relaxed);
+                                Response::new_ok(request.id, Value::Null)
+                            } else if !shutdown {
+                                if analyzed_revision == revision {
+                                    match workspace.feature(&analyses,&request.method,&request.params) {
+                                        Ok(value) => Response::new_ok(request.id,value),
+                                        Err((code,message)) => Response::new_err(request.id,code,message.into()),
+                                    }
+                                } else {
+                                    Response::new_err(request.id,-32801,"analysis is pending for the current document version".into())
                                 }
                             } else {
-                                Response::new_err(request.id,-32801,"analysis is pending for the current document version".into())
-                            }
-                        } else {
-                            Response::new_err(request.id, if shutdown { -32600 } else { -32601 },
-                                if shutdown { "server has shut down" } else { "method not supported" }.into())
-                        };
-                        connection.sender.send(response.into())?;
+                                Response::new_err(request.id, if shutdown { -32600 } else { -32601 },
+                                    if shutdown { "server has shut down" } else { "method not supported" }.into())
+                            };
+                            connection.sender.send(response.into())?;
+                        }
                     }
                     Message::Notification(notification) => {
                         if notification.method == "exit" { clean_exit = shutdown; break; }
@@ -177,7 +180,7 @@ pub fn run() -> Result<(), Error> {
                 else {match result {Ok(value)=>Response::new_ok(id,value),Err((code,message))=>Response::new_err(id,code,message.into())}};
                 connection.sender.send(response.into())?;
             }
-            default(Duration::from_millis(10)) => {}
+            recv(timer) -> _ => {}
         }
         if !shutdown
             && query_worker.is_none()
