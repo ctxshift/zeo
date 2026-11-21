@@ -7,11 +7,11 @@
     "stdout": "",
     "stderr": "",
     "command": [
-      "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+      "<repo>\\target\\release\\zeo.exe",
       "emit-c",
-      "C:\\Users\\ozone\\source\\chalk\\build\\services-permission-fixture",
+      "<repo>\\build\\services-permission-fixture",
       "-o",
-      "C:\\Users\\ozone\\source\\chalk\\build\\services-storage-final\\c"
+      "<repo>\\build\\services-storage-final\\c"
     ]
   },
   "probes": [
@@ -26,9 +26,9 @@
         "/O2",
         "/Gy",
         "/Gw",
-        "C:\\Users\\ozone\\source\\chalk\\build\\services-storage-final\\probe1.c",
-        "/FoC:\\Users\\ozone\\source\\chalk\\build\\services-storage-final\\probe1.obj",
-        "/FeC:\\Users\\ozone\\source\\chalk\\build\\services-storage-final\\probe1.exe",
+        "<repo>\\build\\services-storage-final\\probe1.c",
+        "/Fo<repo>\\build\\services-storage-final\\probe1.obj",
+        "/Fe<repo>\\build\\services-storage-final\\probe1.exe",
         "/link",
         "/OPT:REF"
       ],
@@ -79,9 +79,9 @@
         "/O2",
         "/Gy",
         "/Gw",
-        "C:\\Users\\ozone\\source\\chalk\\build\\services-storage-final\\probe2.c",
-        "/FoC:\\Users\\ozone\\source\\chalk\\build\\services-storage-final\\probe2.obj",
-        "/FeC:\\Users\\ozone\\source\\chalk\\build\\services-storage-final\\probe2.exe",
+        "<repo>\\build\\services-storage-final\\probe2.c",
+        "/Fo<repo>\\build\\services-storage-final\\probe2.obj",
+        "/Fe<repo>\\build\\services-storage-final\\probe2.exe",
         "/link",
         "/OPT:REF"
       ],

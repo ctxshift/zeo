@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import report_paths
 import os
 from pathlib import Path
 import platform
@@ -210,7 +211,7 @@ def main():
                                 args.samples, args.timeout, args.cases, args.variant,
                                 args.timings == "on", prime_compiler)
     report["summary"] = summarize(report["records"])
-    (args.output / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    (args.output / "report.json").write_text(report_paths.dumps(report), encoding="utf-8")
     return int(any("failure" in record for record in report["records"]))
 
 

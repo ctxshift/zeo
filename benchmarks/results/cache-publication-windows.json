@@ -7,7 +7,7 @@
       "platform": "Windows-11-10.0.26200-SP0",
       "machine": "AMD64",
       "logical_cpus": 16,
-      "compiler": "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+      "compiler": "<repo>\\target\\release\\zeo.exe",
       "compiler_sha256": "3a68a1bb14a3302973dffd8c76c983b3a39af5b5c2c3b8d3035d3c5657f13df7",
       "notes": "Follow-up compiler uses response files, per-root reflection budgets, unchanged observation reuse and built-in MSVC /MP (max8). Original frozen inputs/settings/targets unchanged; only compiler hash refreshed in manifest copy. Editor open, tests finished, no concurrent compiler or benchmark run; Balanced power plan.",
       "cc": "cl",
@@ -15,8 +15,8 @@
         "CL": null,
         "_CL_": null,
         "CFLAGS": null,
-        "INCLUDE": "C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\include;C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Auxiliary\\VS\\include;C:\\Program Files (x86)\\Windows Kits\\10\\include\\10.0.26100.0\\ucrt;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\um;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\shared;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\winrt;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\cppwinrt;C:\\Program Files (x86)\\Windows Kits\\NETFXSDK\\4.8\\include\\um",
-        "LIB": "C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\lib\\x64;C:\\Program Files (x86)\\Windows Kits\\NETFXSDK\\4.8\\lib\\um\\x64;C:\\Program Files (x86)\\Windows Kits\\10\\lib\\10.0.26100.0\\ucrt\\x64;C:\\Program Files (x86)\\Windows Kits\\10\\\\lib\\10.0.26100.0\\\\um\\x64"
+        "INCLUDE": "<program-files-x86>\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\include;<program-files-x86>\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Auxiliary\\VS\\include;<program-files-x86>\\Windows Kits\\10\\include\\10.0.26100.0\\ucrt;<program-files-x86>\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\um;<program-files-x86>\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\shared;<program-files-x86>\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\winrt;<program-files-x86>\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\cppwinrt;<program-files-x86>\\Windows Kits\\NETFXSDK\\4.8\\include\\um",
+        "LIB": "<program-files-x86>\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\lib\\x64;<program-files-x86>\\Windows Kits\\NETFXSDK\\4.8\\lib\\um\\x64;<program-files-x86>\\Windows Kits\\10\\lib\\10.0.26100.0\\ucrt\\x64;<program-files-x86>\\Windows Kits\\10\\\\lib\\10.0.26100.0\\\\um\\x64"
       },
       "host": {
         "exit": 0,
@@ -32,7 +32,7 @@
         "launch_seconds": 0.004194199998892145,
         "origin_to_launch_seconds": null,
         "stdout": "",
-        "stderr": "Microsoft (R) C/C++ Optimizing Compiler Version 19.44.35222 for x64\r\nCopyright (C) Microsoft Corporation.  All rights reserved.\r\n\r\nCompiler Passes:\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\cl.exe:        Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c1.dll:        Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c1xx.dll:      Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c2.dll:        Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c1xx.dll:      Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\link.exe:      Version 14.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\mspdb140.dll:  Version 14.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\1033\\clui.dll: Version 19.44.35222.0\r\n\r\ncl : Command line error D8003 : missing source filename\r\n"
+        "stderr": "Microsoft (R) C/C++ Optimizing Compiler Version 19.44.35222 for x64\r\nCopyright (C) Microsoft Corporation.  All rights reserved.\r\n\r\nCompiler Passes:\r\n <program-files-x86>\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\cl.exe:        Version 19.44.35222.0\r\n <program-files-x86>\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c1.dll:        Version 19.44.35222.0\r\n <program-files-x86>\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c1xx.dll:      Version 19.44.35222.0\r\n <program-files-x86>\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c2.dll:        Version 19.44.35222.0\r\n <program-files-x86>\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c1xx.dll:      Version 19.44.35222.0\r\n <program-files-x86>\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\link.exe:      Version 14.44.35222.0\r\n <program-files-x86>\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\mspdb140.dll:  Version 14.44.35222.0\r\n <program-files-x86>\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\1033\\clui.dll: Version 19.44.35222.0\r\n\r\ncl : Command line error D8003 : missing source filename\r\n"
       }
     },
     "debug_cold": {
@@ -54,9 +54,9 @@
                 "/O2",
                 "/fp:strict",
                 "/c",
-                "/IC:\\Users\\ozone\\source\\chalk\\benchmarks",
-                "C:\\Users\\ozone\\source\\chalk\\benchmarks\\native.c",
-                "/FoC:\\Users\\ozone\\source\\chalk\\build\\acceptance-native-batch\\parser\\debug\\native0.obj"
+                "/I<repo>\\benchmarks",
+                "<repo>\\benchmarks\\native.c",
+                "/Fo<repo>\\build\\acceptance-native-batch\\parser\\debug\\native0.obj"
               ],
               "source_sha256": "b5bab13a0814b5dcc4141f948b1df59870f38ebf35bc52b7b785149332a07e01"
             },
@@ -74,9 +74,9 @@
                 "/O2",
                 "/fp:strict",
                 "/c",
-                "/IC:\\Users\\ozone\\source\\chalk\\benchmarks",
-                "C:\\Users\\ozone\\source\\chalk\\benchmarks\\manual.c",
-                "/FoC:\\Users\\ozone\\source\\chalk\\build\\acceptance-native-batch\\parser\\debug\\native1.obj"
+                "/I<repo>\\benchmarks",
+                "<repo>\\benchmarks\\manual.c",
+                "/Fo<repo>\\build\\acceptance-native-batch\\parser\\debug\\native1.obj"
               ],
               "source_sha256": "4c2e2c83b128824a06c86de8522e64719fa7a217161b86df12aaab7d0312890f"
             }
@@ -90,13 +90,13 @@
           "stdout": "",
           "stderr": "{\"counts\":{\"c_units\":257,\"compiled_objects\":257,\"comptime_steps\":0,\"fingerprint_paths\":11876,\"links\":1,\"reflection_steps\":0,\"schemas_evaluated\":0,\"source_files\":257,\"specialization_units\":0},\"kind\":\"zeo.timings.v1\",\"phases_seconds\":{\"check\":2.2639892,\"comptime\":0.0039517,\"emit_c\":0.0504585,\"fingerprint_collect\":0.17869970000000002,\"fingerprint_hash\":0.4284742,\"generics\":0.003509,\"load\":0.6037854,\"native_compile\":1.4334551,\"native_link\":0.2247741,\"reflection\":0.0042459,\"toolchain_identity\":0.6109332},\"success\":true,\"total_seconds\":13.991664}",
           "command": [
-            "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+            "<repo>\\target\\release\\zeo.exe",
             "build",
-            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-native-batch\\parser\\debug\\source",
+            "<repo>\\build\\acceptance-native-batch\\parser\\debug\\source",
             "-o",
-            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-native-batch\\parser\\debug\\app.exe",
+            "<repo>\\build\\acceptance-native-batch\\parser\\debug\\app.exe",
             "--cache-dir",
-            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-native-batch\\parser\\debug\\cache",
+            "<repo>\\build\\acceptance-native-batch\\parser\\debug\\cache",
             "--profile",
             "debug",
             "--runtime-checks",
@@ -104,9 +104,9 @@
             "--explain",
             "--timings",
             "--link-input",
-            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-native-batch\\parser\\debug\\native0.obj",
+            "<repo>\\build\\acceptance-native-batch\\parser\\debug\\native0.obj",
             "--link-input",
-            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-native-batch\\parser\\debug\\native1.obj"
+            "<repo>\\build\\acceptance-native-batch\\parser\\debug\\native1.obj"
           ],
           "timings": {
             "counts": {
@@ -172,9 +172,9 @@
                 "/O2",
                 "/fp:strict",
                 "/c",
-                "/IC:\\Users\\ozone\\source\\chalk\\benchmarks",
-                "C:\\Users\\ozone\\source\\chalk\\benchmarks\\native.c",
-                "/FoC:\\Users\\ozone\\source\\chalk\\build\\acceptance-native-batch\\containers\\debug\\native0.obj"
+                "/I<repo>\\benchmarks",
+                "<repo>\\benchmarks\\native.c",
+                "/Fo<repo>\\build\\acceptance-native-batch\\containers\\debug\\native0.obj"
               ],
               "source_sha256": "b5bab13a0814b5dcc4141f948b1df59870f38ebf35bc52b7b785149332a07e01"
             },
@@ -192,9 +192,9 @@
                 "/O2",
                 "/fp:strict",
                 "/c",
-                "/IC:\\Users\\ozone\\source\\chalk\\benchmarks",
-                "C:\\Users\\ozone\\source\\chalk\\benchmarks\\manual.c",
-                "/FoC:\\Users\\ozone\\source\\chalk\\build\\acceptance-native-batch\\containers\\debug\\native1.obj"
+                "/I<repo>\\benchmarks",
+                "<repo>\\benchmarks\\manual.c",
+                "/Fo<repo>\\build\\acceptance-native-batch\\containers\\debug\\native1.obj"
               ],
               "source_sha256": "4c2e2c83b128824a06c86de8522e64719fa7a217161b86df12aaab7d0312890f"
             },
@@ -212,9 +212,9 @@
                 "/O2",
                 "/fp:strict",
                 "/c",
-                "/IC:\\Users\\ozone\\source\\chalk\\benchmarks",
-                "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-native-batch\\containers\\debug\\source\\baseline.c",
-                "/FoC:\\Users\\ozone\\source\\chalk\\build\\acceptance-native-batch\\containers\\debug\\native2.obj"
+                "/I<repo>\\benchmarks",
+                "<repo>\\build\\acceptance-native-batch\\containers\\debug\\source\\baseline.c",
+                "/Fo<repo>\\build\\acceptance-native-batch\\containers\\debug\\native2.obj"
               ],
               "source_sha256": "5d6ce48decc853a6d05de194860127fa5e2e53a3e8771d80458703d80ba726a0"
             }
@@ -228,13 +228,13 @@
           "stdout": "",
           "stderr": "{\"counts\":{\"c_units\":2491,\"compiled_objects\":2491,\"comptime_steps\":0,\"fingerprint_paths\":11876,\"links\":1,\"reflection_steps\":52880,\"schemas_evaluated\":80,\"source_files\":241,\"specialization_units\":1520,\"specializations_created\":240},\"kind\":\"zeo.timings.v1\",\"phases_seconds\":{\"check\":4.5518934,\"comptime\":0.0177887,\"emit_c\":0.2527553,\"fingerprint_collect\":0.1806838,\"fingerprint_hash\":0.43299,\"generics\":1.1431396,\"load\":0.7952932,\"native_compile\":14.5824565,\"native_link\":0.7820924,\"reflection\":0.0450691,\"toolchain_identity\":0.6167506},\"success\":true,\"total_seconds\":97.9842555}",
           "command": [
-            "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+            "<repo>\\target\\release\\zeo.exe",
             "build",
-            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-native-batch\\containers\\debug\\source",
+            "<repo>\\build\\acceptance-native-batch\\containers\\debug\\source",
             "-o",
-            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-native-batch\\containers\\debug\\app.exe",
+            "<repo>\\build\\acceptance-native-batch\\containers\\debug\\app.exe",
             "--cache-dir",
-            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-native-batch\\containers\\debug\\cache",
+            "<repo>\\build\\acceptance-native-batch\\containers\\debug\\cache",
             "--profile",
             "debug",
             "--runtime-checks",
@@ -242,11 +242,11 @@
             "--explain",
             "--timings",
             "--link-input",
-            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-native-batch\\containers\\debug\\native0.obj",
+            "<repo>\\build\\acceptance-native-batch\\containers\\debug\\native0.obj",
             "--link-input",
-            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-native-batch\\containers\\debug\\native1.obj",
+            "<repo>\\build\\acceptance-native-batch\\containers\\debug\\native1.obj",
             "--link-input",
-            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-native-batch\\containers\\debug\\native2.obj"
+            "<repo>\\build\\acceptance-native-batch\\containers\\debug\\native2.obj"
           ],
           "timings": {
             "counts": {
@@ -309,7 +309,7 @@
       "platform": "Windows-11-10.0.26200-SP0",
       "machine": "AMD64",
       "logical_cpus": 16,
-      "compiler": "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+      "compiler": "<repo>\\target\\release\\zeo.exe",
       "compiler_sha256": "81ab04068a97597ba239e0c799989cf470dc33a04f82cbdf4a03d4bc8dc9d796",
       "notes": "Compiler after response files, per-root reflection, unchanged metadata reuse, MSVC /MP8 and atomic buffered cache publication. Original frozen corpus/harness/settings/targets unchanged; copied manifest changes compiler hash only. Tests finished; editor open; no competing compilation/test/benchmark process; Balanced power plan.",
       "cc": "cl",
@@ -317,8 +317,8 @@
         "CL": null,
         "_CL_": null,
         "CFLAGS": null,
-        "INCLUDE": "C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\include;C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Auxiliary\\VS\\include;C:\\Program Files (x86)\\Windows Kits\\10\\include\\10.0.26100.0\\ucrt;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\um;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\shared;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\winrt;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\cppwinrt;C:\\Program Files (x86)\\Windows Kits\\NETFXSDK\\4.8\\include\\um",
-        "LIB": "C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\lib\\x64;C:\\Program Files (x86)\\Windows Kits\\NETFXSDK\\4.8\\lib\\um\\x64;C:\\Program Files (x86)\\Windows Kits\\10\\lib\\10.0.26100.0\\ucrt\\x64;C:\\Program Files (x86)\\Windows Kits\\10\\\\lib\\10.0.26100.0\\\\um\\x64"
+        "INCLUDE": "<program-files-x86>\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\include;<program-files-x86>\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Auxiliary\\VS\\include;<program-files-x86>\\Windows Kits\\10\\include\\10.0.26100.0\\ucrt;<program-files-x86>\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\um;<program-files-x86>\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\shared;<program-files-x86>\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\winrt;<program-files-x86>\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\cppwinrt;<program-files-x86>\\Windows Kits\\NETFXSDK\\4.8\\include\\um",
+        "LIB": "<program-files-x86>\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\lib\\x64;<program-files-x86>\\Windows Kits\\NETFXSDK\\4.8\\lib\\um\\x64;<program-files-x86>\\Windows Kits\\10\\lib\\10.0.26100.0\\ucrt\\x64;<program-files-x86>\\Windows Kits\\10\\\\lib\\10.0.26100.0\\\\um\\x64"
       },
       "host": {
         "exit": 0,
@@ -334,7 +334,7 @@
         "launch_seconds": 0.004435400001966627,
         "origin_to_launch_seconds": null,
         "stdout": "",
-        "stderr": "Microsoft (R) C/C++ Optimizing Compiler Version 19.44.35222 for x64\r\nCopyright (C) Microsoft Corporation.  All rights reserved.\r\n\r\nCompiler Passes:\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\cl.exe:        Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c1.dll:        Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c1xx.dll:      Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c2.dll:        Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c1xx.dll:      Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\link.exe:      Version 14.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\mspdb140.dll:  Version 14.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\1033\\clui.dll: Version 19.44.35222.0\r\n\r\ncl : Command line error D8003 : missing source filename\r\n"
+        "stderr": "Microsoft (R) C/C++ Optimizing Compiler Version 19.44.35222 for x64\r\nCopyright (C) Microsoft Corporation.  All rights reserved.\r\n\r\nCompiler Passes:\r\n <program-files-x86>\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\cl.exe:        Version 19.44.35222.0\r\n <program-files-x86>\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c1.dll:        Version 19.44.35222.0\r\n <program-files-x86>\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c1xx.dll:      Version 19.44.35222.0\r\n <program-files-x86>\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c2.dll:        Version 19.44.35222.0\r\n <program-files-x86>\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c1xx.dll:      Version 19.44.35222.0\r\n <program-files-x86>\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\link.exe:      Version 14.44.35222.0\r\n <program-files-x86>\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\mspdb140.dll:  Version 14.44.35222.0\r\n <program-files-x86>\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\1033\\clui.dll: Version 19.44.35222.0\r\n\r\ncl : Command line error D8003 : missing source filename\r\n"
       }
     },
     "debug_cold": {
@@ -356,9 +356,9 @@
                 "/O2",
                 "/fp:strict",
                 "/c",
-                "/IC:\\Users\\ozone\\source\\chalk\\benchmarks",
-                "C:\\Users\\ozone\\source\\chalk\\benchmarks\\native.c",
-                "/FoC:\\Users\\ozone\\source\\chalk\\build\\acceptance-cache-publication\\parser\\debug\\native0.obj"
+                "/I<repo>\\benchmarks",
+                "<repo>\\benchmarks\\native.c",
+                "/Fo<repo>\\build\\acceptance-cache-publication\\parser\\debug\\native0.obj"
               ],
               "source_sha256": "b5bab13a0814b5dcc4141f948b1df59870f38ebf35bc52b7b785149332a07e01"
             },
@@ -376,9 +376,9 @@
                 "/O2",
                 "/fp:strict",
                 "/c",
-                "/IC:\\Users\\ozone\\source\\chalk\\benchmarks",
-                "C:\\Users\\ozone\\source\\chalk\\benchmarks\\manual.c",
-                "/FoC:\\Users\\ozone\\source\\chalk\\build\\acceptance-cache-publication\\parser\\debug\\native1.obj"
+                "/I<repo>\\benchmarks",
+                "<repo>\\benchmarks\\manual.c",
+                "/Fo<repo>\\build\\acceptance-cache-publication\\parser\\debug\\native1.obj"
               ],
               "source_sha256": "4c2e2c83b128824a06c86de8522e64719fa7a217161b86df12aaab7d0312890f"
             }
@@ -392,13 +392,13 @@
           "stdout": "",
           "stderr": "{\"counts\":{\"c_units\":257,\"compiled_objects\":257,\"comptime_steps\":0,\"fingerprint_paths\":11876,\"links\":1,\"reflection_steps\":0,\"schemas_evaluated\":0,\"source_files\":257,\"specialization_units\":0},\"kind\":\"zeo.timings.v1\",\"phases_seconds\":{\"cache_publish\":1.2512713999999998,\"check\":0.3726027,\"comptime\":0.0035533,\"emit_c\":0.0480902,\"fingerprint_collect\":0.17844929999999998,\"fingerprint_hash\":0.44499449999999996,\"generics\":0.0041383,\"load\":1.1380521,\"native_compile\":1.5704327,\"native_link\":0.208113,\"reflection\":0.003715,\"toolchain_identity\":0.6273749},\"success\":true,\"total_seconds\":6.4123918}",
           "command": [
-            "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+            "<repo>\\target\\release\\zeo.exe",
             "build",
-            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-cache-publication\\parser\\debug\\source",
+            "<repo>\\build\\acceptance-cache-publication\\parser\\debug\\source",
             "-o",
-            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-cache-publication\\parser\\debug\\app.exe",
+            "<repo>\\build\\acceptance-cache-publication\\parser\\debug\\app.exe",
             "--cache-dir",
-            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-cache-publication\\parser\\debug\\cache",
+            "<repo>\\build\\acceptance-cache-publication\\parser\\debug\\cache",
             "--profile",
             "debug",
             "--runtime-checks",
@@ -406,9 +406,9 @@
             "--explain",
             "--timings",
             "--link-input",
-            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-cache-publication\\parser\\debug\\native0.obj",
+            "<repo>\\build\\acceptance-cache-publication\\parser\\debug\\native0.obj",
             "--link-input",
-            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-cache-publication\\parser\\debug\\native1.obj"
+            "<repo>\\build\\acceptance-cache-publication\\parser\\debug\\native1.obj"
           ],
           "timings": {
             "counts": {
@@ -475,9 +475,9 @@
                 "/O2",
                 "/fp:strict",
                 "/c",
-                "/IC:\\Users\\ozone\\source\\chalk\\benchmarks",
-                "C:\\Users\\ozone\\source\\chalk\\benchmarks\\native.c",
-                "/FoC:\\Users\\ozone\\source\\chalk\\build\\acceptance-cache-publication\\containers\\debug\\native0.obj"
+                "/I<repo>\\benchmarks",
+                "<repo>\\benchmarks\\native.c",
+                "/Fo<repo>\\build\\acceptance-cache-publication\\containers\\debug\\native0.obj"
               ],
               "source_sha256": "b5bab13a0814b5dcc4141f948b1df59870f38ebf35bc52b7b785149332a07e01"
             },
@@ -495,9 +495,9 @@
                 "/O2",
                 "/fp:strict",
                 "/c",
-                "/IC:\\Users\\ozone\\source\\chalk\\benchmarks",
-                "C:\\Users\\ozone\\source\\chalk\\benchmarks\\manual.c",
-                "/FoC:\\Users\\ozone\\source\\chalk\\build\\acceptance-cache-publication\\containers\\debug\\native1.obj"
+                "/I<repo>\\benchmarks",
+                "<repo>\\benchmarks\\manual.c",
+                "/Fo<repo>\\build\\acceptance-cache-publication\\containers\\debug\\native1.obj"
               ],
               "source_sha256": "4c2e2c83b128824a06c86de8522e64719fa7a217161b86df12aaab7d0312890f"
             },
@@ -515,9 +515,9 @@
                 "/O2",
                 "/fp:strict",
                 "/c",
-                "/IC:\\Users\\ozone\\source\\chalk\\benchmarks",
-                "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-cache-publication\\containers\\debug\\source\\baseline.c",
-                "/FoC:\\Users\\ozone\\source\\chalk\\build\\acceptance-cache-publication\\containers\\debug\\native2.obj"
+                "/I<repo>\\benchmarks",
+                "<repo>\\build\\acceptance-cache-publication\\containers\\debug\\source\\baseline.c",
+                "/Fo<repo>\\build\\acceptance-cache-publication\\containers\\debug\\native2.obj"
               ],
               "source_sha256": "5d6ce48decc853a6d05de194860127fa5e2e53a3e8771d80458703d80ba726a0"
             }
@@ -531,13 +531,13 @@
           "stdout": "",
           "stderr": "{\"counts\":{\"c_units\":2491,\"compiled_objects\":2491,\"comptime_steps\":0,\"fingerprint_paths\":11876,\"links\":1,\"reflection_steps\":52880,\"schemas_evaluated\":80,\"source_files\":241,\"specialization_units\":1520,\"specializations_created\":240},\"kind\":\"zeo.timings.v1\",\"phases_seconds\":{\"cache_publish\":14.214346599999974,\"check\":2.8121103,\"comptime\":0.0175548,\"emit_c\":0.2465002,\"fingerprint_collect\":0.19053710000000001,\"fingerprint_hash\":0.4454203,\"generics\":1.1766574,\"load\":0.7931518,\"native_compile\":12.911221,\"native_link\":0.8188984,\"reflection\":0.0460864,\"toolchain_identity\":0.6392932},\"success\":true,\"total_seconds\":45.854449}",
           "command": [
-            "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+            "<repo>\\target\\release\\zeo.exe",
             "build",
-            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-cache-publication\\containers\\debug\\source",
+            "<repo>\\build\\acceptance-cache-publication\\containers\\debug\\source",
             "-o",
-            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-cache-publication\\containers\\debug\\app.exe",
+            "<repo>\\build\\acceptance-cache-publication\\containers\\debug\\app.exe",
             "--cache-dir",
-            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-cache-publication\\containers\\debug\\cache",
+            "<repo>\\build\\acceptance-cache-publication\\containers\\debug\\cache",
             "--profile",
             "debug",
             "--runtime-checks",
@@ -545,11 +545,11 @@
             "--explain",
             "--timings",
             "--link-input",
-            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-cache-publication\\containers\\debug\\native0.obj",
+            "<repo>\\build\\acceptance-cache-publication\\containers\\debug\\native0.obj",
             "--link-input",
-            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-cache-publication\\containers\\debug\\native1.obj",
+            "<repo>\\build\\acceptance-cache-publication\\containers\\debug\\native1.obj",
             "--link-input",
-            "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-cache-publication\\containers\\debug\\native2.obj"
+            "<repo>\\build\\acceptance-cache-publication\\containers\\debug\\native2.obj"
           ],
           "timings": {
             "counts": {

@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import report_paths
 import os
 from pathlib import Path
 import platform
@@ -680,7 +681,7 @@ def summarize(records):
 
 def atomic_write_json(path, value):
     temporary = path.with_name(f".{path.name}.tmp")
-    data = json.dumps(value, indent=2) + "\n"
+    data = report_paths.dumps(value) + "\n"
     with temporary.open("w", encoding="utf-8", newline="\n") as handle:
         handle.write(data)
         handle.flush()

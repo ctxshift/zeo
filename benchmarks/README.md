@@ -181,3 +181,5 @@ aggregate corpus performance targets in [the benchmark plan](../docs/benchmark-p
   alternating runtime pairs, and frozen private-edit results.
 - [Frozen corpus evaluation](acceptance.md): source hashes, fixed weights,
   statistical treatment, acceptance criteria and reproducible results.
+
+Saved reports use `<repo>` for the checkout and `<home>` for the user profile. Windows tool paths can begin with `<program-files>` or `<program-files-x86>`. Substitute local directories when replaying a recorded command.

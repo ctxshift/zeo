@@ -4,6 +4,7 @@ import argparse
 from datetime import datetime, timezone
 import hashlib
 import json
+import report_paths
 import os
 from pathlib import Path
 import statistics
@@ -73,7 +74,7 @@ def main() -> None:
     report["ratio"] = (report["median_seconds"]["iteration"] /
                        report["median_seconds"]["shipping"])
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(report, indent=2) + "\n")
+    args.output.write_text(report_paths.dumps(report) + "\n")
     print(spec["name"], report["median_seconds"], "ratio", round(report["ratio"], 4))
 
 

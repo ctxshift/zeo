@@ -9,9 +9,13 @@ import math
 import os
 from pathlib import Path
 import statistics
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "benchmarks"))
+import report_paths
+
 DEFAULT_HISTORY = ROOT / "benchmarks/history.jsonl"
 
 
@@ -218,6 +222,11 @@ def publish(path, data):
 def record(report_path, history=DEFAULT_HISTORY, label=None, compiler_revision=None, checkout_revision=None, partial=False, context=None):
     data = report_path.read_bytes()
     report = json.loads(data)
+    portable_report = report_paths.portable(report)
+    if portable_report != report:
+        data = (json.dumps(portable_report, indent=2) + "\n").encode()
+        report = portable_report
+    context = report_paths.portable(context)
     report_hash = hashlib.sha256(data).hexdigest()
     rows = observations(report, context)
     if "frozen" in report and not partial:
@@ -244,7 +253,7 @@ def record(report_path, history=DEFAULT_HISTORY, label=None, compiler_revision=N
                  "compiler_revision": compiler_revision, "checkout_revision": checkout_revision,
                  "notes": environment.get("notes"), "input_context": context, "observations": rows}
         previous = history.read_bytes() if history.exists() else b""
-        appended = (json.dumps(entry, separators=(",", ":"), ensure_ascii=False) + "\n").encode()
+        appended = (json.dumps(report_paths.portable(entry), separators=(",", ":"), ensure_ascii=False) + "\n").encode()
         # Logical append, atomically published: an interrupted write cannot truncate old evidence.
         publish(history, previous + appended)
     return True

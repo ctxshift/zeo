@@ -4,6 +4,7 @@ import argparse
 import ctypes
 import hashlib
 import json
+import report_paths
 import os
 from pathlib import Path
 import platform
@@ -187,7 +188,7 @@ def main():
     report["medians"] = {
         key: statistics.median(values) for key in report["definitions"]
         if (values := [s[key] for s in report["samples"] if s.get(key) is not None])}
-    data = json.dumps(report, indent=2) + "\n"
+    data = report_paths.dumps(report) + "\n"
     args.output.mkdir(parents=True, exist_ok=True)
     destination = args.output / (report["timestamp"].replace(":", "-") + "-" + digest(data.encode())[:12] + ".json")
     with destination.open("x", encoding="utf-8", newline="\n") as output:

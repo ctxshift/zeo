@@ -1,16 +1,16 @@
 {
   "measured_utc": "2026-09-25T14:38:26.725845+00:00",
   "notes": "Windows x64 MSVC; frozen services corpus, final REF-only linker, alternating binaries, editor idle",
-  "fixture": "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-corpus\\services",
+  "fixture": "<repo>\\build\\acceptance-corpus\\services",
   "source_tree_sha256": "bf777152685d19861c3774c5250d11f550cfa8f1419bb6ba0e70eefe49f6a191",
   "source_files": 201,
   "binaries": {
     "iteration": {
-      "path": "C:\\Users\\ozone\\source\\chalk\\build\\zeo104-services-final\\iteration\\app.exe",
+      "path": "<repo>\\build\\zeo104-services-final\\iteration\\app.exe",
       "sha256": "af8091e7ea02825f7d3dbfe636fd16235ed5f9a201ede2cbe8ed6b532bd15037"
     },
     "shipping": {
-      "path": "C:\\Users\\ozone\\source\\chalk\\build\\zeo104-services-final\\shipping\\app.exe",
+      "path": "<repo>\\build\\zeo104-services-final\\shipping\\app.exe",
       "sha256": "42e3077eb3beec4ba35f6d261ddca442dc7dc43fd7a3e003a5d7ccd26cea20fe"
     }
   },

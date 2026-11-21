@@ -4,6 +4,7 @@ import argparse
 import ctypes
 import hashlib
 import json
+import report_paths
 import os
 from pathlib import Path
 import platform
@@ -178,7 +179,7 @@ def main():
                   if phase != "diagnostic" or variant == "generated"}
         for variant in ("generated", "handwritten")
     }
-    (args.output / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    (args.output / "report.json").write_text(report_paths.dumps(report), encoding="utf-8")
     print(json.dumps(report["medians"], indent=2))
 
 

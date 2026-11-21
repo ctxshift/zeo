@@ -4,6 +4,7 @@ import argparse
 import ctypes
 from ctypes import wintypes
 import json
+import report_paths
 import os
 from pathlib import Path
 import platform
@@ -212,7 +213,7 @@ def main() -> int:
             report["summary"][profile] = summary
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         report["failure"] = str(error)
-    (output / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    (output / "report.json").write_text(report_paths.dumps(report), encoding="utf-8")
     return int("failure" in report)
 
 

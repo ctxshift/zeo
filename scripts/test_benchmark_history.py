@@ -22,6 +22,21 @@ def report(seconds=1.0):
 
 
 class HistoryTests(unittest.TestCase):
+    def test_imported_report_uses_portable_paths_before_hashing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            log = root / "history.jsonl"
+            raw = report()
+            raw["environment"]["compiler"] = str(Path.home() / "tools" / "zeo")
+            source = root / "report.json"
+            source.write_text(json.dumps(raw))
+            history.record(source, history=log)
+            entry = json.loads(log.read_text())
+            archived = (root / entry["report"]).read_bytes()
+            self.assertEqual(history.hashlib.sha256(archived).hexdigest(), entry["report_sha256"])
+            self.assertTrue(json.loads(archived)["environment"]["compiler"].startswith("<home>"))
+            self.assertEqual(json.loads(source.read_bytes()), raw)
+
     def assert_unverified_archive_keeps_evidence(self, root, archive_contents=None):
         log = root / "history.jsonl"
         archived = root / "reports" / "archived.json"

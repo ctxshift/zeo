@@ -2,7 +2,7 @@
   "schema": 1,
   "host": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.35",
   "machine": "x86_64",
-  "compiler": "/mnt/c/Users/ozone/source/chalk/target/release/zeo",
+  "compiler": "<repo>/target/release/zeo",
   "compiler_sha256": "c3a03f75744a10af509c348e14b4bc1c6ba0c9c509bcf5760cfb573210cfc0b6",
   "notes": "Idle desktop; Windows benchmark completed; WSL on NTFS-mounted workspace; plugged in",
   "calls": 100000000,
@@ -21,7 +21,7 @@
       },
       "cold": {
         "command": [
-          "/mnt/c/Users/ozone/source/chalk/target/release/zeo",
+          "<repo>/target/release/zeo",
           "build",
           "build/cpp-interop-wsl-final/generated-0/package.toml",
           "-o",
@@ -95,7 +95,7 @@
       },
       "warm": {
         "command": [
-          "/mnt/c/Users/ozone/source/chalk/target/release/zeo",
+          "<repo>/target/release/zeo",
           "build",
           "build/cpp-interop-wsl-final/generated-0/package.toml",
           "-o",
@@ -177,7 +177,7 @@
       },
       "edit": {
         "command": [
-          "/mnt/c/Users/ozone/source/chalk/target/release/zeo",
+          "<repo>/target/release/zeo",
           "build",
           "build/cpp-interop-wsl-final/generated-0/package.toml",
           "-o",
@@ -312,7 +312,7 @@
       },
       "diagnostic": {
         "command": [
-          "/mnt/c/Users/ozone/source/chalk/target/release/zeo",
+          "<repo>/target/release/zeo",
           "check",
           "build/cpp-interop-wsl-final/generated-0/package.toml",
           "--timings"
@@ -341,7 +341,7 @@
       },
       "cold": {
         "command": [
-          "/mnt/c/Users/ozone/source/chalk/target/release/zeo",
+          "<repo>/target/release/zeo",
           "build",
           "build/cpp-interop-wsl-final/handwritten-0/package.toml",
           "-o",
@@ -413,7 +413,7 @@
       },
       "warm": {
         "command": [
-          "/mnt/c/Users/ozone/source/chalk/target/release/zeo",
+          "<repo>/target/release/zeo",
           "build",
           "build/cpp-interop-wsl-final/handwritten-0/package.toml",
           "-o",
@@ -476,7 +476,7 @@
       },
       "edit": {
         "command": [
-          "/mnt/c/Users/ozone/source/chalk/target/release/zeo",
+          "<repo>/target/release/zeo",
           "build",
           "build/cpp-interop-wsl-final/handwritten-0/package.toml",
           "-o",
@@ -615,7 +615,7 @@
       },
       "cold": {
         "command": [
-          "/mnt/c/Users/ozone/source/chalk/target/release/zeo",
+          "<repo>/target/release/zeo",
           "build",
           "build/cpp-interop-wsl-final/handwritten-1/package.toml",
           "-o",
@@ -687,7 +687,7 @@
       },
       "warm": {
         "command": [
-          "/mnt/c/Users/ozone/source/chalk/target/release/zeo",
+          "<repo>/target/release/zeo",
           "build",
           "build/cpp-interop-wsl-final/handwritten-1/package.toml",
           "-o",
@@ -750,7 +750,7 @@
       },
       "edit": {
         "command": [
-          "/mnt/c/Users/ozone/source/chalk/target/release/zeo",
+          "<repo>/target/release/zeo",
           "build",
           "build/cpp-interop-wsl-final/handwritten-1/package.toml",
           "-o",
@@ -889,7 +889,7 @@
       },
       "cold": {
         "command": [
-          "/mnt/c/Users/ozone/source/chalk/target/release/zeo",
+          "<repo>/target/release/zeo",
           "build",
           "build/cpp-interop-wsl-final/generated-1/package.toml",
           "-o",
@@ -963,7 +963,7 @@
       },
       "warm": {
         "command": [
-          "/mnt/c/Users/ozone/source/chalk/target/release/zeo",
+          "<repo>/target/release/zeo",
           "build",
           "build/cpp-interop-wsl-final/generated-1/package.toml",
           "-o",
@@ -1045,7 +1045,7 @@
       },
       "edit": {
         "command": [
-          "/mnt/c/Users/ozone/source/chalk/target/release/zeo",
+          "<repo>/target/release/zeo",
           "build",
           "build/cpp-interop-wsl-final/generated-1/package.toml",
           "-o",
@@ -1180,7 +1180,7 @@
       },
       "diagnostic": {
         "command": [
-          "/mnt/c/Users/ozone/source/chalk/target/release/zeo",
+          "<repo>/target/release/zeo",
           "check",
           "build/cpp-interop-wsl-final/generated-1/package.toml",
           "--timings"
@@ -1209,7 +1209,7 @@
       },
       "cold": {
         "command": [
-          "/mnt/c/Users/ozone/source/chalk/target/release/zeo",
+          "<repo>/target/release/zeo",
           "build",
           "build/cpp-interop-wsl-final/generated-2/package.toml",
           "-o",
@@ -1283,7 +1283,7 @@
       },
       "warm": {
         "command": [
-          "/mnt/c/Users/ozone/source/chalk/target/release/zeo",
+          "<repo>/target/release/zeo",
           "build",
           "build/cpp-interop-wsl-final/generated-2/package.toml",
           "-o",
@@ -1365,7 +1365,7 @@
       },
       "edit": {
         "command": [
-          "/mnt/c/Users/ozone/source/chalk/target/release/zeo",
+          "<repo>/target/release/zeo",
           "build",
           "build/cpp-interop-wsl-final/generated-2/package.toml",
           "-o",
@@ -1500,7 +1500,7 @@
       },
       "diagnostic": {
         "command": [
-          "/mnt/c/Users/ozone/source/chalk/target/release/zeo",
+          "<repo>/target/release/zeo",
           "check",
           "build/cpp-interop-wsl-final/generated-2/package.toml",
           "--timings"
@@ -1529,7 +1529,7 @@
       },
       "cold": {
         "command": [
-          "/mnt/c/Users/ozone/source/chalk/target/release/zeo",
+          "<repo>/target/release/zeo",
           "build",
           "build/cpp-interop-wsl-final/handwritten-2/package.toml",
           "-o",
@@ -1601,7 +1601,7 @@
       },
       "warm": {
         "command": [
-          "/mnt/c/Users/ozone/source/chalk/target/release/zeo",
+          "<repo>/target/release/zeo",
           "build",
           "build/cpp-interop-wsl-final/handwritten-2/package.toml",
           "-o",
@@ -1664,7 +1664,7 @@
       },
       "edit": {
         "command": [
-          "/mnt/c/Users/ozone/source/chalk/target/release/zeo",
+          "<repo>/target/release/zeo",
           "build",
           "build/cpp-interop-wsl-final/handwritten-2/package.toml",
           "-o",

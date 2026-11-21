@@ -1,6 +1,6 @@
 """Measure caller-owned task layouts with the selected native C compiler."""
 import argparse
-import json
+import report_paths
 import os
 from pathlib import Path
 import re
@@ -68,5 +68,5 @@ if __name__ == "__main__":
     cli.add_argument("--output", type=Path, required=True)
     args = cli.parse_args()
     report = measure(args.compiler.resolve(), args.fixture.resolve(), args.output.resolve())
-    (args.output / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    (args.output / "report.json").write_text(report_paths.dumps(report), encoding="utf-8")
     raise SystemExit(int("failure" in report))

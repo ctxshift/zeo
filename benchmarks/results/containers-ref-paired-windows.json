@@ -1,16 +1,16 @@
 {
   "measured_utc": "2026-09-25T14:44:50.888890+00:00",
   "notes": "Windows x64 MSVC; frozen serializer variant, final REF-only linker, alternating binaries, editor idle",
-  "fixture": "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-corpus\\containers",
+  "fixture": "<repo>\\build\\acceptance-corpus\\containers",
   "source_tree_sha256": "ed04f5fbc5da9ed7880f1f7ba2cf9a36607760101ef131b766ae685a120d66ca",
   "source_files": 241,
   "binaries": {
     "iteration": {
-      "path": "C:\\Users\\ozone\\source\\chalk\\build\\zeo104-containers-final\\iteration\\app.exe",
+      "path": "<repo>\\build\\zeo104-containers-final\\iteration\\app.exe",
       "sha256": "4e792ef27545959e1784b085de729e6e28bb5e1d5be8c708c39b1998f41dd38c"
     },
     "shipping": {
-      "path": "C:\\Users\\ozone\\source\\chalk\\build\\zeo104-containers-final\\shipping\\app.exe",
+      "path": "<repo>\\build\\zeo104-containers-final\\shipping\\app.exe",
       "sha256": "dda14d3a5e03131dcb37058aa67b19105b84a61892caa402e00c2c0e7f238d97"
     }
   },

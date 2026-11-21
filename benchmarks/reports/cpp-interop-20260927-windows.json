@@ -2,13 +2,13 @@
   "schema": 1,
   "host": "Windows-11-10.0.26200-SP0",
   "machine": "AMD64",
-  "compiler": "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+  "compiler": "<repo>\\target\\release\\zeo.exe",
   "compiler_sha256": "614d28b192513dc7864373fa56abe7ae9f6189fc2d4067238c4862995e0add8a",
   "notes": "Idle desktop; WSL benchmark not running; Windows workspace on NTFS; plugged in",
   "calls": 100000000,
   "method": "cold is an empty Zeo cache with warm OS cache; each build starts a new compiler process; runtime includes process launch; peak RSS sampled every 5 ms; variants alternate order",
   "cxx": "cl",
-  "libclang_path": "C:\\Program Files\\LLVM\\bin",
+  "libclang_path": "<program-files>\\LLVM\\bin",
   "records": [
     {
       "variant": "generated",
@@ -21,7 +21,7 @@
       },
       "cold": {
         "command": [
-          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "<repo>\\target\\release\\zeo.exe",
           "build",
           "build\\cpp-interop-win-final\\generated-0\\package.toml",
           "-o",
@@ -95,7 +95,7 @@
       },
       "warm": {
         "command": [
-          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "<repo>\\target\\release\\zeo.exe",
           "build",
           "build\\cpp-interop-win-final\\generated-0\\package.toml",
           "-o",
@@ -177,7 +177,7 @@
       },
       "edit": {
         "command": [
-          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "<repo>\\target\\release\\zeo.exe",
           "build",
           "build\\cpp-interop-win-final\\generated-0\\package.toml",
           "-o",
@@ -312,7 +312,7 @@
       },
       "diagnostic": {
         "command": [
-          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "<repo>\\target\\release\\zeo.exe",
           "check",
           "build\\cpp-interop-win-final\\generated-0\\package.toml",
           "--timings"
@@ -341,7 +341,7 @@
       },
       "cold": {
         "command": [
-          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "<repo>\\target\\release\\zeo.exe",
           "build",
           "build\\cpp-interop-win-final\\handwritten-0\\package.toml",
           "-o",
@@ -413,7 +413,7 @@
       },
       "warm": {
         "command": [
-          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "<repo>\\target\\release\\zeo.exe",
           "build",
           "build\\cpp-interop-win-final\\handwritten-0\\package.toml",
           "-o",
@@ -476,7 +476,7 @@
       },
       "edit": {
         "command": [
-          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "<repo>\\target\\release\\zeo.exe",
           "build",
           "build\\cpp-interop-win-final\\handwritten-0\\package.toml",
           "-o",
@@ -615,7 +615,7 @@
       },
       "cold": {
         "command": [
-          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "<repo>\\target\\release\\zeo.exe",
           "build",
           "build\\cpp-interop-win-final\\handwritten-1\\package.toml",
           "-o",
@@ -687,7 +687,7 @@
       },
       "warm": {
         "command": [
-          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "<repo>\\target\\release\\zeo.exe",
           "build",
           "build\\cpp-interop-win-final\\handwritten-1\\package.toml",
           "-o",
@@ -750,7 +750,7 @@
       },
       "edit": {
         "command": [
-          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "<repo>\\target\\release\\zeo.exe",
           "build",
           "build\\cpp-interop-win-final\\handwritten-1\\package.toml",
           "-o",
@@ -889,7 +889,7 @@
       },
       "cold": {
         "command": [
-          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "<repo>\\target\\release\\zeo.exe",
           "build",
           "build\\cpp-interop-win-final\\generated-1\\package.toml",
           "-o",
@@ -963,7 +963,7 @@
       },
       "warm": {
         "command": [
-          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "<repo>\\target\\release\\zeo.exe",
           "build",
           "build\\cpp-interop-win-final\\generated-1\\package.toml",
           "-o",
@@ -1045,7 +1045,7 @@
       },
       "edit": {
         "command": [
-          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "<repo>\\target\\release\\zeo.exe",
           "build",
           "build\\cpp-interop-win-final\\generated-1\\package.toml",
           "-o",
@@ -1180,7 +1180,7 @@
       },
       "diagnostic": {
         "command": [
-          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "<repo>\\target\\release\\zeo.exe",
           "check",
           "build\\cpp-interop-win-final\\generated-1\\package.toml",
           "--timings"
@@ -1209,7 +1209,7 @@
       },
       "cold": {
         "command": [
-          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "<repo>\\target\\release\\zeo.exe",
           "build",
           "build\\cpp-interop-win-final\\generated-2\\package.toml",
           "-o",
@@ -1283,7 +1283,7 @@
       },
       "warm": {
         "command": [
-          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "<repo>\\target\\release\\zeo.exe",
           "build",
           "build\\cpp-interop-win-final\\generated-2\\package.toml",
           "-o",
@@ -1365,7 +1365,7 @@
       },
       "edit": {
         "command": [
-          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "<repo>\\target\\release\\zeo.exe",
           "build",
           "build\\cpp-interop-win-final\\generated-2\\package.toml",
           "-o",
@@ -1500,7 +1500,7 @@
       },
       "diagnostic": {
         "command": [
-          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "<repo>\\target\\release\\zeo.exe",
           "check",
           "build\\cpp-interop-win-final\\generated-2\\package.toml",
           "--timings"
@@ -1529,7 +1529,7 @@
       },
       "cold": {
         "command": [
-          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "<repo>\\target\\release\\zeo.exe",
           "build",
           "build\\cpp-interop-win-final\\handwritten-2\\package.toml",
           "-o",
@@ -1601,7 +1601,7 @@
       },
       "warm": {
         "command": [
-          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "<repo>\\target\\release\\zeo.exe",
           "build",
           "build\\cpp-interop-win-final\\handwritten-2\\package.toml",
           "-o",
@@ -1664,7 +1664,7 @@
       },
       "edit": {
         "command": [
-          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "<repo>\\target\\release\\zeo.exe",
           "build",
           "build\\cpp-interop-win-final\\handwritten-2\\package.toml",
           "-o",

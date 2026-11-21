@@ -1,6 +1,7 @@
 """Build workloads and verify timed checksums against independent Python oracles."""
 import argparse
 import json
+import report_paths
 import os
 from pathlib import Path
 import statistics
@@ -151,7 +152,7 @@ def main():
     report = {"environment": run.environment(args.compiler.resolve(), args.notes)}
     report.update(measure(args.compiler.resolve(), args.fixture.resolve(), args.output.resolve(),
                           args.profiles, args.samples, args.rounds, args.seed, args.timeout, args.variants))
-    (args.output / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    (args.output / "report.json").write_text(report_paths.dumps(report), encoding="utf-8")
     return int(any("failure" in item for item in report["profiles"].values()))
 
 

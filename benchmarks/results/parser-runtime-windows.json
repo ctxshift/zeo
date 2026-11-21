@@ -3,7 +3,7 @@
     "platform": "Windows-11-10.0.26200-SP0",
     "machine": "AMD64",
     "logical_cpus": 16,
-    "compiler": "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+    "compiler": "<repo>\\target\\release\\zeo.exe",
     "compiler_sha256": "88865fdad6f41d305929c05b2024967df7e558b476d0e3ba1cbca77e5bbd8c70",
     "notes": "Interactive reference Windows workstation; no isolation. Five long samples per profile, profile order iteration then shipping.",
     "cc": "cl",
@@ -11,8 +11,8 @@
       "CL": null,
       "_CL_": null,
       "CFLAGS": null,
-      "INCLUDE": "C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\include;C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Auxiliary\\VS\\include;C:\\Program Files (x86)\\Windows Kits\\10\\include\\10.0.26100.0\\ucrt;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\um;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\shared;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\winrt;C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\cppwinrt;C:\\Program Files (x86)\\Windows Kits\\NETFXSDK\\4.8\\include\\um",
-      "LIB": "C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\lib\\x64;C:\\Program Files (x86)\\Windows Kits\\NETFXSDK\\4.8\\lib\\um\\x64;C:\\Program Files (x86)\\Windows Kits\\10\\lib\\10.0.26100.0\\ucrt\\x64;C:\\Program Files (x86)\\Windows Kits\\10\\\\lib\\10.0.26100.0\\\\um\\x64"
+      "INCLUDE": "<program-files-x86>\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\include;<program-files-x86>\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Auxiliary\\VS\\include;<program-files-x86>\\Windows Kits\\10\\include\\10.0.26100.0\\ucrt;<program-files-x86>\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\um;<program-files-x86>\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\shared;<program-files-x86>\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\winrt;<program-files-x86>\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\cppwinrt;<program-files-x86>\\Windows Kits\\NETFXSDK\\4.8\\include\\um",
+      "LIB": "<program-files-x86>\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\lib\\x64;<program-files-x86>\\Windows Kits\\NETFXSDK\\4.8\\lib\\um\\x64;<program-files-x86>\\Windows Kits\\10\\lib\\10.0.26100.0\\ucrt\\x64;<program-files-x86>\\Windows Kits\\10\\\\lib\\10.0.26100.0\\\\um\\x64"
     },
     "host": {
       "exit": 0,
@@ -28,7 +28,7 @@
       "launch_seconds": 0.008377100006327964,
       "origin_to_launch_seconds": null,
       "stdout": "",
-      "stderr": "Microsoft (R) C/C++ Optimizing Compiler Version 19.44.35222 for x64\r\nCopyright (C) Microsoft Corporation.  All rights reserved.\r\n\r\nCompiler Passes:\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\cl.exe:        Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c1.dll:        Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c1xx.dll:      Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c2.dll:        Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c1xx.dll:      Version 19.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\link.exe:      Version 14.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\mspdb140.dll:  Version 14.44.35222.0\r\n C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\1033\\clui.dll: Version 19.44.35222.0\r\n\r\ncl : Command line error D8003 : missing source filename\r\n"
+      "stderr": "Microsoft (R) C/C++ Optimizing Compiler Version 19.44.35222 for x64\r\nCopyright (C) Microsoft Corporation.  All rights reserved.\r\n\r\nCompiler Passes:\r\n <program-files-x86>\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\cl.exe:        Version 19.44.35222.0\r\n <program-files-x86>\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c1.dll:        Version 19.44.35222.0\r\n <program-files-x86>\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c1xx.dll:      Version 19.44.35222.0\r\n <program-files-x86>\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c2.dll:        Version 19.44.35222.0\r\n <program-files-x86>\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\c1xx.dll:      Version 19.44.35222.0\r\n <program-files-x86>\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\link.exe:      Version 14.44.35222.0\r\n <program-files-x86>\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\mspdb140.dll:  Version 14.44.35222.0\r\n <program-files-x86>\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\1033\\clui.dll: Version 19.44.35222.0\r\n\r\ncl : Command line error D8003 : missing source filename\r\n"
     }
   },
   "fixture": {
@@ -86,8 +86,8 @@
           "/O2",
           "/fp:strict",
           "/c",
-          "C:\\Users\\ozone\\source\\chalk\\benchmarks\\native.c",
-          "/FoC:\\Users\\ozone\\source\\chalk\\build\\parser-final-runtime\\iteration\\native.obj"
+          "<repo>\\benchmarks\\native.c",
+          "/Fo<repo>\\build\\parser-final-runtime\\iteration\\native.obj"
         ]
       },
       "build": {
@@ -98,13 +98,13 @@
         "stdout": "",
         "stderr": "check: artifact kind changed (first observation or missing record)\ncheck: compiler changed (first observation or missing record)\ncheck: entry module changed (first observation or missing record)\ncheck: source membership changed (first observation or missing record)\nsource /main.zeo: contents changed (first observation or missing record)\nsource /verify.zeo: contents changed (first observation or missing record)\nsource part0/run.zeo: contents changed (first observation or missing record)\nsource parser/parse.zeo: contents changed (first observation or missing record)\nsource part1/run.zeo: contents changed (first observation or missing record)\ncheck: checked; source/compiler fingerprint changed or checked artifact missing/invalid\nprofile: iteration; optimization=enabled, debug-info=true, cross-unit=explicit, lto=false, runtime-checks=on\nC /main.zeo: generated; checked output changed or artifact missing/invalid\nobject /main.zeo: compiler changed (first observation or missing record)\nobject /main.zeo: debug directory changed (first observation or missing record)\nobject /main.zeo: generated C changed (first observation or missing record)\nobject /main.zeo: profile changed (first observation or missing record)\nobject /main.zeo: toolchain changed (first observation or missing record)\nobject /main.zeo: compiled; C/toolchain inputs changed or object missing/invalid\nC /verify.zeo: generated; checked output changed or artifact missing/invalid\nobject /verify.zeo: compiler changed (first observation or missing record)\nobject /verify.zeo: debug directory changed (first observation or missing record)\nobject /verify.zeo: generated C changed (first observation or missing record)\nobject /verify.zeo: profile changed (first observation or missing record)\nobject /verify.zeo: toolchain changed (first observation or missing record)\nobject /verify.zeo: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/run.zeo: generated; checked output changed or artifact missing/invalid\nobject part0/run.zeo: compiler changed (first observation or missing record)\nobject part0/run.zeo: debug directory changed (first observation or missing record)\nobject part0/run.zeo: generated C changed (first observation or missing record)\nobject part0/run.zeo: profile changed (first observation or missing record)\nobject part0/run.zeo: toolchain changed (first observation or missing record)\nobject part0/run.zeo: compiled; C/toolchain inputs changed or object missing/invalid\nC parser/parse.zeo: generated; checked output changed or artifact missing/invalid\nobject parser/parse.zeo: compiler changed (first observation or missing record)\nobject parser/parse.zeo: debug directory changed (first observation or missing record)\nobject parser/parse.zeo: generated C changed (first observation or missing record)\nobject parser/parse.zeo: profile changed (first observation or missing record)\nobject parser/parse.zeo: toolchain changed (first observation or missing record)\nobject parser/parse.zeo: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/run.zeo: generated; checked output changed or artifact missing/invalid\nobject part1/run.zeo: compiler changed (first observation or missing record)\nobject part1/run.zeo: debug directory changed (first observation or missing record)\nobject part1/run.zeo: generated C changed (first observation or missing record)\nobject part1/run.zeo: profile changed (first observation or missing record)\nobject part1/run.zeo: toolchain changed (first observation or missing record)\nobject part1/run.zeo: compiled; C/toolchain inputs changed or object missing/invalid\nlink: artifact kind changed (first observation or missing record)\nlink: debug directory changed (first observation or missing record)\nlink: image name changed (first observation or missing record)\nlink: objects changed (first observation or missing record)\nlink: profile changed (first observation or missing record)\nlink: toolchain changed (first observation or missing record)\nlink: native inputs supplied; final-image reuse disabled until their transitive linker dependencies are validated\nlink: executable missing or failed integrity verification\nlink: PDB missing or failed integrity verification\nlink: linked; object/toolchain inputs changed or executable missing/invalid\n{\"counts\":{\"c_units\":5,\"compiled_objects\":5,\"comptime_steps\":0,\"links\":1,\"reflection_steps\":0,\"schemas_evaluated\":0,\"source_files\":5,\"specialization_units\":0},\"kind\":\"zeo.timings.v1\",\"phases_seconds\":{\"check\":0.0552047,\"comptime\":0.0000946,\"emit_c\":0.0012276,\"generics\":0.0001059,\"load\":0.0018523,\"native_compile\":0.6471922,\"native_link\":0.159955,\"reflection\":0.0002271,\"toolchain_identity\":5.2037316},\"success\":true,\"total_seconds\":6.4599719}\n",
         "command": [
-          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "<repo>\\target\\release\\zeo.exe",
           "build",
-          "C:\\Users\\ozone\\source\\chalk\\build\\parser-final-fixture",
+          "<repo>\\build\\parser-final-fixture",
           "-o",
-          "C:\\Users\\ozone\\source\\chalk\\build\\parser-final-runtime\\iteration\\app.exe",
+          "<repo>\\build\\parser-final-runtime\\iteration\\app.exe",
           "--cache-dir",
-          "C:\\Users\\ozone\\source\\chalk\\build\\parser-final-runtime\\iteration\\cache",
+          "<repo>\\build\\parser-final-runtime\\iteration\\cache",
           "--profile",
           "iteration",
           "--runtime-checks",
@@ -112,7 +112,7 @@
           "--explain",
           "--timings",
           "--link-input",
-          "C:\\Users\\ozone\\source\\chalk\\build\\parser-final-runtime\\iteration\\native.obj"
+          "<repo>\\build\\parser-final-runtime\\iteration\\native.obj"
         ],
         "timings": {
           "counts": {
@@ -227,8 +227,8 @@
           "/fp:strict",
           "/c",
           "/GL",
-          "C:\\Users\\ozone\\source\\chalk\\benchmarks\\native.c",
-          "/FoC:\\Users\\ozone\\source\\chalk\\build\\parser-final-runtime\\shipping\\native.obj"
+          "<repo>\\benchmarks\\native.c",
+          "/Fo<repo>\\build\\parser-final-runtime\\shipping\\native.obj"
         ]
       },
       "build": {
@@ -239,13 +239,13 @@
         "stdout": "",
         "stderr": "check: artifact kind changed (first observation or missing record)\ncheck: compiler changed (first observation or missing record)\ncheck: entry module changed (first observation or missing record)\ncheck: source membership changed (first observation or missing record)\nsource /main.zeo: contents changed (first observation or missing record)\nsource /verify.zeo: contents changed (first observation or missing record)\nsource part0/run.zeo: contents changed (first observation or missing record)\nsource parser/parse.zeo: contents changed (first observation or missing record)\nsource part1/run.zeo: contents changed (first observation or missing record)\ncheck: checked; source/compiler fingerprint changed or checked artifact missing/invalid\nprofile: shipping; optimization=enabled, debug-info=false, cross-unit=allowed, lto=true, runtime-checks=on\nC /main.zeo: generated; checked output changed or artifact missing/invalid\nobject /main.zeo: compiler changed (first observation or missing record)\nobject /main.zeo: debug directory changed (first observation or missing record)\nobject /main.zeo: generated C changed (first observation or missing record)\nobject /main.zeo: profile changed (first observation or missing record)\nobject /main.zeo: toolchain changed (first observation or missing record)\nobject /main.zeo: compiled; C/toolchain inputs changed or object missing/invalid\nC /verify.zeo: generated; checked output changed or artifact missing/invalid\nobject /verify.zeo: compiler changed (first observation or missing record)\nobject /verify.zeo: debug directory changed (first observation or missing record)\nobject /verify.zeo: generated C changed (first observation or missing record)\nobject /verify.zeo: profile changed (first observation or missing record)\nobject /verify.zeo: toolchain changed (first observation or missing record)\nobject /verify.zeo: compiled; C/toolchain inputs changed or object missing/invalid\nC part0/run.zeo: generated; checked output changed or artifact missing/invalid\nobject part0/run.zeo: compiler changed (first observation or missing record)\nobject part0/run.zeo: debug directory changed (first observation or missing record)\nobject part0/run.zeo: generated C changed (first observation or missing record)\nobject part0/run.zeo: profile changed (first observation or missing record)\nobject part0/run.zeo: toolchain changed (first observation or missing record)\nobject part0/run.zeo: compiled; C/toolchain inputs changed or object missing/invalid\nC parser/parse.zeo: generated; checked output changed or artifact missing/invalid\nobject parser/parse.zeo: compiler changed (first observation or missing record)\nobject parser/parse.zeo: debug directory changed (first observation or missing record)\nobject parser/parse.zeo: generated C changed (first observation or missing record)\nobject parser/parse.zeo: profile changed (first observation or missing record)\nobject parser/parse.zeo: toolchain changed (first observation or missing record)\nobject parser/parse.zeo: compiled; C/toolchain inputs changed or object missing/invalid\nC part1/run.zeo: generated; checked output changed or artifact missing/invalid\nobject part1/run.zeo: compiler changed (first observation or missing record)\nobject part1/run.zeo: debug directory changed (first observation or missing record)\nobject part1/run.zeo: generated C changed (first observation or missing record)\nobject part1/run.zeo: profile changed (first observation or missing record)\nobject part1/run.zeo: toolchain changed (first observation or missing record)\nobject part1/run.zeo: compiled; C/toolchain inputs changed or object missing/invalid\nlink: artifact kind changed (first observation or missing record)\nlink: debug directory changed (first observation or missing record)\nlink: image name changed (first observation or missing record)\nlink: objects changed (first observation or missing record)\nlink: profile changed (first observation or missing record)\nlink: toolchain changed (first observation or missing record)\nlink: native inputs supplied; final-image reuse disabled until their transitive linker dependencies are validated\nlink: executable missing or failed integrity verification\nlink: linked; object/toolchain inputs changed or executable missing/invalid\n{\"counts\":{\"c_units\":5,\"compiled_objects\":5,\"comptime_steps\":0,\"links\":1,\"reflection_steps\":0,\"schemas_evaluated\":0,\"source_files\":5,\"specialization_units\":0},\"kind\":\"zeo.timings.v1\",\"phases_seconds\":{\"check\":0.0727579,\"comptime\":0.0000971,\"emit_c\":0.0014261,\"generics\":0.000125,\"load\":0.002586,\"native_compile\":0.39847620000000006,\"native_link\":0.35992,\"reflection\":0.000221,\"toolchain_identity\":5.704981999999999},\"success\":true,\"total_seconds\":6.7770957}\n",
         "command": [
-          "C:\\Users\\ozone\\source\\chalk\\target\\release\\zeo.exe",
+          "<repo>\\target\\release\\zeo.exe",
           "build",
-          "C:\\Users\\ozone\\source\\chalk\\build\\parser-final-fixture",
+          "<repo>\\build\\parser-final-fixture",
           "-o",
-          "C:\\Users\\ozone\\source\\chalk\\build\\parser-final-runtime\\shipping\\app.exe",
+          "<repo>\\build\\parser-final-runtime\\shipping\\app.exe",
           "--cache-dir",
-          "C:\\Users\\ozone\\source\\chalk\\build\\parser-final-runtime\\shipping\\cache",
+          "<repo>\\build\\parser-final-runtime\\shipping\\cache",
           "--profile",
           "shipping",
           "--runtime-checks",
@@ -253,7 +253,7 @@
           "--explain",
           "--timings",
           "--link-input",
-          "C:\\Users\\ozone\\source\\chalk\\build\\parser-final-runtime\\shipping\\native.obj"
+          "<repo>\\build\\parser-final-runtime\\shipping\\native.obj"
         ],
         "timings": {
           "counts": {

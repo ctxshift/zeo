@@ -1,16 +1,16 @@
 {
   "measured_utc": "2026-09-25T14:31:02.152947+00:00",
   "notes": "Windows x64 MSVC; frozen parser corpus, final REF-only linker, alternating binaries, editor idle",
-  "fixture": "C:\\Users\\ozone\\source\\chalk\\build\\acceptance-corpus\\parser",
+  "fixture": "<repo>\\build\\acceptance-corpus\\parser",
   "source_tree_sha256": "60f7da8daf826d3c1991f9299af5c71458d97889f09f2bc58fdcfe24f391a0e0",
   "source_files": 257,
   "binaries": {
     "iteration": {
-      "path": "C:\\Users\\ozone\\source\\chalk\\build\\zeo104-parser-final\\iteration\\app.exe",
+      "path": "<repo>\\build\\zeo104-parser-final\\iteration\\app.exe",
       "sha256": "abcc2b80805a5a8b632897aef936f330dc8cda19e17938f9ee2c2d64be0edf23"
     },
     "shipping": {
-      "path": "C:\\Users\\ozone\\source\\chalk\\build\\zeo104-parser-final\\shipping\\app.exe",
+      "path": "<repo>\\build\\zeo104-parser-final\\shipping\\app.exe",
       "sha256": "1e4b7548f8c96fcde6bca6436e8af1083ed9e2e465ca54254c1a9ad46fc73a37"
     }
   },
