@@ -184,7 +184,11 @@ fn reuses_unchanged_c_units_without_reading_generated_c() {
     assert!(warm.status.success(), "{}", diagnostic(&warm));
     assert_eq!(count(&timing(&warm), "c_units_reused"), 2);
     assert_eq!(count(&timing(&warm), "c_units_emitted"), 0);
-    assert_eq!(count(&timing(&warm), "generated_c_probes"), 0);
+    // Only controlled MSVC builds reuse native objects. Other hosts verify the generated C before recompiling.
+    assert_eq!(
+        count(&timing(&warm), "generated_c_probes"),
+        if cfg!(windows) { 0 } else { 2 }
+    );
     assert_eq!(workspace.run(1), Some(42));
 
     let emitted = workspace.emit(2);
@@ -214,7 +218,10 @@ fn reuses_unchanged_c_units_without_reading_generated_c() {
     assert!(edited.status.success(), "{}", diagnostic(&edited));
     assert_eq!(count(&timing(&edited), "c_units_emitted"), 1);
     assert_eq!(count(&timing(&edited), "c_units_reused"), 1);
-    assert_eq!(count(&timing(&edited), "compiled_objects"), 1);
+    assert_eq!(
+        count(&timing(&edited), "compiled_objects"),
+        if cfg!(windows) { 1 } else { 2 }
+    );
     assert_eq!(workspace.run(3), Some(43));
 
     for entry in std::fs::read_dir(workspace.0.join("cache/generated")).unwrap() {

@@ -422,6 +422,13 @@ impl Cache {
         self.report("load: source manifest missing, invalid, or source graph changed");
         crate::metrics::count("source_manifest_misses", 1);
         let mut project = Project::load_input(input, Some(&self.root.join("cpp-import")))?;
+        if !matches!(input, crate::project::Input::Source(_)) {
+            // Restored target sources carry the same absolute spelling in generated diagnostics.
+            for source in &mut project.sources {
+                source.path =
+                    std::path::absolute(&source.path).map_err(|error| error.to_string())?;
+            }
+        }
         project.settings = settings;
         project.kind = kind;
         let semantic_state = self.load_semantic_state(&request);
