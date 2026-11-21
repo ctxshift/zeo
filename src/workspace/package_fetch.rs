@@ -148,18 +148,8 @@ fn download(url: &str) -> Result<Vec<u8>, ureq::Error> {
 }
 
 fn download_private(repo: &str, name: &str, version: &str) -> Result<Vec<u8>, String> {
-    let directory = std::env::temp_dir().join(format!(
-        "zeo-private-fetch-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_nanos()
-    ));
-    std::fs::create_dir(&directory).map_err(|e| e.to_string())?;
-    let _cleanup = crate::Scratch(directory.clone());
     let filename = format!("{name}-{version}.tar.gz");
-    let output = std::process::Command::new("gh")
+    let mut child = std::process::Command::new("gh")
         .args([
             "release",
             "download",
@@ -168,26 +158,34 @@ fn download_private(repo: &str, name: &str, version: &str) -> Result<Vec<u8>, St
             repo,
             "-p",
             &filename,
-            "-D",
+            "-O",
+            "-",
         ])
-        .arg(&directory)
-        .output()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
         .map_err(|e| {
             format!("private release needs GitHub CLI: {e}; install gh and run gh auth login")
         })?;
-    if !output.status.success() {
-        return Err(format!(
-            "private release download failed for {repo}/{name} {version}; run gh auth login and ensure repository access: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    let file = std::fs::File::open(directory.join(filename)).map_err(|e| e.to_string())?;
     let mut bytes = Vec::new();
-    file.take(MAX_ARCHIVE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
+    let read = child
+        .stdout
+        .take()
+        .expect("piped stdout")
+        .take(MAX_ARCHIVE_BYTES + 1)
+        .read_to_end(&mut bytes);
+    if read.is_err() || bytes.len() as u64 > MAX_ARCHIVE_BYTES {
+        let _ = child.kill();
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    read.map_err(|e| e.to_string())?;
     if bytes.len() as u64 > MAX_ARCHIVE_BYTES {
         return Err("private release archive exceeds 64 MiB".into());
+    }
+    if !status.success() {
+        return Err(format!(
+            "private release download failed for {repo}/{name} {version}: {status}"
+        ));
     }
     Ok(bytes)
 }
