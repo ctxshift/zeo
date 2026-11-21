@@ -118,6 +118,21 @@ impl Evaluator<'_> {
         for arg in args {
             values.push(self.expression(arg, locals)?);
         }
+        if let Some(op) = crate::arithmetic::bitops::Operation::parse(name) {
+            let (Type::Integer(integer), Value::Integer(value)) = (args[0].ty, &values[0]) else {
+                return Err("expected unsigned integer".into());
+            };
+            let shift = match values.get(1) {
+                Some(Value::Integer(n)) => u32::try_from(n).map_err(|_| "invalid rotate count")?,
+                _ => 0,
+            };
+            let result = op.evaluate(
+                u64::try_from(value).map_err(|_| "invalid unsigned operand")?,
+                u32::from(integer.bits),
+                shift,
+            );
+            return Ok(Value::Integer(BigInt::from(result)));
+        }
         match name {
             "to_bits" => match values.as_slice() {
                 [Value::Float(_, bits)] => Ok(Value::Integer(BigInt::from(*bits))),

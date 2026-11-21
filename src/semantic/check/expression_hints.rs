@@ -243,6 +243,13 @@ impl Checker<'_> {
                     let intrinsic = self.intrinsic_name(&callee.token.text);
                     if self.numeric_builtins && intrinsic.starts_with("num.") {
                         let name = &intrinsic[4..];
+                        if let Some(op) = crate::arithmetic::bitops::Operation::parse(name) {
+                            return if op.counts() {
+                                Some(crate::arithmetic::bitops::COUNT_TYPE)
+                            } else {
+                                self.hint(args.first()?)
+                            };
+                        }
                         if name == "from_bits" {
                             return Type::parse(
                                 &args.first()?.token,

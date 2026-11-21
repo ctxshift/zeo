@@ -247,3 +247,14 @@ foreign type. Two implementations of the same interface and type are rejected.
 Associated type definitions currently require concrete types without embedded
 borrows or pending Results; they cannot depend on another associated item.
 Associated constants currently require integer or boolean literals.
+
+## Unsigned bit operations
+
+Both `core.num` and `std.num` provide these operations for `u8`, `u16`,
+`u32`, `u64`, and `usize`. They also work inside `std.comptime.eval`.
+`leading_zeros(x)`, `trailing_zeros(x)`, and `count_ones(x)` return a `u32`.
+For zero, both zero-count operations return the operand's width in bits.
+
+`byte_swap(x)` reverses the bytes of the operand. `rotate_left(x, shift)`
+and `rotate_right(x, shift)` take a `u32` shift modulo the operand's width.
+All three return the operand's type. The width of `usize` follows the target.

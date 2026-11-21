@@ -608,6 +608,13 @@ impl Emitter<'_> {
                     let value = self.expression(argument);
                     values.push(self.temporary(argument.ty, &value));
                 }
+                if crate::arithmetic::bitops::Operation::parse(name).is_some() {
+                    let Type::Integer(integer) = arguments[0].ty else {
+                        unreachable!()
+                    };
+                    let call = format!("zeo_{name}({}, {})", values.join(", "), integer.bits);
+                    return self.temporary(expression.ty, &call);
+                }
                 if name == "to_bits" {
                     let Type::Float(format) = arguments[0].ty else {
                         unreachable!()

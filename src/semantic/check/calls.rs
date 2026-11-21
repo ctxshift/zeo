@@ -656,6 +656,39 @@ impl Checker<'_> {
                 .end(token.end)
                 .code("E0302")
         };
+        if let Some(op) = crate::arithmetic::bitops::Operation::parse(name) {
+            if args.len() != 1 + usize::from(op.rotates()) {
+                return Err(invalid("wrong unsigned bit operation argument count"));
+            }
+            let operand_type = self
+                .hint(&args[0])
+                .or_else(|| expected.filter(|_| !op.counts()));
+            let value = self.expression_with(&args[0], operand_type)?;
+            if !matches!(
+                value.ty,
+                Type::Integer(Integer {
+                    signed: false,
+                    bits: 8 | 16 | 32 | 64,
+                    ..
+                })
+            ) {
+                return Err(invalid(
+                    "bit operations require u8, u16, u32, u64, or usize",
+                ));
+            }
+            let count = crate::arithmetic::bitops::COUNT_TYPE;
+            let ty = if op.counts() { count } else { value.ty };
+            let mut arguments = vec![value];
+            if op.rotates() {
+                let shift = self.expression_with(&args[1], Some(count))?;
+                self.require(shift.ty, count, args[1].span())?;
+                arguments.push(shift);
+            }
+            return Ok(Expression {
+                ty,
+                kind: ExpressionKind::Numeric(name.into(), arguments),
+            });
+        }
         if name == "to_bits" {
             if args.len() != 1 {
                 return Err(invalid("to_bits expects one floating value"));

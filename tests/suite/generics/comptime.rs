@@ -552,3 +552,42 @@ fn main() -> i32 {
         String::from_utf8_lossy(&bad_args.stderr)
     );
 }
+
+#[test]
+fn unsigned_bit_operations_match_at_runtime_and_comptime() {
+    use std::fmt::Write as _;
+    let mut source = String::from("use std; ");
+    let mut main = String::from(
+        "fn main() -> i32 { const rotated: u8 = std.num.rotate_left(1, 2); if rotated != 4 { return 1; }",
+    );
+    for (name, width) in [
+        ("u8", 8),
+        ("u16", 16),
+        ("u32", 32),
+        ("u64", 64),
+        ("usize", usize::BITS),
+    ] {
+        let high = 1_u64 << (width - 1);
+        let swap = 1_u64 << (width - 8);
+        write!(
+            source,
+            "fn check_{name}(one: {name}, zero: {name}) -> bool {{
+            return std.num.leading_zeros(zero) == {width} && std.num.trailing_zeros(zero) == {width}
+                && std.num.leading_zeros(one) == {width} - 1 && std.num.count_ones(one) == 1
+                && std.num.rotate_right(one, {width} + 1) == {high}
+                && std.num.trailing_zeros(std.num.rotate_right(one, 1)) == {width} - 1
+                && std.num.rotate_left(one, {width}) == one
+                && std.num.rotate_left(one, 4294967295) == {high}
+                && std.num.byte_swap(one) == {swap}; }}"
+        )
+        .unwrap();
+        write!(
+            main,
+            "if !check_{name}(1, 0) || !std.comptime.eval(check_{name}(1, 0)) {{ return 1; }}"
+        )
+        .unwrap();
+    }
+    main.push_str("return 42; }");
+    source.push_str(&main);
+    Workspace::new("zeo-bitops").run_program(&source);
+}

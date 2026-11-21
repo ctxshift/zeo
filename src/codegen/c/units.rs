@@ -39,6 +39,7 @@ pub(super) struct Features {
     pub(super) map: bool,
     pub(super) text: bool,
     pub(super) utf8: bool,
+    pub(super) bitops: bool,
     pub(super) decimal: bool,
     pub(super) fmt: bool,
     pub(super) indices: bool,
@@ -379,6 +380,7 @@ pub fn emit(
         crate::metrics::count("c_units_emitted", 1);
         let mut emitter = Emitter { output: String::from("#if !defined(_WIN32) && !defined(__wasm__)\n#ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200809L\n#endif\n#ifndef _DEFAULT_SOURCE\n#define _DEFAULT_SOURCE\n#endif\n#endif\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <limits.h>\n#if defined(__wasm__) && !defined(__wasi__)\n#define memmove __builtin_memmove\n#define memcpy __builtin_memcpy\n#define memset __builtin_memset\n#define memcmp __builtin_memcmp\n#define strlen __builtin_strlen\n#else\n#include <string.h>\n#endif\n_Static_assert(INT_MAX >= INT32_MAX, \"host requires at least 32-bit int\");\n"), next: 0, program, mapping: String::new(), runtime_checks, task_state: None, threaded_dispatch: Vec::new(), inner_loop_depth: 0 };
         emitter.output.push_str(&crate::arithmetic::integer::helpers(runtime_checks));
+        if features.bitops { emitter.output.push_str(include_str!("../runtime/bitops.c")); }
         if features.indices {
             emitter.line(&format!("_Static_assert(sizeof(uintptr_t) * CHAR_BIT == {}, \"unsupported C target index width: selected Zeo and C target must agree\");", project.settings.pointer_bits));
         }
@@ -867,12 +869,17 @@ fn collect_expression(
                 collect_expression(arg, calls, features);
             }
         }
+        E::Numeric(name, args) => {
+            features.bitops |= crate::arithmetic::bitops::Operation::parse(name).is_some();
+            for arg in args {
+                collect_expression(arg, calls, features);
+            }
+        }
         E::Cpu(_, args, _)
         | E::Interior(_, args)
         | E::ScopedTasks(args)
         | E::Cancellation(_, args)
-        | E::Task(_, args)
-        | E::Numeric(_, args) => {
+        | E::Task(_, args) => {
             for arg in args {
                 collect_expression(arg, calls, features);
             }
