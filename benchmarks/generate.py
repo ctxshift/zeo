@@ -22,8 +22,8 @@ def parser(root, modules, size):
         code = f"""use parser;
 pub fn run(seed: i32) -> i32 {{
     var input: [u8; {len(data)}] = {data};
-    input[0] = num.truncate(u8, 48 + seed % 10);
-    match text.validate(&input) {{
+    input[0] = std.num.truncate(u8, 48 + seed % 10);
+    match std.text.validate(&input) {{
         Result.Ok(value) => {{
             match parser.parse(value) {{
                 Result.Ok(total) => {{ return total; }}
@@ -42,7 +42,7 @@ pub fn run(seed: i32) -> i32 {{
     body = "use parser;\nfn verify() -> bool {\n"
     for data, error in checks:
         body += f"""    {{ const bytes: [u8; {len(data)}] = {data};
-        match text.validate(&bytes) {{
+        match std.text.validate(&bytes) {{
             Result.Ok(value) => {{ match parser.parse(value) {{
                 Result.Ok(total) => {{ return false; }}
                 Result.Err(error) => {{ match error {{ parser.ParseError.{error} => {{}} _ => {{ return false; }} }} }}

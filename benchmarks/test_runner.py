@@ -1,3 +1,6 @@
+import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -98,6 +101,30 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(run.source_scale(first), run.source_scale(second))
             self.assertEqual(runtime.oracle(spec, 7, 1), 143)
             self.assertEqual(runtime.oracle(spec, 7, 2), 288)
+
+    def test_compiler_accepts_generated_workloads_and_edits(self):
+        binary = "zeo.exe" if os.name == "nt" else "zeo"
+        compiler = (run.ROOT.parent / "target/debug" / binary).resolve()
+        if not compiler.is_file():
+            self.skipTest("build the local debug compiler to check generated Zeo")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in corpus.WORKLOADS:
+                source = root / name
+                spec = generate.generate(name, source, 2, 4)
+                for case in ["cold", *spec["edits"]]:
+                    with self.subTest(workload=name, case=case):
+                        trial = root / f"{name}-{case}"
+                        shutil.copytree(source, trial)
+                        run.apply_edits(trial, spec.get("baseline_edits", {}).get(case, []))
+                        run.apply_edits(trial, spec["edits"].get(case, []))
+                        result = subprocess.run([compiler, "check", trial], capture_output=True, text=True)
+                        expected = spec.get("expected_errors", {}).get(case)
+                        if expected:
+                            self.assertNotEqual(result.returncode, 0)
+                            self.assertIn(expected, result.stderr)
+                        else:
+                            self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_container_oracles_distinguish_byte_order_and_dispatch(self):
         spec = {"name": "containers", "modules": 1, "size": 1}

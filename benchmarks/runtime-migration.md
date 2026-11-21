@@ -46,3 +46,18 @@ runs per build gave the following median elapsed times, including launch.
 
 Run `mise run toolchain -- python benchmarks/runtime_fill.py BASELINE CURRENT`
 with the two benchmark output directories to repeat the comparison.
+
+## Existing workload coverage
+
+The checked iteration profile passed each workload's output oracle on Windows
+x64 with MSVC and Linux x64 under WSL2 with GCC. Both runs used seed 7.
+
+| Workload | Generated size | Runtime rounds |
+| --- | --- | ---: |
+| Parser | 254 modules | 10,000 |
+| Containers | 80 modules × 16 items | 1,000 per variant, all five variants |
+| Services | 100 services × 1,024 | 20 |
+| VM | 150 modules × 48 | 1,000 |
+
+Updating the generators for current Zeo syntax changed their source hashes.
+Use fresh same-source baselines for timing comparisons.

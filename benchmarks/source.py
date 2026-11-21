@@ -2,6 +2,8 @@
 def write(root, name, source):
     path = root / name
     path.parent.mkdir(parents=True, exist_ok=True)
+    if path.suffix == ".zeo" and "use std;" not in source.splitlines():
+        source = "use std;\n" + source
     path.write_text(source, encoding="utf-8")
 
 
@@ -15,7 +17,7 @@ extern C fn bench_end(value: i32) -> i32;
 
 def main_source(modules):
     imports = "".join(f"use part{index};\n" for index in range(modules))
-    calls = "".join(f"        sum = num.wrapping_add(sum, part{index}.run(seed + round));\n" for index in range(modules))
+    calls = "".join(f"        sum = std.num.wrapping_add(sum, part{index}.run(seed + round));\n" for index in range(modules))
     return imports + prelude() + """fn main() -> i32 {
     var seed: i32;
     var rounds: i32;

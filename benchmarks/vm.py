@@ -20,7 +20,7 @@ def generate(root, modules, size):
               ([2, 2, 2, 2, 2], "Stack"), ([7, 0], "Allocation"),
               ([5, 8], "Address"), ([5, 0, 5, 0], "Allocation"),
               ([5, 0, 2, 0], "Leak"), ([2], "Halt"), ([2, 0, 0], "Halt")]
-    state = "new State { cells: [0; 8], allocated: [false; 8], stack: [0; 4], sp: 0 }"
+    state = "State { cells: [0; 8], allocated: [false; 8], stack: [0; 4], sp: 0 }"
     for module in range(modules):
         write(root, f"part{module}/engine.zeo", template)
         values = "\n".join("        " + ", ".join(map(str, instruction)) + "," for instruction in instructions(module, size))
@@ -54,7 +54,7 @@ pub fn verify() -> bool {{
             "instructions_per_round": modules * (8 + size * 6), "negative_programs_per_module": len(errors),
             "guest_storage_per_call": {"i32_cells": 8, "allocation_bits_as_bools": 8, "i32_stack_slots": 4},
             "handwritten_templates": ["templates/vm.zeo"], "edits": {
-                "private": [{"file": "part0/engine.zeo", "before": "num.wrapping_add(left, right)", "after": "num.wrapping_add(left, num.wrapping_add(right, 0))"}],
+                "private": [{"file": "part0/engine.zeo", "before": "std.num.wrapping_add(left, right)", "after": "std.num.wrapping_add(left, std.num.wrapping_add(right, 0))"}],
                 "layout": [{"file": "part0/engine.zeo", "before": "sp: usize }", "after": "sp: usize, generation: i64 }"},
                            {"file": "part0/run.zeo", "before": "sp: 0 }", "after": "sp: 0, generation: 0 }", "count": len(errors) + 1}]
             }}
