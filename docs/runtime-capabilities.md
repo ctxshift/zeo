@@ -47,6 +47,31 @@ should return an error the program can handle.
 | Open sockets | Grant outbound protocol, IP range and port independently. Raw sockets can bypass HTTP-level restrictions, so policy inspection must surface any broader grant. |
 | Use operating-system services | Expose named host operations such as clock access. OS-specific syscall filters belong to native sandbox implementations. |
 
+## Module layout and performance
+
+Start with one linked module per group of code that can safely share memory
+and grants. Ordinary C/C++ libraries may remain separate cached objects during
+builds and link into the application's guest. A distributable bundle can also
+contain additional modules. A single runtime can instantiate an untrusted
+plugin with private memory and narrower grants and connect it to the app
+through an explicit interface. Pass bounded values or batches of work across
+that interface. A pointer into the app's memory has no meaning in the plugin's
+private memory.
+
+Before choosing defaults, compare the same release workload and verify matching
+results in three layouts: native C backend, one linked guest, and the app plus
+one isolated worker in the same runtime. Include a compute loop, a host operation
+with and without the policy check in a controlled benchmark, and a worker called
+once per record versus once per batch. Vary payload size and record calls and
+bytes copied. This separates sandbox execution, host checks, and interface costs.
+
+On Windows and Linux, time cold runtime compilation, instantiation, and the
+first call separately. Measure cached startup,
+steady-state throughput and tail latency, peak resident memory, and bundle
+size. Record runtime and compiler versions, optimization settings, cache state,
+and repeated samples alongside the [existing benchmark reports](../benchmarks/README.md).
+Use the results to choose call granularity within the required isolation model.
+
 ## First demonstration
 
 Build one guest containing Zeo and C calls to the same host interfaces. Run
