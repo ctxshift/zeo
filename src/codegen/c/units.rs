@@ -828,7 +828,8 @@ fn collect_expression(
                 collect_expression(arg, calls, features);
             }
         }
-        E::Fmt(_, args) => {
+        E::Fmt(op, args) => {
+            features.decimal |= matches!(op, crate::fmt::Operation::ParseI64Slice);
             features.fmt = true;
             features.memory = true;
             features.indices = true;
