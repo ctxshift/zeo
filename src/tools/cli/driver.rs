@@ -347,6 +347,7 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
     let mut prepared = None;
     let mut component_preparation = None;
     let mut plain_project = None;
+    let mut freestanding_graph = None;
     let mut native_sources = Vec::new();
     let mut cpp_sources = Vec::new();
     let mut native_assets = Vec::new();
@@ -400,7 +401,9 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
             config::Platform::Host,
             crate::workspace::config::Target::effective_platform,
         );
-        native_sources = graph.native_sources(selected_platform)?;
+        if !selected_platform.is_freestanding_wasm() {
+            native_sources = graph.native_sources(selected_platform)?;
+        }
         if selected_platform == config::Platform::Host {
             cpp_sources = graph.cpp_sources()?;
         }
@@ -415,6 +418,27 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
             single_test,
             harness_tests,
         )?);
+        if let Some(target) =
+            selected.filter(|target| target.effective_platform().is_freestanding_wasm())
+        {
+            // Protect declared sources even when this target omits their native
+            // packages. Only an existing output can alias an existing source.
+            if let Ok(destination) = output.canonicalize() {
+                for package in graph.packages.values() {
+                    if package
+                        .manifest
+                        .target_c_sources(selected_platform)
+                        .any(|source| {
+                            package.directory.join(source).canonicalize().as_ref().ok()
+                                == Some(&destination)
+                        })
+                    {
+                        return Err("output must differ from native source files".into());
+                    }
+                }
+            }
+            freestanding_graph = Some((graph, target));
+        }
     } else {
         if test_module.is_some() {
             return Err("--test-module requires a TOML manifest".into());
@@ -553,6 +577,9 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
         .map(|prepared| &prepared.project)
         .or(plain_project.as_ref())
         .unwrap();
+    if let Some((graph, target)) = freestanding_graph {
+        native_sources = graph.freestanding_native_sources(target, project, &program)?;
+    }
     if direct_wasm {
         let _phase = metrics::phase("emit_direct_wasm");
         if !native_sources.is_empty() {

@@ -30,3 +30,4 @@ mod text;
 mod wasi_cli;
 mod wasi_http;
 mod wasm_freestanding;
+mod wasm_native_packages;

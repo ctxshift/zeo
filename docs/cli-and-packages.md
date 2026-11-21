@@ -380,6 +380,34 @@ tree, including C files and adjacent headers. When the native toolchain has a
 validated identity, unchanged package inputs reuse compiled objects and their
 link. Other toolchains recompile the C sources on each build.
 
+### Native dependencies on freestanding Wasm
+
+A freestanding module can declare `zeo-std` or `zeo-core` to use primitives
+such as `std.num.wrapping_add`. When the application has no C inputs or
+foreign imports, using only those primitives leaves the standard libraries'
+native sources out of the build.
+
+If the application supplies its own C shim, Zeo normally includes the native
+sources of its dependencies too. A C file can call another package's C
+functions without declaring them in Zeo. For a self-contained shim, set
+`native-dependencies = []` on the freestanding target:
+
+```toml
+[targets.wasm32]
+kind = "shared-library"
+platform = "wasm32-freestanding"
+root-module = "app"
+native-dependencies = []
+```
+
+If the shim calls C from a dependency, list its manifest alias, for example
+`native-dependencies = ["codec"]`. Zeo includes that package's native inputs
+and their transitive dependencies. The application's own sources and packages
+needed by loaded dependency-side C declarations are included independently of
+this list. The setting also applies to `wasm64-freestanding`.
+
+### Prebuilt host assets
+
 Prebuilt objects or static libraries can instead be selected for each supported
 host. Place the files under the package source root and declare their link
 inputs in dependency order:

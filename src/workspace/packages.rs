@@ -230,8 +230,82 @@ impl Graph {
         &self,
         platform: crate::config::Platform,
     ) -> Result<Vec<NativeSource>, String> {
+        self.collect_native_sources(platform, None)
+    }
+
+    pub(crate) fn freestanding_native_sources(
+        &self,
+        target: &crate::config::Target,
+        project: &crate::project::Project,
+        program: &crate::check::Program,
+    ) -> Result<Vec<NativeSource>, String> {
+        let platform = target.effective_platform();
+        let root = &self.packages[&self.root];
+        let mut selected = BTreeSet::from([self.root.as_str()]);
+        let mut pending = Vec::new();
+        for function in &program.functions {
+            if function.boundary == Some(crate::syntax::Boundary::Import) {
+                let module = &project.sources[function.file].module;
+                let (owner, _) = module
+                    .rsplit_once(':')
+                    .ok_or("foreign import has no owning package")?;
+                pending.push(owner);
+            }
+        }
+        let root_uses_native =
+            root.manifest.has_c_backend(platform) || pending.contains(&self.root.as_str());
+        // Root native code may call directly into any dependency. Its target can
+        // narrow those edges explicitly. Zeo foreign imports in a dependency
+        // independently require that package and its entire native closure.
+        pending.retain(|&id| id != self.root);
+        if let Some(aliases) = &target.native_dependencies {
+            pending.extend(
+                aliases
+                    .iter()
+                    .map(|alias| root.dependencies[alias].as_str()),
+            );
+        } else if root_uses_native {
+            return self.native_sources(platform);
+        } else {
+            // Ordinary packages can contribute native-only exports. The compiler
+            // also resolves std/core namespaces for primitive operations alone.
+            // These imports do not require the libraries' native implementations.
+            let mut ordinary: Vec<_> = root.dependencies.values().map(String::as_str).collect();
+            while let Some(id) = ordinary.pop() {
+                let package = &self.packages[id];
+                if crate::intrinsics::is_library(&package.manifest.package.name)
+                    || !selected.insert(id)
+                {
+                    continue;
+                }
+                let dependencies = package.dependencies.values().map(String::as_str);
+                if package.manifest.has_c_backend(platform) {
+                    pending.extend(dependencies);
+                } else {
+                    ordinary.extend(dependencies);
+                }
+            }
+        }
+        let mut expanded = BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            if expanded.insert(id) {
+                selected.insert(id);
+                pending.extend(self.packages[id].dependencies.values().map(String::as_str));
+            }
+        }
+        self.collect_native_sources(platform, Some(&selected))
+    }
+
+    fn collect_native_sources(
+        &self,
+        platform: crate::config::Platform,
+        selected_packages: Option<&BTreeSet<&str>>,
+    ) -> Result<Vec<NativeSource>, String> {
         let mut sources = Vec::new();
-        for package in self.packages.values() {
+        for (id, package) in &self.packages {
+            if selected_packages.is_some_and(|selected| !selected.contains(id.as_str())) {
+                continue;
+            }
             let selected = if platform.is_wasm() {
                 &package.manifest.wasi_sources
             } else {

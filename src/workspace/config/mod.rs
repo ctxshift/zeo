@@ -90,6 +90,7 @@ pub struct Target {
     pub kind: ArtifactKind,
     pub root_module: String,
     pub platform: Option<Platform>,
+    pub native_dependencies: Option<Vec<String>>,
     pub world: Option<String>,
     #[serde(default)]
     pub wit_bindings: WitBindings,

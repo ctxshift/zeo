@@ -52,4 +52,4 @@ struct_field_names = "allow"
 too_many_lines = "allow"
 
 [dev-dependencies]
-wasmi = { version = "=2.0.2", default-features = false, features = ["portable-dispatch", "stable", "std", "validate"] }
+wasmi = { version = "=2.0.2", default-features = false, features = ["memory64", "portable-dispatch", "stable", "std", "validate"] }

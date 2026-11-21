@@ -195,6 +195,26 @@ impl Manifest {
         }
         for (name, target) in &self.targets {
             module_path(&target.root_module)?;
+            if let Some(aliases) = &target.native_dependencies {
+                if !target.effective_platform().is_freestanding_wasm() {
+                    return Err(format!(
+                        "target '{name}' can select native-dependencies only for freestanding Wasm"
+                    ));
+                }
+                let mut seen = std::collections::BTreeSet::new();
+                for alias in aliases {
+                    if !self.dependencies.contains_key(alias) {
+                        return Err(format!(
+                            "target '{name}' native-dependencies names unknown dependency '{alias}'"
+                        ));
+                    }
+                    if !seen.insert(alias) {
+                        return Err(format!(
+                            "target '{name}' has duplicate native-dependencies entry '{alias}'"
+                        ));
+                    }
+                }
+            }
             match (
                 target.kind,
                 target.effective_platform(),
