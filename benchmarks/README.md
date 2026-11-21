@@ -169,6 +169,20 @@ match.
 The small fixture is infrastructure validation. It does not establish the
 aggregate corpus performance targets in [the benchmark plan](../docs/benchmark-plan.md).
 
+## Runtime byte benchmarks
+
+Run `mise run toolchain -- python benchmarks/runtime_map.py PATH_TO_ZEO` to
+measure `std.map.get` with 8, 24, 256 and 16,384-byte keys. Each shipping
+build alternates hits and misses in a one-entry map and verifies the hit count.
+The median of five processes includes amortized process startup and map setup.
+Use an idle host for timing comparisons.
+
+For isolated helper timings, compile `benchmarks/runtime_bytes.c` as an
+optimized C11 program and run it. To measure the generated UTF-8 validator,
+run `zeo emit-c examples/text.zeo -o build/utf8-unit.c` first, then compile
+`benchmarks/runtime_utf8.c` with `build` on the include path. The UTF-8
+driver checks both the generated validator and the WIT adapter's validator.
+
 ## Workloads and acceptance
 
 - [Bounded parser](parser.md): validated text and typed parsing failures.
