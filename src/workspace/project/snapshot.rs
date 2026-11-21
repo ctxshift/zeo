@@ -145,20 +145,19 @@ impl Project {
         settings: crate::comptime::config::Settings,
         kind: crate::config::ArtifactKind,
     ) -> Option<Self> {
+        let mut seen = vec![false; snapshot.sources.len()];
         let mut covered = BTreeSet::new();
         for proof in &snapshot.proofs {
             let members = snapshot.modules.get(&proof.module)?;
-            let expected: Vec<_> = members
-                .iter()
-                .map(|&file| {
-                    snapshot
-                        .sources
-                        .get(file)
-                        .map(|source| source.validation_path.clone())
-                })
-                .collect::<Option<_>>()?;
-            if expected != proof.members || !covered.insert(proof.module.clone()) {
+            if !covered.insert(&proof.module) || members.len() != proof.members.len() {
                 return None;
+            }
+            for (&file, path) in members.iter().zip(&proof.members) {
+                let source = snapshot.sources.get(file)?;
+                if seen[file] || source.module != proof.module || source.validation_path != *path {
+                    return None;
+                }
+                seen[file] = true;
             }
             if proof.enumerate {
                 let mut actual = Disk.files(&proof.directory).ok()?;
@@ -173,13 +172,7 @@ impl Project {
                 return None;
             }
         }
-        if covered.len() != snapshot.modules.len()
-            || snapshot.sources.iter().enumerate().any(|(file, source)| {
-                snapshot.modules.get(&source.module).is_none_or(|members| {
-                    members.iter().filter(|&&member| member == file).count() != 1
-                })
-            })
-        {
+        if covered.len() != snapshot.modules.len() || seen.contains(&false) {
             return None;
         }
         let sources = snapshot
