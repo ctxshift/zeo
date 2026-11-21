@@ -1,0 +1,8 @@
+fn area(width: i32, height: i32) -> i32 {
+    return width * height;
+}
+
+fn main() -> i32 {
+    if area(6, 7) == 42 { return 0; }
+    return 1;
+}

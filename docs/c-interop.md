@@ -86,7 +86,7 @@ From the package directory, run `zeo fetch`, `zeo check --target app`,
 writes the executable under `build/`; `zeo test` writes test artifacts under
 `build/tests/`. Use `zeo test --list --target app` to see the discovered test.
 The same commands work on Windows x64 and WSL Ubuntu x64 with their native C
-toolchains. See [Build and run](../README.md#build-and-run) for compiler setup.
+toolchains. See [Host toolchains](toolchain-internals.md#host-toolchains) for compiler setup.
 
 In VS Code, completion after `bytes.` lists the selected declarations. Hover
 shows the header's parameter names, and Ctrl+click on `sum_bytes` opens

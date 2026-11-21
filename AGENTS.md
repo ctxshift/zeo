@@ -13,5 +13,5 @@ These tasks configure installed x64 MSVC tools on Windows before launching the
 command. Start from an ordinary shell; a previously initialized developer shell
 is not required. Unix uses the existing `CC` or `cc` environment. For repeated
 direct Zeo invocations without task startup overhead, follow the current-shell
-setup in [README.md](README.md#build-and-run). Keep environment setup and building
+setup in [the CLI guide](docs/cli-and-packages.md#quick-compile-and-run). Keep environment setup and building
 the Rust compiler outside Zeo compilation measurements.

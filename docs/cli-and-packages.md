@@ -8,13 +8,13 @@ manifest targets, build profiles, locked source dependencies, and source diagnos
 From the repository root:
 
 ```powershell
-mise run example -- tests/fixtures/minimal.zeo
+mise run example -- examples/rectangle.zeo
 mise run example -- "path with spaces/main.zeo" --profile iteration
 ```
 
 The task refreshes the release build of the Zeo compiler, compiles the file to a temporary
-executable, and runs it only if both builds succeed. It returns the program's exit code, so the minimal example returns
-`42` and mise reports that nonzero status. `mise run example` defaults to the `debug`
+executable, and runs it only if both builds succeed. The rectangle example returns zero. The task passes through the program's exit
+code, including a nonzero result. `mise run example` defaults to the `debug`
 profile; direct `zeo build`, `zeo run`, and `zeo serve` commands default to
 `iteration` (including single-file builds), while `zeo emit-c` and `zeo test`
 default to `debug`. `--profile iteration` or `--profile shipping` selects optimized
@@ -57,6 +57,22 @@ successful C compilation. A failed build leaves an existing output untouched, so
 callers must check the compiler's exit status before running it. Neither command
 can overwrite its source file. CLI and compilation failures return status `1` and
 diagnostics on stderr; source diagnostics use `path:line:column: error: message`.
+
+## Command overview
+
+| Command | Purpose | Default profile |
+| --- | --- | --- |
+| `zeo init [DIRECTORY]` | Scaffold a default executable project or WASI component (`--template wasi-command\|wasi-http-command`) | — |
+| `zeo check` | Typecheck, check ownership/lifetimes, and validate modules | — |
+| `zeo lint` / `zeo fmt` | Run lint checks or format `.zeo` source files | — |
+| `zeo test` | Compile and run unit and integration tests | `debug` |
+| `zeo build` | Compile to native binary, library, or WASI component | `iteration` |
+| `zeo run` / `zeo serve` | Build and execute a binary or WASI HTTP component | `iteration` |
+| `zeo emit-c` | Emit standalone C11 source without linking | `debug` |
+| `zeo lock` / `zeo fetch` | Resolve and cache locked source package dependencies | — |
+| `zeo setup wasm` / `zeo doctor wasm` | Install or inspect WASI 0.3 component tooling | — |
+| `zeo component inspect` | Inspect a built WASI component's imports, exports, and worlds | — |
+| `zeo env powershell` | Print PowerShell environment commands for the MSVC x64 toolchain | — |
 
 ## Package commands and tests
 

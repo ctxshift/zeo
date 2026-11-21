@@ -1,6 +1,47 @@
 # Toolchain internals and bootstrap notes
 
-Operational records for pinned WASI component tooling and the runtime C-to-Zeo bootstrap boundary.
+Host compiler discovery, pinned WASI component tooling, and runtime bootstrap notes.
+
+## Host toolchains
+
+The repository pins Rust and helper tools in `.mise.toml` and
+`rust-toolchain.toml`:
+
+| Component | Version / Baseline | Notes |
+| --- | --- | --- |
+| Rust toolchain | `1.91.1` (edition 2024) | Pinned via `rust-toolchain.toml` |
+| Windows C toolchain | x64 MSVC (`19.44.35222` baseline) | Auto-discovered via `vswhere` |
+| Linux / WSL C toolchain | GCC (`11.4.0` baseline) or Clang | Uses `CC` or system `cc` |
+| WASI target tools | `wasi-sdk`, `wasm-tools`, `wac`, `wasmtime` | Installed/checked via `zeo setup wasm` / `zeo doctor wasm` |
+
+### C compiler discovery and selection
+
+On Windows, `zeo` and the repository `mise` tasks discover the installed x64
+MSVC `cl.exe` and SDK paths automatically without requiring a pre-initialized
+Developer Command Prompt. Discovered paths are cached under
+`%LOCALAPPDATA%\Zeo\toolchains\msvc-x64.json` (override the directory with
+`ZEO_TOOLCHAIN_CACHE_DIR`).
+
+To export that environment into an interactive PowerShell session:
+
+```powershell
+zeo env powershell | Invoke-Expression
+```
+
+To override the C compiler explicitly, set `CC`:
+
+```powershell
+# PowerShell
+$env:CC = "clang"
+```
+
+```bash
+# POSIX / WSL
+CC=clang zeo build app.zeo
+```
+
+Multi-unit MSVC builds batch compilation units with `/MP` (up to 8 workers) and
+response files to stay under Windows command-line length limits.
 
 ## Component map composition tool
 
