@@ -793,9 +793,17 @@ fn collect_expression(
             );
             features.search |= matches!(
                 op,
-                crate::memory::Operation::FindBytes | crate::memory::Operation::IndexOf
+                crate::memory::Operation::FindBytes
+                    | crate::memory::Operation::IndexOf
+                    | crate::memory::Operation::Text(
+                        crate::text::Operation::Find | crate::text::Operation::FindByte
+                    )
             );
-            features.ascii |= matches!(op, crate::memory::Operation::AsciiPrefixLen);
+            features.ascii |= matches!(
+                op,
+                crate::memory::Operation::AsciiPrefixLen
+                    | crate::memory::Operation::Text(crate::text::Operation::IsAscii)
+            );
             features.utf8 |= matches!(
                 op,
                 crate::memory::Operation::Text(crate::text::Operation::Validate(_))

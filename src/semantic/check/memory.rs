@@ -825,7 +825,7 @@ fn unsigned_int(bits: u8) -> Type {
         index: false,
     })
 }
-fn index_type(pointer_bits: u8) -> Type {
+pub(super) fn index_type(pointer_bits: u8) -> Type {
     Type::Integer(crate::arithmetic::integer::Integer {
         signed: false,
         bits: pointer_bits,

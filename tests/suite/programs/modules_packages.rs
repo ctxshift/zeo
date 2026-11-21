@@ -124,7 +124,7 @@ fn resolves_explicit_self_package_namespace() {
     );
     workspace.write_file(
         "src/app/main.zeo",
-        "use core; fn main() -> i32 { const data = b\"X\"; const byte: u8 = 128; if core.num.trailing_zeros(byte) == 7 && core.mem.len(data) == 1 { return core.testing.answer(); } return 0; }",
+        "use core; fn main() -> i32 { const data = b\"X\"; const byte: u8 = 128; if core.text.is_ascii(\"X\") && core.num.trailing_zeros(byte) == 7 && core.mem.cmp(data, data) == 0 { return core.testing.answer(); } return 0; }",
     );
     workspace.write_file(
         "src/testing/testing.zeo",

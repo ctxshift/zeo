@@ -42,6 +42,29 @@ impl Emitter<'_> {
                 self.line(&format!("{first}.allocator->used = false;"));
                 String::new()
             }
+            Op::IsAscii => self.temporary(
+                ty,
+                &format!("(zeo_ascii_prefix_len({first}) == {first}.length)"),
+            ),
+            Op::StartsWith | Op::EndsWith => {
+                let needle = &values[1];
+                let start = if matches!(op, Op::StartsWith) {
+                    format!("{first}.data")
+                } else {
+                    format!("({first}.data + ({first}.length - {needle}.length))")
+                };
+                self.temporary(ty, &format!("(!{needle}.length || ({needle}.length <= {first}.length && !zeo_compare_bytes({start}, {needle}.data, {needle}.length)))"))
+            }
+            Op::Find => self.search_result(
+                ty,
+                &format!("zeo_index_of({first}, {})", values[1]),
+                "UINTPTR_MAX",
+            ),
+            Op::FindByte => self.search_result(
+                ty,
+                &format!("zeo_find_any({first}, &{}, 1)", values[1]),
+                &format!("{first}.length"),
+            ),
             Op::Equals => self.temporary(ty, &format!("zeo_slices_equal({first}, {})", values[1])),
             Op::ParseI64 => {
                 let result = self.temporary(ty, "{0}");

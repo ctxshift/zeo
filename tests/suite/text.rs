@@ -432,3 +432,15 @@ fn text_equals_and_parse_integers() {
     workspace.run(source, true);
     workspace.run(source, false);
 }
+
+#[test]
+fn text_search_returns_utf8_byte_offsets() {
+    let source = concat!(
+        "use std;\n",
+        include_str!("../fixtures/text_search.zeo"),
+        "fn main() -> i32 { return probe_text(169); }"
+    );
+    let workspace = Workspace::new("zeo-text-search");
+    workspace.run(source, true);
+    workspace.run(source, false);
+}

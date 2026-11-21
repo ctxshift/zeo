@@ -50,6 +50,11 @@ pub(crate) fn is_builtin_path(path: &str) -> bool {
                 | "c_ptr"
                 | "release"
                 | "equals"
+                | "is_ascii"
+                | "starts_with"
+                | "ends_with"
+                | "find"
+                | "find_byte"
                 | "parse_i64"
                 | "parse_u64"
         );

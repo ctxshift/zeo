@@ -9,7 +9,10 @@ impl Checker<'_> {
         args: &[syntax::Expression],
         token: &Token,
     ) -> Result<Expression> {
-        let arity = if matches!(name, "copy" | "c_string" | "equals") {
+        let arity = if matches!(
+            name,
+            "copy" | "c_string" | "equals" | "starts_with" | "ends_with" | "find" | "find_byte"
+        ) {
             2
         } else {
             1
@@ -55,23 +58,17 @@ impl Checker<'_> {
                 let error = self.types.text_error();
                 (Op::Validate(length), self.types.result(text, error, token)?)
             }
-            "bytes" | "len" => {
+            "bytes" | "len" | "is_ascii" => {
                 let input = self.expression(&args[0])?;
                 self.require(input.ty, text, args[0].span())?;
                 values.push(input);
-                if name == "bytes" {
-                    (Op::Bytes, self.types.memory(Kind::Slice))
-                } else {
-                    (
+                match name {
+                    "is_ascii" => (Op::IsAscii, Type::Bool),
+                    "bytes" => (Op::Bytes, self.types.memory(Kind::Slice)),
+                    _ => (
                         Op::Length,
-                        Type::parse(
-                            &Token {
-                                text: "usize".into(),
-                                ..token.clone()
-                            },
-                            self.project.settings.pointer_bits,
-                        )?,
-                    )
+                        super::memory::index_type(self.project.settings.pointer_bits),
+                    ),
                 }
             }
             "copy" | "c_string" => {
@@ -121,14 +118,33 @@ impl Checker<'_> {
                 values.push(input);
                 (Op::Release, Type::Void)
             }
-            "equals" => {
+            "equals" | "starts_with" | "ends_with" | "find" | "find_byte" => {
                 let a = self.expression(&args[0])?;
                 self.require(a.ty, text, args[0].span())?;
-                let b = self.expression(&args[1])?;
-                self.require(b.ty, text, args[1].span())?;
                 values.push(a);
-                values.push(b);
-                (Op::Equals, Type::Bool)
+                if name == "find_byte" {
+                    values.push(self.memory_number(&args[1], "u8")?);
+                } else {
+                    let b = self.expression(&args[1])?;
+                    self.require(b.ty, text, args[1].span())?;
+                    values.push(b);
+                }
+                match name {
+                    "starts_with" => (Op::StartsWith, Type::Bool),
+                    "ends_with" => (Op::EndsWith, Type::Bool),
+                    "equals" => (Op::Equals, Type::Bool),
+                    _ => {
+                        let index = super::memory::index_type(self.project.settings.pointer_bits);
+                        (
+                            if name == "find" {
+                                Op::Find
+                            } else {
+                                Op::FindByte
+                            },
+                            self.types.optional(index, token)?,
+                        )
+                    }
+                }
             }
             "parse_i64" => {
                 let input = self.expression(&args[0])?;

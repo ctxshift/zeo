@@ -13,12 +13,21 @@ are rejected. Empty input and embedded zero bytes are valid text.
 | `std.text.validate(bytes)` | `Result<Text, TextError>`; accepts an immutable `Slice` or shared `&[u8; N]`, scans without copying |
 | `std.text.bytes(value)` | Immutable `Slice` of the validated bytes |
 | `std.text.len(value)` | `usize` byte length |
+| `std.text.is_ascii(value)` | True when every byte is below 128, including for empty text |
+| `std.text.starts_with(value, prefix)`, `std.text.ends_with(value, suffix)` | Exact UTF-8 prefix or suffix comparison. Empty prefixes and suffixes match |
+| `std.text.find(value, needle)` | First matching `Text` as an `Option<usize>` byte offset. An empty needle matches at zero |
+| `std.text.find_byte(value, byte)` | First occurrence of a `u8` as an `Option<usize>` byte offset |
 | `std.text.copy(&mut allocator, value)` | `Result<OwnedString, TextError>`; copies into explicitly supplied `FixedAllocator` storage |
 | `std.text.view(&owner)` | Borrows an `OwnedString` as `Text` |
 | `std.text.c_string(&mut allocator, value)` | `Result<CString, TextError>`; copies text and appends one zero byte |
 | `std.text.c_bytes(&owner)` | Borrows a `CString` as an immutable `Slice`, including its terminator |
 | `std.text.c_ptr(&owner)` | Exposes a `CString`'s data as `RawPointer` |
 | `std.text.release(move owner)` | Consumes an `OwnedString` or `CString`, releasing its allocator reservation |
+
+The same search operations are available through `core.text`. They borrow their
+inputs without allocating. A `find` match begins on a UTF-8 scalar boundary.
+A `find_byte` match can point inside a multibyte scalar when searching for a
+continuation byte, such as `0xA9` in the UTF-8 encoding of U+00E9.
 
 `std.mem.subslice(value, start, length)` forms an immutable borrowed `Slice` from
 another immutable `Slice`. `start` and `length` are byte counts; the operation

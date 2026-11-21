@@ -1,0 +1,19 @@
+export C fn probe_text(byte: u8) -> i32 {
+    const value = "caf\xc3\xa9\x00!";
+    if std.text.is_ascii(value) || !std.text.is_ascii("") || !std.text.is_ascii("abc") { return 1; }
+    if !std.text.starts_with(value, "caf") || !std.text.ends_with(value, "\x00!") { return 2; }
+    if !std.text.starts_with("", "") || !std.text.ends_with(value, "") { return 3; }
+    if std.text.starts_with("", value) || std.text.ends_with("a", "ba") { return 4; }
+    match std.text.find(value, "\xc3\xa9") {
+        Option.Some(i) => { if i != 3 { return 5; } } Option.None => { return 6; }
+    }
+    match std.text.find_byte(value, byte) {
+        Option.Some(i) => { if i != 4 { return 7; } } Option.None => { return 8; }
+    }
+    match std.text.find(value, "") {
+        Option.Some(i) => { if i != 0 { return 9; } } Option.None => { return 10; }
+    }
+    match std.text.find(value, "fex") { Option.Some(_) => { return 11; } Option.None => {} }
+    match std.text.find_byte("", byte) { Option.Some(_) => { return 12; } Option.None => {} }
+    return 42;
+}

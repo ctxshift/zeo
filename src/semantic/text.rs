@@ -13,4 +13,9 @@ pub enum Operation {
     Equals,
     ParseI64,
     ParseU64,
+    IsAscii,
+    StartsWith,
+    EndsWith,
+    Find,
+    FindByte,
 }

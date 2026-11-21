@@ -748,6 +748,7 @@ fn freestanding_wasm32_and_wasm64_execute_raw_ptr_and_heap_in_node() {
         &source,
         concat!(
             include_str!("../fixtures/byte_search.zeo"),
+            include_str!("../fixtures/text_search.zeo"),
             r"
         use std;
 
@@ -829,6 +830,7 @@ async function runCase(wasmPath, is64) {
   assert.equal(ptr_bits(), is64 ? 64 : 32);
 
   assert.equal(instance.exports.probe_bytes(97), 42);
+  assert.equal(instance.exports.probe_text(169), 42);
   const pageOffset = memory.buffer.byteLength;
   memory.grow(is64 ? 1n : 1);
   const view = new DataView(memory.buffer);
