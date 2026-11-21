@@ -121,3 +121,8 @@ selected target and emits its function with the caller's runtime-check setting.
 The module is independent of the project's imports. Its source digest contributes
 to generated-C cache identity. Standalone WIT boundary adapters use the native
 validator when marshalling C strings across the component boundary.
+
+Signed and unsigned decimal parsing share `decimal.zeo`. It validates digits
+and checks overflow before multiplication. A C adapter selects the magnitude
+limit and applies the sign, including the minimum signed value. The compiler
+emits this helper only in units that parse integers.

@@ -467,9 +467,17 @@ fn wasm_guest_preserves_numeric_ownership_and_checked_failure_semantics() {
     };
     let trial = Trial::new();
     trial.source(
-        r"use std;
+        r#"use std;
 fn main() -> i32 {
     const valid: [u8; 4] = [240, 159, 152, 128];
+    match std.text.parse_i64("-9223372036854775808") {
+        Option.Some(n) => { if n != -9223372036854775807 - 1 { return 14; } }
+        Option.None => return 15,
+    }
+    match std.text.parse_u64("18446744073709551616") {
+        Option.Some(_) => return 16,
+        Option.None => {}
+    }
     const truncated: [u8; 3] = [240, 159, 152];
     match std.text.validate(&valid) {
         Result.Ok(text) => { if std.text.len(text) != 4 { return 11; } }
@@ -499,7 +507,7 @@ fn main() -> i32 {
     if wide / 2 != 9223372036854775808 { return 4; }
     if !std.num.is_ok(std.num.exact(u8, 255)) { return 5; }
     return 0;
-}",
+}"#,
     );
     for profile in ["debug", "iteration", "shipping"] {
         let artifact = trial.build(profile);

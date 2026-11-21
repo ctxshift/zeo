@@ -4,14 +4,31 @@ use crate::project::{Project, SourceProvider};
 use std::io;
 use std::path::{Path, PathBuf};
 
-pub(super) const UTF8: &str = include_str!("../runtime/utf8.zeo");
+pub(super) struct Helper {
+    path: &'static str,
+    pub source: &'static str,
+    symbol: &'static str,
+    parameters: &'static [&'static str],
+}
+pub(super) const UTF8: Helper = Helper {
+    path: "utf8.zeo",
+    source: include_str!("../runtime/utf8.zeo"),
+    symbol: "zeo_text_valid",
+    parameters: &["zeo_slice"],
+};
+pub(super) const DECIMAL: Helper = Helper {
+    path: "decimal.zeo",
+    source: include_str!("../runtime/decimal.zeo"),
+    symbol: "zeo_decimal_magnitude",
+    parameters: &["zeo_slice", "uintptr_t", "uint64_t", "uint64_t *"],
+};
 
-struct BundledSource<'a>(&'a str);
+struct BundledSource<'a>(&'a Helper);
 
 impl SourceProvider for BundledSource<'_> {
     fn read(&self, path: &Path) -> io::Result<String> {
-        if path == Path::new("utf8.zeo") {
-            Ok(self.0.to_owned())
+        if path == Path::new(self.0.path) {
+            Ok(self.0.source.to_owned())
         } else {
             Err(io::ErrorKind::NotFound.into())
         }
@@ -24,40 +41,55 @@ impl SourceProvider for BundledSource<'_> {
     }
 }
 
-pub(super) fn utf8(
-    source: &str,
-    settings: &crate::comptime::config::Settings,
-    runtime_checks: bool,
-) -> Result<String, Failure> {
-    let mut project = Project::load_with(Path::new("utf8.zeo"), &BundledSource(source))?;
-    project.settings = settings.clone();
-    let program = crate::check::analyze_module(&project, None)?;
-    let [function] = program.functions.as_slice() else {
-        return Err("expected one bundled UTF-8 validator".into());
-    };
-    let mut features = Features::default();
-    let mut calls = std::collections::BTreeSet::new();
-    collect_statements(&function.body, &mut calls, &mut features);
-    if features.text || !calls.is_empty() {
-        return Err("bundled UTF-8 validator must use lower-level primitives".into());
+impl Helper {
+    pub(super) fn emit(
+        &self,
+        settings: &crate::comptime::config::Settings,
+        runtime_checks: bool,
+    ) -> Result<String, Failure> {
+        let mut project = Project::load_with(Path::new(self.path), &BundledSource(self))?;
+        project.settings = settings.clone();
+        let program = crate::check::analyze_module(&project, None)?;
+        let [function] = program.functions.as_slice() else {
+            return Err("expected one entry point per bundled module".into());
+        };
+        let mut features = Features::default();
+        let mut calls = std::collections::BTreeSet::new();
+        collect_statements(&function.body, &mut calls, &mut features);
+        if features.text || !calls.is_empty() {
+            return Err("bundled helper must use lower-level primitives".into());
+        }
+        if function.parameters.len() != self.parameters.len() {
+            return Err("bundled helper signature mismatch".into());
+        }
+        let mut signature = Vec::new();
+        let mut aliases = std::collections::BTreeSet::new();
+        for ((id, ty), abi) in function.parameters.iter().zip(self.parameters) {
+            signature.push(format!("{abi} zeo_v{id}"));
+            if matches!(ty, super::Type::Aggregate(_)) {
+                aliases.insert(format!("typedef {abi} {};\n", c_type(*ty)));
+            }
+        }
+        let mut emitter = Emitter {
+            program: &program,
+            output: format!(
+                "static inline {} {}({}) {{\n{}",
+                c_type(function.result),
+                self.symbol,
+                signature.join(", "),
+                aliases.into_iter().collect::<String>()
+            ),
+            next: 0,
+            mapping: String::new(),
+            runtime_checks,
+            task_state: None,
+            threaded_dispatch: Vec::new(),
+            inner_loop_depth: 0,
+        };
+        emitter.statements(&function.body);
+        emitter.line("}");
+        Ok(emitter.output)
     }
-    let (id, slice) = function.parameters[0];
-    let mut emitter = Emitter {
-        program: &program,
-        output: format!(
-            "static inline bool zeo_text_valid(zeo_slice zeo_v{id}) {{\ntypedef zeo_slice {};\n",
-            c_type(slice)
-        ),
-        next: 0,
-        mapping: String::new(),
-        runtime_checks,
-        task_state: None,
-        threaded_dispatch: Vec::new(),
-        inner_loop_depth: 0,
-    };
-    emitter.statements(&function.body);
-    emitter.line("}");
-    Ok(emitter.output)
 }
 
 #[cfg(test)]
@@ -67,8 +99,11 @@ mod tests {
     #[test]
     fn bundled_source_controls_generated_code() {
         let settings = crate::comptime::config::Settings::default();
-        let baseline = utf8(UTF8, &settings, true).unwrap();
-        let changed = UTF8.replace("first > 127", "first > 126");
-        assert_ne!(baseline, utf8(&changed, &settings, true).unwrap());
+        let baseline = UTF8.emit(&settings, true).unwrap();
+        let changed = Helper {
+            source: "use std; pub fn valid(input: Slice) -> bool { return false; }",
+            ..UTF8
+        };
+        assert_ne!(baseline, changed.emit(&settings, true).unwrap());
     }
 }

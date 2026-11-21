@@ -39,6 +39,7 @@ pub(super) struct Features {
     pub(super) map: bool,
     pub(super) text: bool,
     pub(super) utf8: bool,
+    pub(super) decimal: bool,
     pub(super) fmt: bool,
     pub(super) indices: bool,
     pub(super) floating: bool,
@@ -292,7 +293,8 @@ pub fn emit(
     let global_input = crate::fingerprint::bytes(
         &serde_json::to_vec(&(
             "zeo-c-input-v4",
-            crate::fingerprint::bytes(super::bundled::UTF8.as_bytes()),
+            crate::fingerprint::bytes(super::bundled::UTF8.source.as_bytes()),
+            crate::fingerprint::bytes(super::bundled::DECIMAL.source.as_bytes()),
             &program.types,
             &declarations,
             &statics,
@@ -328,6 +330,7 @@ pub fn emit(
         })
         .collect();
     let mut utf8 = None;
+    let mut decimal = None;
     let mut units = groups.into_iter().map(|(file, members, standalone, specialization)| {
         let _unit_phase = crate::metrics::phase("emit_unit");
         let identity = if standalone { format!("{}#{}", project.sources[file].logical, program.functions[members[0]].symbol) } else { project.sources[file].logical.clone() };
@@ -378,7 +381,7 @@ pub fn emit(
             emitter.line(&format!("_Static_assert(sizeof(uintptr_t) * CHAR_BIT == {}, \"unsupported C target index width: selected Zeo and C target must agree\");", project.settings.pointer_bits));
         }
         if features.floating { emitter.output.push_str(crate::arithmetic::float::helpers()); }
-        if features.conversions { emitter.output.push_str(crate::arithmetic::convert::helpers()); if features.floating { emitter.output.push_str(crate::arithmetic::convert::float_helpers()); } }
+        if features.conversions || features.decimal { emitter.output.push_str(crate::arithmetic::convert::helpers()); if features.floating { emitter.output.push_str(crate::arithmetic::convert::float_helpers()); } }
         if features.assertions { emitter.line("#if !(defined(__wasm__) && !defined(__wasi__))\n#include <stdio.h>\n#include <stdlib.h>\n#endif"); }
         if features.bounds && runtime_checks { emitter.line("#if defined(__wasm__) && !defined(__wasi__)\nstatic inline void zeo_bounds_failure(void) { __builtin_trap(); }\n#else\nstatic inline void zeo_bounds_failure(void) { fputs(\"Zeo panic: array index out of bounds\\n\", stderr); fflush(stderr); _Exit(101); }\n#endif"); }
         let single_threaded = project.settings.single_threaded || !project.settings.atomic32;
@@ -403,10 +406,18 @@ pub fn emit(
         if features.heap { emitter.output.push_str(include_str!("../runtime/heap.c")); }
         if features.map { emitter.output.push_str(include_str!("../runtime/map.c")); }
         if features.buffer_ops { emitter.output.push_str(include_str!("../runtime/buffer.c")); }
+        if features.decimal {
+            let helper = match &decimal {
+                Some(code) => code,
+                None => decimal.insert(super::bundled::DECIMAL.emit(&project.settings, runtime_checks)?),
+            };
+            emitter.output.push_str(helper);
+            emitter.output.push_str(include_str!("../runtime/decimal.c"));
+        }
         if features.utf8 {
             let validator = match &utf8 {
                 Some(code) => code,
-                None => utf8.insert(super::bundled::utf8(super::bundled::UTF8, &project.settings, runtime_checks)?),
+                None => utf8.insert(super::bundled::UTF8.emit(&project.settings, runtime_checks)?),
             };
             emitter.output.push_str(validator);
         }
@@ -758,6 +769,12 @@ fn collect_expression(
             {
                 features.observe(*target);
             }
+            features.decimal |= matches!(
+                op,
+                crate::memory::Operation::Text(
+                    crate::text::Operation::ParseI64 | crate::text::Operation::ParseU64
+                )
+            );
             features.utf8 |= matches!(
                 op,
                 crate::memory::Operation::Text(crate::text::Operation::Validate(_))
