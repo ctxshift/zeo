@@ -363,8 +363,7 @@ fn wasm_target_rejects_net_and_poll() {
 
 #[test]
 fn tcp_nonblocking_connect_options_shutdown_and_addr4() {
-    Workspace::new("zeo-net-ext").run_program(
-        r#"
+    let source = r#"
         fn main() -> i32 {
             var listener = match std.net.bind("127.0.0.1", 0) {
                 Result.Ok(l) => move l,
@@ -475,8 +474,12 @@ fn tcp_nonblocking_connect_options_shutdown_and_addr4() {
 
             return 42;
         }
-        "#,
-    );
+        "#;
+    Workspace::new("zeo-net-ext").run_program(source);
+    Workspace::new("zeo-net-addr4").run_program(&source.replace(
+        r#"connect_nonblocking("127.0.0.1","#,
+        "connect_addr4_nonblocking(2130706433,",
+    ));
 }
 
 #[test]

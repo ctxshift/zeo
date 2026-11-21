@@ -49,10 +49,15 @@ impl Emitter<'_> {
                 ));
                 result
             }
-            Op::ConnectNonblocking => {
+            Op::ConnectNonblocking | Op::ConnectAddr4Nonblocking => {
+                let helper = if matches!(op, Op::ConnectAddr4Nonblocking) {
+                    "zeo_net_connect_addr4_nonblocking"
+                } else {
+                    "zeo_net_connect_nonblocking"
+                };
                 let result = self.temporary(ty, "{0}");
                 self.line(&format!(
-                    "if (zeo_net_connect_nonblocking({}, {}, &{result}.payload.v0.f0, &{result}.payload.v1.f0.tag)) {{ {result}.tag = 0; }} else {{ {result}.tag = 1; }}",
+                    "if ({helper}({}, {}, &{result}.payload.v0.f0, &{result}.payload.v1.f0.tag)) {{ {result}.tag = 0; }} else {{ {result}.tag = 1; }}",
                     values[0], values[1]
                 ));
                 result

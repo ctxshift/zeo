@@ -471,3 +471,13 @@ seed compiler, verified through shared conformance tests and staged self-rebuild
 recording provenance, hashes, and build inputs. No self-hosted compiler or C
 snapshot exists yet.
 
+
+## Nonblocking TCP connections
+
+`std.net.connect_nonblocking(host, port)` resolves the host synchronously before
+starting a nonblocking TCP connection. When a caller already has an IPv4 address,
+`std.net.connect_addr4_nonblocking(address, port)` skips name resolution. It takes
+the same `u32` address and `u16` port returned by `std.net.listener_addr4`
+(for example, 2130706433 represents 127.0.0.1). Both calls return an owned
+`TcpStream` on success. Wait for writable readiness and check
+`std.net.stream_error` before using the stream.

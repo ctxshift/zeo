@@ -308,16 +308,9 @@ static inline bool zeo_net_connect(
     return false;
 }
 
-static inline bool zeo_net_connect_nonblocking(
-    zeo_slice host,
-    uint16_t port,
-    zeo_tcp_stream *out,
-    uint32_t *err_out
+static inline bool zeo_net_connect_addresses_nonblocking(
+    struct addrinfo *res, zeo_tcp_stream *out, uint32_t *err_out
 ) {
-    if (!zeo_net_ensure_init(err_out)) return false;
-    struct addrinfo *res = NULL;
-    if (!zeo_net_resolve(host, port, false, &res, err_out)) return false;
-
     uint32_t last_err = 4;
     for (struct addrinfo *it = res; it != NULL; it = it->ai_next) {
         zeo_raw_socket s = socket(it->ai_family, it->ai_socktype, it->ai_protocol);
@@ -331,14 +324,12 @@ static inline bool zeo_net_connect_nonblocking(
         }
         if (connect(s, it->ai_addr, (int)it->ai_addrlen) == 0) {
             out->fd = s;
-            freeaddrinfo(res);
             return true;
         }
 #if defined(_WIN32)
         int code = WSAGetLastError();
         if (code == WSAEWOULDBLOCK || code == WSAEINPROGRESS || code == WSAEALREADY || code == WSAEISCONN) {
             out->fd = s;
-            freeaddrinfo(res);
             return true;
         }
         last_err = zeo_net_map_wsa_error(code);
@@ -346,16 +337,46 @@ static inline bool zeo_net_connect_nonblocking(
         int code = errno;
         if (code == EINPROGRESS || code == EWOULDBLOCK || code == EALREADY || code == EISCONN || code == EINTR) {
             out->fd = s;
-            freeaddrinfo(res);
             return true;
         }
         last_err = zeo_net_map_errno(code);
 #endif
         zeo_close_raw_socket(s);
     }
-    freeaddrinfo(res);
     *err_out = last_err;
     return false;
+}
+
+static inline bool zeo_net_connect_nonblocking(
+    zeo_slice host,
+    uint16_t port,
+    zeo_tcp_stream *out,
+    uint32_t *err_out
+) {
+    if (!zeo_net_ensure_init(err_out)) return false;
+    struct addrinfo *res = NULL;
+    if (!zeo_net_resolve(host, port, false, &res, err_out)) return false;
+
+    bool connected = zeo_net_connect_addresses_nonblocking(res, out, err_out);
+    freeaddrinfo(res);
+    return connected;
+}
+
+static inline bool zeo_net_connect_addr4_nonblocking(
+    uint32_t ip, uint16_t port, zeo_tcp_stream *out, uint32_t *err_out
+) {
+    if (!zeo_net_ensure_init(err_out)) return false;
+    struct sockaddr_in addr = {0};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    addr.sin_addr.s_addr = htonl(ip);
+    struct addrinfo entry = {0};
+    entry.ai_family = AF_INET;
+    entry.ai_socktype = SOCK_STREAM;
+    entry.ai_protocol = IPPROTO_TCP;
+    entry.ai_addr = (struct sockaddr *)&addr;
+    entry.ai_addrlen = sizeof(addr);
+    return zeo_net_connect_addresses_nonblocking(&entry, out, err_out);
 }
 
 static inline bool zeo_net_read(

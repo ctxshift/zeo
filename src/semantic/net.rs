@@ -39,6 +39,7 @@ pub enum Operation {
     CloseListener,
     Connect,
     ConnectNonblocking,
+    ConnectAddr4Nonblocking,
     Read,
     Write,
     StreamSetNonblocking,

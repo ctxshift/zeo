@@ -85,6 +85,7 @@ impl Checker<'_> {
             "raw_bind4" => (Op::RawBind4, 3),
             "raw_listen" => (Op::RawListen, 2),
             "raw_accept" => (Op::RawAccept, 1),
+            "connect_addr4_nonblocking" => (Op::ConnectAddr4Nonblocking, 2),
             "raw_connect4" => (Op::RawConnect4, 3),
             "raw_recv" => (Op::RawRecv, 3),
             "raw_send" => (Op::RawSend, 3),
@@ -135,16 +136,26 @@ impl Checker<'_> {
             };
         let net_error = self.types.net_error();
         match op {
-            Op::Bind | Op::Connect | Op::ConnectNonblocking | Op::UdpBind => {
-                let text_ty = self.types.memory(crate::memory::Kind::Text);
-                let host = self.expression_with(&args[0], Some(text_ty))?;
-                self.require(host.ty, text_ty, args[0].span())?;
+            Op::Bind
+            | Op::Connect
+            | Op::ConnectNonblocking
+            | Op::ConnectAddr4Nonblocking
+            | Op::UdpBind => {
+                let host_ty = if matches!(op, Op::ConnectAddr4Nonblocking) {
+                    Self::u32_type()
+                } else {
+                    self.types.memory(crate::memory::Kind::Text)
+                };
+                let host = self.expression_with(&args[0], Some(host_ty))?;
+                self.require(host.ty, host_ty, args[0].span())?;
                 let u16_ty = Self::u16_type();
                 let port = self.expression_with(&args[1], Some(u16_ty))?;
                 self.require(port.ty, u16_ty, args[1].span())?;
                 let ok_ty = match op {
                     Op::Bind => self.types.net(Kind::TcpListener),
-                    Op::Connect | Op::ConnectNonblocking => self.types.net(Kind::TcpStream),
+                    Op::Connect | Op::ConnectNonblocking | Op::ConnectAddr4Nonblocking => {
+                        self.types.net(Kind::TcpStream)
+                    }
                     Op::UdpBind => self.types.net(Kind::UdpSocket),
                     _ => unreachable!(),
                 };
