@@ -10,21 +10,21 @@ fn executes_parallel_jobs_on_explicit_worker_storage() {
 fn awaits_worker_completion_and_preserves_owning_results() {
     Workspace::new("zeo-cpu").run_program(r"
         resource struct File{id:i32}
-        fn close(file:File)->void{unsafe{std.ownership.assume_released(move file);}}
-        portable async fn job(file:File)->File{await std.task.suspend();return move file;}
+        fn close(file:File)->void{unsafe{intrinsic.ownership.assume_released(move file);}}
+        portable async fn job(file:File)->File{await intrinsic.task.suspend();return move file;}
         async fn launch()->i32{
-            var executor=std.cpu.storage(job);
-            match std.cpu.start(&mut executor,job(File{id:42})){
+            var executor=intrinsic.cpu.storage(job);
+            match intrinsic.cpu.start(&mut executor,job(File{id:42})){
                 Result.Ok(worker)=>{
-                    const file=await std.cpu.join(move worker);
-                    const id=file.id;close(move file);std.cpu.shutdown(&mut executor);return id;
+                    const file=await intrinsic.cpu.join(move worker);
+                    const id=file.id;close(move file);intrinsic.cpu.shutdown(&mut executor);return id;
                 }
                 Result.Err(future)=>{
                     const file=await move future;const id=file.id;close(move file);return id;
                 }
             }
         }
-        fn main()->i32{var slot=std.task.storage(launch);const running=std.task.start(&mut slot,launch());return std.task.run(move running);}
+        fn main()->i32{var slot=intrinsic.task.storage(launch);const running=intrinsic.task.start(&mut slot,launch());return intrinsic.task.run(move running);}
     ");
 }
 
@@ -32,13 +32,13 @@ fn awaits_worker_completion_and_preserves_owning_results() {
 fn rejects_affine_inputs_leaks_and_premature_shutdown() {
     let source = include_str!("../../examples/parallel.zeo");
     for replacement in [
-        "std.ownership.leak(move first);return 42;",
-        "std.cpu.shutdown(&mut left);std.cpu.run(move first);return 42;",
-        "left=std.cpu.storage(job);std.cpu.run(move first);return 42;",
+        "intrinsic.ownership.leak(move first);return 42;",
+        "intrinsic.cpu.shutdown(&mut left);intrinsic.cpu.run(move first);return 42;",
+        "left=intrinsic.cpu.storage(job);intrinsic.cpu.run(move first);return 42;",
         "return 42;",
     ] {
         let start = source
-            .find("            match std.cpu.start(&mut right")
+            .find("            match intrinsic.cpu.start(&mut right")
             .unwrap();
         let bad = format!("{}{replacement}}}}}}}", &source[..start]);
         let output = Workspace::new("zeo-cpu").program_command(&bad, false);
@@ -52,8 +52,8 @@ fn rejects_affine_inputs_leaks_and_premature_shutdown() {
         );
     }
     for source in [
-        "local struct Handle{id:i32}async fn job(h:Handle)->i32{return h.id;}fn main()->i32{var executor=std.cpu.storage(job);match std.cpu.start(&mut executor,job(Handle{id:42})){Result.Ok(w)=>{return std.cpu.run(move w);}Result.Err(f)=>{std.task.discard(move f);return 1;}}}",
-        "async fn job(value:&CellI32)->i32{return std.cell.get(value);}fn main()->i32{const c=std.cell.i32(42);var executor=std.cpu.storage(job);match std.cpu.start(&mut executor,job(&c)){Result.Ok(w)=>{return std.cpu.run(move w);}Result.Err(f)=>{std.task.discard(move f);return 1;}}}",
+        "local struct Handle{id:i32}async fn job(h:Handle)->i32{return h.id;}fn main()->i32{var executor=intrinsic.cpu.storage(job);match intrinsic.cpu.start(&mut executor,job(Handle{id:42})){Result.Ok(w)=>{return intrinsic.cpu.run(move w);}Result.Err(f)=>{intrinsic.task.discard(move f);return 1;}}}",
+        "async fn job(value:&CellI32)->i32{return intrinsic.cell.get(value);}fn main()->i32{const c=intrinsic.cell.i32(42);var executor=intrinsic.cpu.storage(job);match intrinsic.cpu.start(&mut executor,job(&c)){Result.Ok(w)=>{return intrinsic.cpu.run(move w);}Result.Err(f)=>{intrinsic.task.discard(move f);return 1;}}}",
     ] {
         let output = Workspace::new("zeo-cpu").program_command(source, false);
         assert!(
@@ -70,16 +70,16 @@ fn failed_worker_admission_returns_the_original_owning_task() {
     let work = Workspace::new("zeo-cpu");
     let source = r"
         resource struct File{id:i32}
-        fn close(file:File)->void{unsafe{std.ownership.assume_released(move file);}}
+        fn close(file:File)->void{unsafe{intrinsic.ownership.assume_released(move file);}}
         portable async fn job(file:File)->File{return move file;}
         async fn launch()->i32{
-            var executor=std.cpu.storage(job);
-            match std.cpu.start(&mut executor,job(File{id:42})){
-                Result.Ok(worker)=>{const file=await std.cpu.join(move worker);close(move file);return 1;}
-                Result.Err(future)=>{const file=await move future;const id=file.id;close(move file);std.cpu.shutdown(&mut executor);return id;}
+            var executor=intrinsic.cpu.storage(job);
+            match intrinsic.cpu.start(&mut executor,job(File{id:42})){
+                Result.Ok(worker)=>{const file=await intrinsic.cpu.join(move worker);close(move file);return 1;}
+                Result.Err(future)=>{const file=await move future;const id=file.id;close(move file);intrinsic.cpu.shutdown(&mut executor);return id;}
             }
         }
-        fn main()->i32{var slot=std.task.storage(launch);const running=std.task.start(&mut slot,launch());return std.task.run(move running);}
+        fn main()->i32{var slot=intrinsic.task.storage(launch);const running=intrinsic.task.start(&mut slot,launch());return intrinsic.task.run(move running);}
     ";
     let output = work.program_command(source, false);
     assert!(

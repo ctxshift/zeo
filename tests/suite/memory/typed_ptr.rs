@@ -15,85 +15,85 @@ fn typed_ptr_repr_c_read_write_offset_cast_and_raw_roundtrip() {
 
     fn main() -> i32 {
         var storage: [u8; 64] = [0; 64];
-        var allocator = std.mem.fixed(&mut storage);
-        var buffer = std.mem.allocate_or_panic(&mut allocator, 64, 0);
-        const base_raw = std.mem.raw(&mut buffer);
+        var allocator = intrinsic.mem.fixed(&mut storage);
+        var buffer = intrinsic.mem.allocate_or_panic(&mut allocator, 64, 0);
+        const base_raw = intrinsic.mem.raw(&mut buffer);
         unsafe {
-            const null_p = std.mem.raw_ptr_null(Pair);
-            if !std.mem.raw_ptr_is_null(null_p) {
-                std.mem.release(move buffer);
-                std.mem.end(move allocator);
+            const null_p = intrinsic.mem.raw_ptr_null(Pair);
+            if !intrinsic.mem.raw_ptr_is_null(null_p) {
+                intrinsic.mem.release(move buffer);
+                intrinsic.mem.end(move allocator);
                 return 1;
             }
 
-            const base_addr = std.mem.raw_addr(base_raw);
+            const base_addr = intrinsic.mem.raw_addr(base_raw);
             const rem = base_addr % 8;
             var aligned_addr: usize = base_addr;
             if rem != 0 {
                 aligned_addr = base_addr + (8 - rem);
             }
 
-            const p0 = std.mem.raw_ptr_from_addr(Pair, aligned_addr);
-            if std.mem.raw_ptr_is_null(p0) {
-                std.mem.release(move buffer);
-                std.mem.end(move allocator);
+            const p0 = intrinsic.mem.raw_ptr_from_addr(Pair, aligned_addr);
+            if intrinsic.mem.raw_ptr_is_null(p0) {
+                intrinsic.mem.release(move buffer);
+                intrinsic.mem.end(move allocator);
                 return 2;
             }
-            if std.mem.raw_ptr_addr(p0) != aligned_addr {
-                std.mem.release(move buffer);
-                std.mem.end(move allocator);
+            if intrinsic.mem.raw_ptr_addr(p0) != aligned_addr {
+                intrinsic.mem.release(move buffer);
+                intrinsic.mem.end(move allocator);
                 return 3;
             }
 
-            const p1 = std.mem.raw_ptr_offset(p0, 1);
-            if std.mem.raw_ptr_addr(p1) != aligned_addr + 8 {
-                std.mem.release(move buffer);
-                std.mem.end(move allocator);
+            const p1 = intrinsic.mem.raw_ptr_offset(p0, 1);
+            if intrinsic.mem.raw_ptr_addr(p1) != aligned_addr + 8 {
+                intrinsic.mem.release(move buffer);
+                intrinsic.mem.end(move allocator);
                 return 4;
             }
-            const back = std.mem.raw_ptr_offset(p1, -1);
-            if std.mem.raw_ptr_addr(back) != aligned_addr {
-                std.mem.release(move buffer);
-                std.mem.end(move allocator);
+            const back = intrinsic.mem.raw_ptr_offset(p1, -1);
+            if intrinsic.mem.raw_ptr_addr(back) != aligned_addr {
+                intrinsic.mem.release(move buffer);
+                intrinsic.mem.end(move allocator);
                 return 5;
             }
 
-            std.mem.raw_ptr_write(p0, Pair { first: 10, second: 20 });
-            std.mem.raw_ptr_write(p1, Pair { first: 30, second: 40 });
+            intrinsic.mem.raw_ptr_write(p0, Pair { first: 10, second: 20 });
+            intrinsic.mem.raw_ptr_write(p1, Pair { first: 30, second: 40 });
 
-            const r0 = std.mem.raw_ptr_read(p0);
-            const r1 = std.mem.raw_ptr_read(p1);
+            const r0 = intrinsic.mem.raw_ptr_read(p0);
+            const r1 = intrinsic.mem.raw_ptr_read(p1);
             if r0.first != 10 || r0.second != 20 || r1.first != 30 || r1.second != 40 {
-                std.mem.release(move buffer);
-                std.mem.end(move allocator);
+                intrinsic.mem.release(move buffer);
+                intrinsic.mem.end(move allocator);
                 return 6;
             }
 
-            const u32_ptr = std.mem.raw_ptr_cast(u32, p1);
-            const second_u32_ptr = std.mem.raw_ptr_offset(u32_ptr, 1);
-            if std.mem.raw_ptr_read(u32_ptr) != 30 || std.mem.raw_ptr_read(second_u32_ptr) != 40 {
-                std.mem.release(move buffer);
-                std.mem.end(move allocator);
+            const u32_ptr = intrinsic.mem.raw_ptr_cast(u32, p1);
+            const second_u32_ptr = intrinsic.mem.raw_ptr_offset(u32_ptr, 1);
+            if intrinsic.mem.raw_ptr_read(u32_ptr) != 30 || intrinsic.mem.raw_ptr_read(second_u32_ptr) != 40 {
+                intrinsic.mem.release(move buffer);
+                intrinsic.mem.end(move allocator);
                 return 7;
             }
 
-            const as_raw = std.mem.raw_ptr_to_raw(p1);
-            const back_from_raw = std.mem.raw_ptr_from_raw(Pair, as_raw);
-            if std.mem.raw_ptr_read(back_from_raw).second != 40 {
-                std.mem.release(move buffer);
-                std.mem.end(move allocator);
+            const as_raw = intrinsic.mem.raw_ptr_to_raw(p1);
+            const back_from_raw = intrinsic.mem.raw_ptr_from_raw(Pair, as_raw);
+            if intrinsic.mem.raw_ptr_read(back_from_raw).second != 40 {
+                intrinsic.mem.release(move buffer);
+                intrinsic.mem.end(move allocator);
                 return 8;
             }
 
             const node = Node { tag: 7, next: p0 };
-            if node.tag != 7 || std.mem.raw_ptr_read(node.next).first != 10 {
-                std.mem.release(move buffer);
-                std.mem.end(move allocator);
+            if node.tag != 7 || intrinsic.mem.raw_ptr_read(node.next).first != 10 {
+                intrinsic.mem.release(move buffer);
+                intrinsic.mem.end(move allocator);
                 return 9;
             }
         }
-        std.mem.release(move buffer);
-        std.mem.end(move allocator);
+        intrinsic.mem.release(move buffer);
+        intrinsic.mem.end(move allocator);
         return 42;
     }
     ";
@@ -115,19 +115,20 @@ fn typed_ptr_repr_c_read_write_offset_cast_and_raw_roundtrip() {
 
 #[test]
 fn typed_ptr_ops_require_unsafe() {
-    let prefix = "fn main() -> i32 { var storage: [u8; 32] = [0; 32]; var allocator = std.mem.fixed(&mut storage); var buffer = std.mem.allocate_or_panic(&mut allocator, 32, 0); const raw = std.mem.raw(&mut buffer); var ptr: RawPtr<u32> = unsafe { std.mem.raw_ptr_null(u32) }; ";
-    let suffix = " std.mem.release(move buffer); std.mem.end(move allocator); return 0; }";
+    let prefix = "fn main() -> i32 { var storage: [u8; 32] = [0; 32]; var allocator = intrinsic.mem.fixed(&mut storage); var buffer = intrinsic.mem.allocate_or_panic(&mut allocator, 32, 0); const raw = intrinsic.mem.raw(&mut buffer); var ptr: RawPtr<u32> = unsafe { intrinsic.mem.raw_ptr_null(u32) }; ";
+    let suffix =
+        " intrinsic.mem.release(move buffer); intrinsic.mem.end(move allocator); return 0; }";
     for snippet in [
-        "const p = std.mem.raw_ptr_from_addr(u32, 0);",
-        "const a = std.mem.raw_ptr_addr(ptr);",
-        "const p = std.mem.raw_ptr_null(u32);",
-        "const b = std.mem.raw_ptr_is_null(ptr);",
-        "const v = std.mem.raw_ptr_read(ptr);",
-        "std.mem.raw_ptr_write(ptr, 1);",
-        "const p = std.mem.raw_ptr_offset(ptr, 1);",
-        "const p = std.mem.raw_ptr_cast(u8, ptr);",
-        "const r = std.mem.raw_ptr_to_raw(ptr);",
-        "const p = std.mem.raw_ptr_from_raw(u32, raw);",
+        "const p = intrinsic.mem.raw_ptr_from_addr(u32, 0);",
+        "const a = intrinsic.mem.raw_ptr_addr(ptr);",
+        "const p = intrinsic.mem.raw_ptr_null(u32);",
+        "const b = intrinsic.mem.raw_ptr_is_null(ptr);",
+        "const v = intrinsic.mem.raw_ptr_read(ptr);",
+        "intrinsic.mem.raw_ptr_write(ptr, 1);",
+        "const p = intrinsic.mem.raw_ptr_offset(ptr, 1);",
+        "const p = intrinsic.mem.raw_ptr_cast(u8, ptr);",
+        "const r = intrinsic.mem.raw_ptr_to_raw(ptr);",
+        "const p = intrinsic.mem.raw_ptr_from_raw(u32, raw);",
     ] {
         let source = format!("{prefix}{snippet}{suffix}");
         let output = Workspace::new("zeo-typed-ptr").program_command(&source, false);
@@ -144,7 +145,7 @@ fn typed_ptr_ops_require_unsafe() {
 fn typed_ptr_is_local_non_send_and_non_sync() {
     for check in ["require_send", "require_sync"] {
         let source = format!(
-            "fn main() -> i32 {{ unsafe {{ const p = std.mem.raw_ptr_null(u32); std.thread.{check}(&p); }} return 0; }}"
+            "fn main() -> i32 {{ unsafe {{ const p = intrinsic.mem.raw_ptr_null(u32); intrinsic.thread.{check}(&p); }} return 0; }}"
         );
         let output = Workspace::new("zeo-typed-ptr").program_command(&source, false);
         assert!(!output.status.success(), "expected {check} failure");
@@ -161,9 +162,9 @@ fn typed_ptr_rejects_resource_read_write() {
     let source = r"
     fn main() -> i32 {
         unsafe {
-            const p = std.mem.raw_ptr_null(Buffer);
-            const b = std.mem.raw_ptr_read(p);
-            std.mem.release(move b);
+            const p = intrinsic.mem.raw_ptr_null(Buffer);
+            const b = intrinsic.mem.raw_ptr_read(p);
+            intrinsic.mem.release(move b);
         }
         return 0;
     }
@@ -189,110 +190,110 @@ fn typed_ptr_deref_field_and_index_in_place() {
 
     fn main() -> i32 {
         var storage: [u8; 128] = [0; 128];
-        var allocator = std.mem.fixed(&mut storage);
-        var buffer = std.mem.allocate_or_panic(&mut allocator, 128, 0);
-        const base_raw = std.mem.raw(&mut buffer);
+        var allocator = intrinsic.mem.fixed(&mut storage);
+        var buffer = intrinsic.mem.allocate_or_panic(&mut allocator, 128, 0);
+        const base_raw = intrinsic.mem.raw(&mut buffer);
 
-        var vec_backing = [std.region.storage(Pair); 2];
-        var vec = std.storage.fixed(&mut vec_backing);
-        match std.storage.push(&mut vec, Pair { first: 11, second: 22 }) {
+        var vec_backing = [intrinsic.region.storage(Pair); 2];
+        var vec = intrinsic.storage.fixed(&mut vec_backing);
+        match intrinsic.storage.push(&mut vec, Pair { first: 11, second: 22 }) {
             Result.Ok => {}
-            Result.Err(_) => { std.storage.end(move vec); std.mem.release(move buffer); std.mem.end(move allocator); return 1; }
+            Result.Err(_) => { intrinsic.storage.end(move vec); intrinsic.mem.release(move buffer); intrinsic.mem.end(move allocator); return 1; }
         }
-        match std.storage.push(&mut vec, Pair { first: 33, second: 44 }) {
+        match intrinsic.storage.push(&mut vec, Pair { first: 33, second: 44 }) {
             Result.Ok => {}
-            Result.Err(_) => { std.storage.end(move vec); std.mem.release(move buffer); std.mem.end(move allocator); return 2; }
+            Result.Err(_) => { intrinsic.storage.end(move vec); intrinsic.mem.release(move buffer); intrinsic.mem.end(move allocator); return 2; }
         }
 
         unsafe {
-            const base_addr = std.mem.raw_addr(base_raw);
+            const base_addr = intrinsic.mem.raw_addr(base_raw);
             const rem = base_addr % 8;
             var aligned_addr: usize = base_addr;
             if rem != 0 {
                 aligned_addr = base_addr + (8 - rem);
             }
 
-            const p = std.mem.raw_ptr_from_addr(Pair, aligned_addr);
+            const p = intrinsic.mem.raw_ptr_from_addr(Pair, aligned_addr);
             (*p).first = 10;
             (*p).second = 20;
             if (*p).first != 10 || (*p).second != 20 {
-                std.storage.end(move vec);
-                std.mem.release(move buffer);
-                std.mem.end(move allocator);
+                intrinsic.storage.end(move vec);
+                intrinsic.mem.release(move buffer);
+                intrinsic.mem.end(move allocator);
                 return 3;
             }
 
             p[1] = Pair { first: 30, second: 40 };
             p[1].first = 35;
             if p[1].first != 35 || p[1].second != 40 {
-                std.storage.end(move vec);
-                std.mem.release(move buffer);
-                std.mem.end(move allocator);
+                intrinsic.storage.end(move vec);
+                intrinsic.mem.release(move buffer);
+                intrinsic.mem.end(move allocator);
                 return 4;
             }
 
-            const p1 = std.mem.raw_ptr_offset(p, 1);
+            const p1 = intrinsic.mem.raw_ptr_offset(p, 1);
             const neg: isize = -1;
             if p1[neg].first != 10 || p1[-1].second != 20 {
-                std.storage.end(move vec);
-                std.mem.release(move buffer);
-                std.mem.end(move allocator);
+                intrinsic.storage.end(move vec);
+                intrinsic.mem.release(move buffer);
+                intrinsic.mem.end(move allocator);
                 return 5;
             }
 
-            const ord = std.mem.raw_ptr_from_addr(Ordinary, aligned_addr + 32);
+            const ord = intrinsic.mem.raw_ptr_from_addr(Ordinary, aligned_addr + 32);
             (*ord).a = 100;
             (*ord).b = 200;
             if (*ord).a != 100 || (*ord).b != 200 {
-                std.storage.end(move vec);
-                std.mem.release(move buffer);
-                std.mem.end(move allocator);
+                intrinsic.storage.end(move vec);
+                intrinsic.mem.release(move buffer);
+                intrinsic.mem.end(move allocator);
                 return 6;
             }
 
-            const u32_p = std.mem.raw_ptr_cast(u32, p);
+            const u32_p = intrinsic.mem.raw_ptr_cast(u32, p);
             *u32_p = 77;
             if *u32_p != 77 {
-                std.storage.end(move vec);
-                std.mem.release(move buffer);
-                std.mem.end(move allocator);
+                intrinsic.storage.end(move vec);
+                intrinsic.mem.release(move buffer);
+                intrinsic.mem.end(move allocator);
                 return 7;
             }
 
-            std.storage.copy_to_raw(&vec, p);
+            intrinsic.storage.copy_to_raw(&vec, p);
             if p[0].first != 11 || p[0].second != 22 || p[1].first != 33 || p[1].second != 44 {
-                std.storage.end(move vec);
-                std.mem.release(move buffer);
-                std.mem.end(move allocator);
+                intrinsic.storage.end(move vec);
+                intrinsic.mem.release(move buffer);
+                intrinsic.mem.end(move allocator);
                 return 8;
             }
         }
 
-        while std.storage.len(&vec) > 0 {
-            match std.storage.pop(&mut vec) {
+        while intrinsic.storage.len(&vec) > 0 {
+            match intrinsic.storage.pop(&mut vec) {
                 Option.Some(_) => {}
                 Option.None => {}
             }
         }
-        std.storage.end(move vec);
+        intrinsic.storage.end(move vec);
 
-        var slice_mut = std.mem.slice_mut(&mut buffer);
+        var slice_mut = intrinsic.mem.slice_mut(&mut buffer);
         unsafe {
-            const mp = std.mem.slice_mut_as_raw_ptr(u8, &mut slice_mut);
+            const mp = intrinsic.mem.slice_mut_as_raw_ptr(u8, &mut slice_mut);
             mp[0] = 99;
         }
-        const slice_ro = std.mem.slice(&buffer);
+        const slice_ro = intrinsic.mem.slice(&buffer);
         unsafe {
-            const rp = std.mem.slice_as_raw_ptr(u8, slice_ro);
+            const rp = intrinsic.mem.slice_as_raw_ptr(u8, slice_ro);
             if rp[0] != 99 {
-                std.mem.release(move buffer);
-                std.mem.end(move allocator);
+                intrinsic.mem.release(move buffer);
+                intrinsic.mem.end(move allocator);
                 return 9;
             }
         }
 
-        std.mem.release(move buffer);
-        std.mem.end(move allocator);
+        intrinsic.mem.release(move buffer);
+        intrinsic.mem.end(move allocator);
         return 42;
     }
     ";
@@ -318,19 +319,19 @@ fn typed_ptr_deref_index_and_storage_require_unsafe() {
     repr(C) struct Pair { pub first: u32, pub second: u32 }
     fn main() -> i32 {
         var storage: [u8; 32] = [0; 32];
-        var allocator = std.mem.fixed(&mut storage);
-        var buffer = std.mem.allocate_or_panic(&mut allocator, 32, 0);
-        var slice_mut = std.mem.slice_mut(&mut buffer);
-        const slice_ro = std.mem.slice(&buffer);
-        var vec_backing = [std.region.storage(u32); 1];
-        var vec = std.storage.fixed(&mut vec_backing);
-        var ptr: RawPtr<u32> = unsafe { std.mem.raw_ptr_null(u32) };
-        var pair_ptr: RawPtr<Pair> = unsafe { std.mem.raw_ptr_null(Pair) };
+        var allocator = intrinsic.mem.fixed(&mut storage);
+        var buffer = intrinsic.mem.allocate_or_panic(&mut allocator, 32, 0);
+        var slice_mut = intrinsic.mem.slice_mut(&mut buffer);
+        const slice_ro = intrinsic.mem.slice(&buffer);
+        var vec_backing = [intrinsic.region.storage(u32); 1];
+        var vec = intrinsic.storage.fixed(&mut vec_backing);
+        var ptr: RawPtr<u32> = unsafe { intrinsic.mem.raw_ptr_null(u32) };
+        var pair_ptr: RawPtr<Pair> = unsafe { intrinsic.mem.raw_ptr_null(Pair) };
     ";
     let suffix = r"
-        std.storage.end(move vec);
-        std.mem.release(move buffer);
-        std.mem.end(move allocator);
+        intrinsic.storage.end(move vec);
+        intrinsic.mem.release(move buffer);
+        intrinsic.mem.end(move allocator);
         return 0;
     }
     ";
@@ -341,9 +342,9 @@ fn typed_ptr_deref_index_and_storage_require_unsafe() {
         "(*pair_ptr).first = 1;",
         "const x = ptr[0];",
         "ptr[0] = 1;",
-        "const rp = std.mem.slice_as_raw_ptr(u8, slice_ro);",
-        "const mp = std.mem.slice_mut_as_raw_ptr(u8, &mut slice_mut);",
-        "std.storage.copy_to_raw(&vec, ptr);",
+        "const rp = intrinsic.mem.slice_as_raw_ptr(u8, slice_ro);",
+        "const mp = intrinsic.mem.slice_mut_as_raw_ptr(u8, &mut slice_mut);",
+        "intrinsic.storage.copy_to_raw(&vec, ptr);",
     ] {
         let source = format!("{prefix}{snippet}{suffix}");
         let output = Workspace::new("zeo-typed-ptr-unsafe").program_command(&source, false);
@@ -361,7 +362,7 @@ fn typed_ptr_index_rejects_non_index_type() {
     let source = r"
     fn main() -> i32 {
         unsafe {
-            const p = std.mem.raw_ptr_null(u32);
+            const p = intrinsic.mem.raw_ptr_null(u32);
             const idx: i32 = 0;
             const v = p[idx];
             _ = v;

@@ -36,15 +36,10 @@ impl Checker<'_> {
         {
             return Ok(());
         }
-        let package = if self.project.sources[self.file].imports.contains_key("core") {
-            "core"
-        } else {
-            "std"
-        };
         Err(Diagnostic::new(
             token.offset,
             format!(
-                "unqualified intrinsic namespace '{namespace}'; write 'use {package};' and call '{package}.{}'",
+                "unqualified intrinsic namespace '{namespace}'; write 'use intrinsic;' and call 'intrinsic.{}'",
                 token.text
             ),
         )

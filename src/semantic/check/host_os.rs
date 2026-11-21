@@ -13,7 +13,7 @@ impl Checker<'_> {
         if self.project.settings.platform.is_wasm() {
             return Err(Diagnostic::new(
                 token.offset,
-                format!("std.{namespace} is not supported on WASM targets"),
+                format!("intrinsic.{namespace} is not supported on WASM targets"),
             ));
         }
         let (op, arity) = match (namespace, name) {
@@ -49,14 +49,14 @@ impl Checker<'_> {
             _ => {
                 return Err(Diagnostic::new(
                     token.offset,
-                    format!("unknown std.{namespace} operation '{name}'"),
+                    format!("unknown intrinsic.{namespace} operation '{name}'"),
                 ));
             }
         };
         if args.len() != arity {
             return Err(Diagnostic::new(
                 token.offset,
-                format!("wrong std.{namespace}.{name} argument count"),
+                format!("wrong intrinsic.{namespace}.{name} argument count"),
             ));
         }
         let usize_ty = Type::parse(
@@ -161,7 +161,7 @@ impl Checker<'_> {
                     mapped.ty,
                     Kind::MappedFile,
                     false,
-                    "std.fs.mapped_slice requires a shared reference to a MappedFile",
+                    "intrinsic.fs.mapped_slice requires a shared reference to a MappedFile",
                     args[0].span().start,
                 )?;
                 let mut src = self
@@ -184,7 +184,7 @@ impl Checker<'_> {
                     mapped.ty,
                     Kind::MappedFile,
                     false,
-                    "std.fs.mapped_len requires a shared reference to a MappedFile",
+                    "intrinsic.fs.mapped_len requires a shared reference to a MappedFile",
                     args[0].span().start,
                 )?;
                 Ok(Expression {
@@ -199,7 +199,7 @@ impl Checker<'_> {
                     file.ty,
                     Kind::File,
                     true,
-                    "std.fs.read requires a mutable reference to a File",
+                    "intrinsic.fs.read requires a mutable reference to a File",
                     args[0].span().start,
                 )?;
                 let buf = self.expression_with(&args[1], Some(slice_mut_ty))?;
@@ -217,7 +217,7 @@ impl Checker<'_> {
                     file.ty,
                     Kind::File,
                     true,
-                    "std.fs.write requires a mutable reference to a File",
+                    "intrinsic.fs.write requires a mutable reference to a File",
                     args[0].span().start,
                 )?;
                 let data = self.expression_with(&args[1], Some(slice_ty))?;
@@ -235,7 +235,7 @@ impl Checker<'_> {
                     file.ty,
                     Kind::File,
                     false,
-                    "std.fs.size requires a shared reference to a File",
+                    "intrinsic.fs.size requires a shared reference to a File",
                     args[0].span().start,
                 )?;
                 let err_ty = self.types.io_error();
@@ -285,7 +285,7 @@ impl Checker<'_> {
                 if self.unsafe_depth == 0 {
                     return Err(Diagnostic::new(
                         token.offset,
-                        "std.os.dlopen requires an unsafe block",
+                        "intrinsic.os.dlopen requires an unsafe block",
                     ));
                 }
                 let path = self.expression_with(&args[0], Some(text_ty))?;
@@ -301,7 +301,7 @@ impl Checker<'_> {
                 if self.unsafe_depth == 0 {
                     return Err(Diagnostic::new(
                         token.offset,
-                        "std.os.dlsym requires an unsafe block",
+                        "intrinsic.os.dlsym requires an unsafe block",
                     ));
                 }
                 let lib = self.expression(&args[0])?;
@@ -310,7 +310,7 @@ impl Checker<'_> {
                     lib.ty,
                     Kind::DynLib,
                     false,
-                    "std.os.dlsym requires a shared reference to a DynLib",
+                    "intrinsic.os.dlsym requires a shared reference to a DynLib",
                     args[0].span().start,
                 )?;
                 let symbol = self.expression_with(&args[1], Some(text_ty))?;

@@ -1,8 +1,8 @@
-use std;
+use intrinsic;
 enum VmError { Opcode, Truncated, Stack, Address, Allocation, Leak, Halt }
 struct State { cells: [i32; 8], allocated: [bool; 8], stack: [i32; 4], sp: usize }
 
-fn add(left: i32, right: i32) -> i32 { return std.num.wrapping_add(left, right); }
+fn add(left: i32, right: i32) -> i32 { return intrinsic.num.wrapping_add(left, right); }
 
 fn execute(code: &[u8; @LENGTH@], length: usize, seed: i32, state: &mut State) -> Result<i32, VmError> {
     if length > @LENGTH@ { return Result.Err(VmError.Truncated); }
@@ -24,7 +24,7 @@ fn execute(code: &[u8; @LENGTH@], length: usize, seed: i32, state: &mut State) -
             var value = seed;
             if op == 1 {
                 if pc >= length { return Result.Err(VmError.Truncated); }
-                value = std.num.assert_exact(i32, (*code)[pc]); pc = pc + 1;
+                value = intrinsic.num.assert_exact(i32, (*code)[pc]); pc = pc + 1;
             }
             (*state).stack[(*state).sp] = value; (*state).sp = (*state).sp + 1;
         } else if op == 3 || op == 4 {
@@ -33,10 +33,10 @@ fn execute(code: &[u8; @LENGTH@], length: usize, seed: i32, state: &mut State) -
             const left = (*state).stack[(*state).sp - 2];
             (*state).sp = (*state).sp - 1;
             if op == 3 { (*state).stack[(*state).sp - 1] = add(left, right); }
-            else { (*state).stack[(*state).sp - 1] = std.num.wrapping_mul(left, right); }
+            else { (*state).stack[(*state).sp - 1] = intrinsic.num.wrapping_mul(left, right); }
         } else if op >= 5 && op <= 8 {
             if pc >= length { return Result.Err(VmError.Truncated); }
-            const slot = std.num.assert_exact(usize, (*code)[pc]); pc = pc + 1;
+            const slot = intrinsic.num.assert_exact(usize, (*code)[pc]); pc = pc + 1;
             if slot >= 8 { return Result.Err(VmError.Address); }
             if op == 5 {
                 if (*state).allocated[slot] { return Result.Err(VmError.Allocation); }

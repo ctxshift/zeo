@@ -559,7 +559,7 @@ impl Project {
         for (name, origin) in origin_names {
             self.cpp_origins.insert((generated_file, name), origin);
         }
-        let needs_std = generated.contains("use std;");
+        let needs_intrinsic = generated.contains("use intrinsic;");
         self.sources.push(Source {
             editable: false,
             wit_generated: false,
@@ -569,8 +569,8 @@ impl Project {
             module: key.clone(),
             text: generated,
             unit,
-            imports: if needs_std {
-                BTreeMap::from([("std".into(), "builtin:std".into())])
+            imports: if needs_intrinsic {
+                BTreeMap::from([("intrinsic".into(), "builtin:intrinsic".into())])
             } else {
                 BTreeMap::new()
             },

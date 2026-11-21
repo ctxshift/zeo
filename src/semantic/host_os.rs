@@ -1,4 +1,4 @@
-//! Host OS primitives (`std.env`, `std.io`, `std.fs`, `std.time`).
+//! Host OS primitives (`intrinsic.env`, `intrinsic.io`, `intrinsic.fs`, `intrinsic.time`).
 use crate::aggregate::{Shape, Types};
 use crate::check::Type;
 use serde::{Deserialize, Serialize};

@@ -13,7 +13,7 @@ pub fn render_class(class: &Class, context: &ClassContext<'_>) -> Result<ClassRe
         ));
     }
     let name = context.zeo_name;
-    let mut source = format!("use std;\npub resource struct {name} {{ raw: RawPointer }}\n");
+    let mut source = format!("use intrinsic;\npub resource struct {name} {{ raw: RawPointer }}\n");
     let mut symbols = BTreeMap::new();
     let mut unsafe_wrappers = BTreeSet::new();
     let mut bindings = Vec::new();
@@ -174,7 +174,7 @@ pub fn render_class(class: &Class, context: &ClassContext<'_>) -> Result<ClassRe
     let raw = format!("raw_{}", symbol.trim_start_matches("zcpp_"));
     let _ = writeln!(
         source,
-        "extern C fn {raw}(self: RawPointer) -> void;\npub fn {release}(self: {name}) -> void {{ unsafe {{ const raw = self.raw; std.ownership.assume_released(move self); {raw}(raw); }} }}"
+        "extern C fn {raw}(self: RawPointer) -> void;\npub fn {release}(self: {name}) -> void {{ unsafe {{ const raw = self.raw; intrinsic.ownership.assume_released(move self); {raw}(raw); }} }}"
     );
     symbols.insert(raw, symbol);
     unsafe_wrappers.insert(release);

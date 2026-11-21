@@ -208,4 +208,4 @@ Notes on statements and expressions:
 - `std.closure.call(...)` and `std.comptime.eval(...)` parse through qualified path lookup (`closure.` and `comptime` are accepted in name/postfix positions).
 - Local `var` bindings of `&T`, `&mut T`, `Slice`, `SliceMut`, and `Text` support reassignment across branches and loops under borrow-origin tracking.
 - When a place of type `&'a mut T` is passed as a call argument to a parameter expecting `&'b mut T`, the compiler implicitly reborrows it as `&mut *arg`.
-- All 18 compiler intrinsic families (`mem`, `num`, `arena`, `region`, `storage`, `text`, `atomic`, `cell`, `cpu`, `thread`, `cancel`, `task`, `view`, `ffi`, `ownership`, `closure`, `comptime`, `test`) must be accessed through an explicit `use std;` or `use core;` namespace (for example, `std.mem.len(slice)` or `core.num.wrapping_add(a, b)`).
+- Compiler primitives require an explicit import. A standalone file can use `use intrinsic;` and call `intrinsic.mem.len(slice)`. Projects can also access primitives through their declared standard-library packages, for example `use core;` and `core.num.wrapping_add(a, b)`.

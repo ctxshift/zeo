@@ -1,4 +1,4 @@
-/* Dynamic library loading runtime helpers (`std.os.dlopen`/`dlsym`/`dlclose`). */
+/* Dynamic library loading runtime helpers (`intrinsic.os.dlopen`/`dlsym`/`dlclose`). */
 typedef struct {
     void *handle;
 } zeo_dynlib;

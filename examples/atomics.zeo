@@ -1,15 +1,15 @@
-use std;
+use intrinsic;
 
 fn main()->i32 {
-    const counter=std.atomic.i32(40);
-    std.thread.require_sync(&counter);
+    const counter=intrinsic.atomic.i32(40);
+    intrinsic.thread.require_sync(&counter);
     const shared=&counter;
-    const previous=std.atomic.wrapping_fetch_add(shared, 2);
+    const previous=intrinsic.atomic.wrapping_fetch_add(shared, 2);
     if previous!=40 {
         return 1;
     }
-    const local=std.cell.i32(0);
-    std.thread.require_send(&local);
-    std.cell.set(&local, std.atomic.load(shared));
-    return std.cell.get(&local);
+    const local=intrinsic.cell.i32(0);
+    intrinsic.thread.require_send(&local);
+    intrinsic.cell.set(&local, intrinsic.atomic.load(shared));
+    return intrinsic.cell.get(&local);
 }

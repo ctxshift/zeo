@@ -121,7 +121,7 @@ fn zeo_async_scalar_export_uses_host_callback() {
         "package demo:asynctest@0.1.0; world hello { export run: async func(value: u32) -> u32; }",
     )
     .unwrap();
-    trial.source("use std; pub async fn run(value: u32) -> u32 { await std.task.suspend(); return value + 2; }");
+    trial.source("use intrinsic; pub async fn run(value: u32) -> u32 { await intrinsic.task.suspend(); return value + 2; }");
     let artifact = trial.build("iteration");
     let run = Command::new(&tools.runtime)
         .args(["run", "--invoke", "run(40)"])
@@ -235,7 +235,7 @@ fn zeo_async_named_interface_export_uses_host_callback() {
     .unwrap();
     std::fs::create_dir_all(trial.0.join("wit")).unwrap();
     std::fs::write(trial.0.join("wit/app.wit"), "package demo:service@0.1.0; interface handler { ping: async func(value: u32) -> u32; } world hello { export handler; }").unwrap();
-    trial.source("use std; pub async fn handler_ping(value: u32) -> u32 { await std.task.suspend(); return value + 2; }");
+    trial.source("use intrinsic; pub async fn handler_ping(value: u32) -> u32 { await intrinsic.task.suspend(); return value + 2; }");
     let guest = trial.build("iteration");
     let peer = trial.0.join("peer");
     let wit = peer.join("wit");
@@ -346,7 +346,7 @@ fn zeo_async_named_interface_export_returns_result_values() {
     .unwrap();
     std::fs::create_dir_all(trial.0.join("wit")).unwrap();
     std::fs::write(trial.0.join("wit/app.wit"), "package demo:asyncresult@0.1.0; interface handler { ping: async func(value: u32) -> result<u32, u32>; } world hello { export handler; }").unwrap();
-    trial.source("use std; pub async fn handler_ping(value: u32) -> Result<u32, u32> { await std.task.suspend(); if value == 0 { return Result.Err(7); } return Result.Ok(value + 2); }");
+    trial.source("use intrinsic; pub async fn handler_ping(value: u32) -> Result<u32, u32> { await intrinsic.task.suspend(); if value == 0 { return Result.Err(7); } return Result.Ok(value + 2); }");
     let guest = trial.build("iteration");
     let peer = trial.0.join("peer");
     let wit = peer.join("wit");
@@ -462,7 +462,7 @@ fn async_wit_export_releases_owned_resource_after_success_and_cancellation() {
     std::fs::write(trial.0.join("src/native/counter.c"), "#include <stdint.h>\nstatic uint32_t drops;\nvoid resource_drop_record(uint32_t id) { if (id == 40 || id == 50) ++drops; }\nuint32_t resource_drop_count(void) { return drops; }\n").unwrap();
     std::fs::create_dir_all(trial.0.join("wit")).unwrap();
     std::fs::write(trial.0.join("wit/app.wit"), "package demo:resourceasync@0.1.0; interface handles { resource file { constructor(id: u32); } accept: async func(value: file) -> u32; drops: func() -> u32; } world hello { export handles; }").unwrap();
-    trial.source("use std; extern C fn resource_drop_record(id: u32) -> void; extern C fn resource_drop_count() -> u32; pub resource struct HandlesFile { id: u32 } pub fn handles_file_new(id: u32) -> HandlesFile { return HandlesFile { id: id }; } pub fn handles_file_destructor(value: HandlesFile) -> void { const id = value.id; unsafe { std.ownership.assume_released(move value); resource_drop_record(id); } } pub async fn handles_accept(value: HandlesFile) -> u32 { const id = value.id; defer handles_file_destructor(move value); await std.task.suspend(); return id + 2; } pub fn handles_drops() -> u32 { unsafe { return resource_drop_count(); } }");
+    trial.source("use intrinsic; extern C fn resource_drop_record(id: u32) -> void; extern C fn resource_drop_count() -> u32; pub resource struct HandlesFile { id: u32 } pub fn handles_file_new(id: u32) -> HandlesFile { return HandlesFile { id: id }; } pub fn handles_file_destructor(value: HandlesFile) -> void { const id = value.id; unsafe { intrinsic.ownership.assume_released(move value); resource_drop_record(id); } } pub async fn handles_accept(value: HandlesFile) -> u32 { const id = value.id; defer handles_file_destructor(move value); await intrinsic.task.suspend(); return id + 2; } pub fn handles_drops() -> u32 { unsafe { return resource_drop_count(); } }");
     let guest = trial.build("iteration");
     let peer = trial.0.join("peer");
     let wit = peer.join("wit");
@@ -585,7 +585,7 @@ fn async_wit_export_returns_owned_resource_and_error() {
     std::fs::write(trial.0.join("src/native/counter.c"), "#include <stdint.h>\n#include <stdlib.h>\nstatic uint32_t drops;\nvoid resource_drop_record(uint32_t id) { if (id != 42) abort(); ++drops; }\nuint32_t resource_drop_count(void) { return drops; }\n").unwrap();
     std::fs::create_dir_all(trial.0.join("wit")).unwrap();
     std::fs::write(trial.0.join("wit/app.wit"), "package demo:asyncopen@0.1.0; interface handles { resource file { constructor(id: u32); } open: async func(id: u32) -> result<file, u32>; drops: func() -> u32; } world hello { export handles; }").unwrap();
-    trial.source("use std; extern C fn resource_drop_record(id: u32) -> void; extern C fn resource_drop_count() -> u32; pub resource struct HandlesFile { id: u32 } pub fn handles_file_new(id: u32) -> HandlesFile { return HandlesFile { id: id }; } pub fn handles_file_destructor(value: HandlesFile) -> void { const id = value.id; unsafe { std.ownership.assume_released(move value); resource_drop_record(id); } } pub async fn handles_open(id: u32) -> Result<HandlesFile, u32> { await std.task.suspend(); if id == 0 { return Result.Err(7); } return Result.Ok(handles_file_new(id)); } pub fn handles_drops() -> u32 { unsafe { return resource_drop_count(); } }");
+    trial.source("use intrinsic; extern C fn resource_drop_record(id: u32) -> void; extern C fn resource_drop_count() -> u32; pub resource struct HandlesFile { id: u32 } pub fn handles_file_new(id: u32) -> HandlesFile { return HandlesFile { id: id }; } pub fn handles_file_destructor(value: HandlesFile) -> void { const id = value.id; unsafe { intrinsic.ownership.assume_released(move value); resource_drop_record(id); } } pub async fn handles_open(id: u32) -> Result<HandlesFile, u32> { await intrinsic.task.suspend(); if id == 0 { return Result.Err(7); } return Result.Ok(handles_file_new(id)); } pub fn handles_drops() -> u32 { unsafe { return resource_drop_count(); } }");
     let guest = trial.build("iteration");
     let peer = trial.0.join("peer");
     let wit = peer.join("wit");
@@ -752,7 +752,7 @@ uint32_t native_wait_release(void *raw) {
         "package demo:wait@0.1.0; world hello { export run: async func() -> u32; export cancel: async func() -> u32; }",
     )
     .unwrap();
-    trial.source("use std; extern C fn native_wait_start() -> RawPointer; extern C fn native_wait_done(wait: RawPointer) -> bool; extern C fn native_wait_cancel(wait: RawPointer) -> void; extern C fn native_wait_release(wait: RawPointer) -> u32; fn start() -> RawPointer { unsafe { return native_wait_start(); } } fn done(wait: RawPointer) -> bool { unsafe { return native_wait_done(wait); } } fn cancel_wait(wait: RawPointer) -> void { unsafe { native_wait_cancel(wait); } } fn release(wait: RawPointer) -> u32 { unsafe { return native_wait_release(wait); } } pub async fn run() -> u32 { const wait = start(); while !done(wait) { await std.task.suspend(); } return release(wait) + 41; } pub async fn cancel() -> u32 { const wait = start(); cancel_wait(wait); while !done(wait) { await std.task.suspend(); } return release(wait) + 41; }");
+    trial.source("use intrinsic; extern C fn native_wait_start() -> RawPointer; extern C fn native_wait_done(wait: RawPointer) -> bool; extern C fn native_wait_cancel(wait: RawPointer) -> void; extern C fn native_wait_release(wait: RawPointer) -> u32; fn start() -> RawPointer { unsafe { return native_wait_start(); } } fn done(wait: RawPointer) -> bool { unsafe { return native_wait_done(wait); } } fn cancel_wait(wait: RawPointer) -> void { unsafe { native_wait_cancel(wait); } } fn release(wait: RawPointer) -> u32 { unsafe { return native_wait_release(wait); } } pub async fn run() -> u32 { const wait = start(); while !done(wait) { await intrinsic.task.suspend(); } return release(wait) + 41; } pub async fn cancel() -> u32 { const wait = start(); cancel_wait(wait); while !done(wait) { await intrinsic.task.suspend(); } return release(wait) + 41; }");
     let artifact = trial.build("iteration");
     let run = Command::new(&tools.runtime)
         .args(["run", "--invoke", "run()"])

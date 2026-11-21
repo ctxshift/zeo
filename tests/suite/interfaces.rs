@@ -136,7 +136,7 @@ impl Counter for Number {
     fn add(value: &mut Self, amount: i32) -> void { (*value).value = (*value).value + amount; }
     fn read(value: &Self) -> i32 { return (*value).value; }
 }
-fn operate(view: ViewMut<Counter>) -> i32 { view.add(std.comptime.eval(1 + 1)); return view.read(); }
+fn operate(view: ViewMut<Counter>) -> i32 { view.add(intrinsic.comptime.eval(1 + 1)); return view.read(); }
 fn main() -> i32 {
     var number = Number { value: 40 };
     const view = dyn Counter(&mut number);
@@ -300,31 +300,31 @@ fn rejects_erased_owner_copies_drops_and_live_borrow_release() {
     let cases = [
         (
             original.replace(
-                "const one = std.view.borrow(&first);",
-                "const copied = first; const one = std.view.borrow(&first);",
+                "const one = intrinsic.view.borrow(&first);",
+                "const copied = first; const one = intrinsic.view.borrow(&first);",
             ),
             "move",
         ),
         (
-            original.replace("\n        std.view.release(move first);", ""),
+            original.replace("\n        intrinsic.view.release(move first);", ""),
             "resource",
         ),
         (
             original.replace(
                 "answer = one.read() + two.read();",
-                "std.view.release(move first); answer = one.read() + two.read();",
+                "intrinsic.view.release(move first); answer = one.read() + two.read();",
             ),
             "borrow",
         ),
         (
             original.replace(
-                "const one = std.view.borrow(&first);",
-                "std.region.reset(&mut a); const one = std.view.borrow(&first);",
+                "const one = intrinsic.view.borrow(&first);",
+                "intrinsic.region.reset(&mut a); const one = intrinsic.view.borrow(&first);",
             ),
             "borrow",
         ),
         (
-            original.replace("errdefer std.view.release(move owner);", ""),
+            original.replace("errdefer intrinsic.view.release(move owner);", ""),
             "resource",
         ),
         (
@@ -336,8 +336,8 @@ fn rejects_erased_owner_copies_drops_and_live_borrow_release() {
         ),
         (
             original.replace(
-                "const one = std.view.borrow(&first);",
-                "const invalid = dyn own Reader(&first); const one = std.view.borrow(&first);",
+                "const one = intrinsic.view.borrow(&first);",
+                "const invalid = dyn own Reader(&first); const one = intrinsic.view.borrow(&first);",
             ),
             "RegionOwner",
         ),

@@ -317,7 +317,7 @@ fn watched_inputs_reload_and_project_errors_do_not_write_files() {
     let mut client = Client::initialize(
         json!({"capabilities":{},"rootUri":root,"initializationOptions":{"comptimeInputs":{"choice":"choice.txt"}}}),
     );
-    client.notify("textDocument/didOpen",json!({"textDocument":{"uri":uri,"version":1,"text":"use std; fn main() -> i32 { return std.comptime.input.choice(); }"}}));
+    client.notify("textDocument/didOpen",json!({"textDocument":{"uri":uri,"version":1,"text":"use intrinsic; fn main() -> i32 { return intrinsic.comptime.input.choice(); }"}}));
     assert!(!client.diagnostics(&uri, 1).as_array().unwrap().is_empty());
     project.write("choice.txt", "42");
     client.notify(
@@ -342,7 +342,7 @@ fn watched_inputs_reload_and_project_errors_do_not_write_files() {
 fn ownership_related_locations_and_close_clearing_use_editor_uri() {
     let mut client = Client::new();
     let uri = "untitled:ownership.zeo";
-    client.notify("textDocument/didOpen",json!({"textDocument":{"uri":uri,"version":1,"text":"use std; resource struct Thing { value: i32 }\r\nfn main() -> i32 { const value = Thing { value: 1 }; std.ownership.leak(move value); return value.value; }"}}));
+    client.notify("textDocument/didOpen",json!({"textDocument":{"uri":uri,"version":1,"text":"use intrinsic; resource struct Thing { value: i32 }\r\nfn main() -> i32 { const value = Thing { value: 1 }; intrinsic.ownership.leak(move value); return value.value; }"}}));
     let diagnostics = client.diagnostics(uri, 1);
     let related: Vec<_> = diagnostics
         .as_array()
@@ -369,7 +369,7 @@ fn comptime_is_bounded_and_server_recovers_from_an_invalid_program() {
         json!({"capabilities":{},"initializationOptions":{"comptimeSteps":100}}),
     );
     let uri = "untitled:loop.zeo";
-    client.notify("textDocument/didOpen",json!({"textDocument":{"uri":uri,"version":1,"text":"use std; fn loop_forever() -> i32 { while true {} return 0; } fn main() -> i32 { return std.comptime.eval(loop_forever()); }"}}));
+    client.notify("textDocument/didOpen",json!({"textDocument":{"uri":uri,"version":1,"text":"use intrinsic; fn loop_forever() -> i32 { while true {} return 0; } fn main() -> i32 { return intrinsic.comptime.eval(loop_forever()); }"}}));
     let diagnostics = client.diagnostics(uri, 1);
     assert!(diagnostics.to_string().contains("limit"), "{diagnostics}");
     client.notify("textDocument/didChange",json!({"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":"fn main() -> i32 { return 0; }"}]}));
@@ -384,8 +384,8 @@ fn shared_module_prefers_host_target_and_respects_explicit_freestanding_wasm() {
         "package.toml",
         "manifest-version = 1\n[package]\nname = 'typhon'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.typhon]\nkind = 'static-library'\nroot-module = 'typhon'\n[targets.wasm32]\nkind = 'shared-library'\nplatform = 'wasm32-freestanding'\nroot-module = 'typhon'\n[targets.wasm64]\nkind = 'shared-library'\nplatform = 'wasm64-freestanding'\nroot-module = 'typhon'\n",
     );
-    let mod_source = "use std;\nexport C fn answer() -> i32 {\n    comptime if (std.comptime.is_wasm()) {\n        return 32;\n    }\n    return 64;\n}\n";
-    let test_source = "use std;\ntest \"host sidecar fs check\" {\n    const sz = std.fs.stat_size(\"missing\");\n    match sz { _ => {} }\n}\n";
+    let mod_source = "use intrinsic;\nexport C fn answer() -> i32 {\n    comptime if (intrinsic.comptime.is_wasm()) {\n        return 32;\n    }\n    return 64;\n}\n";
+    let test_source = "use intrinsic;\ntest \"host sidecar fs check\" {\n    const sz = intrinsic.fs.stat_size(\"missing\");\n    match sz { _ => {} }\n}\n";
     project.write("src/typhon/mod.zeo", mod_source);
     project.write("src/typhon/mod_test.zeo", test_source);
     let mod_uri = project.uri("src/typhon/mod.zeo");

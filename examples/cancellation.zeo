@@ -1,4 +1,4 @@
-use std;
+use intrinsic;
 
 resource struct File {
     id: i32,
@@ -6,13 +6,13 @@ resource struct File {
 
 fn close(file: File)->void {
     unsafe {
-        std.ownership.assume_released(move file);
+        intrinsic.ownership.assume_released(move file);
     }
 }
 
 async fn shutdown(token: CancelToken, count: &mut i32)->void {
-    await std.task.suspend();
-    match std.cancel.check(token) {
+    await intrinsic.task.suspend();
+    match intrinsic.cancel.check(token) {
         Result.Ok => { *count=*count+1; }
         Result.Err(error) => { *count=0; }
     }
@@ -20,9 +20,9 @@ async fn shutdown(token: CancelToken, count: &mut i32)->void {
 
 async fn work(token: CancelToken, count: &mut i32)->Result<File, Cancelled> {
     const file=File { id: 42 };
-    match std.cancel.check(token) {
+    match intrinsic.cancel.check(token) {
         Result.Err(error) => {
-            await shutdown(std.cancel.shield(token), &mut *count);
+            await shutdown(intrinsic.cancel.shield(token), &mut *count);
             close(move file);
             return Result.Err(error);
         }
@@ -31,23 +31,23 @@ async fn work(token: CancelToken, count: &mut i32)->Result<File, Cancelled> {
 }
 
 fn main()->i32 {
-    const source=std.cancel.source();
-    const token=std.cancel.token(&source);
+    const source=intrinsic.cancel.source();
+    const token=intrinsic.cancel.token(&source);
     var count=41;
     const future=work(token, &mut count);
-    var slot=std.task.storage(work);
-    const running=std.task.start(&mut slot, move future);
-    std.cancel.request(&source);
-    match std.task.run(move running) {
+    var slot=intrinsic.task.storage(work);
+    const running=intrinsic.task.start(&mut slot, move future);
+    intrinsic.cancel.request(&source);
+    match intrinsic.task.run(move running) {
         Result.Ok(file) => {
             close(move file);
             return 1;
         }
         Result.Err(error) => {
-            if !std.cancel.requested(token) {
+            if !intrinsic.cancel.requested(token) {
                 return 2;
             }
-            match std.cancel.check(token) {
+            match intrinsic.cancel.check(token) {
                 Result.Ok => { return 3; }
                 Result.Err(pending) => { return count; }
             }

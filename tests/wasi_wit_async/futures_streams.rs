@@ -18,14 +18,14 @@ fn zeo_reads_a_wit_future_from_an_independent_component() {
     .unwrap();
     std::fs::create_dir_all(trial.0.join("wit")).unwrap();
     std::fs::write(trial.0.join("wit/app.wit"), "package demo:futures@0.1.0; world hello { import source: func() -> future<u32>; import trigger: func() -> u32; import finish: func() -> u32; import source-result: func(kind: u32) -> future<result<u32, u32>>; import trigger-result: func(kind: u32) -> u32; export run: async func() -> u32; }").unwrap();
-    trial.source(r"use std;
+    trial.source(r"use intrinsic;
 use wit;
 async fn trigger() -> Result<u32, u32> { return Result.Ok(wit.trigger()); }
 async fn trigger_result(kind: u32) -> Result<u32, u32> { return Result.Ok(wit.trigger_result(kind)); }
 pub async fn run() -> u32 {
     const pending = wit.source();
-    const cancel = std.cancel.source();
-    const outcomes = await std.task.scoped(wit.future_u32_read(move pending), trigger(), &cancel);
+    const cancel = intrinsic.cancel.source();
+    const outcomes = await intrinsic.task.scoped(wit.future_u32_read(move pending), trigger(), &cancel);
     var value: u32 = 0;
     var ok = true;
     match outcomes.0 {
@@ -36,16 +36,16 @@ pub async fn run() -> u32 {
     if !ok { return 0; }
     if wit.finish() != 1 { return 0; }
     const answer = wit.source_result(0);
-    const answer_cancel = std.cancel.source();
-    const answer_outcomes = await std.task.scoped(wit.future_result_u32_read(move answer), trigger_result(0), &answer_cancel);
+    const answer_cancel = intrinsic.cancel.source();
+    const answer_outcomes = await intrinsic.task.scoped(wit.future_result_u32_read(move answer), trigger_result(0), &answer_cancel);
     match answer_outcomes.0 {
         Result.Ok(payload) => { match payload { Result.Ok(number) => { if number != 40 { ok = false; } } Result.Err(_) => { ok = false; } } }
         Result.Err(_) => { ok = false; }
     }
     match answer_outcomes.1 { Result.Ok(sent) => { if sent != 1 { ok = false; } } Result.Err(_) => { ok = false; } }
     const error = wit.source_result(1);
-    const error_cancel = std.cancel.source();
-    const error_outcomes = await std.task.scoped(wit.future_result_u32_read(move error), trigger_result(1), &error_cancel);
+    const error_cancel = intrinsic.cancel.source();
+    const error_outcomes = await intrinsic.task.scoped(wit.future_result_u32_read(move error), trigger_result(1), &error_cancel);
     match error_outcomes.0 {
         Result.Ok(payload) => { match payload { Result.Err(code) => { if code != 7 { ok = false; } } Result.Ok(_) => { ok = false; } } }
         Result.Err(_) => { ok = false; }
@@ -179,27 +179,27 @@ fn zeo_reads_partial_wit_byte_stream_from_an_independent_component() {
     std::fs::create_dir_all(trial.0.join("wit")).unwrap();
     std::fs::write(trial.0.join("wit/app.wit"), "package demo:streams@0.1.0; world hello { import source: func() -> stream<u8>; import trigger: func() -> u32; import finish: func() -> u32; import terminal: func() -> future<result<u32, u32>>; import trigger-terminal: func() -> u32; export run: async func() -> u32; }").unwrap();
     trial.source(
-        r"use std;
+        r"use intrinsic;
 use wit;
 async fn trigger() -> Result<u32, u32> { return Result.Ok(wit.trigger()); }
 async fn trigger_terminal() -> Result<u32, u32> { return Result.Ok(wit.trigger_terminal()); }
 pub async fn run() -> u32 {
     var storage: [u8; 8] = [0; 8];
     var storage_b: [u8; 8] = [0; 8];
-    var allocator = std.mem.fixed(&mut storage);
-    var allocator_b = std.mem.fixed(&mut storage_b);
-    defer std.mem.end(move allocator);
-    defer std.mem.end(move allocator_b);
-    var buffer = std.mem.allocate_or_panic(&mut allocator, 8, 0);
-    var buffer_b = std.mem.allocate_or_panic(&mut allocator_b, 8, 0);
-    defer std.mem.release(move buffer);
-    defer std.mem.release(move buffer_b);
+    var allocator = intrinsic.mem.fixed(&mut storage);
+    var allocator_b = intrinsic.mem.fixed(&mut storage_b);
+    defer intrinsic.mem.end(move allocator);
+    defer intrinsic.mem.end(move allocator_b);
+    var buffer = intrinsic.mem.allocate_or_panic(&mut allocator, 8, 0);
+    var buffer_b = intrinsic.mem.allocate_or_panic(&mut allocator_b, 8, 0);
+    defer intrinsic.mem.release(move buffer);
+    defer intrinsic.mem.release(move buffer_b);
     const stream = wit.source();
     const stream_b = wit.source();
     defer wit.stream_u8_drop(move stream);
     defer wit.stream_u8_drop(move stream_b);
-    const cancel = std.cancel.source();
-    const outcomes = await std.task.scoped(wit.stream_u8_read(&stream, std.mem.slice_mut(&mut buffer)), wit.stream_u8_read(&stream_b, std.mem.slice_mut(&mut buffer_b)), trigger(), &cancel);
+    const cancel = intrinsic.cancel.source();
+    const outcomes = await intrinsic.task.scoped(wit.stream_u8_read(&stream, intrinsic.mem.slice_mut(&mut buffer)), wit.stream_u8_read(&stream_b, intrinsic.mem.slice_mut(&mut buffer_b)), trigger(), &cancel);
     var valid = true;
     match outcomes.0 {
         Result.Ok(part) => { if part.count != 4 || part.eof { valid = false; } }
@@ -211,20 +211,20 @@ pub async fn run() -> u32 {
     }
     match outcomes.2 { Result.Ok(sent) => { if sent != 1 { valid = false; } } Result.Err(_) => { valid = false; } }
     if !valid { return 0; }
-    { const bytes = std.mem.slice(&buffer); if bytes[0] != 1 || bytes[1] != 2 || bytes[2] != 3 || bytes[3] != 4 { return 0; } }
-    { const bytes = std.mem.slice(&buffer_b); if bytes[0] != 5 || bytes[1] != 6 || bytes[2] != 7 { return 0; } }
+    { const bytes = intrinsic.mem.slice(&buffer); if bytes[0] != 1 || bytes[1] != 2 || bytes[2] != 3 || bytes[3] != 4 { return 0; } }
+    { const bytes = intrinsic.mem.slice(&buffer_b); if bytes[0] != 5 || bytes[1] != 6 || bytes[2] != 7 { return 0; } }
     if wit.finish() != 1 { return 0; }
-    match await wit.stream_u8_read(&stream, std.mem.slice_mut(&mut buffer)) {
+    match await wit.stream_u8_read(&stream, intrinsic.mem.slice_mut(&mut buffer)) {
         Result.Ok(part) => { if !part.eof || part.count != 0 { return 0; } }
         Result.Err(_) => { return 0; }
     }
-    match await wit.stream_u8_read(&stream_b, std.mem.slice_mut(&mut buffer_b)) {
+    match await wit.stream_u8_read(&stream_b, intrinsic.mem.slice_mut(&mut buffer_b)) {
         Result.Ok(part) => { if !part.eof || part.count != 0 { return 0; } }
         Result.Err(_) => { return 0; }
     }
     const terminal = wit.terminal();
-    const terminal_cancel = std.cancel.source();
-    const outcome = await std.task.scoped(wit.future_result_u32_read(move terminal), trigger_terminal(), &terminal_cancel);
+    const terminal_cancel = intrinsic.cancel.source();
+    const outcome = await intrinsic.task.scoped(wit.future_result_u32_read(move terminal), trigger_terminal(), &terminal_cancel);
     var terminal_error = false;
     match outcome.0 {
         Result.Ok(result) => { match result { Result.Err(code) => { terminal_error = code == 7; } Result.Ok(_) => {} } }
@@ -368,7 +368,7 @@ fn zeo_writes_a_wit_byte_stream_to_an_independent_component() {
     std::fs::create_dir_all(trial.0.join("wit")).unwrap();
     std::fs::write(trial.0.join("wit/app.wit"), "package demo:streamwrite@0.1.0; world hello { import sink: func(input: stream<u8>) -> u32; import trigger: func() -> u32; import finish: func() -> u32; export run: async func() -> u32; }").unwrap();
     trial.source(
-        r"use std;
+        r"use intrinsic;
 use wit;
 pub async fn run() -> u32 {
     var writer = wit.stream_u8_new();
@@ -379,12 +379,12 @@ pub async fn run() -> u32 {
     }
     if valid && wit.trigger() != 1 { valid = false; }
     var storage: [u8; 4] = [0; 4];
-    var allocator = std.mem.fixed(&mut storage);
-    defer std.mem.end(move allocator);
-    var buffer = std.mem.allocate_or_panic(&mut allocator, 4, 0);
-    defer std.mem.release(move buffer);
-    { var bytes = std.mem.slice_mut(&mut buffer); bytes[0] = 5; bytes[1] = 6; bytes[2] = 7; bytes[3] = 8; }
-    const sent = await wit.stream_u8_write(&writer, std.mem.slice(&buffer));
+    var allocator = intrinsic.mem.fixed(&mut storage);
+    defer intrinsic.mem.end(move allocator);
+    var buffer = intrinsic.mem.allocate_or_panic(&mut allocator, 4, 0);
+    defer intrinsic.mem.release(move buffer);
+    { var bytes = intrinsic.mem.slice_mut(&mut buffer); bytes[0] = 5; bytes[1] = 6; bytes[2] = 7; bytes[3] = 8; }
+    const sent = await wit.stream_u8_write(&writer, intrinsic.mem.slice(&buffer));
     wit.stream_u8_drop_writer(move writer);
     match sent { Result.Ok(count) => { if count != 4 { valid = false; } } Result.Err(_) => { valid = false; } }
     if wit.finish() != 1 { valid = false; }
@@ -497,17 +497,17 @@ fn host_cancels_a_pending_zeo_wit_byte_stream_read() {
     std::fs::create_dir_all(trial.0.join("wit")).unwrap();
     std::fs::write(trial.0.join("wit/app.wit"), "package demo:streamcancel@0.1.0; world hello { import source: func() -> stream<u8>; import ack: func() -> u32; import count: func() -> u32; export run: async func() -> u32; export acks: func() -> u32; }").unwrap();
     trial.source(
-        r"use std;
+        r"use intrinsic;
 use wit;
 pub async fn run() -> u32 {
     var storage: [u8; 8] = [0; 8];
-    var allocator = std.mem.fixed(&mut storage);
-    defer std.mem.end(move allocator);
-    var buffer = std.mem.allocate_or_panic(&mut allocator, 8, 0);
-    defer std.mem.release(move buffer);
+    var allocator = intrinsic.mem.fixed(&mut storage);
+    defer intrinsic.mem.end(move allocator);
+    var buffer = intrinsic.mem.allocate_or_panic(&mut allocator, 8, 0);
+    defer intrinsic.mem.release(move buffer);
     const stream = wit.source();
     defer wit.stream_u8_drop(move stream);
-    match await wit.stream_u8_read(&stream, std.mem.slice_mut(&mut buffer)) {
+    match await wit.stream_u8_read(&stream, intrinsic.mem.slice_mut(&mut buffer)) {
         Result.Err(error) => { match error { wit.WitStreamError.Cancelled => { return wit.ack(); } } }
         _ => { return 0; }
     }

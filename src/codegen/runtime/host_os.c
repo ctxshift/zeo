@@ -1,4 +1,4 @@
-/* Host OS primitives: std.env, std.io, std.fs, std.time. */
+/* Host OS primitives: intrinsic.env, intrinsic.io, intrinsic.fs, intrinsic.time. */
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN

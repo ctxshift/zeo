@@ -213,7 +213,7 @@ fn generalizes_generics_bounds_comptime_and_lifetimes_on_types_and_impls() {
     let workspace = Workspace::new("zeo-generics");
     let output = workspace.compile(
         r"
-use std;
+use intrinsic;
 
 interface Measure {
     type Tag;
@@ -333,14 +333,14 @@ fn main() -> i32 {
         Mode.Marked(v) => { mode_val = v + 1; }
     }
     var storage: [u8; 4] = [0; 4];
-    var allocator = std.mem.fixed(&mut storage);
-    var buffer = std.mem.allocate_or_panic(&mut allocator, 2, 0);
-    const ref_box = wrap_ref::<Metric>(std.mem.slice(&buffer), Metric { value: 4 });
-    const ref_choice = pick_ref(true, std.mem.slice(&buffer));
+    var allocator = intrinsic.mem.fixed(&mut storage);
+    var buffer = intrinsic.mem.allocate_or_panic(&mut allocator, 2, 0);
+    const ref_box = wrap_ref::<Metric>(intrinsic.mem.slice(&buffer), Metric { value: 4 });
+    const ref_choice = pick_ref(true, intrinsic.mem.slice(&buffer));
     var ref_choice_len: i32 = 0;
     match ref_choice {
         RefChoice.View(s) => {
-            if std.mem.len(s) == 2 {
+            if intrinsic.mem.len(s) == 2 {
                 ref_choice_len = 2;
             }
         }
@@ -359,8 +359,8 @@ fn main() -> i32 {
         + mode_val
         + (&ref_box).measure()
         + ref_choice_len;
-    std.mem.release(move buffer);
-    std.mem.end(move allocator);
+    intrinsic.mem.release(move buffer);
+    intrinsic.mem.end(move allocator);
     // 10 + 5 + 10 + 4 + 7 + 3 + 3 + 4 + 2 = 48
     return total;
 }
@@ -437,7 +437,7 @@ fn rejects_unsatisfied_type_and_impl_generic_constraints() {
             "type does not implement required interface 'StaticOnly'",
         ),
         (
-            "use std; interface StaticBox { fn tag(value: &Self) -> i32; } struct RefBox<'a, T> { slice: Slice<'a>, item: T } impl<T> StaticBox for RefBox<'static, T> { fn tag(value: &Self) -> i32 { return 1; } } fn need<U: StaticBox>(x: &U) -> i32 { return U.tag(x); } fn bad<'a>(b: RefBox<'a, i32>) -> i32 { return need::<RefBox<'a, i32>>(&b); } fn main() -> i32 { return 0; }",
+            "use intrinsic; interface StaticBox { fn tag(value: &Self) -> i32; } struct RefBox<'a, T> { slice: Slice<'a>, item: T } impl<T> StaticBox for RefBox<'static, T> { fn tag(value: &Self) -> i32 { return 1; } } fn need<U: StaticBox>(x: &U) -> i32 { return U.tag(x); } fn bad<'a>(b: RefBox<'a, i32>) -> i32 { return need::<RefBox<'a, i32>>(&b); } fn main() -> i32 { return 0; }",
             "type does not implement required interface 'StaticBox'",
         ),
     ] {

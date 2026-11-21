@@ -9,6 +9,8 @@ Wrap OS file descriptors, sockets, or C handles in a `resource struct` so the co
 rejects forgotten cleanup on any branch, loop break, or `try` error path. Inside the
 defining module, module-private field moves allow destructuring during teardown:
 
+This example assumes the package declares `zeo-std` as `std`.
+
 ```zeo
 use std;
 

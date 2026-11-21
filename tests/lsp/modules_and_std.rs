@@ -77,7 +77,7 @@ fn core_module_same_file_navigation_and_call_help() {
 }
 
 #[test]
-fn editor_rejects_bare_intrinsics_and_accepts_explicit_std() {
+fn editor_requires_an_explicit_intrinsic_or_package_import() {
     let project = Workspace::new("zeo lsp ü");
     let uri = project.uri("main.zeo");
     let mut client = Client::new();
@@ -94,12 +94,28 @@ fn editor_rejects_bare_intrinsics_and_accepts_explicit_std() {
             .contains("unqualified intrinsic namespace 'mem'"),
         "{diagnostics}"
     );
-    let qualified = "use std; fn main() -> i32 { const data = b\"X\"; if std.mem.len(data) == 1 { return 42; } return 0; }";
+    let missing = "use std; fn main() -> i32 { return std.mem.size_of(i32); }";
     client.notify(
         "textDocument/didChange",
-        json!({"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":qualified}]}),
+        json!({"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":missing}]}),
     );
-    assert_eq!(client.diagnostics(&uri, 2), json!([]));
+    let diagnostics = client.diagnostics(&uri, 2);
+    assert!(diagnostics.to_string().contains("zeo-std"), "{diagnostics}");
+    let completion = client.request("textDocument/completion", json!({"textDocument":{"uri":uri},"position":{"line":0,"character":missing.find("size_of").unwrap()}}));
+    assert!(
+        !completion["result"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["label"] == "size_of"),
+        "{completion}"
+    );
+    let qualified = "use intrinsic as ops; fn main() -> i32 { const data = b\"X\"; if ops.mem.len(data) == 1 { return 42; } return 0; }";
+    client.notify(
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri,"version":3},"contentChanges":[{"text":qualified}]}),
+    );
+    assert_eq!(client.diagnostics(&uri, 3), json!([]));
     client.shutdown();
 }
 
@@ -366,9 +382,9 @@ fn locked_registry_package_namespace_navigates_to_cached_source() {
 }
 
 #[test]
-fn inherent_methods_consts_and_std_os_comptime_features() {
+fn inherent_methods_consts_and_intrinsic_comptime_features() {
     let project = Workspace::new("zeo lsp ü");
-    let source = "use std;\npub const MAGIC: i32 = 42;\nstruct Counter { value: i32 }\nimpl Counter {\n    fn make(value: i32) -> Counter { return Counter { value }; }\n    fn inc(self: &Self) -> i32 { return self.value + MAGIC; }\n}\nfn helper() -> i32 {\n    const c = Counter.make(1);\n    comptime if (std.comptime.is_wasm()) { return c.inc(); }\n    return c.inc();\n}\nfn main() -> i32 {\n    const a = helper();\n    const b = Counter.;\n    const p = std.os;\n    const w = std.comptime.is_w;\n    return a;\n}\n";
+    let source = "use intrinsic;\npub const MAGIC: i32 = 42;\nstruct Counter { value: i32 }\nimpl Counter {\n    fn make(value: i32) -> Counter { return Counter { value }; }\n    fn inc(self: &Self) -> i32 { return self.value + MAGIC; }\n}\nfn helper() -> i32 {\n    const c = Counter.make(1);\n    comptime if (intrinsic.comptime.is_wasm()) { return c.inc(); }\n    return c.inc();\n}\nfn main() -> i32 {\n    const a = helper();\n    const b = Counter.;\n    const p = intrinsic.os;\n    const w = intrinsic.comptime.is_w;\n    return a;\n}\n";
     let uri = project.uri("main.zeo");
     project.write("main.zeo", source);
     let mut client = Client::new();
@@ -389,7 +405,7 @@ fn inherent_methods_consts_and_std_os_comptime_features() {
 
     let os_root = client.request(
         "textDocument/completion",
-        json!({"textDocument":{"uri":uri},"position":{"line":15,"character":20}}),
+        json!({"textDocument":{"uri":uri},"position":{"line":15,"character":26}}),
     );
     let os_items = os_root["result"]["items"].as_array().unwrap();
     assert!(
@@ -399,7 +415,7 @@ fn inherent_methods_consts_and_std_os_comptime_features() {
 
     let comptime = client.request(
         "textDocument/completion",
-        json!({"textDocument":{"uri":uri},"position":{"line":16,"character":31}}),
+        json!({"textDocument":{"uri":uri},"position":{"line":16,"character":37}}),
     );
     let comptime_items = comptime["result"]["items"].as_array().unwrap();
     assert!(
@@ -409,8 +425,8 @@ fn inherent_methods_consts_and_std_os_comptime_features() {
 
     let fixed = source
         .replace("Counter.;", "Counter.make(0).value;")
-        .replace("std.os;", "std.mem.size_of(i32);")
-        .replace("std.comptime.is_w;", "std.comptime.is_wasm();");
+        .replace("intrinsic.os;", "intrinsic.mem.size_of(i32);")
+        .replace("intrinsic.comptime.is_w;", "intrinsic.comptime.is_wasm();");
     client.notify(
         "textDocument/didChange",
         json!({"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":fixed}]}),
@@ -446,7 +462,7 @@ fn inherent_methods_consts_and_std_os_comptime_features() {
     let ct_line = fixed
         .lines()
         .enumerate()
-        .find(|(_, l)| l.contains("std.comptime.is_wasm()"))
+        .find(|(_, l)| l.contains("intrinsic.comptime.is_wasm()"))
         .unwrap()
         .0;
     let ct_col = fixed

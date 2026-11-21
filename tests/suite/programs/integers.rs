@@ -39,35 +39,35 @@ fn executes_explicit_integer_alternatives_across_profiles() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
         "fn edges(a: i64, b: u64, minimum: i64) -> bool {
-        const overflow = std.num.checked_add(a, 1);
-        const valid = std.num.checked_sub(a, 1);
-        return !std.num.is_ok(overflow) && std.num.value_or(overflow, 42) == 42
-            && std.num.is_ok(valid) && std.num.value_or(valid, 0) == 9223372036854775806
-            && std.num.wrapping_add(a, 1) == minimum
-            && std.num.saturating_add(a, 1) == a
-            && std.num.wrapping_add(b, 1) == 0 && std.num.saturating_add(b, 1) == b
-            && std.num.wrapping_sub(b, b) == 0 && std.num.saturating_sub(0, 1) == -1
-            && std.num.wrapping_mul(a, 2) == -2 && std.num.saturating_mul(a, 2) == a
-            && std.num.wrapping_neg(minimum) == minimum && std.num.saturating_neg(minimum) == a
-            && std.num.wrapping_div(minimum, -1) == minimum && std.num.saturating_div(minimum, -1) == a
-            && std.num.is_ok(std.num.checked_rem(minimum, -1))
+        const overflow = intrinsic.num.checked_add(a, 1);
+        const valid = intrinsic.num.checked_sub(a, 1);
+        return !intrinsic.num.is_ok(overflow) && intrinsic.num.value_or(overflow, 42) == 42
+            && intrinsic.num.is_ok(valid) && intrinsic.num.value_or(valid, 0) == 9223372036854775806
+            && intrinsic.num.wrapping_add(a, 1) == minimum
+            && intrinsic.num.saturating_add(a, 1) == a
+            && intrinsic.num.wrapping_add(b, 1) == 0 && intrinsic.num.saturating_add(b, 1) == b
+            && intrinsic.num.wrapping_sub(b, b) == 0 && intrinsic.num.saturating_sub(0, 1) == -1
+            && intrinsic.num.wrapping_mul(a, 2) == -2 && intrinsic.num.saturating_mul(a, 2) == a
+            && intrinsic.num.wrapping_neg(minimum) == minimum && intrinsic.num.saturating_neg(minimum) == a
+            && intrinsic.num.wrapping_div(minimum, -1) == minimum && intrinsic.num.saturating_div(minimum, -1) == a
+            && intrinsic.num.is_ok(intrinsic.num.checked_rem(minimum, -1))
             && minimum % -1 == 0 && minimum >> 63 == -1
-            && std.num.wrapping_shl(b, 1) == 18446744073709551614
-            && std.num.saturating_shl(a, 1) == a;
+            && intrinsic.num.wrapping_shl(b, 1) == 18446744073709551614
+            && intrinsic.num.saturating_shl(a, 1) == a;
     }
     fn signed(a: i8, count: u64) -> bool {
         return a < 0 && 0 > a && a <= 0 && 0 >= a && a != 0
             && a << 1 == -128 && a >> count == -1 && -a == 64 && ~a == 63
             && -7 / 2 == -3 && -7 % 2 == -1 && -3 >> 1 == -2
-            && !std.num.is_ok(std.num.checked_shl(a, -1))
-            && !std.num.is_ok(std.num.checked_shr(a, 8))
-            && !std.num.is_ok(std.num.checked_div(a, 0))
-            && std.num.saturating_sub(a, 100) == -128
-            && std.num.saturating_mul(a, 3) == -128;
+            && !intrinsic.num.is_ok(intrinsic.num.checked_shl(a, -1))
+            && !intrinsic.num.is_ok(intrinsic.num.checked_shr(a, 8))
+            && !intrinsic.num.is_ok(intrinsic.num.checked_div(a, 0))
+            && intrinsic.num.saturating_sub(a, 100) == -128
+            && intrinsic.num.saturating_mul(a, 3) == -128;
     }
     fn unsigned(a: u64) -> bool {
         return a / 3 == 6148914691236517205 && a >> 63 == 1
-            && ~a == 0 && std.num.wrapping_mul(a, a) == 1;
+            && ~a == 0 && intrinsic.num.wrapping_mul(a, a) == 1;
     }
     fn main() -> i32 { if edges(9223372036854775807, 18446744073709551615, -9223372036854775808)
         && signed(-64, 7) && unsigned(18446744073709551615) { return 42; } return 1; }",
@@ -142,14 +142,14 @@ fn guards_invalid_integer_operations_in_every_profile() {
         ("u64", "a << b", "0", "64", "invalid shift count"),
         (
             "u8",
-            "std.num.wrapping_shl(a, b)",
+            "intrinsic.num.wrapping_shl(a, b)",
             "1",
             "8",
             "invalid shift count",
         ),
         (
             "i32",
-            "std.num.saturating_div(a, b)",
+            "intrinsic.num.saturating_div(a, b)",
             "1",
             "0",
             "division by zero",
@@ -216,11 +216,11 @@ fn infers_integer_values_independently_of_shift_counts() {
         "fn main() -> i32 {
         const count: u64 = 1;
         const x: u8 = 1 + (1 << count);
-        const y: u8 = 1 + std.num.wrapping_shl(1, count);
-        var result = std.num.checked_add(x, 1);
-        result = std.num.checked_add(1, 1);
-        const z: u8 = std.num.value_or(std.num.checked_add(1, 1), 0);
-        if x == 3 && y == 3 && z == 2 && std.num.value_or(result, 0) == 2 { return 42; } return 1;
+        const y: u8 = 1 + intrinsic.num.wrapping_shl(1, count);
+        var result = intrinsic.num.checked_add(x, 1);
+        result = intrinsic.num.checked_add(1, 1);
+        const z: u8 = intrinsic.num.value_or(intrinsic.num.checked_add(1, 1), 0);
+        if x == 3 && y == 3 && z == 2 && intrinsic.num.value_or(result, 0) == 2 { return 42; } return 1;
     }",
     );
     let build = workspace.build_program(&source);
@@ -372,13 +372,13 @@ fn executes_every_logical_integer_width() {
         let _ = writeln!(
             source,
             "fn unsigned_{bits}(a: u{bits}) -> bool {{
-            return std.num.wrapping_add(a, 1) == 0 && !std.num.is_ok(std.num.checked_add(a, 1))
-                && std.num.saturating_add(a, 1) == a && a >> {} == 1;
+            return intrinsic.num.wrapping_add(a, 1) == 0 && !intrinsic.num.is_ok(intrinsic.num.checked_add(a, 1))
+                && intrinsic.num.saturating_add(a, 1) == a && a >> {} == 1;
         }}
         fn signed_{bits}(a: i{bits}, b: i{bits}) -> bool {{
-            return a < 0 && a >> {} == -1 && std.num.wrapping_sub(b, -1) == a
-                && !std.num.is_ok(std.num.checked_sub(b, -1)) && std.num.saturating_sub(b, -1) == b
-                && std.num.wrapping_neg(a) == a;
+            return a < 0 && a >> {} == -1 && intrinsic.num.wrapping_sub(b, -1) == a
+                && !intrinsic.num.is_ok(intrinsic.num.checked_sub(b, -1)) && intrinsic.num.saturating_sub(b, -1) == b
+                && intrinsic.num.wrapping_neg(a) == a;
         }}",
             bits - 1,
             bits - 1
@@ -417,7 +417,7 @@ fn executes_host_index_types_with_target_layout_validation() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(&format!(
         "fn indices(a: usize, b: isize) -> bool {{
-        return std.num.wrapping_add(a, 1) == 0 && b < 0 && b >> {} == -1;
+        return intrinsic.num.wrapping_add(a, 1) == 0 && b < 0 && b >> {} == -1;
     }} fn main() -> i32 {{ if indices({}, {}) {{ return 42; }} return 1; }}",
         usize::BITS - 1,
         usize::MAX,
@@ -477,20 +477,20 @@ fn executes_wide_products_division_and_cross_limb_shifts() {
         return a / 3 == 113427455640312821154458202477256070485 && a % 3 == 0
             && a / half == 1 && a % half == 170141183460469231731687303715884105726
             && limb * limb == 340282366920938463426481119284349108225
-            && std.num.wrapping_mul(limb + 2, limb + 2) == 36893488147419103233
-            && std.num.saturating_mul(a, 2) == a && !std.num.is_ok(std.num.checked_mul(a, 2))
+            && intrinsic.num.wrapping_mul(limb + 2, limb + 2) == 36893488147419103233
+            && intrinsic.num.saturating_mul(a, 2) == a && !intrinsic.num.is_ok(intrinsic.num.checked_mul(a, 2))
             && (limb + 2) >> 64 == 1 && (limb + 2) >> 63 == 2
-            && std.num.wrapping_shl(limb + 2, 64) == 18446744073709551616
+            && intrinsic.num.wrapping_shl(limb + 2, 64) == 18446744073709551616
             && (limb >> 63) << 64 == 18446744073709551616;
     }
     fn signed(a: i128, maximum: i128) -> bool {
-        return a % -1 == 0 && !std.num.is_ok(std.num.checked_div(a, -1))
-            && std.num.wrapping_div(a, -1) == a && std.num.saturating_div(a, -1) == maximum
-            && std.num.saturating_mul(a, 2) == a && a / 2 == -85070591730234615865843651857942052864
+        return a % -1 == 0 && !intrinsic.num.is_ok(intrinsic.num.checked_div(a, -1))
+            && intrinsic.num.wrapping_div(a, -1) == a && intrinsic.num.saturating_div(a, -1) == maximum
+            && intrinsic.num.saturating_mul(a, 2) == a && a / 2 == -85070591730234615865843651857942052864
             && -7 / 2 == -3 && -7 % 2 == -1 && a >> 127 == -1
-            && !std.num.is_ok(std.num.checked_shl(a, 128)) && !std.num.is_ok(std.num.checked_shr(a, -1));
+            && !intrinsic.num.is_ok(intrinsic.num.checked_shl(a, 128)) && !intrinsic.num.is_ok(intrinsic.num.checked_shr(a, -1));
     }
-    fn narrow(a: u7, count: u128) -> bool { return !std.num.is_ok(std.num.checked_shl(a, count)); }
+    fn narrow(a: u7, count: u128) -> bool { return !intrinsic.num.is_ok(intrinsic.num.checked_shl(a, count)); }
     fn main() -> i32 {
         if unsigned(340282366920938463463374607431768211455, 18446744073709551615, 170141183460469231731687303715884105729)
             && signed(-170141183460469231731687303715884105728, 170141183460469231731687303715884105727)
@@ -613,7 +613,7 @@ fn emits_direct_unsigned_constant_shifts_and_truncations() {
         var count: u32 = 8;
         const fixed = value >> 8;
         const dynamic = value >> count;
-        const low = std.num.truncate(u8, value);
+        const low = intrinsic.num.truncate(u8, value);
         if fixed != 0x123456 || dynamic != fixed || low != 0x78 { return 1; }
         return 42;
     }",
@@ -648,9 +648,9 @@ fn preserves_explicit_numeric_contracts_in_unchecked_builds() {
         const b: i128 = -170141183460469231731687303715884105728;
         if a % -1 != 0 || b % -1 != 0 { return 1; }
         if a >> 63 != -1 || b >> 127 != -1 { return 2; }
-        if std.num.is_ok(std.num.checked_div(a, 0)) || std.num.is_ok(std.num.checked_div(b, 0)) { return 3; }
-        if std.num.is_ok(std.num.checked_shl(a, -1)) || std.num.is_ok(std.num.checked_shl(b, 128)) { return 4; }
-        if std.num.wrapping_neg(a) != a || std.num.saturating_neg(b) != 170141183460469231731687303715884105727 { return 5; }
+        if intrinsic.num.is_ok(intrinsic.num.checked_div(a, 0)) || intrinsic.num.is_ok(intrinsic.num.checked_div(b, 0)) { return 3; }
+        if intrinsic.num.is_ok(intrinsic.num.checked_shl(a, -1)) || intrinsic.num.is_ok(intrinsic.num.checked_shl(b, 128)) { return 4; }
+        if intrinsic.num.wrapping_neg(a) != a || intrinsic.num.saturating_neg(b) != 170141183460469231731687303715884105727 { return 5; }
         const c: u128 = 18446744073709551616;
         if c * 2 != 36893488147419103232 || c / 2 != 9223372036854775808 { return 6; }
         return 42;
@@ -673,7 +673,10 @@ fn preserves_explicit_numeric_contracts_in_unchecked_builds() {
         assert!(output.status.success(), "{output:?}");
         assert_eq!(workspace.run_exe().code(), Some(42));
     }
-    for expression in ["std.num.wrapping_div(7, 0)", "std.num.wrapping_shl(1, 32)"] {
+    for expression in [
+        "intrinsic.num.wrapping_div(7, 0)",
+        "intrinsic.num.wrapping_shl(1, 32)",
+    ] {
         let source = workspace.source(&format!("fn main() -> i32 {{ return {expression}; }}"));
         let output = common::zeo_bin()
             .arg("build")

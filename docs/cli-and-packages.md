@@ -293,15 +293,24 @@ own public modules with `use core;`. This lets Core tests call
 can likewise expose their own namespace, such as `use std;` and
 `std.testing.expect(...)`.
 
-Compiler intrinsic operations also require a package namespace: write `use core;`
-with `core.mem.len(...)` in Core, or `use std;` with `std.mem.len(...)` in
-hosted code. This applies to all 18 intrinsic families (`mem`, `num`, `arena`,
-`region`, `storage`, `text`, `atomic`, `cell`, `cpu`, `thread`, `cancel`,
-`task`, `view`, `ffi`, `ownership`, `closure`, `comptime`, `test`). A bare call
-such as `mem.len(...)` is a compile error. An explicit module alias is
-available: `use std.mem as mem; mem.len(...)`. A standalone source file can
-import the compiler's `std` intrinsic namespace; a manifest project declares the
-`std` dependency to use its Zeo library modules.
+For a hosted application, `zeo init` declares `zeo-std` under the alias `std`.
+For a portable library, declare `zeo-core` directly to use its modules:
+
+```toml
+[dependencies]
+core = { registry = "zeo", package = "zeo-core", version = "0.2.3" }
+```
+
+Run `zeo fetch` and import the modules you need, for example
+`use core.ascii as ascii;` for `ascii.is_digit(...)`. Both first-party packages expose compiler
+operations such as `core.mem.len(...)` and `std.mem.len(...)`.
+
+Standalone programs and compiler fixtures can access primitives directly with
+`use intrinsic;` and `intrinsic.mem.len(...)`. A family can also be imported
+with `use intrinsic.mem as mem;`. If an older standalone file used `use std;`
+solely for primitives, change the import to `use intrinsic;` and qualify its
+calls with `intrinsic.`. For library APIs such as `std.console.println`, keep
+`use std;` and build through a manifest that declares the library.
 
 Published packages live in a source store. Install payloads at
 `STORE/REGISTRY/PACKAGE/VERSION/package.toml`, with the manifest's source root

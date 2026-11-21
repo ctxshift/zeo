@@ -1,21 +1,21 @@
-use std;
+use intrinsic;
 
 struct Job {
     value: i32,
 }
 
 portable async fn work(job: Job)->i32 {
-    await std.task.suspend();
+    await intrinsic.task.suspend();
     return job.value;
 }
 
 fn main()->i32 {
     const job=Job { value: 42 };
-    std.thread.require_send(&job);
-    std.thread.require_sync(&job);
+    intrinsic.thread.require_send(&job);
+    intrinsic.thread.require_sync(&job);
     const future=work(job);
-    std.thread.require_send(&future);
-    var slot=std.task.storage(work);
-    const running=std.task.start(&mut slot, move future);
-    return std.task.run(move running);
+    intrinsic.thread.require_send(&future);
+    var slot=intrinsic.task.storage(work);
+    const running=intrinsic.task.start(&mut slot, move future);
+    return intrinsic.task.run(move running);
 }

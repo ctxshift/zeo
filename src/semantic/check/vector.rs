@@ -30,7 +30,7 @@ impl Checker<'_> {
         if name == "copy_to_raw" && self.unsafe_depth == 0 {
             return Err(Diagnostic::new(
                 token.offset,
-                "std.storage.copy_to_raw requires an unsafe block",
+                "intrinsic.storage.copy_to_raw requires an unsafe block",
             ));
         }
         let mut values = Vec::new();

@@ -1,12 +1,12 @@
-use std;
+use intrinsic;
 
 pub fn valid(input: Slice) -> bool {
     var i: usize = 0;
-    const size = std.mem.len(input);
+    const size = intrinsic.mem.len(input);
     while i < size {
         if input[i] <= 127 {
             if size - i < 16 { i = i + 1; continue; }
-            i = i + std.mem.ascii_prefix_len(std.mem.subslice(input, i, size - i));
+            i = i + intrinsic.mem.ascii_prefix_len(intrinsic.mem.subslice(input, i, size - i));
             if i == size { return true; }
         }
         const first = input[i];

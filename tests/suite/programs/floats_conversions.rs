@@ -41,17 +41,17 @@ fn preserves_float_rounding_special_values_and_explicit_fma() {
         const nan = zero / zero;
         return n + 1.0 == n && (n + 1.0) - n == 0.0 && n + 3.0 == 16777220.0
             && tiny > zero && tiny * 0.5 == zero && tiny * 1.5 == tiny + tiny
-            && std.num.signbit(-zero) && !std.num.signbit(zero) && std.num.signbit(-tiny * 0.5)
-            && std.num.is_nan(nan) && nan != nan && !(nan < zero) && !(nan >= zero)
-            && std.num.is_inf(maximum * 2.0) && std.num.is_inf(1.0 / zero) && std.num.signbit(-1.0 / zero)
-            && a * b - 1.0 == zero && std.num.fma(a, b, -1.0) == -1.4210854715202004e-14;
+            && intrinsic.num.signbit(-zero) && !intrinsic.num.signbit(zero) && intrinsic.num.signbit(-tiny * 0.5)
+            && intrinsic.num.is_nan(nan) && nan != nan && !(nan < zero) && !(nan >= zero)
+            && intrinsic.num.is_inf(maximum * 2.0) && intrinsic.num.is_inf(1.0 / zero) && intrinsic.num.signbit(-1.0 / zero)
+            && a * b - 1.0 == zero && intrinsic.num.fma(a, b, -1.0) == -1.4210854715202004e-14;
     }
     fn double(n: f64, tiny: f64, maximum: f64, a: f64, b: f64) -> bool {
         const zero: f64 = 0.0;
         return n + 1.0 == n && n + 3.0 == 9007199254740996.0
-            && tiny > zero && tiny * 0.5 == zero && std.num.signbit(-zero)
-            && std.num.is_inf(maximum * 2.0) && std.num.is_nan(zero / zero)
-            && a * b - 1.0 == zero && std.num.fma(a, b, -1.0) == -4.930380657631324e-32;
+            && tiny > zero && tiny * 0.5 == zero && intrinsic.num.signbit(-zero)
+            && intrinsic.num.is_inf(maximum * 2.0) && intrinsic.num.is_nan(zero / zero)
+            && a * b - 1.0 == zero && intrinsic.num.fma(a, b, -1.0) == -4.930380657631324e-32;
     }
     fn main() -> i32 {
         if single(16777216.0, 1.401298464324817e-45, 340282346638528859811704183484516925440.0, 1.00000011920928955078125, 0.99999988079071044921875)
@@ -79,19 +79,19 @@ fn preserves_float_rounding_special_values_and_explicit_fma() {
 fn preserves_exact_float_bits_across_profiles() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
-        r"use std;
-fn f32_bits(value: f32) -> u32 { return std.num.to_bits(value); }
-fn f64_bits(value: f64) -> u64 { return std.num.to_bits(value); }
+        r"use intrinsic;
+fn f32_bits(value: f32) -> u32 { return intrinsic.num.to_bits(value); }
+fn f64_bits(value: f64) -> u64 { return intrinsic.num.to_bits(value); }
 fn main() -> i32 {
-    if std.num.to_bits(std.num.from_bits(f32, 0x80000000)) != 0x80000000 { return 1; }
-    if std.num.to_bits(std.num.from_bits(f64, 0x8000000000000000)) != 0x8000000000000000 { return 2; }
-    if f32_bits(std.num.from_bits(f32, 1)) != 1 { return 3; }
-    if f64_bits(std.num.from_bits(f64, 1)) != 1 { return 4; }
-    if f32_bits(std.num.from_bits(f32, 0x7f7fffff)) != 0x7f7fffff { return 5; }
-    if f64_bits(std.num.from_bits(f64, 0x7fefffffffffffff)) != 0x7fefffffffffffff { return 6; }
-    if !std.num.is_inf(std.num.from_bits(f64, 0x7ff0000000000000)) { return 7; }
-    if f64_bits(std.num.from_bits(f64, 0x7ff8000000001234)) != 0x7ff8000000001234 { return 8; }
-    if std.num.to_bits(-0.0) != 0x8000000000000000 { return 9; }
+    if intrinsic.num.to_bits(intrinsic.num.from_bits(f32, 0x80000000)) != 0x80000000 { return 1; }
+    if intrinsic.num.to_bits(intrinsic.num.from_bits(f64, 0x8000000000000000)) != 0x8000000000000000 { return 2; }
+    if f32_bits(intrinsic.num.from_bits(f32, 1)) != 1 { return 3; }
+    if f64_bits(intrinsic.num.from_bits(f64, 1)) != 1 { return 4; }
+    if f32_bits(intrinsic.num.from_bits(f32, 0x7f7fffff)) != 0x7f7fffff { return 5; }
+    if f64_bits(intrinsic.num.from_bits(f64, 0x7fefffffffffffff)) != 0x7fefffffffffffff { return 6; }
+    if !intrinsic.num.is_inf(intrinsic.num.from_bits(f64, 0x7ff0000000000000)) { return 7; }
+    if f64_bits(intrinsic.num.from_bits(f64, 0x7ff8000000001234)) != 0x7ff8000000001234 { return 8; }
+    if intrinsic.num.to_bits(-0.0) != 0x8000000000000000 { return 9; }
     return 42;
 }",
     );
@@ -187,15 +187,17 @@ fn rejects_invalid_floating_literals_and_implicit_conversions() {
         ("const x = 1; const y: f32 = x;", "expected f32, found i32"),
         ("const x: u8 = 1.0;", "expected u8, found f64"),
         (
-            "const x = std.num.to_bits(1);",
+            "const x = intrinsic.num.to_bits(1);",
             "to_bits requires f32 or f64",
         ),
         (
-            "const x = std.num.from_bits(f32, 0x8000000000000000);",
+            "const x = intrinsic.num.from_bits(f32, 0x8000000000000000);",
             "outside u32 range",
         ),
     ] {
-        let source = workspace.source(&format!("use std; fn main() -> i32 {{ {body} return 0; }}"));
+        let source = workspace.source(&format!(
+            "use intrinsic; fn main() -> i32 {{ {body} return 0; }}"
+        ));
         let output = common::zeo_bin()
             .arg("emit-c")
             .arg(source)
@@ -344,16 +346,16 @@ fn converts_integer_values_explicitly_across_logical_widths() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
         "fn convert(a: i128, b: u128) -> bool {
-        const small = std.num.exact(i7, a);
+        const small = intrinsic.num.exact(i7, a);
         var positive: i32 = 42;
-        return std.num.is_ok(small) && std.num.value_or(small, 0) == -64
-            && !std.num.is_ok(std.num.exact(u7, a))
-            && !std.num.is_ok(std.num.exact(i64, b))
-            && std.num.assert_exact(i128, std.num.assert_exact(i8, a)) == a
-            && std.num.truncate(u8, a) == 192
-            && std.num.truncate(i8, b) == -1
-            && std.num.assert_exact(u32, positive) == 42
-            && std.num.assert_exact(u128, std.num.assert_exact(u64, b)) == b;
+        return intrinsic.num.is_ok(small) && intrinsic.num.value_or(small, 0) == -64
+            && !intrinsic.num.is_ok(intrinsic.num.exact(u7, a))
+            && !intrinsic.num.is_ok(intrinsic.num.exact(i64, b))
+            && intrinsic.num.assert_exact(i128, intrinsic.num.assert_exact(i8, a)) == a
+            && intrinsic.num.truncate(u8, a) == 192
+            && intrinsic.num.truncate(i8, b) == -1
+            && intrinsic.num.assert_exact(u32, positive) == 42
+            && intrinsic.num.assert_exact(u128, intrinsic.num.assert_exact(u64, b)) == b;
     } fn main() -> i32 { if convert(-64, 18446744073709551615) { return 42; } return 1; }",
     );
     for checks in ["on", "off"] {
@@ -375,26 +377,26 @@ fn converts_floats_with_explicit_rounding_and_range_errors() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
         "fn convert(x: f64, large: u128) -> bool {
-        const narrowed = std.num.exact(f32, x);
-        const rounded = std.num.round(f32, x, std.num.nearest_even);
+        const narrowed = intrinsic.num.exact(f32, x);
+        const rounded = intrinsic.num.round(f32, x, intrinsic.num.nearest_even);
         const nan: f64 = 0.0 / 0.0;
         const infinity: f64 = 1.0 / 0.0;
         const negative_zero: f64 = -0.0;
-        return !std.num.is_ok(narrowed) && std.num.is_ok(rounded)
-            && std.num.value_or(rounded, 0.0) == 0.1
-            && std.num.value_or(std.num.round(i8, -1.5, std.num.nearest_even), 0) == -2
-            && std.num.value_or(std.num.round(i8, 2.5, std.num.nearest_even), 0) == 2
-            && std.num.value_or(std.num.round(i8, -1.5, std.num.toward_zero), 0) == -1
-            && std.num.value_or(std.num.round(i8, -1.5, std.num.toward_positive), 0) == -1
-            && std.num.value_or(std.num.round(i8, -1.5, std.num.toward_negative), 0) == -2
-            && !std.num.is_ok(std.num.round(u8, -1.0, std.num.nearest_even))
-            && !std.num.is_ok(std.num.round(i128, infinity, std.num.nearest_even))
-            && !std.num.is_ok(std.num.exact(f64, nan))
-            && !std.num.is_ok(std.num.round(i8, nan, std.num.toward_zero))
-            && !std.num.is_ok(std.num.round(i8, 127.5, std.num.nearest_even))
-            && std.num.signbit(std.num.assert_exact(f32, negative_zero))
-            && std.num.is_ok(std.num.exact(f64, large))
-            && std.num.assert_exact(u128, std.num.assert_exact(f64, large)) == large;
+        return !intrinsic.num.is_ok(narrowed) && intrinsic.num.is_ok(rounded)
+            && intrinsic.num.value_or(rounded, 0.0) == 0.1
+            && intrinsic.num.value_or(intrinsic.num.round(i8, -1.5, intrinsic.num.nearest_even), 0) == -2
+            && intrinsic.num.value_or(intrinsic.num.round(i8, 2.5, intrinsic.num.nearest_even), 0) == 2
+            && intrinsic.num.value_or(intrinsic.num.round(i8, -1.5, intrinsic.num.toward_zero), 0) == -1
+            && intrinsic.num.value_or(intrinsic.num.round(i8, -1.5, intrinsic.num.toward_positive), 0) == -1
+            && intrinsic.num.value_or(intrinsic.num.round(i8, -1.5, intrinsic.num.toward_negative), 0) == -2
+            && !intrinsic.num.is_ok(intrinsic.num.round(u8, -1.0, intrinsic.num.nearest_even))
+            && !intrinsic.num.is_ok(intrinsic.num.round(i128, infinity, intrinsic.num.nearest_even))
+            && !intrinsic.num.is_ok(intrinsic.num.exact(f64, nan))
+            && !intrinsic.num.is_ok(intrinsic.num.round(i8, nan, intrinsic.num.toward_zero))
+            && !intrinsic.num.is_ok(intrinsic.num.round(i8, 127.5, intrinsic.num.nearest_even))
+            && intrinsic.num.signbit(intrinsic.num.assert_exact(f32, negative_zero))
+            && intrinsic.num.is_ok(intrinsic.num.exact(f64, large))
+            && intrinsic.num.assert_exact(u128, intrinsic.num.assert_exact(f64, large)) == large;
     } fn main() -> i32 { if convert(0.1, 18446744073709551616) { return 42; } return 1; }",
     );
     for profile in ["debug", "shipping"] {
@@ -416,16 +418,16 @@ fn converts_original_exact_literals_before_contextual_rounding() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source("fn main() -> i32 {
         const rounded: f32 = 0.1;
-        if std.num.is_ok(std.num.exact(f32, 0.1)) || std.num.is_ok(std.num.exact(f64, 0.1)) || std.num.is_ok(std.num.exact(f64, -(0.1))) { return 1; }
-        if !std.num.is_ok(std.num.exact(f64, rounded)) { return 2; }
-        if std.num.is_ok(std.num.exact(f64, 9007199254740993)) { return 3; }
-        if std.num.assert_exact(u128, 340282366920938463463374607431768211455) != 340282366920938463463374607431768211455 { return 4; }
-        if std.num.truncate(u8, 0x100000000000000000000000000000000ff) != 255 { return 5; }
-        if std.num.is_ok(std.num.exact(i8, 127.000000000000000000000000000001)) { return 6; }
-        if std.num.value_or(std.num.round(i8, 2.500000000000000000000000000001, std.num.nearest_even), 0) != 3 { return 7; }
-        if !std.num.is_inf(std.num.value_or(std.num.round(f32, 1e100, std.num.nearest_even), 0.0)) { return 8; }
-        if std.num.value_or(std.num.round(f64, 1e-99999999999999999999, std.num.toward_positive), 0.0) != 4.9406564584124654e-324 { return 9; }
-        if !std.num.signbit(std.num.assert_exact(f32, -0.0)) { return 10; }
+        if intrinsic.num.is_ok(intrinsic.num.exact(f32, 0.1)) || intrinsic.num.is_ok(intrinsic.num.exact(f64, 0.1)) || intrinsic.num.is_ok(intrinsic.num.exact(f64, -(0.1))) { return 1; }
+        if !intrinsic.num.is_ok(intrinsic.num.exact(f64, rounded)) { return 2; }
+        if intrinsic.num.is_ok(intrinsic.num.exact(f64, 9007199254740993)) { return 3; }
+        if intrinsic.num.assert_exact(u128, 340282366920938463463374607431768211455) != 340282366920938463463374607431768211455 { return 4; }
+        if intrinsic.num.truncate(u8, 0x100000000000000000000000000000000ff) != 255 { return 5; }
+        if intrinsic.num.is_ok(intrinsic.num.exact(i8, 127.000000000000000000000000000001)) { return 6; }
+        if intrinsic.num.value_or(intrinsic.num.round(i8, 2.500000000000000000000000000001, intrinsic.num.nearest_even), 0) != 3 { return 7; }
+        if !intrinsic.num.is_inf(intrinsic.num.value_or(intrinsic.num.round(f32, 1e100, intrinsic.num.nearest_even), 0.0)) { return 8; }
+        if intrinsic.num.value_or(intrinsic.num.round(f64, 1e-99999999999999999999, intrinsic.num.toward_positive), 0.0) != 4.9406564584124654e-324 { return 9; }
+        if !intrinsic.num.signbit(intrinsic.num.assert_exact(f32, -0.0)) { return 10; }
         return 42;
     }");
     let build = workspace.build_program(&source);
@@ -436,7 +438,7 @@ fn converts_original_exact_literals_before_contextual_rounding() {
 #[test]
 fn executes_numeric_conversions_with_runtime_inputs() {
     let workspace = Workspace::new("zeo-programs");
-    let source = workspace.source("pub fn wide(x: u128, floor: bool) -> f32 { if floor { return std.num.value_or(std.num.round(f32, x, std.num.toward_zero), 0.0); } return std.num.value_or(std.num.round(f32, x, std.num.nearest_even), 0.0); } pub fn narrow(x: f64) -> i32 { return std.num.value_or(std.num.round(i32, x, std.num.nearest_even), -1); } fn main() -> i32 { return 0; }");
+    let source = workspace.source("pub fn wide(x: u128, floor: bool) -> f32 { if floor { return intrinsic.num.value_or(intrinsic.num.round(f32, x, intrinsic.num.toward_zero), 0.0); } return intrinsic.num.value_or(intrinsic.num.round(f32, x, intrinsic.num.nearest_even), 0.0); } pub fn narrow(x: f64) -> i32 { return intrinsic.num.value_or(intrinsic.num.round(i32, x, intrinsic.num.nearest_even), -1); } fn main() -> i32 { return 0; }");
     let generated = workspace.0.join("generated.c");
     let emit = common::zeo_bin()
         .arg("emit-c")
@@ -527,13 +529,13 @@ fn converts_all_integer_widths_without_losing_sign_or_range() {
         let _ = writeln!(
             source,
             "fn width_{bits}(a: u128, b: i128) -> bool {{
-            const u = std.num.exact(u{bits}, a); const s = std.num.exact(i{bits}, b);
-            return std.num.is_ok(u) && std.num.is_ok(s)
-                && std.num.assert_exact(u128, std.num.value_or(u, 0)) == a
-                && std.num.assert_exact(i128, std.num.value_or(s, 0)) == b
-                && !std.num.is_ok(std.num.exact(u{bits}, b))
-                && !std.num.is_ok(std.num.exact(i{bits}, {sign}))
-                && std.num.truncate(i{bits}, a) == -1;
+            const u = intrinsic.num.exact(u{bits}, a); const s = intrinsic.num.exact(i{bits}, b);
+            return intrinsic.num.is_ok(u) && intrinsic.num.is_ok(s)
+                && intrinsic.num.assert_exact(u128, intrinsic.num.value_or(u, 0)) == a
+                && intrinsic.num.assert_exact(i128, intrinsic.num.value_or(s, 0)) == b
+                && !intrinsic.num.is_ok(intrinsic.num.exact(u{bits}, b))
+                && !intrinsic.num.is_ok(intrinsic.num.exact(i{bits}, {sign}))
+                && intrinsic.num.truncate(i{bits}, a) == -1;
         }}"
         );
         calls.push(format!(
@@ -554,9 +556,9 @@ fn converts_all_integer_widths_without_losing_sign_or_range() {
 fn preserves_asserted_conversion_failures_and_rejects_invalid_conversion_requests() {
     let workspace = Workspace::new("zeo-programs");
     for body in [
-        "const n: i128 = 256; const x = std.num.assert_exact(u8, n);",
-        "var n: i32 = -1; const x = std.num.assert_exact(u32, n);",
-        "const x = std.num.assert_exact(f32, 0.1);",
+        "const n: i128 = 256; const x = intrinsic.num.assert_exact(u8, n);",
+        "var n: i32 = -1; const x = intrinsic.num.assert_exact(u32, n);",
+        "const x = intrinsic.num.assert_exact(f32, 0.1);",
     ] {
         let source = workspace.source(&format!("fn main() -> i32 {{ {body} return 0; }}"));
         let build = common::zeo_bin()
@@ -572,24 +574,24 @@ fn preserves_asserted_conversion_failures_and_rejects_invalid_conversion_request
     }
     for (body, expected) in [
         (
-            "const x = std.num.exact(bool, 1);",
+            "const x = intrinsic.num.exact(bool, 1);",
             "numeric conversion destination",
         ),
         (
-            "const x = std.num.truncate(i32, 1.0);",
+            "const x = intrinsic.num.truncate(i32, 1.0);",
             "truncate requires integer",
         ),
-        ("const x = std.num.round(i32, 1.0);", "explicit mode"),
+        ("const x = intrinsic.num.round(i32, 1.0);", "explicit mode"),
         (
-            "const x = std.num.round(i32, 1.0, std.num.unknown);",
+            "const x = intrinsic.num.round(i32, 1.0, intrinsic.num.unknown);",
             "unknown rounding mode",
         ),
         (
-            "const x = std.num.exact(u8, 1__0);",
+            "const x = intrinsic.num.exact(u8, 1__0);",
             "malformed numeric literal",
         ),
         (
-            "const x = std.num.exact(u8, 1e+);",
+            "const x = intrinsic.num.exact(u8, 1e+);",
             "malformed numeric literal",
         ),
         (
@@ -628,16 +630,16 @@ struct StaticFloats {
 static FLOATS: StaticFloats = StaticFloats {
     neg_zero32: -0.0,
     neg_zero64: -0.0,
-    subnormal32: std.num.from_bits(f32, 0x0000_0001),
-    subnormal64: std.num.from_bits(f64, 0x0000_0000_0000_0001),
-    exact64: std.num.from_bits(f64, 0x3ff0_0000_0000_0001),
+    subnormal32: intrinsic.num.from_bits(f32, 0x0000_0001),
+    subnormal64: intrinsic.num.from_bits(f64, 0x0000_0000_0000_0001),
+    exact64: intrinsic.num.from_bits(f64, 0x3ff0_0000_0000_0001),
 };
 fn main() -> i32 {
-    if std.num.to_bits(FLOATS.neg_zero32) != 0x8000_0000 { return 1; }
-    if std.num.to_bits(FLOATS.neg_zero64) != 0x8000_0000_0000_0000 { return 2; }
-    if std.num.to_bits(FLOATS.subnormal32) != 0x0000_0001 { return 3; }
-    if std.num.to_bits(FLOATS.subnormal64) != 0x0000_0000_0000_0001 { return 4; }
-    if std.num.to_bits(FLOATS.exact64) != 0x3ff0_0000_0000_0001 { return 5; }
+    if intrinsic.num.to_bits(FLOATS.neg_zero32) != 0x8000_0000 { return 1; }
+    if intrinsic.num.to_bits(FLOATS.neg_zero64) != 0x8000_0000_0000_0000 { return 2; }
+    if intrinsic.num.to_bits(FLOATS.subnormal32) != 0x0000_0001 { return 3; }
+    if intrinsic.num.to_bits(FLOATS.subnormal64) != 0x0000_0000_0000_0001 { return 4; }
+    if intrinsic.num.to_bits(FLOATS.exact64) != 0x3ff0_0000_0000_0001 { return 5; }
     return 0;
 }
 ",

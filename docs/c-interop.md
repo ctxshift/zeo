@@ -57,12 +57,12 @@ uint32_t sum_bytes(const unsigned char *data, size_t length) {
 `src/app/main.zeo`:
 
 ```zeo
-use std;
+use intrinsic;
 c import bytes from "bytes.h" { sum_bytes; }
 
 pub fn sum(input: Slice) -> u32 {
     // C reads only during the call and keeps no pointer after it returns.
-    unsafe { return bytes.sum_bytes(std.mem.raw_slice(input), std.mem.len(input)); }
+    unsafe { return bytes.sum_bytes(intrinsic.mem.raw_slice(input), intrinsic.mem.len(input)); }
 }
 
 fn main() -> i32 {
@@ -77,9 +77,9 @@ test "sums borrowed bytes" {
 
 `Slice` is already a borrowed byte view; write `Slice`, not `Slice<u8>`.
 `std.text.bytes` creates the view here. The wrapper passes its address with
-`std.mem.raw_slice(input)` and its length with `std.mem.len(input)`, keeping the
+`intrinsic.mem.raw_slice(input)` and its length with `intrinsic.mem.len(input)`, keeping the
 borrow live through the synchronous C call. For a C function that writes bytes,
-use `SliceMut` and `std.mem.raw_slice_mut(&input)` under a reviewed write contract.
+use `SliceMut` and `intrinsic.mem.raw_slice_mut(&input)` under a reviewed write contract.
 
 From the package directory, run `zeo fetch`, `zeo check --target app`,
 `zeo test --target app`, and `zeo run --target app`. `zeo build --target app`
@@ -163,19 +163,19 @@ and [C11 alignment reference](https://learn.microsoft.com/en-us/cpp/c-language/a
 ## Callbacks
 
 ```zeo
-use std;
+use intrinsic;
 extern C fn invoke(callback: Callback<i32, i32>, value: i32) -> i32;
 export C fn increment(value: i32) -> i32 { return value + 1; }
 
 fn answer() -> i32 {
     // Contract: invoke calls this scalar callback synchronously on this thread.
-    unsafe { return invoke(std.ffi.callback(increment), 41); }
+    unsafe { return invoke(intrinsic.ffi.callback(increment), 41); }
 }
 ```
 
 `Callback<ParameterTypes..., ResultType>` is a concrete C function pointer.
 `Callback<i32>` takes no parameters and returns `i32`.
-`std.ffi.callback` accepts an `export C` function with scalar or `RawPointer`
+`intrinsic.ffi.callback` accepts an `export C` function with scalar or `RawPointer`
 parameters and a scalar, `RawPointer`, or void result. It allocates nothing and
 captures no local state. A `RawPointer` passed to a callback is only valid while
 the pointed-to storage remains live; an asynchronously retained callback must

@@ -349,7 +349,7 @@ fn main() -> i32 {
     const copied = empty;
     const repeated: [i7; 3] = [2; 3];
     const tuple: ((i32,), bool) = ((6,), true);
-    return p.y + p.x + matrix[1][1] + std.num.assert_exact(i32, repeated[2]) + tuple.0.0 - 1;
+    return p.y + p.x + matrix[1][1] + intrinsic.num.assert_exact(i32, repeated[2]) + tuple.0.0 - 1;
 }
 ",
     );
@@ -687,7 +687,7 @@ fn supports_bare_struct_literals_shorthand_and_unreserved_new() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
         r"
-use std;
+use intrinsic;
 struct Point { x: i32, y: i32 }
 struct Pair<T, U> { first: T, second: U }
 struct Fixed<T, comptime Enabled: bool> { items: [T; 1] }
@@ -755,10 +755,10 @@ fn main() -> i32 {
 
     let bad = workspace.source(
         r"
-use std;
+use intrinsic;
 resource struct Handle { id: i32 }
 struct Session { handle: Handle, id: i32 }
-fn release(handle: Handle) -> void { unsafe { std.ownership.assume_released(move handle); } }
+fn release(handle: Handle) -> void { unsafe { intrinsic.ownership.assume_released(move handle); } }
 fn main() -> i32 {
     const handle = Handle { id: 1 };
     const s = Session { handle, id: 2 };
@@ -787,7 +787,7 @@ fn supports_tuple_structs_visibility_resources_generics_and_c_abi() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
         r"
-use std;
+use intrinsic;
 struct Marker();
 struct Port(u16);
 struct Color(u8, u8, u8);
@@ -806,7 +806,7 @@ impl Fd {
     pub fn open(v: i32) -> Self { return Fd(v); }
     pub fn close(self: Self) -> i32 {
         const raw = self.0;
-        unsafe { std.ownership.assume_released(move self); }
+        unsafe { intrinsic.ownership.assume_released(move self); }
         return raw;
     }
 }
@@ -891,7 +891,7 @@ fn main() -> i32 {
             "field reflection requires a named record",
         ),
         (
-            "use std; local struct ThreadId(u64); fn main() -> i32 { const t = ThreadId(1); std.thread.require_send(&t); return 0; }",
+            "use intrinsic; local struct ThreadId(u64); fn main() -> i32 { const t = ThreadId(1); intrinsic.thread.require_send(&t); return 0; }",
             "thread-affine",
         ),
         (
@@ -918,7 +918,7 @@ fn main() -> i32 {
     );
     workspace.write_file(
         "pkg/src/net/port_test.zeo",
-        "use std;\ntest \"paired tuple field\" {\n    const p = Port(80);\n    std.test.expect(p.0 == 80);\n}\n",
+        "use intrinsic;\ntest \"paired tuple field\" {\n    const p = Port(80);\n    intrinsic.test.expect(p.0 == 80);\n}\n",
     );
     workspace.write_file(
         "pkg/src/app/main.zeo",

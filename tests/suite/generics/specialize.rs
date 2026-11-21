@@ -205,7 +205,7 @@ interface Finish { fn finish(value: Self) -> i32; }
 impl Finish for Handle {
     fn finish(value: Self) -> i32 {
         const result = value.value;
-        unsafe { std.ownership.assume_released(move value); }
+        unsafe { intrinsic.ownership.assume_released(move value); }
         return result;
     }
 }

@@ -350,7 +350,7 @@ fn reviewed_cpp_wrapper_can_be_safe() {
     assert!(String::from_utf8_lossy(&error.stderr).contains("borrow"));
     common::write_source(
         &source,
-        "use std; cpp import native from \"counter.hpp\" { demo::Counter as Counter; }\nfn main() -> i32 { unsafe { match native.Counter_new(42) { Result.Ok(owner) => { std.thread.require_send(&owner); native.Counter_release(move owner); return 0; } Result.Err(_) => { return 1; } } } }\n",
+        "use intrinsic; cpp import native from \"counter.hpp\" { demo::Counter as Counter; }\nfn main() -> i32 { unsafe { match native.Counter_new(42) { Result.Ok(owner) => { intrinsic.thread.require_send(&owner); native.Counter_release(move owner); return 0; } Result.Err(_) => { return 1; } } } }\n",
     )
     .unwrap();
     let error = build();

@@ -1,4 +1,4 @@
-use std;
+use intrinsic;
 
 resource struct File {
     id: i32,
@@ -6,7 +6,7 @@ resource struct File {
 
 fn close(file: File)->void {
     unsafe {
-        std.ownership.assume_released(move file);
+        intrinsic.ownership.assume_released(move file);
     }
 }
 
@@ -15,15 +15,15 @@ async fn body()->Result<i32, i32> {
 }
 
 async fn child(token: CancelToken, buffer: &mut i32)->Result<File, Cancelled> {
-    await std.task.suspend();
+    await intrinsic.task.suspend();
     // This simulated foreign operation finishes even after a cancellation request.
     *buffer=40;
     return Result.Ok(File { id: 40 });
 }
 
 async fn scoped(buffer: &mut i32)->i32 {
-    const source=std.cancel.source();
-    const outcomes=await std.task.scoped(body(), child(std.cancel.token(&source), &mut *buffer), &source);
+    const source=intrinsic.cancel.source();
+    const outcomes=await intrinsic.task.scoped(body(), child(intrinsic.cancel.token(&source), &mut *buffer), &source);
     var result=0;
     match outcomes.0 {
         Result.Ok(value)=> { result=value; }
@@ -36,7 +36,7 @@ async fn scoped(buffer: &mut i32)->i32 {
         }
         Result.Err(error)=> { result=1; }
     }
-    if !std.cancel.requested(std.cancel.token(&source)) {
+    if !intrinsic.cancel.requested(intrinsic.cancel.token(&source)) {
         return 3;
     }
     return result;
@@ -44,9 +44,9 @@ async fn scoped(buffer: &mut i32)->i32 {
 
 fn main()->i32 {
     var buffer=0;
-    var slot=std.task.storage(scoped);
-    const running=std.task.start(&mut slot, scoped(&mut buffer));
-    const value=std.task.run(move running);
+    var slot=intrinsic.task.storage(scoped);
+    const running=intrinsic.task.start(&mut slot, scoped(&mut buffer));
+    const value=intrinsic.task.run(move running);
     if buffer!=40 {
         return 4;
     }

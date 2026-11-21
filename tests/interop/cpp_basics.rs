@@ -347,7 +347,7 @@ fn imports_only_explicit_object_like_cpp_macro_constants() {
     let work = Workspace::new("zeo-interop");
     common::write_source(work.0.join("flags.hpp"), "#define DEMO_COUNT (40 + 2)\n#define DEMO_ENABLED true\n#define DEMO_LABEL \"ready\"\n#define DEMO_HALF 0.5f\n#define DEMO_NEG (-0.5f)\n#define DEMO_CALL(x) ((x) + 1)\n#define DEMO_CONTEXT __LINE__\n#define DEMO_NESTED DEMO_CONTEXT\n#define DEMO_NUL \"a\\0b\"\n").unwrap();
     let source = work.0.join("main.zeo");
-    common::write_source(&source, "use std; cpp import native from \"flags.hpp\" { macro DEMO_COUNT as count; macro DEMO_ENABLED as enabled; macro DEMO_LABEL as label; macro DEMO_HALF as half; macro DEMO_NEG as neg; }\nfn main() -> i32 { if std.text.len(native.label) != 5 || native.half != 0.5 || native.neg != -0.5 { return 1; } if native.enabled { return native.count; } return 2; }\n").unwrap();
+    common::write_source(&source, "use intrinsic; cpp import native from \"flags.hpp\" { macro DEMO_COUNT as count; macro DEMO_ENABLED as enabled; macro DEMO_LABEL as label; macro DEMO_HALF as half; macro DEMO_NEG as neg; }\nfn main() -> i32 { if intrinsic.text.len(native.label) != 5 || native.half != 0.5 || native.neg != -0.5 { return 1; } if native.enabled { return native.count; } return 2; }\n").unwrap();
     let executable = work
         .0
         .join(format!("cpp-macros{}", std::env::consts::EXE_SUFFIX));

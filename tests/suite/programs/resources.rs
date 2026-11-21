@@ -9,14 +9,14 @@ fn executes_resource_transfer_with_runtime_c_inputs() {
 resource struct Handle { id: i32 }
 fn release(handle: Handle) -> i32 {
     const id = handle.id;
-    unsafe { std.ownership.assume_released(move handle); }
+    unsafe { intrinsic.ownership.assume_released(move handle); }
     return id;
 }
 fn work(fail: bool) -> Result<Handle, i32> {
     var released = 0;
     defer {
-        if fail { if released != 42 { std.num.assert_exact(i8, 1000); } }
-        else { if released != 0 { std.num.assert_exact(i8, 1000); } }
+        if fail { if released != 42 { intrinsic.num.assert_exact(i8, 1000); } }
+        else { if released != 0 { intrinsic.num.assert_exact(i8, 1000); } }
     }
     const handle = Handle { id: 42 };
     errdefer { released = release(move handle); }
@@ -89,7 +89,7 @@ struct Pair { first: Handle, second: Handle }
 fn acquire(id: i32) -> Handle { return Handle { id: id }; }
 fn release(handle: Handle) -> i32 {
     const id = handle.id;
-    unsafe { std.ownership.assume_released(move handle); }
+    unsafe { intrinsic.ownership.assume_released(move handle); }
     return id;
 }
 
@@ -108,7 +108,7 @@ fn main() -> i32 {
         if pair.first.id != 1 || pair.second.id != 2 { return 1; }
     }
     const intentionally_leaked = acquire(3);
-    std.ownership.leak(move intentionally_leaked);
+    intrinsic.ownership.leak(move intentionally_leaked);
     var initialized: Handle;
     initialized.id = 8;
     initialized.id = 9;
@@ -149,14 +149,14 @@ fn acquire(id: i32, fail: bool) -> Result<Handle, i32> {
 }
 fn release(handle: Handle) -> i32 {
     const id = handle.id;
-    unsafe { std.ownership.assume_released(move handle); }
+    unsafe { intrinsic.ownership.assume_released(move handle); }
     return id;
 }
 fn prepare(fail_second: bool) -> Result<Pair, i32> {
     var order = 0;
     defer {
-        if fail_second { if order != 1 { std.num.assert_exact(i8, 1000); } }
-        else { if order != 0 { std.num.assert_exact(i8, 1000); } }
+        if fail_second { if order != 1 { intrinsic.num.assert_exact(i8, 1000); } }
+        else { if order != 0 { intrinsic.num.assert_exact(i8, 1000); } }
     }
     var pair: Pair;
     pair.first = try acquire(1, false);
@@ -209,7 +209,7 @@ fn main() -> i32 {
 
 #[test]
 fn rejects_lost_copied_reserved_and_moved_resources() {
-    let prefix = "resource struct Handle { id: i32 } struct Pair { a: Handle, b: Handle } fn acquire() -> Handle { return Handle { id: 1 }; } fn release(handle: Handle) -> void { unsafe { std.ownership.assume_released(move handle); } } fn fail() -> Result<void,i32> { return Result.Err(7); } ";
+    let prefix = "resource struct Handle { id: i32 } struct Pair { a: Handle, b: Handle } fn acquire() -> Handle { return Handle { id: 1 }; } fn release(handle: Handle) -> void { unsafe { intrinsic.ownership.assume_released(move handle); } } fn fail() -> Result<void,i32> { return Result.Err(7); } ";
     for (body, expected) in [
         (
             "fn main() -> i32 { var h = acquire(); var i = 0; while i < 2 { release(move h); i = i + 1; } h.id = 1; release(move h); return 0; }",
@@ -272,11 +272,11 @@ fn rejects_lost_copied_reserved_and_moved_resources() {
             "live borrow",
         ),
         (
-            "fn main() -> i32 { const h = acquire(); std.ownership.assume_released(move h); return 0; }",
+            "fn main() -> i32 { const h = acquire(); intrinsic.ownership.assume_released(move h); return 0; }",
             "requires an unsafe block",
         ),
         (
-            "fn main() -> i32 { const h = acquire(); const copies = [move h; 2]; std.ownership.leak(move copies); return 0; }",
+            "fn main() -> i32 { const h = acquire(); const copies = [move h; 2]; intrinsic.ownership.leak(move copies); return 0; }",
             "cannot be copied",
         ),
     ] {

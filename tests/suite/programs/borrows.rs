@@ -11,7 +11,7 @@ fn shorten<'a, 'b>(value: &'a mut i32) -> &'b mut i32 where 'a: 'b {
     return move value;
 }
 resource struct Handle { id: i32 }
-fn release(handle: Handle) -> void { unsafe { std.ownership.assume_released(move handle); } }
+fn release(handle: Handle) -> void { unsafe { intrinsic.ownership.assume_released(move handle); } }
 fn main() -> i32 {
     var values = [19, 20];
     const left = &mut values[0];
@@ -92,7 +92,7 @@ fn rejects_conflicting_borrows_and_unjustified_lifetimes() {
             "live borrow",
         ),
         (
-            "resource struct H { id: i32 } fn bad() -> void { const h = H { id: 1 }; const p = &h; defer { const y = (*p).id; } defer { std.ownership.leak(move h); } }",
+            "resource struct H { id: i32 } fn bad() -> void { const h = H { id: 1 }; const p = &h; defer { const y = (*p).id; } defer { intrinsic.ownership.leak(move h); } }",
             "live borrow",
         ),
         (
@@ -280,7 +280,7 @@ fn rebinds_local_references_and_views_across_control_flow() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
         r#"
-use std;
+use intrinsic;
 fn pick<'a>(first: &'a i32, second: &'a i32, choose_second: bool) -> &'a i32 {
     var current: &'a i32 = first;
     if choose_second {
@@ -306,39 +306,39 @@ fn main() -> i32 {
 
     var storage_a: [u8; 8] = [0; 8];
     var storage_b: [u8; 8] = [0; 8];
-    var alloc_a = std.mem.fixed(&mut storage_a);
-    defer std.mem.end(move alloc_a);
-    var alloc_b = std.mem.fixed(&mut storage_b);
-    defer std.mem.end(move alloc_b);
-    var buf_a = std.mem.allocate_or_panic(&mut alloc_a, 4, 0);
-    var buf_b = std.mem.allocate_or_panic(&mut alloc_b, 4, 0);
+    var alloc_a = intrinsic.mem.fixed(&mut storage_a);
+    defer intrinsic.mem.end(move alloc_a);
+    var alloc_b = intrinsic.mem.fixed(&mut storage_b);
+    defer intrinsic.mem.end(move alloc_b);
+    var buf_a = intrinsic.mem.allocate_or_panic(&mut alloc_a, 4, 0);
+    var buf_b = intrinsic.mem.allocate_or_panic(&mut alloc_b, 4, 0);
     {
-        const ma = std.mem.slice_mut(&mut buf_a);
+        const ma = intrinsic.mem.slice_mut(&mut buf_a);
         ma[0] = 10;
         ma[1] = 20;
         ma[2] = 30;
         ma[3] = 40;
     }
     var ok: bool = true;
-    var view = std.mem.slice(&buf_a);
+    var view = intrinsic.mem.slice(&buf_a);
     var i: usize = 0;
     while i < 2 {
-        view = std.mem.subslice(view, 1, std.mem.len(view) - 1);
+        view = intrinsic.mem.subslice(view, 1, intrinsic.mem.len(view) - 1);
         i = i + 1;
     }
     if view[0] != 30 { ok = false; }
-    view = std.mem.slice(&buf_b);
-    std.mem.release(move buf_a);
-    if std.mem.len(view) != 4 { ok = false; }
-    var mut_view = std.mem.slice_mut(&mut buf_b);
-    mut_view = std.mem.subslice_mut(move mut_view, 1, 2);
+    view = intrinsic.mem.slice(&buf_b);
+    intrinsic.mem.release(move buf_a);
+    if intrinsic.mem.len(view) != 4 { ok = false; }
+    var mut_view = intrinsic.mem.slice_mut(&mut buf_b);
+    mut_view = intrinsic.mem.subslice_mut(move mut_view, 1, 2);
     mut_view[0] = 12;
-    std.mem.release(move buf_b);
+    intrinsic.mem.release(move buf_b);
     if !ok { return 4; }
 
     var text: Text = "first";
     text = "second";
-    if std.text.len(text) != 6 { return 6; }
+    if intrinsic.text.len(text) != 6 { return 6; }
 
     const chosen = pick(&a, &b, true);
     return *chosen + 5;
@@ -405,7 +405,7 @@ fn stores_borrows_in_options_structs_enums_and_tuples() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
         r#"
-use std;
+use intrinsic;
 struct SlicePair {
     head: Slice,
     label: Text,
@@ -420,43 +420,43 @@ enum MutView {
 }
 fn main() -> i32 {
     var storage: [u8; 16] = [0; 16];
-    var alloc = std.mem.fixed(&mut storage);
-    var buf = std.mem.allocate_or_panic(&mut alloc, 4, 0);
+    var alloc = intrinsic.mem.fixed(&mut storage);
+    var buf = intrinsic.mem.allocate_or_panic(&mut alloc, 4, 0);
     {
-        const s = std.mem.slice_mut(&mut buf);
+        const s = intrinsic.mem.slice_mut(&mut buf);
         s[0] = 20;
         s[1] = 22;
     }
-    const opt: Option<Slice> = Option.Some(std.mem.slice(&buf));
-    const pair = SlicePair { head: std.mem.slice(&buf), label: "ok" };
+    const opt: Option<Slice> = Option.Some(intrinsic.mem.slice(&buf));
+    const pair = SlicePair { head: intrinsic.mem.slice(&buf), label: "ok" };
     const tuple: (Slice, Text) = (pair.head, pair.label);
     const either: EitherView = EitherView.Bytes(tuple.0);
     var total: i32 = 0;
     var ok: bool = true;
     match opt {
-        Option.Some(s) => { total = total + std.num.assert_exact(i32, s[0]); }
+        Option.Some(s) => { total = total + intrinsic.num.assert_exact(i32, s[0]); }
         Option.None => { ok = false; }
     }
     match either {
-        EitherView.Bytes(s) => { total = total + std.num.assert_exact(i32, s[1]); }
+        EitherView.Bytes(s) => { total = total + intrinsic.num.assert_exact(i32, s[1]); }
         EitherView.Empty => { ok = false; }
     }
-    if std.text.len(tuple.1) != 2 { ok = false; }
+    if intrinsic.text.len(tuple.1) != 2 { ok = false; }
 
-    const wrapped: Option<SliceMut> = Option.Some(std.mem.slice_mut(&mut buf));
+    const wrapped: Option<SliceMut> = Option.Some(intrinsic.mem.slice_mut(&mut buf));
     match move wrapped {
         Option.Some(mut_s) => { mut_s[2] = 42; }
         Option.None => { ok = false; }
     }
-    const tagged = MutView.Writable(std.mem.slice_mut(&mut buf));
+    const tagged = MutView.Writable(intrinsic.mem.slice_mut(&mut buf));
     match move tagged {
         MutView.Writable(mut_s) => {
             if mut_s[2] != 42 { ok = false; }
         }
         MutView.Done => { ok = false; }
     }
-    std.mem.release(move buf);
-    std.mem.end(move alloc);
+    intrinsic.mem.release(move buf);
+    intrinsic.mem.end(move alloc);
     if !ok { return 1; }
     return total;
 }
@@ -475,25 +475,27 @@ fn main() -> i32 {
 fn rejects_aliasing_and_escape_through_borrow_containers() {
     let cases = [
         (
-            "fn bad() -> void { var storage: [u8; 8] = [0; 8]; var alloc = std.mem.fixed(&mut storage); var buf = std.mem.allocate_or_panic(&mut alloc, 4, 0); const opt: Option<Slice> = Option.Some(std.mem.slice(&buf)); std.mem.release(move buf); match opt { Option.Some(s) => { const _x = s[0]; } Option.None => {} } std.mem.end(move alloc); }",
+            "fn bad() -> void { var storage: [u8; 8] = [0; 8]; var alloc = intrinsic.mem.fixed(&mut storage); var buf = intrinsic.mem.allocate_or_panic(&mut alloc, 4, 0); const opt: Option<Slice> = Option.Some(intrinsic.mem.slice(&buf)); intrinsic.mem.release(move buf); match opt { Option.Some(s) => { const _x = s[0]; } Option.None => {} } intrinsic.mem.end(move alloc); }",
             "live borrow",
         ),
         (
-            "struct BoxedSlice { slice: Slice } fn bad() -> void { var storage: [u8; 8] = [0; 8]; var alloc = std.mem.fixed(&mut storage); var buf = std.mem.allocate_or_panic(&mut alloc, 4, 0); const boxed = BoxedSlice { slice: std.mem.slice(&buf) }; std.mem.release(move buf); const _x = boxed.slice[0]; std.mem.end(move alloc); }",
+            "struct BoxedSlice { slice: Slice } fn bad() -> void { var storage: [u8; 8] = [0; 8]; var alloc = intrinsic.mem.fixed(&mut storage); var buf = intrinsic.mem.allocate_or_panic(&mut alloc, 4, 0); const boxed = BoxedSlice { slice: intrinsic.mem.slice(&buf) }; intrinsic.mem.release(move buf); const _x = boxed.slice[0]; intrinsic.mem.end(move alloc); }",
             "live borrow",
         ),
         (
-            "struct MutBox { slice: SliceMut } fn bad() -> void { var storage: [u8; 8] = [0; 8]; var alloc = std.mem.fixed(&mut storage); var buf = std.mem.allocate_or_panic(&mut alloc, 4, 0); const boxed = MutBox { slice: std.mem.slice_mut(&mut buf) }; const other = std.mem.slice(&buf); const _y = other[0]; const _x = boxed.slice[0]; std.mem.release(move buf); std.mem.end(move alloc); }",
+            "struct MutBox { slice: SliceMut } fn bad() -> void { var storage: [u8; 8] = [0; 8]; var alloc = intrinsic.mem.fixed(&mut storage); var buf = intrinsic.mem.allocate_or_panic(&mut alloc, 4, 0); const boxed = MutBox { slice: intrinsic.mem.slice_mut(&mut buf) }; const other = intrinsic.mem.slice(&buf); const _y = other[0]; const _x = boxed.slice[0]; intrinsic.mem.release(move buf); intrinsic.mem.end(move alloc); }",
             "live borrow",
         ),
         (
-            "fn bad<'a>(p: &'a i32) -> Option<Slice<'a>> { var storage: [u8; 8] = [0; 8]; var alloc = std.mem.fixed(&mut storage); var buf = std.mem.allocate_or_panic(&mut alloc, 4, 0); const opt = Option.Some(std.mem.slice(&buf)); std.mem.release(move buf); std.mem.end(move alloc); return opt; }",
+            "fn bad<'a>(p: &'a i32) -> Option<Slice<'a>> { var storage: [u8; 8] = [0; 8]; var alloc = intrinsic.mem.fixed(&mut storage); var buf = intrinsic.mem.allocate_or_panic(&mut alloc, 4, 0); const opt = Option.Some(intrinsic.mem.slice(&buf)); intrinsic.mem.release(move buf); intrinsic.mem.end(move alloc); return opt; }",
             "live borrow",
         ),
     ];
     for (body, expected) in cases {
         let workspace = Workspace::new("zeo-programs");
-        let source = workspace.source(&format!("use std; {body} fn main() -> i32 {{ return 0; }}"));
+        let source = workspace.source(&format!(
+            "use intrinsic; {body} fn main() -> i32 {{ return 0; }}"
+        ));
         let emit = common::zeo_bin()
             .arg("emit-c")
             .arg(source)
@@ -514,7 +516,7 @@ fn validates_second_pass_assign_continue_and_defer_borrows() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
         r"
-use std;
+use intrinsic;
 fn next_slice_idx(idx: &mut usize) -> u8 {
     *idx = 2;
     return 10;
@@ -527,11 +529,11 @@ fn main() -> i32 {
     if x != 15 { return 1; }
 
     var storage: [u8; 8] = [0; 8];
-    var alloc = std.mem.fixed(&mut storage);
-    defer std.mem.end(move alloc);
-    var buf = std.mem.allocate_or_panic(&mut alloc, 4, 0);
-    defer std.mem.release(move buf);
-    const s = std.mem.slice_mut(&mut buf);
+    var alloc = intrinsic.mem.fixed(&mut storage);
+    defer intrinsic.mem.end(move alloc);
+    var buf = intrinsic.mem.allocate_or_panic(&mut alloc, 4, 0);
+    defer intrinsic.mem.release(move buf);
+    const s = intrinsic.mem.slice_mut(&mut buf);
     s[0] = 7;
     s[1] = s[0] + 3;
     var si: usize = 0;
@@ -558,7 +560,7 @@ fn main() -> i32 {
         defer { dr = &b; }
     }
     if a != 9 || *dr != 2 { return 4; }
-    return *r + a + std.num.assert_exact(i32, s[2]) + 3;
+    return *r + a + intrinsic.num.assert_exact(i32, s[2]) + 3;
 }
 ",
     );
@@ -587,19 +589,19 @@ fn rejects_second_pass_assign_continue_and_defer_borrow_holes() {
             "live borrow",
         ),
         (
-            "fn take_slice(s: SliceMut) -> u8 { return s[0]; } fn bad() -> void { var storage: [u8; 8] = [0; 8]; var alloc = std.mem.fixed(&mut storage); var buf = std.mem.allocate_or_panic(&mut alloc, 4, 0); const s = std.mem.slice_mut(&mut buf); s[0] = take_slice(move s); std.mem.release(move buf); std.mem.end(move alloc); }",
+            "fn take_slice(s: SliceMut) -> u8 { return s[0]; } fn bad() -> void { var storage: [u8; 8] = [0; 8]; var alloc = intrinsic.mem.fixed(&mut storage); var buf = intrinsic.mem.allocate_or_panic(&mut alloc, 4, 0); const s = intrinsic.mem.slice_mut(&mut buf); s[0] = take_slice(move s); intrinsic.mem.release(move buf); intrinsic.mem.end(move alloc); }",
             "live borrow",
         ),
         (
-            "fn rebind_slice<'a>(s: &mut SliceMut<'a>, next: SliceMut<'a>) -> u8 { *s = move next; return 1; } fn bad() -> void { var st_a: [u8; 8] = [0; 8]; var st_b: [u8; 8] = [0; 8]; var al_a = std.mem.fixed(&mut st_a); var al_b = std.mem.fixed(&mut st_b); var buf_a = std.mem.allocate_or_panic(&mut al_a, 4, 0); var buf_b = std.mem.allocate_or_panic(&mut al_b, 4, 0); var s = std.mem.slice_mut(&mut buf_a); s[0] = rebind_slice(&mut s, std.mem.slice_mut(&mut buf_b)); std.mem.release(move buf_a); std.mem.release(move buf_b); std.mem.end(move al_a); std.mem.end(move al_b); }",
+            "fn rebind_slice<'a>(s: &mut SliceMut<'a>, next: SliceMut<'a>) -> u8 { *s = move next; return 1; } fn bad() -> void { var st_a: [u8; 8] = [0; 8]; var st_b: [u8; 8] = [0; 8]; var al_a = intrinsic.mem.fixed(&mut st_a); var al_b = intrinsic.mem.fixed(&mut st_b); var buf_a = intrinsic.mem.allocate_or_panic(&mut al_a, 4, 0); var buf_b = intrinsic.mem.allocate_or_panic(&mut al_b, 4, 0); var s = intrinsic.mem.slice_mut(&mut buf_a); s[0] = rebind_slice(&mut s, intrinsic.mem.slice_mut(&mut buf_b)); intrinsic.mem.release(move buf_a); intrinsic.mem.release(move buf_b); intrinsic.mem.end(move al_a); intrinsic.mem.end(move al_b); }",
             "live borrow",
         ),
         (
-            "fn drop_buf<'a>(b: Buffer<'a>) -> u8 { std.mem.release(move b); return 1; } fn bad() -> void { var storage: [u8; 8] = [0; 8]; var alloc = std.mem.fixed(&mut storage); var buf = std.mem.allocate_or_panic(&mut alloc, 4, 0); const s = std.mem.slice_mut(&mut buf); s[0] = drop_buf(move buf); std.mem.end(move alloc); }",
+            "fn drop_buf<'a>(b: Buffer<'a>) -> u8 { intrinsic.mem.release(move b); return 1; } fn bad() -> void { var storage: [u8; 8] = [0; 8]; var alloc = intrinsic.mem.fixed(&mut storage); var buf = intrinsic.mem.allocate_or_panic(&mut alloc, 4, 0); const s = intrinsic.mem.slice_mut(&mut buf); s[0] = drop_buf(move buf); intrinsic.mem.end(move alloc); }",
             "live borrow",
         ),
         (
-            "resource struct Idx { val: usize } fn drop_idx(i: Idx) -> i32 { unsafe { std.ownership.assume_released(move i); } return 1; } fn bad() -> i32 { var arr = [0, 0]; const r = Idx { val: 0 }; arr[r.val] = drop_idx(move r); return arr[0]; }",
+            "resource struct Idx { val: usize } fn drop_idx(i: Idx) -> i32 { unsafe { intrinsic.ownership.assume_released(move i); } return 1; } fn bad() -> i32 { var arr = [0, 0]; const r = Idx { val: 0 }; arr[r.val] = drop_idx(move r); return arr[0]; }",
             "moved value",
         ),
         (
@@ -629,7 +631,9 @@ fn rejects_second_pass_assign_continue_and_defer_borrow_holes() {
     ];
     for (body, expected) in cases {
         let workspace = Workspace::new("zeo-programs");
-        let source = workspace.source(&format!("use std; {body} fn main() -> i32 {{ return 0; }}"));
+        let source = workspace.source(&format!(
+            "use intrinsic; {body} fn main() -> i32 {{ return 0; }}"
+        ));
         let emit = common::zeo_bin()
             .arg("emit-c")
             .arg(source)
@@ -650,7 +654,7 @@ fn auto_reborrows_mut_ref_arguments_across_nested_calls() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
         r"
-use std;
+use intrinsic;
 fn leaf(pos: &mut usize) -> void {
     *pos = *pos + 1;
 }
@@ -673,7 +677,7 @@ fn main() -> i32 {
     const child = shorten(p);
     leaf(child);
     leaf(p);
-    return std.num.assert_exact(i32, count);
+    return intrinsic.num.assert_exact(i32, count);
 }
 ",
     );
@@ -734,7 +738,7 @@ fn autoderefs_checked_references_for_fields_nested_paths_arrays_and_slices() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
         r"
-use std;
+use intrinsic;
 struct Inner { value: i32 }
 struct Outer { left: i32, right: i32, inner: Inner }
 fn bump_inner(outer: &mut Outer, delta: i32) -> i32 {
@@ -764,20 +768,20 @@ fn main() -> i32 {
     const items_mut = &mut items;
     items_mut[1].value += 3;
     const items_ref = &items;
-    var allocator = std.mem.heap();
-    var buf = std.mem.allocate_heap_or_panic(&allocator, 2, 0);
+    var allocator = intrinsic.mem.heap();
+    var buf = intrinsic.mem.allocate_heap_or_panic(&allocator, 2, 0);
     {
-        var view_mut = std.mem.slice_mut(&mut buf);
+        var view_mut = intrinsic.mem.slice_mut(&mut buf);
         const s_mut = &mut view_mut;
         s_mut[0] = 2;
         s_mut[1] += 1;
     }
-    const view = std.mem.slice(&buf);
+    const view = intrinsic.mem.slice(&buf);
     const s_ref = &view;
-    const slice_sum = std.num.assert_exact(i32, s_ref[0])
-        + std.num.assert_exact(i32, s_ref[1]);
-    std.mem.release(move buf);
-    std.mem.end(move allocator);
+    const slice_sum = intrinsic.num.assert_exact(i32, s_ref[0])
+        + intrinsic.num.assert_exact(i32, s_ref[1]);
+    intrinsic.mem.release(move buf);
+    intrinsic.mem.end(move allocator);
     // 17 + 7 + (1 + 5) + (6 + 5) + 3 - 2 = 42
     return outer.left
         + inner_total
@@ -808,7 +812,7 @@ fn main() -> i32 {
             "live borrow",
         ),
         (
-            "use std; fn bad() -> void { var allocator = std.mem.heap(); var buf = std.mem.allocate_heap_or_panic(&allocator, 2, 0); { var view = std.mem.slice_mut(&mut buf); const s_shared = &view; s_shared[0] = 1; } std.mem.release(move buf); std.mem.end(move allocator); }",
+            "use intrinsic; fn bad() -> void { var allocator = intrinsic.mem.heap(); var buf = intrinsic.mem.allocate_heap_or_panic(&allocator, 2, 0); { var view = intrinsic.mem.slice_mut(&mut buf); const s_shared = &view; s_shared[0] = 1; } intrinsic.mem.release(move buf); intrinsic.mem.end(move allocator); }",
             "cannot mutate through a shared reference",
         ),
     ];
@@ -835,7 +839,7 @@ fn autoderefs_reference_returning_expressions_and_preserves_borrow_safety() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
         r"
-use std;
+use intrinsic;
 
 struct Sub { val: i32, arr: [i32; 2] }
 impl Sub {
@@ -861,31 +865,31 @@ fn get_sub_mut<'a>(item: &'a mut Item) -> &'a mut Sub { return &mut item.sub; }
 fn make_sub(v: i32) -> Sub { return Sub { val: v, arr: [1, 2] }; }
 
 fn work() -> Result<i32, AllocError> {
-    var heap = std.mem.heap();
-    defer std.mem.end(move heap);
-    var items = try std.storage.heap(Item, &heap, 2);
-    _ = std.storage.push(&mut items, Item { sub: Sub { val: 3, arr: [1, 2] }, count: 4 });
+    var heap = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move heap);
+    var items = try intrinsic.storage.heap(Item, &heap, 2);
+    _ = intrinsic.storage.push(&mut items, Item { sub: Sub { val: 3, arr: [1, 2] }, count: 4 });
 
-    std.storage.get_mut(&mut items, 0).count = 5;
-    std.storage.get_mut(&mut items, 0).count += 1;
-    std.storage.get_mut(&mut items, 0).sub.val = 4;
-    std.storage.get_mut(&mut items, 0).sub.arr[1] = 3;
-    std.storage.get_mut(&mut items, 0).bump(1);
-    std.storage.get_mut(&mut items, 0).sub.add(1);
+    intrinsic.storage.get_mut(&mut items, 0).count = 5;
+    intrinsic.storage.get_mut(&mut items, 0).count += 1;
+    intrinsic.storage.get_mut(&mut items, 0).sub.val = 4;
+    intrinsic.storage.get_mut(&mut items, 0).sub.arr[1] = 3;
+    intrinsic.storage.get_mut(&mut items, 0).bump(1);
+    intrinsic.storage.get_mut(&mut items, 0).sub.add(1);
 
-    const direct_field = std.storage.get(&items, 0).count;
-    const nested_field = std.storage.get(&items, 0).sub.val;
-    const nested_arr = std.storage.get(&items, 0).sub.arr[1];
-    const method_val = std.storage.get(&items, 0).score();
-    const nested_method = std.storage.get(&items, 0).sub.total();
+    const direct_field = intrinsic.storage.get(&items, 0).count;
+    const nested_field = intrinsic.storage.get(&items, 0).sub.val;
+    const nested_arr = intrinsic.storage.get(&items, 0).sub.arr[1];
+    const method_val = intrinsic.storage.get(&items, 0).score();
+    const nested_method = intrinsic.storage.get(&items, 0).sub.total();
 
     var ref_total: i32 = 0;
     {
-        const cf = &std.storage.get(&items, 0).sub.val;
+        const cf = &intrinsic.storage.get(&items, 0).sub.val;
         ref_total += *cf;
     }
     {
-        const mf = &mut std.storage.get_mut(&mut items, 0).count;
+        const mf = &mut intrinsic.storage.get_mut(&mut items, 0).count;
         *mf += 1;
         ref_total += *mf;
     }
@@ -897,20 +901,20 @@ fn work() -> Result<i32, AllocError> {
     const deref_val = copied_sub.val;
 
     var bstorage: [u8; 2] = [2, 3];
-    var alloc = std.mem.fixed(&mut bstorage);
-    var buf = std.mem.allocate_or_panic(&mut alloc, 2, 0);
+    var alloc = intrinsic.mem.fixed(&mut bstorage);
+    var buf = intrinsic.mem.allocate_or_panic(&mut alloc, 2, 0);
     {
-        const sm = std.mem.slice_mut(&mut buf);
+        const sm = intrinsic.mem.slice_mut(&mut buf);
         sm[0] = 2;
         sm[1] = 3;
     }
-    const sbox = SliceBox { bytes: std.mem.slice(&buf) };
-    const slice_byte = std.num.assert_exact(i32, get_sbox_ref(&sbox).bytes[0]);
+    const sbox = SliceBox { bytes: intrinsic.mem.slice(&buf) };
+    const slice_byte = intrinsic.num.assert_exact(i32, get_sbox_ref(&sbox).bytes[0]);
     const rvalue_field = make_sub(1).arr[1];
-    std.mem.release(move buf);
-    std.mem.end(move alloc);
-    std.storage.clear(&mut items);
-    std.storage.end(move items);
+    intrinsic.mem.release(move buf);
+    intrinsic.mem.end(move alloc);
+    intrinsic.storage.clear(&mut items);
+    intrinsic.storage.end(move items);
 
     return Result.Ok(direct_field + nested_field + nested_arr + method_val + nested_method + ref_total + via_fn + deref_val + slice_byte + rvalue_field - 26);
 }
@@ -933,11 +937,11 @@ fn main() -> i32 {
 
     let rejected = [
         (
-            "use std; struct P { x: i32 } fn bad() -> void { var b = [std.region.storage(P); 1]; var v = std.storage.fixed(&mut b); _ = std.storage.push(&mut v, P { x: 1 }); std.storage.get(&v, 0).x = 2; std.storage.clear(&mut v); std.storage.end(move v); }",
+            "use intrinsic; struct P { x: i32 } fn bad() -> void { var b = [intrinsic.region.storage(P); 1]; var v = intrinsic.storage.fixed(&mut b); _ = intrinsic.storage.push(&mut v, P { x: 1 }); intrinsic.storage.get(&v, 0).x = 2; intrinsic.storage.clear(&mut v); intrinsic.storage.end(move v); }",
             "cannot mutate through a shared reference",
         ),
         (
-            "use std; struct P { x: i32 } fn bad() -> i32 { var b = [std.region.storage(P); 1]; var v = std.storage.fixed(&mut b); _ = std.storage.push(&mut v, P { x: 1 }); const r = &mut std.storage.get(&v, 0).x; const out = *r; std.storage.clear(&mut v); std.storage.end(move v); return out; }",
+            "use intrinsic; struct P { x: i32 } fn bad() -> i32 { var b = [intrinsic.region.storage(P); 1]; var v = intrinsic.storage.fixed(&mut b); _ = intrinsic.storage.push(&mut v, P { x: 1 }); const r = &mut intrinsic.storage.get(&v, 0).x; const out = *r; intrinsic.storage.clear(&mut v); intrinsic.storage.end(move v); return out; }",
             "exclusive parent reference",
         ),
         (
@@ -945,15 +949,15 @@ fn main() -> i32 {
             "requires a local place",
         ),
         (
-            "use std; resource struct R { x: i32 } fn drop_r(r: R) -> void { unsafe { std.ownership.assume_released(move r); } } fn bad() -> void { var b = [std.region.storage(R); 1]; var v = std.storage.fixed(&mut b); match std.storage.push(&mut v, R { x: 1 }) { Result.Ok => {} Result.Err(x) => drop_r(move x) } drop_r(std.storage.get(&v, 0)); match std.storage.pop(&mut v) { Option.Some(x) => drop_r(move x), Option.None => {} } std.storage.end(move v); }",
+            "use intrinsic; resource struct R { x: i32 } fn drop_r(r: R) -> void { unsafe { intrinsic.ownership.assume_released(move r); } } fn bad() -> void { var b = [intrinsic.region.storage(R); 1]; var v = intrinsic.storage.fixed(&mut b); match intrinsic.storage.push(&mut v, R { x: 1 }) { Result.Ok => {} Result.Err(x) => drop_r(move x) } drop_r(intrinsic.storage.get(&v, 0)); match intrinsic.storage.pop(&mut v) { Option.Some(x) => drop_r(move x), Option.None => {} } intrinsic.storage.end(move v); }",
             "expected ::R, found &::R",
         ),
         (
-            "use std; resource struct R { x: i32 } struct W { r: R } fn drop_r(r: R) -> void { unsafe { std.ownership.assume_released(move r); } } fn drop_w(w: W) -> void { drop_r(move w.r); } fn bad() -> void { var b = [std.region.storage(W); 1]; var v = std.storage.fixed(&mut b); match std.storage.push(&mut v, W { r: R { x: 1 } }) { Result.Ok => {} Result.Err(x) => drop_w(move x) } drop_r(std.storage.get(&v, 0).r); match std.storage.pop(&mut v) { Option.Some(x) => drop_w(move x), Option.None => {} } std.storage.end(move v); }",
+            "use intrinsic; resource struct R { x: i32 } struct W { r: R } fn drop_r(r: R) -> void { unsafe { intrinsic.ownership.assume_released(move r); } } fn drop_w(w: W) -> void { drop_r(move w.r); } fn bad() -> void { var b = [intrinsic.region.storage(W); 1]; var v = intrinsic.storage.fixed(&mut b); match intrinsic.storage.push(&mut v, W { r: R { x: 1 } }) { Result.Ok => {} Result.Err(x) => drop_w(move x) } drop_r(intrinsic.storage.get(&v, 0).r); match intrinsic.storage.pop(&mut v) { Option.Some(x) => drop_w(move x), Option.None => {} } intrinsic.storage.end(move v); }",
             "explicit move or reborrow",
         ),
         (
-            "use std; struct P { x: i32 } fn bad() -> i32 { var b = [std.region.storage(P); 2]; var v = std.storage.fixed(&mut b); _ = std.storage.push(&mut v, P { x: 1 }); const r = &std.storage.get(&v, 0).x; _ = std.storage.push(&mut v, P { x: 2 }); const out = *r; std.storage.clear(&mut v); std.storage.end(move v); return out; }",
+            "use intrinsic; struct P { x: i32 } fn bad() -> i32 { var b = [intrinsic.region.storage(P); 2]; var v = intrinsic.storage.fixed(&mut b); _ = intrinsic.storage.push(&mut v, P { x: 1 }); const r = &intrinsic.storage.get(&v, 0).x; _ = intrinsic.storage.push(&mut v, P { x: 2 }); const out = *r; intrinsic.storage.clear(&mut v); intrinsic.storage.end(move v); return out; }",
             "live borrow",
         ),
     ];
@@ -980,7 +984,7 @@ fn mutates_through_borrowed_parameter_method_and_field_autoderef() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
         r"
-use std;
+use intrinsic;
 
 struct Slot {
     val: i32,
@@ -1016,29 +1020,29 @@ fn mutate_holder(h: &mut Holder, vh: &mut VecHolder) -> i32 {
     h.slot_mut(0).val = 10;
     h.slot_mut(0).arr[1] = 12;
     *h.slot_mut(1) = Slot { val: 5, arr: [6, 0] };
-    std.storage.get_mut(&mut vh.slots, 0).val = 9;
-    return h.slot(0).val + h.slot(0).arr[1] + h.slot(1).val + h.slot(1).arr[0] + std.storage.get(&vh.slots, 0).val;
+    intrinsic.storage.get_mut(&mut vh.slots, 0).val = 9;
+    return h.slot(0).val + h.slot(0).arr[1] + h.slot(1).val + h.slot(1).arr[0] + intrinsic.storage.get(&vh.slots, 0).val;
 }
 
 fn main() -> i32 {
-    var heap = std.mem.heap();
-    var slots = match std.storage.heap(Slot, &heap, 1) {
+    var heap = intrinsic.mem.heap();
+    var slots = match intrinsic.storage.heap(Slot, &heap, 1) {
         Result.Ok(v) => move v,
         Result.Err(_) => {
-            std.mem.end(move heap);
+            intrinsic.mem.end(move heap);
             return 1;
         }
     };
-    _ = std.storage.push(&mut slots, Slot { val: 1, arr: [0, 0] });
+    _ = intrinsic.storage.push(&mut slots, Slot { val: 1, arr: [0, 0] });
     var h = Holder {
         inline_slot: Slot { val: 0, arr: [0, 0] },
         fallback_slot: Slot { val: 0, arr: [0, 0] },
     };
     var vh = VecHolder { slots: move slots };
     const total = mutate_holder(&mut h, &mut vh);
-    std.storage.clear(&mut vh.slots);
-    std.storage.end(move vh.slots);
-    std.mem.end(move heap);
+    intrinsic.storage.clear(&mut vh.slots);
+    intrinsic.storage.end(move vh.slots);
+    intrinsic.mem.end(move heap);
     return total;
 }
 ",

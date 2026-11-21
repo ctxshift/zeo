@@ -4,6 +4,9 @@ Status: completed. Phase 1 (Sections 1–3) and Phase 2 (Section 4) documentatio
 
 ## 1. Bare intrinsic calls in `docs/` that fail with `E0302`
 
+This section records the earlier namespace migration. For current standalone
+and package import syntax, see [CLI and packages](cli-and-packages.md).
+
 The compiler (`src/intrinsics.rs` and `src/check.rs:895-926`) requires `use std;` or `use core;` and qualified `std.<family>.*` / `core.<family>.*` calls for all 18 intrinsic namespaces. Unqualified calls such as `mem.alloc` or `closure.call` are rejected with `E0302`.
 
 While `README.md` and `examples/*.zeo` use `std.*`, nine guides in `docs/` still contain bare intrinsic calls in code blocks, tables, or prose:

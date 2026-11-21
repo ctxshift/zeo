@@ -1,4 +1,4 @@
-use std;
+use intrinsic;
 
 fn add(base: &i32, delta: i32) -> i32 {
     return *base + delta;
@@ -32,57 +32,57 @@ resource struct File {
 fn finish(file: File, delta: i32) -> i32 {
     const answer = file.id + delta;
     unsafe {
-        std.ownership.assume_released(move file);
+        intrinsic.ownership.assume_released(move file);
     }
     return answer;
 }
 
 fn finish_slot(owner: RegionOwner<File>, delta: i32) -> i32 {
-    return finish(std.region.take(move owner), delta);
+    return finish(intrinsic.region.take(move owner), delta);
 }
 
 fn store() -> Result<i32, AllocError> {
-    var backing = [std.region.storage(File); 1];
-    var arena = std.arena.owners(&mut backing);
-    defer std.arena.end(move arena);
-    var session = std.arena.begin(&mut arena);
-    defer std.region.end(move session);
+    var backing = [intrinsic.region.storage(File); 1];
+    var arena = intrinsic.arena.owners(&mut backing);
+    defer intrinsic.arena.end(move arena);
+    var session = intrinsic.arena.begin(&mut arena);
+    defer intrinsic.region.end(move session);
     // Storage is requested before constructing the ordinary closure value.
-    const slot = try std.region.reserve_owner(&session);
-    const owner = std.region.place(move slot, File { id: 40 });
+    const slot = try intrinsic.region.reserve_owner(&session);
+    const owner = intrinsic.region.place(move slot, File { id: 40 });
     const done = closure[move owner] finish_slot;
-    return Result.Ok(std.closure.call(move done, 2));
+    return Result.Ok(intrinsic.closure.call(move done, 2));
 }
 
 fn main() -> i32 {
     const empty = closure[] forty_two;
-    if std.closure.call(empty) != 42 {
+    if intrinsic.closure.call(empty) != 42 {
         return 9;
     }
     const copied = owned_add(40);
-    if std.closure.call(copied, 2) != 42 {
+    if intrinsic.closure.call(copied, 2) != 42 {
         return 10;
     }
     const base = 40;
     const borrowed = closure[&base] add;
     const copy = borrowed;
-    if std.closure.call(copy, 2) != 42 {
+    if intrinsic.closure.call(copy, 2) != 42 {
         return 1;
     }
-    if std.closure.call(borrowed, 1) != 41 {
+    if intrinsic.closure.call(borrowed, 1) != 41 {
         return 2;
     }
     const from_function = borrow_add(&base);
-    if std.closure.call(from_function, 2) != 42 {
+    if intrinsic.closure.call(from_function, 2) != 42 {
         return 3;
     }
     const plain = closure[move base] sum;
-    if std.closure.call(plain, 2) != 42 {
+    if intrinsic.closure.call(plain, 2) != 42 {
         return 4;
     }
     var counter = 40;
     const exclusive = closure[&mut counter] increase;
-    if std.closure.call(move exclusive, 2) != 42 {
+    if intrinsic.closure.call(move exclusive, 2) != 42 {
         return 5;
     }
     if counter != 42 {
@@ -90,7 +90,7 @@ fn main() -> i32 {
     }
     const file = File { id: 40 };
     const done = closure[move file] finish;
-    if std.closure.call(move done, 2) != 42 {
+    if intrinsic.closure.call(move done, 2) != 42 {
         return 7;
     }
     match store() {

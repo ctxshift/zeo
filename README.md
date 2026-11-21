@@ -45,11 +45,16 @@ Use `mise run example -- path/to/file.zeo` for a single file. For a project, bui
 ```sh
 zeo init hello
 cd hello
+zeo fetch
 zeo test
 zeo run
 ```
 
-See [CLI and packages](docs/cli-and-packages.md) for direct compiler setup, manifests, build profiles, and commands.
+`zeo init` declares the hosted `zeo-std` dependency as `std`. After fetching
+it, `use std;` makes its APIs available in a source file. A portable package
+can declare `zeo-core` as `core`. The standalone examples in this repository
+use `use intrinsic;` when they need compiler primitives without a package.
+See [CLI and packages](docs/cli-and-packages.md) for manifests and build commands.
 
 ## Project status
 

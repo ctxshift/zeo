@@ -50,12 +50,12 @@ fn string_literals_have_static_storage_and_checked_escapes() {
         fn message() -> Text<'static> { return "A\n\u{e9}\0"; }
         fn main() -> i32 {
             const value = message();
-            const text_bytes = std.text.bytes(value);
-            if std.text.len(value) != 5 || text_bytes[0] != 65 || text_bytes[1] != 10
+            const text_bytes = intrinsic.text.bytes(value);
+            if intrinsic.text.len(value) != 5 || text_bytes[0] != 65 || text_bytes[1] != 10
                 || text_bytes[2] != 195 || text_bytes[3] != 169 || text_bytes[4] != 0 { return 1; }
             const raw = b"\xFF\0Z";
-            if std.mem.len(raw) != 3 || raw[0] != 255 || raw[1] != 0 || raw[2] != 90 { return 2; }
-            if std.text.len("é") != 2 || std.text.len("") != 0 { return 3; }
+            if intrinsic.mem.len(raw) != 3 || raw[0] != 255 || raw[1] != 0 || raw[2] != 90 { return 2; }
+            if intrinsic.text.len("é") != 2 || intrinsic.text.len("") != 0 { return 3; }
             return 42;
         }
     "#;
@@ -186,7 +186,7 @@ fn validates_utf8_boundaries_even_without_runtime_checks() {
     ) {
         let _ = write!(
             source,
-            "{{ const bytes: [u8; {}] = {:?}; match std.text.validate(&bytes) {{ Result.Ok(value) => {{ if {} {{ return 1; }} if std.text.len(value) != {} {{ return 2; }} }} Result.Err(error) => {{ if {} {{ return 3; }} match error {{ TextError.InvalidUtf8 => {{}} _ => {{ return 4; }} }} }} }} }}",
+            "{{ const bytes: [u8; {}] = {:?}; match intrinsic.text.validate(&bytes) {{ Result.Ok(value) => {{ if {} {{ return 1; }} if intrinsic.text.len(value) != {} {{ return 2; }} }} Result.Err(error) => {{ if {} {{ return 3; }} match error {{ TextError.InvalidUtf8 => {{}} _ => {{ return 4; }} }} }} }} }}",
             bytes.len(),
             bytes,
             !valid,
@@ -206,20 +206,20 @@ fn validates_borrowed_buffer_slices_without_allocating() {
         r"
         fn main() -> i32 {
             var storage: [u8; 3] = [0; 3];
-            var allocator = std.mem.fixed(&mut storage);
-            const buffer = std.mem.allocate_or_panic(&mut allocator, 3, 65);
-            match std.text.validate(std.mem.slice(&buffer)) {
+            var allocator = intrinsic.mem.fixed(&mut storage);
+            const buffer = intrinsic.mem.allocate_or_panic(&mut allocator, 3, 65);
+            match intrinsic.text.validate(intrinsic.mem.slice(&buffer)) {
                 Result.Ok(value) => {
-                    const bytes = std.text.bytes(value);
-                    const valid = std.text.len(value) == 3 && bytes[2] == 65;
-                    std.mem.release(move buffer);
-                    std.mem.end(move allocator);
+                    const bytes = intrinsic.text.bytes(value);
+                    const valid = intrinsic.text.len(value) == 3 && bytes[2] == 65;
+                    intrinsic.mem.release(move buffer);
+                    intrinsic.mem.end(move allocator);
                     if valid { return 42; }
                     return 1;
                 }
                 Result.Err(error) => {
-                    std.mem.release(move buffer);
-                    std.mem.end(move allocator);
+                    intrinsic.mem.release(move buffer);
+                    intrinsic.mem.end(move allocator);
                     return 2;
                 }
             }
@@ -242,58 +242,58 @@ fn handles_empty_text_capacity_failure_and_independent_owned_storage() {
     Workspace::new("zeo-text").run(r"
         fn copy<'a>(allocator: &'a mut FixedAllocator) -> Result<OwnedString<'a>, TextError> {
             const source: [u8; 2] = [65, 66];
-            match std.text.validate(&source) {
+            match intrinsic.text.validate(&source) {
                 Result.Ok(value) => {
-                    return std.text.copy(move allocator, value);
+                    return intrinsic.text.copy(move allocator, value);
                 }
                 Result.Err(error) => { return Result.Err(error); }
             }
         }
         fn main() -> i32 {
             var storage: [u8; 2] = [0; 2];
-            var allocator = std.mem.fixed(&mut storage);
+            var allocator = intrinsic.mem.fixed(&mut storage);
             match copy(&mut allocator) {
                 Result.Ok(owner) => {
-                    const view = std.text.view(&owner);
-                    const bytes = std.text.bytes(view);
+                    const view = intrinsic.text.view(&owner);
+                    const bytes = intrinsic.text.bytes(view);
                     const valid = bytes[0] == 65 && bytes[1] == 66;
-                    std.text.release(move owner);
-                    std.mem.end(move allocator);
+                    intrinsic.text.release(move owner);
+                    intrinsic.mem.end(move allocator);
                     if !valid { return 1; }
                 }
-                Result.Err(error) => { std.mem.end(move allocator); return 9; }
+                Result.Err(error) => { intrinsic.mem.end(move allocator); return 9; }
             }
             var empty: [u8; 0] = [];
-            var zero = std.mem.fixed(&mut empty);
+            var zero = intrinsic.mem.fixed(&mut empty);
             const input: [u8; 0] = [];
-            match std.text.validate(&input) {
+            match intrinsic.text.validate(&input) {
                 Result.Ok(value) => {
-                    match std.text.copy(&mut zero, value) {
-                        Result.Ok(owner) => { std.text.release(move owner); }
-                        Result.Err(error) => { std.mem.end(move zero); return 2; }
+                    match intrinsic.text.copy(&mut zero, value) {
+                        Result.Ok(owner) => { intrinsic.text.release(move owner); }
+                        Result.Err(error) => { intrinsic.mem.end(move zero); return 2; }
                     }
-                    match std.text.c_string(&mut zero, value) {
-                        Result.Ok(owner) => { std.text.release(move owner); std.mem.end(move zero); return 3; }
+                    match intrinsic.text.c_string(&mut zero, value) {
+                        Result.Ok(owner) => { intrinsic.text.release(move owner); intrinsic.mem.end(move zero); return 3; }
                         Result.Err(error) => {
-                            match error { TextError.OutOfMemory => {} _ => { std.mem.end(move zero); return 4; } }
+                            match error { TextError.OutOfMemory => {} _ => { intrinsic.mem.end(move zero); return 4; } }
                         }
                     }
-                    std.mem.end(move zero);
+                    intrinsic.mem.end(move zero);
                     var byte: [u8; 1] = [99];
-                    var one = std.mem.fixed(&mut byte);
-                    match std.text.c_string(&mut one, value) {
+                    var one = intrinsic.mem.fixed(&mut byte);
+                    match intrinsic.text.c_string(&mut one, value) {
                         Result.Ok(owner) => {
-                            const bytes = std.text.c_bytes(&owner);
-                            const valid = std.mem.len(bytes) == 1 && bytes[0] == 0;
-                            const pointer = std.text.c_ptr(&owner);
-                            unsafe { const first = std.mem.raw_read(pointer, 0); if first != 0 { std.text.release(move owner); std.mem.end(move one); return 5; } }
-                            std.text.release(move owner); std.mem.end(move one);
+                            const bytes = intrinsic.text.c_bytes(&owner);
+                            const valid = intrinsic.mem.len(bytes) == 1 && bytes[0] == 0;
+                            const pointer = intrinsic.text.c_ptr(&owner);
+                            unsafe { const first = intrinsic.mem.raw_read(pointer, 0); if first != 0 { intrinsic.text.release(move owner); intrinsic.mem.end(move one); return 5; } }
+                            intrinsic.text.release(move owner); intrinsic.mem.end(move one);
                             if !valid { return 6; }
                         }
-                        Result.Err(error) => { std.mem.end(move one); return 7; }
+                        Result.Err(error) => { intrinsic.mem.end(move one); return 7; }
                     }
                 }
-                Result.Err(error) => { std.mem.end(move zero); return 8; }
+                Result.Err(error) => { intrinsic.mem.end(move zero); return 8; }
             }
             return 42;
         }
@@ -321,15 +321,15 @@ fn rejects_text_aliasing_escapes_and_unreleased_owners() {
     let workspace = Workspace::new("zeo-text");
     let cases = [
         (
-            "fn escape() -> Text { const bytes: [u8; 1] = [65]; match std.text.validate(&bytes) { Result.Ok(value) => { return value; } Result.Err(error) => { return escape(); } } } fn main() -> i32 { return 42; }",
+            "fn escape() -> Text { const bytes: [u8; 1] = [65]; match intrinsic.text.validate(&bytes) { Result.Ok(value) => { return value; } Result.Err(error) => { return escape(); } } } fn main() -> i32 { return 42; }",
             "returned borrow",
         ),
         (
-            "fn main() -> i32 { var bytes: [u8; 1] = [65]; match std.text.validate(&bytes) { Result.Ok(value) => { bytes[0] = 0; const length = std.text.len(value); return 42; } Result.Err(error) => { return 1; } } }",
+            "fn main() -> i32 { var bytes: [u8; 1] = [65]; match intrinsic.text.validate(&bytes) { Result.Ok(value) => { bytes[0] = 0; const length = intrinsic.text.len(value); return 42; } Result.Err(error) => { return 1; } } }",
             "live borrow",
         ),
         (
-            "fn main() -> i32 { var storage: [u8; 8] = [0; 8]; var allocator = std.mem.fixed(&mut storage); const bytes: [u8; 1] = [65]; match std.text.validate(&bytes) { Result.Ok(value) => { match std.text.copy(&mut allocator, value) { Result.Ok(owner) => { return 42; } Result.Err(error) => {} } } Result.Err(error) => {} } std.mem.end(move allocator); return 1; }",
+            "fn main() -> i32 { var storage: [u8; 8] = [0; 8]; var allocator = intrinsic.mem.fixed(&mut storage); const bytes: [u8; 1] = [65]; match intrinsic.text.validate(&bytes) { Result.Ok(value) => { match intrinsic.text.copy(&mut allocator, value) { Result.Ok(owner) => { return 42; } Result.Err(error) => {} } } Result.Err(error) => {} } intrinsic.mem.end(move allocator); return 1; }",
             "resource",
         ),
         (
@@ -337,11 +337,11 @@ fn rejects_text_aliasing_escapes_and_unreleased_owners() {
             "expected Text",
         ),
         (
-            "fn main() -> i32 { var storage: [u8; 8] = [0; 8]; var allocator = std.mem.fixed(&mut storage); const bytes: [u8; 1] = [65]; match std.text.validate(&bytes) { Result.Ok(value) => { match std.text.copy(&mut allocator, value) { Result.Ok(owner) => { const view = std.text.view(&owner); std.text.release(move owner); const length = std.text.len(view); } Result.Err(error) => {} } } Result.Err(error) => {} } std.mem.end(move allocator); return 42; }",
+            "fn main() -> i32 { var storage: [u8; 8] = [0; 8]; var allocator = intrinsic.mem.fixed(&mut storage); const bytes: [u8; 1] = [65]; match intrinsic.text.validate(&bytes) { Result.Ok(value) => { match intrinsic.text.copy(&mut allocator, value) { Result.Ok(owner) => { const view = intrinsic.text.view(&owner); intrinsic.text.release(move owner); const length = intrinsic.text.len(view); } Result.Err(error) => {} } } Result.Err(error) => {} } intrinsic.mem.end(move allocator); return 42; }",
             "live borrow",
         ),
         (
-            "fn main() -> i32 { var storage: [u8; 8] = [0; 8]; var allocator = std.mem.fixed(&mut storage); const bytes: [u8; 1] = [65]; match std.text.validate(&bytes) { Result.Ok(value) => { match std.text.copy(&mut allocator, value) { Result.Ok(owner) => { std.mem.end(move allocator); std.text.release(move owner); return 42; } Result.Err(error) => {} } } Result.Err(error) => {} } std.mem.end(move allocator); return 1; }",
+            "fn main() -> i32 { var storage: [u8; 8] = [0; 8]; var allocator = intrinsic.mem.fixed(&mut storage); const bytes: [u8; 1] = [65]; match intrinsic.text.validate(&bytes) { Result.Ok(value) => { match intrinsic.text.copy(&mut allocator, value) { Result.Ok(owner) => { intrinsic.mem.end(move allocator); intrinsic.text.release(move owner); return 42; } Result.Err(error) => {} } } Result.Err(error) => {} } intrinsic.mem.end(move allocator); return 1; }",
             "live borrow",
         ),
     ];
@@ -360,68 +360,68 @@ fn rejects_text_aliasing_escapes_and_unreleased_owners() {
 fn text_equals_and_parse_integers() {
     let source = r#"
         fn main() -> i32 {
-            if !std.text.equals("hello", "hello") { return 1; }
-            if std.text.equals("hello", "world") { return 2; }
-            if std.text.equals("hello", "hell") { return 3; }
-            if !std.text.equals("", "") { return 4; }
+            if !intrinsic.text.equals("hello", "hello") { return 1; }
+            if intrinsic.text.equals("hello", "world") { return 2; }
+            if intrinsic.text.equals("hello", "hell") { return 3; }
+            if !intrinsic.text.equals("", "") { return 4; }
 
-            match std.text.parse_i64("0") {
+            match intrinsic.text.parse_i64("0") {
                 Option.Some(v) => { if v != 0 { return 5; } }
                 Option.None => { return 6; }
             }
-            match std.text.parse_i64("-42") {
+            match intrinsic.text.parse_i64("-42") {
                 Option.Some(v) => { if v != -42 { return 7; } }
                 Option.None => { return 8; }
             }
             const min_i64: i64 = -9223372036854775807 - 1;
-            match std.text.parse_i64("-9223372036854775808") {
+            match intrinsic.text.parse_i64("-9223372036854775808") {
                 Option.Some(v) => { if v != min_i64 { return 9; } }
                 Option.None => { return 10; }
             }
             const max_i64: i64 = 9223372036854775807;
-            match std.text.parse_i64("9223372036854775807") {
+            match intrinsic.text.parse_i64("9223372036854775807") {
                 Option.Some(v) => { if v != max_i64 { return 11; } }
                 Option.None => { return 12; }
             }
-            match std.text.parse_i64("9223372036854775808") {
+            match intrinsic.text.parse_i64("9223372036854775808") {
                 Option.Some(_) => { return 13; }
                 Option.None => {}
             }
-            match std.text.parse_i64("-9223372036854775809") {
+            match intrinsic.text.parse_i64("-9223372036854775809") {
                 Option.Some(_) => { return 14; }
                 Option.None => {}
             }
-            match std.text.parse_i64("") {
+            match intrinsic.text.parse_i64("") {
                 Option.Some(_) => { return 15; }
                 Option.None => {}
             }
-            match std.text.parse_i64("-") {
+            match intrinsic.text.parse_i64("-") {
                 Option.Some(_) => { return 16; }
                 Option.None => {}
             }
-            match std.text.parse_i64("12a") {
+            match intrinsic.text.parse_i64("12a") {
                 Option.Some(_) => { return 17; }
                 Option.None => {}
             }
 
-            match std.text.parse_u64("0") {
+            match intrinsic.text.parse_u64("0") {
                 Option.Some(v) => { if v != 0 { return 18; } }
                 Option.None => { return 19; }
             }
             const max_u64: u64 = 18446744073709551615;
-            match std.text.parse_u64("18446744073709551615") {
+            match intrinsic.text.parse_u64("18446744073709551615") {
                 Option.Some(v) => { if v != max_u64 { return 20; } }
                 Option.None => { return 21; }
             }
-            match std.text.parse_u64("18446744073709551616") {
+            match intrinsic.text.parse_u64("18446744073709551616") {
                 Option.Some(_) => { return 22; }
                 Option.None => {}
             }
-            match std.text.parse_u64("-1") {
+            match intrinsic.text.parse_u64("-1") {
                 Option.Some(_) => { return 23; }
                 Option.None => {}
             }
-            match std.text.parse_u64("") {
+            match intrinsic.text.parse_u64("") {
                 Option.Some(_) => { return 24; }
                 Option.None => {}
             }
@@ -436,7 +436,7 @@ fn text_equals_and_parse_integers() {
 #[test]
 fn text_search_returns_utf8_byte_offsets() {
     let source = concat!(
-        "use std;\n",
+        "use intrinsic;\n",
         include_str!("../fixtures/text_search.zeo"),
         "fn main() -> i32 { return probe_text(169); }"
     );

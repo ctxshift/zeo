@@ -52,7 +52,7 @@ impl Checker<'_> {
         args: &[syntax::Expression],
         token: &Token,
     ) -> Result<Expression> {
-        self.reject_net_on_wasm("std.net", token)?;
+        self.reject_net_on_wasm("intrinsic.net", token)?;
         let (op, arity) = match name {
             "bind" => (Op::Bind, 2),
             "accept" => (Op::Accept, 1),
@@ -172,7 +172,7 @@ impl Checker<'_> {
                     listener.ty,
                     Kind::TcpListener,
                     false,
-                    "std.net.accept requires a shared reference to a TcpListener",
+                    "intrinsic.net.accept requires a shared reference to a TcpListener",
                 )?;
                 let stream_ty = self.types.net(Kind::TcpStream);
                 let result_ty = self.types.result(stream_ty, net_error, token)?;
@@ -198,7 +198,7 @@ impl Checker<'_> {
                     _ => {
                         return Err(Diagnostic::new(
                             args[0].span().start,
-                            "std.net.set_nonblocking requires &TcpListener, &TcpStream, or &UdpSocket",
+                            "intrinsic.net.set_nonblocking requires &TcpListener, &TcpStream, or &UdpSocket",
                         ));
                     }
                 };
@@ -217,7 +217,7 @@ impl Checker<'_> {
                     listener.ty,
                     Kind::TcpListener,
                     false,
-                    "std.net.listener_fd requires a shared reference to a TcpListener",
+                    "intrinsic.net.listener_fd requires a shared reference to a TcpListener",
                 )?;
                 Ok(Expression {
                     ty: self.usize_type(),
@@ -231,7 +231,7 @@ impl Checker<'_> {
                     listener.ty,
                     Kind::TcpListener,
                     false,
-                    "std.net.listener_port requires a shared reference to a TcpListener",
+                    "intrinsic.net.listener_port requires a shared reference to a TcpListener",
                 )?;
                 Ok(Expression {
                     ty: Self::u16_type(),
@@ -254,7 +254,7 @@ impl Checker<'_> {
                     stream.ty,
                     Kind::TcpStream,
                     true,
-                    "std.net.read requires a mutable reference to a TcpStream",
+                    "intrinsic.net.read requires a mutable reference to a TcpStream",
                 )?;
                 let slice_mut_ty = self.types.memory(crate::memory::Kind::SliceMut);
                 let buf = self.expression_with(&args[1], Some(slice_mut_ty))?;
@@ -273,7 +273,7 @@ impl Checker<'_> {
                     stream.ty,
                     Kind::TcpStream,
                     true,
-                    "std.net.write requires a mutable reference to a TcpStream",
+                    "intrinsic.net.write requires a mutable reference to a TcpStream",
                 )?;
                 let slice_ty = self.types.memory(crate::memory::Kind::Slice);
                 let buf = self.expression_with(&args[1], Some(slice_ty))?;
@@ -292,7 +292,7 @@ impl Checker<'_> {
                     stream.ty,
                     Kind::TcpStream,
                     false,
-                    "std.net.stream_fd requires a shared reference to a TcpStream",
+                    "intrinsic.net.stream_fd requires a shared reference to a TcpStream",
                 )?;
                 Ok(Expression {
                     ty: self.usize_type(),
@@ -306,7 +306,7 @@ impl Checker<'_> {
                     stream.ty,
                     Kind::TcpStream,
                     false,
-                    "std.net stream option requires a shared reference to a TcpStream",
+                    "intrinsic.net stream option requires a shared reference to a TcpStream",
                 )?;
                 let enabled = self.expression_with(&args[1], Some(Type::Bool))?;
                 self.require(enabled.ty, Type::Bool, args[1].span())?;
@@ -323,7 +323,7 @@ impl Checker<'_> {
                     stream.ty,
                     Kind::TcpStream,
                     false,
-                    "std.net stream buffer option requires a shared reference to a TcpStream",
+                    "intrinsic.net stream buffer option requires a shared reference to a TcpStream",
                 )?;
                 let usize_ty = self.usize_type();
                 let size = self.expression_with(&args[1], Some(usize_ty))?;
@@ -341,7 +341,7 @@ impl Checker<'_> {
                     stream.ty,
                     Kind::TcpStream,
                     false,
-                    "std.net.stream_error requires a shared reference to a TcpStream",
+                    "intrinsic.net.stream_error requires a shared reference to a TcpStream",
                 )?;
                 let result_ty = self.types.result(Type::I32, net_error, token)?;
                 Ok(Expression {
@@ -356,7 +356,7 @@ impl Checker<'_> {
                     stream.ty,
                     Kind::TcpStream,
                     false,
-                    "std.net.stream_shutdown requires a shared reference to a TcpStream",
+                    "intrinsic.net.stream_shutdown requires a shared reference to a TcpStream",
                 )?;
                 let how = self.expression_with(&args[1], Some(Type::I32))?;
                 self.require(how.ty, Type::I32, args[1].span())?;
@@ -378,7 +378,7 @@ impl Checker<'_> {
                     target.ty,
                     expected,
                     false,
-                    "std.net address query requires a shared reference to the socket",
+                    "intrinsic.net address query requires a shared reference to the socket",
                 )?;
                 let addr_ty = self
                     .types
@@ -405,7 +405,7 @@ impl Checker<'_> {
                     sock.ty,
                     Kind::UdpSocket,
                     true,
-                    "std.net.udp_send_to requires a mutable reference to a UdpSocket",
+                    "intrinsic.net.udp_send_to requires a mutable reference to a UdpSocket",
                 )?;
                 let text_ty = self.types.memory(crate::memory::Kind::Text);
                 let host = self.expression_with(&args[1], Some(text_ty))?;
@@ -430,7 +430,7 @@ impl Checker<'_> {
                     sock.ty,
                     Kind::UdpSocket,
                     true,
-                    "std.net.udp_recv requires a mutable reference to a UdpSocket",
+                    "intrinsic.net.udp_recv requires a mutable reference to a UdpSocket",
                 )?;
                 let slice_mut_ty = self.types.memory(crate::memory::Kind::SliceMut);
                 let buf = self.expression_with(&args[1], Some(slice_mut_ty))?;
@@ -449,7 +449,7 @@ impl Checker<'_> {
                     sock.ty,
                     Kind::UdpSocket,
                     false,
-                    "std.net.udp_fd requires a shared reference to a UdpSocket",
+                    "intrinsic.net.udp_fd requires a shared reference to a UdpSocket",
                 )?;
                 Ok(Expression {
                     ty: self.usize_type(),
@@ -463,7 +463,7 @@ impl Checker<'_> {
                     sock.ty,
                     Kind::UdpSocket,
                     false,
-                    "std.net.udp_port requires a shared reference to a UdpSocket",
+                    "intrinsic.net.udp_port requires a shared reference to a UdpSocket",
                 )?;
                 Ok(Expression {
                     ty: Self::u16_type(),
@@ -533,9 +533,9 @@ impl Checker<'_> {
                 let buf = self.expression_with(&args[1], Some(ptr_ty))?;
                 if self.types.raw_ptr_element(buf.ty) != Some(Self::u8_type()) {
                     let msg = if matches!(op, Op::RawRecv) {
-                        "std.net.raw_recv requires RawPtr<u8>"
+                        "intrinsic.net.raw_recv requires RawPtr<u8>"
                     } else {
-                        "std.net.raw_send requires RawPtr<u8>"
+                        "intrinsic.net.raw_send requires RawPtr<u8>"
                     };
                     return Err(Diagnostic::new(args[1].span().start, msg));
                 }
@@ -599,7 +599,7 @@ impl Checker<'_> {
             "POLLHUP" => Op::PollHup,
             _ => return Ok(None),
         };
-        self.reject_net_on_wasm("std.poll", token)?;
+        self.reject_net_on_wasm("intrinsic.poll", token)?;
         Ok(Some(Expression {
             ty: Type::I32,
             kind: ExpressionKind::Net(op, vec![]),
@@ -612,7 +612,7 @@ impl Checker<'_> {
         args: &[syntax::Expression],
         token: &Token,
     ) -> Result<Expression> {
-        self.reject_net_on_wasm("std.poll", token)?;
+        self.reject_net_on_wasm("intrinsic.poll", token)?;
         if name != "poll_fd" {
             return Err(Diagnostic::new(token.offset, "unknown poll operation"));
         }

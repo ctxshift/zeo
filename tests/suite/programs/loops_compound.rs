@@ -5,16 +5,16 @@ fn for_range_loops_exclusive_inclusive_and_labeled_control_flow() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
         r"
-use std;
+use intrinsic;
 
 fn main() -> i32 {
     var storage: [u8; 64] = [0; 64];
-    var alloc = std.mem.fixed(&mut storage);
-    defer std.mem.end(move alloc);
-    var buf = std.mem.allocate_or_panic(&mut alloc, 4, 0);
+    var alloc = intrinsic.mem.fixed(&mut storage);
+    defer intrinsic.mem.end(move alloc);
+    var buf = intrinsic.mem.allocate_or_panic(&mut alloc, 4, 0);
     {
-        var ma = std.mem.slice_mut(&mut buf);
-        for i in 0..std.mem.len(ma) {
+        var ma = intrinsic.mem.slice_mut(&mut buf);
+        for i in 0..intrinsic.mem.len(ma) {
             ma[i] = 10;
             if i == 1 { ma[i] += 10; }
             if i == 2 { ma[i] += 20; }
@@ -23,12 +23,12 @@ fn main() -> i32 {
     }
     var slice_sum: u8 = 0;
     {
-        var view = std.mem.slice(&buf);
-        for i in 0..std.mem.len(view) {
+        var view = intrinsic.mem.slice(&buf);
+        for i in 0..intrinsic.mem.len(view) {
             slice_sum += view[i];
         }
     }
-    std.mem.release(move buf);
+    intrinsic.mem.release(move buf);
     if slice_sum != 100 { return 1; }
 
     // Type inference from end (i32) and start (u8)
@@ -127,7 +127,7 @@ fn compound_assignments_on_locals_pointers_slices_and_floats() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
         r"
-use std;
+use intrinsic;
 
 struct Vm {
     pc: usize,
@@ -159,11 +159,11 @@ fn main() -> i32 {
     if vm.acc != 7 { return 3; }
 
     var storage: [u8; 64] = [0; 64];
-    var alloc = std.mem.fixed(&mut storage);
-    defer std.mem.end(move alloc);
-    var buf = std.mem.allocate_or_panic(&mut alloc, 3, 0);
+    var alloc = intrinsic.mem.fixed(&mut storage);
+    defer intrinsic.mem.end(move alloc);
+    var buf = intrinsic.mem.allocate_or_panic(&mut alloc, 3, 0);
     {
-        var ma = std.mem.slice_mut(&mut buf);
+        var ma = intrinsic.mem.slice_mut(&mut buf);
         ma[0] = 1;
         ma[1] = 2;
         ma[2] = 3;
@@ -172,13 +172,13 @@ fn main() -> i32 {
         ma[1] += 1;   // 7
     }
     {
-        var view = std.mem.slice(&buf);
+        var view = intrinsic.mem.slice(&buf);
         if view[1] != 7 {
-            std.mem.release(move buf);
+            intrinsic.mem.release(move buf);
             return 4;
         }
     }
-    std.mem.release(move buf);
+    intrinsic.mem.release(move buf);
 
     var f: f64 = 1.5;
     f += 2.5;

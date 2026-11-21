@@ -1,4 +1,4 @@
-// Editor reference for compiler-provided std.mem operations.
+// Editor reference for compiler-provided intrinsic.mem operations.
 // These are API declarations, not executable Zeo definitions.
 // The compiler enforces ownership, bounds, and unsafe requirements.
 

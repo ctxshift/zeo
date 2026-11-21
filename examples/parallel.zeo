@@ -1,39 +1,39 @@
-use std;
+use intrinsic;
 
 portable async fn job(value: i32, entered: &AtomicI32)->i32 {
-    std.atomic.wrapping_fetch_add(entered, 1);
+    intrinsic.atomic.wrapping_fetch_add(entered, 1);
     var spins=0;
-    while std.atomic.load(entered)<2 && spins<10000000 {
+    while intrinsic.atomic.load(entered)<2 && spins<10000000 {
         spins=spins+1;
     }
-    if std.atomic.load(entered)<2 {
+    if intrinsic.atomic.load(entered)<2 {
         return 0;
     }
     return value;
 }
 
 fn main()->i32 {
-    const entered=std.atomic.i32(0);
-    var left=std.cpu.storage(job);
-    var right=std.cpu.storage(job);
-    match std.cpu.start(&mut left, job(20, &entered)) {
+    const entered=intrinsic.atomic.i32(0);
+    var left=intrinsic.cpu.storage(job);
+    var right=intrinsic.cpu.storage(job);
+    match intrinsic.cpu.start(&mut left, job(20, &entered)) {
         Result.Err(future)=> {
-            std.task.discard(move future);
+            intrinsic.task.discard(move future);
             return 1;
         }
         Result.Ok(first)=> {
-            match std.cpu.start(&mut right, job(22, &entered)) {
+            match intrinsic.cpu.start(&mut right, job(22, &entered)) {
                 Result.Err(future)=> {
-                    std.atomic.store(&entered, 2);
-                    std.task.discard(move future);
-                    std.cpu.run(move first);
+                    intrinsic.atomic.store(&entered, 2);
+                    intrinsic.task.discard(move future);
+                    intrinsic.cpu.run(move first);
                     return 2;
                 }
                 Result.Ok(second)=> {
-                    const a=std.cpu.run(move first);
-                    const b=std.cpu.run(move second);
-                    std.cpu.shutdown(&mut left);
-                    std.cpu.shutdown(&mut right);
+                    const a=intrinsic.cpu.run(move first);
+                    const b=intrinsic.cpu.run(move second);
+                    intrinsic.cpu.shutdown(&mut left);
+                    intrinsic.cpu.shutdown(&mut right);
                     return a+b;
                 }
             }

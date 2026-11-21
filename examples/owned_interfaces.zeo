@@ -1,4 +1,4 @@
-use std;
+use intrinsic;
 
 interface Reader {
     type Output;
@@ -21,7 +21,7 @@ impl Reader for First {
     }
     fn release(value: Self) -> void {
         unsafe {
-            std.ownership.assume_released(move value);
+            intrinsic.ownership.assume_released(move value);
         }
     }
 }
@@ -33,7 +33,7 @@ impl Reader for Second {
     }
     fn release(value: Self) -> void {
         unsafe {
-            std.ownership.assume_released(move value);
+            intrinsic.ownership.assume_released(move value);
         }
     }
 }
@@ -44,11 +44,11 @@ fn prepare<'a>(
     b: &'a OwnerRegion<Second>,
 ) -> Result<OwnedView<'a, Reader, i32>, AllocError> {
     if first {
-        const slot = try std.region.reserve_owner(a);
-        return Result.Ok(dyn own Reader(std.region.place(move slot, First { value: 20 })));
+        const slot = try intrinsic.region.reserve_owner(a);
+        return Result.Ok(dyn own Reader(intrinsic.region.place(move slot, First { value: 20 })));
     }
-    const slot = try std.region.reserve_owner(b);
-    return Result.Ok(dyn own Reader(std.region.place(move slot, Second { value: 21 })));
+    const slot = try intrinsic.region.reserve_owner(b);
+    return Result.Ok(dyn own Reader(intrinsic.region.place(move slot, Second { value: 21 })));
 }
 
 fn fail_after_owner<'a>(
@@ -56,25 +56,25 @@ fn fail_after_owner<'a>(
     b: &'a OwnerRegion<Second>,
 ) -> Result<i32, AllocError> {
     const owner = try prepare(true, a, b);
-    errdefer std.view.release(move owner);
+    errdefer intrinsic.view.release(move owner);
     // A one-slot region is full. The failure must release the erased owner.
     const extra = try prepare(true, a, b);
-    std.view.release(move extra);
-    std.view.release(move owner);
+    intrinsic.view.release(move extra);
+    intrinsic.view.release(move owner);
     return Result.Ok(1);
 }
 
 fn scenario() -> Result<i32, AllocError> {
-    var first_storage = [std.region.storage(First); 1];
-    var second_storage = [std.region.storage(Second); 1];
-    var first_arena = std.arena.owners(&mut first_storage);
-    defer std.arena.end(move first_arena);
-    var second_arena = std.arena.owners(&mut second_storage);
-    defer std.arena.end(move second_arena);
-    var a = std.arena.begin(&mut first_arena);
-    defer std.region.end(move a);
-    var b = std.arena.begin(&mut second_arena);
-    defer std.region.end(move b);
+    var first_storage = [intrinsic.region.storage(First); 1];
+    var second_storage = [intrinsic.region.storage(Second); 1];
+    var first_arena = intrinsic.arena.owners(&mut first_storage);
+    defer intrinsic.arena.end(move first_arena);
+    var second_arena = intrinsic.arena.owners(&mut second_storage);
+    defer intrinsic.arena.end(move second_arena);
+    var a = intrinsic.arena.begin(&mut first_arena);
+    defer intrinsic.region.end(move a);
+    var b = intrinsic.arena.begin(&mut second_arena);
+    defer intrinsic.region.end(move b);
     const a_ref = &a;
     const b_ref = &b;
     match fail_after_owner(a_ref, b_ref) {
@@ -85,19 +85,19 @@ fn scenario() -> Result<i32, AllocError> {
     var answer: i32;
     {
         const first = try prepare(true, a_ref, b_ref);
-        errdefer std.view.release(move first);
+        errdefer intrinsic.view.release(move first);
         const second = try prepare(false, a_ref, b_ref);
-        const one = std.view.borrow(&first);
-        const two = std.view.borrow(&second);
+        const one = intrinsic.view.borrow(&first);
+        const two = intrinsic.view.borrow(&second);
         answer = one.read() + two.read();
-        std.view.release(move first);
-        std.view.release(move second);
+        intrinsic.view.release(move first);
+        intrinsic.view.release(move second);
     }
     // Both release capabilities return their concrete slots to their regions.
     const again = try prepare(true, a_ref, b_ref);
-    std.view.release(move again);
+    intrinsic.view.release(move again);
     const other = try prepare(false, a_ref, b_ref);
-    std.view.release(move other);
+    intrinsic.view.release(move other);
     return Result.Ok(answer);
 }
 

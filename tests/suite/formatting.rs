@@ -361,7 +361,7 @@ fn formats_comptime_if_chains_idempotently() {
     let source = trial.0.join("comptime_if.zeo");
     std::fs::write(
         &source,
-        "fn main() -> i32 {\n\tconst x = comptime if std.comptime.is_host() { 1 } else if false { 2 } else comptime if false { 3 } else { 4 };\n\tcomptime if std.comptime.is_wasm() {\n\t\treturn 99;\n\t} else {\n\t\treturn x;\n\t}\n}\n",
+        "fn main() -> i32 {\n\tconst x = comptime if intrinsic.comptime.is_host() { 1 } else if false { 2 } else comptime if false { 3 } else { 4 };\n\tcomptime if intrinsic.comptime.is_wasm() {\n\t\treturn 99;\n\t} else {\n\t\treturn x;\n\t}\n}\n",
     )
     .unwrap();
     let result = trial.zeo(&["fmt", "comptime_if.zeo"]);
@@ -372,7 +372,7 @@ fn formats_comptime_if_chains_idempotently() {
     );
     let formatted = std::fs::read_to_string(&source).unwrap();
     assert!(
-        formatted.contains("comptime if std.comptime.is_host()"),
+        formatted.contains("comptime if intrinsic.comptime.is_host()"),
         "{formatted}"
     );
     assert!(formatted.contains("else comptime if false"), "{formatted}");

@@ -1,17 +1,17 @@
-use std;
+use intrinsic;
 // A growable Vec<T> policy in Zeo over compiler-owned typed slots.
 struct Vec<T> {
     storage: VectorStorage<T>,
 }
 
 fn init<'a, T>(heap: &'a HeapAllocator) -> Result<Vec<T>, AllocError> {
-    var slots: VectorStorage<T> = try std.storage.heap(heap, 0);
+    var slots: VectorStorage<T> = try intrinsic.storage.heap(heap, 0);
     return Result.Ok(Vec::<T> { storage: move slots });
 }
 
 fn push<T>(vec: &mut Vec<T>, value: T) -> Result<void, T> {
-    const length = std.storage.len(&(*vec).storage);
-    const capacity = std.storage.capacity(&(*vec).storage);
+    const length = intrinsic.storage.len(&(*vec).storage);
+    const capacity = intrinsic.storage.capacity(&(*vec).storage);
     if length == capacity {
         var next = capacity;
         if capacity == 0 {
@@ -19,26 +19,26 @@ fn push<T>(vec: &mut Vec<T>, value: T) -> Result<void, T> {
         } else {
             next = capacity + capacity;
         }
-        match std.storage.grow(&mut (*vec).storage, next) {
+        match intrinsic.storage.grow(&mut (*vec).storage, next) {
             Result.Ok => {
             }
             Result.Err(error) => { return Result.Err(move value); }
         }
     }
-    return std.storage.push(&mut (*vec).storage, move value);
+    return intrinsic.storage.push(&mut (*vec).storage, move value);
 }
 
 fn pop<T>(vec: &mut Vec<T>) -> Option<T> {
-    return std.storage.pop(&mut (*vec).storage);
+    return intrinsic.storage.pop(&mut (*vec).storage);
 }
 
 fn end<T>(vec: Vec<T>) -> void {
-    std.storage.end(move vec.storage);
+    intrinsic.storage.end(move vec.storage);
 }
 
 fn work() -> Result<i32, AllocError> {
-    var heap = std.mem.heap();
-    defer std.mem.end(move heap);
+    var heap = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move heap);
     var values = try init::<i32>(&heap);
     defer end::<i32>(move values);
     match push::<i32>(&mut values, 20) {

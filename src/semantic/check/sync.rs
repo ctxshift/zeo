@@ -77,7 +77,7 @@ impl Checker<'_> {
             return Err(Diagnostic::new(
                 offset,
                 format!(
-                    "std.sync.{op_name} cannot discard resource-owning inner value; use std.sync.{alt}"
+                    "intrinsic.sync.{op_name} cannot discard resource-owning inner value; use intrinsic.sync.{alt}"
                 ),
             ));
         }
@@ -193,9 +193,9 @@ impl Checker<'_> {
                         return Err(Diagnostic::new(
                             token.offset,
                             if want_mut {
-                                "std.sync.guard_get_mut requires &mut MutexGuard<T> or &mut RwWriteGuard<T>"
+                                "intrinsic.sync.guard_get_mut requires &mut MutexGuard<T> or &mut RwWriteGuard<T>"
                             } else {
-                                "std.sync.guard_get requires &MutexGuard<T>, &RwReadGuard<T>, or &RwWriteGuard<T>"
+                                "intrinsic.sync.guard_get requires &MutexGuard<T>, &RwReadGuard<T>, or &RwWriteGuard<T>"
                             },
                         ));
                     }
@@ -223,7 +223,7 @@ impl Checker<'_> {
                         _ => {
                             return Err(Diagnostic::new(
                                 token.offset,
-                                "std.sync.unlock requires &Mutex or a moved lock guard",
+                                "intrinsic.sync.unlock requires &Mutex or a moved lock guard",
                             ));
                         }
                     }
@@ -240,7 +240,7 @@ impl Checker<'_> {
                     _ => {
                         return Err(Diagnostic::new(
                             args[0].span().start,
-                            "std.sync.into_inner requires a moved Mutex<T> or RwLock<T>",
+                            "intrinsic.sync.into_inner requires a moved Mutex<T> or RwLock<T>",
                         ));
                     }
                 };
@@ -330,19 +330,19 @@ impl Checker<'_> {
         let Some(info) = self.types.closure(closure.ty).cloned() else {
             return Err(Diagnostic::new(
                 token.offset,
-                "std.sync.spawn requires a zero-argument closure",
+                "intrinsic.sync.spawn requires a zero-argument closure",
             ));
         };
         if !info.parameters.is_empty() {
             return Err(Diagnostic::new(
                 token.offset,
-                "std.sync.spawn requires a zero-argument closure",
+                "intrinsic.sync.spawn requires a zero-argument closure",
             ));
         }
         if !scoped && self.types.carries_borrow(closure.ty) {
             return Err(Diagnostic::new(
                 token.offset,
-                "std.sync.spawn requires a closure without borrowed captures; use std.sync.spawn_scoped or Arc<T>",
+                "intrinsic.sync.spawn requires a closure without borrowed captures; use intrinsic.sync.spawn_scoped or Arc<T>",
             ));
         }
         if info.result != Type::Void {
@@ -580,7 +580,7 @@ impl Checker<'_> {
                     _ => {
                         return Err(Diagnostic::new(
                             args[0].span().start,
-                            "std.sync.destroy requires a Mutex, RwLock, or Condvar",
+                            "intrinsic.sync.destroy requires a Mutex, RwLock, or Condvar",
                         ));
                     }
                 };
@@ -605,7 +605,7 @@ impl Checker<'_> {
                     _ => {
                         return Err(Diagnostic::new(
                             args[0].span().start,
-                            "std.sync.destroy_rwlock requires an RwLock",
+                            "intrinsic.sync.destroy_rwlock requires an RwLock",
                         ));
                     }
                 };
@@ -684,7 +684,7 @@ impl Checker<'_> {
                     _ => {
                         return Err(Diagnostic::new(
                             args[0].span().start,
-                            "std.sync.join requires a moved Thread, JoinHandle<R>, or ScopedThread<R>",
+                            "intrinsic.sync.join requires a moved Thread, JoinHandle<R>, or ScopedThread<R>",
                         ));
                     }
                 };

@@ -54,7 +54,7 @@ pub fn verify() -> bool {{
             "instructions_per_round": modules * (8 + size * 6), "negative_programs_per_module": len(errors),
             "guest_storage_per_call": {"i32_cells": 8, "allocation_bits_as_bools": 8, "i32_stack_slots": 4},
             "handwritten_templates": ["templates/vm.zeo"], "edits": {
-                "private": [{"file": "part0/engine.zeo", "before": "std.num.wrapping_add(left, right)", "after": "std.num.wrapping_add(left, std.num.wrapping_add(right, 0))"}],
+                "private": [{"file": "part0/engine.zeo", "before": "intrinsic.num.wrapping_add(left, right)", "after": "intrinsic.num.wrapping_add(left, intrinsic.num.wrapping_add(right, 0))"}],
                 "layout": [{"file": "part0/engine.zeo", "before": "sp: usize }", "after": "sp: usize, generation: i64 }"},
                            {"file": "part0/run.zeo", "before": "sp: 0 }", "after": "sp: 0, generation: 0 }", "count": len(errors) + 1}]
             }}

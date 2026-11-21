@@ -5,15 +5,15 @@ initializer. They follow the ordinary module, `pub`, and `private` visibility
 rules. Local bindings can shadow their names.
 
 ```zeo
-use std;
+use intrinsic;
 
 static TABLE: [i32; 3] = [20, 21, 42];
-pub static TOTAL: AtomicI32 = std.atomic.i32(0);
+pub static TOTAL: AtomicI32 = intrinsic.atomic.i32(0);
 static mut DEVICE_FLAGS: u32 = 0;
 ```
 
 The compiler evaluates integer, boolean, and `f32`/`f64` float expressions,
-deterministic `std.num.*` primitives, and eligible scalar function calls using
+deterministic `intrinsic.num.*` primitives, and eligible scalar function calls using
 its bounded comptime evaluator. Structured literals, array repeats, enum
 payloads, floating literals, and atomic/cell constructors can contain
 compile-time values. Array repeats are limited to one million elements; their
@@ -25,7 +25,7 @@ integers. No language startup constructors or shutdown destructors run.
 
 Ordinary statics must permit concurrent shared access. Immutable plain data can
 be read or borrowed; checked shared mutation uses primitives such as
-`std.atomic.load`, `std.atomic.store` and `std.atomic.wrapping_fetch_add`. A shared `CellI32`
+`intrinsic.atomic.load`, `intrinsic.atomic.store` and `intrinsic.atomic.wrapping_fetch_add`. A shared `CellI32`
 or thread-affine record is rejected. An aggregate containing atomics retains
 writable physical storage for their implementation while checked code cannot
 replace the aggregate or move a non-copy primitive out of it.

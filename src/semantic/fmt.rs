@@ -1,4 +1,4 @@
-//! Freestanding-safe formatting primitives (`std.fmt`).
+//! Freestanding-safe formatting primitives (`intrinsic.fmt`).
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Serialize, Deserialize)]

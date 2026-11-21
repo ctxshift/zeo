@@ -488,39 +488,50 @@ impl Project {
                         .as_deref()
                         == Some(first)
                 });
-                let builtin_std = first == "std" && dependency.is_none() && !self_namespace;
                 let (import_package, import_module) = if let Some(dependency) = dependency {
                     (dependency.as_str(), rest)
-                } else if builtin_std && rest.is_empty() {
+                } else if self_namespace {
+                    (package, rest)
+                } else if first == "intrinsic" {
+                    let namespace = if rest.is_empty() {
+                        "intrinsic"
+                    } else if crate::intrinsics::is_namespace(rest) {
+                        rest
+                    } else {
+                        return Err(self.sources[file].diagnostic(
+                            Diagnostic::new(
+                                offset,
+                                format!("unknown compiler intrinsic family '{rest}'"),
+                            )
+                            .code("E0204"),
+                        ));
+                    };
                     self.sources[file]
                         .imports
-                        .insert(alias, "builtin:std".into());
+                        .insert(alias, format!("builtin:{namespace}"));
                     continue;
-                } else if builtin_std || self_namespace {
-                    (package, rest)
+                } else if first == "std" {
+                    return Err(self.sources[file].diagnostic(
+                        Diagnostic::new(offset, "missing 'std' dependency: declare 'zeo-std' as 'std' in package.toml and run 'zeo fetch'; for portable APIs, declare 'zeo-core' as 'core' and import 'core'")
+                            .code("E0204"),
+                    ));
                 } else {
                     (package, name.as_str())
                 };
-                let intrinsic_package = builtin_std
-                    || graph.is_some_and(|graph| {
-                        let name = &graph.packages[import_package].manifest.package.name;
-                        (first == "core" && name == "zeo-core")
-                            || (first == "std" && name == "zeo-std")
-                    });
-                if intrinsic_package
+                if (dependency.is_some() || self_namespace)
                     && crate::intrinsics::is_namespace(import_module)
-                    && (graph.is_none()
-                        || graph.is_some_and(|graph| {
-                            let imported = &graph.packages[import_package];
-                            let directory = imported
-                                .directory
-                                .join(&imported.manifest.package.source_root)
-                                .join(import_module);
-                            !loader
+                    && graph.is_some_and(|graph| {
+                        let imported = &graph.packages[import_package];
+                        let directory = imported
+                            .directory
+                            .join(&imported.manifest.package.source_root)
+                            .join(import_module);
+                        crate::intrinsics::is_library(&imported.manifest.package.name)
+                            && !loader
                                 .provider
                                 .files(&directory)
                                 .is_ok_and(|files| !files.is_empty())
-                        }))
+                    })
                 {
                     self.sources[file]
                         .imports

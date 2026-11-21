@@ -38,11 +38,11 @@ pub fn write_source(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::R
     let bytes = contents.as_ref();
     if path.extension().is_some_and(|extension| extension == "zeo")
         && let Ok(source) = std::str::from_utf8(bytes)
-        && source.contains("std.")
-        && !source.contains("use std;")
+        && source.contains("intrinsic.")
+        && !source.contains("use intrinsic;")
     {
         let mut qualified = bytes.to_vec();
-        qualified.extend_from_slice(b"\nuse std;\n");
+        qualified.extend_from_slice(b"\nuse intrinsic;\n");
         return std::fs::write(path, qualified);
     }
     std::fs::write(path, bytes)

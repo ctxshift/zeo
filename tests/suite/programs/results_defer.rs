@@ -8,7 +8,7 @@ fn runs_result_cleanup_on_every_structured_exit() {
 fn fail() -> Result<void, i32> { return Result.Err(7); }
 fn work(propagate: bool) -> Result<i32, i32> {
     var order = 0;
-    defer { if order != 321 { std.num.assert_exact(i8, 1000); } }
+    defer { if order != 321 { intrinsic.num.assert_exact(i8, 1000); } }
     errdefer { order = order * 10 + 1; }
     defer { order = order * 10 + 2; }
     {
@@ -18,7 +18,7 @@ fn work(propagate: bool) -> Result<i32, i32> {
     }
 }
 fn success() -> Result<void, i32> {
-    errdefer { std.num.assert_exact(i8, 1000); }
+    errdefer { intrinsic.num.assert_exact(i8, 1000); }
     return Result.Ok();
 }
 struct Both { operation: i32, cleanup: i32 }
@@ -163,7 +163,7 @@ fn panic_terminates_without_running_deferred_cleanup() {
     let source = workspace.source(
         r"
 fn main() -> i32 {
-    defer { std.num.assert_exact(i8, 1000); }
+    defer { intrinsic.num.assert_exact(i8, 1000); }
     var zero = 0;
     return 1 / zero;
 }
@@ -329,7 +329,7 @@ fn main() -> i32 {{
 
 #[test]
 fn rejects_unsound_deferred_blocks_and_conflicting_assignment_rhs() {
-    let prefix = "resource struct Handle { id: i32 }\nfn acquire() -> Handle { return Handle { id: 1 }; }\nfn release(h: Handle) -> void { unsafe { std.ownership.assume_released(move h); } }\nfn consume(h: Handle) -> i32 { release(move h); return 1; }\nstruct Boxed { field: i32, handle: Handle }\nfn consume_boxed(b: Boxed) -> i32 { release(move b.handle); return 1; }\nfn mutate_arr(arr: &mut [i32; 2]) -> i32 { (*arr)[0] = 9; return 1; }\nstruct Pair { a: i32, b: i32 }\nfn mutate_pair(p: &mut Pair) -> i32 { (*p).a = 9; return 1; }\n";
+    let prefix = "resource struct Handle { id: i32 }\nfn acquire() -> Handle { return Handle { id: 1 }; }\nfn release(h: Handle) -> void { unsafe { intrinsic.ownership.assume_released(move h); } }\nfn consume(h: Handle) -> i32 { release(move h); return 1; }\nstruct Boxed { field: i32, handle: Handle }\nfn consume_boxed(b: Boxed) -> i32 { release(move b.handle); return 1; }\nfn mutate_arr(arr: &mut [i32; 2]) -> i32 { (*arr)[0] = 9; return 1; }\nstruct Pair { a: i32, b: i32 }\nfn mutate_pair(p: &mut Pair) -> i32 { (*p).a = 9; return 1; }\n";
     for (body, expected) in [
         (
             "fn ok_only() -> Result<i32, i32> { var n: i32; errdefer { const x = n; } return Result.Ok(0); } fn main() -> i32 { return 0; }",
@@ -407,7 +407,7 @@ fn validates_sound_deferred_locals_errdefer_ok_moves_and_assignment_order() {
     let source = workspace.source(
         r"
 resource struct Handle { id: i32 }
-fn release(h: Handle) -> void { unsafe { std.ownership.assume_released(move h); } }
+fn release(h: Handle) -> void { unsafe { intrinsic.ownership.assume_released(move h); } }
 fn make_ok(id: i32) -> Result<Handle, i32> {
     const h = Handle { id: id };
     errdefer { release(move h); }
@@ -469,7 +469,7 @@ fn releases_composite_resource_structs_and_non_literal_errdefer_returns() {
 resource struct Inner { id: i32 }
 fn release_inner(inner: Inner) -> i32 {
     const id = inner.id;
-    unsafe { std.ownership.assume_released(move inner); }
+    unsafe { intrinsic.ownership.assume_released(move inner); }
     return id;
 }
 resource struct Wrapper {
@@ -554,14 +554,14 @@ fn main() -> i32 {
 
 #[test]
 fn rejects_incomplete_composite_resource_release_and_split_errdefer_return() {
-    let prefix = "resource struct Inner { id: i32 }\nfn release_inner(inner: Inner) -> void { unsafe { std.ownership.assume_released(move inner); } }\nresource struct Pair { a: Inner, b: Inner }\nfn helper() -> Result<i32, i32> { return Result.Ok(1); }\n";
+    let prefix = "resource struct Inner { id: i32 }\nfn release_inner(inner: Inner) -> void { unsafe { intrinsic.ownership.assume_released(move inner); } }\nresource struct Pair { a: Inner, b: Inner }\nfn helper() -> Result<i32, i32> { return Result.Ok(1); }\n";
     for (body, expected) in [
         (
             "fn bad(p: Pair) -> void { release_inner(move p.a); } fn main() -> i32 { return 0; }",
             "unreleased resource owner",
         ),
         (
-            "fn bad(p: Pair) -> void { release_inner(move p.a); unsafe { std.ownership.assume_released(move p); } } fn main() -> i32 { return 0; }",
+            "fn bad(p: Pair) -> void { release_inner(move p.a); unsafe { intrinsic.ownership.assume_released(move p); } } fn main() -> i32 { return 0; }",
             "moved value",
         ),
         (
@@ -592,7 +592,7 @@ fn rejects_incomplete_composite_resource_release_and_split_errdefer_return() {
     let workspace = Workspace::new("zeo-programs");
     workspace.write_file(
         "app/lib/wrapper.zeo",
-        "pub resource struct Inner { pub id: i32 }\npub resource struct Wrapper { pub inner: Inner }\npub fn release_inner(i: Inner) -> void { unsafe { std.ownership.assume_released(move i); } }\npub fn make() -> Wrapper { return Wrapper { inner: Inner { id: 1 } }; }\n",
+        "pub resource struct Inner { pub id: i32 }\npub resource struct Wrapper { pub inner: Inner }\npub fn release_inner(i: Inner) -> void { unsafe { intrinsic.ownership.assume_released(move i); } }\npub fn make() -> Wrapper { return Wrapper { inner: Inner { id: 1 } }; }\n",
     );
     let source = workspace.write_file(
         "app/main.zeo",

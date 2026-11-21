@@ -1,7 +1,7 @@
-use std;
+use intrinsic;
 
 async fn child(value: &i32) -> i32 {
-    await std.task.suspend();
+    await intrinsic.task.suspend();
     return *value + 1;
 }
 
@@ -9,20 +9,20 @@ async fn work(value: i32) -> i32 {
     const base = value;
     const borrowed = &base;
     const result = await child(borrowed);
-    await std.task.suspend();
+    await intrinsic.task.suspend();
     return result + 1;
 }
 
 fn main() -> i32 {
     const future = work(40);
     const moved = move future;
-    var storage = std.task.storage(work);
-    const running = std.task.start(&mut storage, move moved);
-    if std.task.poll(&running) {
-        return std.task.run(move running) - 1;
+    var storage = intrinsic.task.storage(work);
+    const running = intrinsic.task.start(&mut storage, move moved);
+    if intrinsic.task.poll(&running) {
+        return intrinsic.task.run(move running) - 1;
     }
-    if std.task.poll(&running) {
-        return std.task.run(move running) - 2;
+    if intrinsic.task.poll(&running) {
+        return intrinsic.task.run(move running) - 2;
     }
-    return std.task.run(move running);
+    return intrinsic.task.run(move running);
 }

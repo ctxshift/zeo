@@ -361,7 +361,10 @@ fn discovers_filters_and_reports_named_declarations() {
 #[test]
 fn legacy_test_expect_remains_a_compatibility_path() {
     let trial = init_trial();
-    trial.add_test("legacy", "test \"legacy\" { std.test.expect(false); }\n");
+    trial.add_test(
+        "legacy",
+        "test \"legacy\" { intrinsic.test.expect(false); }\n",
+    );
     let result = trial.run(&["test", "--target", "test_legacy"]);
     assert!(!result.status.success());
     let output = String::from_utf8_lossy(&result.stdout);
@@ -369,7 +372,7 @@ fn legacy_test_expect_remains_a_compatibility_path() {
         output.contains("FAIL test_legacy::legacy: assertion failed"),
         "{output}"
     );
-    assert!(output.contains("std.test.expect(false)"), "{output}");
+    assert!(output.contains("intrinsic.test.expect(false)"), "{output}");
 }
 
 #[test]

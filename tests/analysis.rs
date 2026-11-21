@@ -366,7 +366,7 @@ fn saved_diagnostics_match_cli_and_unsaved_sibling_modules_use_frozen_text() {
 fn sessions_isolate_target_width_inputs_and_comptime_limits() {
     let workspace = Workspace::new("zeo-analysis");
     let path = workspace.0.join("main.zeo");
-    common::write_source(&path, "fn choose() -> i32 { if std.comptime.pointer_bits() != std.comptime.input.expected() { while true {} } return 42; } fn main() -> i32 { return std.comptime.eval(choose()); }").unwrap();
+    common::write_source(&path, "fn choose() -> i32 { if intrinsic.comptime.pointer_bits() != intrinsic.comptime.input.expected() { while true {} } return 42; } fn main() -> i32 { return intrinsic.comptime.eval(choose()); }").unwrap();
     let session = |bits, expected| Session {
         settings: Settings {
             pointer_bits: bits,

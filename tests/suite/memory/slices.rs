@@ -35,20 +35,20 @@ fn copies_checked_slices_into_mutable_subslices() {
     let workspace = Workspace::new("zeo-memory");
     let source = workspace.source(
         r"
-use std;
+use intrinsic;
 fn main() -> i32 {
-    var allocator = std.mem.heap();
-    var input = std.mem.allocate_heap_or_panic(&allocator, 3, 0);
-    var output = std.mem.allocate_heap_or_panic(&allocator, 6, 0);
-    { const bytes = std.mem.slice_mut(&mut input); bytes[0] = 40; bytes[1] = 1; bytes[2] = 1; }
-    std.mem.copy(std.mem.subslice_mut(std.mem.slice_mut(&mut output), 2, 3), std.mem.slice(&input));
-    const view = std.mem.slice(&output);
-    const result = std.num.assert_exact(i32, view[2])
-        + std.num.assert_exact(i32, view[3])
-        + std.num.assert_exact(i32, view[4]);
-    std.mem.release(move output);
-    std.mem.release(move input);
-    std.mem.end(move allocator);
+    var allocator = intrinsic.mem.heap();
+    var input = intrinsic.mem.allocate_heap_or_panic(&allocator, 3, 0);
+    var output = intrinsic.mem.allocate_heap_or_panic(&allocator, 6, 0);
+    { const bytes = intrinsic.mem.slice_mut(&mut input); bytes[0] = 40; bytes[1] = 1; bytes[2] = 1; }
+    intrinsic.mem.copy(intrinsic.mem.subslice_mut(intrinsic.mem.slice_mut(&mut output), 2, 3), intrinsic.mem.slice(&input));
+    const view = intrinsic.mem.slice(&output);
+    const result = intrinsic.num.assert_exact(i32, view[2])
+        + intrinsic.num.assert_exact(i32, view[3])
+        + intrinsic.num.assert_exact(i32, view[4]);
+    intrinsic.mem.release(move output);
+    intrinsic.mem.release(move input);
+    intrinsic.mem.end(move allocator);
     return result;
 }
 ",
@@ -81,14 +81,14 @@ fn put(output: &mut SliceMut, index: usize, value: u8) -> void {
 }
 fn main() -> i32 {
     var storage: [u8; 8] = [0; 8];
-    var allocator = std.mem.fixed(&mut storage);
-    var buffer = std.mem.allocate_or_panic(&mut allocator, 4, 0);
-    const output = std.mem.slice_mut(&mut buffer);
+    var allocator = intrinsic.mem.fixed(&mut storage);
+    var buffer = intrinsic.mem.allocate_or_panic(&mut allocator, 4, 0);
+    const output = intrinsic.mem.slice_mut(&mut buffer);
     put(&mut output, 0, 40);
     put(&mut output, 1, 2);
-    const result = std.num.assert_exact(i32, output[0]) + std.num.assert_exact(i32, output[1]);
-    std.mem.release(move buffer);
-    std.mem.end(move allocator);
+    const result = intrinsic.num.assert_exact(i32, output[0]) + intrinsic.num.assert_exact(i32, output[1]);
+    intrinsic.mem.release(move buffer);
+    intrinsic.mem.end(move allocator);
     return result;
 }
 ",
@@ -115,19 +115,19 @@ fn main() -> i32 {
 fn borrowed_mutable_slice_exposes_raw_storage() {
     let workspace = Workspace::new("zeo-memory");
     let source = workspace.source(
-        r"use std;
+        r"use intrinsic;
 fn main() -> i32 {
     var storage: [u8; 8] = [0; 8];
-    var allocator = std.mem.fixed(&mut storage);
-    var buffer = std.mem.allocate_or_panic(&mut allocator, 4, 0);
+    var allocator = intrinsic.mem.fixed(&mut storage);
+    var buffer = intrinsic.mem.allocate_or_panic(&mut allocator, 4, 0);
     var result = 1;
     {
-        const bytes = std.mem.slice_mut(&mut buffer);
-        unsafe { std.mem.raw_write(std.mem.raw_slice_mut(&bytes), 0, 42); }
+        const bytes = intrinsic.mem.slice_mut(&mut buffer);
+        unsafe { intrinsic.mem.raw_write(intrinsic.mem.raw_slice_mut(&bytes), 0, 42); }
         if bytes[0] == 42 { result = 42; }
     }
-    std.mem.release(move buffer);
-    std.mem.end(move allocator);
+    intrinsic.mem.release(move buffer);
+    intrinsic.mem.end(move allocator);
     return result;
 }
 ",
@@ -152,7 +152,7 @@ fn main() -> i32 {
 
 #[test]
 fn rejects_overlapping_and_shared_slice_reborrows() {
-    let setup = "var storage: [u8; 8] = [0; 8]; var allocator = std.mem.fixed(&mut storage); var buffer = std.mem.allocate_or_panic(&mut allocator, 4, 0); const output = std.mem.slice_mut(&mut buffer);";
+    let setup = "var storage: [u8; 8] = [0; 8]; var allocator = intrinsic.mem.fixed(&mut storage); var buffer = intrinsic.mem.allocate_or_panic(&mut allocator, 4, 0); const output = intrinsic.mem.slice_mut(&mut buffer);";
     for (body, expected) in [
         (
             "const first = &mut output; const second = &mut output; (*first)[0] = 1; (*second)[1] = 2;",
@@ -168,7 +168,7 @@ fn rejects_overlapping_and_shared_slice_reborrows() {
         ),
     ] {
         let source = format!(
-            "fn main() -> i32 {{ {setup} {body} std.mem.release(move buffer); std.mem.end(move allocator); return 0; }}"
+            "fn main() -> i32 {{ {setup} {body} intrinsic.mem.release(move buffer); intrinsic.mem.end(move allocator); return 0; }}"
         );
         let output = Workspace::new("zeo-memory").emit(&source);
         assert!(!output.status.success(), "accepted {body}");
@@ -184,53 +184,53 @@ fn rejects_overlapping_and_shared_slice_reborrows() {
 fn rejects_invalid_memory_lifetimes_and_raw_access() {
     for (body, expected) in [
         (
-            "const bytes = std.mem.slice(&buffer); std.mem.release(move buffer); const x = bytes[0];",
+            "const bytes = intrinsic.mem.slice(&buffer); intrinsic.mem.release(move buffer); const x = bytes[0];",
             "live borrow",
         ),
         (
-            "std.mem.end(move allocator); std.mem.release(move buffer);",
+            "intrinsic.mem.end(move allocator); intrinsic.mem.release(move buffer);",
             "live borrow",
         ),
         (
-            "const duplicate = buffer; std.mem.release(move duplicate); std.mem.release(move buffer);",
+            "const duplicate = buffer; intrinsic.mem.release(move duplicate); intrinsic.mem.release(move buffer);",
             "explicit move",
         ),
         (
-            "const bytes = std.mem.slice(&buffer); bytes[0] = 2; std.mem.release(move buffer);",
+            "const bytes = intrinsic.mem.slice(&buffer); bytes[0] = 2; intrinsic.mem.release(move buffer);",
             "shared reference",
         ),
         (
-            "const raw = std.mem.raw(&mut buffer); const x = std.mem.raw_read(raw, 0); std.mem.release(move buffer);",
+            "const raw = intrinsic.mem.raw(&mut buffer); const x = intrinsic.mem.raw_read(raw, 0); intrinsic.mem.release(move buffer);",
             "unsafe block",
         ),
         (
-            "const raw = std.mem.raw(&mut buffer); std.mem.raw_write(raw, 0, 42); std.mem.release(move buffer);",
+            "const raw = intrinsic.mem.raw(&mut buffer); intrinsic.mem.raw_write(raw, 0, 42); intrinsic.mem.release(move buffer);",
             "unsafe block",
         ),
         (
-            "const bytes = std.mem.slice(&buffer); const raw = std.mem.raw_slice(bytes); std.mem.release(move buffer);",
+            "const bytes = intrinsic.mem.slice(&buffer); const raw = intrinsic.mem.raw_slice(bytes); intrinsic.mem.release(move buffer);",
             "unsafe block",
         ),
         (
-            "const bytes = std.mem.slice_mut(&mut buffer); const raw = std.mem.raw_slice_mut(&bytes); std.mem.release(move buffer);",
+            "const bytes = intrinsic.mem.slice_mut(&mut buffer); const raw = intrinsic.mem.raw_slice_mut(&bytes); intrinsic.mem.release(move buffer);",
             "unsafe block",
         ),
         (
-            "const bytes = std.mem.slice_mut(&mut buffer); const other = bytes; std.mem.release(move buffer);",
+            "const bytes = intrinsic.mem.slice_mut(&mut buffer); const other = bytes; intrinsic.mem.release(move buffer);",
             "explicit move",
         ),
         (
-            "const raw = std.mem.raw(&mut buffer); storage[0] = 2; std.mem.release(move buffer);",
+            "const raw = intrinsic.mem.raw(&mut buffer); storage[0] = 2; intrinsic.mem.release(move buffer);",
             "live borrow",
         ),
         (
-            "const other = std.mem.allocate_or_panic(&mut allocator, 1, 0); std.mem.release(move other); std.mem.release(move buffer);",
+            "const other = intrinsic.mem.allocate_or_panic(&mut allocator, 1, 0); intrinsic.mem.release(move other); intrinsic.mem.release(move buffer);",
             "live borrow",
         ),
     ] {
         let workspace = Workspace::new("zeo-memory");
         let source = format!(
-            "fn main() -> i32 {{ var storage: [u8; 8] = [0; 8]; var allocator = std.mem.fixed(&mut storage); var buffer = std.mem.allocate_or_panic(&mut allocator, 4, 0); {body} std.mem.end(move allocator); return 0; }}"
+            "fn main() -> i32 {{ var storage: [u8; 8] = [0; 8]; var allocator = intrinsic.mem.fixed(&mut storage); var buffer = intrinsic.mem.allocate_or_panic(&mut allocator, 4, 0); {body} intrinsic.mem.end(move allocator); return 0; }}"
         );
         let output = workspace.emit(&source);
         let error = String::from_utf8_lossy(&output.stderr);
@@ -241,7 +241,7 @@ fn rejects_invalid_memory_lifetimes_and_raw_access() {
     }
     for (source, expected) in [
         (
-            "struct Inner { buffer: Buffer } struct Outer { inner: Inner } fn escape<'a>(input: &'a mut i32) -> Buffer<'a> { var storage: [u8; 8] = [0; 8]; var allocator = std.mem.fixed(&mut storage); const outer = Outer { inner: Inner { buffer: std.mem.allocate_or_panic(&mut allocator, 4, 0) } }; const b = move outer.inner.buffer; std.mem.end(move allocator); return move b; }",
+            "struct Inner { buffer: Buffer } struct Outer { inner: Inner } fn escape<'a>(input: &'a mut i32) -> Buffer<'a> { var storage: [u8; 8] = [0; 8]; var allocator = intrinsic.mem.fixed(&mut storage); const outer = Outer { inner: Inner { buffer: intrinsic.mem.allocate_or_panic(&mut allocator, 4, 0) } }; const b = move outer.inner.buffer; intrinsic.mem.end(move allocator); return move b; }",
             "live borrow",
         ),
         (
@@ -249,19 +249,19 @@ fn rejects_invalid_memory_lifetimes_and_raw_access() {
             "borrowed assignment requires a plain value",
         ),
         (
-            "fn replace<'a>(one: Slice<'a>) -> Slice<'a> { var bytes: [u8; 4] = [0; 4]; var buffer = std.mem.fixed(&mut bytes); var allocated = std.mem.allocate_or_panic(&mut buffer, 2, 0); const local = std.mem.slice(&allocated); var value = one; value = local; std.mem.release(move allocated); std.mem.end(move buffer); return value; }",
+            "fn replace<'a>(one: Slice<'a>) -> Slice<'a> { var bytes: [u8; 4] = [0; 4]; var buffer = intrinsic.mem.fixed(&mut bytes); var allocated = intrinsic.mem.allocate_or_panic(&mut buffer, 2, 0); const local = intrinsic.mem.slice(&allocated); var value = one; value = local; intrinsic.mem.release(move allocated); intrinsic.mem.end(move buffer); return value; }",
             "live borrow",
         ),
         (
-            "fn bad<'a>(p: &'a mut i32) -> Buffer<'a> { var bytes: [u8; 8] = [0; 8]; var allocator = std.mem.fixed(&mut bytes); return std.mem.allocate_or_panic(&mut allocator, 4, 0); }",
+            "fn bad<'a>(p: &'a mut i32) -> Buffer<'a> { var bytes: [u8; 8] = [0; 8]; var allocator = intrinsic.mem.fixed(&mut bytes); return intrinsic.mem.allocate_or_panic(&mut allocator, 4, 0); }",
             "input lifetime relationships",
         ),
         (
-            "fn bad() -> void { var bytes: [u8; 8] = [0; 8]; var allocator = std.mem.fixed(&mut bytes); const raw = std.mem.allocate_uninit_or_panic(&mut allocator, 4); const buffer = std.mem.assume_init(move raw); std.mem.release(move buffer); std.mem.end(move allocator); }",
+            "fn bad() -> void { var bytes: [u8; 8] = [0; 8]; var allocator = intrinsic.mem.fixed(&mut bytes); const raw = intrinsic.mem.allocate_uninit_or_panic(&mut allocator, 4); const buffer = intrinsic.mem.assume_init(move raw); intrinsic.mem.release(move buffer); intrinsic.mem.end(move allocator); }",
             "unsafe block",
         ),
         (
-            "fn bad() -> void { var bytes: [u8; 8] = [0; 8]; var allocator = std.mem.fixed(&mut bytes); var raw = std.mem.allocate_uninit_or_panic(&mut allocator, 4); const bytes = std.mem.slice(&raw); std.mem.release(move raw); std.mem.end(move allocator); }",
+            "fn bad() -> void { var bytes: [u8; 8] = [0; 8]; var allocator = intrinsic.mem.fixed(&mut bytes); var raw = intrinsic.mem.allocate_uninit_or_panic(&mut allocator, 4); const bytes = intrinsic.mem.slice(&raw); intrinsic.mem.release(move raw); intrinsic.mem.end(move allocator); }",
             "expected &Buffer",
         ),
     ] {
@@ -282,17 +282,17 @@ fn checks_runtime_slice_bounds_and_explicit_allocation_panics() {
         r"
 fn scenario(index: usize, fail: bool) -> i32 {
     var storage: [u8; 4] = [0; 4];
-    var allocator = std.mem.fixed(&mut storage);
-    defer std.mem.end(move allocator);
+    var allocator = intrinsic.mem.fixed(&mut storage);
+    defer intrinsic.mem.end(move allocator);
     if fail {
-        const impossible = std.mem.allocate_or_panic(&mut allocator, 9, 0);
-        std.mem.release(move impossible);
+        const impossible = intrinsic.mem.allocate_or_panic(&mut allocator, 9, 0);
+        intrinsic.mem.release(move impossible);
         return 1;
     }
-    const buffer = std.mem.allocate_or_panic(&mut allocator, 2, 21);
-    defer std.mem.release(move buffer);
-    const bytes = std.mem.slice(&buffer);
-    return std.num.assert_exact(i32, bytes[index]) + 21;
+    const buffer = intrinsic.mem.allocate_or_panic(&mut allocator, 2, 21);
+    defer intrinsic.mem.release(move buffer);
+    const bytes = intrinsic.mem.slice(&buffer);
+    return intrinsic.num.assert_exact(i32, bytes[index]) + 21;
 }
 
 
@@ -359,18 +359,18 @@ fn forms_bounded_borrowed_subslices_with_checks_on_and_off() {
         r"
 fn main() -> i32 {
     const input: [u8; 3] = [65, 195, 169];
-    match std.text.validate(&input) {
+    match intrinsic.text.validate(&input) {
         Result.Ok(value) => {
-            const tail = std.mem.subslice(std.text.bytes(value), 1, 2);
-            match std.text.validate(tail) {
+            const tail = intrinsic.mem.subslice(intrinsic.text.bytes(value), 1, 2);
+            match intrinsic.text.validate(tail) {
                 Result.Ok(valid) => {
-                    const bytes = std.text.bytes(valid);
-                    if std.text.len(valid) != 2 || bytes[0] != 195 { return 1; }
+                    const bytes = intrinsic.text.bytes(valid);
+                    if intrinsic.text.len(valid) != 2 || bytes[0] != 195 { return 1; }
                 }
                 Result.Err(error) => { return 2; }
             }
-            const continuation = std.mem.subslice(std.text.bytes(value), 2, 1);
-            match std.text.validate(continuation) {
+            const continuation = intrinsic.mem.subslice(intrinsic.text.bytes(value), 2, 1);
+            match intrinsic.text.validate(continuation) {
                 Result.Ok(invalid) => { return 3; }
                 Result.Err(error) => {
                     match error { TextError.InvalidUtf8 => {} _ => { return 4; } }
@@ -403,10 +403,10 @@ fn main() -> i32 {
         r"
 fn main() -> i32 {
     const input: [u8; 2] = [65, 66];
-    match std.text.validate(&input) {
+    match intrinsic.text.validate(&input) {
         Result.Ok(value) => {
-            const outside = std.mem.subslice(std.text.bytes(value), 2, 1);
-            return std.num.assert_exact(i32, std.mem.len(outside));
+            const outside = intrinsic.mem.subslice(intrinsic.text.bytes(value), 2, 1);
+            return intrinsic.num.assert_exact(i32, intrinsic.mem.len(outside));
         }
         Result.Err(error) => { return 1; }
     }
@@ -438,12 +438,12 @@ fn rejects_releasing_subslice_storage_while_borrowed() {
         r"
 fn main() -> i32 {
     var storage: [u8; 2] = [0; 2];
-    var allocator = std.mem.fixed(&mut storage);
-    const buffer = std.mem.allocate_or_panic(&mut allocator, 2, 65);
-    const part = std.mem.subslice(std.mem.slice(&buffer), 0, 1);
-    std.mem.release(move buffer);
-    const result = std.num.assert_exact(i32, part[0]);
-    std.mem.end(move allocator);
+    var allocator = intrinsic.mem.fixed(&mut storage);
+    const buffer = intrinsic.mem.allocate_or_panic(&mut allocator, 2, 65);
+    const part = intrinsic.mem.subslice(intrinsic.mem.slice(&buffer), 0, 1);
+    intrinsic.mem.release(move buffer);
+    const result = intrinsic.num.assert_exact(i32, part[0]);
+    intrinsic.mem.end(move allocator);
     return result;
 }
 ",
@@ -463,14 +463,14 @@ fn main() -> i32 {
     const c = b"world";
     const d = b"hell";
     const empty1 = b"";
-    const empty2 = std.mem.subslice(a, 5, 0);
+    const empty2 = intrinsic.mem.subslice(a, 5, 0);
 
-    if !std.mem.slices_equal(a, b) { return 1; }
-    if std.mem.slices_equal(a, c) { return 2; }
-    if std.mem.slices_equal(a, d) { return 3; }
-    if !std.mem.slices_equal(empty1, empty2) { return 4; }
-    if std.mem.slices_equal(empty1, d) { return 5; }
-    if !std.mem.slices_equal(std.mem.subslice(a, 1, 3), std.mem.subslice(b, 1, 3)) { return 6; }
+    if !intrinsic.mem.slices_equal(a, b) { return 1; }
+    if intrinsic.mem.slices_equal(a, c) { return 2; }
+    if intrinsic.mem.slices_equal(a, d) { return 3; }
+    if !intrinsic.mem.slices_equal(empty1, empty2) { return 4; }
+    if intrinsic.mem.slices_equal(empty1, d) { return 5; }
+    if !intrinsic.mem.slices_equal(intrinsic.mem.subslice(a, 1, 3), intrinsic.mem.subslice(b, 1, 3)) { return 6; }
     return 42;
 }
 "#,
@@ -492,7 +492,7 @@ fn main() -> i32 {
 #[test]
 fn portable_slice_search_and_fill() {
     Workspace::new("zeo-search").run_program(concat!(
-        "use std;\n",
+        "use intrinsic;\n",
         include_str!("../../fixtures/byte_search.zeo"),
         "fn main() -> i32 { return probe_bytes(97); }"
     ));

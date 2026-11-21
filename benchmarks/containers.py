@@ -14,7 +14,7 @@ struct First {{ value: i32 }}
 struct Second {{ value: i32 }}
 interface Read {{ fn read(value: &Self) -> i32; }}
 impl Read for First {{ fn read(value: &Self) -> i32 {{ return (*value).value; }} }}
-impl Read for Second {{ fn read(value: &Self) -> i32 {{ return std.num.wrapping_add((*value).value, 1); }} }}
+impl Read for Second {{ fn read(value: &Self) -> i32 {{ return intrinsic.num.wrapping_add((*value).value, 1); }} }}
 """
         write(root, f"part{module}/types.zeo", types)
         dispatch = """fn generic<T: Read>(value: &T) -> i32 { return value.read(); }
@@ -31,34 +31,34 @@ fn replace<T>(old: Option<T>, value: T) -> (Option<T>, Option<T>) {
         for i in range(size):
             serialization += f"    const field{i} = get{i}(value);\n"
             for byte in range(4):
-                serialization += f"    bytes[{i * 4 + byte}] = std.num.truncate(u8, field{i} >> {byte * 8});\n"
+                serialization += f"    bytes[{i * 4 + byte}] = intrinsic.num.truncate(u8, field{i} >> {byte * 8});\n"
         serialization += f"""    var hash: i32 = 0;
     var index: usize = 0;
     while index < {size * 4} {{
-        hash = std.num.wrapping_add(std.num.wrapping_mul(hash, 31), std.num.assert_exact(i32, bytes[index]));
+        hash = intrinsic.num.wrapping_add(intrinsic.num.wrapping_mul(hash, 31), intrinsic.num.assert_exact(i32, bytes[index]));
         index = index + 1;
     }}
     return hash;
 }}
 """
-        a = ", ".join(f"f{i}: std.num.assert_exact(u32, seed % 1000 + {module + i})" for i in range(size))
-        b = ", ".join(f"f{i}: std.num.assert_exact(u32, (seed + 1) % 1000 + {module + i})" for i in range(size))
+        a = ", ".join(f"f{i}: intrinsic.num.assert_exact(u32, seed % 1000 + {module + i})" for i in range(size))
+        b = ", ".join(f"f{i}: intrinsic.num.assert_exact(u32, (seed + 1) % 1000 + {module + i})" for i in range(size))
         body = f"""pub fn run_generic(seed: i32) -> i32 {{
-    const value = std.num.wrapping_add(seed % 1000, {module});
+    const value = intrinsic.num.wrapping_add(seed % 1000, {module});
     const first = First {{ value: value }};
     const second = Second {{ value: value }};
     if seed % 2 == 0 {{ return generic::<First>(&first); }}
     return generic::<Second>(&second);
 }}
 pub fn run_concrete(seed: i32) -> i32 {{
-    const value = std.num.wrapping_add(seed % 1000, {module});
+    const value = intrinsic.num.wrapping_add(seed % 1000, {module});
     const first = First {{ value: value }};
     const second = Second {{ value: value }};
     if seed % 2 == 0 {{ return concrete_first(&first); }}
     return concrete_second(&second);
 }}
 pub fn run_dynamic(seed: i32) -> i32 {{
-    const value = std.num.wrapping_add(seed % 1000, {module});
+    const value = intrinsic.num.wrapping_add(seed % 1000, {module});
     const first = First {{ value: value }};
     const second = Second {{ value: value }};
     if seed % 2 == 0 {{ return consume(dyn Read(&first)); }}
@@ -73,7 +73,7 @@ pub fn run_serializer(seed: i32) -> i32 {{
     const replaced = replace::<Packet>(inserted.0, following);
     var sum: i32 = 0;
     match replaced.0 {{ Option.Some(current) => {{ sum = serialize(&current); }} Option.None => {{ return -2; }} }}
-    match replaced.1 {{ Option.Some(previous) => {{ sum = std.num.wrapping_add(sum, serialize(&previous)); }} Option.None => {{ return -3; }} }}
+    match replaced.1 {{ Option.Some(previous) => {{ sum = intrinsic.num.wrapping_add(sum, serialize(&previous)); }} Option.None => {{ return -3; }} }}
     return sum;
 }}
 """
@@ -94,10 +94,10 @@ pub fn run_serializer(seed: i32) -> i32 {{
     for variant in variants:
         main += f"fn run_{variant}(seed: i32, rounds: i32) -> i32 {{\n    var sum: i32 = 0;\n    var round: i32 = 0;\n    while round < rounds {{\n"
         for module in range(modules):
-            call = f"manual_part{module}(std.num.wrapping_add(seed, round))" if variant == "manual" else f"part{module}.run_{variant}(std.num.wrapping_add(seed, round))"
-            statement = f"sum = std.num.wrapping_add(sum, {call});"
+            call = f"manual_part{module}(intrinsic.num.wrapping_add(seed, round))" if variant == "manual" else f"part{module}.run_{variant}(intrinsic.num.wrapping_add(seed, round))"
+            statement = f"sum = intrinsic.num.wrapping_add(sum, {call});"
             main += f"        unsafe {{ {statement} }}\n" if variant == "manual" else f"        {statement}\n"
-        main += "        round = std.num.wrapping_add(round, 1);\n    }\n    return sum;\n}\n"
+        main += "        round = intrinsic.num.wrapping_add(round, 1);\n    }\n    return sum;\n}\n"
     main += "extern C fn bench_variant() -> i32;\nfn main() -> i32 {\n    var seed: i32; var rounds: i32; var variant: i32;\n    unsafe { seed = bench_seed(); rounds = bench_rounds(); variant = bench_variant(); bench_begin(); }\n    var result: i32;\n"
     for index, variant in enumerate(variants):
         main += ("    if" if index == 0 else "    else if") + f" variant == {index} {{ result = run_{variant}(seed, rounds); }}\n"
@@ -113,10 +113,10 @@ pub fn run_serializer(seed: i32) -> i32 {{
             "wire_format": "little-endian u32 fields in schema order; rolling byte hash base 31",
             "handwritten_templates": [],
             "edits": {
-                "private": [{"file": "part0/types.zeo", "before": "return (*value).value;", "after": "return std.num.wrapping_add((*value).value, 0);"}],
-                "generic": [{"file": "part0/dispatch.zeo", "before": "fn generic<T: Read>(value: &T) -> i32 { return value.read(); }", "after": "fn generic<T: Read>(value: &T) -> i32 { return std.num.wrapping_add(value.read(), 0); }"}],
+                "private": [{"file": "part0/types.zeo", "before": "return (*value).value;", "after": "return intrinsic.num.wrapping_add((*value).value, 0);"}],
+                "generic": [{"file": "part0/dispatch.zeo", "before": "fn generic<T: Read>(value: &T) -> i32 { return value.read(); }", "after": "fn generic<T: Read>(value: &T) -> i32 { return intrinsic.num.wrapping_add(value.read(), 0); }"}],
                 "comptime": [{"file": "part0/types.zeo", "before": "f0: u32", "after": "f0: u31"},
                              {"file": "part0/run.zeo", "before": "fn get0(value: &Packet) -> u32", "after": "fn get0(value: &Packet) -> u31"},
-                             {"file": "part0/run.zeo", "before": "f0: std.num.assert_exact(u32, seed", "after": "f0: std.num.assert_exact(u31, seed", "count": 2},
-                             {"file": "part0/run.zeo", "before": "f0: std.num.assert_exact(u32, (seed", "after": "f0: std.num.assert_exact(u31, (seed", "count": 2}]
+                             {"file": "part0/run.zeo", "before": "f0: intrinsic.num.assert_exact(u32, seed", "after": "f0: intrinsic.num.assert_exact(u31, seed", "count": 2},
+                             {"file": "part0/run.zeo", "before": "f0: intrinsic.num.assert_exact(u32, (seed", "after": "f0: intrinsic.num.assert_exact(u31, (seed", "count": 2}]
             }}

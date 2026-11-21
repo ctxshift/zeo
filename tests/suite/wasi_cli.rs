@@ -467,23 +467,23 @@ fn wasm_guest_preserves_numeric_ownership_and_checked_failure_semantics() {
     };
     let trial = Trial::new();
     trial.source(
-        r#"use std;
+        r#"use intrinsic;
 fn main() -> i32 {
     const valid: [u8; 4] = [240, 159, 152, 128];
-    match std.text.parse_i64("-9223372036854775808") {
+    match intrinsic.text.parse_i64("-9223372036854775808") {
         Option.Some(n) => { if n != -9223372036854775807 - 1 { return 14; } }
         Option.None => return 15,
     }
-    match std.text.parse_u64("18446744073709551616") {
+    match intrinsic.text.parse_u64("18446744073709551616") {
         Option.Some(_) => return 16,
         Option.None => {}
     }
     const truncated: [u8; 3] = [240, 159, 152];
-    match std.text.validate(&valid) {
-        Result.Ok(text) => { if std.text.len(text) != 4 { return 11; } }
+    match intrinsic.text.validate(&valid) {
+        Result.Ok(text) => { if intrinsic.text.len(text) != 4 { return 11; } }
         Result.Err(_) => return 12,
     }
-    match std.text.validate(&truncated) {
+    match intrinsic.text.validate(&truncated) {
         Result.Ok(_) => return 13,
         Result.Err(_) => {}
     }
@@ -497,15 +497,15 @@ fn main() -> i32 {
     const d: f64 = 0.9999999999999997779553950749686919152736663818359375;
     const wide: u128 = 18446744073709551616;
     if tiny <= zero || tiny * 0.5 != zero { return 1; }
-    if !std.num.signbit(-zero) || std.num.signbit(zero) { return 2; }
-    if std.num.to_bits(std.num.from_bits(f32, 0x80000000)) != 0x80000000 { return 9; }
-    if std.num.to_bits(std.num.from_bits(f64, 0x7ff8000000001234)) != 0x7ff8000000001234 { return 10; }
-    if std.num.fma(a, b, -1.0) != -1.4210854715202004e-14 { return 3; }
+    if !intrinsic.num.signbit(-zero) || intrinsic.num.signbit(zero) { return 2; }
+    if intrinsic.num.to_bits(intrinsic.num.from_bits(f32, 0x80000000)) != 0x80000000 { return 9; }
+    if intrinsic.num.to_bits(intrinsic.num.from_bits(f64, 0x7ff8000000001234)) != 0x7ff8000000001234 { return 10; }
+    if intrinsic.num.fma(a, b, -1.0) != -1.4210854715202004e-14 { return 3; }
     if tiny64 <= 0.0 || tiny64 * 0.5 != 0.0 { return 6; }
-    if !std.num.is_inf(max64 * 2.0) || !std.num.is_nan(0.0 / 0.0) { return 7; }
-    if std.num.fma(c, d, -1.0) != -4.930380657631324e-32 { return 8; }
+    if !intrinsic.num.is_inf(max64 * 2.0) || !intrinsic.num.is_nan(0.0 / 0.0) { return 7; }
+    if intrinsic.num.fma(c, d, -1.0) != -4.930380657631324e-32 { return 8; }
     if wide / 2 != 9223372036854775808 { return 4; }
-    if !std.num.is_ok(std.num.exact(u8, 255)) { return 5; }
+    if !intrinsic.num.is_ok(intrinsic.num.exact(u8, 255)) { return 5; }
     return 0;
 }"#,
     );
@@ -524,9 +524,9 @@ fn main() -> i32 {
         );
     }
     trial.source(
-        r"use std;
+        r"use intrinsic;
 resource struct Handle { id: i32 }
-fn release(handle: Handle) -> void { unsafe { std.ownership.assume_released(move handle); } }
+fn release(handle: Handle) -> void { unsafe { intrinsic.ownership.assume_released(move handle); } }
 fn compute() -> Result<i32, i32> {
     const handle = Handle { id: 42 };
     const answer = handle.id;
@@ -583,7 +583,7 @@ fn wasm_target_rejects_host_ffi_and_shared_atomics_before_linking() {
             "C declarations on this target require package-local common-sources or wasi-sources",
         ),
         (
-            "use std; static VALUE: AtomicI32 = std.atomic.i32(42); fn main() -> i32 { return std.atomic.load(&VALUE); }",
+            "use intrinsic; static VALUE: AtomicI32 = intrinsic.atomic.i32(42); fn main() -> i32 { return intrinsic.atomic.load(&VALUE); }",
             "target does not provide declared lock-free 32-bit atomics",
         ),
     ] {

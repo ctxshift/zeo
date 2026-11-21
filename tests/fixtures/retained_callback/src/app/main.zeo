@@ -1,13 +1,13 @@
-use std;
+use intrinsic;
 use request;
 
 fn run(cancelled: bool) -> i32 {
     var backing: [u8; 1] = [0];
-    var alloc = std.mem.fixed(&mut backing);
-    defer std.mem.end(move alloc);
-    var buffer = std.mem.allocate_or_panic(&mut alloc, 1, 0);
-    defer std.mem.release(move buffer);
-    match request.start(std.mem.slice_mut(&mut buffer)) {
+    var alloc = intrinsic.mem.fixed(&mut backing);
+    defer intrinsic.mem.end(move alloc);
+    var buffer = intrinsic.mem.allocate_or_panic(&mut alloc, 1, 0);
+    defer intrinsic.mem.release(move buffer);
+    match request.start(intrinsic.mem.slice_mut(&mut buffer)) {
         Option.None => return 1,
         Option.Some(pending) => {
             var active = move pending;
@@ -16,7 +16,7 @@ fn run(cancelled: bool) -> i32 {
             request.finish(move active);
         }
     }
-    const bytes = std.mem.slice(&buffer);
+    const bytes = intrinsic.mem.slice(&buffer);
     if cancelled && bytes[0] == 7 { return 0; }
     if !cancelled && bytes[0] == 42 { return 0; }
     return 3;

@@ -498,9 +498,9 @@ impl Types {
             if let Some(kind) = crate::host_os::Kind::parse(&token.text) {
                 if project.settings.platform.is_wasm() {
                     let qualified = match kind {
-                        crate::host_os::Kind::File => "std.fs.File",
-                        crate::host_os::Kind::MappedFile => "std.fs.MappedFile",
-                        crate::host_os::Kind::DynLib => "std.os.DynLib",
+                        crate::host_os::Kind::File => "intrinsic.fs.File",
+                        crate::host_os::Kind::MappedFile => "intrinsic.fs.MappedFile",
+                        crate::host_os::Kind::DynLib => "intrinsic.os.DynLib",
                     };
                     return Err(Diagnostic::new(
                         token.offset,
@@ -513,7 +513,7 @@ impl Types {
                 if project.settings.platform.is_wasm() {
                     return Err(Diagnostic::new(
                         token.offset,
-                        "std.net is not supported on WebAssembly targets",
+                        "intrinsic.net is not supported on WebAssembly targets",
                     ));
                 }
                 return Ok(self.net(kind));
@@ -522,7 +522,7 @@ impl Types {
                 if project.settings.platform.is_wasm() {
                     return Err(Diagnostic::new(
                         token.offset,
-                        "std.net is not supported on WebAssembly targets",
+                        "intrinsic.net is not supported on WebAssembly targets",
                     ));
                 }
                 return Ok(self.net_error());

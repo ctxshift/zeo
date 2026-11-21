@@ -1,8 +1,8 @@
-use std;
+use intrinsic;
 
 static TABLE: [i32; 3] = [20, 21, answer()];
 
-static TOTAL: AtomicI32 = std.atomic.i32(0);
+static TOTAL: AtomicI32 = intrinsic.atomic.i32(0);
 
 fn answer() -> i32 {
     return 6 * 7;
@@ -17,14 +17,14 @@ fn initialize() -> Application {
 }
 
 fn use_application(app: &Application) -> i32 {
-    std.atomic.store(&TOTAL,(*app).seed);
-    _ = std.atomic.wrapping_fetch_add(&TOTAL, 22);
-    return std.atomic.load(&TOTAL);
+    intrinsic.atomic.store(&TOTAL,(*app).seed);
+    _ = intrinsic.atomic.wrapping_fetch_add(&TOTAL, 22);
+    return intrinsic.atomic.load(&TOTAL);
 }
 
 fn release(app: Application) -> void {
     unsafe {
-        std.ownership.assume_released(move app);
+        intrinsic.ownership.assume_released(move app);
     }
 }
 

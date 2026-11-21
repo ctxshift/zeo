@@ -1,55 +1,55 @@
-use std;
+use intrinsic;
 
 fn main() -> i32 {
     var storage: [u8; 8] = [0; 8];
-    var allocator = std.mem.fixed(&mut storage);
+    var allocator = intrinsic.mem.fixed(&mut storage);
     const input: [u8; 3] = [65, 195, 169];
-    match std.text.validate(&input) {
+    match intrinsic.text.validate(&input) {
         Result.Ok(value) => {
-            match std.text.copy(&mut allocator, value) {
+            match intrinsic.text.copy(&mut allocator, value) {
                 Result.Ok(owner) => {
-                    const view = std.text.view(&owner);
-                    const bytes = std.text.bytes(view);
-                    const valid = std.mem.len(bytes) == 3 && bytes[2] == 169;
-                    std.text.release(move owner);
+                    const view = intrinsic.text.view(&owner);
+                    const bytes = intrinsic.text.bytes(view);
+                    const valid = intrinsic.mem.len(bytes) == 3 && bytes[2] == 169;
+                    intrinsic.text.release(move owner);
                     if !valid {
-                        std.mem.end(move allocator);
+                        intrinsic.mem.end(move allocator);
                         return 1;
                     }
                 }
                 Result.Err(error) => {
-                    std.mem.end(move allocator);
+                    intrinsic.mem.end(move allocator);
                     return 2;
                 }
             }
-            match std.text.c_string(&mut allocator, value) {
+            match intrinsic.text.c_string(&mut allocator, value) {
                 Result.Ok(owner) => {
-                    const bytes = std.text.c_bytes(&owner);
-                    const valid = std.mem.len(bytes) == 4 && bytes[3] == 0;
-                    std.text.release(move owner);
+                    const bytes = intrinsic.text.c_bytes(&owner);
+                    const valid = intrinsic.mem.len(bytes) == 4 && bytes[3] == 0;
+                    intrinsic.text.release(move owner);
                     if !valid {
-                        std.mem.end(move allocator);
+                        intrinsic.mem.end(move allocator);
                         return 3;
                     }
                 }
                 Result.Err(error) => {
-                    std.mem.end(move allocator);
+                    intrinsic.mem.end(move allocator);
                     return 4;
                 }
             }
         }
         Result.Err(error) => {
-            std.mem.end(move allocator);
+            intrinsic.mem.end(move allocator);
             return 5;
         }
     }
     const nul: [u8; 1] = [0];
-    match std.text.validate(&nul) {
+    match intrinsic.text.validate(&nul) {
         Result.Ok(value) => {
-            match std.text.c_string(&mut allocator, value) {
+            match intrinsic.text.c_string(&mut allocator, value) {
                 Result.Ok(owner) => {
-                    std.text.release(move owner);
-                    std.mem.end(move allocator);
+                    intrinsic.text.release(move owner);
+                    intrinsic.mem.end(move allocator);
                     return 6;
                 }
                 Result.Err(error) => {
@@ -57,7 +57,7 @@ fn main() -> i32 {
                         TextError.EmbeddedZero => {
                         }
                         _ => {
-                            std.mem.end(move allocator);
+                            intrinsic.mem.end(move allocator);
                             return 7;
                         }
                     }
@@ -65,10 +65,10 @@ fn main() -> i32 {
             }
         }
         Result.Err(error) => {
-            std.mem.end(move allocator);
+            intrinsic.mem.end(move allocator);
             return 8;
         }
     }
-    std.mem.end(move allocator);
+    intrinsic.mem.end(move allocator);
     return 42;
 }

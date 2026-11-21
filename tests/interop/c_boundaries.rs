@@ -160,28 +160,28 @@ export C fn layout_pair(value: Pair) -> Pair { return value; }
 export C fn layout_packet(value: Packet) -> Packet { return value; }
 export C fn layout_aligned(value: Aligned) -> Aligned { return value; }
 fn fill(buffer: &mut Buffer) -> void {
-    const view = std.mem.slice(&*buffer);
-    if std.mem.len(view) == 0 { return; }
+    const view = intrinsic.mem.slice(&*buffer);
+    if intrinsic.mem.len(view) == 0 { return; }
     // Contract: C writes exactly one live byte synchronously, without retention.
-    unsafe { foreign_write(std.mem.raw(&mut *buffer), 1); }
+    unsafe { foreign_write(intrinsic.mem.raw(&mut *buffer), 1); }
 }
 fn main() -> i32 {
     var storage: [u8; 16] = [0; 16];
-    var allocator = std.mem.fixed(&mut storage);
-    defer std.mem.end(move allocator);
-    var buffer = std.mem.allocate_or_panic(&mut allocator, 1, 0);
-    defer std.mem.release(move buffer);
+    var allocator = intrinsic.mem.fixed(&mut storage);
+    defer intrinsic.mem.end(move allocator);
+    var buffer = intrinsic.mem.allocate_or_panic(&mut allocator, 1, 0);
+    defer intrinsic.mem.release(move buffer);
     fill(&mut buffer);
-    const bytes = std.mem.slice(&buffer);
+    const bytes = intrinsic.mem.slice(&buffer);
     if bytes[0] != 42 { return 1; }
     unsafe {
-        if foreign_pointer_callback(std.ffi.callback(callback_echo), std.mem.raw(&mut buffer)) != 42 { return 3; }
+        if foreign_pointer_callback(intrinsic.ffi.callback(callback_echo), intrinsic.mem.raw(&mut buffer)) != 42 { return 3; }
         const pair = foreign_pair(Pair { first: 2, second: 40 });
         var packets = [Packet { tag: 1, value: 39 }; 2];
         packets[1].value = 40;
         const packet = foreign_packet(packets[1]);
         if pair.second != 42 || packet.value != 41 { return 2; }
-        return foreign_callback(std.ffi.callback(callback_increment), packet.value);
+        return foreign_callback(intrinsic.ffi.callback(callback_increment), packet.value);
     }
 }
 ",
@@ -250,7 +250,7 @@ _Static_assert(sizeof(Packet) == 5 && offsetof(Packet, value) == 1, "C packet AB
 fn rejects_invalid_c_boundaries_and_packed_references() {
     for (source, message) in [
         (
-            "export C fn cb(x: i32) -> i32 { return x; } fn main() -> i32 { const cb = 1; const f = std.ffi.callback(cb); return 0; }",
+            "export C fn cb(x: i32) -> i32 { return x; } fn main() -> i32 { const cb = 1; const f = intrinsic.ffi.callback(cb); return 0; }",
             "unshadowed export C",
         ),
         (
@@ -290,7 +290,7 @@ fn rejects_invalid_c_boundaries_and_packed_references() {
             "cannot form aligned references",
         ),
         (
-            "fn ordinary(x: i32) -> i32 { return x; } fn main() -> i32 { const cb = std.ffi.callback(ordinary); return 0; }",
+            "fn ordinary(x: i32) -> i32 { return x; } fn main() -> i32 { const cb = intrinsic.ffi.callback(ordinary); return 0; }",
             "export C function",
         ),
         (
@@ -298,7 +298,7 @@ fn rejects_invalid_c_boundaries_and_packed_references() {
             "scalar or RawPointer parameters",
         ),
         (
-            "extern C fn foreign() -> i32; fn main() -> i32 { unsafe { return std.comptime.eval(foreign()); } }",
+            "extern C fn foreign() -> i32; fn main() -> i32 { unsafe { return intrinsic.comptime.eval(foreign()); } }",
             "foreign calls are unavailable",
         ),
         ("extern C fn main() -> i32;", "reserved"),
@@ -327,28 +327,28 @@ extern C fn c_apply_cb(cb: Callback<Port, Port>, p: Port) -> Port;
 export C fn bump_port_cb(p: Port) -> Port { return Port(p.0 + 1); }
 fn main() -> i32 {
     var storage: [u8; 32] = [0; 32];
-    var allocator = std.mem.fixed(&mut storage);
-    defer std.mem.end(move allocator);
-    var buffer = std.mem.allocate_or_panic(&mut allocator, 32, 0);
-    defer std.mem.release(move buffer);
-    const base_raw = std.mem.raw(&mut buffer);
+    var allocator = intrinsic.mem.fixed(&mut storage);
+    defer intrinsic.mem.end(move allocator);
+    var buffer = intrinsic.mem.allocate_or_panic(&mut allocator, 32, 0);
+    defer intrinsic.mem.release(move buffer);
+    const base_raw = intrinsic.mem.raw(&mut buffer);
     const a: Port = DEFAULT_PORT;
     unsafe {
         const bumped: OuterPort = c_bump_port(a);
-        const base_addr = std.mem.raw_addr(base_raw);
+        const base_addr = intrinsic.mem.raw_addr(base_raw);
         const rem = base_addr % 4;
         var aligned: usize = base_addr;
         if rem != 0 {
             aligned = base_addr + (4 - rem);
         }
-        const pa = std.mem.raw_ptr_from_addr(Port, aligned);
-        const pb = std.mem.raw_ptr_from_addr(NamedPort, aligned + 4);
-        std.mem.raw_ptr_write(pa, a);
-        std.mem.raw_ptr_write(pb, NamedPort { raw: 400 });
+        const pa = intrinsic.mem.raw_ptr_from_addr(Port, aligned);
+        const pb = intrinsic.mem.raw_ptr_from_addr(NamedPort, aligned + 4);
+        intrinsic.mem.raw_ptr_write(pa, a);
+        intrinsic.mem.raw_ptr_write(pb, NamedPort { raw: 400 });
         c_swap_ports(pa, pb);
-        const swapped_a = std.mem.raw_ptr_read(pa);
-        const swapped_b = std.mem.raw_ptr_read(pb);
-        const cb_res = c_apply_cb(std.ffi.callback(bump_port_cb), swapped_a);
+        const swapped_a = intrinsic.mem.raw_ptr_read(pa);
+        const swapped_b = intrinsic.mem.raw_ptr_read(pb);
+        const cb_res = c_apply_cb(intrinsic.ffi.callback(bump_port_cb), swapped_a);
         if bumped.0.0 != 82 || swapped_a.0 != 400 || swapped_b.raw != 80 || cb_res.0 != 401 {
             return 1;
         }
@@ -448,22 +448,22 @@ fn retains_callback_storage_until_close() {
     ] {
         let bad = format!(
             r"
-use std;
+use intrinsic;
 use request;
 fn main() -> i32 {{
     var backing: [u8; 1] = [0];
-    var alloc = std.mem.fixed(&mut backing);
-    var buffer = std.mem.allocate_or_panic(&mut alloc, 1, 0);
-    match request.start(std.mem.slice_mut(&mut buffer)) {{
-        Option.None => {{ std.mem.release(move buffer); }}
+    var alloc = intrinsic.mem.fixed(&mut backing);
+    var buffer = intrinsic.mem.allocate_or_panic(&mut alloc, 1, 0);
+    match request.start(intrinsic.mem.slice_mut(&mut buffer)) {{
+        Option.None => {{ intrinsic.mem.release(move buffer); }}
         Option.Some(pending) => {{
             var active = move pending;
             {before_release}
-            std.mem.release(move buffer);
+            intrinsic.mem.release(move buffer);
             request.finish(move active);
         }}
     }}
-    std.mem.end(move alloc);
+    intrinsic.mem.end(move alloc);
     return 0;
 }}"
         );

@@ -23,12 +23,13 @@ const COMPTIME_ENTRIES: &[(&str, &str)] = &[
     ("eval", "comptime fn eval(value: T) -> T"),
 ];
 
-fn uses_std(text: &str) -> bool {
+fn imported_root(text: &str, alias: &str) -> Option<String> {
     crate::syntax::parse_recover(text)
         .0
         .imports
-        .iter()
-        .any(|import| import.path.text == "std" && import.alias.text == "std")
+        .into_iter()
+        .find(|import| import.alias.text == alias && !import.path.text.contains('.'))
+        .map(|import| import.path.text)
 }
 
 fn is_namespace_segment(text: &str) -> bool {
@@ -54,7 +55,7 @@ fn before_cursor(text: &str, start: usize) -> Option<String> {
         cursor -= 1;
     }
     parts.reverse();
-    (parts.first() == Some(&"std")).then(|| parts.join("."))
+    Some(parts.join("."))
 }
 
 fn at_cursor(text: &str, offset: usize) -> Option<String> {
@@ -71,9 +72,6 @@ fn at_cursor(text: &str, offset: usize) -> Option<String> {
         && is_namespace_segment(&tokens[index - 2].text)
     {
         index -= 2;
-    }
-    if tokens[index].text != "std" {
-        return None;
     }
     Some(
         tokens[index..=last]
@@ -163,11 +161,23 @@ fn namespace_description(name: &str) -> &'static str {
     }
 }
 
+struct Namespace {
+    name: String,
+    package: Option<(PathBuf, PathBuf)>,
+}
+
 impl Workspace {
-    fn std_package(&self, path: &Path) -> Option<(PathBuf, PathBuf)> {
-        let (manifest, options) = self.project(path);
+    fn imported_namespace(&self, buffer: &Buffer, alias: &str) -> Option<Namespace> {
+        let name = imported_root(&buffer.text, alias)?;
+        let builtin = || {
+            (name == "intrinsic").then(|| Namespace {
+                name: name.clone(),
+                package: None,
+            })
+        };
+        let (manifest, options) = self.project(&buffer.path);
         if manifest.extension()? != "toml" {
-            return None;
+            return builtin();
         }
         let root = manifest.parent()?;
         let cache = options["packageCache"]
@@ -175,15 +185,21 @@ impl Workspace {
             .map_or_else(|| root.join(".zeo-packages"), |path| root.join(path));
         let graph = crate::packages::Graph::load(&manifest, &cache, false, false).ok()?;
         let package = &graph.packages[&graph.root];
-        let dependency = package.dependencies.get("std").map_or(&graph.root, |id| id);
-        let std = &graph.packages[dependency];
-        (package.dependencies.contains_key("std")
-            || std.manifest.package.namespace.as_deref() == Some("std"))
-        .then(|| {
-            (
-                std.directory.join("package.toml"),
-                std.directory.join(&std.manifest.package.source_root),
-            )
+        let library = if let Some(id) = package.dependencies.get(&name) {
+            &graph.packages[id]
+        } else if package.manifest.package.namespace.as_deref() == Some(&name) {
+            package
+        } else {
+            return builtin();
+        };
+        crate::intrinsics::is_library(&library.manifest.package.name).then(|| Namespace {
+            name: library.manifest.package.namespace.clone().unwrap_or(name),
+            package: Some((
+                library.directory.join("package.toml"),
+                library
+                    .directory
+                    .join(&library.manifest.package.source_root),
+            )),
         })
     }
 
@@ -194,65 +210,59 @@ impl Workspace {
         prefix: &str,
         range: &Value,
     ) -> Option<Vec<Value>> {
-        if !uses_std(&buffer.text) {
-            return None;
-        }
-        let namespace = before_cursor(&buffer.text, start)?;
+        let path = before_cursor(&buffer.text, start)?;
+        let (alias, module) = path.split_once('.').unwrap_or((&path, ""));
+        let package = self.imported_namespace(buffer, alias)?.package;
         let mut items = BTreeMap::new();
-        if namespace == "std" {
+        if module.is_empty() {
             for name in crate::intrinsics::NAMESPACES
                 .iter()
                 .filter(|name| name.starts_with(prefix))
             {
-                let detail = format!("std.{name}: {}", namespace_description(name));
+                let detail = format!("{alias}.{name}: {}", namespace_description(name));
                 items.insert((*name).to_owned(), json!({"label":name,"detail":detail,"kind":9,"textEdit":{"range":range,"newText":name}}));
             }
-            if let Some((_, root)) = self.std_package(&buffer.path)
-                && let Ok(entries) = std::fs::read_dir(&root)
+            if let Some((_, root)) = &package
+                && let Ok(entries) = std::fs::read_dir(root)
             {
                 for entry in entries.flatten() {
                     let name = entry.file_name().to_string_lossy().into_owned();
                     if name.starts_with(prefix)
-                        && let Some(path) = module_file(&root, &name)
+                        && let Some(path) = module_file(root, &name)
                     {
                         let detail = format!(
-                            "module std.{name} ({})",
-                            path.strip_prefix(&root).unwrap_or(&path).display()
+                            "module {alias}.{name} ({})",
+                            path.strip_prefix(root).unwrap_or(&path).display()
                         );
                         items.insert(name.clone(), json!({"label":name,"detail":detail,"kind":9,"textEdit":{"range":range,"newText":name}}));
                     }
                 }
             }
-        } else if let Some(module) = namespace.strip_prefix("std.") {
-            if module == "mem" {
-                if let Some((_, root)) = self.std_package(&buffer.path)
-                    && module_file(&root, "mem").is_some()
-                {
-                    return None;
-                }
-                for (name, detail, _) in
-                    mem_entries().filter(|(name, _, _)| name.starts_with(prefix))
-                {
-                    items.insert(name.to_owned(), json!({"label":name,"detail":detail,"kind":3,"textEdit":{"range":range,"newText":name}}));
-                }
-            } else if module == "comptime" {
-                if let Some((_, root)) = self.std_package(&buffer.path)
-                    && module_file(&root, "comptime").is_some()
-                {
-                    return None;
-                }
-                for (name, detail) in COMPTIME_ENTRIES
-                    .iter()
-                    .copied()
-                    .filter(|(name, _)| name.starts_with(prefix))
-                {
-                    items.insert(name.to_owned(), json!({"label":name,"detail":detail,"kind":3,"textEdit":{"range":range,"newText":name}}));
-                }
-            } else {
+        } else {
+            if let Some((_, root)) = &package
+                && module_file(root, module).is_some()
+            {
                 return None;
             }
-        } else {
-            return None;
+            match module {
+                "mem" => {
+                    for (name, detail, _) in
+                        mem_entries().filter(|(name, _, _)| name.starts_with(prefix))
+                    {
+                        items.insert(name.to_owned(), json!({"label":name,"detail":detail,"kind":3,"textEdit":{"range":range,"newText":name}}));
+                    }
+                }
+                "comptime" => {
+                    for (name, detail) in COMPTIME_ENTRIES
+                        .iter()
+                        .copied()
+                        .filter(|(name, _)| name.starts_with(prefix))
+                    {
+                        items.insert(name.to_owned(), json!({"label":name,"detail":detail,"kind":3,"textEdit":{"range":range,"newText":name}}));
+                    }
+                }
+                _ => return None,
+            }
         }
         Some(items.into_values().collect())
     }
@@ -263,21 +273,27 @@ impl Workspace {
         method: &str,
         offset: usize,
     ) -> Option<Value> {
-        if !uses_std(&buffer.text)
-            || !matches!(method, "textDocument/hover" | "textDocument/definition")
-        {
+        if !matches!(method, "textDocument/hover" | "textDocument/definition") {
             return None;
         }
-        let name = at_cursor(&buffer.text, offset)?;
-        let package = self.std_package(&buffer.path);
-        let (detail, path, span) = if name == "std" {
+        let path = at_cursor(&buffer.text, offset)?;
+        let (alias, module) = path.split_once('.').unwrap_or((&path, ""));
+        let Namespace {
+            name: root_name,
+            package,
+        } = self.imported_namespace(buffer, alias)?;
+        let (detail, path, span) = if module.is_empty() {
             let (manifest, _) = package?;
             let text = std::fs::read_to_string(&manifest).ok()?;
             let start = text
-                .find("namespace = \"std\"")
+                .find(&format!("namespace = \"{root_name}\""))
                 .map_or(0, |at| at + "namespace = \"".len());
-            ("package std".to_owned(), manifest, start..start + 3)
-        } else if let Some(module) = name.strip_prefix("std.") {
+            (
+                format!("package {root_name}"),
+                manifest,
+                start..start + root_name.len(),
+            )
+        } else {
             let first = module.split('.').next()?;
             if let Some((_, root)) = &package
                 && let Some(path) = module_file(root, first)
@@ -285,7 +301,7 @@ impl Workspace {
                 if module != first {
                     return None;
                 }
-                (format!("module std.{first}"), path, 0..0)
+                (format!("module {alias}.{first}"), path, 0..0)
             } else if module == "mem" || module.starts_with("mem.") {
                 let operation = module.strip_prefix("mem.");
                 let (detail, start, end) = if let Some(operation) = operation {
@@ -294,7 +310,7 @@ impl Workspace {
                     (detail.to_owned(), start, start + name.len())
                 } else {
                     (
-                        "std.mem: memory and storage compiler operations".to_owned(),
+                        format!("{alias}.mem: memory and storage compiler operations"),
                         0,
                         0,
                     )
@@ -309,14 +325,12 @@ impl Workspace {
                         .find(|(name, _)| *name == operation)
                         .map(|(_, detail)| (*detail).to_owned())?
                 } else {
-                    "std.comptime: compile-time evaluation and target queries".to_owned()
+                    format!("{alias}.comptime: compile-time evaluation and target queries")
                 };
                 return Some(json!({"contents":{"kind":"plaintext","value":detail}}));
             } else {
                 return None;
             }
-        } else {
-            return None;
         };
         if method == "textDocument/hover" {
             return Some(json!({"contents":{"kind":"plaintext","value":detail}}));

@@ -5,33 +5,33 @@ use super::{MemoryExt, Workspace, common};
 fn jit_exec_alloc_write_protect_and_invoke_x86_64_stub() {
     let source = r"
     fn main() -> i32 {
-        match std.mem.alloc_exec(4096) {
+        match intrinsic.mem.alloc_exec(4096) {
             Result.Ok(b) => {
                 var buf = move b;
-                const slice = std.mem.exec_slice_mut(&mut buf);
+                const slice = intrinsic.mem.exec_slice_mut(&mut buf);
                 unsafe {
-                    const raw = std.mem.raw_slice_mut(&slice);
-                    std.mem.raw_write(raw, 0, 0xB8);
-                    std.mem.raw_write(raw, 1, 0x2A);
-                    std.mem.raw_write(raw, 2, 0x00);
-                    std.mem.raw_write(raw, 3, 0x00);
-                    std.mem.raw_write(raw, 4, 0x00);
-                    std.mem.raw_write(raw, 5, 0xC3);
+                    const raw = intrinsic.mem.raw_slice_mut(&slice);
+                    intrinsic.mem.raw_write(raw, 0, 0xB8);
+                    intrinsic.mem.raw_write(raw, 1, 0x2A);
+                    intrinsic.mem.raw_write(raw, 2, 0x00);
+                    intrinsic.mem.raw_write(raw, 3, 0x00);
+                    intrinsic.mem.raw_write(raw, 4, 0x00);
+                    intrinsic.mem.raw_write(raw, 5, 0xC3);
                 }
-                match std.mem.protect_exec(&mut buf) {
+                match intrinsic.mem.protect_exec(&mut buf) {
                     Result.Ok => {}
                     Result.Err(_) => {
-                        std.mem.free_exec(move buf);
+                        intrinsic.mem.free_exec(move buf);
                         return 2;
                     }
                 }
-                const ptr = std.mem.exec_ptr(&buf);
+                const ptr = intrinsic.mem.exec_ptr(&buf);
                 var result: i32 = 0;
                 unsafe {
-                    const cb = std.mem.raw_to_callback(Callback<i32>, ptr);
+                    const cb = intrinsic.mem.raw_to_callback(Callback<i32>, ptr);
                     result = cb();
                 }
-                std.mem.free_exec(move buf);
+                intrinsic.mem.free_exec(move buf);
                 return result;
             }
             Result.Err(_) => {
@@ -60,9 +60,9 @@ fn jit_exec_alloc_write_protect_and_invoke_x86_64_stub() {
 fn jit_exec_alloc_zero_returns_err() {
     let source = r"
     fn main() -> i32 {
-        match std.mem.alloc_exec(0) {
+        match intrinsic.mem.alloc_exec(0) {
             Result.Ok(b) => {
-                std.mem.free_exec(move b);
+                intrinsic.mem.free_exec(move b);
                 return 1;
             }
             Result.Err(_) => {
@@ -79,7 +79,7 @@ fn jit_exec_free_exec_cleanup_obligation_noncopy_and_local() {
     // Missing free_exec fails resource cleanup check
     let missing_free = r"
     fn main() -> i32 {
-        match std.mem.alloc_exec(4096) {
+        match intrinsic.mem.alloc_exec(4096) {
             Result.Ok(b) => {
                 var buf = move b;
                 return 0;
@@ -99,10 +99,10 @@ fn jit_exec_free_exec_cleanup_obligation_noncopy_and_local() {
     // Calling free_exec without move fails
     let missing_move = r"
     fn main() -> i32 {
-        match std.mem.alloc_exec(4096) {
+        match intrinsic.mem.alloc_exec(4096) {
             Result.Ok(b) => {
                 var buf = move b;
-                std.mem.free_exec(buf);
+                intrinsic.mem.free_exec(buf);
                 return 0;
             }
             Result.Err(_) => {
@@ -119,11 +119,11 @@ fn jit_exec_free_exec_cleanup_obligation_noncopy_and_local() {
         let local_src = format!(
             r"
             fn main() -> i32 {{
-                match std.mem.alloc_exec(4096) {{
+                match intrinsic.mem.alloc_exec(4096) {{
                     Result.Ok(b) => {{
                         var buf = move b;
-                        std.thread.{check}(&buf);
-                        std.mem.free_exec(move buf);
+                        intrinsic.thread.{check}(&buf);
+                        intrinsic.mem.free_exec(move buf);
                         return 0;
                     }}
                     Result.Err(_) => {{
@@ -148,12 +148,12 @@ fn jit_exec_raw_to_callback_requires_unsafe_and_callback_type() {
     // Requires unsafe
     let no_unsafe = r"
     fn main() -> i32 {
-        match std.mem.alloc_exec(4096) {
+        match intrinsic.mem.alloc_exec(4096) {
             Result.Ok(b) => {
                 var buf = move b;
-                const ptr = std.mem.exec_ptr(&buf);
-                const cb = std.mem.raw_to_callback(Callback<i32>, ptr);
-                std.mem.free_exec(move buf);
+                const ptr = intrinsic.mem.exec_ptr(&buf);
+                const cb = intrinsic.mem.raw_to_callback(Callback<i32>, ptr);
+                intrinsic.mem.free_exec(move buf);
                 return 0;
             }
             Result.Err(_) => {
@@ -170,14 +170,14 @@ fn jit_exec_raw_to_callback_requires_unsafe_and_callback_type() {
     // Requires Callback<A..., R> type argument
     let bad_type = r"
     fn main() -> i32 {
-        match std.mem.alloc_exec(4096) {
+        match intrinsic.mem.alloc_exec(4096) {
             Result.Ok(b) => {
                 var buf = move b;
-                const ptr = std.mem.exec_ptr(&buf);
+                const ptr = intrinsic.mem.exec_ptr(&buf);
                 unsafe {
-                    const cb = std.mem.raw_to_callback(i32, ptr);
+                    const cb = intrinsic.mem.raw_to_callback(i32, ptr);
                 }
-                std.mem.free_exec(move buf);
+                intrinsic.mem.free_exec(move buf);
                 return 0;
             }
             Result.Err(_) => {
@@ -197,15 +197,15 @@ fn jit_exec_rejected_on_wasm_targets() {
     let cases = [
         (
             "exec_buffer_type",
-            "fn f(b: ExecBuffer) -> i32 { std.mem.free_exec(move b); return 0; }\nexport C fn ping() -> i32 { return 0; }\n",
+            "fn f(b: ExecBuffer) -> i32 { intrinsic.mem.free_exec(move b); return 0; }\nexport C fn ping() -> i32 { return 0; }\n",
         ),
         (
             "alloc_exec",
-            "export C fn ping() -> i32 { match std.mem.alloc_exec(4096) { Result.Ok(b) => { std.mem.free_exec(move b); return 0; } Result.Err(_) => { return 1; } } }\n",
+            "export C fn ping() -> i32 { match intrinsic.mem.alloc_exec(4096) { Result.Ok(b) => { intrinsic.mem.free_exec(move b); return 0; } Result.Err(_) => { return 1; } } }\n",
         ),
         (
             "raw_to_callback",
-            "export C fn ping() -> i32 { unsafe { const p = std.mem.raw_from_addr(0); const cb = std.mem.raw_to_callback(Callback<i32>, p); return cb(); } }\n",
+            "export C fn ping() -> i32 { unsafe { const p = intrinsic.mem.raw_from_addr(0); const cb = intrinsic.mem.raw_to_callback(Callback<i32>, p); return cb(); } }\n",
         ),
     ];
 

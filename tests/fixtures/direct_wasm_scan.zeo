@@ -1,16 +1,16 @@
-use std;
+use intrinsic;
 
 fn find(bytes: Slice, needle: u8) -> Option<usize> {
     var i: usize = 0;
-    while i < std.mem.len(bytes) {
+    while i < intrinsic.mem.len(bytes) {
         if bytes[i] == needle { return Option.Some(i); }
-        i = std.num.wrapping_add(i, 1);
+        i = intrinsic.num.wrapping_add(i, 1);
     }
     return Option.None;
 }
 
 export C fn search(start: usize, length: usize, key: usize) -> usize {
-    const bytes = std.mem.subslice(b"a\x00\x80aba", start, length);
+    const bytes = intrinsic.mem.subslice(b"a\x00\x80aba", start, length);
     const keys = b"a\x00\x80bz";
     const needle = keys[key];
     match find(bytes, needle) {

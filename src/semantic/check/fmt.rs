@@ -30,14 +30,14 @@ impl Checker<'_> {
             _ => {
                 return Err(Diagnostic::new(
                     token.offset,
-                    format!("unknown std.fmt operation '{name}'"),
+                    format!("unknown intrinsic.fmt operation '{name}'"),
                 ));
             }
         };
         if args.len() != arity {
             return Err(Diagnostic::new(
                 token.offset,
-                format!("wrong std.fmt.{name} argument count"),
+                format!("wrong intrinsic.fmt.{name} argument count"),
             ));
         }
 

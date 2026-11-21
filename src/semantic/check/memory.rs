@@ -183,7 +183,7 @@ impl Checker<'_> {
         {
             return Err(Diagnostic::new(
                 token.offset,
-                format!("std.mem.{name} is not supported on WASM targets"),
+                format!("intrinsic.mem.{name} is not supported on WASM targets"),
             ));
         }
         let arity = match name {

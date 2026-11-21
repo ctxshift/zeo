@@ -256,11 +256,11 @@ fn invalidates_codegen_for_global_contracts_and_external_frames() {
     manifest(&workspace);
     workspace.write(
         "app/main.zeo",
-        "fn main() -> i32 { const future = work(40); var storage = std.task.storage(work); const running = std.task.start(&mut storage, move future); return std.task.run(move running); }",
+        "fn main() -> i32 { const future = work(40); var storage = intrinsic.task.storage(work); const running = intrinsic.task.start(&mut storage, move future); return intrinsic.task.run(move running); }",
     );
     workspace.write(
         "app/worker.zeo",
-        "async fn work(value: i32) -> i32 { await std.task.suspend(); return value + 2; }",
+        "async fn work(value: i32) -> i32 { await intrinsic.task.suspend(); return value + 2; }",
     );
     let cold = workspace.build(0);
     assert!(cold.status.success(), "{}", diagnostic(&cold));
@@ -268,7 +268,7 @@ fn invalidates_codegen_for_global_contracts_and_external_frames() {
 
     workspace.write(
         "app/worker.zeo",
-        "async fn work(value: i32) -> i32 { await std.task.suspend(); const result = value + 2; return result; }",
+        "async fn work(value: i32) -> i32 { await intrinsic.task.suspend(); const result = value + 2; return result; }",
     );
     let frame = workspace.build(1);
     assert!(frame.status.success(), "{}", diagnostic(&frame));
@@ -277,7 +277,7 @@ fn invalidates_codegen_for_global_contracts_and_external_frames() {
 
     workspace.write(
         "app/worker.zeo",
-        "async fn work(value: i32) -> i32 { await std.task.suspend(); const result = value + 2; return result; } struct Extra { value: i32 } fn unused(value: i32) -> i32 { return value; }",
+        "async fn work(value: i32) -> i32 { await intrinsic.task.suspend(); const result = value + 2; return result; } struct Extra { value: i32 } fn unused(value: i32) -> i32 { return value; }",
     );
     let layout = workspace.build(2);
     assert!(layout.status.success(), "{}", diagnostic(&layout));
@@ -300,7 +300,7 @@ fn invalidates_codegen_for_global_contracts_and_external_frames() {
 
     workspace.write(
         "app/worker.zeo",
-        "async fn work(value: i32) -> i32 { await std.task.suspend(); const result = value + 2; return result; } struct Extra { value: i32 } fn unused(value: i64) -> i64 { return value; }",
+        "async fn work(value: i32) -> i32 { await intrinsic.task.suspend(); const result = value + 2; return result; } struct Extra { value: i32 } fn unused(value: i64) -> i64 { return value; }",
     );
     let signature = workspace.build(4);
     assert!(signature.status.success(), "{}", diagnostic(&signature));
@@ -314,7 +314,7 @@ fn invalidates_specialized_and_comptime_codegen() {
     manifest(&workspace);
     workspace.write(
         "app/main.zeo",
-        "fn main() -> i32 { return id::<i32>(20) + std.comptime.eval(base()); }",
+        "fn main() -> i32 { return id::<i32>(20) + intrinsic.comptime.eval(base()); }",
     );
     workspace.write(
         "app/helper.zeo",
@@ -477,7 +477,7 @@ fn contract_changes_and_incomplete_dependency_edges_fail_closed() {
     manifest(&workspace);
     workspace.write(
         "app/main.zeo",
-        "fn main() -> i32 { return std.comptime.eval(answer()) + unrelated(); }",
+        "fn main() -> i32 { return intrinsic.comptime.eval(answer()) + unrelated(); }",
     );
     workspace.write("app/answer.zeo", "fn answer() -> i32 { return 20; }");
     workspace.write("app/unrelated.zeo", "fn unrelated() -> i32 { return 22; }");
@@ -512,7 +512,7 @@ fn contract_changes_and_incomplete_dependency_edges_fail_closed() {
     );
     workspace.write(
         "app/main.zeo",
-        "fn main() -> i32 { return std.comptime.eval(answer(20)) + unrelated(); }",
+        "fn main() -> i32 { return intrinsic.comptime.eval(answer(20)) + unrelated(); }",
     );
     let contract = workspace.timing(3);
     assert_eq!(count(&contract, "semantic_units_rechecked"), 3);

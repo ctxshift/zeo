@@ -166,11 +166,11 @@ fn raw_mutable_static_access_still_checks_aliasing() {
             "cannot assign to a const",
         ),
         (
-            "static VALUE: AtomicI32 = std.atomic.i32(42); fn main() -> i32 { const copy = move VALUE; return std.atomic.load(&copy); }",
+            "static VALUE: AtomicI32 = intrinsic.atomic.i32(42); fn main() -> i32 { const copy = move VALUE; return intrinsic.atomic.load(&copy); }",
             "cannot move a non-copy value out of static",
         ),
         (
-            "static VALUE: CellI32 = std.cell.i32(42); fn main() -> i32 { return std.cell.get(&VALUE); }",
+            "static VALUE: CellI32 = intrinsic.cell.i32(42); fn main() -> i32 { return intrinsic.cell.get(&VALUE); }",
             "concurrent shared access",
         ),
         (
@@ -207,10 +207,10 @@ fn shares_one_static_across_modules_and_invalidates_initializer_changes() {
     let workspace = Workspace::new("zeo-static");
     std::fs::create_dir(workspace.0.join("state")).unwrap();
     let state = workspace.0.join("state/data.zeo");
-    common::write_source(&state, "pub static VALUE: AtomicI32 = std.atomic.i32(20); pub fn read() -> i32 { return std.atomic.load(&VALUE); }").unwrap();
-    workspace.run("use state; fn main() -> i32 { _ = std.atomic.wrapping_fetch_add(&state.VALUE, 22); return state.read(); }");
-    common::write_source(&state, "pub static VALUE: AtomicI32 = std.atomic.i32(21); pub fn read() -> i32 { return std.atomic.load(&VALUE); }").unwrap();
-    workspace.run("use state; fn main() -> i32 { _ = std.atomic.wrapping_fetch_add(&state.VALUE, 21); return state.read(); }");
+    common::write_source(&state, "pub static VALUE: AtomicI32 = intrinsic.atomic.i32(20); pub fn read() -> i32 { return intrinsic.atomic.load(&VALUE); }").unwrap();
+    workspace.run("use state; fn main() -> i32 { _ = intrinsic.atomic.wrapping_fetch_add(&state.VALUE, 22); return state.read(); }");
+    common::write_source(&state, "pub static VALUE: AtomicI32 = intrinsic.atomic.i32(21); pub fn read() -> i32 { return intrinsic.atomic.load(&VALUE); }").unwrap();
+    workspace.run("use state; fn main() -> i32 { _ = intrinsic.atomic.wrapping_fetch_add(&state.VALUE, 21); return state.read(); }");
 }
 
 #[test]
@@ -224,16 +224,16 @@ fn lends_static_origins_through_named_lifetimes_and_async_workers() {
     workspace.run("static VALUE: i32 = 42; fn choose<'a>(input: &'a i32) -> &'a i32 { const result: &'a i32 = &VALUE; return result; } fn main() -> i32 { const value = 1; return *choose(&value); }");
     workspace.run(r"
         static VALUE: i32 = 20;
-        static TOTAL: AtomicI32 = std.atomic.i32(22);
-        portable async fn job(value: &i32) -> i32 { await std.task.suspend(); return *value + std.atomic.load(&TOTAL); }
+        static TOTAL: AtomicI32 = intrinsic.atomic.i32(22);
+        portable async fn job(value: &i32) -> i32 { await intrinsic.task.suspend(); return *value + intrinsic.atomic.load(&TOTAL); }
         async fn launch() -> i32 {
-            var executor = std.cpu.storage(job);
-            match std.cpu.start(&mut executor, job(&VALUE)) {
-                Result.Ok(worker) => { const result = await std.cpu.join(move worker); std.cpu.shutdown(&mut executor); return result; }
+            var executor = intrinsic.cpu.storage(job);
+            match intrinsic.cpu.start(&mut executor, job(&VALUE)) {
+                Result.Ok(worker) => { const result = await intrinsic.cpu.join(move worker); intrinsic.cpu.shutdown(&mut executor); return result; }
                 Result.Err(future) => { return await move future; }
             }
         }
-        fn main() -> i32 { var storage = std.task.storage(launch); const running = std.task.start(&mut storage, launch()); return std.task.run(move running); }
+        fn main() -> i32 { var storage = intrinsic.task.storage(launch); const running = intrinsic.task.start(&mut storage, launch()); return intrinsic.task.run(move running); }
     ");
 }
 
@@ -241,12 +241,12 @@ fn lends_static_origins_through_named_lifetimes_and_async_workers() {
 fn static_callback_dispatch_tables_and_tail_return_compile_and_run() {
     let workspace = Workspace::new("zeo-static");
     let source = r"
-        use std;
+        use intrinsic;
         fn op_add(x: i32) -> i32 { return x + 10; }
         export C fn op_mul(x: i32) -> i32 { return x * 2; }
         fn op_nop(x: i32) -> i32 { return x; }
 
-        static DISPATCH: [Callback<i32, i32>; 2] = [op_add, std.ffi.callback(op_mul)];
+        static DISPATCH: [Callback<i32, i32>; 2] = [op_add, intrinsic.ffi.callback(op_mul)];
         static BIG_TABLE: [Callback<i32, i32>; 256] = [op_nop; 256];
 
         fn step(op: usize, x: i32) -> i32 {
@@ -326,7 +326,7 @@ fn tail_return_and_callback_tables_reject_invalid_uses() {
 fn comptime_eval_builds_static_and_local_callback_dispatch_tables() {
     let workspace = Workspace::new("zeo-static");
     let source = r"
-        use std;
+        use intrinsic;
         fn op_nop(x: i32) -> i32 { return x; }
         fn op_add10(x: i32) -> i32 { return x + 10; }
         export C fn op_mul2(x: i32) -> i32 { return x * 2; }
@@ -339,7 +339,7 @@ fn comptime_eval_builds_static_and_local_callback_dispatch_tables() {
                 if i == 1 {
                     table[i] = op_add10;
                 } else if i == 2 {
-                    table[i] = std.ffi.callback(op_mul2);
+                    table[i] = intrinsic.ffi.callback(op_mul2);
                 } else if i == 255 {
                     table[i] = op_sub3;
                 }
@@ -349,15 +349,15 @@ fn comptime_eval_builds_static_and_local_callback_dispatch_tables() {
             return table;
         }
 
-        static DISPATCH: [Callback<i32, i32>; 256] = std.comptime.eval(build_table());
+        static DISPATCH: [Callback<i32, i32>; 256] = intrinsic.comptime.eval(build_table());
 
         fn dispatch(op: usize, x: i32) -> i32 {
             tail return DISPATCH[op](x);
         }
 
         fn main() -> i32 {
-            const local_const: [Callback<i32, i32>; 256] = std.comptime.eval(build_table());
-            var local_var: [Callback<i32, i32>; 256] = std.comptime.eval(build_table());
+            const local_const: [Callback<i32, i32>; 256] = intrinsic.comptime.eval(build_table());
+            var local_var: [Callback<i32, i32>; 256] = intrinsic.comptime.eval(build_table());
             local_var[4] = op_add10;
             const a = dispatch(1, 5);
             const b = dispatch(2, a);
@@ -386,7 +386,7 @@ fn comptime_eval_builds_scalar_lookup_tables() {
             var table: [i32; 16] = [0; 16];
             var i: usize = 0;
             while i < 16 {
-                const n: i32 = std.num.assert_exact(i32, i);
+                const n: i32 = intrinsic.num.assert_exact(i32, i);
                 table[i] = n * n;
                 i = i + 1;
             }
@@ -397,7 +397,7 @@ fn comptime_eval_builds_scalar_lookup_tables() {
             var lut: [u8; 6] = [1; 6];
             var i: usize = 1;
             while i < 6 {
-                lut[i] = lut[i - 1] + std.num.assert_exact(u8, i);
+                lut[i] = lut[i - 1] + intrinsic.num.assert_exact(u8, i);
                 i = i + 1;
             }
             return lut;
@@ -409,16 +409,16 @@ fn comptime_eval_builds_scalar_lookup_tables() {
             return flags;
         }
 
-        static SQUARES: [i32; 16] = std.comptime.eval(build_squares());
+        static SQUARES: [i32; 16] = intrinsic.comptime.eval(build_squares());
 
         fn main() -> i32 {
-            const prefix: [u8; 6] = std.comptime.eval(build_prefix());
-            var flags: [bool; 4] = std.comptime.eval(build_flags());
-            const literal: [u64; 3] = std.comptime.eval([1, 2, 3]);
+            const prefix: [u8; 6] = intrinsic.comptime.eval(build_prefix());
+            var flags: [bool; 4] = intrinsic.comptime.eval(build_flags());
+            const literal: [u64; 3] = intrinsic.comptime.eval([1, 2, 3]);
             if !flags[2] || flags[0] || literal[2] != 3 {
                 return 1;
             }
-            return SQUARES[5] + std.num.assert_exact(i32, prefix[5]) + 1;
+            return SQUARES[5] + intrinsic.num.assert_exact(i32, prefix[5]) + 1;
         }
     ";
     workspace.run(source);
@@ -428,15 +428,15 @@ fn comptime_eval_builds_scalar_lookup_tables() {
 fn comptime_eval_rejects_out_of_bounds_array_access() {
     let cases = [
         (
-            "fn bad() -> [i32; 4] { var t: [i32; 4] = [0; 4]; t[4] = 1; return t; } static T: [i32; 4] = std.comptime.eval(bad()); fn main() -> i32 { return T[0]; }",
+            "fn bad() -> [i32; 4] { var t: [i32; 4] = [0; 4]; t[4] = 1; return t; } static T: [i32; 4] = intrinsic.comptime.eval(bad()); fn main() -> i32 { return T[0]; }",
             "out of bounds",
         ),
         (
-            "fn bad() -> i32 { var t: [i32; 4] = [1; 4]; return t[4]; } fn main() -> i32 { return std.comptime.eval(bad()); }",
+            "fn bad() -> i32 { var t: [i32; 4] = [1; 4]; return t[4]; } fn main() -> i32 { return intrinsic.comptime.eval(bad()); }",
             "out of bounds",
         ),
         (
-            "fn bad() -> [i32; 4] { var t: [i32; 4] = [0; 4]; var i: usize = 0; while i <= 4 { t[i] = 1; i = i + 1; } return t; } fn main() -> i32 { const t: [i32; 4] = std.comptime.eval(bad()); return t[0]; }",
+            "fn bad() -> [i32; 4] { var t: [i32; 4] = [0; 4]; var i: usize = 0; while i <= 4 { t[i] = 1; i = i + 1; } return t; } fn main() -> i32 { const t: [i32; 4] = intrinsic.comptime.eval(bad()); return t[0]; }",
             "out of bounds",
         ),
     ];

@@ -197,7 +197,7 @@ fn freestanding_wasm_elides_atomics_without_fences() {
     std::fs::write(
         &source,
         r"
-        use std;
+        use intrinsic;
         struct Counters {
             a32: AtomicI32,
             ausize: AtomicUsize,
@@ -206,16 +206,16 @@ fn freestanding_wasm_elides_atomics_without_fences() {
         }
         export C fn step(delta: i32) -> i32 {
             const c = Counters {
-                a32: std.atomic.i32(10),
-                ausize: std.atomic.usize(20),
-                a64: std.atomic.i64(30),
-                au64: std.atomic.u64(40),
+                a32: intrinsic.atomic.i32(10),
+                ausize: intrinsic.atomic.usize(20),
+                a64: intrinsic.atomic.i64(30),
+                au64: intrinsic.atomic.u64(40),
             };
-            const prev = std.atomic.wrapping_fetch_add(&c.a32, delta, Ordering.SeqCst);
-            std.atomic.store(&c.ausize, 25, Ordering.Release);
-            _ = std.atomic.compare_exchange(&c.a64, 30, 35, Ordering.AcqRel, Ordering.Acquire);
-            _ = std.atomic.compare_exchange_weak(&c.au64, 40, 45, Ordering.SeqCst, Ordering.Relaxed);
-            return prev + std.atomic.load(&c.a32, Ordering.Acquire);
+            const prev = intrinsic.atomic.wrapping_fetch_add(&c.a32, delta, Ordering.SeqCst);
+            intrinsic.atomic.store(&c.ausize, 25, Ordering.Release);
+            _ = intrinsic.atomic.compare_exchange(&c.a64, 30, 35, Ordering.AcqRel, Ordering.Acquire);
+            _ = intrinsic.atomic.compare_exchange_weak(&c.au64, 40, 45, Ordering.SeqCst, Ordering.Relaxed);
+            return prev + intrinsic.atomic.load(&c.a32, Ordering.Acquire);
         }
         ",
     )
@@ -279,62 +279,62 @@ fn freestanding_wasm_heap_allocator_and_vector_storage() {
     std::fs::write(
         &source,
         r"
-        use std;
+        use intrinsic;
         fn test_buffer_heap() -> Result<i32, AllocError> {
-            var heap = std.mem.heap();
-            defer std.mem.end(move heap);
-            var first = try std.mem.allocate_heap(&heap, 4, 7);
-            var second = std.mem.allocate_heap_or_panic(&heap, 80000, 9);
-            match std.mem.resize(&mut first, 128, 4) {
+            var heap = intrinsic.mem.heap();
+            defer intrinsic.mem.end(move heap);
+            var first = try intrinsic.mem.allocate_heap(&heap, 4, 7);
+            var second = intrinsic.mem.allocate_heap_or_panic(&heap, 80000, 9);
+            match intrinsic.mem.resize(&mut first, 128, 4) {
                 Result.Ok => {}
                 Result.Err(_) => {
-                    std.mem.release(move first);
-                    std.mem.release(move second);
+                    intrinsic.mem.release(move first);
+                    intrinsic.mem.release(move second);
                     return Result.Ok(2);
                 }
             }
-            const left = std.mem.slice(&first);
-            const right = std.mem.slice(&second);
-            if std.mem.len(left) != 128 || left[0] != 7 || left[127] != 4 || std.mem.len(right) != 80000 || right[79999] != 9 {
-                std.mem.release(move first);
-                std.mem.release(move second);
+            const left = intrinsic.mem.slice(&first);
+            const right = intrinsic.mem.slice(&second);
+            if intrinsic.mem.len(left) != 128 || left[0] != 7 || left[127] != 4 || intrinsic.mem.len(right) != 80000 || right[79999] != 9 {
+                intrinsic.mem.release(move first);
+                intrinsic.mem.release(move second);
                 return Result.Ok(3);
             }
-            std.mem.release(move first);
-            std.mem.release(move second);
-            var third = std.mem.allocate_heap_or_panic(&heap, 32, 5);
-            const third_slice = std.mem.slice(&third);
-            const ok = std.mem.len(third_slice) == 32 && third_slice[0] == 5 && third_slice[31] == 5;
-            std.mem.release(move third);
+            intrinsic.mem.release(move first);
+            intrinsic.mem.release(move second);
+            var third = intrinsic.mem.allocate_heap_or_panic(&heap, 32, 5);
+            const third_slice = intrinsic.mem.slice(&third);
+            const ok = intrinsic.mem.len(third_slice) == 32 && third_slice[0] == 5 && third_slice[31] == 5;
+            intrinsic.mem.release(move third);
             if !ok { return Result.Ok(4); }
             return Result.Ok(0);
         }
 
         fn test_vector_storage() -> Result<i32, AllocError> {
-            var heap = std.mem.heap();
-            defer std.mem.end(move heap);
-            var values = try std.storage.heap(i32, &heap, 1);
-            defer std.storage.end(move values);
-            match std.storage.push(&mut values, 20) {
+            var heap = intrinsic.mem.heap();
+            defer intrinsic.mem.end(move heap);
+            var values = try intrinsic.storage.heap(i32, &heap, 1);
+            defer intrinsic.storage.end(move values);
+            match intrinsic.storage.push(&mut values, 20) {
                 Result.Ok => {}
                 Result.Err(value) => { return Result.Ok(value); }
             }
-            try std.storage.grow(&mut values, 3);
-            match std.storage.push(&mut values, 22) {
+            try intrinsic.storage.grow(&mut values, 3);
+            match intrinsic.storage.push(&mut values, 22) {
                 Result.Ok => {}
                 Result.Err(value) => { return Result.Ok(value); }
             }
-            if std.storage.len(&values) != 2 || std.storage.capacity(&values) != 3 {
+            if intrinsic.storage.len(&values) != 2 || intrinsic.storage.capacity(&values) != 3 {
                 return Result.Ok(1);
             }
-            const first = std.storage.get(&values, 0);
+            const first = intrinsic.storage.get(&values, 0);
             if *first != 20 { return Result.Ok(2); }
             var sum = 0;
-            match std.storage.pop(&mut values) {
+            match intrinsic.storage.pop(&mut values) {
                 Option.Some(v) => { sum = sum + v; }
                 Option.None => { return Result.Ok(3); }
             }
-            match std.storage.pop(&mut values) {
+            match intrinsic.storage.pop(&mut values) {
                 Option.Some(v) => { sum = sum + v; }
                 Option.None => { return Result.Ok(4); }
             }
@@ -430,15 +430,15 @@ fn comptime_if_shares_one_source_between_host_and_freestanding_wasm() {
     let existing_str = existing.to_str().unwrap().replace('\\', "/");
 
     let shared_src = format!(
-        r#"use std;
+        r#"use intrinsic;
 
 fn host_probe(path: Text) -> i32 {{
-    comptime if std.comptime.is_host() {{
-        if std.fs.exists(path) {{
-            match std.net.bind("127.0.0.1", 0) {{
+    comptime if intrinsic.comptime.is_host() {{
+        if intrinsic.fs.exists(path) {{
+            match intrinsic.net.bind("127.0.0.1", 0) {{
                 Result.Ok(listener) => {{
-                    const port = std.net.listener_port(&listener);
-                    std.net.close_listener(move listener);
+                    const port = intrinsic.net.listener_port(&listener);
+                    intrinsic.net.close_listener(move listener);
                     if port != 0 {{
                         return 42;
                     }}
@@ -453,12 +453,12 @@ fn host_probe(path: Text) -> i32 {{
 }}
 
 fn generic_target<T: Copy>(x: T) -> i32 {{
-    comptime if std.comptime.is_wasm() {{
+    comptime if intrinsic.comptime.is_wasm() {{
         _ = x;
         return 42;
     }} else {{
         _ = x;
-        if std.fs.exists("{existing_str}") {{
+        if intrinsic.fs.exists("{existing_str}") {{
             return 42;
         }}
         return 2;
@@ -467,9 +467,9 @@ fn generic_target<T: Copy>(x: T) -> i32 {{
 
 export C fn shared_entry() -> i32 {{
     const g = generic_target::<i32>(1);
-    const p = comptime if std.comptime.is_wasm() {{
+    const p = comptime if intrinsic.comptime.is_wasm() {{
         42
-    }} else if std.comptime.is_host() {{
+    }} else if intrinsic.comptime.is_host() {{
         host_probe("{existing_str}")
     }} else {{
         0
@@ -584,75 +584,75 @@ fn freestanding_wasm_supports_typed_sync_locks_and_arc() {
     std::fs::write(
         &source,
         r"
-        use std;
+        use intrinsic;
         struct Shared {
             mu: Mutex<i32>,
             rw: RwLock<i32>,
         }
         fn drop_shared(a: Arc<Shared>) -> void {
-            match std.sync.arc_release(move a) {
+            match intrinsic.sync.arc_release(move a) {
                 Option.Some(owned) => {
-                    std.sync.destroy(move owned.mu);
-                    std.sync.destroy(move owned.rw);
+                    intrinsic.sync.destroy(move owned.mu);
+                    intrinsic.sync.destroy(move owned.rw);
                 }
                 Option.None => {}
             }
         }
         export C fn run_sync_checks() -> i32 {
-            const arc_val: Arc<Shared> = std.sync.arc(Shared {
-                mu: std.sync.mutex(10),
-                rw: std.sync.rwlock(12),
+            const arc_val: Arc<Shared> = intrinsic.sync.arc(Shared {
+                mu: intrinsic.sync.mutex(10),
+                rw: intrinsic.sync.rwlock(12),
             });
-            const clone_val = std.sync.arc_clone(&arc_val);
-            if std.sync.arc_count(&arc_val) != 2 {
+            const clone_val = intrinsic.sync.arc_clone(&arc_val);
+            if intrinsic.sync.arc_count(&arc_val) != 2 {
                 drop_shared(move clone_val);
                 drop_shared(move arc_val);
                 return 1;
             }
             {
-                const s = std.sync.arc_get(&arc_val);
-                var g = std.sync.lock(&(*s).mu);
+                const s = intrinsic.sync.arc_get(&arc_val);
+                var g = intrinsic.sync.lock(&(*s).mu);
                 var contended = false;
-                match std.sync.try_lock(&(*s).mu) {
+                match intrinsic.sync.try_lock(&(*s).mu) {
                     Option.Some(extra) => {
-                        std.sync.unlock(move extra);
+                        intrinsic.sync.unlock(move extra);
                         contended = true;
                     }
                     Option.None => {}
                 }
                 if contended {
-                    std.sync.unlock(move g);
+                    intrinsic.sync.unlock(move g);
                     drop_shared(move clone_val);
                     drop_shared(move arc_val);
                     return 2;
                 }
-                *std.sync.guard_get_mut(&mut g) = 30;
-                std.sync.unlock(move g);
+                *intrinsic.sync.guard_get_mut(&mut g) = 30;
+                intrinsic.sync.unlock(move g);
             }
             {
-                const s = std.sync.arc_get(&arc_val);
-                const rg = std.sync.read_lock(&(*s).rw);
-                const bad_rw = *std.sync.guard_get(&rg) != 12;
-                std.sync.unlock(move rg);
+                const s = intrinsic.sync.arc_get(&arc_val);
+                const rg = intrinsic.sync.read_lock(&(*s).rw);
+                const bad_rw = *intrinsic.sync.guard_get(&rg) != 12;
+                intrinsic.sync.unlock(move rg);
                 if bad_rw {
                     drop_shared(move clone_val);
                     drop_shared(move arc_val);
                     return 3;
                 }
             }
-            match std.sync.arc_release(move clone_val) {
+            match intrinsic.sync.arc_release(move clone_val) {
                 Option.Some(early) => {
-                    std.sync.destroy(move early.mu);
-                    std.sync.destroy(move early.rw);
+                    intrinsic.sync.destroy(move early.mu);
+                    intrinsic.sync.destroy(move early.rw);
                     drop_shared(move arc_val);
                     return 4;
                 }
                 Option.None => {}
             }
-            match std.sync.arc_release(move arc_val) {
+            match intrinsic.sync.arc_release(move arc_val) {
                 Option.Some(owned) => {
-                    const mval = std.sync.into_inner(move owned.mu);
-                    const rval = std.sync.into_inner(move owned.rw);
+                    const mval = intrinsic.sync.into_inner(move owned.mu);
+                    const rval = intrinsic.sync.into_inner(move owned.rw);
                     return mval + rval;
                 }
                 Option.None => { return 5; }
@@ -750,10 +750,10 @@ fn freestanding_wasm32_and_wasm64_execute_raw_ptr_and_heap_in_node() {
             include_str!("../fixtures/byte_search.zeo"),
             include_str!("../fixtures/text_search.zeo"),
             r"
-        use std;
+        use intrinsic;
 
         export C fn ptr_bits() -> i32 {
-            return std.comptime.pointer_bits();
+            return intrinsic.comptime.pointer_bits();
         }
 
         export C fn sum_raw(ptr: RawPtr<i64>, count: usize) -> i64 {
@@ -769,15 +769,15 @@ fn freestanding_wasm32_and_wasm64_execute_raw_ptr_and_heap_in_node() {
         }
 
         export C fn heap_sum(n: usize) -> i64 {
-            var heap = std.mem.heap();
-            defer std.mem.end(move heap);
-            var buf = std.mem.allocate_heap_or_panic(&heap, n, 3);
-            defer std.mem.release(move buf);
-            const s = std.mem.slice(&buf);
+            var heap = intrinsic.mem.heap();
+            defer intrinsic.mem.end(move heap);
+            var buf = intrinsic.mem.allocate_heap_or_panic(&heap, n, 3);
+            defer intrinsic.mem.release(move buf);
+            const s = intrinsic.mem.slice(&buf);
             var total: i64 = 0;
             var i: usize = 0;
-            while i < std.mem.len(s) {
-                total = total + std.num.assert_exact(i64, s[i]);
+            while i < intrinsic.mem.len(s) {
+                total = total + intrinsic.num.assert_exact(i64, s[i]);
                 i = i + 1;
             }
             return total;

@@ -1,4 +1,4 @@
-"""Time successful and unsuccessful std.map.get calls, including process startup."""
+"""Time successful and unsuccessful intrinsic.map.get calls, including process startup."""
 import argparse
 import os
 from pathlib import Path
@@ -12,18 +12,18 @@ def source(length, mixed, rounds):
     # Keep keys equal in byte length with a common prefix and distinct tails.
     pair = "ab" if not mixed else r"\xc3\xa9"
     prefix = pair * ((length - 2) // 2)
-    return f'''use std;
+    return f'''use intrinsic;
 fn lookups() -> Result<usize, AllocError> {{
-    var heap = std.mem.heap();
-    defer std.mem.end(move heap);
-    var map = try std.map.heap(Text, usize, &heap, 16);
-    defer std.map.end(move map);
-    try std.map.insert(&mut map, "{prefix}ok", 1);
+    var heap = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move heap);
+    var map = try intrinsic.map.heap(Text, usize, &heap, 16);
+    defer intrinsic.map.end(move map);
+    try intrinsic.map.insert(&mut map, "{prefix}ok", 1);
     var hits: usize = 0;
     var i: usize = 0;
     while i < {rounds} {{
         const key = if i % 2 == 0 {{ "{prefix}ok" }} else {{ "{prefix}no" }};
-        match std.map.get(&map, key) {{
+        match intrinsic.map.get(&map, key) {{
             Option.Some(v) => {{ hits = hits + *v; }}
             Option.None => {{}}
         }}

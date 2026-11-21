@@ -1,4 +1,4 @@
-use std;
+use intrinsic;
 // A concrete two-entry owning collection. Ordinary generics are a later slice.
 resource struct File {
     id: i32,
@@ -8,7 +8,7 @@ fn close(file: File) -> i32 {
     const id = file.id;
     // This example models an external release by consuming the File token.
     unsafe {
-        std.ownership.assume_released(move file);
+        intrinsic.ownership.assume_released(move file);
     }
     return id;
 }
@@ -25,10 +25,10 @@ fn prepare<'a>(
     id: i32,
     fail: bool,
 ) -> Result<RegionOwner<'a, File>, AllocError> {
-    const slot = try std.region.reserve_owner(session);
-    errdefer std.region.cancel(move slot);
+    const slot = try intrinsic.region.reserve_owner(session);
+    errdefer intrinsic.region.cancel(move slot);
     const file = try open(id, fail);
-    return Result.Ok(std.region.place(move slot, move file));
+    return Result.Ok(intrinsic.region.place(move slot, move file));
 }
 
 fn insert<'a>(
@@ -59,10 +59,10 @@ fn prepare_pair<'a>(
     session: &'a OwnerRegion<File>,
     fail_second: bool,
 ) -> Result<(RegionOwner<'a, File>, RegionOwner<'a, File>), AllocError> {
-    const slot = try std.region.reserve_owner(session);
-    const first = std.region.place(move slot, File { id: 10 });
+    const slot = try intrinsic.region.reserve_owner(session);
+    const first = intrinsic.region.place(move slot, File { id: 10 });
     errdefer {
-        close(std.region.take(move first));
+        close(intrinsic.region.take(move first));
     }
     const second = try prepare(session, 12, fail_second);
     return Result.Ok((move first, move second));
@@ -71,12 +71,12 @@ fn prepare_pair<'a>(
 fn drain<'a>(collection: (Option<RegionOwner<'a, File>>, Option<RegionOwner<'a, File>>)) -> i32 {
     var total = 0;
     match move collection.0 {
-        Option.Some(owner) => { total = total + close(std.region.take(move owner)); }
+        Option.Some(owner) => { total = total + close(intrinsic.region.take(move owner)); }
         Option.None => {
         }
     }
     match move collection.1 {
-        Option.Some(owner) => { total = total + close(std.region.take(move owner)); }
+        Option.Some(owner) => { total = total + close(intrinsic.region.take(move owner)); }
         Option.None => {
         }
     }
@@ -84,16 +84,16 @@ fn drain<'a>(collection: (Option<RegionOwner<'a, File>>, Option<RegionOwner<'a, 
 }
 
 fn scenario(fail_open: bool) -> Result<i32, AllocError> {
-    var backing = [std.region.storage(File); 3];
-    var arena = std.arena.owners(&mut backing);
-    defer std.arena.end(move arena);
-    var session = std.arena.begin(&mut arena);
-    defer std.region.end(move session);
+    var backing = [intrinsic.region.storage(File); 3];
+    var arena = intrinsic.arena.owners(&mut backing);
+    defer intrinsic.arena.end(move arena);
+    var session = intrinsic.arena.begin(&mut arena);
+    defer intrinsic.region.end(move session);
 
     match prepare_pair(&session, fail_open) {
         Result.Ok(pair) => {
-            close(std.region.take(move pair.0));
-            close(std.region.take(move pair.1));
+            close(intrinsic.region.take(move pair.0));
+            close(intrinsic.region.take(move pair.1));
         }
         Result.Err(error) => {
         }
@@ -101,38 +101,38 @@ fn scenario(fail_open: bool) -> Result<i32, AllocError> {
 
     // Failed construction cancels its reservation; all three slots remain usable.
     match prepare(&session, 99, fail_open) {
-        Result.Ok(owner) => { close(std.region.take(move owner)); }
+        Result.Ok(owner) => { close(intrinsic.region.take(move owner)); }
         Result.Err(error) => {
         }
     }
-    const first_slot = try std.region.reserve_owner(&session);
-    const first = std.region.place(move first_slot, File { id: 10 });
+    const first_slot = try intrinsic.region.reserve_owner(&session);
+    const first = intrinsic.region.place(move first_slot, File { id: 10 });
     errdefer {
-        close(std.region.take(move first));
+        close(intrinsic.region.take(move first));
     }
-    const second_slot = try std.region.reserve_owner(&session);
-    const second = std.region.place(move second_slot, File { id: 12 });
+    const second_slot = try intrinsic.region.reserve_owner(&session);
+    const second = intrinsic.region.place(move second_slot, File { id: 12 });
     errdefer {
-        close(std.region.take(move second));
+        close(intrinsic.region.take(move second));
     }
-    const third_slot = try std.region.reserve_owner(&session);
-    const third = std.region.place(move third_slot, File { id: 20 });
+    const third_slot = try intrinsic.region.reserve_owner(&session);
+    const third = intrinsic.region.place(move third_slot, File { id: 20 });
 
     const empty: (Option<RegionOwner<File>>, Option<RegionOwner<File>>) = (Option.None, Option.None);
     match insert(move empty, move first) {
         Result.Err(failed) => {
             drain(move failed.0);
-            close(std.region.take(move failed.1));
-            close(std.region.take(move second));
-            close(std.region.take(move third));
+            close(intrinsic.region.take(move failed.1));
+            close(intrinsic.region.take(move second));
+            close(intrinsic.region.take(move third));
             return Result.Ok(1);
         }
         Result.Ok(one) => {
             match insert(move one, move second) {
                 Result.Err(failed) => {
                     drain(move failed.0);
-                    close(std.region.take(move failed.1));
-                    close(std.region.take(move third));
+                    close(intrinsic.region.take(move failed.1));
+                    close(intrinsic.region.take(move third));
                     return Result.Ok(2);
                 }
                 Result.Ok(two) => {
@@ -142,8 +142,8 @@ fn scenario(fail_open: bool) -> Result<i32, AllocError> {
                             return Result.Ok(3);
                         }
                         Result.Err(full) => {
-                            const answer = drain(move full.0) + close(std.region.take(move full.1));
-                            std.region.reset(&mut session);
+                            const answer = drain(move full.0) + close(intrinsic.region.take(move full.1));
+                            intrinsic.region.reset(&mut session);
                             return Result.Ok(answer);
                         }
                     }

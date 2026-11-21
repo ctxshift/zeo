@@ -33,6 +33,10 @@ pub(crate) fn is_namespace(name: &str) -> bool {
     NAMESPACES.contains(&name)
 }
 
+pub(crate) fn is_library(package_name: &str) -> bool {
+    matches!(package_name, "zeo-core" | "zeo-std")
+}
+
 pub(crate) fn is_builtin_path(path: &str) -> bool {
     let Some((namespace, operation)) = path.split_once('.') else {
         return false;
@@ -69,20 +73,22 @@ pub(crate) fn qualified<'a>(
     let Some((prefix, operation)) = name.split_once('.') else {
         return name.into();
     };
-    if matches!(prefix, "core" | "std")
-        && imports.get(prefix).is_some_and(|module| {
-            (prefix == "std" && module == "builtin:std")
-                || (prefix == "core" && module.starts_with("zeo-core@"))
-                || (prefix == "std" && module.starts_with("zeo-std@"))
-        })
-        && is_builtin_path(operation)
+    let Some(module) = imports.get(prefix) else {
+        return name.into();
+    };
+    if module == "builtin:intrinsic"
+        || (module.ends_with(':')
+            && module
+                .split_once('@')
+                .is_some_and(|(package, _)| is_library(package)))
     {
-        return operation.into();
+        return if is_builtin_path(operation) {
+            operation.into()
+        } else {
+            name.into()
+        };
     }
-    if let Some(namespace) = imports
-        .get(prefix)
-        .and_then(|module| module.strip_prefix("builtin:"))
-    {
+    if let Some(namespace) = module.strip_prefix("builtin:") {
         return format!("{namespace}.{operation}").into();
     }
     name.into()

@@ -764,22 +764,22 @@ fn supports_builtin_copy_generic_bound_and_rejects_noncopy_types() {
     let workspace = Workspace::new("zeo-generics");
     let result = workspace.compile(
         r"
-use std;
+use intrinsic;
 
 struct Pair { a: i32, b: i32 }
 struct Wrapper<T: Copy> { val: T }
 
 fn vec_push<T: Copy>(vec: &mut VectorStorage<T>, value: T) -> bool {
-    const length = std.storage.len(&*vec);
-    const cap = std.storage.capacity(&*vec);
+    const length = intrinsic.storage.len(&*vec);
+    const cap = intrinsic.storage.capacity(&*vec);
     if length == cap {
         const next: usize = if cap > 0 { cap + cap } else { 4 };
-        match std.storage.grow(&mut *vec, next) {
+        match intrinsic.storage.grow(&mut *vec, next) {
             Result.Ok => {}
             Result.Err(_) => return false,
         }
     }
-    return match std.storage.push(&mut *vec, value) {
+    return match intrinsic.storage.push(&mut *vec, value) {
         Result.Ok => true,
         Result.Err(_) => false,
     };
@@ -787,8 +787,8 @@ fn vec_push<T: Copy>(vec: &mut VectorStorage<T>, value: T) -> bool {
 
 fn vec_end<T: Copy>(vec: VectorStorage<T>) -> void {
     var owned = move vec;
-    std.storage.clear(&mut owned);
-    std.storage.end(move owned);
+    intrinsic.storage.clear(&mut owned);
+    intrinsic.storage.end(move owned);
 }
 
 fn copy_twice<T: Copy>(x: T) -> (T, T) {
@@ -801,10 +801,10 @@ fn forward_copy<T: Copy>(x: T) -> T {
 }
 
 fn work() -> Result<i32, AllocError> {
-    var heap = std.mem.heap();
-    defer std.mem.end(move heap);
-    var v_i32 = try std.storage.heap(i32, &heap, 1);
-    var v_pair = match std.storage.heap(Pair, &heap, 1) {
+    var heap = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move heap);
+    var v_i32 = try intrinsic.storage.heap(i32, &heap, 1);
+    var v_pair = match intrinsic.storage.heap(Pair, &heap, 1) {
         Result.Ok(v) => move v,
         Result.Err(e) => {
             vec_end::<i32>(move v_i32);
@@ -821,8 +821,8 @@ fn work() -> Result<i32, AllocError> {
         vec_end::<Pair>(move v_pair);
         return Result.Ok(2);
     }
-    const sum_i32 = *std.storage.get(&v_i32, 0) + *std.storage.get(&v_i32, 1);
-    const pair_sum = std.storage.get(&v_pair, 0).a + std.storage.get(&v_pair, 0).b;
+    const sum_i32 = *intrinsic.storage.get(&v_i32, 0) + *intrinsic.storage.get(&v_i32, 1);
+    const pair_sum = intrinsic.storage.get(&v_pair, 0).a + intrinsic.storage.get(&v_pair, 0).b;
     const w = Wrapper::<i32> { val: forward_copy::<i32>(5) };
     vec_end::<i32>(move v_i32);
     vec_end::<Pair>(move v_pair);
@@ -853,15 +853,15 @@ fn main() -> i32 {
 
     for (source, expected) in [
         (
-            "resource struct R { x: i32 } fn id<T: Copy>(x: T) -> T { return x; } fn main() -> i32 { const r = R { x: 1 }; const r2 = id::<R>(move r); unsafe { std.ownership.assume_released(move r2); } return 0; }",
+            "resource struct R { x: i32 } fn id<T: Copy>(x: T) -> T { return x; } fn main() -> i32 { const r = R { x: 1 }; const r2 = id::<R>(move r); unsafe { intrinsic.ownership.assume_released(move r2); } return 0; }",
             "Copy requires a copyable value type",
         ),
         (
-            "fn id<T: Copy>(x: T) -> T { return x; } fn main() -> i32 { var b = [std.region.storage(i32); 1]; var v = std.storage.fixed(&mut b); const v2 = id::<VectorStorage<i32>>(move v); std.storage.end(move v2); return 0; }",
+            "fn id<T: Copy>(x: T) -> T { return x; } fn main() -> i32 { var b = [intrinsic.region.storage(i32); 1]; var v = intrinsic.storage.fixed(&mut b); const v2 = id::<VectorStorage<i32>>(move v); intrinsic.storage.end(move v2); return 0; }",
             "Copy requires a copyable value type",
         ),
         (
-            "fn id<T: Copy>(x: T) -> T { return x; } fn main() -> i32 { const a = std.atomic.i32(1); const b = id::<AtomicI32>(a); return std.atomic.load(&b); }",
+            "fn id<T: Copy>(x: T) -> T { return x; } fn main() -> i32 { const a = intrinsic.atomic.i32(1); const b = id::<AtomicI32>(a); return intrinsic.atomic.load(&b); }",
             "Copy requires a copyable value type",
         ),
         (
@@ -873,7 +873,7 @@ fn main() -> i32 {
             "generic type arguments currently require values without pending Results",
         ),
         (
-            "resource struct R { x: i32 } struct Wrapper<T: Copy> { val: T } fn bad(w: Wrapper<R>) -> i32 { unsafe { std.ownership.assume_released(move w); } return 0; } fn main() -> i32 { return 0; }",
+            "resource struct R { x: i32 } struct Wrapper<T: Copy> { val: T } fn bad(w: Wrapper<R>) -> i32 { unsafe { intrinsic.ownership.assume_released(move w); } return 0; } fn main() -> i32 { return 0; }",
             "Copy requires a copyable value type",
         ),
         (
@@ -967,7 +967,7 @@ impl Eq for Handle {
 }
 impl Handle {
     pub fn close(h: Self) -> void {
-        unsafe { std.ownership.assume_released(move h); }
+        unsafe { intrinsic.ownership.assume_released(move h); }
     }
 }
 
@@ -1036,21 +1036,21 @@ fn main() -> i32 {
     if !(Order.Less < Order.Equal && Order.Equal < Order.Greater && Order.Equal == Order.Equal) { return 17; }
 
     var b1: [u8; 16] = [0; 16];
-    var f1 = std.mem.fixed(&mut b1);
-    defer std.mem.end(move f1);
+    var f1 = intrinsic.mem.fixed(&mut b1);
+    defer intrinsic.mem.end(move f1);
     var b2: [u8; 16] = [0; 16];
-    var f2 = std.mem.fixed(&mut b2);
-    defer std.mem.end(move f2);
-    const s1 = match std.text.copy(&mut f1, "alpha") {
+    var f2 = intrinsic.mem.fixed(&mut b2);
+    defer intrinsic.mem.end(move f2);
+    const s1 = match intrinsic.text.copy(&mut f1, "alpha") {
         Result.Ok(s) => move s,
         Result.Err(_) => { return 18; }
     };
-    defer std.text.release(move s1);
-    const s2 = match std.text.copy(&mut f2, "beta") {
+    defer intrinsic.text.release(move s1);
+    const s2 = match intrinsic.text.copy(&mut f2, "beta") {
         Result.Ok(s) => move s,
         Result.Err(_) => { return 19; }
     };
-    defer std.text.release(move s2);
+    defer intrinsic.text.release(move s2);
     if !(&s1 == &s1 && s1 == s1 && s1 < s2 && same::<OwnedString>(&s1, &s1) && less_ref::<OwnedString>(&s1, &s2)) {
         return 20;
     }

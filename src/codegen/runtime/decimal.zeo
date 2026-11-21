@@ -1,14 +1,14 @@
-use std;
+use intrinsic;
 
 pub fn magnitude(input: Slice, start: usize, limit: u64, out: &mut u64) -> bool {
     var i = start;
-    const size = std.mem.len(input);
+    const size = intrinsic.mem.len(input);
     if i >= size { return false; }
     var acc: u64 = 0;
     while i < size {
         const byte = input[i];
         if byte < b'0' || byte > b'9' { return false; }
-        const digit = std.num.assert_exact(u64, byte - b'0');
+        const digit = intrinsic.num.assert_exact(u64, byte - b'0');
         if acc > (limit - digit) / 10 { return false; }
         acc = acc * 10 + digit;
         i = i + 1;

@@ -6,14 +6,14 @@ fn accesses_shared_atomics_and_local_cells() {
     Workspace::new("zeo-interior").run_program(
         r"
         struct State{counter:AtomicI32}
-        fn inspect(value:&AtomicI32)->i32{return std.atomic.load(value);}
+        fn inspect(value:&AtomicI32)->i32{return intrinsic.atomic.load(value);}
         fn main()->i32{
-            const counter=std.atomic.i32(2147483647);
-            const old=std.atomic.wrapping_fetch_add(&counter,1);
-            if old!=2147483647 || std.atomic.load(&counter)!=-2147483648{return 1;}
-            std.atomic.store(&counter,42);
+            const counter=intrinsic.atomic.i32(2147483647);
+            const old=intrinsic.atomic.wrapping_fetch_add(&counter,1);
+            if old!=2147483647 || intrinsic.atomic.load(&counter)!=-2147483648{return 1;}
+            intrinsic.atomic.store(&counter,42);
             const state=State{counter:move counter};
-            std.thread.require_send(&state);std.thread.require_sync(&state);
+            intrinsic.thread.require_send(&state);intrinsic.thread.require_sync(&state);
             return inspect(&state.counter);
         }
     ",
@@ -23,19 +23,19 @@ fn accesses_shared_atomics_and_local_cells() {
 #[test]
 fn rejects_cell_sharing_state_copies_and_aliasing_even_in_unsafe() {
     for source in [
-        "fn main()->i32{const local=std.cell.i32(42);std.thread.require_sync(&local);return std.cell.get(&local);}",
-        "fn main()->i32{const local=std.cell.i32(42);const shared=&local;std.thread.require_send(&shared);return std.cell.get(shared);}",
-        "fn main()->i32{const value=std.atomic.i32(42);const copy=value;return std.atomic.load(&copy);}",
-        "struct S{value:AtomicI32}fn main()->i32{const value=S{value:std.atomic.i32(42)};const copy=value;return 42;}",
-        "fn main()->i32{const value=std.atomic.i32(42);const shared=&value;const moved=move value;return std.atomic.load(shared);}",
-        "fn main()->i32{var value=std.atomic.i32(42);const exclusive=&mut value;unsafe{std.atomic.store(&value,1);}return std.atomic.load(&*exclusive);}",
-        "fn main()->i32{const value=std.cell.i64(42);return 42;}",
-        "fn main()->i32{const value=std.atomic.i32(0);return std.atomic.load(&value,Ordering.Release);}",
-        "fn main()->i32{const value=std.atomic.i32(0);return std.atomic.load(&value,Ordering.AcqRel);}",
-        "fn main()->i32{const value=std.atomic.i32(0);std.atomic.store(&value,1,Ordering.Acquire);return 0;}",
-        "fn main()->i32{const value=std.atomic.i32(0);std.atomic.store(&value,1,Ordering.AcqRel);return 0;}",
-        "fn main()->i32{const value=std.atomic.i32(0);_=std.atomic.compare_exchange(&value,0,1,Ordering.SeqCst,Ordering.Release);return 0;}",
-        "fn main()->i32{const value=std.atomic.i32(0);_=std.atomic.compare_exchange(&value,0,1,Ordering.SeqCst,Ordering.AcqRel);return 0;}",
+        "fn main()->i32{const local=intrinsic.cell.i32(42);intrinsic.thread.require_sync(&local);return intrinsic.cell.get(&local);}",
+        "fn main()->i32{const local=intrinsic.cell.i32(42);const shared=&local;intrinsic.thread.require_send(&shared);return intrinsic.cell.get(shared);}",
+        "fn main()->i32{const value=intrinsic.atomic.i32(42);const copy=value;return intrinsic.atomic.load(&copy);}",
+        "struct S{value:AtomicI32}fn main()->i32{const value=S{value:intrinsic.atomic.i32(42)};const copy=value;return 42;}",
+        "fn main()->i32{const value=intrinsic.atomic.i32(42);const shared=&value;const moved=move value;return intrinsic.atomic.load(shared);}",
+        "fn main()->i32{var value=intrinsic.atomic.i32(42);const exclusive=&mut value;unsafe{intrinsic.atomic.store(&value,1);}return intrinsic.atomic.load(&*exclusive);}",
+        "fn main()->i32{const value=intrinsic.cell.i64(42);return 42;}",
+        "fn main()->i32{const value=intrinsic.atomic.i32(0);return intrinsic.atomic.load(&value,Ordering.Release);}",
+        "fn main()->i32{const value=intrinsic.atomic.i32(0);return intrinsic.atomic.load(&value,Ordering.AcqRel);}",
+        "fn main()->i32{const value=intrinsic.atomic.i32(0);intrinsic.atomic.store(&value,1,Ordering.Acquire);return 0;}",
+        "fn main()->i32{const value=intrinsic.atomic.i32(0);intrinsic.atomic.store(&value,1,Ordering.AcqRel);return 0;}",
+        "fn main()->i32{const value=intrinsic.atomic.i32(0);_=intrinsic.atomic.compare_exchange(&value,0,1,Ordering.SeqCst,Ordering.Release);return 0;}",
+        "fn main()->i32{const value=intrinsic.atomic.i32(0);_=intrinsic.atomic.compare_exchange(&value,0,1,Ordering.SeqCst,Ordering.AcqRel);return 0;}",
     ] {
         let output = Workspace::new("zeo-interior").program_command(source, false);
         assert!(!output.status.success(), "accepted {source}");
@@ -61,7 +61,7 @@ fn rejects_missing_target_capabilities_without_lock_fallback() {
     );
     common::write_source(
         &input,
-        "fn main()->i32{const value=std.cell.i32(42);return std.cell.get(&value);}",
+        "fn main()->i32{const value=intrinsic.cell.i32(42);return intrinsic.cell.get(&value);}",
     )
     .unwrap();
     let output = common::zeo_bin()
@@ -86,15 +86,15 @@ fn atomic_borrows_remain_portable_across_suspension() {
     Workspace::new("zeo-interior").run_program(
         r"
         portable async fn work(counter:&AtomicI32)->i32{
-            await std.task.suspend();
-            std.atomic.wrapping_fetch_add(counter,2);
-            return std.atomic.load(counter);
+            await intrinsic.task.suspend();
+            intrinsic.atomic.wrapping_fetch_add(counter,2);
+            return intrinsic.atomic.load(counter);
         }
         fn main()->i32{
-            const counter=std.atomic.i32(40);const future=work(&counter);
-            std.thread.require_send(&future);
-            var slot=std.task.storage(work);const running=std.task.start(&mut slot,move future);
-            return std.task.run(move running);
+            const counter=intrinsic.atomic.i32(40);const future=work(&counter);
+            intrinsic.thread.require_send(&future);
+            var slot=intrinsic.task.storage(work);const running=intrinsic.task.start(&mut slot,move future);
+            return intrinsic.task.run(move running);
         }
     ",
     );
@@ -111,35 +111,35 @@ fn atomic_widths_cas_and_orderings() {
         }
         fn main() -> i32 {
             const c = Counters {
-                u: std.atomic.usize(10),
-                s64: std.atomic.i64(-5),
-                u64v: std.atomic.u64(100),
+                u: intrinsic.atomic.usize(10),
+                s64: intrinsic.atomic.i64(-5),
+                u64v: intrinsic.atomic.u64(100),
             };
-            std.thread.require_send(&c);
-            std.thread.require_sync(&c);
+            intrinsic.thread.require_send(&c);
+            intrinsic.thread.require_sync(&c);
 
-            const old_u = std.atomic.wrapping_fetch_add(&c.u, 5, Ordering.AcqRel);
-            if old_u != 10 || std.atomic.load(&c.u, Ordering.Acquire) != 15 { return 1; }
-            std.atomic.store(&c.u, 20, Ordering.Release);
-            if std.atomic.load(&c.u, Ordering.Relaxed) != 20 { return 2; }
+            const old_u = intrinsic.atomic.wrapping_fetch_add(&c.u, 5, Ordering.AcqRel);
+            if old_u != 10 || intrinsic.atomic.load(&c.u, Ordering.Acquire) != 15 { return 1; }
+            intrinsic.atomic.store(&c.u, 20, Ordering.Release);
+            if intrinsic.atomic.load(&c.u, Ordering.Relaxed) != 20 { return 2; }
 
-            match std.atomic.compare_exchange(&c.s64, -5, 12, Ordering.AcqRel, Ordering.Acquire) {
+            match intrinsic.atomic.compare_exchange(&c.s64, -5, 12, Ordering.AcqRel, Ordering.Acquire) {
                 Result.Ok(prev) => { if prev != -5 { return 3; } }
                 Result.Err(_) => { return 4; }
             }
-            match std.atomic.compare_exchange(&c.s64, -5, 99) {
+            match intrinsic.atomic.compare_exchange(&c.s64, -5, 99) {
                 Result.Ok(_) => { return 5; }
                 Result.Err(actual) => { if actual != 12 { return 6; } }
             }
 
             var attempts: i32 = 0;
             while attempts < 16 {
-                match std.atomic.compare_exchange_weak(&c.u64v, 100, 142, Ordering.SeqCst, Ordering.Relaxed) {
+                match intrinsic.atomic.compare_exchange_weak(&c.u64v, 100, 142, Ordering.SeqCst, Ordering.Relaxed) {
                     Result.Ok(prev) => { if prev != 100 { return 7; } break; }
                     Result.Err(actual) => { if actual != 100 { return 8; } attempts = attempts + 1; }
                 }
             }
-            if std.atomic.load(&c.u64v) != 142 { return 9; }
+            if intrinsic.atomic.load(&c.u64v) != 142 { return 9; }
             return 42;
         }
     ",
@@ -159,33 +159,33 @@ fn single_threaded_elides_atomics_to_plain_c_and_runs() {
         }
         fn main() -> i32 {
             const c = Counters {
-                i32v: std.atomic.i32(10),
-                u: std.atomic.usize(10),
-                s64: std.atomic.i64(-5),
-                u64v: std.atomic.u64(100),
+                i32v: intrinsic.atomic.i32(10),
+                u: intrinsic.atomic.usize(10),
+                s64: intrinsic.atomic.i64(-5),
+                u64v: intrinsic.atomic.u64(100),
             };
-            if std.atomic.wrapping_fetch_add(&c.i32v, 5, Ordering.SeqCst) != 10 { return 1; }
-            std.atomic.store(&c.i32v, 20, Ordering.Release);
-            if std.atomic.load(&c.i32v, Ordering.Acquire) != 20 { return 2; }
+            if intrinsic.atomic.wrapping_fetch_add(&c.i32v, 5, Ordering.SeqCst) != 10 { return 1; }
+            intrinsic.atomic.store(&c.i32v, 20, Ordering.Release);
+            if intrinsic.atomic.load(&c.i32v, Ordering.Acquire) != 20 { return 2; }
 
-            if std.atomic.wrapping_fetch_add(&c.u, 5, Ordering.AcqRel) != 10 { return 3; }
-            if std.atomic.load(&c.u, Ordering.Relaxed) != 15 { return 4; }
-            std.atomic.store(&c.u, 25, Ordering.SeqCst);
+            if intrinsic.atomic.wrapping_fetch_add(&c.u, 5, Ordering.AcqRel) != 10 { return 3; }
+            if intrinsic.atomic.load(&c.u, Ordering.Relaxed) != 15 { return 4; }
+            intrinsic.atomic.store(&c.u, 25, Ordering.SeqCst);
 
-            match std.atomic.compare_exchange(&c.s64, -5, 12, Ordering.AcqRel, Ordering.Acquire) {
+            match intrinsic.atomic.compare_exchange(&c.s64, -5, 12, Ordering.AcqRel, Ordering.Acquire) {
                 Result.Ok(prev) => { if prev != -5 { return 5; } }
                 Result.Err(_) => { return 6; }
             }
-            match std.atomic.compare_exchange(&c.s64, -5, 99) {
+            match intrinsic.atomic.compare_exchange(&c.s64, -5, 99) {
                 Result.Ok(_) => { return 7; }
                 Result.Err(actual) => { if actual != 12 { return 8; } }
             }
 
-            match std.atomic.compare_exchange_weak(&c.u64v, 100, 142, Ordering.SeqCst, Ordering.Relaxed) {
+            match intrinsic.atomic.compare_exchange_weak(&c.u64v, 100, 142, Ordering.SeqCst, Ordering.Relaxed) {
                 Result.Ok(prev) => { if prev != 100 { return 9; } }
                 Result.Err(_) => { return 10; }
             }
-            if std.atomic.load(&c.u64v) != 142 { return 11; }
+            if intrinsic.atomic.load(&c.u64v) != 142 { return 11; }
             return 42;
         }
     ";
@@ -248,7 +248,7 @@ fn single_threaded_elides_atomics_to_plain_c_and_runs() {
     .unwrap();
     std::fs::write(
         pkg_dir.join("src/main/main.zeo"),
-        format!("use std;\n{source}"),
+        format!("use intrinsic;\n{source}"),
     )
     .unwrap();
     let check = common::zeo_bin()

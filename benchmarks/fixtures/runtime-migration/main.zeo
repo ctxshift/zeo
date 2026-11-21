@@ -1,13 +1,13 @@
-use std;
+use intrinsic;
 fn main() -> i32 {
     var store: [u8; 64] = [0; 64];
-    var alloc = std.mem.fixed(&mut store);
-    defer std.mem.end(move alloc);
-    var buf = std.mem.allocate_or_panic(&mut alloc, 2, 0);
-    defer std.mem.release(move buf);
+    var alloc = intrinsic.mem.fixed(&mut store);
+    defer intrinsic.mem.end(move alloc);
+    var buf = intrinsic.mem.allocate_or_panic(&mut alloc, 2, 0);
+    defer intrinsic.mem.release(move buf);
     const bytes: [u8; 2] = [52, 50];
-    match std.text.validate(&bytes) {
-        Result.Ok(text) => match std.text.parse_i64(text) {
+    match intrinsic.text.validate(&bytes) {
+        Result.Ok(text) => match intrinsic.text.parse_i64(text) {
             Option.Some(n) => { if n == 42 { return 42; } }
             Option.None => {}
         },

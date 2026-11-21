@@ -108,7 +108,7 @@ mod tests {
         let settings = crate::comptime::config::Settings::default();
         let baseline = UTF8.emit(&settings, true).unwrap();
         let changed = Helper {
-            source: "use std; pub fn valid(input: Slice) -> bool { return false; }",
+            source: "use intrinsic; pub fn valid(input: Slice) -> bool { return false; }",
             ..UTF8
         };
         assert_ne!(baseline, changed.emit(&settings, true).unwrap());

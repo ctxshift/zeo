@@ -156,12 +156,76 @@ fn resolves_explicit_self_package_namespace() {
 }
 
 #[test]
-fn source_files_can_import_qualified_std_intrinsics() {
+fn source_files_can_import_aliased_compiler_intrinsics() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
-        "use std; fn main() -> i32 { const data = b\"X\"; if std.mem.len(data) == 1 { return 42; } return 0; }",
+        "use intrinsic as primitives; fn main() -> i32 { const data = b\"X\"; if primitives.mem.len(data) == 1 { return 42; } return 0; }",
     );
     let build = workspace.build_program(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run_exe().code(), Some(42));
+}
+
+#[test]
+fn missing_std_explains_the_hosted_and_portable_dependencies() {
+    let workspace = Workspace::new("zeo-missing-std");
+    let input = workspace.source("use std as library; fn main() -> i32 { return 0; }");
+    let manifest = workspace.write_file(
+        "package.toml",
+        "manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n",
+    );
+    workspace.write_file(
+        "src/app/main.zeo",
+        "use std.num; fn main() -> i32 { return 0; }",
+    );
+    for source in [input, manifest] {
+        let check = common::zeo_bin().arg("check").arg(source).output().unwrap();
+        let diagnostic = String::from_utf8_lossy(&check.stderr);
+        assert!(!check.status.success());
+        assert!(
+            diagnostic.contains("zeo-std")
+                && diagnostic.contains("zeo-core")
+                && diagnostic.contains("E0204"),
+            "{diagnostic}"
+        );
+    }
+    let input = workspace.source("use intrinsic.unknown; fn main() -> i32 { return 0; }");
+    let check = common::zeo_bin().arg("check").arg(input).output().unwrap();
+    assert!(!check.status.success());
+    assert!(String::from_utf8_lossy(&check.stderr).contains("unknown compiler intrinsic family"));
+}
+
+#[test]
+fn resolves_library_api_and_intrinsics_through_a_std_dependency_alias() {
+    let workspace = Workspace::new("zeo-explicit-std");
+    let manifest = workspace.write_file(
+        "app/package.toml",
+        "manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n[dependencies]\nstd = {path = '../stdlib'}\n",
+    );
+    workspace.write_file(
+        "stdlib/package.toml",
+        "manifest-version = 1\n[package]\nname = 'zeo-std'\nversion = '0.1.0'\nsource-root = 'src'\nnamespace = 'std'\n",
+    );
+    workspace.write_file(
+        "stdlib/src/testing/testing.zeo",
+        "pub fn answer() -> i32 { return 41; }",
+    );
+    workspace.write_file("app/src/app/main.zeo", "use std as lib; fn main() -> i32 { return lib.num.wrapping_add(lib.testing.answer(), 1); }");
+    let lock = common::zeo_bin()
+        .arg("lock")
+        .arg(&manifest)
+        .output()
+        .unwrap();
+    assert!(
+        lock.status.success(),
+        "{}",
+        String::from_utf8_lossy(&lock.stderr)
+    );
+    let build = workspace.build_program(&manifest);
     assert!(
         build.status.success(),
         "{}",
@@ -174,7 +238,7 @@ fn source_files_can_import_qualified_std_intrinsics() {
 fn qualified_intrinsics_ignore_local_namespace_names() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(
-        "use std; fn main() -> i32 { const text = \"abc\"; const view = std.text.bytes(text); if std.mem.len(view) == 3 { return 42; } return 1; }",
+        "use intrinsic; fn main() -> i32 { const text = \"abc\"; const view = intrinsic.text.bytes(text); if intrinsic.mem.len(view) == 3 { return 42; } return 1; }",
     );
     let build = workspace.build_program(&source);
     assert!(
@@ -204,7 +268,7 @@ fn intrinsic_namespaces_require_an_explicit_import() {
 
     std::fs::write(
         &source,
-        "use std; fn main() -> i32 { const rounded = std.num.round(i32, 2.5, num.nearest_even); return 0; }",
+        "use intrinsic; fn main() -> i32 { const rounded = intrinsic.num.round(i32, 2.5, num.nearest_even); return 0; }",
     )
     .unwrap();
     let build = workspace.build_program(&source);
@@ -216,7 +280,7 @@ fn intrinsic_namespaces_require_an_explicit_import() {
     );
 
     let source = workspace.source(
-        "use std.mem as memory; fn main() -> i32 { const data = b\"X\"; if memory.len(data) == 1 { return 42; } return 0; }",
+        "use intrinsic.mem as memory; fn main() -> i32 { const data = b\"X\"; if memory.len(data) == 1 { return 42; } return 0; }",
     );
     let build = workspace.build_program(&source);
     assert!(

@@ -8,8 +8,8 @@ fn fmt_integers_and_hex() {
     let ws = Workspace::new("zeo-fmt-ints");
     let source = r#"
         fn eq_bytes(buf: Slice, len: usize, expected: Text) -> bool {
-            const exp = std.text.bytes(expected);
-            if len != std.mem.len(exp) {
+            const exp = intrinsic.text.bytes(expected);
+            if len != intrinsic.mem.len(exp) {
                 return false;
             }
             var i: usize = 0;
@@ -24,59 +24,59 @@ fn fmt_integers_and_hex() {
 
         fn main() -> i32 {
             var storage: [u8; 64] = [0; 64];
-            var alloc = std.mem.fixed(&mut storage);
-            defer std.mem.end(move alloc);
-            var buf = std.mem.allocate_or_panic(&mut alloc, 64, 0);
-            defer std.mem.release(move buf);
+            var alloc = intrinsic.mem.fixed(&mut storage);
+            defer intrinsic.mem.end(move alloc);
+            var buf = intrinsic.mem.allocate_or_panic(&mut alloc, 64, 0);
+            defer intrinsic.mem.release(move buf);
 
-            match std.fmt.format_i64(0, std.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(std.mem.slice(&buf), n, "0") { return 1; } }
+            match intrinsic.fmt.format_i64(0, intrinsic.mem.slice_mut(&mut buf)) {
+                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "0") { return 1; } }
                 Option.None => { return 2; }
             }
-            match std.fmt.format_i64(-42, std.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(std.mem.slice(&buf), n, "-42") { return 3; } }
+            match intrinsic.fmt.format_i64(-42, intrinsic.mem.slice_mut(&mut buf)) {
+                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "-42") { return 3; } }
                 Option.None => { return 4; }
             }
             const min_i64: i64 = -9223372036854775807 - 1;
-            match std.fmt.format_i64(min_i64, std.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(std.mem.slice(&buf), n, "-9223372036854775808") { return 5; } }
+            match intrinsic.fmt.format_i64(min_i64, intrinsic.mem.slice_mut(&mut buf)) {
+                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "-9223372036854775808") { return 5; } }
                 Option.None => { return 6; }
             }
             const max_i64: i64 = 9223372036854775807;
-            match std.fmt.format_i64(max_i64, std.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(std.mem.slice(&buf), n, "9223372036854775807") { return 7; } }
+            match intrinsic.fmt.format_i64(max_i64, intrinsic.mem.slice_mut(&mut buf)) {
+                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "9223372036854775807") { return 7; } }
                 Option.None => { return 8; }
             }
 
-            match std.fmt.format_u64(0, std.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(std.mem.slice(&buf), n, "0") { return 9; } }
+            match intrinsic.fmt.format_u64(0, intrinsic.mem.slice_mut(&mut buf)) {
+                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "0") { return 9; } }
                 Option.None => { return 10; }
             }
             const max_u64: u64 = 18446744073709551615;
-            match std.fmt.format_u64(max_u64, std.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(std.mem.slice(&buf), n, "18446744073709551615") { return 11; } }
+            match intrinsic.fmt.format_u64(max_u64, intrinsic.mem.slice_mut(&mut buf)) {
+                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "18446744073709551615") { return 11; } }
                 Option.None => { return 12; }
             }
 
-            match std.fmt.format_usize(12345, std.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(std.mem.slice(&buf), n, "12345") { return 13; } }
+            match intrinsic.fmt.format_usize(12345, intrinsic.mem.slice_mut(&mut buf)) {
+                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "12345") { return 13; } }
                 Option.None => { return 14; }
             }
 
-            match std.fmt.format_hex_u64(0, std.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(std.mem.slice(&buf), n, "0") { return 15; } }
+            match intrinsic.fmt.format_hex_u64(0, intrinsic.mem.slice_mut(&mut buf)) {
+                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "0") { return 15; } }
                 Option.None => { return 16; }
             }
-            match std.fmt.format_hex_u64(255, std.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(std.mem.slice(&buf), n, "ff") { return 17; } }
+            match intrinsic.fmt.format_hex_u64(255, intrinsic.mem.slice_mut(&mut buf)) {
+                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "ff") { return 17; } }
                 Option.None => { return 18; }
             }
-            match std.fmt.format_hex_u64(0xdeadbeef, std.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(std.mem.slice(&buf), n, "deadbeef") { return 19; } }
+            match intrinsic.fmt.format_hex_u64(0xdeadbeef, intrinsic.mem.slice_mut(&mut buf)) {
+                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "deadbeef") { return 19; } }
                 Option.None => { return 20; }
             }
-            match std.fmt.format_hex_u64(max_u64, std.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(std.mem.slice(&buf), n, "ffffffffffffffff") { return 21; } }
+            match intrinsic.fmt.format_hex_u64(max_u64, intrinsic.mem.slice_mut(&mut buf)) {
+                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "ffffffffffffffff") { return 21; } }
                 Option.None => { return 22; }
             }
 
@@ -98,8 +98,8 @@ fn fmt_f64_values_and_edge_cases() {
     let ws = Workspace::new("zeo-fmt-f64");
     let source = r#"
         fn eq_bytes(buf: Slice, len: usize, expected: Text) -> bool {
-            const exp = std.text.bytes(expected);
-            if len != std.mem.len(exp) {
+            const exp = intrinsic.text.bytes(expected);
+            if len != intrinsic.mem.len(exp) {
                 return false;
             }
             var i: usize = 0;
@@ -114,37 +114,37 @@ fn fmt_f64_values_and_edge_cases() {
 
         fn main() -> i32 {
             var storage: [u8; 64] = [0; 64];
-            var alloc = std.mem.fixed(&mut storage);
-            defer std.mem.end(move alloc);
-            var buf = std.mem.allocate_or_panic(&mut alloc, 64, 0);
-            defer std.mem.release(move buf);
+            var alloc = intrinsic.mem.fixed(&mut storage);
+            defer intrinsic.mem.end(move alloc);
+            var buf = intrinsic.mem.allocate_or_panic(&mut alloc, 64, 0);
+            defer intrinsic.mem.release(move buf);
 
-            match std.fmt.format_f64(0.0, 2, std.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(std.mem.slice(&buf), n, "0.00") { return 1; } }
+            match intrinsic.fmt.format_f64(0.0, 2, intrinsic.mem.slice_mut(&mut buf)) {
+                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "0.00") { return 1; } }
                 Option.None => { return 2; }
             }
-            match std.fmt.format_f64(-0.0, 2, std.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(std.mem.slice(&buf), n, "-0.00") { return 3; } }
+            match intrinsic.fmt.format_f64(-0.0, 2, intrinsic.mem.slice_mut(&mut buf)) {
+                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "-0.00") { return 3; } }
                 Option.None => { return 4; }
             }
-            match std.fmt.format_f64(3.14159, 2, std.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(std.mem.slice(&buf), n, "3.14") { return 5; } }
+            match intrinsic.fmt.format_f64(3.14159, 2, intrinsic.mem.slice_mut(&mut buf)) {
+                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "3.14") { return 5; } }
                 Option.None => { return 6; }
             }
-            match std.fmt.format_f64(-12.345, 2, std.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(std.mem.slice(&buf), n, "-12.35") { return 7; } }
+            match intrinsic.fmt.format_f64(-12.345, 2, intrinsic.mem.slice_mut(&mut buf)) {
+                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "-12.35") { return 7; } }
                 Option.None => { return 8; }
             }
-            match std.fmt.format_f64(1.999, 2, std.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(std.mem.slice(&buf), n, "2.00") { return 9; } }
+            match intrinsic.fmt.format_f64(1.999, 2, intrinsic.mem.slice_mut(&mut buf)) {
+                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "2.00") { return 9; } }
                 Option.None => { return 10; }
             }
-            match std.fmt.format_f64(0.05, 2, std.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(std.mem.slice(&buf), n, "0.05") { return 11; } }
+            match intrinsic.fmt.format_f64(0.05, 2, intrinsic.mem.slice_mut(&mut buf)) {
+                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "0.05") { return 11; } }
                 Option.None => { return 12; }
             }
-            match std.fmt.format_f64(42.7, 0, std.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(std.mem.slice(&buf), n, "43") { return 13; } }
+            match intrinsic.fmt.format_f64(42.7, 0, intrinsic.mem.slice_mut(&mut buf)) {
+                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "43") { return 13; } }
                 Option.None => { return 14; }
             }
 
@@ -153,16 +153,16 @@ fn fmt_f64_values_and_edge_cases() {
             const inf_val: f64 = 1.0 / zero;
             const neg_inf_val: f64 = -1.0 / zero;
 
-            match std.fmt.format_f64(nan_val, 2, std.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(std.mem.slice(&buf), n, "NaN") { return 15; } }
+            match intrinsic.fmt.format_f64(nan_val, 2, intrinsic.mem.slice_mut(&mut buf)) {
+                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "NaN") { return 15; } }
                 Option.None => { return 16; }
             }
-            match std.fmt.format_f64(inf_val, 2, std.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(std.mem.slice(&buf), n, "Inf") { return 17; } }
+            match intrinsic.fmt.format_f64(inf_val, 2, intrinsic.mem.slice_mut(&mut buf)) {
+                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "Inf") { return 17; } }
                 Option.None => { return 18; }
             }
-            match std.fmt.format_f64(neg_inf_val, 2, std.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(std.mem.slice(&buf), n, "-Inf") { return 19; } }
+            match intrinsic.fmt.format_f64(neg_inf_val, 2, intrinsic.mem.slice_mut(&mut buf)) {
+                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "-Inf") { return 19; } }
                 Option.None => { return 20; }
             }
 
@@ -184,8 +184,8 @@ fn fmt_bool_and_write_text() {
     let ws = Workspace::new("zeo-fmt-bool-text");
     let source = r#"
         fn eq_bytes(buf: Slice, len: usize, expected: Text) -> bool {
-            const exp = std.text.bytes(expected);
-            if len != std.mem.len(exp) {
+            const exp = intrinsic.text.bytes(expected);
+            if len != intrinsic.mem.len(exp) {
                 return false;
             }
             var i: usize = 0;
@@ -200,37 +200,37 @@ fn fmt_bool_and_write_text() {
 
         fn main() -> i32 {
             var storage: [u8; 64] = [0; 64];
-            var alloc = std.mem.fixed(&mut storage);
-            defer std.mem.end(move alloc);
-            var buf = std.mem.allocate_or_panic(&mut alloc, 64, 0);
-            defer std.mem.release(move buf);
+            var alloc = intrinsic.mem.fixed(&mut storage);
+            defer intrinsic.mem.end(move alloc);
+            var buf = intrinsic.mem.allocate_or_panic(&mut alloc, 64, 0);
+            defer intrinsic.mem.release(move buf);
 
-            match std.fmt.format_bool(true, std.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(std.mem.slice(&buf), n, "true") { return 1; } }
+            match intrinsic.fmt.format_bool(true, intrinsic.mem.slice_mut(&mut buf)) {
+                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "true") { return 1; } }
                 Option.None => { return 2; }
             }
-            match std.fmt.format_bool(false, std.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(std.mem.slice(&buf), n, "false") { return 3; } }
+            match intrinsic.fmt.format_bool(false, intrinsic.mem.slice_mut(&mut buf)) {
+                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "false") { return 3; } }
                 Option.None => { return 4; }
             }
 
             var off: usize = 0;
-            match std.fmt.write_text(std.mem.slice_mut(&mut buf), off, "hello") {
+            match intrinsic.fmt.write_text(intrinsic.mem.slice_mut(&mut buf), off, "hello") {
                 Option.Some(next) => { off = next; }
                 Option.None => { return 5; }
             }
             if off != 5 { return 6; }
-            match std.fmt.write_text(std.mem.slice_mut(&mut buf), off, ", world") {
+            match intrinsic.fmt.write_text(intrinsic.mem.slice_mut(&mut buf), off, ", world") {
                 Option.Some(next) => { off = next; }
                 Option.None => { return 7; }
             }
             if off != 12 { return 8; }
-            match std.fmt.write_text(std.mem.slice_mut(&mut buf), off, "") {
+            match intrinsic.fmt.write_text(intrinsic.mem.slice_mut(&mut buf), off, "") {
                 Option.Some(next) => { off = next; }
                 Option.None => { return 9; }
             }
             if off != 12 { return 10; }
-            if !eq_bytes(std.mem.slice(&buf), off, "hello, world") { return 11; }
+            if !eq_bytes(intrinsic.mem.slice(&buf), off, "hello, world") { return 11; }
 
             return 0;
         }
@@ -251,68 +251,68 @@ fn fmt_buffer_too_small_returns_none() {
     let source = r#"
         fn main() -> i32 {
             var storage: [u8; 3] = [0; 3];
-            var alloc = std.mem.fixed(&mut storage);
-            defer std.mem.end(move alloc);
-            var buf = std.mem.allocate_or_panic(&mut alloc, 3, 0);
-            defer std.mem.release(move buf);
+            var alloc = intrinsic.mem.fixed(&mut storage);
+            defer intrinsic.mem.end(move alloc);
+            var buf = intrinsic.mem.allocate_or_panic(&mut alloc, 3, 0);
+            defer intrinsic.mem.release(move buf);
 
-            match std.fmt.format_i64(-100, std.mem.slice_mut(&mut buf)) {
+            match intrinsic.fmt.format_i64(-100, intrinsic.mem.slice_mut(&mut buf)) {
                 Option.Some(_) => { return 1; }
                 Option.None => {}
             }
-            match std.fmt.format_u64(1000, std.mem.slice_mut(&mut buf)) {
+            match intrinsic.fmt.format_u64(1000, intrinsic.mem.slice_mut(&mut buf)) {
                 Option.Some(_) => { return 2; }
                 Option.None => {}
             }
-            match std.fmt.format_usize(1000, std.mem.slice_mut(&mut buf)) {
+            match intrinsic.fmt.format_usize(1000, intrinsic.mem.slice_mut(&mut buf)) {
                 Option.Some(_) => { return 3; }
                 Option.None => {}
             }
-            match std.fmt.format_hex_u64(0x1000, std.mem.slice_mut(&mut buf)) {
+            match intrinsic.fmt.format_hex_u64(0x1000, intrinsic.mem.slice_mut(&mut buf)) {
                 Option.Some(_) => { return 4; }
                 Option.None => {}
             }
-            match std.fmt.format_f64(1.25, 2, std.mem.slice_mut(&mut buf)) {
+            match intrinsic.fmt.format_f64(1.25, 2, intrinsic.mem.slice_mut(&mut buf)) {
                 Option.Some(_) => { return 5; }
                 Option.None => {}
             }
             const zero: f64 = 0.0;
-            match std.fmt.format_f64(-1.0 / zero, 2, std.mem.slice_mut(&mut buf)) {
+            match intrinsic.fmt.format_f64(-1.0 / zero, 2, intrinsic.mem.slice_mut(&mut buf)) {
                 Option.Some(_) => { return 6; }
                 Option.None => {}
             }
-            match std.fmt.format_bool(true, std.mem.slice_mut(&mut buf)) {
+            match intrinsic.fmt.format_bool(true, intrinsic.mem.slice_mut(&mut buf)) {
                 Option.Some(_) => { return 7; }
                 Option.None => {}
             }
-            match std.fmt.format_bool(false, std.mem.slice_mut(&mut buf)) {
+            match intrinsic.fmt.format_bool(false, intrinsic.mem.slice_mut(&mut buf)) {
                 Option.Some(_) => { return 8; }
                 Option.None => {}
             }
-            match std.fmt.write_text(std.mem.slice_mut(&mut buf), 0, "abcd") {
+            match intrinsic.fmt.write_text(intrinsic.mem.slice_mut(&mut buf), 0, "abcd") {
                 Option.Some(_) => { return 9; }
                 Option.None => {}
             }
-            match std.fmt.write_text(std.mem.slice_mut(&mut buf), 2, "ab") {
+            match intrinsic.fmt.write_text(intrinsic.mem.slice_mut(&mut buf), 2, "ab") {
                 Option.Some(_) => { return 10; }
                 Option.None => {}
             }
-            match std.fmt.write_text(std.mem.slice_mut(&mut buf), 4, "") {
+            match intrinsic.fmt.write_text(intrinsic.mem.slice_mut(&mut buf), 4, "") {
                 Option.Some(_) => { return 11; }
                 Option.None => {}
             }
 
             var storage2: [u8; 2] = [0; 2];
-            var alloc2 = std.mem.fixed(&mut storage2);
-            defer std.mem.end(move alloc2);
-            var buf2 = std.mem.allocate_or_panic(&mut alloc2, 2, 0);
-            defer std.mem.release(move buf2);
+            var alloc2 = intrinsic.mem.fixed(&mut storage2);
+            defer intrinsic.mem.end(move alloc2);
+            var buf2 = intrinsic.mem.allocate_or_panic(&mut alloc2, 2, 0);
+            defer intrinsic.mem.release(move buf2);
 
-            match std.fmt.format_f64(zero / zero, 2, std.mem.slice_mut(&mut buf2)) {
+            match intrinsic.fmt.format_f64(zero / zero, 2, intrinsic.mem.slice_mut(&mut buf2)) {
                 Option.Some(_) => { return 12; }
                 Option.None => {}
             }
-            match std.fmt.format_f64(1.0 / zero, 2, std.mem.slice_mut(&mut buf2)) {
+            match intrinsic.fmt.format_f64(1.0 / zero, 2, intrinsic.mem.slice_mut(&mut buf2)) {
                 Option.Some(_) => { return 13; }
                 Option.None => {}
             }
@@ -337,40 +337,40 @@ fn fmt_freestanding_wasm_emit_c_and_build() {
     std::fs::write(
         &source,
         r#"
-        use std;
+        use intrinsic;
         export C fn format_summary(val: i64, ratio: f64, ok: bool) -> usize {
             var storage: [u8; 128] = [0; 128];
-            var alloc = std.mem.fixed(&mut storage);
-            defer std.mem.end(move alloc);
-            var buf = std.mem.allocate_or_panic(&mut alloc, 128, 0);
-            defer std.mem.release(move buf);
+            var alloc = intrinsic.mem.fixed(&mut storage);
+            defer intrinsic.mem.end(move alloc);
+            var buf = intrinsic.mem.allocate_or_panic(&mut alloc, 128, 0);
+            defer intrinsic.mem.release(move buf);
 
             var total: usize = 0;
-            match std.fmt.write_text(std.mem.slice_mut(&mut buf), 0, "val=") {
+            match intrinsic.fmt.write_text(intrinsic.mem.slice_mut(&mut buf), 0, "val=") {
                 Option.Some(n) => { total = n; }
                 Option.None => { return 0; }
             }
-            match std.fmt.format_i64(val, std.mem.subslice_mut(std.mem.slice_mut(&mut buf), total, 128 - total)) {
+            match intrinsic.fmt.format_i64(val, intrinsic.mem.subslice_mut(intrinsic.mem.slice_mut(&mut buf), total, 128 - total)) {
                 Option.Some(n) => { total = total + n; }
                 Option.None => { return 0; }
             }
-            match std.fmt.format_u64(42, std.mem.subslice_mut(std.mem.slice_mut(&mut buf), total, 128 - total)) {
+            match intrinsic.fmt.format_u64(42, intrinsic.mem.subslice_mut(intrinsic.mem.slice_mut(&mut buf), total, 128 - total)) {
                 Option.Some(n) => { total = total + n; }
                 Option.None => { return 0; }
             }
-            match std.fmt.format_usize(total, std.mem.subslice_mut(std.mem.slice_mut(&mut buf), total, 128 - total)) {
+            match intrinsic.fmt.format_usize(total, intrinsic.mem.subslice_mut(intrinsic.mem.slice_mut(&mut buf), total, 128 - total)) {
                 Option.Some(n) => { total = total + n; }
                 Option.None => { return 0; }
             }
-            match std.fmt.format_hex_u64(0xbeef, std.mem.subslice_mut(std.mem.slice_mut(&mut buf), total, 128 - total)) {
+            match intrinsic.fmt.format_hex_u64(0xbeef, intrinsic.mem.subslice_mut(intrinsic.mem.slice_mut(&mut buf), total, 128 - total)) {
                 Option.Some(n) => { total = total + n; }
                 Option.None => { return 0; }
             }
-            match std.fmt.format_f64(ratio, 2, std.mem.subslice_mut(std.mem.slice_mut(&mut buf), total, 128 - total)) {
+            match intrinsic.fmt.format_f64(ratio, 2, intrinsic.mem.subslice_mut(intrinsic.mem.slice_mut(&mut buf), total, 128 - total)) {
                 Option.Some(n) => { total = total + n; }
                 Option.None => { return 0; }
             }
-            match std.fmt.format_bool(ok, std.mem.subslice_mut(std.mem.slice_mut(&mut buf), total, 128 - total)) {
+            match intrinsic.fmt.format_bool(ok, intrinsic.mem.subslice_mut(intrinsic.mem.slice_mut(&mut buf), total, 128 - total)) {
                 Option.Some(n) => { total = total + n; }
                 Option.None => { return 0; }
             }
@@ -439,37 +439,37 @@ fn fmt_parse_i64_slice() {
     let ws = Workspace::new("zeo-fmt-parse-i64-slice");
     let source = r#"
         fn main() -> i32 {
-            match std.fmt.parse_i64_slice(b"0") {
+            match intrinsic.fmt.parse_i64_slice(b"0") {
                 Option.Some(v) => { if v != 0 { return 1; } }
                 Option.None => { return 2; }
             }
-            match std.fmt.parse_i64_slice(b"-123456") {
+            match intrinsic.fmt.parse_i64_slice(b"-123456") {
                 Option.Some(v) => { if v != -123456 { return 3; } }
                 Option.None => { return 4; }
             }
             const min_i64: i64 = -9223372036854775807 - 1;
-            match std.fmt.parse_i64_slice(b"-9223372036854775808") {
+            match intrinsic.fmt.parse_i64_slice(b"-9223372036854775808") {
                 Option.Some(v) => { if v != min_i64 { return 5; } }
                 Option.None => { return 6; }
             }
             const max_i64: i64 = 9223372036854775807;
-            match std.fmt.parse_i64_slice(b"9223372036854775807") {
+            match intrinsic.fmt.parse_i64_slice(b"9223372036854775807") {
                 Option.Some(v) => { if v != max_i64 { return 7; } }
                 Option.None => { return 8; }
             }
-            match std.fmt.parse_i64_slice(b"9223372036854775808") {
+            match intrinsic.fmt.parse_i64_slice(b"9223372036854775808") {
                 Option.Some(_) => { return 9; }
                 Option.None => {}
             }
-            match std.fmt.parse_i64_slice(b"") {
+            match intrinsic.fmt.parse_i64_slice(b"") {
                 Option.Some(_) => { return 10; }
                 Option.None => {}
             }
-            match std.fmt.parse_i64_slice(b"-") {
+            match intrinsic.fmt.parse_i64_slice(b"-") {
                 Option.Some(_) => { return 11; }
                 Option.None => {}
             }
-            match std.fmt.parse_i64_slice(b"42x") {
+            match intrinsic.fmt.parse_i64_slice(b"42x") {
                 Option.Some(_) => { return 12; }
                 Option.None => {}
             }

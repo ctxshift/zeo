@@ -339,11 +339,7 @@ pub(super) fn package_namespace_imports(
             if components.len() < 2 {
                 continue;
             }
-            if matches!(namespace.path.text.as_str(), "core" | "std")
-                && ((namespace.path.text == "core"
-                    && dependency.manifest.package.name == "zeo-core")
-                    || (namespace.path.text == "std"
-                        && dependency.manifest.package.name == "zeo-std"))
+            if crate::intrinsics::is_library(&dependency.manifest.package.name)
                 && crate::intrinsics::is_builtin_path(&format!(
                     "{}.{}",
                     components[0].text, components[1].text
