@@ -97,17 +97,17 @@ def zeo_node(node):
     uses = "".join(f"use {dependency};\n" for dependency in node["dependencies"])
     if node["dependencies"]:
         expression = (
-            f"num.wrapping_add({node['dependencies'][0]}.run(value), "
+            f"std.num.wrapping_add({node['dependencies'][0]}.run(value), "
             f"{node['dependencies'][1]}.run(value))"
         )
     else:
         expression = "value"
     body = (
         f"    const combined: u32 = {expression};\n"
-        f"    return num.wrapping_add(num.wrapping_mul(combined, {node['multiplier']}), "
+        f"    return std.num.wrapping_add(std.num.wrapping_mul(combined, {node['multiplier']}), "
         f"{node['addend']});\n"
     )
-    return f"{uses}pub fn run(value: u32) -> u32 {{\n{body}}}\n"
+    return f"use std;\n{uses}pub fn run(value: u32) -> u32 {{\n{body}}}\n"
 
 
 def rust_node(node):
@@ -197,11 +197,11 @@ def render_sources(graph, expected):
     root_dependencies = graph["root"]["dependencies"]
     zeo_uses = "".join(f"use {dependency};\n" for dependency in root_dependencies)
     zeo_sum = "\n".join(
-        f"    result = num.wrapping_add(result, {dependency}.run({SEED}));"
+        f"    result = std.num.wrapping_add(result, {dependency}.run({SEED}));"
         for dependency in root_dependencies
     )
     sources["zeo"][paths["zeo"]["app"]] = (
-        f"{zeo_uses}fn main() -> i32 {{\n    var result: u32 = 0;\n{zeo_sum}\n"
+        f"use std;\n{zeo_uses}fn main() -> i32 {{\n    var result: u32 = 0;\n{zeo_sum}\n"
         f"    if result == {expected} {{ return 42; }}\n    return 1;\n}}\n"
     )
     rust_uses = "".join(f"use {dependency};\n" for dependency in root_dependencies)
@@ -238,8 +238,8 @@ def edit_patches(graph, sources):
     go_path = paths["go"][EDIT_NODE]
     patches["zeo"]["private-body"] = [{
         "file": zeo_path,
-        "before": f"num.wrapping_add(num.wrapping_mul(combined, {node['multiplier']}), {node['addend']})",
-        "after": f"num.wrapping_add({node['addend']}, num.wrapping_mul(combined, {node['multiplier']}))",
+        "before": f"std.num.wrapping_add(std.num.wrapping_mul(combined, {node['multiplier']}), {node['addend']})",
+        "after": f"std.num.wrapping_add({node['addend']}, std.num.wrapping_mul(combined, {node['multiplier']}))",
     }]
     patches["rust"]["private-body"] = [{
         "file": rust_path,
@@ -253,7 +253,7 @@ def edit_patches(graph, sources):
     }]
     public_target = {
         "zeo": [("run(value: u32)", "run(value: u32, adjustment: u32)"),
-                (f"{node['addend']});", f"num.wrapping_add({node['addend']}, adjustment));")],
+                (f"{node['addend']});", f"std.num.wrapping_add({node['addend']}, adjustment));")],
         "rust": [("run(value: u32)", "run(value: u32, adjustment: u32)"),
                  (f"wrapping_add({node['addend']})", f"wrapping_add({node['addend']}).wrapping_add(adjustment)")],
         "go": [("Run(value uint32)", "Run(value uint32, adjustment uint32)"),
