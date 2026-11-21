@@ -40,6 +40,7 @@ pub(super) struct Features {
     pub(super) text: bool,
     pub(super) utf8: bool,
     pub(super) ascii: bool,
+    pub(super) search: bool,
     pub(super) bitops: bool,
     pub(super) decimal: bool,
     pub(super) fmt: bool,
@@ -409,6 +410,8 @@ pub fn emit(
             };
             emitter.output.push_str(helper);
         }
+        if features.utf8 || features.ascii || features.search { emitter.output.push_str(include_str!("../runtime/byte_vectors.h")); }
+        if features.search { emitter.output.push_str(include_str!("../runtime/search.c")); }
         if features.utf8 || features.ascii { emitter.output.push_str(include_str!("../runtime/ascii.c")); }
         if features.exec { emitter.output.push_str(include_str!("../runtime/exec.c")); }
         if features.net { emitter.output.push_str(include_str!("../runtime/net.c")); }
@@ -787,6 +790,10 @@ fn collect_expression(
                 crate::memory::Operation::Text(
                     crate::text::Operation::ParseI64 | crate::text::Operation::ParseU64
                 )
+            );
+            features.search |= matches!(
+                op,
+                crate::memory::Operation::FindBytes | crate::memory::Operation::IndexOf
             );
             features.ascii |= matches!(op, crate::memory::Operation::AsciiPrefixLen);
             features.utf8 |= matches!(

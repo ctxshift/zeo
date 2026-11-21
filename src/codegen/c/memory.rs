@@ -3,6 +3,14 @@ use super::{Emitter, Expression, Type, c_type};
 use crate::memory::Operation as Op;
 
 impl Emitter<'_> {
+    pub(super) fn search_result(&mut self, ty: Type, call: &str, miss: &str) -> String {
+        let offset = self.temporary_c("uintptr_t", call);
+        let result = self.temporary(ty, "{0}");
+        self.line(&format!(
+            "if ({offset} != {miss}) {{ {result}.tag = 1; {result}.payload.v1.f0 = {offset}; }}"
+        ));
+        result
+    }
     pub(super) fn memory(&mut self, op: Op, arguments: &[Expression], ty: Type) -> String {
         let mut values = Vec::new();
         for argument in arguments {
@@ -147,6 +155,27 @@ impl Emitter<'_> {
                 String::new()
             }
             Op::AsciiPrefixLen => self.temporary(ty, &format!("zeo_ascii_prefix_len({first})")),
+            Op::FindBytes => {
+                let keys = values[1..].join(", ");
+                let call = format!(
+                    "zeo_find_any({first}, (const uint8_t[]){{{keys}}}, {})",
+                    values.len() - 1
+                );
+                self.search_result(ty, &call, &format!("{first}.length"))
+            }
+            Op::IndexOf => self.search_result(
+                ty,
+                &format!("zeo_index_of({first}, {})", values[1]),
+                "UINTPTR_MAX",
+            ),
+            Op::Compare => self.temporary(
+                ty,
+                &format!("((int32_t)zeo_slices_cmp({first}, {}) - 1)", values[1]),
+            ),
+            Op::Fill => {
+                self.line(&format!("zeo_fill_range({first}, 0, {});", values[1]));
+                String::new()
+            }
             Op::SlicesEqual => {
                 self.temporary(ty, &format!("zeo_slices_equal({first}, {})", values[1]))
             }

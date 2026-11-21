@@ -178,3 +178,21 @@ No operation allocates from a heap or invokes implicit resource cleanup.
 Currently stored resource types cannot themselves contain checked lifetime
 dependencies or pending Results. Capability lifetime arguments, for example
 `RegionOwner<'a, File>`, follow the same signature-based rules as byte regions.
+
+## Searching and filling byte slices
+
+The following operations are available in `core.mem` and `std.mem` on native
+and freestanding targets. They use borrowed storage and allocate no memory.
+
+| Operation | Result |
+| --- | --- |
+| `find_byte(slice, byte)` | First matching byte offset as `Option<usize>` |
+| `find_any_byte2(slice, a, b)`, `find_any_byte3(slice, a, b, c)`, `find_any_byte4(slice, a, b, c, d)` | First offset matching any supplied byte |
+| `index_of(slice, needle)` | First matching subslice, or `None`. An empty needle returns `Some(0)` |
+| `cmp(left, right)` | Unsigned lexicographic comparison yielding `-1`, `0`, or `1` as `i32` |
+| `fill(destination, byte)` | Writes the byte throughout a `SliceMut` |
+| `ascii_prefix_len(slice)` | Number of consecutive bytes below 128 at the start |
+
+Long substring searches use the Two-Way algorithm with linear worst-case
+time and constant auxiliary space. All offsets count bytes from the beginning
+of the supplied slice.

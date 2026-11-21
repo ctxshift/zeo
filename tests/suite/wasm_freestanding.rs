@@ -746,7 +746,9 @@ fn freestanding_wasm32_and_wasm64_execute_raw_ptr_and_heap_in_node() {
     let source = directory.join("exec.zeo");
     std::fs::write(
         &source,
-        r"
+        concat!(
+            include_str!("../fixtures/byte_search.zeo"),
+            r"
         use std;
 
         export C fn ptr_bits() -> i32 {
@@ -779,7 +781,8 @@ fn freestanding_wasm32_and_wasm64_execute_raw_ptr_and_heap_in_node() {
             }
             return total;
         }
-        ",
+        "
+        ),
     )
     .unwrap();
 
@@ -825,6 +828,7 @@ async function runCase(wasmPath, is64) {
   const { memory, ptr_bits, sum_raw, heap_sum } = instance.exports;
   assert.equal(ptr_bits(), is64 ? 64 : 32);
 
+  assert.equal(instance.exports.probe_bytes(97), 42);
   const pageOffset = memory.buffer.byteLength;
   memory.grow(is64 ? 1n : 1);
   const view = new DataView(memory.buffer);

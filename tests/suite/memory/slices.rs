@@ -488,3 +488,12 @@ fn main() -> i32 {
     );
     assert_eq!(Command::new(&executable).status().unwrap().code(), Some(42));
 }
+
+#[test]
+fn portable_slice_search_and_fill() {
+    Workspace::new("zeo-search").run_program(concat!(
+        "use std;\n",
+        include_str!("../../fixtures/byte_search.zeo"),
+        "fn main() -> i32 { return probe_bytes(97); }"
+    ));
+}

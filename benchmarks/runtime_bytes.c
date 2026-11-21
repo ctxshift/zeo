@@ -7,6 +7,8 @@
 #include <time.h>
 #include "../src/codegen/runtime/memory.c"
 #include "../src/codegen/runtime/map.c"
+#include "../src/codegen/runtime/byte_vectors.h"
+#include "../src/codegen/runtime/search.c"
 
 static inline bool zeo_capacity_fits(uintptr_t cap, uintptr_t pos, uintptr_t len) {
     return pos <= cap && len <= cap - pos;
@@ -17,6 +19,8 @@ static bool (*volatile equal_bytes)(zeo_slice, zeo_slice) = zeo_slices_equal;
 static uint32_t (*volatile compare_bytes)(zeo_slice, zeo_slice) = zeo_slices_cmp;
 static uintptr_t (*volatile hash_key)(const uint8_t *, uintptr_t) = zeo_map_hash_bytes;
 static bool (*volatile equal_keys)(const uint8_t *, uintptr_t, const uint8_t *, uintptr_t) = zeo_map_bytes_eq;
+
+static uintptr_t (*volatile index_of)(zeo_slice, zeo_slice) = zeo_index_of;
 
 int main(void) {
     uint8_t a[16385], b[16385];
@@ -45,6 +49,19 @@ int main(void) {
         }
         printf("%zu bytes: %.2f ns per combined equality, ordering, hash and key equality\n", n,
             (double)(clock() - start) * 1e9 / CLOCKS_PER_SEC / rounds);
+    }
+    memset(a, 'a', sizeof(a));
+    uint8_t pattern[128];
+    memset(pattern, 'a', sizeof(pattern));
+    for (size_t length = 2; length <= sizeof(pattern); length *= 2) {
+        pattern[length - 1] = 'z';
+        clock_t start = clock();
+        for (int rep = 0; rep < 10000; ++rep) {
+            if (index_of((zeo_slice){a, sizeof(a)}, (zeo_slice){pattern, length}) != UINTPTR_MAX) return 5;
+        }
+        printf("%zu-byte needle, repeated first byte: %.2f ns per miss\n", length,
+            (double)(clock() - start) * 1e9 / CLOCKS_PER_SEC / 10000);
+        pattern[length - 1] = 'a';
     }
     return 0;
 }

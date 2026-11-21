@@ -1,13 +1,3 @@
-#if defined(__AVX2__)
-#include <immintrin.h>
-#elif defined(__SSE2__) || defined(_M_X64)
-#include <emmintrin.h>
-#elif defined(__aarch64__) && defined(__ARM_NEON)
-#include <arm_neon.h>
-#elif defined(__wasm_simd128__)
-#include <wasm_simd128.h>
-#endif
-
 static inline uintptr_t zeo_ascii_prefix_len(zeo_slice input) {
     uintptr_t i = 0;
 #if defined(__AVX2__)

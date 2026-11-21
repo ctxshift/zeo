@@ -1,0 +1,34 @@
+fn offset(hit: Option<usize>, expected: usize) -> bool {
+    match hit {
+        Option.Some(i) => { return i == expected; }
+        Option.None => { return false; }
+    }
+}
+
+export C fn probe_bytes(byte: u8) -> i32 {
+    const hay = b"0123456789012345678901234567890123456789abc";
+    if !offset(std.mem.find_byte(hay, byte), 40) { return 1; }
+    if !offset(std.mem.find_any_byte2(hay, byte, 52), 4) { return 2; }
+    if !offset(std.mem.find_any_byte3(hay, byte, byte, 51), 3) { return 3; }
+    if !offset(std.mem.find_any_byte4(hay, byte, byte, byte, 50), 2) { return 4; }
+    if !offset(std.mem.index_of(hay, b""), 0) { return 5; }
+    if !offset(std.mem.index_of(hay, b"abc"), 40) { return 6; }
+    if !offset(std.mem.index_of(hay, b"9012345678901234567890123456789abc"), 9) { return 7; }
+    if std.mem.cmp(b"abc", b"abcd") != -1 || std.mem.cmp(b"abc", b"abc") != 0 { return 8; }
+    match std.mem.index_of(b"", b"a") { Option.None => {} Option.Some(_) => {return 9;} }
+    match std.mem.find_any_byte2(b"", byte, byte) { Option.None => {} Option.Some(_) => {return 10;} }
+    const periodic = b"abababababababababababababababababab";
+    if !offset(std.mem.index_of(b"abababababababababababababababaxabababababababababababababababababab", periodic), 32) { return 12; }
+    match std.mem.index_of(b"abababababababababababababababaxabababababababababababababababax", periodic) {
+        Option.Some(_) => { return 13; } Option.None => {}
+    }
+    var backing: [u8; 4] = [0; 4];
+    var allocator = std.mem.fixed(&mut backing);
+    defer std.mem.end(move allocator);
+    var buf = std.mem.allocate_or_panic(&mut allocator, 4, 0);
+    defer std.mem.release(move buf);
+    std.mem.fill(std.mem.subslice_mut(std.mem.slice_mut(&mut buf), 1, 2), byte);
+    const view = std.mem.slice(&buf);
+    if view[0] != 0 || view[1] != byte || view[2] != byte || view[3] != 0 { return 11; }
+    return 42;
+}

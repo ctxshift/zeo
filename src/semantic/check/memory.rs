@@ -187,7 +187,10 @@ impl Checker<'_> {
             ));
         }
         let arity = match name {
-            "allocate"
+            "find_any_byte4" => 5,
+            "find_any_byte3" => 4,
+            "find_any_byte2"
+            | "allocate"
             | "allocate_or_panic"
             | "allocate_heap"
             | "allocate_heap_or_panic"
@@ -213,7 +216,11 @@ impl Checker<'_> {
             | "slice_mut_as_raw_ptr"
             | "raw_to_callback"
             | "copy"
-            | "slices_equal" => 2,
+            | "slices_equal"
+            | "index_of"
+            | "cmp"
+            | "fill"
+            | "find_byte" => 2,
             "fixed" | "end" | "release" | "slice" | "slice_mut" | "len" | "raw" | "raw_slice"
             | "raw_slice_mut" | "raw_from_addr" | "raw_addr" | "raw_ptr_addr" | "raw_ptr_null"
             | "raw_ptr_is_null" | "raw_ptr_read" | "raw_ptr_to_raw" | "assume_init"
@@ -409,7 +416,28 @@ impl Checker<'_> {
                     index_type(self.project.settings.pointer_bits),
                 )
             }
-            "slices_equal" => {
+            "find_byte" | "find_any_byte2" | "find_any_byte3" | "find_any_byte4" | "fill" => {
+                let fill = name == "fill";
+                let slice = self
+                    .types
+                    .memory(if fill { Kind::SliceMut } else { Kind::Slice });
+                let input = self.expression(&arguments[0])?;
+                self.require(input.ty, slice, arguments[0].span())?;
+                values.push(input);
+                for byte in &arguments[1..] {
+                    values.push(self.memory_number(byte, "u8")?);
+                }
+                if fill {
+                    (Op::Fill, Type::Void)
+                } else {
+                    (
+                        Op::FindBytes,
+                        self.types
+                            .optional(index_type(self.project.settings.pointer_bits), token)?,
+                    )
+                }
+            }
+            "slices_equal" | "index_of" | "cmp" => {
                 let a = self.expression(&arguments[0])?;
                 let b = self.expression(&arguments[1])?;
                 if self.types.memory_kind(a.ty) != Some(Kind::Slice)
@@ -417,12 +445,20 @@ impl Checker<'_> {
                 {
                     return Err(Diagnostic::new(
                         token.offset,
-                        "mem.slices_equal requires Slice and Slice",
+                        format!("mem.{name} requires Slice and Slice"),
                     ));
                 }
                 values.push(a);
                 values.push(b);
-                (Op::SlicesEqual, Type::Bool)
+                match name {
+                    "index_of" => (
+                        Op::IndexOf,
+                        self.types
+                            .optional(index_type(self.project.settings.pointer_bits), token)?,
+                    ),
+                    "cmp" => (Op::Compare, Type::I32),
+                    _ => (Op::SlicesEqual, Type::Bool),
+                }
             }
             "raw" => {
                 let value = self.expression(&arguments[0])?;

@@ -140,4 +140,8 @@ pub enum Operation {
     SizeOf(crate::check::Type),
     AlignOf(crate::check::Type),
     AsciiPrefixLen,
+    FindBytes,
+    IndexOf,
+    Compare,
+    Fill,
 }
