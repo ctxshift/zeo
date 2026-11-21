@@ -3,6 +3,9 @@
 #include "utf8-unit.c"
 #undef main
 #include <time.h>
+#define zeo_text_valid zeo_wit_text_valid
+#include "../src/codegen/runtime/utf8.c"
+#undef zeo_text_valid
 static bool (*volatile validate)(zeo_slice) = zeo_text_valid;
 int main(void) {
     uint8_t data[16384];
@@ -17,6 +20,11 @@ int main(void) {
                     data[i+1] = 0xa9;
                 }
             }
+            if (!zeo_wit_text_valid((zeo_slice){data, n})) return 2;
+            uint8_t last = data[n - 1];
+            data[n - 1] = 0xc3;
+            if (zeo_wit_text_valid((zeo_slice){data, n}) || validate((zeo_slice){data, n})) return 3;
+            data[n - 1] = last;
             clock_t start = clock();
             for (size_t i = 0; i < rounds; ++i) {
                 if (!validate((zeo_slice){data, n})) return 1;

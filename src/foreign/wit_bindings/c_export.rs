@@ -342,6 +342,7 @@ pub(super) fn export_adapters(
     source.push_str("typedef struct { uint8_t reserved; } zeo_heap_allocator;\ntypedef struct { uint8_t *data; uintptr_t capacity; bool used; } zeo_fixed_allocator;\ntypedef struct { zeo_fixed_allocator *allocator; uint8_t *data; uintptr_t length; } zeo_buffer;\ntypedef struct { const uint8_t *data; uintptr_t length; } zeo_slice;\ntypedef struct { uint8_t *data; uintptr_t length; } zeo_slice_mut;\n");
     source.push_str(&async_bridge::runtime_support(bindings, &world_c));
     source.push_str(include_str!("../../codegen/runtime/release.c"));
+    source.push_str(include_str!("../../codegen/runtime/ascii.c"));
     source.push_str(include_str!("../../codegen/runtime/utf8.c"));
     for resource in &bindings.resources {
         if resource.exported {

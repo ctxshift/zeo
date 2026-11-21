@@ -2,8 +2,12 @@
 static inline bool zeo_text_valid(zeo_slice input) {
     uintptr_t i = 0;
     while (i < input.length) {
+        if (input.data[i] <= 0x7f) {
+            if (input.length - i < 16) { ++i; continue; }
+            i += zeo_ascii_prefix_len((zeo_slice){input.data + i, input.length - i});
+            if (i == input.length) return true;
+        }
         uint8_t first = input.data[i++];
-        if (first <= 0x7f) continue;
         uintptr_t trailing;
         uint8_t low = 0x80, high = 0xbf;
         if (first >= 0xc2 && first <= 0xdf) trailing = 1;
