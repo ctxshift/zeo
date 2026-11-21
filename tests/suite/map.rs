@@ -241,6 +241,13 @@ fn work() -> Result<i32, AllocError> {
     try std.map.insert(&mut m, "alpha", 10);
     try std.map.insert(&mut m, "beta", 20);
     try std.map.insert(&mut m, "gamma", 30);
+    try std.map.insert(&mut m, "long-key-prefix-a", 15);
+    try std.map.insert(&mut m, "long-key-prefix-b", 16);
+    if std.map.contains(&m, "long-key-prefix") || std.map.contains(&m, "long-key-prefix-c") { return Result.Ok(21); }
+    match std.map.get(&m, "long-key-prefix-b") {
+        Option.Some(value) => { if *value != 16 { return Result.Ok(22); } }
+        Option.None => { return Result.Ok(23); }
+    }
 
     var backing: [u8; 16] = [0; 16];
     var fixed = std.mem.fixed(&mut backing);

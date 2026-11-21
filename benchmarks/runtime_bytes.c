@@ -20,7 +20,7 @@ static bool (*volatile equal_keys)(const uint8_t *, uintptr_t, const uint8_t *, 
 
 int main(void) {
     uint8_t a[16385], b[16385];
-    const size_t sizes[] = {8, 24, 256, 16384};
+    const size_t sizes[] = {7, 8, 9, 23, 24, 25, 255, 256, 16383, 16384};
     zeo_slice empty = {NULL, 0};
     if (!equal_bytes(empty, empty) || compare_bytes(empty, empty) != 1 ||
         !equal_keys(NULL, 0, NULL, 0)) return 1;
@@ -33,6 +33,9 @@ int main(void) {
         if (equal_bytes(left, right) || compare_bytes(left, right) != 2 ||
             compare_bytes(right, left) != 0) return 2;
         b[n] = a[n];
+        zeo_slice prefix = {b + 1, n - 1};
+        if (equal_keys(left.data, n, prefix.data, n - 1) ||
+            compare_bytes(left, prefix) != 2 || compare_bytes(prefix, left) != 0) return 4;
         uintptr_t expected = hash_key(left.data, n);
         clock_t start = clock();
         for (size_t i = 0; i < rounds; ++i) {
@@ -40,7 +43,7 @@ int main(void) {
                 hash_key(right.data, n) != expected ||
                 !equal_keys(left.data, n, right.data, n)) return 3;
         }
-        printf("%zu bytes: %.2f ns per comparison and key probe\n", n,
+        printf("%zu bytes: %.2f ns per combined equality, ordering, hash and key equality\n", n,
             (double)(clock() - start) * 1e9 / CLOCKS_PER_SEC / rounds);
     }
     return 0;
