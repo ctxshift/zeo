@@ -29,6 +29,7 @@ Start with the [language tour](language-tour.md) to read and write Zeo. To work 
 
 - [CLI, Profiles, and Packages](cli-and-packages.md) — commands, build profiles, `package.toml` manifests, lockfiles, and host/target rules
 - [Host Build Steps](host-build-steps.md) — declarative pre-build and host artifact steps
+- [Proposed zeo-build SDK](zeo-build.md) — shared C and Wasm build tools for language frontends
 - [Toolchain Internals](toolchain-internals.md) — `wac` map patching, `wasi-sdk` command patching, and runtime bootstrap notes
 - [Language Server](language-server.md) — `zeo-lsp` protocol coverage, caching, and workspace handling
 - [VS Code Extension](../editors/vscode/README.md) — editor installation, configuration, and supported host targets
