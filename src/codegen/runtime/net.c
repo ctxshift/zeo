@@ -66,6 +66,7 @@ typedef SOCKET zeo_raw_socket;
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
+#include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -741,9 +742,33 @@ static inline bool zeo_poll_fd(
     pfd.events = (short)events;
     pfd.revents = 0;
     int rc;
-    do {
-        rc = poll(&pfd, 1, timeout_ms);
-    } while (rc < 0 && errno == EINTR);
+    int remaining = timeout_ms;
+    struct timespec start;
+    if (timeout_ms > 0 && clock_gettime(CLOCK_MONOTONIC, &start) != 0) {
+        *err_out = zeo_net_last_error();
+        return false;
+    }
+    for (;;) {
+        rc = poll(&pfd, 1, remaining);
+        if (rc >= 0 || errno != EINTR) break;
+        if (timeout_ms < 0) continue;
+        if (timeout_ms > 0) {
+            struct timespec now;
+            if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
+                *err_out = zeo_net_last_error();
+                return false;
+            }
+            int64_t elapsed_ns = ((int64_t)now.tv_sec - start.tv_sec) * INT64_C(1000000000)
+                + now.tv_nsec - start.tv_nsec;
+            int64_t elapsed_ms = elapsed_ns / 1000000;
+            if (elapsed_ms < timeout_ms) {
+                remaining = timeout_ms - (int)elapsed_ms;
+                continue;
+            }
+        }
+        *out_revents = 0;
+        return true;
+    }
     if (rc < 0) {
         *err_out = zeo_net_last_error();
         return false;
