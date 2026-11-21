@@ -1,0 +1,7 @@
+use std;
+
+// Subtraction after the offset check avoids overflowing an end address.
+pub fn fits(capacity: usize, offset: usize, length: usize) -> bool {
+    if offset > capacity { return false; }
+    return length <= std.num.wrapping_sub(capacity, offset);
+}

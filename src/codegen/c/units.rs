@@ -295,6 +295,7 @@ pub fn emit(
             "zeo-c-input-v4",
             crate::fingerprint::bytes(super::bundled::UTF8.source.as_bytes()),
             crate::fingerprint::bytes(super::bundled::DECIMAL.source.as_bytes()),
+            crate::fingerprint::bytes(super::bundled::CAPACITY.source.as_bytes()),
             &program.types,
             &declarations,
             &statics,
@@ -331,6 +332,7 @@ pub fn emit(
         .collect();
     let mut utf8 = None;
     let mut decimal = None;
+    let mut capacity = None;
     let mut units = groups.into_iter().map(|(file, members, standalone, specialization)| {
         let _unit_phase = crate::metrics::phase("emit_unit");
         let identity = if standalone { format!("{}#{}", project.sources[file].logical, program.functions[members[0]].symbol) } else { project.sources[file].logical.clone() };
@@ -396,7 +398,14 @@ pub fn emit(
             }
             emitter.line("");
         }
-        if features.memory { emitter.output.push_str(include_str!("../runtime/memory.c")); }
+        if features.memory {
+            emitter.output.push_str(include_str!("../runtime/memory.c"));
+            let helper = match &capacity {
+                Some(code) => code,
+                None => capacity.insert(super::bundled::CAPACITY.emit(&project.settings, runtime_checks)?),
+            };
+            emitter.output.push_str(helper);
+        }
         if features.exec { emitter.output.push_str(include_str!("../runtime/exec.c")); }
         if features.net { emitter.output.push_str(include_str!("../runtime/net.c")); }
         if features.sync { emitter.output.push_str(include_str!("../runtime/sync.c")); }
@@ -405,7 +414,7 @@ pub fn emit(
         if features.dl { emitter.output.push_str(include_str!("../runtime/dl.c")); }
         if features.heap { emitter.output.push_str(include_str!("../runtime/heap.c")); }
         if features.map { emitter.output.push_str(include_str!("../runtime/map.c")); }
-        if features.buffer_ops { emitter.output.push_str(include_str!("../runtime/buffer.c")); }
+        if features.buffer_ops { emitter.output.push_str(include_str!("../runtime/buffer.c")); emitter.output.push_str(include_str!("../runtime/release.c")); }
         if features.decimal {
             let helper = match &decimal {
                 Some(code) => code,

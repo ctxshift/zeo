@@ -23,6 +23,13 @@ pub(super) const DECIMAL: Helper = Helper {
     parameters: &["zeo_slice", "uintptr_t", "uint64_t", "uint64_t *"],
 };
 
+pub(super) const CAPACITY: Helper = Helper {
+    path: "capacity.zeo",
+    source: include_str!("../runtime/capacity.zeo"),
+    symbol: "zeo_capacity_fits",
+    parameters: &["uintptr_t", "uintptr_t", "uintptr_t"],
+};
+
 struct BundledSource<'a>(&'a Helper);
 
 impl SourceProvider for BundledSource<'_> {

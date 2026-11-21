@@ -22,3 +22,27 @@ mise run bench -- --fixture benchmarks/fixtures/runtime-migration --output build
 | linux | iteration | Zeo | 0.374 | 28992 | 53302 |
 | linux | shipping | C | 0.421 | 15744 | 43060 |
 | linux | shipping | Zeo | 0.372 | 16192 | 53239 |
+
+## Allocator capacity checks
+
+The final compiler also uses a Zeo helper for capacity checks. The same
+fixture, sample count, profiles and output oracle apply.
+
+| Host | Profile | Build (s) | Executable bytes | Generated C bytes |
+| --- | --- | ---: | ---: | ---: |
+| windows | iteration | 2.712 | 112640 | 54835 |
+| windows | shipping | 1.229 | 113152 | 54772 |
+| linux | iteration | 0.461 | 29352 | 54142 |
+| linux | shipping | 0.555 | 16312 | 54079 |
+
+A separate smoke test allocated and filled 4 KiB 50,000 times. An external C
+translation unit checked the endpoints after each allocation. Seven process
+runs per build gave the following median elapsed times, including launch.
+
+| Host | Original C loop | Zeo capacity check and native bulk fill |
+| --- | ---: | ---: |
+| Windows x64 | 10.83 ms | 7.52 ms |
+| Linux x64 (WSL2) | 2.00 ms | 1.56 ms |
+
+Run `mise run toolchain -- python benchmarks/runtime_fill.py BASELINE CURRENT`
+with the two benchmark output directories to repeat the comparison.

@@ -18,6 +18,12 @@ typedef struct {
 typedef struct { uint8_t const *data; uintptr_t length; } zeo_slice;
 typedef struct { uint8_t *data; uintptr_t length; } zeo_slice_mut;
 
+static inline bool zeo_capacity_fits(uintptr_t capacity, uintptr_t offset, uintptr_t length);
+
+static inline void zeo_fill_range(zeo_slice_mut output, uintptr_t start, uint8_t value) {
+    if (start < output.length) memset(output.data + start, value, output.length - start);
+}
+
 typedef struct { uint8_t *data; uintptr_t capacity; uintptr_t offset; } zeo_arena;
 typedef struct { zeo_arena *arena; } zeo_region;
 
@@ -29,10 +35,10 @@ static inline bool zeo_region_allocate(zeo_region const *region,
 #endif
     uintptr_t length, uint8_t fill, zeo_slice_mut *output) {
     zeo_arena *arena = region->arena;
-    if (length > arena->capacity - arena->offset) return false;
+    if (!zeo_capacity_fits(arena->capacity, arena->offset, length)) return false;
     output->data = arena->data + arena->offset;
     output->length = length;
-    for (uintptr_t i = 0; i < length; ++i) output->data[i] = fill;
+    zeo_fill_range((zeo_slice_mut){output->data, length}, 0, fill);
     arena->offset += length;
     return true;
 }
@@ -46,13 +52,13 @@ __declspec(noinline) static bool zeo_allocate(zeo_fixed_allocator *allocator,
 static inline bool zeo_allocate(zeo_fixed_allocator *allocator,
 #endif
     uintptr_t length, uint8_t fill, bool initialize, zeo_buffer *output) {
-    if (allocator->used || length > allocator->capacity) return false;
+    if (allocator->used || !zeo_capacity_fits(allocator->capacity, 0, length)) return false;
     allocator->used = true;
     output->allocator = allocator;
     output->data = allocator->data;
     output->length = length;
     if (initialize) {
-        for (uintptr_t i = 0; i < length; ++i) output->data[i] = fill;
+        zeo_fill_range((zeo_slice_mut){output->data, length}, 0, fill);
     }
     return true;
 }

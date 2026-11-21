@@ -162,6 +162,6 @@ static inline bool zeo_heap_allocate(uintptr_t length, uint8_t fill, zeo_buffer 
     output->allocator = NULL;
     output->data = data;
     output->length = length;
-    for (uintptr_t i = 0; i < length; ++i) data[i] = fill;
+    zeo_fill_range((zeo_slice_mut){data, length}, 0, fill);
     return true;
 }

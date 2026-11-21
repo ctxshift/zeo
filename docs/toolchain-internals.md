@@ -112,7 +112,7 @@ call the helper it is meant to stand in for.
 | `integer.c`, `wide_integer.c` | checked and wide integer operators | Primitive arithmetic and traps; Zeo algorithms may call them. |
 | `float.c`, `conversion.c`, `float_conversion.c` | strict floating arithmetic, bit conversions, numeric casts | Strict FP environment and exact primitive conversion remain compiler-owned. Higher-level decimal conversion belongs in Core. |
 | `memory.c`, `heap.c`, `buffer.c` | storage layout, allocation, resize, release | Allocator and pointer ABI stay native; policy and loops can use Zeo resources. |
-| `utf8.c`, `text.c` | text validation and copy | Portable iteration, validation, and copy policy are Zeo candidates once their public entry points use package source. Allocation still reaches the memory primitive. |
+| `utf8.zeo`, `decimal.zeo`, `text.c` | text validation, decimal parsing and owned copy | Zeo handles scalar validation and digit accumulation. Owned copies still call the allocator. |
 | `atomic.c`, `cpu.c` | atomic operations and worker threads | Atomic instructions and OS thread entry/join stay native; lifecycle policy is a Zeo candidate. |
 
 The compiler bundles the UTF-8 validator from `src/codegen/runtime/utf8.zeo`.
@@ -126,3 +126,17 @@ Signed and unsigned decimal parsing share `decimal.zeo`. It validates digits
 and checks overflow before multiplication. A C adapter selects the magnitude
 limit and applies the sign, including the minimum signed value. The compiler
 emits this helper only in units that parse integers.
+
+Fixed allocation, arena reservation and fixed-buffer resize use the same
+`capacity.zeo` predicate. It checks the offset before subtracting, so even a
+maximum-width length cannot wrap the end address. On failure the allocator
+publishes no pointer and advances no offset. Bulk byte initialization stays
+in the native fill primitive. Resize passes the old length to preserve the
+existing prefix. WIT adapters include only the release primitive they call.
+
+The atomic runtime keeps target-specific memory ordering and instruction
+selection. The CPU worker trampoline retains its C ABI function pointer and
+opaque frame from thread creation through join. Publishing completion, waiting
+for the native thread and closing its handle remain in the same primitive as
+the platform call. Higher-level cancellation and cleanup still use the checked
+task frame and the existing worker lifetime rules.
