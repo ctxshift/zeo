@@ -158,6 +158,8 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
         return Err("output must differ from the source file or manifest".into());
     }
     let mut cache_directory = output.parent().unwrap_or(Path::new(".")).join(".zeo-cache");
+    let mut cache_dir_explicit = false;
+    let mut no_cache = false;
     let mut explain = false;
     let mut locked = false;
     let mut package_cache = source_path
@@ -208,6 +210,8 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
             );
         } else if args[index] == "--explain" {
             explain = true;
+        } else if args[index] == "--no-cache" {
+            no_cache = true;
         } else if args[index] == "--timings"
             || args[index] == "--diagnostic-format=json"
             || args[index] == "--diagnostic-format=human"
@@ -221,6 +225,7 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
             package_cache = PathBuf::from(&args[index]);
         } else if args[index] == "--cache-dir" && index + 1 < args.len() {
             index += 1;
+            cache_dir_explicit = true;
             cache_directory = PathBuf::from(&args[index]);
         } else if args[index] == "--runtime-checks" && index + 1 < args.len() {
             index += 1;
@@ -301,7 +306,21 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
     if let Some(checks) = runtime_checks {
         profile.runtime_checks = checks;
     }
-    let cache = if args[0] == "build" || manifest.is_some() {
+    if no_cache {
+        if args[0] != "build" {
+            return Err("--no-cache is only supported by build".into());
+        }
+        if cache_dir_explicit {
+            return Err("--no-cache cannot be combined with --cache-dir".into());
+        }
+        if explain {
+            return Err("--no-cache cannot be combined with --explain".into());
+        }
+        if manifest.is_some() {
+            return Err("--no-cache is not supported with TOML manifests".into());
+        }
+    }
+    let cache = if !no_cache && (args[0] == "build" || manifest.is_some()) {
         let explain_mode = if !explain {
             cache::ExplainMode::Off
         } else if json_diagnostics() {
@@ -542,6 +561,9 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
             .map_err(|e| e.to_string())?;
         }
         return Ok(());
+    }
+    if no_cache {
+        return build_without_cache(&generated, output, &profile, project, &link_inputs);
     }
     let regenerate = |identity: &str| {
         c::emit(&program, project, profile.runtime_checks, true, None)
@@ -842,4 +864,92 @@ fn c_link_failure(project: &project::Project, error: String) -> diagnostics::Fai
         }
     }
     error.into()
+}
+
+fn build_without_cache(
+    generated: &[c::Unit],
+    output: &Path,
+    profile: &config::Profile,
+    project: &project::Project,
+    extra_link_inputs: &[PathBuf],
+) -> Result<(), diagnostics::Failure> {
+    static NEXT_SCRATCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    if project.kind == config::ArtifactKind::Component
+        || project.settings.platform.is_freestanding_wasm()
+    {
+        return Err("--no-cache is only supported for host native builds".into());
+    }
+    let parent = output
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| error.to_string())?
+        .as_nanos();
+    let seq = NEXT_SCRATCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let scratch_dir = parent.join(format!(".zeo-nocache-{}-{nanos}-{seq}", std::process::id()));
+    std::fs::create_dir(&scratch_dir).map_err(|error| error.to_string())?;
+    let scratch = crate::Scratch(scratch_dir);
+
+    let floating = generated.iter().any(|unit| unit.floating);
+    let threads = generated.iter().any(|unit| unit.threads);
+    let net = generated.iter().any(|unit| unit.net);
+    let dl = generated.iter().any(|unit| unit.dl);
+    let cpp_linker = !project.cpp_bindings.is_empty();
+    let toolchain = crate::toolchain::Toolchain::new(profile, floating, threads, project.kind)?
+        .with_cpp_linker(cpp_linker)
+        .with_net(net)
+        .with_dl(dl)
+        .with_aggressive_inlining(
+            generated
+                .iter()
+                .any(|unit| unit.specialization || unit.threads),
+        );
+
+    let obj_ext = if cfg!(windows) { "obj" } else { "o" };
+    let mut compile_inputs = Vec::with_capacity(generated.len());
+    let mut compiled_objects = Vec::with_capacity(generated.len());
+    for (index, unit) in generated.iter().enumerate() {
+        let c_path = scratch.0.join(format!("u{index}.c"));
+        let obj_path = scratch.0.join(format!("u{index}.{obj_ext}"));
+        std::fs::write(&c_path, &unit.code).map_err(|error| error.to_string())?;
+        compile_inputs.push((c_path, obj_path.clone()));
+        compiled_objects.push(obj_path);
+    }
+    toolchain.compile_many(&compile_inputs, None)?;
+
+    let mut all_objects = compiled_objects;
+    for (index, binding) in project.cpp_bindings.iter().enumerate() {
+        let adapter = crate::cpp_import::adapter(binding)?;
+        let source = scratch.0.join(format!("adapter-{index}.cpp"));
+        let object = scratch.0.join(format!("adapter-{index}.{obj_ext}"));
+        std::fs::write(&source, adapter).map_err(|error| error.to_string())?;
+        crate::cpp_import::compile_adapter(&source, &object, binding, profile.optimized)?;
+        all_objects.push(object);
+    }
+    all_objects.extend_from_slice(extra_link_inputs);
+
+    let file_name = output.file_name().ok_or("output requires a file name")?;
+    let staged_output = scratch.0.join(file_name);
+    let debug_pdb = scratch.0.join("program.pdb");
+    toolchain
+        .link(&all_objects, &staged_output, &debug_pdb, None)
+        .map_err(|error| c_link_failure(project, error))?;
+
+    std::fs::copy(&staged_output, output).map_err(|error| error.to_string())?;
+    if toolchain.import_library() {
+        let staged_lib = staged_output.with_extension("lib");
+        if staged_lib.is_file() {
+            std::fs::copy(&staged_lib, output.with_extension("lib"))
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    if toolchain.separate_debug() && debug_pdb.is_file() {
+        std::fs::copy(&debug_pdb, output.with_extension("pdb"))
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }

@@ -94,7 +94,7 @@ impl Workspace {
             .join(format!("program{}", std::env::consts::EXE_SUFFIX))
     }
 
-    pub fn build_program(&self, source: &Path) -> Output {
+    pub fn build_program_cached(&self, source: &Path) -> Output {
         zeo_bin()
             .arg("build")
             .arg(source)
@@ -102,6 +102,19 @@ impl Workspace {
             .arg(self.executable())
             .output()
             .unwrap()
+    }
+
+    pub fn build_program(&self, source: &Path) -> Output {
+        let mut command = zeo_bin();
+        command
+            .arg("build")
+            .arg(source)
+            .arg("-o")
+            .arg(self.executable());
+        if source.extension().is_none_or(|ext| ext != "toml") {
+            command.arg("--no-cache");
+        }
+        command.output().unwrap()
     }
 
     pub fn run_exe(&self) -> ExitStatus {
@@ -116,7 +129,7 @@ impl Workspace {
                 let _ = child.wait();
                 panic!("compiled program did not finish within ten seconds");
             }
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 
@@ -126,7 +139,8 @@ impl Workspace {
 
     pub fn program_command(&self, source: &str, build: bool) -> Output {
         let path = self.source(source);
-        zeo_bin()
+        let mut command = zeo_bin();
+        command
             .arg(if build { "build" } else { "emit-c" })
             .arg(path)
             .arg("-o")
@@ -134,9 +148,11 @@ impl Workspace {
                 self.executable()
             } else {
                 self.0.join("output.c")
-            })
-            .output()
-            .unwrap()
+            });
+        if build {
+            command.arg("--no-cache");
+        }
+        command.output().unwrap()
     }
 
     pub fn run_program(&self, source: &str) {

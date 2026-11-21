@@ -1,0 +1,59 @@
+use crate::common;
+
+mod borrows;
+mod cli_basics;
+mod dispatch;
+mod ergonomics;
+mod floats_conversions;
+mod integers;
+mod loops_compound;
+mod modules_packages;
+mod resources;
+mod results_defer;
+mod variants_aggregates;
+
+use common::Workspace;
+use std::path::Path;
+use std::process::{Command, Output};
+
+pub(crate) fn compile_float_driver(
+    workspace: &Workspace,
+    source: &Path,
+    optimized: bool,
+) -> Output {
+    let compiler = common::c_compiler();
+    let stem = Path::new(&compiler)
+        .file_stem()
+        .unwrap()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    let mut command = Command::new(compiler);
+    if matches!(stem.as_str(), "cl" | "clang-cl") {
+        command
+            .args([
+                "/nologo",
+                "/std:c11",
+                "/TC",
+                "/fp:strict",
+                if optimized { "/O2" } else { "/Od" },
+            ])
+            .arg(format!("/Fo{}", workspace.0.join("driver.obj").display()))
+            .arg(format!("/Fe{}", workspace.executable().display()))
+            .arg(source);
+    } else {
+        command
+            .args([
+                "-std=c11",
+                "-pedantic-errors",
+                "-ffp-contract=off",
+                "-frounding-math",
+                "-fexcess-precision=standard",
+                if optimized { "-O3" } else { "-O0" },
+            ])
+            .arg("-o")
+            .arg(workspace.executable())
+            .arg(source)
+            .arg("-lm");
+    }
+    command.output().unwrap()
+}

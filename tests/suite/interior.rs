@@ -1,0 +1,264 @@
+use crate::common;
+use common::Workspace;
+#[test]
+fn accesses_shared_atomics_and_local_cells() {
+    Workspace::new("zeo-interior").run_program(include_str!("../../examples/atomics.zeo"));
+    Workspace::new("zeo-interior").run_program(
+        r"
+        struct State{counter:AtomicI32}
+        fn inspect(value:&AtomicI32)->i32{return std.atomic.load(value);}
+        fn main()->i32{
+            const counter=std.atomic.i32(2147483647);
+            const old=std.atomic.wrapping_fetch_add(&counter,1);
+            if old!=2147483647 || std.atomic.load(&counter)!=-2147483648{return 1;}
+            std.atomic.store(&counter,42);
+            const state=State{counter:move counter};
+            std.thread.require_send(&state);std.thread.require_sync(&state);
+            return inspect(&state.counter);
+        }
+    ",
+    );
+}
+
+#[test]
+fn rejects_cell_sharing_state_copies_and_aliasing_even_in_unsafe() {
+    for source in [
+        "fn main()->i32{const local=std.cell.i32(42);std.thread.require_sync(&local);return std.cell.get(&local);}",
+        "fn main()->i32{const local=std.cell.i32(42);const shared=&local;std.thread.require_send(&shared);return std.cell.get(shared);}",
+        "fn main()->i32{const value=std.atomic.i32(42);const copy=value;return std.atomic.load(&copy);}",
+        "struct S{value:AtomicI32}fn main()->i32{const value=S{value:std.atomic.i32(42)};const copy=value;return 42;}",
+        "fn main()->i32{const value=std.atomic.i32(42);const shared=&value;const moved=move value;return std.atomic.load(shared);}",
+        "fn main()->i32{var value=std.atomic.i32(42);const exclusive=&mut value;unsafe{std.atomic.store(&value,1);}return std.atomic.load(&*exclusive);}",
+        "fn main()->i32{const value=std.cell.i64(42);return 42;}",
+        "fn main()->i32{const value=std.atomic.i32(0);return std.atomic.load(&value,Ordering.Release);}",
+        "fn main()->i32{const value=std.atomic.i32(0);return std.atomic.load(&value,Ordering.AcqRel);}",
+        "fn main()->i32{const value=std.atomic.i32(0);std.atomic.store(&value,1,Ordering.Acquire);return 0;}",
+        "fn main()->i32{const value=std.atomic.i32(0);std.atomic.store(&value,1,Ordering.AcqRel);return 0;}",
+        "fn main()->i32{const value=std.atomic.i32(0);_=std.atomic.compare_exchange(&value,0,1,Ordering.SeqCst,Ordering.Release);return 0;}",
+        "fn main()->i32{const value=std.atomic.i32(0);_=std.atomic.compare_exchange(&value,0,1,Ordering.SeqCst,Ordering.AcqRel);return 0;}",
+    ] {
+        let output = Workspace::new("zeo-interior").program_command(source, false);
+        assert!(!output.status.success(), "accepted {source}");
+    }
+}
+
+#[test]
+fn rejects_missing_target_capabilities_without_lock_fallback() {
+    let work = Workspace::new("zeo-interior");
+    let input = work.0.join("input.zeo");
+    common::write_source(&input, include_str!("../../examples/atomics.zeo")).unwrap();
+    let output = common::zeo_bin()
+        .arg("emit-c")
+        .arg(&input)
+        .arg("-o")
+        .arg(work.0.join("out.c"))
+        .args(["--target-atomics", "none"])
+        .output()
+        .unwrap();
+    assert!(
+        !output.status.success()
+            && String::from_utf8_lossy(&output.stderr).contains("lock-free 32-bit")
+    );
+    common::write_source(
+        &input,
+        "fn main()->i32{const value=std.cell.i32(42);return std.cell.get(&value);}",
+    )
+    .unwrap();
+    let output = common::zeo_bin()
+        .arg("emit-c")
+        .arg(&input)
+        .arg("-o")
+        .arg(work.0.join("out.c"))
+        .args(["--target-atomics", "none"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let c = std::fs::read_to_string(work.0.join("out.c")).unwrap();
+    assert!(!c.contains("Interlocked") && !c.contains("__atomic"));
+}
+
+#[test]
+fn atomic_borrows_remain_portable_across_suspension() {
+    Workspace::new("zeo-interior").run_program(
+        r"
+        portable async fn work(counter:&AtomicI32)->i32{
+            await std.task.suspend();
+            std.atomic.wrapping_fetch_add(counter,2);
+            return std.atomic.load(counter);
+        }
+        fn main()->i32{
+            const counter=std.atomic.i32(40);const future=work(&counter);
+            std.thread.require_send(&future);
+            var slot=std.task.storage(work);const running=std.task.start(&mut slot,move future);
+            return std.task.run(move running);
+        }
+    ",
+    );
+}
+
+#[test]
+fn atomic_widths_cas_and_orderings() {
+    Workspace::new("zeo-interior").run_program(
+        r"
+        struct Counters {
+            u: AtomicUsize,
+            s64: AtomicI64,
+            u64v: AtomicU64,
+        }
+        fn main() -> i32 {
+            const c = Counters {
+                u: std.atomic.usize(10),
+                s64: std.atomic.i64(-5),
+                u64v: std.atomic.u64(100),
+            };
+            std.thread.require_send(&c);
+            std.thread.require_sync(&c);
+
+            const old_u = std.atomic.wrapping_fetch_add(&c.u, 5, Ordering.AcqRel);
+            if old_u != 10 || std.atomic.load(&c.u, Ordering.Acquire) != 15 { return 1; }
+            std.atomic.store(&c.u, 20, Ordering.Release);
+            if std.atomic.load(&c.u, Ordering.Relaxed) != 20 { return 2; }
+
+            match std.atomic.compare_exchange(&c.s64, -5, 12, Ordering.AcqRel, Ordering.Acquire) {
+                Result.Ok(prev) => { if prev != -5 { return 3; } }
+                Result.Err(_) => { return 4; }
+            }
+            match std.atomic.compare_exchange(&c.s64, -5, 99) {
+                Result.Ok(_) => { return 5; }
+                Result.Err(actual) => { if actual != 12 { return 6; } }
+            }
+
+            var attempts: i32 = 0;
+            while attempts < 16 {
+                match std.atomic.compare_exchange_weak(&c.u64v, 100, 142, Ordering.SeqCst, Ordering.Relaxed) {
+                    Result.Ok(prev) => { if prev != 100 { return 7; } break; }
+                    Result.Err(actual) => { if actual != 100 { return 8; } attempts = attempts + 1; }
+                }
+            }
+            if std.atomic.load(&c.u64v) != 142 { return 9; }
+            return 42;
+        }
+    ",
+    );
+}
+
+#[test]
+fn single_threaded_elides_atomics_to_plain_c_and_runs() {
+    let work = Workspace::new("zeo-interior-single-threaded");
+    let input = work.0.join("input.zeo");
+    let source = r"
+        struct Counters {
+            i32v: AtomicI32,
+            u: AtomicUsize,
+            s64: AtomicI64,
+            u64v: AtomicU64,
+        }
+        fn main() -> i32 {
+            const c = Counters {
+                i32v: std.atomic.i32(10),
+                u: std.atomic.usize(10),
+                s64: std.atomic.i64(-5),
+                u64v: std.atomic.u64(100),
+            };
+            if std.atomic.wrapping_fetch_add(&c.i32v, 5, Ordering.SeqCst) != 10 { return 1; }
+            std.atomic.store(&c.i32v, 20, Ordering.Release);
+            if std.atomic.load(&c.i32v, Ordering.Acquire) != 20 { return 2; }
+
+            if std.atomic.wrapping_fetch_add(&c.u, 5, Ordering.AcqRel) != 10 { return 3; }
+            if std.atomic.load(&c.u, Ordering.Relaxed) != 15 { return 4; }
+            std.atomic.store(&c.u, 25, Ordering.SeqCst);
+
+            match std.atomic.compare_exchange(&c.s64, -5, 12, Ordering.AcqRel, Ordering.Acquire) {
+                Result.Ok(prev) => { if prev != -5 { return 5; } }
+                Result.Err(_) => { return 6; }
+            }
+            match std.atomic.compare_exchange(&c.s64, -5, 99) {
+                Result.Ok(_) => { return 7; }
+                Result.Err(actual) => { if actual != 12 { return 8; } }
+            }
+
+            match std.atomic.compare_exchange_weak(&c.u64v, 100, 142, Ordering.SeqCst, Ordering.Relaxed) {
+                Result.Ok(prev) => { if prev != 100 { return 9; } }
+                Result.Err(_) => { return 10; }
+            }
+            if std.atomic.load(&c.u64v) != 142 { return 11; }
+            return 42;
+        }
+    ";
+    common::write_source(&input, source).unwrap();
+
+    let out_c = work.0.join("out.c");
+    let emit = common::zeo_bin()
+        .arg("emit-c")
+        .arg(&input)
+        .arg("-o")
+        .arg(&out_c)
+        .args(["--target-atomics", "none", "--single-threaded"])
+        .output()
+        .unwrap();
+    assert!(
+        emit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&emit.stderr)
+    );
+    let c = std::fs::read_to_string(&out_c).unwrap();
+    assert!(c.contains("#define ZEO_SINGLE_THREADED 1"), "{c}");
+    assert!(
+        !c.contains("_Interlocked") && !c.contains("__atomic") && !c.contains("_ReadWriteBarrier"),
+        "{c}"
+    );
+
+    let exe = work.0.join(if cfg!(windows) { "app.exe" } else { "app" });
+    let build = common::zeo_bin()
+        .arg("build")
+        .arg(&input)
+        .arg("-o")
+        .arg(&exe)
+        .arg("--single-threaded")
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = std::process::Command::new(&exe).output().unwrap();
+    assert_eq!(run.status.code(), Some(42));
+
+    let conflict = common::zeo_bin()
+        .arg("emit-c")
+        .arg(&input)
+        .arg("-o")
+        .arg(&out_c)
+        .args(["--single-threaded", "--target-atomics", "32"])
+        .output()
+        .unwrap();
+    assert!(!conflict.status.success());
+
+    let pkg_dir = work.0.join("pkg");
+    std::fs::create_dir_all(pkg_dir.join("src/main")).unwrap();
+    std::fs::write(
+        pkg_dir.join("package.toml"),
+        "manifest-version = 1\n[package]\nname = 'st'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = 'main'\nsingle-threaded = true\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg_dir.join("src/main/main.zeo"),
+        format!("use std;\n{source}"),
+    )
+    .unwrap();
+    let check = common::zeo_bin()
+        .current_dir(&pkg_dir)
+        .args(["check", "package.toml", "--target", "app"])
+        .output()
+        .unwrap();
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+}
