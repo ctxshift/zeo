@@ -1,0 +1,10 @@
+manifest-version = 1
+wasi-sources = ["src/io.c"]
+[package]
+name = "policy-io"
+version = "0.1.0"
+source-root = "src"
+[targets.app]
+kind = "shared-library"
+platform = "wasm32-freestanding"
+root-module = "app"

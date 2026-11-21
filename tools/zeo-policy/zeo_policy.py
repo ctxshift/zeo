@@ -21,16 +21,24 @@ SIGNATURES = {
 }
 
 
-def prepare(module_path, manifest_path):
+def read_request(manifest_path):
     with manifest_path.open("rb") as source:
         manifest = tomllib.load(source)
     request = manifest.get("assets")
     if set(manifest) != {"assets"} or request not in ("required", "optional"):
         raise ValueError('manifest must specify assets = "required" or "optional"')
+    return request
+
+
+def compile_module(module_path):
     config = wt.Config()
     config.consume_fuel = True
     engine = wt.Engine(config)
     module = wt.Module.from_file(engine, module_path)
+    return engine, module
+
+
+def check_imports(module):
     for item in module.imports:
         signature = item.type
         if (item.module != NAMESPACE or item.name not in SIGNATURES
@@ -38,10 +46,16 @@ def prepare(module_path, manifest_path):
                 or [str(t) for t in signature.params] != SIGNATURES[item.name].split()
                 or [str(t) for t in signature.results] != ["i32"]):
             raise ValueError(f"unsupported import or signature: {item.module}.{item.name}")
+
+
+def prepare(module_path, manifest_path):
+    request = read_request(manifest_path)
+    engine, module = compile_module(module_path)
+    check_imports(module)
     return request, engine, module
 
 
-def run(request, engine, module, assets, entry):
+def check_launch(request, module, assets, entry):
     if request == "required" and assets is None:
         raise ValueError("missing required read-only assets grant")
     exports = {item.name: item.type for item in module.exports}
@@ -49,6 +63,9 @@ def run(request, engine, module, assets, entry):
     if (not isinstance(signature, wt.FuncType) or signature.params
             or [str(t) for t in signature.results] not in ([], ["i32"])):
         raise ValueError(f"entry must have type () -> () or () -> i32: {entry}")
+
+
+def instantiate(engine, module, assets):
     wasi = wt.WasiConfig()
     if assets is not None:
         wasi.preopen_dir(str(assets.resolve(strict=True)), "/assets", fs_mutable=False)
@@ -59,6 +76,12 @@ def run(request, engine, module, assets, entry):
     linker = wt.Linker(engine)
     linker.define_wasi()
     instance = linker.instantiate(store, module)
+    return store, instance
+
+
+def run(request, engine, module, assets, entry):
+    check_launch(request, module, assets, entry)
+    store, instance = instantiate(engine, module, assets)
     return instance.exports(store)[entry](store)
 
 

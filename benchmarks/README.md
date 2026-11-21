@@ -1,5 +1,8 @@
 # Reproducible measurements
 
+For read-only Wasm grant checks and steady-state file I/O, see the
+[single-module policy benchmark](policy-io.md).
+
 For language-server startup, diagnostics, cancellation and memory, use the
 separate [editor benchmark](lsp.md); it requires no native C toolchain.
 

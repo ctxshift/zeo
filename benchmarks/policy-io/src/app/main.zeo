@@ -1,0 +1,9 @@
+extern C fn read_batch(large: i32) -> i32;
+
+export C fn small() -> i32 {
+    unsafe { return read_batch(0); }
+}
+
+export C fn large() -> i32 {
+    unsafe { return read_batch(1); }
+}
