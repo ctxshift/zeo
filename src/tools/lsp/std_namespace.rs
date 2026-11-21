@@ -8,6 +8,20 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 const MEM_API: &str = include_str!("../../../assets/std-mem.zeo");
+const COMPTIME_ENTRIES: &[(&str, &str)] = &[
+    ("pointer_bits", "comptime fn pointer_bits() -> usize"),
+    ("is_host", "comptime fn is_host() -> bool"),
+    ("is_wasm", "comptime fn is_wasm() -> bool"),
+    ("is_wasi", "comptime fn is_wasi() -> bool"),
+    ("is_freestanding", "comptime fn is_freestanding() -> bool"),
+    ("is_windows", "comptime fn is_windows() -> bool"),
+    ("is_unix", "comptime fn is_unix() -> bool"),
+    ("is_linux", "comptime fn is_linux() -> bool"),
+    ("is_macos", "comptime fn is_macos() -> bool"),
+    ("single_threaded", "comptime fn single_threaded() -> bool"),
+    ("has_atomics", "comptime fn has_atomics() -> bool"),
+    ("eval", "comptime fn eval(value: T) -> T"),
+];
 
 fn uses_std(text: &str) -> bool {
     crate::syntax::parse_recover(text)
@@ -15,6 +29,10 @@ fn uses_std(text: &str) -> bool {
         .imports
         .iter()
         .any(|import| import.path.text == "std" && import.alias.text == "std")
+}
+
+fn is_namespace_segment(text: &str) -> bool {
+    crate::syntax::is_identifier(text) || crate::intrinsics::is_namespace(text)
 }
 
 fn before_cursor(text: &str, start: usize) -> Option<String> {
@@ -26,7 +44,7 @@ fn before_cursor(text: &str, start: usize) -> Option<String> {
     let mut parts = Vec::new();
     loop {
         cursor = cursor.checked_sub(1)?;
-        if !crate::syntax::is_identifier(&tokens[cursor].text) {
+        if !is_namespace_segment(&tokens[cursor].text) {
             return None;
         }
         parts.push(tokens[cursor].text.as_str());
@@ -44,13 +62,13 @@ fn at_cursor(text: &str, offset: usize) -> Option<String> {
     let mut index = tokens
         .iter()
         .position(|token| token.offset <= offset && offset < token.end)?;
-    if !crate::syntax::is_identifier(&tokens[index].text) {
+    if !is_namespace_segment(&tokens[index].text) {
         return None;
     }
     let last = index;
     while index >= 2
         && tokens[index - 1].text == "."
-        && crate::syntax::is_identifier(&tokens[index - 2].text)
+        && is_namespace_segment(&tokens[index - 2].text)
     {
         index -= 2;
     }
@@ -127,6 +145,7 @@ fn namespace_description(name: &str) -> &'static str {
         "env" => "process environment and arguments",
         "io" => "standard input and output streams",
         "fs" => "host filesystem operations",
+        "os" => "OS processes, dynamic libraries, and randomness",
         "time" => "monotonic clock and sleeping",
         "net" => "TCP networking",
         "poll" => "I/O readiness polling",
@@ -216,6 +235,19 @@ impl Workspace {
                 {
                     items.insert(name.to_owned(), json!({"label":name,"detail":detail,"kind":3,"textEdit":{"range":range,"newText":name}}));
                 }
+            } else if module == "comptime" {
+                if let Some((_, root)) = self.std_package(&buffer.path)
+                    && module_file(&root, "comptime").is_some()
+                {
+                    return None;
+                }
+                for (name, detail) in COMPTIME_ENTRIES
+                    .iter()
+                    .copied()
+                    .filter(|(name, _)| name.starts_with(prefix))
+                {
+                    items.insert(name.to_owned(), json!({"label":name,"detail":detail,"kind":3,"textEdit":{"range":range,"newText":name}}));
+                }
             } else {
                 return None;
             }
@@ -268,6 +300,18 @@ impl Workspace {
                     )
                 };
                 (detail, mem_file()?, start..end)
+            } else if (module == "comptime" || module.starts_with("comptime."))
+                && method == "textDocument/hover"
+            {
+                let detail = if let Some(operation) = module.strip_prefix("comptime.") {
+                    COMPTIME_ENTRIES
+                        .iter()
+                        .find(|(name, _)| *name == operation)
+                        .map(|(_, detail)| (*detail).to_owned())?
+                } else {
+                    "std.comptime: compile-time evaluation and target queries".to_owned()
+                };
+                return Some(json!({"contents":{"kind":"plaintext","value":detail}}));
             } else {
                 return None;
             }

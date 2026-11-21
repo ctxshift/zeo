@@ -422,7 +422,8 @@ pub(super) fn check_expanded_collect(
                 test_entry: (project.test_entry.is_some()
                     && source.module == project.entry
                     && function.name.text == "main")
-                    || is_harness_case,
+                    || is_harness_case
+                    || function.name.text.starts_with("$test_case_"),
             };
             let mut parameters = Vec::new();
             for ((name, token), &ty) in function.parameters.iter().zip(&signature.parameters) {

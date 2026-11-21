@@ -42,22 +42,32 @@ impl Checker<'_> {
                 offset: token.offset,
                 end: token.offset + prefix.len(),
             };
-            if let Ok(ty) = self.types.named(self.project, self.file, &enum_name)
-                && let Ok(variants) = self.types.variants(ty, &enum_name)
-            {
-                for variant in variants {
-                    add(
-                        variant.name.clone(),
-                        format!("{prefix}.{}", variant.name),
-                        SymbolKind::Enumeration,
-                    );
+            if let Ok(ty) = self.types.named(self.project, self.file, &enum_name) {
+                let mut found = false;
+                if let Ok(variants) = self.types.variants(ty, &enum_name) {
+                    for variant in variants {
+                        found = true;
+                        add(
+                            variant.name.clone(),
+                            format!("{prefix}.{}", variant.name),
+                            SymbolKind::Enumeration,
+                        );
+                    }
                 }
-                index
-                    .lock()
-                    .expect("symbol index lock poisoned")
-                    .completions
-                    .extend(items);
-                return;
+                for method in self.methods.iter().filter(|method| {
+                    method.interface.is_none() && method.receiver == ty && !method.has_receiver
+                }) {
+                    found = true;
+                    add(method.name.clone(), "method".into(), SymbolKind::Function);
+                }
+                if found {
+                    index
+                        .lock()
+                        .expect("symbol index lock poisoned")
+                        .completions
+                        .extend(items);
+                    return;
+                }
             }
             let components = prefix.split('.').count();
             let receiver = syntax::Expression {
@@ -73,7 +83,7 @@ impl Checker<'_> {
             };
             if let Ok(place) = self.place(&receiver) {
                 let mut ty = place.expression.ty;
-                if let Type::Aggregate(key) = ty
+                while let Type::Aggregate(key) = ty
                     && let crate::aggregate::Shape::Reference { inner, .. } = self.types.get(key)
                 {
                     ty = *inner;
@@ -247,6 +257,13 @@ impl Checker<'_> {
                     source
                         .unit
                         .statics
+                        .iter()
+                        .map(|item| (&item.name, item.visibility, SymbolKind::Static)),
+                )
+                .chain(
+                    source
+                        .unit
+                        .constants
                         .iter()
                         .map(|item| (&item.name, item.visibility, SymbolKind::Static)),
                 );

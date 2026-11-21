@@ -138,3 +138,29 @@ test('manifest and editing rules connect .zeo files without closing lifetimes', 
   assert.ok(config.autoClosingPairs.every(pair => pair.open !== "'"));
   assert.deepEqual("'borrow".match(new RegExp(config.wordPattern))?.[0], "'borrow");
 });
+
+
+test('tuple structs, repr(transparent), Eq/Ord, comptime if, and newer builtins tokenize cleanly', () => {
+  const source = [
+    'repr(transparent) derive(Eq, Ord) pub struct Port(u16);',
+    'fn check<T: Copy>(ptr: RawPtr<T>, m: &Mutex<i32>, sock: &TcpListener) -> bool {',
+    '  comptime if (std.comptime.is_wasm()) { return false; }',
+    '  return std.os.cpu_count() > 0 && std.sync.arc_count(&Arc<i32> { }) == 0 && std.net.ok();',
+    '}',
+  ].join('\n');
+  expectScope(source, 'transparent', 'storage.modifier.zeo');
+  expectScope(source, 'derive', 'storage.modifier.zeo');
+  expectScope(source, 'Eq', 'support.type.zeo');
+  expectScope(source, 'Ord', 'support.type.zeo');
+  expectScope(source, 'Copy', 'support.type.zeo');
+  expectScope(source, 'RawPtr', 'support.type.zeo');
+  expectScope(source, 'Mutex', 'support.type.zeo');
+  expectScope(source, 'TcpListener', 'support.type.zeo');
+  expectScope(source, 'Arc', 'support.type.zeo');
+  expectScope(source, 'std', 'support.other.namespace.zeo');
+  expectScope(source, 'comptime', 'storage.modifier.zeo');
+  expectScope(source, 'comptime', 'support.other.namespace.zeo');
+  expectScope(source, 'os', 'support.other.namespace.zeo');
+  expectScope(source, 'sync', 'support.other.namespace.zeo');
+  expectScope(source, 'net', 'support.other.namespace.zeo');
+});

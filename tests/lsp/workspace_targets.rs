@@ -376,3 +376,42 @@ fn comptime_is_bounded_and_server_recovers_from_an_invalid_program() {
     assert_eq!(client.diagnostics(uri, 2), json!([]));
     client.shutdown();
 }
+
+#[test]
+fn shared_module_prefers_host_target_and_respects_explicit_freestanding_wasm() {
+    let project = Workspace::new("zeo lsp ü");
+    project.write(
+        "package.toml",
+        "manifest-version = 1\n[package]\nname = 'typhon'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.typhon]\nkind = 'static-library'\nroot-module = 'typhon'\n[targets.wasm32]\nkind = 'shared-library'\nplatform = 'wasm32-freestanding'\nroot-module = 'typhon'\n[targets.wasm64]\nkind = 'shared-library'\nplatform = 'wasm64-freestanding'\nroot-module = 'typhon'\n",
+    );
+    let mod_source = "use std;\nexport C fn answer() -> i32 {\n    comptime if (std.comptime.is_wasm()) {\n        return 32;\n    }\n    return 64;\n}\n";
+    let test_source = "use std;\ntest \"host sidecar fs check\" {\n    const sz = std.fs.stat_size(\"missing\");\n    match sz { _ => {} }\n}\n";
+    project.write("src/typhon/mod.zeo", mod_source);
+    project.write("src/typhon/mod_test.zeo", test_source);
+    let mod_uri = project.uri("src/typhon/mod.zeo");
+    let test_uri = project.uri("src/typhon/mod_test.zeo");
+    let root = project.uri("");
+
+    let mut host_client = Client::initialize(json!({"capabilities":{},"rootUri":root}));
+    host_client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":mod_uri,"version":1,"text":mod_source}}),
+    );
+    assert_eq!(host_client.diagnostics(&mod_uri, 1), json!([]));
+    host_client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":test_uri,"version":1,"text":test_source}}),
+    );
+    assert_eq!(host_client.diagnostics(&test_uri, 1), json!([]));
+    host_client.shutdown();
+
+    let mut wasm_client = Client::initialize(
+        json!({"capabilities":{},"rootUri":root,"initializationOptions":{"target":"wasm32"}}),
+    );
+    wasm_client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":mod_uri,"version":1,"text":mod_source}}),
+    );
+    assert_eq!(wasm_client.diagnostics(&mod_uri, 1), json!([]));
+    wasm_client.shutdown();
+}

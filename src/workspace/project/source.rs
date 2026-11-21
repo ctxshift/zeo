@@ -187,6 +187,32 @@ impl Project {
         self.test_harness = names.to_vec();
         Ok(())
     }
+
+    pub(crate) fn attach_all_tests(&mut self) -> usize {
+        let package = self
+            .entry
+            .split_once(':')
+            .map_or("", |(package, _)| package)
+            .to_owned();
+        let mut count = 0;
+        for source in &mut self.sources {
+            let source_package = source
+                .module
+                .split_once(':')
+                .map_or("", |(package, _)| package);
+            if source_package != package || source.unit.tests.is_empty() {
+                continue;
+            }
+            for test in source.unit.tests.clone() {
+                let mut function = test.function;
+                function.name.text = format!("$test_case_{count}");
+                function.visibility = crate::syntax::Visibility::Private;
+                source.unit.functions.push(function);
+                count += 1;
+            }
+        }
+        count
+    }
 }
 
 pub fn symbol(identity: &str) -> String {

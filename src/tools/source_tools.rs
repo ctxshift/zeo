@@ -90,20 +90,23 @@ pub(crate) fn run(
                     preparation.export_adapters(&program, &project)?;
                 }
             }
-            let mut test_project = project::Project::test_target(&graph, &selected.root_module)?;
-            test_project.kind = selected.kind;
-            test_project
-                .settings
-                .select_target(selected, false, false)?;
-            if single_threaded {
-                test_project.settings.single_threaded = true;
-                test_project.settings.atomic32 = false;
+            if !selected.effective_platform().is_freestanding_wasm() {
+                let mut test_project =
+                    project::Project::test_target(&graph, &selected.root_module)?;
+                test_project.kind = selected.kind;
+                test_project
+                    .settings
+                    .select_target(selected, false, false)?;
+                if single_threaded {
+                    test_project.settings.single_threaded = true;
+                    test_project.settings.atomic32 = false;
+                }
+                test_project
+                    .settings
+                    .wit_identity
+                    .clone_from(&project.settings.wit_identity);
+                check_named_tests(&test_project)?;
             }
-            test_project
-                .settings
-                .wit_identity
-                .clone_from(&project.settings.wit_identity);
-            check_named_tests(&test_project)?;
             if command == "lint" {
                 collect_warnings(&project, &mut seen, &mut warnings);
             }
@@ -155,39 +158,14 @@ fn has_named_tests_without_main(project: &project::Project) -> bool {
 }
 
 fn check_named_tests(project: &project::Project) -> Result<(), diagnostics::Failure> {
-    let names: Vec<_> = project
-        .sources
-        .iter()
-        .filter(|source| {
-            source
-                .module
-                .split_once(':')
-                .map_or("", |(package, _)| package)
-                == project
-                    .entry
-                    .split_once(':')
-                    .map_or("", |(package, _)| package)
-        })
-        .flat_map(|source| {
-            let filename = source
-                .path
-                .file_name()
-                .unwrap_or(source.path.as_os_str())
-                .to_string_lossy();
-            source
-                .unit
-                .tests
-                .iter()
-                .map(move |test| format!("{filename}::{}", test.name))
-        })
-        .collect();
-    for name in names {
-        let mut selected = project.clone();
-        selected.select_test(&name)?;
-        selected.kind = config::ArtifactKind::Executable;
-        check::check(&selected)?;
+    if project.settings.platform.is_freestanding_wasm() {
+        return Ok(());
     }
-    Ok(())
+    let mut selected = project.clone();
+    if selected.attach_all_tests() == 0 {
+        return Ok(());
+    }
+    check::analyze_module(&selected, None).map(|_| ())
 }
 
 fn collect_warnings(

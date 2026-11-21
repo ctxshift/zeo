@@ -186,18 +186,35 @@ impl Workspace {
             .filter_map(|(name, target)| {
                 let module = crate::config::module_path(&target.root_module).ok()?;
                 let root = source_root.join(module);
-                document
-                    .starts_with(&root)
-                    .then_some((root.components().count(), name))
+                document.starts_with(&root).then_some((
+                    root.components().count(),
+                    name,
+                    target.effective_platform(),
+                ))
             })
             .collect::<Vec<_>>();
-        matches.sort_by_key(|(depth, _)| std::cmp::Reverse(*depth));
-        if let Some((depth, name)) = matches.first()
-            && matches.get(1).is_none_or(|(next, _)| next != depth)
-        {
-            return Some(ManifestSelection::Target((*name).clone()));
+        matches.sort_by_key(|(depth, _, _)| std::cmp::Reverse(*depth));
+        if let Some((depth, name, _)) = matches.first() {
+            let tied: Vec<_> = matches
+                .iter()
+                .take_while(|(candidate_depth, _, _)| candidate_depth == depth)
+                .collect();
+            if tied.len() == 1 {
+                return Some(ManifestSelection::Target((*name).clone()));
+            }
+            let host: Vec<_> = tied
+                .iter()
+                .filter(|(_, _, platform)| *platform == crate::config::Platform::Host)
+                .collect();
+            if host.len() == 1 {
+                return Some(ManifestSelection::Target((*host[0].1).clone()));
+            }
         }
-        if let Some(name) = manifest.targets.keys().find(|name| {
+        let mut target_names: Vec<_> = manifest.targets.keys().collect();
+        target_names.sort_by_key(|name| {
+            manifest.targets[*name].effective_platform() != crate::config::Platform::Host
+        });
+        if let Some(name) = target_names.into_iter().find(|name| {
             Session {
                 target: Some((*name).clone()),
                 package_cache: package_cache.map(Path::to_path_buf),

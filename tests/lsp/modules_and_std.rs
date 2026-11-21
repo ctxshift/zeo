@@ -364,3 +364,127 @@ fn locked_registry_package_namespace_navigates_to_cached_source() {
     );
     client.shutdown();
 }
+
+#[test]
+fn inherent_methods_consts_and_std_os_comptime_features() {
+    let project = Workspace::new("zeo lsp ü");
+    let source = "use std;\npub const MAGIC: i32 = 42;\nstruct Counter { value: i32 }\nimpl Counter {\n    fn make(value: i32) -> Counter { return Counter { value }; }\n    fn inc(self: &Self) -> i32 { return self.value + MAGIC; }\n}\nfn helper() -> i32 {\n    const c = Counter.make(1);\n    comptime if (std.comptime.is_wasm()) { return c.inc(); }\n    return c.inc();\n}\nfn main() -> i32 {\n    const a = helper();\n    const b = Counter.;\n    const p = std.os;\n    const w = std.comptime.is_w;\n    return a;\n}\n";
+    let uri = project.uri("main.zeo");
+    project.write("main.zeo", source);
+    let mut client = Client::new();
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":source}}),
+    );
+
+    let assoc = client.request(
+        "textDocument/completion",
+        json!({"textDocument":{"uri":uri},"position":{"line":14,"character":22}}),
+    );
+    let assoc_items = assoc["result"]["items"].as_array().unwrap();
+    assert!(
+        assoc_items.iter().any(|item| item["label"] == "make"),
+        "{assoc}"
+    );
+
+    let os_root = client.request(
+        "textDocument/completion",
+        json!({"textDocument":{"uri":uri},"position":{"line":15,"character":20}}),
+    );
+    let os_items = os_root["result"]["items"].as_array().unwrap();
+    assert!(
+        os_items.iter().any(|item| item["label"] == "os"),
+        "{os_root}"
+    );
+
+    let comptime = client.request(
+        "textDocument/completion",
+        json!({"textDocument":{"uri":uri},"position":{"line":16,"character":31}}),
+    );
+    let comptime_items = comptime["result"]["items"].as_array().unwrap();
+    assert!(
+        comptime_items.iter().any(|item| item["label"] == "is_wasm"),
+        "{comptime}"
+    );
+
+    let fixed = source
+        .replace("Counter.;", "Counter.make(0).value;")
+        .replace("std.os;", "std.mem.size_of(i32);")
+        .replace("std.comptime.is_w;", "std.comptime.is_wasm();");
+    client.notify(
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":fixed}]}),
+    );
+    assert_eq!(client.diagnostics(&uri, 2), json!([]));
+
+    let inc_line = fixed
+        .lines()
+        .enumerate()
+        .find(|(_, l)| l.trim() == "return c.inc();")
+        .unwrap()
+        .0;
+    let inc_col = fixed.lines().nth(inc_line).unwrap().find("inc()").unwrap() + 1;
+    let def = client.request(
+        "textDocument/definition",
+        json!({"textDocument":{"uri":uri},"position":{"line":inc_line,"character":inc_col}}),
+    );
+    assert_eq!(def["result"]["uri"], uri, "{def}");
+    assert_eq!(def["result"]["range"]["start"]["line"], 5, "{def}");
+
+    let hover = client.request(
+        "textDocument/hover",
+        json!({"textDocument":{"uri":uri},"position":{"line":inc_line,"character":inc_col}}),
+    );
+    assert!(
+        hover["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains("-> i32"),
+        "{hover}"
+    );
+
+    let ct_line = fixed
+        .lines()
+        .enumerate()
+        .find(|(_, l)| l.contains("std.comptime.is_wasm()"))
+        .unwrap()
+        .0;
+    let ct_col = fixed
+        .lines()
+        .nth(ct_line)
+        .unwrap()
+        .find("is_wasm()")
+        .unwrap()
+        + 2;
+    let ct_hover = client.request(
+        "textDocument/hover",
+        json!({"textDocument":{"uri":uri},"position":{"line":ct_line,"character":ct_col}}),
+    );
+    assert!(
+        ct_hover["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains("is_wasm() -> bool"),
+        "{ct_hover}"
+    );
+
+    let const_col = fixed.lines().nth(14).unwrap().find("Counter.make").unwrap();
+    client.notify(
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri,"version":3},"contentChanges":[{"text":source.replace("Counter.;", "MA;") }]}),
+    );
+    let ma_comp = client.request(
+        "textDocument/completion",
+        json!({"textDocument":{"uri":uri},"position":{"line":14,"character":const_col + 2}}),
+    );
+    assert!(
+        ma_comp["result"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["label"] == "MAGIC"),
+        "{ma_comp}"
+    );
+
+    client.shutdown();
+}

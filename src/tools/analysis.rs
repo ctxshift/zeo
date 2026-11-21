@@ -268,8 +268,11 @@ impl Session {
                 (_, Some(selected)) => &selected.root_module,
                 _ => unreachable!(),
             };
+            let freestanding_wasm = selected
+                .as_ref()
+                .is_some_and(|selected| selected.effective_platform().is_freestanding_wasm());
             let (mut project, diagnostics) =
-                Project::capture_target_with(&graph, module, provider, true);
+                Project::capture_target_with(&graph, module, provider, !freestanding_wasm);
             project.settings = self.settings.clone();
             if let Some(selected) = selected.as_ref() {
                 project.kind = selected.kind;
@@ -635,24 +638,22 @@ impl Snapshot {
                                 .iter()
                                 .any(|function| function.name.text == "main")
                         });
-                let ordinary = if only_named_tests {
-                    None
+                if !project.settings.platform.is_freestanding_wasm() {
+                    project.attach_all_tests();
+                }
+                let result = if self.module_only || only_named_tests {
+                    check::analyze_module(&project, Some(&mut signatures))
                 } else {
-                    Some(if self.module_only {
-                        check::analyze_module(&project, Some(&mut signatures))
-                    } else {
-                        check::analyze(&project, Some(&mut signatures))
-                    })
+                    check::analyze(&project, Some(&mut signatures))
                 };
-                match ordinary {
-                    None => {}
-                    Some(Ok(checked)) => {
+                match result {
+                    Ok(checked) => {
                         program = Some(checked);
                         for declaration in &mut declarations {
                             declaration.checked = true;
                         }
                     }
-                    Some(Err(failure)) => diagnostics = failure,
+                    Err(failure) => diagnostics = failure,
                 }
                 for signature in signatures {
                     let token = project.source_token(signature.file, signature.offset);
@@ -677,52 +678,6 @@ impl Snapshot {
                             parameters: signature.parameters,
                             result: signature.result,
                         });
-                    }
-                }
-                let tests: Vec<_> = project
-                    .sources
-                    .iter()
-                    .filter(|source| {
-                        source
-                            .module
-                            .split_once(':')
-                            .map_or("", |(package, _)| package)
-                            == project
-                                .entry
-                                .split_once(':')
-                                .map_or("", |(package, _)| package)
-                    })
-                    .flat_map(|source| {
-                        let filename = source
-                            .path
-                            .file_name()
-                            .unwrap_or(source.path.as_os_str())
-                            .to_string_lossy();
-                        source
-                            .unit
-                            .tests
-                            .iter()
-                            .map(move |test| format!("{filename}::{}", test.name))
-                    })
-                    .collect();
-                for name in tests {
-                    let mut selected = project.clone();
-                    if self.module_only {
-                        selected.kind = crate::config::ArtifactKind::Executable;
-                    }
-                    match selected
-                        .select_test(&name)
-                        .and_then(|()| check::check(&selected))
-                    {
-                        Ok(checked) => {
-                            if program.is_none() {
-                                program = Some(checked);
-                            }
-                            for declaration in &mut declarations {
-                                declaration.checked = true;
-                            }
-                        }
-                        Err(error) => diagnostics.append(error),
                     }
                 }
             }

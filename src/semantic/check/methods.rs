@@ -564,6 +564,7 @@ impl Checker<'_> {
         Ok(Some(self.direct_call(
             &candidates[0],
             &expression.token,
+            &expression.token,
             vec![left.as_ref().clone(), right.as_ref().clone()],
             false,
         )))
@@ -573,6 +574,7 @@ impl Checker<'_> {
         &mut self,
         selected: &syntax::Method,
         token: &Token,
+        callee_token: &Token,
         arguments: Vec<syntax::Expression>,
         receiver: bool,
     ) -> syntax::Expression {
@@ -592,7 +594,7 @@ impl Checker<'_> {
                 Box::new(syntax::Expression {
                     token: Token {
                         text: selected.target.1.clone(),
-                        ..token.clone()
+                        ..callee_token.clone()
                     },
                     kind: E::Name,
                 }),
@@ -709,6 +711,7 @@ impl Checker<'_> {
                 return Ok(Some(self.direct_call(
                     &selected,
                     &expression.token,
+                    &callee.token,
                     arguments.clone(),
                     false,
                 )));
@@ -735,6 +738,7 @@ impl Checker<'_> {
         Ok(Some(self.direct_call(
             &candidates[0],
             &expression.token,
+            &callee.token,
             arguments,
             true,
         )))
