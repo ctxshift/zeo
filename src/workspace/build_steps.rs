@@ -92,9 +92,15 @@ struct Saved {
 }
 
 pub fn prepare(graph: &mut packages::Graph, cache: &Cache) -> Result<(), String> {
+    if graph
+        .packages
+        .values()
+        .all(|node| node.manifest.build_steps.is_empty())
+    {
+        return Ok(());
+    }
     let root = cache.root.join("host-steps");
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-    let compiler = fingerprint::file(&std::env::current_exe().map_err(|e| e.to_string())?)?;
     for node in graph.packages.values_mut() {
         for (name, step) in &node.manifest.build_steps {
             for module in step.outputs.keys() {
@@ -140,7 +146,7 @@ pub fn prepare(graph: &mut packages::Graph, cache: &Cache) -> Result<(), String>
                 })
                 .collect::<Result<BTreeMap<_, _>, _>>()?;
             let key = fingerprint::bytes(
-                &serde_json::to_vec(&(&compiler, step, &inputs, &environment))
+                &serde_json::to_vec(&(cache.compiler_id(), step, &inputs, &environment))
                     .map_err(|e| e.to_string())?,
             );
             let record = root.join(format!("{key}.json"));
