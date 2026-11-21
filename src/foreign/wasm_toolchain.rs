@@ -478,6 +478,7 @@ fn managed_setup() -> Result<Selection, String> {
         .as_nanos();
     let installation = directory.join(format!("installation-{}-{nonce}", std::process::id()));
     fs::create_dir_all(&installation).map_err(|e| e.to_string())?;
+    let staging = crate::Scratch(installation.clone());
     let mut tools = Vec::new();
     for &asset in ASSETS {
         let install = installation.join(asset.name);
@@ -525,6 +526,7 @@ fn managed_setup() -> Result<Selection, String> {
     };
     validate(&selection)?;
     write_selection(&selection)?;
+    staging.persist();
     Ok(selection)
 }
 

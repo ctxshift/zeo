@@ -44,8 +44,16 @@ mod process_output;
 
 pub(crate) struct Scratch(pub(crate) PathBuf);
 
+impl Scratch {
+    pub(crate) fn persist(mut self) {
+        self.0.clear();
+    }
+}
+
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        if !self.0.as_os_str().is_empty() {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 }
