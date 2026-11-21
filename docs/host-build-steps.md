@@ -67,3 +67,8 @@ source contents are checked for corruption and repaired before use.
 `--explain` reports whether each step ran or reused its declared input identity.
 The current implementation runs every declared step in the resolved package
 graph; target-specific step selection is not implemented yet.
+
+Each template step supports up to 100,000 directives across all outputs and
+nested includes. Each expanded output is limited to one million bytes.
+External generators write declared outputs to files. On failure, Zeo reports
+the final 64 KiB of standard error.

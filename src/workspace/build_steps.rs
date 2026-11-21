@@ -177,6 +177,7 @@ pub fn prepare(graph: &mut packages::Graph, cache: &Cache) -> Result<(), String>
                     }
                 ));
                 let modules = if step.tool == "zeo:template" {
+                    let mut operations = 100_000;
                     step.outputs
                         .iter()
                         .map(|(module, input)| {
@@ -186,6 +187,7 @@ pub fn prepare(graph: &mut packages::Graph, cache: &Cache) -> Result<(), String>
                                 &environment,
                                 &mut BTreeSet::new(),
                                 &mut 1_000_000,
+                                &mut operations,
                             )
                             .map(|text| (module.clone(), text))
                         })
@@ -255,6 +257,7 @@ fn expand(
     environment: &BTreeMap<String, String>,
     visiting: &mut BTreeSet<String>,
     budget: &mut usize,
+    operations: &mut usize,
 ) -> Result<String, String> {
     if visiting.len() >= 64 || !visiting.insert(input.into()) {
         return Err("build template include cycle or depth limit exceeded".into());
@@ -268,6 +271,9 @@ fn expand(
     let mut rest = text;
     let mut output = String::new();
     while let Some((prefix, tail)) = rest.split_once("{{") {
+        *operations = operations
+            .checked_sub(1)
+            .ok_or("build template operation limit exceeded")?;
         append(&mut output, prefix, budget)?;
         let (directive, remaining) = tail
             .split_once("}}")
@@ -281,7 +287,14 @@ fn expand(
                 budget,
             )?;
         } else if let Some(path) = directive.strip_prefix("include:") {
-            output.push_str(&expand(path, files, environment, visiting, budget)?);
+            output.push_str(&expand(
+                path,
+                files,
+                environment,
+                visiting,
+                budget,
+                operations,
+            )?);
         } else {
             return Err(format!(
                 "unsupported build template directive '{directive}'"
@@ -318,19 +331,26 @@ fn external(
     }
     std::fs::create_dir(&scratch).map_err(|e| e.to_string())?;
     let result = (|| {
-        let status = std::process::Command::new(tool)
+        let mut child = std::process::Command::new(tool)
             .args(&step.args)
             .current_dir(&scratch)
             .env_clear()
             .envs(environment)
             .env("ZEO_PACKAGE_DIR", package)
             .env("ZEO_OUTPUT_DIR", &scratch)
-            .output()
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
             .map_err(|e| format!("external build step: {e}"))?;
-        if !status.status.success() {
+        let stderr =
+            crate::process_output::diagnostic_tail(child.stderr.take().expect("piped stderr"));
+        let status = child.wait().map_err(|e| e.to_string())?;
+        let stderr = stderr.map_err(|e| e.to_string())?;
+        if !status.success() {
             return Err(format!(
                 "external build step failed: {}",
-                String::from_utf8_lossy(&status.stderr)
+                String::from_utf8_lossy(&stderr)
             ));
         }
         step.outputs
@@ -351,4 +371,31 @@ fn external(
     })();
     let _ = std::fs::remove_dir_all(scratch);
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_includes_consume_the_shared_step_budget() {
+        let files = BTreeMap::from([
+            ("root".into(), b"{{include:leaf}}".to_vec()),
+            ("leaf".into(), b"{{env:EMPTY}}".to_vec()),
+        ]);
+        let env = BTreeMap::from([("EMPTY".into(), String::new())]);
+        let mut remaining = 2;
+        let mut run = || {
+            expand(
+                "root",
+                &files,
+                &env,
+                &mut BTreeSet::new(),
+                &mut 0,
+                &mut remaining,
+            )
+        };
+        assert_eq!(run().unwrap(), "");
+        assert!(run().unwrap_err().contains("operation limit"));
+    }
 }
