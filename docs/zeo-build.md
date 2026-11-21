@@ -24,6 +24,9 @@ The C path produces native artifacts directly. The Wasm path produces a
 portable module. Ahead-of-time native execution of that module is a possible
 downstream consumer with its own runtime and host-import requirements.
 
+The [runtime capabilities proposal](runtime-capabilities.md) describes how
+operators could restrict host access for the entire linked Wasm program.
+
 ## How to prove reuse
 
 Use Zeo and a small independent frontend to build the same example on Windows
