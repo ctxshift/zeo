@@ -92,9 +92,7 @@ static inline bool zeo_fmt_bool(bool value, zeo_slice_mut buf, uintptr_t *out_le
 
 static inline bool zeo_fmt_write_text(zeo_slice_mut dst, uintptr_t offset, zeo_slice text, uintptr_t *out_offset) {
     if (offset > dst.length || text.length > dst.length - offset) return false;
-    for (uintptr_t i = 0; i < text.length; ++i) {
-        dst.data[offset + i] = text.data[i];
-    }
+    if (text.length) memmove(dst.data + offset, text.data, text.length);
     *out_offset = offset + text.length;
     return true;
 }

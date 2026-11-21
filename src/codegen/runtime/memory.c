@@ -104,21 +104,43 @@ static inline void zeo_raw_write_usize(uint8_t *ptr, uintptr_t offset, uintptr_t
     memcpy(ptr + offset, &value, sizeof(value));
 }
 
-static inline bool zeo_slices_equal(zeo_slice a, zeo_slice b) {
-    if (a.length != b.length) return false;
-    for (uintptr_t i = 0; i < a.length; ++i) {
-        if (a.data[i] != b.data[i]) return false;
+/* A variable-length builtin can lower to a libc import on bare WebAssembly. */
+static inline int zeo_compare_bytes(const uint8_t *a, const uint8_t *b, uintptr_t len) {
+#if defined(__wasm__) && !defined(__wasi__)
+    for (uintptr_t i = 0; i < len; ++i) {
+        if (a[i] != b[i]) return (int)a[i] - (int)b[i];
     }
-    return true;
+    return 0;
+#else
+    return len ? memcmp(a, b, len) : 0;
+#endif
+}
+
+static inline bool zeo_slices_equal(zeo_slice a, zeo_slice b) {
+    return a.length == b.length && zeo_compare_bytes(a.data, b.data, a.length) == 0;
 }
 
 static inline uint32_t zeo_slices_cmp(zeo_slice a, zeo_slice b) {
     uintptr_t min_len = a.length < b.length ? a.length : b.length;
-    for (uintptr_t i = 0; i < min_len; ++i) {
-        if (a.data[i] < b.data[i]) return 0;
-        if (a.data[i] > b.data[i]) return 2;
-    }
+    int order = zeo_compare_bytes(a.data, b.data, min_len);
+    if (order < 0) return 0;
+    if (order > 0) return 2;
     if (a.length < b.length) return 0;
     if (a.length > b.length) return 2;
     return 1;
+}
+
+/* Copying each word permits unaligned addresses and avoids aliasing assumptions. */
+static inline uintptr_t zeo_find_byte_offset(zeo_slice source, uint8_t byte) {
+    const uintptr_t ones = UINTPTR_MAX / 255;
+    uintptr_t i = 0;
+    while (source.length - i >= sizeof(uintptr_t)) {
+        uintptr_t word;
+        memcpy(&word, source.data + i, sizeof(word));
+        word ^= ones * byte;
+        if ((word - ones) & ~word & (ones * 128)) break;
+        i += sizeof(word);
+    }
+    while (i < source.length && source.data[i] != byte) ++i;
+    return i;
 }

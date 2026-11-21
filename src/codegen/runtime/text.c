@@ -6,12 +6,12 @@ static inline uint32_t zeo_text_copy(zeo_fixed_allocator *allocator,
 #endif
     zeo_slice source, bool terminated, zeo_buffer *output) {
     if (terminated) {
-        for (uintptr_t i = 0; i < source.length; ++i) if (source.data[i] == 0) return 1;
+        if (zeo_find_byte_offset(source, 0) != source.length) return 1;
         if (source.length == UINTPTR_MAX) return 2;
     }
     uintptr_t length = source.length + (terminated ? 1 : 0);
     if (!zeo_allocate(allocator, length, 0, false, output)) return 2;
-    for (uintptr_t i = 0; i < source.length; ++i) output->data[i] = source.data[i];
+    if (source.length) memcpy(output->data, source.data, source.length);
     if (terminated) output->data[source.length] = 0;
     return 0;
 }
