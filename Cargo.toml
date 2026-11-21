@@ -8,6 +8,10 @@ publish = false
 homepage = "https://zeolang.com"
 repository = "https://github.com/ctxshift/zeo"
 
+[[example]]
+name = "run-example"
+path = "scripts/run-example.rs"
+
 [dependencies]
 crossbeam-channel = "=0.5.15"
 lsp-server = "=0.10.0"

@@ -8,21 +8,21 @@ manifest targets, build profiles, locked source dependencies, and source diagnos
 From the repository root:
 
 ```powershell
-mise run run tests/fixtures/minimal.zeo
-mise run run "path with spaces/main.zeo" --profile iteration
+mise run example -- tests/fixtures/minimal.zeo
+mise run example -- "path with spaces/main.zeo" --profile iteration
 ```
 
-The task refreshes the release build of the Zeo compiler, compiles the file to
-`build/run/program.exe` (or `build/run/program` on Unix), and runs it only if both
-builds succeed. It returns the program's exit code, so the minimal example returns
-`42` and mise reports that nonzero status. `mise run run` defaults to the `debug`
+The task refreshes the release build of the Zeo compiler, compiles the file to a temporary
+executable, and runs it only if both builds succeed. It returns the program's exit code, so the minimal example returns
+`42` and mise reports that nonzero status. `mise run example` defaults to the `debug`
 profile; direct `zeo build`, `zeo run`, and `zeo serve` commands default to
 `iteration` (including single-file builds), while `zeo emit-c` and `zeo test`
 default to `debug`. `--profile iteration` or `--profile shipping` selects optimized
 builds, and runtime checks stay enabled by default. On Windows the task loads an
 installed x64 Visual Studio C++ toolchain automatically when needed; on Unix it
-uses `CC` or the default `cc`. Run one invocation at a time because the task
-shares its output executable.
+uses `CC` or the default `cc`. Each invocation owns its output directory and removes it
+after the program exits.
+Use `zeo build -o <path>` to keep an executable.
 
 To configure the current **Nushell** session once and then invoke Zeo directly:
 

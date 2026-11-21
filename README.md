@@ -102,7 +102,7 @@ Build and run a `.zeo` file directly via `mise` (uses `--profile debug` for
 fast iteration checks):
 
 ```powershell
-mise run run -- examples/vec_storage.zeo
+mise run example -- examples/vec_storage.zeo
 ```
 
 Or build the release binaries (`zeo` and `zeo-lsp`) and invoke `zeo` directly:

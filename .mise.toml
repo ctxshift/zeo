@@ -67,16 +67,23 @@ description = "Run a command with the native C toolchain configured"
 run = "sh scripts/with-toolchain.sh"
 run_windows = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/with-msvc.ps1"
 
-[tasks.run]
-description = "Compile and run a Zeo file"
+[tasks.example]
+description = "Build and run a Zeo example"
+env.CARGO_TARGET_DIR = "{{ env.CARGO_TARGET_DIR | default(value='target') }}"
 usage = '''
 arg "<file>" help="Zeo source file"
 flag "--profile <profile>" help="Zeo build profile" default="debug" {
   choices "debug" "iteration" "shipping"
 }
 '''
-run = "sh scripts/run-zeo.sh"
-run_windows = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-zeo.ps1"
+run = [
+  "cargo build --release --locked --bin zeo --example run-example",
+  '"$CARGO_TARGET_DIR/release/examples/run-example"',
+]
+run_windows = [
+  "cargo build --release --locked --bin zeo --example run-example",
+  '"%CARGO_TARGET_DIR%\release\examples\run-example.exe"',
+]
 
 [tasks.env]
 description = "Export the compiler environment as JSON for Nushell"
