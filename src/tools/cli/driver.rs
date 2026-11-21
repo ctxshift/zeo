@@ -172,6 +172,7 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
     let mut test_module = None;
     let mut kind = None;
     let mut platform = None;
+    let mut direct_wasm = false;
     let mut link_inputs = Vec::new();
     let mut profile_name = String::from("debug");
     let mut runtime_checks = None;
@@ -196,6 +197,16 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
             kind = Some(config::ArtifactKind::parse(
                 args[index].to_str().ok_or("artifact kind must be UTF-8")?,
             )?);
+        } else if args[index] == "--backend" && index + 1 < args.len() {
+            if args[0] != "build" {
+                return Err("--backend is only supported by build".into());
+            }
+            index += 1;
+            direct_wasm = match args[index].to_str() {
+                Some("direct-wasm") => true,
+                Some("c") => false,
+                _ => return Err("--backend expects c or direct-wasm".into()),
+            };
         } else if args[index] == "--platform" && index + 1 < args.len() {
             index += 1;
             platform = Some(config::Platform::parse(
@@ -375,6 +386,12 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
             let explicit_pointer_bits = args.iter().any(|arg| arg == "--target-pointer-bits");
             let explicit_atomics = args.iter().any(|arg| arg == "--target-atomics");
             comptime.select_target(selected, explicit_pointer_bits, explicit_atomics)?;
+            if direct_wasm {
+                crate::codegen::direct_wasm::check_target(
+                    selected.effective_platform(),
+                    selected.kind,
+                )?;
+            }
             component_preparation = wit_bindings::prepare(&mut graph, selected)?;
             comptime.wit_identity = component_preparation.as_ref().map(|p| p.identity.clone());
         }
@@ -528,6 +545,25 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
         .map(|prepared| &prepared.project)
         .or(plain_project.as_ref())
         .unwrap();
+    if direct_wasm {
+        crate::codegen::direct_wasm::check_target(project.settings.platform, project.kind)?;
+        if !native_sources.is_empty()
+            || !cpp_sources.is_empty()
+            || !native_assets.is_empty()
+            || !link_inputs.is_empty()
+        {
+            return Err(
+                "direct-wasm does not support native sources, assets or link inputs".into(),
+            );
+        }
+        let _phase = metrics::phase("emit_direct_wasm");
+        let bytes = crate::codegen::direct_wasm::emit(&program)?;
+        if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        cache::publish(output, &bytes)?;
+        return Ok(());
+    }
     let adapters = component_preparation
         .as_ref()
         .map(|preparation| preparation.export_adapters(&program, project))

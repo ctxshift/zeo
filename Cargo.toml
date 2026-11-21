@@ -28,6 +28,7 @@ flate2 = "=1.1.5"
 wit-parser = "=0.259.0"
 clang = { version = "=2.1.0", features = ["runtime", "clang_5_0"] }
 clang-sys = { version = "1.9.1", features = ["runtime"] }
+wasm-encoder = { version = "=0.259.0", default-features = false }
 
 [profile.dev.package."*"]
 opt-level = 2
@@ -49,3 +50,6 @@ similar_names = "allow"
 struct_excessive_bools = "allow"
 struct_field_names = "allow"
 too_many_lines = "allow"
+
+[dev-dependencies]
+wasmi = { version = "=2.0.2", default-features = false, features = ["portable-dispatch", "stable", "std", "validate"] }

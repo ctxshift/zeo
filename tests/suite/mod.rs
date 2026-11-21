@@ -4,6 +4,7 @@ mod build_steps;
 mod cancellation;
 mod closures;
 mod cpu;
+mod direct_wasm;
 mod fmt;
 mod formatting;
 mod generics;
