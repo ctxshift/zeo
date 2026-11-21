@@ -49,3 +49,5 @@ received. This uses existing interface constraints and ownership checking;
 the library does not need a generic bytewise comparison or an implicit drop.
 
 Existing executable targets named `test_*` remain integration targets. They can keep their names and behavior. For a new name, add `integration-test = true`; move any fixture that calls private implementation declarations into its defining source file or exact paired sidecar. Keep integration imports limited to public API rather than making an internal helper public only for a test. The detailed visibility contract is in [Test source and visibility model](testing-model.md).
+
+Failure reports show up to 240 characters from the source captured during test discovery. If the reported location falls outside that test file or excerpt, Zeo shows the test declaration. Each output stream retains its final 64 KiB.

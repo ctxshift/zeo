@@ -1,9 +1,42 @@
+use crate::process_output::diagnostic_tail;
 use crate::{config, diagnostics, project, run_command, syntax};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::io::{self, Read};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+
+const EXCERPT_COLUMNS: usize = 240;
+
+struct ReportSource {
+    canonical: Option<PathBuf>,
+    text: String,
+    lines: Vec<usize>,
+}
+
+impl ReportSource {
+    fn new(path: &Path, text: String) -> std::sync::Arc<Self> {
+        let lines = std::iter::once(0)
+            .chain(text.match_indices('\n').map(|(offset, _)| offset + 1))
+            .collect();
+        std::sync::Arc::new(Self {
+            canonical: path.canonicalize().ok(),
+            text,
+            lines,
+        })
+    }
+
+    fn excerpt(&self, line: usize) -> Option<String> {
+        let start = *self.lines.get(line.checked_sub(1)?)?;
+        Some(
+            self.text[start..]
+                .chars()
+                .take(EXCERPT_COLUMNS)
+                .take_while(|ch| !matches!(ch, '\r' | '\n'))
+                .collect(),
+        )
+    }
+}
 
 struct TestCase {
     target: String,
@@ -11,6 +44,7 @@ struct TestCase {
     label: String,
     test_name: Option<String>,
     location: PathBuf,
+    source: std::sync::Arc<ReportSource>,
     line: usize,
     column: usize,
 }
@@ -85,34 +119,6 @@ fn artifact_extension(component: bool) -> &'static str {
 }
 
 // Drain both pipes while the child runs. Keep the end, where traps and assertion sites appear.
-fn diagnostic_tail(mut stream: impl Read) -> io::Result<Vec<u8>> {
-    const LIMIT: usize = 64 * 1024;
-    let mut tail = std::collections::VecDeque::<u8>::new();
-    let mut truncated = false;
-    let mut buffer = [0; 8192];
-    loop {
-        let count = match stream.read(&mut buffer) {
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            result => result?,
-        };
-        if count == 0 {
-            break;
-        }
-        let excess = (tail.len() + count).saturating_sub(LIMIT);
-        if excess > 0 {
-            tail.drain(..excess);
-            truncated = true;
-        }
-        tail.extend(&buffer[..count]);
-    }
-    let mut bytes = Vec::new();
-    if truncated {
-        bytes.extend_from_slice(b"[earlier output truncated]\n");
-    }
-    bytes.extend(tail);
-    Ok(bytes)
-}
-
 fn bounded_output(command: &mut Command) -> io::Result<Output> {
     let mut child = command
         .stdin(Stdio::null())
@@ -630,14 +636,24 @@ fn report_failure(case: &TestCase, reason: &str, output: &std::process::Output) 
                 .or_else(|| line.strip_prefix("Zeo test failure at "))
         })
         .and_then(parse_site)
+        .filter(|(path, line, column)| {
+            (path == &case.location || case.source.canonical.as_ref() == Some(path))
+                && *column > 0
+                && *column <= EXCERPT_COLUMNS + 1
+                && case
+                    .source
+                    .excerpt(*line)
+                    .is_some_and(|text| *column <= text.chars().count() + 1)
+        })
         .unwrap_or_else(|| (case.location.clone(), case.line, case.column));
     println!("FAIL {}: {reason}", case.label);
     println!("  --> {}:{}:{}", site.0.display(), site.1, site.2);
-    if let Ok(source) = std::fs::read_to_string(&site.0)
-        && let Some(line) = source.lines().nth(site.1.saturating_sub(1))
-    {
+    if let Some(line) = case.source.excerpt(site.1) {
         println!("  | {line}");
-        println!("  | {}^", " ".repeat(site.2.saturating_sub(1)));
+        println!(
+            "  | {}^",
+            " ".repeat(site.2.saturating_sub(1).min(EXCERPT_COLUMNS))
+        );
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
     for (name, content) in [("stdout", stdout.as_ref()), ("stderr", stderr.as_ref())] {
@@ -690,6 +706,7 @@ fn discover(
             .functions
             .iter()
             .any(|function| function.name.text == "main");
+        let snapshot = ReportSource::new(&path, source);
         for test in unit.tests {
             if let Some(previous) = names.insert(test.name.clone(), path.clone()) {
                 return Err(format!(
@@ -701,13 +718,14 @@ fn discover(
                 .into());
             }
             let position =
-                diagnostics::Label::new(&path, &source, test.offset, None, String::new());
+                diagnostics::Label::new(&path, &snapshot.text, test.offset, None, String::new());
             cases.push(TestCase {
                 target: target.into(),
                 module: None,
                 label: format!("{target}::{}", test.name),
                 test_name: Some(test.name),
                 location: path.clone(),
+                source: snapshot.clone(),
                 line: position.line,
                 column: position.column,
             });
@@ -715,7 +733,11 @@ fn discover(
     }
     if cases.is_empty() || has_main {
         let location = source_location(directory, source_root, module);
-        let (line, column) = entry_position(&location);
+        let source = ReportSource::new(
+            &location,
+            std::fs::read_to_string(&location).unwrap_or_default(),
+        );
+        let (line, column) = entry_position(&location, &source.text);
         cases.insert(
             0,
             TestCase {
@@ -724,6 +746,7 @@ fn discover(
                 label: target.into(),
                 test_name: None,
                 location,
+                source,
                 line,
                 column,
             },
@@ -798,6 +821,7 @@ fn discover_units(
                 .unwrap_or(path.as_os_str())
                 .to_string_lossy();
             let module_name = module.replace('/', ".");
+            let snapshot = ReportSource::new(&path, source);
             for test in unit.tests {
                 let label = if module.is_empty() {
                     format!("{package}::{stem}::{}", test.name)
@@ -813,14 +837,20 @@ fn discover_units(
                     )
                     .into());
                 }
-                let position =
-                    diagnostics::Label::new(&path, &source, test.offset, None, String::new());
+                let position = diagnostics::Label::new(
+                    &path,
+                    &snapshot.text,
+                    test.offset,
+                    None,
+                    String::new(),
+                );
                 cases.push(TestCase {
                     target: String::new(),
                     module: Some(module_name.clone()),
                     label,
                     test_name: Some(format!("{filename}::{}", test.name)),
                     location: path.clone(),
+                    source: snapshot.clone(),
                     line: position.line,
                     column: position.column,
                 });
@@ -851,11 +881,8 @@ fn source_location(directory: &Path, source_root: &Path, module: &str) -> PathBu
         .unwrap_or(path)
 }
 
-fn entry_position(path: &Path) -> (usize, usize) {
-    let Ok(source) = std::fs::read_to_string(path) else {
-        return (1, 1);
-    };
-    let (unit, _) = syntax::parse_recover(&source);
+fn entry_position(path: &Path, source: &str) -> (usize, usize) {
+    let (unit, _) = syntax::parse_recover(source);
     let Some(entry) = unit
         .functions
         .iter()
@@ -863,22 +890,21 @@ fn entry_position(path: &Path) -> (usize, usize) {
     else {
         return (1, 1);
     };
-    let label = diagnostics::Label::new(path, &source, entry.name.offset, None, String::new());
+    let label = diagnostics::Label::new(path, source, entry.name.offset, None, String::new());
     (label.line, label.column)
 }
 
 #[cfg(test)]
-mod output_tests {
+mod tests {
+    use super::*;
+
     #[test]
-    fn keeps_short_output_and_marks_truncated_tails() {
-        use super::diagnostic_tail;
-        assert_eq!(diagnostic_tail(&b"short"[..]).unwrap(), b"short");
-        let mut data = vec![b'a'; 100_000];
-        data.extend_from_slice(b"failure at end");
-        let output = diagnostic_tail(&data[..]).unwrap();
-        let retained = output
-            .strip_prefix(b"[earlier output truncated]\n")
-            .unwrap();
-        assert_eq!(retained, &data[data.len() - 64 * 1024..]);
+    fn excerpts_use_character_boundaries_and_valid_lines() {
+        let tail = "\u{e9}".repeat(EXCERPT_COLUMNS + 1);
+        let source = ReportSource::new(Path::new("example.zeo"), format!("first\r\n{tail}"));
+        assert_eq!(source.excerpt(1).as_deref(), Some("first"));
+        assert_eq!(source.excerpt(2).unwrap().chars().count(), EXCERPT_COLUMNS);
+        assert!(source.excerpt(0).is_none());
+        assert!(source.excerpt(3).is_none());
     }
 }

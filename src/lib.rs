@@ -40,6 +40,8 @@ pub fn manifest_parser_id() -> String {
     config::manifest_parser_id()
 }
 
+mod process_output;
+
 pub(crate) struct Scratch(pub(crate) PathBuf);
 
 impl Drop for Scratch {
