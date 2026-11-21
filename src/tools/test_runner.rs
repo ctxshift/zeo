@@ -1,8 +1,9 @@
 use crate::{config, diagnostics, project, run_command, syntax};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
 
 struct TestCase {
     target: String,
@@ -83,6 +84,58 @@ fn artifact_extension(component: bool) -> &'static str {
     }
 }
 
+// Drain both pipes while the child runs. Keep the end, where traps and assertion sites appear.
+fn diagnostic_tail(mut stream: impl Read) -> io::Result<Vec<u8>> {
+    const LIMIT: usize = 64 * 1024;
+    let mut tail = std::collections::VecDeque::<u8>::new();
+    let mut truncated = false;
+    let mut buffer = [0; 8192];
+    loop {
+        let count = match stream.read(&mut buffer) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
+        if count == 0 {
+            break;
+        }
+        let excess = (tail.len() + count).saturating_sub(LIMIT);
+        if excess > 0 {
+            tail.drain(..excess);
+            truncated = true;
+        }
+        tail.extend(&buffer[..count]);
+    }
+    let mut bytes = Vec::new();
+    if truncated {
+        bytes.extend_from_slice(b"[earlier output truncated]\n");
+    }
+    bytes.extend(tail);
+    Ok(bytes)
+}
+
+fn bounded_output(command: &mut Command) -> io::Result<Output> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdout = child.stdout.take().expect("piped stdout");
+    let stderr = child.stderr.take().expect("piped stderr");
+    std::thread::scope(|scope| {
+        let reader = scope.spawn(|| diagnostic_tail(stdout));
+        let stderr = diagnostic_tail(stderr);
+        let stdout = reader
+            .join()
+            .map_err(|_| io::Error::other("test output reader panicked"));
+        let status = child.wait()?;
+        Ok(Output {
+            status,
+            stdout: stdout??,
+            stderr: stderr?,
+        })
+    })
+}
+
 fn build_single(
     ctx: &BuildContext<'_>,
     case: &TestCase,
@@ -107,9 +160,8 @@ fn build_single(
     if let Some(name) = &case.test_name {
         build.arg("--test-name").arg(name);
     }
-    let result = build
-        .output()
-        .map_err(|error| format!("launch test build: {error}"))?;
+    let result =
+        bounded_output(&mut build).map_err(|error| format!("launch test build: {error}"))?;
     if result.status.success() {
         queue.push(RunSpec {
             orig_idx,
@@ -456,9 +508,8 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
                 .arg("--test-name")
                 .arg(tests[idx].test_name.as_deref().unwrap());
         }
-        let result = build
-            .output()
-            .map_err(|error| format!("launch test build: {error}"))?;
+        let result =
+            bounded_output(&mut build).map_err(|error| format!("launch test build: {error}"))?;
         if result.status.success() {
             for (slot, &orig_idx) in indices.iter().enumerate() {
                 queue.push(RunSpec {
@@ -512,7 +563,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
                                 if let Some(index) = spec.harness_index {
                                     command.env("ZEO_TEST_INDEX", index.to_string());
                                 }
-                                let result = command.output().map_err(|error| {
+                                let result = bounded_output(&mut command).map_err(|error| {
                                     format!("launch test '{}': {error}", case.label)
                                 })?;
                                 let outcome = if result.status.success() {
@@ -814,4 +865,20 @@ fn entry_position(path: &Path) -> (usize, usize) {
     };
     let label = diagnostics::Label::new(path, &source, entry.name.offset, None, String::new());
     (label.line, label.column)
+}
+
+#[cfg(test)]
+mod output_tests {
+    #[test]
+    fn keeps_short_output_and_marks_truncated_tails() {
+        use super::diagnostic_tail;
+        assert_eq!(diagnostic_tail(&b"short"[..]).unwrap(), b"short");
+        let mut data = vec![b'a'; 100_000];
+        data.extend_from_slice(b"failure at end");
+        let output = diagnostic_tail(&data[..]).unwrap();
+        let retained = output
+            .strip_prefix(b"[earlier output truncated]\n")
+            .unwrap();
+        assert_eq!(retained, &data[data.len() - 64 * 1024..]);
+    }
 }
