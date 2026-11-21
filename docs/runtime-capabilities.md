@@ -32,12 +32,29 @@ isolated process with a broker.
 
 ## Contract and enforcement
 
-The [zeo-build SDK](zeo-build.md) would describe portable requests and expose
-the final artifact's imports for inspection. A frontend may provide typed
-handles and diagnostics. The operator supplies grants at launch. The runtime
-checks required requests against those grants, enforces rights on actual
-operations, and refuses unsupported restrictions. Optional denied operations
-should return an error the program can handle.
+Use one statically linked app module by default. The proposed optional
+`zeo-policy` package owns the request manifest, import inspection, policy
+evaluation, and trusted host adapters. A distributor can select its runner or
+embed it in a host. Zeo and the [zeo-build SDK](zeo-build.md) can emit ordinary
+Wasm without a dependency on the policy engine. The same runner can inspect
+modules produced by other compilers. Launching with a different host subjects
+the module to that host's policy.
+
+1. **Inspect before execution.** Read the final module's import names and types
+   and map them to reviewed host implementations. This gives an upper bound on
+   possible host operations. A generic HTTP import cannot reveal the URL that
+   user input will supply. Reject unrecognized imports in the policy runner.
+2. **Approve before instantiation.** Read required and optional resource requests
+   from the app manifest. Intersect those requests with operator grants and the
+   host's supported restrictions. Fail early for missing required grants.
+   Install the resulting handles and checked imports before any guest code,
+   including a Wasm start function, can execute.
+3. **Use the approved policy without prompting.** For example, a declared and
+   approved HTTP origin allows requests to that origin. A redirect to a second
+   origin needs its own grant. A directory handle can be opened once, with
+   subsequent relative opens confined to that directory and its granted rights.
+   Return a permission error for an out-of-scope operation, including one
+   attempted through linked C/C++ code.
 
 | Operation | Proposed host behavior |
 | --- | --- |
