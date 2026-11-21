@@ -63,7 +63,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
         println!("Created Zeo package {}", directory.display());
         return Ok(());
     }
-    let std_version = default_std_version().ok_or(format!(
+    let std_version = compatible_std_version("0.2.6").ok_or(format!(
         "no published std preview supports Zeo {}; update the compiler",
         env!("CARGO_PKG_VERSION")
     ))?;
@@ -107,7 +107,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
 }
 
 fn write_wasi_command(directory: &Path, name: &str) -> Result<(), String> {
-    let std_version = default_std_version().ok_or(format!(
+    let std_version = compatible_std_version("0.2.4").ok_or(format!(
         "no published std preview supports Zeo {}; update the compiler",
         env!("CARGO_PKG_VERSION")
     ))?;
@@ -244,13 +244,9 @@ export C fn http_command_main() -> i32 {
     Ok(())
 }
 
-fn default_std_version() -> Option<&'static str> {
-    // New previews are added here with their minimum compiler version.
-    const PREVIEWS: &[(&str, &str)] = &[("0.1.0", "0.2.0"), ("0.2.0", "0.2.0"), ("0.2.4", "0.2.0")];
+fn compatible_std_version(version: &'static str) -> Option<&'static str> {
     let compiler = crate::config::version_numbers(env!("CARGO_PKG_VERSION"))?;
-    PREVIEWS.iter().rev().find_map(|(version, minimum)| {
-        (crate::config::version_numbers(minimum)? <= compiler).then_some(*version)
-    })
+    (compiler >= crate::config::version_numbers("0.2.0")?).then_some(version)
 }
 
 fn package_name(name: &str) -> String {

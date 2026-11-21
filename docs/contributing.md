@@ -20,6 +20,15 @@ The Windows launcher uses Ubuntu by default. Set `ZEO_WSL_DISTRO` to choose anot
 
 Use `mise run fmt` to format Rust and `mise run clippy` to lint it. For native commands that need the configured C compiler environment, use `mise run toolchain -- COMMAND ...`. For repeated direct compiler invocations, see [current-shell setup](cli-and-packages.md#quick-compile-and-run).
 
+## Hosted release check
+
+After the pinned packages are published and before releasing the hosted template,
+run `mise run test:hosted-quickstart` on Windows and Linux (including WSL2). It
+builds the release compiler, creates a fresh project and package cache, fetches
+the published dependencies, and checks that the generated test passes and the
+program prints `Hello from Zeo!`. The check needs Python, network access,
+and GitHub CLI access to the standard-library repository for private releases.
+
 ## Editor development and precommit
 
 Install the VS Code client dependencies once before building the editor or running the combined precommit checks:

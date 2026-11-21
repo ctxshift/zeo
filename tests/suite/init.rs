@@ -18,7 +18,7 @@ fn initializes_standalone_project_with_compatible_std() {
     assert!(manifest.contains("name = \"fresh-project\""));
     assert!(
         manifest
-            .contains("std = { registry = \"zeo\", package = \"zeo-std\", version = \"0.2.4\" }")
+            .contains("std = { registry = \"zeo\", package = \"zeo-std\", version = \"0.2.6\" }")
     );
     assert!(
         std::fs::read_to_string(package.join("src/app/main.zeo"))

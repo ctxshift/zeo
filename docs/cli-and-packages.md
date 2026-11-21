@@ -328,7 +328,8 @@ are not yet implemented. `zeo fetch` downloads missing `.tar.gz` source archives
 and writes the lockfile. First-party `zeo` packages come from `zeo-stdlib`
 GitHub Releases: the `PACKAGE-vVERSION` tag contains `PACKAGE-VERSION.tar.gz`.
 Archives have `package.toml` and the source root at their top level, with an
-optional `wit/` tree. If the release repository is private, install GitHub CLI,
+optional `wit/` tree. If the release repository is private, install a GitHub CLI
+version that lists `--output` in `gh release download --help`,
 run `gh auth login` with an account that has read access, then use `zeo fetch`.
 Zeo tries the public URL first and uses `gh release download` for a private
 asset. Use `--github-repo OWNER/REPO` when the library lives in another GitHub

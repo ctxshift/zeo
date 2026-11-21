@@ -40,6 +40,13 @@ run_windows = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-
 description = "Build the release Zeo compiler"
 run = "cargo build --release --locked"
 
+[tasks."test:hosted-quickstart"]
+description = "Fetch the published std and exercise a fresh hosted project"
+depends = ["build:release"]
+env.CARGO_TARGET_DIR = "{{ env.CARGO_TARGET_DIR | default(value='target') }}"
+run = 'python scripts/verify-hosted-init.py --zeo "$CARGO_TARGET_DIR/release/zeo"'
+run_windows = 'powershell -NoProfile -ExecutionPolicy Bypass -File scripts/with-msvc.ps1 python scripts/verify-hosted-init.py --zeo "%CARGO_TARGET_DIR%/release/zeo.exe"'
+
 [tasks.bench]
 description = "Run compilation benchmarks with the native toolchain configured"
 depends = ["build:release"]
