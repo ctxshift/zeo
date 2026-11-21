@@ -69,6 +69,16 @@ pub fn installed_tools() -> Option<InstalledTools> {
         eprintln!("skipping installed WASI toolchain test; run `zeo setup wasm` to enable it");
         return None;
     }
+    let receipt = selection_receipt().unwrap();
+    Some(InstalledTools {
+        sdk: receipt["sdk"]["path"].as_str().unwrap().to_owned(),
+        runtime: receipt["runtime"]["path"].as_str().unwrap().to_owned(),
+        validator: receipt["validator"]["path"].as_str().unwrap().to_owned(),
+        bindgen: receipt["bindgen"]["path"].as_str().unwrap().to_owned(),
+    })
+}
+
+pub fn selection_receipt() -> Option<serde_json::Value> {
     let receipt_path = if let Some(directory) = std::env::var_os("ZEO_WASM_TOOLCHAIN_DIR") {
         PathBuf::from(directory).join("selection.json")
     } else if cfg!(windows) {
@@ -82,12 +92,10 @@ pub fn installed_tools() -> Option<InstalledTools> {
             )
             .join("zeo/toolchains/wasm32-wasip3/selection.json")
     };
-    let receipt: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(receipt_path).unwrap()).unwrap();
-    Some(InstalledTools {
-        sdk: receipt["sdk"]["path"].as_str().unwrap().to_owned(),
-        runtime: receipt["runtime"]["path"].as_str().unwrap().to_owned(),
-        validator: receipt["validator"]["path"].as_str().unwrap().to_owned(),
-        bindgen: receipt["bindgen"]["path"].as_str().unwrap().to_owned(),
-    })
+    let bytes = match std::fs::read(receipt_path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => panic!("cannot read Wasm toolchain receipt: {error}"),
+    };
+    Some(serde_json::from_slice(&bytes).unwrap())
 }

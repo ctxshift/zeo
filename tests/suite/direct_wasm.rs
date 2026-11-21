@@ -203,3 +203,115 @@ fn direct_wasm_rejects_other_targets_and_native_link_inputs() {
         assert!(!ws.join("lib.wasm").exists());
     }
 }
+
+fn mixed_result(ws: &Workspace) -> i32 {
+    let engine = Engine::default();
+    let bytes = std::fs::read(ws.join("build/app.wasm")).unwrap();
+    let module = Module::new(&engine, &bytes[..]).unwrap();
+    assert_eq!(module.imports().count(), 0);
+    let mut store = Store::new(&engine, ());
+    let instance = Linker::new(&engine)
+        .instantiate_and_start(&mut store, &module)
+        .unwrap();
+    instance
+        .get_typed_func::<(), i32>(&store, "result")
+        .unwrap()
+        .call(&mut store, ())
+        .unwrap()
+}
+
+#[test]
+fn direct_wasm_relinks_cached_c_and_cpp_without_clang() {
+    let Some(mut receipt) = common::wasi::selection_receipt() else {
+        assert!(
+            std::env::var_os("ZEO_REQUIRE_WASM_TESTS").is_none(),
+            "missing Wasm SDK receipt"
+        );
+        return;
+    };
+    let ws = Workspace::new("zeo mixed wasm");
+    let compiler = std::path::PathBuf::from(receipt["sdk"]["path"].as_str().unwrap());
+    let private_bin = ws.join("sdk/bin");
+    std::fs::create_dir_all(&private_bin).unwrap();
+    // The Linux SDK executables load shared libraries from ../lib.
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        compiler.parent().unwrap().parent().unwrap().join("lib"),
+        ws.join("sdk/lib"),
+    )
+    .unwrap();
+    let linker_name = format!("wasm-ld{}", std::env::consts::EXE_SUFFIX);
+    let private_compiler = private_bin.join(compiler.file_name().unwrap());
+    // Copying the tools keeps this test independent of filesystem hard-link support.
+    std::fs::copy(&compiler, &private_compiler).unwrap();
+    std::fs::copy(
+        compiler.with_file_name(&linker_name),
+        private_bin.join(linker_name),
+    )
+    .unwrap();
+    receipt["sdk"]["path"] = serde_json::json!(private_compiler);
+    ws.write_file("sdk/selection.json", &receipt.to_string());
+    ws.write_file("package.toml", "manifest-version = 1\nwasi-sources = ['src/shim.c', 'src/value.cpp']\n[package]\nname = 'mixed'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'shared-library'\nplatform = 'wasm32-freestanding'\nroot-module = 'app'\n");
+    ws.write_file(
+        "src/shim.c",
+        "extern int value(int);\nint shim(int n) { return value(n); }\n",
+    );
+    ws.write_file("src/value.cpp", "#include \"outer.h\"\ntemplate<int N> int plus(int n) { return n + N; }\nextern \"C\" int value(int n) { return plus<OFFSET>(n); }\n");
+    ws.write_file("src/outer.h", "#include \"inner $offset.h\"\n");
+    ws.write_file("src/inner $offset.h", "#define OFFSET 7\n");
+    let zeo = |arg| {
+        ws.write_file("src/app/main.zeo", &format!("extern C fn shim(x: i32) -> i32;\nfn run(arg: i32) -> i32 {{ unsafe {{ return shim(arg); }} }}\nexport C fn result() -> i32 {{ return run({arg}); }}\n"));
+    };
+    let build = || {
+        common::zeo_bin()
+            .current_dir(&ws.0)
+            .env("ZEO_WASM_TOOLCHAIN_DIR", ws.join("sdk"))
+            .args([
+                "build",
+                "--backend",
+                "direct-wasm",
+                "--explain",
+                "-o",
+                "build/app.wasm",
+            ])
+            .output()
+            .unwrap()
+    };
+    let assert_built = |result: std::process::Output| {
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    };
+    zeo(1);
+    assert_built(build());
+    assert_eq!(mixed_result(&ws), 8);
+    std::fs::remove_file(&private_compiler).unwrap();
+    zeo(2);
+    assert_built(build());
+    assert_eq!(mixed_result(&ws), 9);
+    ws.write_file("src/inner $offset.h", "#define OFFSET 10\n");
+    assert!(
+        !build().status.success(),
+        "changed transitive header requires Clang"
+    );
+    assert_eq!(mixed_result(&ws), 9);
+    std::fs::copy(compiler, &private_compiler).unwrap();
+    let rebuilt = build();
+    let explanation = String::from_utf8_lossy(&rebuilt.stderr);
+    assert!(explanation.contains("shim.c: reused"), "{explanation}");
+    assert!(explanation.contains("value.cpp: compiled"), "{explanation}");
+    assert_built(rebuilt);
+    assert_eq!(mixed_result(&ws), 12);
+
+    ws.write_file(
+        "src/app/main.zeo",
+        "extern C fn shim() -> i32;\nexport C fn result() -> i32 { unsafe { return shim(); } }",
+    );
+    let incompatible = build();
+    assert!(!incompatible.status.success());
+    let diagnostic = String::from_utf8_lossy(&incompatible.stderr);
+    assert!(diagnostic.contains("signature mismatch"), "{diagnostic}");
+    assert_eq!(mixed_result(&ws), 12);
+}

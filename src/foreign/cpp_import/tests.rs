@@ -5,6 +5,22 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 #[test]
+fn parses_clang_make_dependency_escapes() {
+    assert_eq!(
+        parse_depfile(b"zeo: shim.c \\\r\n folder/with\\ space/\\#$$file.h\n").unwrap(),
+        [
+            PathBuf::from("shim.c"),
+            PathBuf::from("folder/with space/#$file.h")
+        ]
+    );
+    #[cfg(windows)]
+    assert_eq!(
+        parse_depfile(br"zeo: C:\work\nested\shim.c").unwrap(),
+        [PathBuf::from(r"C:\work\nested\shim.c")]
+    );
+}
+
+#[test]
 fn resolves_headers_in_declared_order() {
     let root = std::env::temp_dir().join(format!(
         "zeo-cpp-headers-{}-{}",

@@ -1,3 +1,6 @@
+mod direct;
+pub(crate) use direct::build_direct_mixed;
+
 use crate::{
     Scratch, c, cache, component_inspect, config, fingerprint, metrics, packages, wasm_toolchain,
     wit_bindings,
@@ -23,6 +26,13 @@ fn run(command: &mut Command, label: &str) -> Result<std::process::Output, Strin
 pub(crate) struct Sources<'a> {
     pub generated: &'a [c::Unit],
     pub native: &'a [packages::NativeSource],
+}
+
+fn source_language(path: &Path) -> [&'static str; 3] {
+    match path.extension().and_then(|ext| ext.to_str()) {
+        Some("cpp" | "cc" | "cxx") => ["-x", "c++", "-std=c++20"],
+        _ => ["-x", "c", "-std=c17"],
+    }
 }
 
 fn optimization_flag(profile: &config::Profile) -> Result<&'static str, String> {
@@ -97,7 +107,7 @@ fn compile_c_sources(
         let mut command = Command::new(sdk_path);
         command
             .arg(target_flag)
-            .arg("-std=c17")
+            .args(source_language(&source.path))
             .arg("-fno-fast-math")
             .arg("-ffp-contract=off")
             .arg(optimization)

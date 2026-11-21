@@ -445,6 +445,19 @@ pub(crate) fn selected() -> Result<Selection, String> {
     Ok(selection)
 }
 
+// A mixed build can use previously compiled objects with only the receipt and
+// the core linker installed. Verify the compiler against its receipt on use.
+pub(crate) fn direct_compiler() -> Result<Tool, String> {
+    let selection = read_selection()?;
+    if selection.schema != 3 || selection.platform != platform()? {
+        return Err(
+            "WASI toolchain receipt has a different schema or host platform; run `zeo setup wasm`"
+                .into(),
+        );
+    }
+    Ok(selection.sdk)
+}
+
 pub(crate) fn selected_freestanding() -> Result<Selection, String> {
     let selection = read_selection()?;
     validate_freestanding(&selection)?;

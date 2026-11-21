@@ -647,7 +647,7 @@ pub(crate) fn publish(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 const CACHE_ENVELOPE: &[u8] = b"zeo-cache-envelope-v1\n";
 
-fn encode_envelope(schema: &str, payload: &[u8]) -> Vec<u8> {
+pub(crate) fn encode_envelope(schema: &str, payload: &[u8]) -> Vec<u8> {
     let digest = fingerprint::bytes(payload);
     let mut encoded =
         Vec::with_capacity(CACHE_ENVELOPE.len() + schema.len() + digest.len() + payload.len() + 2);
@@ -660,7 +660,7 @@ fn encode_envelope(schema: &str, payload: &[u8]) -> Vec<u8> {
     encoded
 }
 
-fn decode_envelope(bytes: &[u8]) -> Option<(&str, &str, &[u8])> {
+pub(crate) fn decode_envelope(bytes: &[u8]) -> Option<(&str, &str, &[u8])> {
     let rest = bytes.strip_prefix(CACHE_ENVELOPE)?;
     let schema_end = rest.iter().position(|byte| *byte == b'\n')?;
     let schema = std::str::from_utf8(&rest[..schema_end]).ok()?;
@@ -676,7 +676,7 @@ enum Publication {
     Output,
 }
 
-fn publish_cached(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn publish_cached(path: &Path, bytes: &[u8]) -> Result<(), String> {
     publish_with_permissions(path, bytes, None, Publication::Cache)
 }
 

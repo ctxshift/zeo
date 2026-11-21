@@ -211,17 +211,22 @@ pub fn compile_source(
     Ok(dependencies)
 }
 
-#[cfg(not(windows))]
-fn parse_depfile(bytes: &[u8]) -> Result<Vec<PathBuf>, String> {
+pub(crate) fn parse_depfile(bytes: &[u8]) -> Result<Vec<PathBuf>, String> {
     let text = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
     let (_, rest) = text
         .split_once(':')
         .ok_or("invalid C++ dependency output: missing target")?;
     let mut paths = Vec::new();
     let mut current = String::new();
-    let mut chars = rest.chars();
+    let mut chars = rest.chars().peekable();
     while let Some(ch) = chars.next() {
         match ch {
+            '$' if chars.next_if_eq(&'$').is_some() => current.push('$'),
+            '\\' if cfg!(windows)
+                && !matches!(chars.peek(), Some(' ' | '\t' | '#' | '\r' | '\n')) =>
+            {
+                current.push('\\');
+            }
             '\\' => match chars.next() {
                 Some('\n') => {}
                 Some('\r') => {

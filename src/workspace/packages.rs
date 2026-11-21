@@ -20,6 +20,7 @@ pub struct Graph {
 pub struct NativeSource {
     pub path: PathBuf,
     pub input_hash: String,
+    pub path_set_hash: String,
 }
 
 pub struct CppSource {
@@ -261,6 +262,12 @@ impl Graph {
                 content_payload(&package.directory, &package.manifest)?
             };
             let input_hash = identity::package_integrity(&payload);
+            // A newly added header can shadow a header in an old dependency file.
+            // Track package paths separately from the contents of unrelated units.
+            let path_set_hash = fingerprint::bytes(
+                &serde_json::to_vec(&payload.keys().collect::<Vec<_>>())
+                    .map_err(|e| e.to_string())?,
+            );
             for source in package.manifest.target_c_sources(platform) {
                 let path = package
                     .directory
@@ -292,6 +299,7 @@ impl Graph {
                 sources.push(NativeSource {
                     path: crate::project::lexical_key(&path).map_err(|error| error.to_string())?,
                     input_hash: input_hash.clone(),
+                    path_set_hash: path_set_hash.clone(),
                 });
             }
         }

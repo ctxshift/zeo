@@ -100,7 +100,12 @@ impl Manifest {
             for source in sources {
                 relative_path(source)
                     .map_err(|_| format!("{label} must be relative package paths"))?;
-                if source.extension().is_none_or(|extension| extension != "c") {
+                let extension = source.extension().and_then(|value| value.to_str());
+                if label == "wasi-sources" {
+                    if !matches!(extension, Some("c" | "cpp" | "cc" | "cxx")) {
+                        return Err("wasi-sources must use .c, .cpp, .cc, or .cxx filenames".into());
+                    }
+                } else if extension != Some("c") {
                     return Err(format!("{label} must use .c filenames"));
                 }
                 if !source.starts_with(&self.package.source_root) {

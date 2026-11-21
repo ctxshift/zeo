@@ -1,6 +1,7 @@
 //! Experimental freestanding backend for checked Zeo functions.
 use crate::check::{Program, Type};
 mod lower;
+mod object;
 use crate::config::{ArtifactKind, Platform};
 use crate::syntax::Boundary;
 use lower::Body;
@@ -64,6 +65,18 @@ impl Literals {
 }
 
 pub(crate) fn emit(program: &Program, runtime_checks: bool) -> Result<Vec<u8>, String> {
+    encode(program, runtime_checks, None)
+}
+
+pub(crate) fn emit_object(program: &Program, runtime_checks: bool) -> Result<Vec<u8>, String> {
+    encode(program, runtime_checks, Some(object::Metadata::default()))
+}
+
+fn encode(
+    program: &Program,
+    runtime_checks: bool,
+    mut object: Option<object::Metadata>,
+) -> Result<Vec<u8>, String> {
     let mut pending: Vec<_> = program
         .functions
         .iter()
@@ -92,6 +105,9 @@ pub(crate) fn emit(program: &Program, runtime_checks: bool) -> Result<Vec<u8>, S
         }
     }
     let mut ordered: Vec<_> = reachable.into_iter().collect();
+    if object.is_some() && !literals.offsets.is_empty() {
+        return Err("direct-wasm mixed linking does not yet support Zeo byte literals".into());
+    }
     ordered.sort_by_key(|&id| program.functions[id].boundary != Some(Boundary::Import));
     let mut types = TypeSection::new();
     let mut imports = ImportSection::new();
@@ -102,6 +118,9 @@ pub(crate) fn emit(program: &Program, runtime_checks: bool) -> Result<Vec<u8>, S
         let slot = index(slot)?;
         indices.insert(id, slot);
         let f = &program.functions[id];
+        if let Some(object) = &mut object {
+            object.symbol(f.boundary, slot, &f.symbol);
+        }
         if f.boundary.is_some()
             && f.parameters
                 .iter()
@@ -143,23 +162,36 @@ pub(crate) fn emit(program: &Program, runtime_checks: bool) -> Result<Vec<u8>, S
     for id in ordered {
         if let Some(body) = bodies.remove(&id) {
             let mut function = wasm_encoder::Function::new_with_locals_types(body.locals);
+            let mut calls = Vec::new();
             for mut instruction in body.instructions {
                 if let I::Call(target) = &mut instruction {
                     *target = indices[&(*target as usize)];
+                    if object.is_some() {
+                        calls.push(object::call(&mut function, *target));
+                        continue;
+                    }
                 }
                 function.instruction(&instruction);
             }
             code.function(&function);
+            if let Some(object) = &mut object {
+                object.add_calls(calls, code.byte_len() - function.byte_len())?;
+            }
         }
     }
-    let mut memories = MemorySection::new();
-    memories.memory(MemoryType {
+    let memory = MemoryType {
         minimum: (u64::from(DATA_START) + u64::from(index(literals.bytes.len())?)).div_ceil(65536),
         maximum: None,
         memory64: false,
         shared: false,
         page_size_log2: None,
-    });
+    };
+    if let Some(object) = object {
+        imports.import("env", "__linear_memory", EntityType::Memory(memory));
+        return object.finish(&types, &imports, &funcs, &code);
+    }
+    let mut memories = MemorySection::new();
+    memories.memory(memory);
     exports.export("memory", ExportKind::Memory, 0);
     let mut module = Module::new();
     module

@@ -481,13 +481,9 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
     metrics::count("source_files", project.sources.len() as u64);
     if direct_wasm {
         crate::codegen::direct_wasm::check_target(project.settings.platform, project.kind)?;
-        if !native_sources.is_empty()
-            || !cpp_sources.is_empty()
-            || !native_assets.is_empty()
-            || !link_inputs.is_empty()
-        {
+        if !native_assets.is_empty() || !link_inputs.is_empty() {
             return Err(
-                "direct-wasm does not support native sources, assets or link inputs".into(),
+                "direct-wasm does not support native assets or explicit link inputs".into(),
             );
         }
     }
@@ -559,6 +555,18 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
         .unwrap();
     if direct_wasm {
         let _phase = metrics::phase("emit_direct_wasm");
+        if !native_sources.is_empty() {
+            let object =
+                crate::codegen::direct_wasm::emit_object(&program, profile.runtime_checks)?;
+            wasm_backend::build_direct_mixed(
+                &object,
+                &native_sources,
+                output,
+                &profile,
+                cache.as_ref().expect("manifest sources have a build cache"),
+            )?;
+            return Ok(());
+        }
         let bytes = crate::codegen::direct_wasm::emit(&program, profile.runtime_checks)?;
         if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;

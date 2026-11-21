@@ -162,8 +162,37 @@ immutable slices, explicit subslicing, byte indexing, local variables, condition
 while loops, wrapping 32-bit addition, and construction and matching of
 `Option<usize>`. This is a subset of these language features. Unsupported
 reachable operations fail the build before output publication. The experiment
-targets pure Zeo freestanding Wasm32 shared libraries. The C path handles
-native linking, Wasm64, WASI components and programs using the full runtime.
+targets freestanding Wasm32 shared libraries. The C path also supports Wasm64,
+WASI components and programs using the full runtime.
+
+### Incremental builds with C and C++ dependencies
+
+Declare target files in the manifest, for example
+`wasi-sources = ["src/shim.c", "src/algorithm.cpp"]`. Expose C++ entry points
+with `extern "C"` and declare matching scalar signatures in Zeo. With the Wasm
+SDK selected by `zeo setup wasm`, build the manifest target:
+
+```sh
+zeo build --target wasm32 --backend direct-wasm --explain
+```
+
+On the first build, Clang compiles the foreign files individually. Zeo emits a
+relocatable Wasm object directly from the checked program, and `wasm-ld` links
+the objects into one module. Editing an existing Zeo function repeats Zeo code
+generation and linking. If every foreign object passes its cache checks, the
+build can succeed even with the selected Clang executable unavailable. Keep the
+toolchain receipt, linker, foreign sources, headers and build cache in place.
+Changes to a source or one of its tracked headers require Clang again.
+Adding or removing a package file also invalidates the package's foreign
+objects because a new local header can change include resolution.
+The spike assumes a stable SDK and package-local include search paths. If a new
+header outside the package changes a conditional include or shadows a previously
+selected header, use a fresh cache directory.
+
+The mixed spike supports freestanding C17 and C++20 through the scalar C ABI.
+Foreign calls must resolve at link time. Reachable Zeo byte literals require
+data relocations and currently produce a diagnostic in mixed builds. The pure
+Zeo path above still emits its own literal pool and supports host imports.
 
 Internally, a slice packs its address and length into a private 64-bit value.
 An optional index uses the low word for the payload and the high word for the

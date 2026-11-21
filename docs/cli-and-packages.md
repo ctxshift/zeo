@@ -359,8 +359,11 @@ wasi-sources = ["src/native/wasi-shim.c"]
 ```
 
 Zeo compiles `common-sources` for either target with its selected C toolchain.
-It adds `native-sources` for hosts or `wasi-sources` for components, excluding
-host native archives from components. Sources cannot appear in both the common
+It adds `native-sources` for hosts or `wasi-sources` for Wasm targets.
+`wasi-sources` also accepts C++20 files with a `.cc`, `.cpp`, or `.cxx` extension.
+For a freestanding mixed build, see
+[incremental builds with C and C++ dependencies](toolchain-internals.md#incremental-builds-with-c-and-c-dependencies).
+Sources cannot appear in both the common
 and target-specific lists. A package with host native code must declare a WASI
 backend before a component can depend on it. Each source retains its original
 directory for local C includes. The published payload hash covers its source-root
