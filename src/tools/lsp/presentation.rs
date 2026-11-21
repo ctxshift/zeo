@@ -88,28 +88,27 @@ impl Workspace {
             }
         }
         let mut data = Vec::new();
-        let mut previous_line = 0;
-        let mut previous_character = 0;
+        let mut previous_start = 0;
         for ((start, end), classification) in tokens {
             let Some((kind, modifiers)) = classification else {
                 continue;
             };
-            let position = positions::position(&document.text, start);
-            let line = position["line"].as_u64().unwrap();
-            let character = position["character"].as_u64().unwrap();
+            let gap = &document.text[previous_start..start];
+            let lines = gap.bytes().filter(|byte| *byte == b'\n').count() as u64;
+            let column_delta = gap
+                .rsplit('\n')
+                .next()
+                .unwrap_or_default()
+                .encode_utf16()
+                .count() as u64;
             data.extend([
-                line - previous_line,
-                if line == previous_line {
-                    character - previous_character
-                } else {
-                    character
-                },
+                lines,
+                column_delta,
                 document.text[start..end].encode_utf16().count() as u64,
                 u64::from(kind),
                 u64::from(modifiers),
             ]);
-            previous_line = line;
-            previous_character = character;
+            previous_start = start;
         }
         json!({"data":data})
     }

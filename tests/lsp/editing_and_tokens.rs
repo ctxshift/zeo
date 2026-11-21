@@ -57,7 +57,7 @@ fn code_actions_preserve_compiler_applicability_and_snapshot_versions() {
 fn semantic_tokens_preserve_scopes_generated_origins_and_invalidation() {
     let mut client = Client::new();
     let uri = "untitled:tokens.zeo";
-    let source = "// 💡\r\nstruct Seed { x:i32 } schema Fields=reflect.fields(Seed); comptime struct Made=reflect.record(Fields); fn main()->i32 { const value=Made { x:42 }; {const value=0; const ignore=value;} return value.x; }";
+    let source = "// 💡\r\nstruct Seed { x:i32 } /* \u{1f4a1} */ schema Fields=reflect.fields(Seed); comptime struct Made=reflect.record(Fields); fn main()->i32 { const value=Made { x:42 }; {const value=0; const ignore=value;} return value.x; }";
     client.notify(
         "textDocument/didOpen",
         json!({"textDocument":{"uri":uri,"version":1,"text":source}}),
@@ -90,20 +90,21 @@ fn semantic_tokens_preserve_scopes_generated_origins_and_invalidation() {
         ));
     }
     let body = source.split('\n').nth(1).unwrap();
+    let column = |byte| body[..byte].encode_utf16().count() as u64;
     assert!(
-        tokens.contains(&(1, body.find("value=0").unwrap() as u64, 5, 6, 1)),
+        tokens.contains(&(1, column(body.find("value=0").unwrap()), 5, 6, 1)),
         "{tokens:?}"
     );
     assert!(
-        tokens.contains(&(1, body.find("Made=").unwrap() as u64, 4, 2, 3)),
+        tokens.contains(&(1, column(body.find("Made=").unwrap()), 4, 2, 3)),
         "{tokens:?}"
     );
     assert!(
-        tokens.contains(&(1, body.rfind("x;").unwrap() as u64, 1, 7, 2)),
+        tokens.contains(&(1, column(body.rfind("x;").unwrap()), 1, 7, 2)),
         "{tokens:?}"
     );
     assert!(
-        tokens.contains(&(1, body.rfind("value.x").unwrap() as u64, 5, 6, 0)),
+        tokens.contains(&(1, column(body.rfind("value.x").unwrap()), 5, 6, 0)),
         "{tokens:?}"
     );
     client.notify(
