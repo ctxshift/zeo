@@ -469,6 +469,16 @@ fn wasm_guest_preserves_numeric_ownership_and_checked_failure_semantics() {
     trial.source(
         r"use std;
 fn main() -> i32 {
+    const valid: [u8; 4] = [240, 159, 152, 128];
+    const truncated: [u8; 3] = [240, 159, 152];
+    match std.text.validate(&valid) {
+        Result.Ok(text) => { if std.text.len(text) != 4 { return 11; } }
+        Result.Err(_) => return 12,
+    }
+    match std.text.validate(&truncated) {
+        Result.Ok(_) => return 13,
+        Result.Err(_) => {}
+    }
     const tiny: f32 = 1.401298464324817e-45;
     const zero: f32 = 0.0;
     const a: f32 = 1.00000011920928955078125;

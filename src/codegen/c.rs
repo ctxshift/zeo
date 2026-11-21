@@ -1,5 +1,6 @@
 use crate::check::{Expression, ExpressionKind as E, Function, Program, Statement as S, Type};
 
+mod bundled;
 mod cancellation;
 mod cpu;
 mod dynamic;

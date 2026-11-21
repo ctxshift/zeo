@@ -115,9 +115,9 @@ call the helper it is meant to stand in for.
 | `utf8.c`, `text.c` | text validation and copy | Portable iteration, validation, and copy policy are Zeo candidates once their public entry points use package source. Allocation still reaches the memory primitive. |
 | `atomic.c`, `cpu.c` | atomic operations and worker threads | Atomic instructions and OS thread entry/join stay native; lifecycle policy is a Zeo candidate. |
 
-Today the `std.text` and `std.mem` intrinsics still lower directly to these C
-helpers. Replacing one requires changing that intrinsic's implementation and
-verifying its call graph does not reach itself. Bundled Zeo helper source must
-be an explicit input to the compiler cache and generated-C snapshots; ordinary
-package modules already meet that condition. Keeping primitive C functions
-available during migration avoids a cycle through the operation being replaced.
+The compiler bundles the UTF-8 validator from `src/codegen/runtime/utf8.zeo`.
+For units using `std.text.validate`, it checks the bundled module for the
+selected target and emits its function with the caller's runtime-check setting.
+The module is independent of the project's imports. Its source digest contributes
+to generated-C cache identity. Standalone WIT boundary adapters use the native
+validator when marshalling C strings across the component boundary.

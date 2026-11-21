@@ -38,6 +38,7 @@ pub(super) struct Features {
     pub(super) buffer_ops: bool,
     pub(super) map: bool,
     pub(super) text: bool,
+    pub(super) utf8: bool,
     pub(super) fmt: bool,
     pub(super) indices: bool,
     pub(super) floating: bool,
@@ -290,7 +291,8 @@ pub fn emit(
         .collect();
     let global_input = crate::fingerprint::bytes(
         &serde_json::to_vec(&(
-            "zeo-c-input-v3",
+            "zeo-c-input-v4",
+            crate::fingerprint::bytes(super::bundled::UTF8.as_bytes()),
             &program.types,
             &declarations,
             &statics,
@@ -325,6 +327,7 @@ pub fn emit(
             )
         })
         .collect();
+    let mut utf8 = None;
     let mut units = groups.into_iter().map(|(file, members, standalone, specialization)| {
         let _unit_phase = crate::metrics::phase("emit_unit");
         let identity = if standalone { format!("{}#{}", project.sources[file].logical, program.functions[members[0]].symbol) } else { project.sources[file].logical.clone() };
@@ -400,7 +403,14 @@ pub fn emit(
         if features.heap { emitter.output.push_str(include_str!("../runtime/heap.c")); }
         if features.map { emitter.output.push_str(include_str!("../runtime/map.c")); }
         if features.buffer_ops { emitter.output.push_str(include_str!("../runtime/buffer.c")); }
-        if features.text { emitter.output.push_str(include_str!("../runtime/utf8.c")); emitter.output.push_str(include_str!("../runtime/text.c")); }
+        if features.utf8 {
+            let validator = match &utf8 {
+                Some(code) => code,
+                None => utf8.insert(super::bundled::utf8(super::bundled::UTF8, &project.settings, runtime_checks)?),
+            };
+            emitter.output.push_str(validator);
+        }
+        if features.text { emitter.output.push_str(include_str!("../runtime/text.c")); }
         if features.fmt { emitter.output.push_str(include_str!("../runtime/fmt.c")); }
         if features.musttail {
             emitter.line("#if defined(__has_attribute)\n#if __has_attribute(musttail)\n#define ZEO_MUSTTAIL __attribute__((musttail))\n#else\n#define ZEO_MUSTTAIL\n#endif\n#else\n#define ZEO_MUSTTAIL\n#endif");
@@ -748,6 +758,10 @@ fn collect_expression(
             {
                 features.observe(*target);
             }
+            features.utf8 |= matches!(
+                op,
+                crate::memory::Operation::Text(crate::text::Operation::Validate(_))
+            );
             features.text |= matches!(op, crate::memory::Operation::Text(_));
             features.map |= matches!(op, crate::memory::Operation::Map(_));
             features.heap |= matches!(
