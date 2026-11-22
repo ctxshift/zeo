@@ -65,6 +65,6 @@ objects without invoking Clang. Then change an included header and verify that
 the affected object rebuilds and the checksum changes.
 
 The [direct Wasm spike](toolchain-internals.md#experimental-direct-wasm-backend)
-already demonstrates scalar interop and foreign-object reuse. Passing a
-frontend-emitted literal buffer exercises the data relocations still missing
-from the mixed build.
+demonstrates scalar interop, relocations for Zeo byte literals, and foreign-object
+reuse. The independent frontend exercises the same linker using its own literal
+and C++ checksum call.

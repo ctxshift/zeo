@@ -157,11 +157,13 @@ The direct emitter starts from exported functions in the checked program, follow
 direct calls, and writes a module with the Rust `wasm-encoder` library. A fresh
 module is emitted on each build. The usual frontend cache can still be reused.
 
-The spike supports 32-bit integer imports and exports, calls, byte literals,
-immutable slices, explicit subslicing, byte indexing, local variables, conditionals,
-while loops, wrapping 32-bit addition, and construction and matching of
-`Option<usize>`. This is a subset of these language features. Unsupported
-reachable operations fail the build before output publication. The experiment
+The emitter supports standard 8-, 16-, 32- and 64-bit integers, raw pointers,
+addressable locals, record fields, arrays, byte literals and slices. Internal
+functions can pass and return records by value. Control flow includes integer
+range loops, conditionals and matching on word-sized `Option` and `Result`
+payloads. Exported C entry points can use integer and pointer parameters and
+results. Unsupported reachable operations fail the build before output
+publication. The experiment
 targets freestanding Wasm32 shared libraries. The C path also supports Wasm64,
 WASI components and programs using the full runtime.
 
@@ -189,16 +191,19 @@ The spike assumes a stable SDK and package-local include search paths. If a new
 header outside the package changes a conditional include or shadows a previously
 selected header, use a fresh cache directory.
 
-The mixed spike supports freestanding C17 and C++20 through the scalar C ABI.
-Foreign calls must resolve at link time. Reachable Zeo byte literals require
-data relocations and currently produce a diagnostic in mixed builds. The pure
-Zeo path above still emits its own literal pool and supports host imports.
+The mixed backend supports freestanding C17 and C++20 through the scalar C ABI.
+The linker resolves references to Zeo byte literals in a read-only data segment.
+A reachable Zeo `extern C` declaration without an object definition becomes
+a host function import. Undefined dependencies introduced solely by a C or C++
+translation unit fail the link unless explicitly marked for host import there.
 
 Internally, a slice packs its address and length into a private 64-bit value.
 An optional index uses the low word for the payload and the high word for the
 tag. Exported functions expose scalar values, and imported functions use the
 `env` module. Both backends export linear memory. The SDK linker also exports
-`__stack_pointer`; the direct emitter uses Wasm locals for these fixtures.
+`__stack_pointer`. Programs that need direct Zeo stack frames reserve an 8 MiB
+downward-growing stack before static data. Mixed builds share the linker's
+stack pointer with C/C++. The scalar-only fixtures use Wasm locals.
 Explicit subslice checks apply to every profile. Indexed byte loads also check
 the slice length when runtime checks are enabled.
 
@@ -207,6 +212,25 @@ interpreter. They exercise the direct builder with an empty tool search path and
 a missing SDK directory, then check the C reference when its SDK is available.
 The scan covers every subslice of a six-byte input, including empty slices, a
 zero byte, a high-bit byte, and a missing key.
+
+### Verify the Typhon embedding target
+
+With a sibling `typhon-zeo` checkout, its locked packages installed, the Wasm
+SDK configured, and Node on the path, run these commands from the Zeo root.
+Use the Zeo executable built from the checkout under test for both builds.
+
+```sh
+zeo build ../typhon-zeo/package.toml --locked --target wasm32 --profile shipping --backend c -o build/typhon-c.wasm
+zeo build ../typhon-zeo/package.toml --locked --target wasm32 --profile shipping --backend direct-wasm -o build/typhon-direct.wasm
+node scripts/check-typhon-wasm.mjs build/typhon-c.wasm build/typhon-direct.wasm
+```
+
+The check compares the Typhon exports and host imports and calls the public term, scheduler,
+messaging, trust and garbage collection functions. The collector must update a
+live root, copy the referenced cons cell and report the dead words. The target
+supplies its clock through `env.typhon_host_monotonic_ns`. These calls exercise
+the embedding ABI. Measuring bytecode execution requires a Typhon workload
+entry point and a separate timing harness.
 
 ### Spike measurements
 
