@@ -29,6 +29,13 @@ from `wasi_snapshot_preview1`. The approved assets tree is the first preopen
 (fd 3, guest path `/assets`). The runner supplies no inherited environment,
 stdio, or sockets. All linked guest code shares the grant.
 
+The manifest is untrusted. Its required/optional flag controls whether the
+program can launch without assets. Only the operator selects the host directory.
+At instantiation the host links only the three approved WASI operations.
+At execution Wasmtime checks the actual path and requested rights on each open
+relative to a granted descriptor, and checks descriptor rights on reads.
+These controls also apply to imports invoked by the module's start function.
+
 Run the integration checks with the same artifact:
 
 ```sh

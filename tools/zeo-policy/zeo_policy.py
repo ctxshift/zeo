@@ -65,7 +65,7 @@ def check_launch(request, module, assets, entry):
         raise ValueError(f"entry must have type () -> () or () -> i32: {entry}")
 
 
-def instantiate(engine, module, assets):
+def configure_store(engine, assets):
     wasi = wt.WasiConfig()
     if assets is not None:
         wasi.preopen_dir(str(assets.resolve(strict=True)), "/assets", fs_mutable=False)
@@ -73,8 +73,16 @@ def instantiate(engine, module, assets):
     store.set_limits(memory_size=64 << 20, table_elements=10000, memories=1, tables=1)
     store.set_fuel(10_000_000)
     store.set_wasi(wasi)
+    return store
+
+
+def instantiate(engine, module, assets):
+    store = configure_store(engine, assets)
+    provider = wt.Linker(engine)
+    provider.define_wasi()
     linker = wt.Linker(engine)
-    linker.define_wasi()
+    for name in SIGNATURES:
+        linker.define(store, NAMESPACE, name, provider.get(store, NAMESPACE, name))
     instance = linker.instantiate(store, module)
     return store, instance
 

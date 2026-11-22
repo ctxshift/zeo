@@ -8,7 +8,7 @@ import unittest
 
 import wasmtime as wt
 
-from zeo_policy import prepare, run
+from zeo_policy import compile_module, prepare, run
 
 
 class PolicyTests(unittest.TestCase):
@@ -62,6 +62,15 @@ class PolicyTests(unittest.TestCase):
         self.manifest.write_text('assets = "optional"\nnetwork = true')
         with self.assertRaisesRegex(ValueError, "manifest"):
             prepare(GUEST, self.manifest)
+
+    def test_runtime_linker_enforces_host_allowlist(self):
+        guest = self.root / "clock.wasm"
+        guest.write_bytes(wt.wat2wasm(
+            '(module (import "wasi_snapshot_preview1" "clock_time_get"'
+            ' (func (param i32 i64 i32) (result i32))) (func (export "_start")))'))
+        engine, module = compile_module(guest)
+        with self.assertRaisesRegex(wt.WasmtimeError, "clock_time_get"):
+            run("required", engine, module, self.assets, "_start")
 
 
 if __name__ == "__main__":

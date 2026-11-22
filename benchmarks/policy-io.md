@@ -29,8 +29,9 @@ and artifact identity. Each pair runs plain Wasmtime and the policy path, altern
 order for 40 measured pairs after two warmup pairs. Startup covers the timed
 in-process stages through instantiation with a fresh engine and module compile.
 It excludes Python process launch and guest entry invocation. The runner times
-the actual policy functions and shares compilation and instantiation with the
-plain case, including fuel and memory limits.
+the actual policy functions. Both cases share compilation, store configuration,
+and fuel and memory limits. The recorded run predates the policy runner's
+explicit three-function linker; new runs include its cost in instantiation.
 
 Each export warms up once before its measured call. The small workload opens,
 reads through EOF, and closes 128 distinct 64-byte files. Reported latency

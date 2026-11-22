@@ -15,6 +15,14 @@ from pathlib import Path
 from time import perf_counter_ns
 
 import zeo_policy as policy
+import wasmtime as wt
+
+
+def instantiate_plain(engine, module, assets):
+    store = policy.configure_store(engine, assets)
+    linker = wt.Linker(engine)
+    linker.define_wasi()
+    return store, linker.instantiate(store, module)
 
 
 def sample(mode, guest, manifest, assets):
@@ -32,7 +40,8 @@ def sample(mode, guest, manifest, assets):
     if mode == "policy":
         timed("imports_us", policy.check_imports, module)
         timed("launch_check_us", policy.check_launch, request, module, assets, "small")
-    store, instance = timed("instantiate_us", policy.instantiate, engine, module, assets)
+    instantiate = policy.instantiate if mode == "policy" else instantiate_plain
+    store, instance = timed("instantiate_us", instantiate, engine, module, assets)
     times["startup_us"] = sum(times.values())
     exports = instance.exports(store)
     for entry, expected in (("small", 128 * 64), ("large", 8 << 20)):
