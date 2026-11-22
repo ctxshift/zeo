@@ -72,6 +72,11 @@ pub(crate) fn field_offset(types: &Types, ty: Type, field: usize) -> Result<u32,
     Ok(fields(types, ty, Some(field))?.size)
 }
 
+// The wasm32 C representation starts with a u32 tag, followed by the aligned union.
+pub(super) fn variant_payload_offset(types: &Types, ty: Type) -> Result<u32, String> {
+    aligned(4, storage_layout(types, ty)?.align)
+}
+
 pub(crate) fn pointer(types: &Types, ty: Type) -> bool {
     types.raw_ptr_element(ty).is_some()
         || types.reference_parts(ty).is_some()
@@ -523,7 +528,7 @@ impl Lowerer<'_> {
     }
 }
 
-fn memarg(offset: u64) -> MemArg {
+pub(super) fn memarg(offset: u64) -> MemArg {
     MemArg {
         offset,
         align: 0,

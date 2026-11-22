@@ -135,12 +135,16 @@ impl Lowerer<'_> {
                         let ty = value.as_ref().map_or(Type::Void, |expr| expr.ty);
                         let option = self.types.option_parts(ty).is_some();
                         if option || self.types.result_parts(ty).is_some() {
-                            if !super::packed_variant(self.types, ty) {
-                                return Err("unsupported direct-wasm tagged return cleanup".into());
-                            }
-                            let result = self.temp(ValType::I64)?;
-                            self.push(I::LocalTee(result));
-                            self.high_word();
+                            let result = if self.sret {
+                                self.push(I::LocalGet(0));
+                                self.push(I::I32Load(memory::memarg(0)));
+                                None
+                            } else {
+                                let result = self.temp(ValType::I64)?;
+                                self.push(I::LocalTee(result));
+                                self.high_word();
+                                Some(result)
+                            };
                             if option {
                                 self.push(I::I32Eqz);
                             }
@@ -149,7 +153,9 @@ impl Lowerer<'_> {
                             self.push(I::Else);
                             self.statements(&cleanup.normal)?;
                             self.push(I::End);
-                            self.push(I::LocalGet(result));
+                            if let Some(result) = result {
+                                self.push(I::LocalGet(result));
+                            }
                         } else {
                             self.statements(&cleanup.normal)?;
                         }
@@ -289,22 +295,7 @@ impl Lowerer<'_> {
                     self.expr(value)?;
                     self.push(I::LocalSet(self.slot(id)?));
                 } else {
-                    let value_slot = if memory::by_address(self.types, value.ty) {
-                        // A destination index can call back into the program and
-                        // mutate the original aggregate; snapshot RHS first.
-                        let offset = self.reserve(value.ty)?;
-                        self.frame_address(offset)?;
-                        self.expr(value)?;
-                        self.store_value(value.ty)?;
-                        let slot = self.temp(ValType::I32)?;
-                        self.frame_address(offset)?;
-                        self.push(I::LocalSet(slot));
-                        slot
-                    } else {
-                        let repr = layout(self.types, value.ty)?
-                            .ok_or("void in direct-wasm assignment")?;
-                        self.save(value, repr)?
-                    };
+                    let value_slot = self.snapshot(value)?;
                     self.address(place)?;
                     self.push(I::LocalGet(value_slot));
                     self.store_value(place.ty)?;
@@ -370,8 +361,8 @@ impl Lowerer<'_> {
                     memory_index: 0,
                 }));
             }
-            E::Variant(tag, payload) if super::packed_variant(self.types, expr.ty) => {
-                self.variant(*tag, payload.as_deref())?;
+            E::Variant(tag, payload) => {
+                self.variant(expr.ty, *tag, payload.as_deref())?;
             }
             E::If {
                 condition,
@@ -388,6 +379,9 @@ impl Lowerer<'_> {
             } => {
                 self.match_value(value, arms, expr.ty, *diverges)?;
             }
+            E::Try(value, result, cleanup, _) => {
+                self.try_value(value, *result, expr.ty, cleanup)?
+            }
             E::Discard(value) => {
                 self.expr(value)?;
                 if value.ty != Type::Void {
@@ -398,6 +392,24 @@ impl Lowerer<'_> {
             _ => return Err("direct-wasm does not support this expression".into()),
         }
         Ok(())
+    }
+
+    // Save the value before a guard or destination expression can mutate its source.
+    fn snapshot(&mut self, value: &Expression) -> Result<u32, String> {
+        if !memory::by_address(self.types, value.ty) {
+            return self.save(
+                value,
+                layout(self.types, value.ty)?.ok_or("expected non-void value")?,
+            );
+        }
+        let offset = self.reserve(value.ty)?;
+        self.frame_address(offset)?;
+        self.expr(value)?;
+        self.store_value(value.ty)?;
+        let slot = self.temp(ValType::I32)?;
+        self.frame_address(offset)?;
+        self.push(I::LocalSet(slot));
+        Ok(slot)
     }
 
     fn save(&mut self, value: &Expression, ty: ValType) -> Result<u32, String> {

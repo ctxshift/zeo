@@ -1,6 +1,61 @@
 use super::{Workspace, instantiate};
 
 #[test]
+fn direct_wasm_returns_and_matches_aligned_enum_payloads() {
+    let source = r"
+enum Event { Idle, Data { seq: u8, ticks: i64 } }
+fn choose(which: i32, count: &mut i32) -> Result<Event, i32> {
+    defer { *count += 1; }
+    errdefer { *count += 10; }
+    if which < 0 { return Result.Err(which); }
+    if which == 0 { return Result.Ok(Event.Idle); }
+    return Result.Ok(Event.Data { seq: 7, ticks: 9876543210 });
+}
+fn as_number(which: i32, count: &mut i32) -> Result<i32, i32> {
+    errdefer { *count += 20; }
+    const item = try choose(which, &mut *count);
+    match item {
+        Event.Idle => return Result.Ok(0),
+        Event.Data { seq: _, ticks: _ } => return Result.Ok(1),
+    }
+}
+fn round_trip(which: i32, log: &mut i32) -> Result<Event, i32> {
+    const n = try as_number(which, &mut *log);
+    return choose(n, &mut *log);
+}
+export C fn observed(which: i32) -> i32 {
+    var log: i32 = 0;
+    const event = round_trip(which, &mut log);
+    match event {
+        Result.Err(code) => return code * log,
+        Result.Ok(item) => {
+            match item {
+                Event.Idle => return log,
+                Event.Data { seq: s, ticks: t } => {
+                    if s == 7 && t == 9876543210 { return 42; }
+                    return 0;
+                }
+            }
+        }
+    }
+}
+";
+    for backend in ["direct-wasm", "c"] {
+        if backend == "c" && crate::common::wasi::installed_tools().is_none() {
+            continue;
+        }
+        let ws = Workspace::new("direct-wasm-by-address-enum");
+        let (mut store, _, instance) = instantiate(&ws, source, backend, true);
+        let observed = instance
+            .get_typed_func::<i32, i32>(&store, "observed")
+            .unwrap();
+        for (which, expected) in [(-2, -62), (0, 2), (1, 42)] {
+            assert_eq!(observed.call(&mut store, which).unwrap(), expected);
+        }
+    }
+}
+
+#[test]
 fn direct_wasm_runs_cleanup_for_the_returned_tag() {
     let source = r"
 fn choose(value: i32, log: &mut i32) -> Option<i32> {

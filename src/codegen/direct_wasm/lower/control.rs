@@ -1,4 +1,5 @@
-use super::{E, Expression, I, Lowerer, S, Type, ValType, layout};
+use super::{E, Expression, I, Lowerer, S, Type, ValType, index, layout, memory};
+use crate::aggregate::Shape;
 use crate::check::{Arm, ExprBlock};
 use wasm_encoder::BlockType;
 
@@ -118,9 +119,29 @@ impl Lowerer<'_> {
 
     pub(super) fn variant(
         &mut self,
+        ty: Type,
         tag: usize,
         payload: Option<&Expression>,
     ) -> Result<(), String> {
+        if !super::super::packed_variant(self.types, ty) {
+            let slot = self.reserve(ty)?;
+            self.frame_address(slot)?;
+            self.push(I::I32Const(index(tag)?.cast_signed()));
+            self.push(I::I32Store(memory::memarg(0)));
+            let offset = memory::variant_payload_offset(self.types, ty)?;
+            self.frame_address(
+                slot.checked_add(offset)
+                    .ok_or("enum frame offset overflow")?,
+            )?;
+            if let Some(payload) = payload {
+                self.expr(payload)?;
+                self.store_value(payload.ty)?;
+            } else {
+                self.push(I::I32Const(0));
+                self.push(I::I32Store8(memory::memarg(0)));
+            }
+            return self.frame_address(slot);
+        }
         if let Some(payload) = payload {
             let E::Aggregate(fields) = &payload.kind else {
                 return Err("unsupported direct-wasm variant payload".into());
@@ -140,6 +161,79 @@ impl Lowerer<'_> {
         Ok(())
     }
 
+    fn variant_tag(&mut self, subject: u32, ty: Type) {
+        self.push(I::LocalGet(subject));
+        if super::super::packed_variant(self.types, ty) {
+            self.high_word();
+        } else {
+            self.push(I::I32Load(memory::memarg(0)));
+        }
+    }
+
+    // For Result and Option the payload tuple's single field is at offset zero.
+    fn single_payload(&mut self, subject: u32, ty: Type, field_ty: Type) -> Result<(), String> {
+        self.push(I::LocalGet(subject));
+        if super::super::packed_variant(self.types, ty) {
+            self.push(I::I32WrapI64);
+        } else {
+            self.push(I::I32Const(
+                memory::variant_payload_offset(self.types, ty)?.cast_signed(),
+            ));
+            self.push(I::I32Add);
+            self.load_value(field_ty)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn try_value(
+        &mut self,
+        value: &Expression,
+        result: Type,
+        ty: Type,
+        cleanup: &[S],
+    ) -> Result<(), String> {
+        let subject = self.snapshot(value)?;
+        let error = self.types.result_parts(result).map(|(_, error)| error);
+        let tag = i32::from(error.is_some());
+        self.variant_tag(subject, value.ty);
+        if tag == 0 {
+            self.push(I::I32Eqz);
+        }
+        self.push(I::If(BlockType::Empty));
+        let payload = error.filter(|t| *t != Type::Void);
+        if self.sret {
+            self.push(I::LocalGet(0));
+            self.push(I::I32Const(tag));
+            self.push(I::I32Store(memory::memarg(0)));
+            self.push(I::LocalGet(0));
+            self.push(I::I32Const(
+                memory::variant_payload_offset(self.types, result)?.cast_signed(),
+            ));
+            self.push(I::I32Add);
+            if let Some(t) = payload {
+                self.single_payload(subject, value.ty, t)?;
+                self.store_value(t)?;
+            } else {
+                self.push(I::I32Const(0));
+                self.push(I::I32Store8(memory::memarg(0)));
+            }
+        } else {
+            self.push(I::I64Const(i64::from(tag) << 32));
+            if let Some(t) = payload {
+                self.single_payload(subject, value.ty, t)?;
+                self.push(I::I64ExtendI32U);
+                self.push(I::I64Or);
+            }
+        }
+        self.statements(cleanup)?;
+        self.push(I::Return);
+        self.push(I::End);
+        if ty != Type::Void {
+            self.single_payload(subject, value.ty, ty)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn match_value(
         &mut self,
         value: &Expression,
@@ -149,18 +243,14 @@ impl Lowerer<'_> {
     ) -> Result<(), String> {
         let repr = layout(self.types, value.ty)?.ok_or("void direct-wasm match")?;
         let packed = super::super::packed_variant(self.types, value.ty);
-        if !packed && !matches!(value.ty, Type::Integer(_)) {
-            return Err("unsupported direct-wasm match subject".into());
-        }
-        let subject = self.save(value, repr)?;
+        let subject = self.snapshot(value)?;
         let target = layout(self.types, ty)?
             .map(|repr| self.temp(repr))
             .transpose()?;
         self.push(I::Block(BlockType::Empty));
         for arm in arms {
             if let Some(tag) = arm.tag {
-                self.push(I::LocalGet(subject));
-                self.high_word();
+                self.variant_tag(subject, value.ty);
                 self.push(I::I32Const(
                     i32::try_from(tag).map_err(|_| "enum tag exceeds i32")?,
                 ));
@@ -181,12 +271,42 @@ impl Lowerer<'_> {
             }
             self.push(I::If(BlockType::Empty));
             for (id, field, ty) in &arm.bindings {
-                if !packed || *field != 0 {
-                    return Err("unsupported direct-wasm match binding".into());
-                }
                 let slot = self.bind(*id, *ty)?;
-                self.push(I::LocalGet(subject));
-                self.push(I::I32WrapI64);
+                if packed {
+                    self.push(I::LocalGet(subject));
+                    self.push(I::I32WrapI64);
+                } else {
+                    let Type::Aggregate(key) = value.ty else {
+                        return Err("expected enum binding".into());
+                    };
+                    let Shape::Enumeration { variants, .. } = self.types.get(key) else {
+                        return Err("expected enum binding".into());
+                    };
+                    let payload = arm
+                        .tag
+                        .and_then(|tag| variants.get(tag))
+                        .and_then(|v| v.payload)
+                        .ok_or("expected enum payload")?;
+                    let offset = memory::variant_payload_offset(self.types, value.ty)?
+                        .checked_add(memory::field_offset(self.types, payload, *field)?)
+                        .ok_or("enum binding offset overflow")?;
+                    let copy = if memory::by_address(self.types, *ty) {
+                        Some(self.reserve(*ty)?)
+                    } else {
+                        None
+                    };
+                    if let Some(copy) = copy {
+                        self.frame_address(copy)?;
+                    }
+                    self.push(I::LocalGet(subject));
+                    self.push(I::I32Const(offset.cast_signed()));
+                    self.push(I::I32Add);
+                    self.load_value(*ty)?;
+                    if let Some(copy) = copy {
+                        self.store_value(*ty)?;
+                        self.frame_address(copy)?;
+                    }
+                }
                 self.push(I::LocalSet(slot));
             }
             if let Some(guard) = &arm.guard {
