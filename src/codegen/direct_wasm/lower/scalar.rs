@@ -1,3 +1,4 @@
+mod numeric;
 use super::{Expression, I, Lowerer, Type, ValType};
 use crate::arithmetic::convert::Mode;
 use crate::arithmetic::integer::Integer;
@@ -89,7 +90,7 @@ impl Lowerer<'_> {
 
     // The local contains a sign- or zero-extended source. This also checks the
     // i64/u64 sign boundary without losing the high bit to an intermediate cast.
-    fn check_range(&mut self, local: u32, source: Integer, target: Integer) {
+    fn check_range(&mut self, local: u32, source: Integer, target: Integer, failure: Option<u32>) {
         if source.signed && (!target.signed || source.bits > target.bits) {
             self.push(I::LocalGet(local));
             self.push(I::I64Const(if target.signed {
@@ -98,40 +99,26 @@ impl Lowerer<'_> {
                 0
             }));
             self.push(I::I64LtS);
-            self.trap_if();
+            self.overflow_if(failure);
         }
         if source.max() > target.max() {
             self.push(I::LocalGet(local));
             let upper = u64::try_from(target.max()).expect("supported integer fits in u64");
             self.push(I::I64Const(upper.cast_signed()));
             self.push(if source.signed { I::I64GtS } else { I::I64GtU });
-            self.trap_if();
+            self.overflow_if(failure);
         }
-    }
-
-    pub(super) fn convert_scalar(
-        &mut self,
-        mode: Mode,
-        target: Type,
-        value: &Expression,
-    ) -> Result<(), String> {
-        let source = integer(value.ty)?;
-        let target = integer(target)?;
-        if !matches!(mode, Mode::Truncate | Mode::Assert) {
-            return Err("direct-wasm does not support result-producing numeric conversion".into());
-        }
-        self.expr(value)?;
-        self.widen(source);
-        if mode == Mode::Assert && source != target {
-            let local = self.temp(ValType::I64)?;
-            self.push(I::LocalTee(local));
-            self.check_range(local, source, target);
-        }
-        self.narrow(target);
-        Ok(())
     }
 
     pub(super) fn unary_scalar(&mut self, op: &str, value: &Expression) -> Result<(), String> {
+        if let Type::Float(f) = value.ty {
+            if op != "-" {
+                return Err(format!("unsupported floating unary operator {op}"));
+            }
+            self.expr(value)?;
+            self.push(if f.bits() == 32 { I::F32Neg } else { I::F64Neg });
+            return Ok(());
+        }
         let ty = integer(value.ty)?;
         match op {
             "~" => {
@@ -145,7 +132,7 @@ impl Lowerer<'_> {
                 self.push(I::I64Const(0));
                 self.expr(value)?;
                 self.widen(ty);
-                self.arithmetic("-", ty, self.checks)?;
+                self.arithmetic("-", ty, self.checks, None)?;
                 self.narrow(ty);
             }
             _ => return Err(format!("direct-wasm does not support unary operator {op}")),
@@ -159,6 +146,10 @@ impl Lowerer<'_> {
         ty: Type,
         right: &Expression,
     ) -> Result<(), String> {
+        if let Type::Float(f) = ty {
+            self.expr(right)?;
+            return self.float_binary(op, f.bits());
+        }
         if ty == Type::Bool {
             match op {
                 "&&" | "||" => {
@@ -193,7 +184,15 @@ impl Lowerer<'_> {
         )
     }
 
-    pub(super) fn numeric_scalar(&mut self, name: &str, args: &[Expression]) -> Result<(), String> {
+    pub(super) fn numeric_scalar(
+        &mut self,
+        name: &str,
+        args: &[Expression],
+        ty: Type,
+    ) -> Result<(), String> {
+        if !name.starts_with("wrapping_") {
+            return self.numeric_intrinsic(name, args, ty);
+        }
         let [left, right] = args else {
             return Err(format!("unsupported direct-wasm intrinsic {name}"));
         };
@@ -222,6 +221,10 @@ impl Lowerer<'_> {
         rhs_ty: Type,
         rhs_slot: u32,
     ) -> Result<(), String> {
+        if let Type::Float(f) = ty {
+            self.push(I::LocalGet(rhs_slot));
+            return self.float_binary(op, f.bits());
+        }
         self.binary_integer(
             op,
             integer(ty)?,
@@ -292,7 +295,7 @@ impl Lowerer<'_> {
         }
         match op {
             "<<" | ">>" => self.shift(op, ty, overflow, check_count)?,
-            "+" | "-" | "*" | "/" | "%" => self.arithmetic(op, ty, overflow)?,
+            "+" | "-" | "*" | "/" | "%" => self.arithmetic(op, ty, overflow, None)?,
             "&" => self.push(I::I64And),
             "|" => self.push(I::I64Or),
             "^" => self.push(I::I64Xor),
@@ -340,7 +343,13 @@ impl Lowerer<'_> {
         Ok(())
     }
 
-    fn arithmetic(&mut self, op: &str, ty: Integer, checked: bool) -> Result<(), String> {
+    fn arithmetic(
+        &mut self,
+        op: &str,
+        ty: Integer,
+        checked: bool,
+        failure: Option<u32>,
+    ) -> Result<(), String> {
         let instruction = match (op, ty.signed) {
             ("+", _) => I::I64Add,
             ("-", _) => I::I64Sub,
@@ -380,7 +389,7 @@ impl Lowerer<'_> {
             let result = self.temp(ValType::I64)?;
             self.push(I::LocalTee(result));
             let wide = Integer { bits: 64, ..ty };
-            self.check_range(result, wide, ty);
+            self.check_range(result, wide, ty, failure);
             return Ok(());
         }
         let right = self.temp(ValType::I64)?;
@@ -396,12 +405,25 @@ impl Lowerer<'_> {
             self.push(I::I64Const(0));
             self.push(I::I64Ne);
             self.push(I::If(BlockType::Empty));
+            if ty.signed {
+                self.push(I::LocalGet(right));
+                self.push(I::I64Const(-1));
+                self.push(I::I64Eq);
+                self.push(I::If(BlockType::Result(ValType::I32)));
+                self.push(I::LocalGet(left));
+                self.push(I::I64Const(i64::MIN));
+                self.push(I::I64Eq);
+                self.push(I::Else);
+            }
             self.push(I::LocalGet(result));
             self.push(I::LocalGet(right));
             self.push(if ty.signed { I::I64DivS } else { I::I64DivU });
             self.push(I::LocalGet(left));
             self.push(I::I64Ne);
-            self.trap_if();
+            if ty.signed {
+                self.push(I::End);
+            }
+            self.overflow_if(failure);
             self.push(I::End);
         } else if ty.signed {
             // Overflow of a+b: (a^r)&(b^r); of a-b: (a^b)&(a^r).
@@ -414,12 +436,12 @@ impl Lowerer<'_> {
             self.push(I::I64And);
             self.push(I::I64Const(0));
             self.push(I::I64LtS);
-            self.trap_if();
+            self.overflow_if(failure);
         } else {
             self.push(I::LocalGet(left));
             self.push(I::LocalGet(if op == "+" { result } else { right }));
             self.push(if op == "+" { I::I64GtU } else { I::I64LtU });
-            self.trap_if();
+            self.overflow_if(failure);
         }
         Ok(())
     }

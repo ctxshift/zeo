@@ -263,6 +263,7 @@ impl Lowerer<'_> {
         match &expr.kind {
             E::Local(id) => self.push(I::LocalGet(self.slot(*id)?)),
             E::Integer(n) => self.integer_literal(expr.ty, n)?,
+            E::Float(bits) => self.float_literal(expr.ty, *bits)?,
             E::Bool(b) => self.push(I::I32Const(i32::from(*b))),
             E::Call(id, args) => {
                 self.call(*id, args, expr.ty)?;
@@ -333,9 +334,13 @@ impl Lowerer<'_> {
                 self.push(I::I32Eqz);
             }
             E::Unary(op, value) => self.unary_scalar(op, value)?,
-            E::Numeric(op, args) => self.numeric_scalar(op, args)?,
-            E::Convert(mode, _, value) => self.convert_scalar(*mode, expr.ty, value)?,
-            E::ConvertedLiteral(mode, value, error) if !mode.checked() => {
+            E::Numeric(op, args) => self.numeric_scalar(op, args, expr.ty)?,
+            E::Convert(mode, target, value) => self.convert_scalar(*mode, target.ty(), expr.ty, value)?,
+            E::ConvertedLiteral(mode, value, error) if mode.checked() => {
+                let slot = self.snapshot(value)?;
+                self.numeric_option(expr.ty, slot, None, *error)?;
+            }
+            E::ConvertedLiteral(mode, value, error) => {
                 if *error && *mode == crate::arithmetic::convert::Mode::Assert {
                     self.push(I::Unreachable);
                 }

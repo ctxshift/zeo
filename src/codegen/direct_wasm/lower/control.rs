@@ -161,7 +161,7 @@ impl Lowerer<'_> {
         Ok(())
     }
 
-    fn variant_tag(&mut self, subject: u32, ty: Type) {
+    pub(super) fn variant_tag(&mut self, subject: u32, ty: Type) {
         self.push(I::LocalGet(subject));
         if super::super::packed_variant(self.types, ty) {
             self.high_word();
@@ -171,7 +171,12 @@ impl Lowerer<'_> {
     }
 
     // For Result and Option the payload tuple's single field is at offset zero.
-    fn single_payload(&mut self, subject: u32, ty: Type, field_ty: Type) -> Result<(), String> {
+    pub(super) fn single_payload(
+        &mut self,
+        subject: u32,
+        ty: Type,
+        field_ty: Type,
+    ) -> Result<(), String> {
         self.push(I::LocalGet(subject));
         if super::super::packed_variant(self.types, ty) {
             self.push(I::I32WrapI64);

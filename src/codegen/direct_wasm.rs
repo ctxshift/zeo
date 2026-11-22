@@ -48,6 +48,7 @@ fn packed_variant(types: &crate::aggregate::Types, ty: Type) -> bool {
 fn layout(types: &crate::aggregate::Types, ty: Type) -> Result<Option<ValType>, String> {
     match ty {
         Type::Bool => Ok(Some(ValType::I32)),
+        Type::Float(f) => Ok(Some(if f.bits()==32 {ValType::F32} else {ValType::F64})),
         Type::Integer(i) if matches!(i.bits, 8 | 16 | 32) => Ok(Some(ValType::I32)),
         Type::Integer(i) if i.bits == 64 => Ok(Some(ValType::I64)),
         Type::Void => Ok(None),
@@ -171,7 +172,7 @@ fn encode(
                     !lower::pointer(&program.types, ty)
                         && !matches!(
                             ty,
-                            Type::Void
+                            Type::Void | Type::Float(_)
                                 | Type::Integer(crate::arithmetic::integer::Integer {
                                     bits: 8 | 16 | 32 | 64,
                                     ..
@@ -180,7 +181,7 @@ fn encode(
                 })
         {
             return Err(format!(
-                "direct-wasm supports only standard integer or void boundary signatures ({})",
+                "direct-wasm supports only scalar boundary signatures ({})",
                 f.symbol
             ));
         }

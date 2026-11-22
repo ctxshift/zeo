@@ -3,6 +3,7 @@ use wasmi::{Engine, Instance, Linker, Module, Store};
 mod atomic;
 mod control;
 mod memory;
+mod numeric;
 mod vector;
 
 const SCALAR: &str = include_str!("../fixtures/direct_wasm_scalar.zeo");
@@ -92,7 +93,7 @@ fn direct_wasm_scalar_needs_no_sdk() {
     let bytes = std::fs::read(workspace.0.join("output.wasm")).unwrap();
     let rejected = build(
         &workspace,
-        "export C fn unsupported_float(x: f64) -> f64 { return x; }",
+        "export C fn unsupported_wide(x: u128) -> u128 { return x; }",
         "direct-wasm",
         true,
     );
