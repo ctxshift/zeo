@@ -2,11 +2,23 @@
 use super::{E, Expression, I, Lowerer, Mem, MemArg, Type, Types, ValType, index};
 use crate::aggregate::Shape;
 use crate::memory::Kind;
+use crate::memory::objects::Kind as ObjectKind;
 
 #[derive(Clone, Copy)]
 pub(crate) struct StorageLayout {
     pub size: u32,
     pub align: u32,
+}
+
+// wasm32 C descriptor: slot pointer, capacity, initialized length, heap ownership.
+pub(super) mod vector {
+    use super::StorageLayout;
+
+    pub const DATA: u64 = 0;
+    pub const CAPACITY: u64 = 4;
+    pub const LENGTH: u64 = 8;
+    pub const HEAP: u64 = 12;
+    pub const LAYOUT: StorageLayout = StorageLayout { size: 16, align: 4 };
 }
 
 fn aligned(size: u32, align: u32) -> Result<u32, String> {
@@ -86,9 +98,15 @@ pub(crate) fn pointer(types: &Types, ty: Type) -> bool {
         )
 }
 
+// OwnerStorage<T> has a one-byte occupied flag followed by an aligned union.
+pub(super) fn slot_payload_offset(types: &Types, element: Type) -> Result<u32, String> {
+    Ok(storage_layout(types, element)?.align)
+}
+
 pub(crate) fn by_address(types: &Types, ty: Type) -> bool {
     matches!(ty, Type::Aggregate(k) if matches!(types.get(k),
         Shape::Record { .. } | Shape::Array { .. } | Shape::Tuple(_) | Shape::Enumeration { .. }
+        | Shape::Object {kind: ObjectKind::Vector | ObjectKind::Storage, ..}
         | Shape::Memory(Kind::FixedAllocator | Kind::HeapAllocator | Kind::Buffer | Kind::UninitBuffer)))
         && !super::super::packed_variant(types, ty)
 }
@@ -132,6 +150,14 @@ pub(crate) fn storage_layout(types: &Types, ty: Type) -> Result<StorageLayout, S
                     align,
                 }
             }
+            Shape::Object {
+                kind: ObjectKind::Vector,
+                ..
+            } => vector::LAYOUT,
+            Shape::Object {
+                kind: ObjectKind::Storage,
+                element,
+            } => fields_layout(types, [Type::Bool, *element].into_iter(), None, false, 1)?,
             Shape::Memory(kind) => match kind {
                 Kind::Slice | Kind::SliceMut | Kind::Text => StorageLayout { size: 8, align: 4 },
                 Kind::HeapAllocator => scalar(1),

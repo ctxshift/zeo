@@ -170,6 +170,12 @@ publication. The experiment
 targets freestanding Wasm32 shared libraries. The C path also supports Wasm64,
 WASI components and programs using the full runtime.
 
+`VectorStorage<T>` supports caller-owned slots and growable heap storage.
+Pushing to a full vector returns the rejected value, and failed growth preserves
+the existing elements and capacity. The descriptor and element slots use the
+wasm32 C layout, including alignment for the element stored after each slot’s
+occupancy flag.
+
 ### Incremental builds with C and C++ dependencies
 
 Declare target files in the manifest, for example

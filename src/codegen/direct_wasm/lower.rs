@@ -2,10 +2,13 @@ mod buffer;
 mod control;
 mod frame;
 mod scalar;
+mod vector_alloc;
+mod vector_ops;
 use super::{Literals, index, layout};
 use crate::aggregate::Types;
 use crate::check::{Expression, ExpressionKind as E, Function, Statement as S, Type};
 use crate::memory::Operation as Mem;
+use crate::memory::objects::{Operation as ObjectOp, VectorOperation as VectorOp};
 use std::collections::BTreeMap;
 use wasm_encoder::{BlockType::Empty, Instruction as I, MemArg, ValType};
 pub(super) mod memory;
@@ -341,6 +344,17 @@ impl Lowerer<'_> {
                 self.high_word();
             }
             E::Memory(Mem::Subslice, args) => self.subslice(args)?,
+            E::Memory(Mem::Object(ObjectOp::Storage), _) => {
+                let offset = self.zeroed_frame_value(expr.ty)?;
+                self.frame_address(offset)?;
+            }
+            E::Memory(Mem::Vector(op), args) => match *op {
+                VectorOp::Fixed(capacity) => self.vector_fixed(capacity, args, expr.ty)?,
+                VectorOp::Heap(element) => self.vector_heap(element, args, expr.ty)?,
+                VectorOp::Grow => self.vector_grow(args, expr.ty)?,
+                VectorOp::End => self.vector_end(&args[0])?,
+                other => self.vector_contents(other, args, expr.ty)?,
+            },
             E::Memory(op, args) => self.pointer_op(*op, args, expr.ty)?,
             E::SliceIndex(slice, offset) => {
                 let base = self.save(slice, ValType::I64)?;

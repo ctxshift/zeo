@@ -12,6 +12,17 @@ pub(super) struct Frame {
 }
 
 impl Lowerer<'_> {
+    pub(super) fn zeroed_frame_value(&mut self, ty: Type) -> Result<u32, String> {
+        let offset = self.reserve(ty)?;
+        self.frame_address(offset)?;
+        self.push(I::I32Const(0));
+        self.push(I::I32Const(
+            memory::storage_layout(self.types, ty)?.size.cast_signed(),
+        ));
+        self.push(I::MemoryFill(0));
+        Ok(offset)
+    }
+
     pub(super) fn reserve(&mut self, ty: Type) -> Result<u32, String> {
         let storage = memory::storage_layout(self.types, ty)?;
         if storage.align > 16 {

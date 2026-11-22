@@ -1,22 +1,10 @@
 //! Buffers share the wasm32 C layout: allocator pointer, data pointer and byte length.
 use super::super::{HEAP_ALLOC, HEAP_FREE, HEAP_RESIZE_IN_PLACE};
-use super::memory::{memarg, storage_layout, variant_payload_offset};
+use super::memory::{memarg, variant_payload_offset};
 use super::{Expression, I, Lowerer, Type, ValType};
 use wasm_encoder::BlockType::Empty;
 
 impl Lowerer<'_> {
-    // Initialize the tag and payload, including the AllocError discriminant.
-    fn buffer_result(&mut self, ty: Type) -> Result<u32, String> {
-        let offset = self.reserve(ty)?;
-        self.frame_address(offset)?;
-        self.push(I::I32Const(0));
-        self.push(I::I32Const(
-            storage_layout(self.types, ty)?.size.cast_signed(),
-        ));
-        self.push(I::MemoryFill(0));
-        Ok(offset)
-    }
-
     pub(super) fn heap_buffer(
         &mut self,
         args: &[Expression],
@@ -27,7 +15,7 @@ impl Lowerer<'_> {
         self.push(I::Drop);
         let length = self.save(&args[1], ValType::I32)?;
         let fill = self.save(&args[2], ValType::I32)?;
-        let output = self.buffer_result(ty)?;
+        let output = self.zeroed_frame_value(ty)?;
         let buffer = if panic {
             output
         } else {
@@ -83,7 +71,7 @@ impl Lowerer<'_> {
         let buffer = self.save(&args[0], ValType::I32)?;
         let length = self.save(&args[1], ValType::I32)?;
         let fill = self.save(&args[2], ValType::I32)?;
-        let output = self.buffer_result(ty)?;
+        let output = self.zeroed_frame_value(ty)?;
         self.push(I::LocalGet(buffer));
         self.push(I::I32Load(memarg(8)));
         let old_len = self.temp(ValType::I32)?;

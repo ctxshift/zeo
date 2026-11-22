@@ -2,6 +2,7 @@ use crate::common::{self, Workspace};
 use wasmi::{Engine, Instance, Linker, Module, Store};
 mod control;
 mod memory;
+mod vector;
 
 const SCALAR: &str = include_str!("../fixtures/direct_wasm_scalar.zeo");
 
