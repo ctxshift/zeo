@@ -1,6 +1,12 @@
 //! Experimental freestanding backend for checked Zeo functions.
 use crate::check::{Program, Type};
+mod heap;
 mod lower;
+
+// Internal call operands are replaced with module-local function indices at encoding.
+const HEAP_ALLOC: u32 = u32::MAX;
+const HEAP_FREE: u32 = u32::MAX - 1;
+const HEAP_RESIZE_IN_PLACE: u32 = u32::MAX - 2;
 mod object;
 use crate::config::{ArtifactKind, Platform};
 use crate::syntax::Boundary;
@@ -119,6 +125,7 @@ fn encode(
     let mut literals = Literals::default();
     let mut reachable = BTreeSet::new();
     let mut bodies = BTreeMap::new();
+    let mut heap_calls = BTreeSet::new();
     while let Some(id) = pending.pop() {
         if !reachable.insert(id) {
             continue;
@@ -131,6 +138,10 @@ fn encode(
             let body = Body::lower(f, &program.types, &mut literals, runtime_checks)
                 .map_err(|e| format!("{e} in {}", f.symbol))?;
             pending.extend(body.instructions.iter().filter_map(|i| match i {
+                I::Call(target @ (HEAP_ALLOC | HEAP_FREE | HEAP_RESIZE_IN_PLACE)) => {
+                    heap_calls.insert(*target);
+                    None
+                }
                 I::Call(target) => Some(*target as usize),
                 _ => None,
             }));
@@ -204,6 +215,30 @@ fn encode(
             }
         }
     }
+    for &helper in &heap_calls {
+        let slot = types.len();
+        let (name, params, result) = if helper == HEAP_ALLOC {
+            (
+                "zeo.heap.alloc",
+                &[ValType::I32, ValType::I32][..],
+                Some(ValType::I32),
+            )
+        } else if helper == HEAP_RESIZE_IN_PLACE {
+            (
+                "zeo.heap.resize_in_place",
+                &[ValType::I32, ValType::I32][..],
+                Some(ValType::I32),
+            )
+        } else {
+            ("zeo.heap.free", &[ValType::I32][..], None)
+        };
+        types.ty().function(params.iter().copied(), result);
+        funcs.function(slot);
+        indices.insert(helper as usize, slot);
+        if let Some(metadata) = &mut object {
+            metadata.symbol(None, slot, name);
+        }
+    }
     let uses_stack = bodies.values().any(|body| {
         body.instructions
             .iter()
@@ -215,7 +250,7 @@ fn encode(
         shared: false,
     };
     // In object files the stack global must use the linker's resolved global index.
-    let stack_symbol = index(ordered.len())?;
+    let stack_symbol = types.len();
     let pool_symbol = stack_symbol + u32::from(uses_stack);
     if uses_stack && let Some(metadata) = &mut object {
         metadata.stack();
@@ -229,6 +264,15 @@ fn encode(
     } else {
         DATA_START
     };
+    let has_head = heap_calls.contains(&HEAP_ALLOC);
+    let pool = (!literals.offsets.is_empty()).then_some(literals.bytes.as_slice());
+    let head_symbol = pool_symbol + u32::from(pool.is_some());
+    let data_end = data_start
+        .checked_add(index(literals.bytes.len())?)
+        .ok_or("wasm32 data overflow")?;
+    let head_address = data_end
+        .checked_next_multiple_of(4)
+        .ok_or("wasm32 heap state overflow")?;
     let mut code = CodeSection::new();
     for id in ordered {
         if let Some(body) = bodies.remove(&id) {
@@ -261,6 +305,13 @@ fn encode(
                     continue;
                 }
                 if let I::Call(target) = &mut instruction {
+                    if *target == HEAP_ALLOC {
+                        if object.is_some() {
+                            relocations.push(object::address(&mut function, head_symbol, 0)?);
+                        } else {
+                            function.instruction(&I::I32Const(head_address.cast_signed()));
+                        }
+                    }
                     *target = indices[&(*target as usize)];
                     if object.is_some() {
                         relocations.push(object::call(&mut function, *target));
@@ -275,12 +326,22 @@ fn encode(
             }
         }
     }
+    for helper in heap_calls {
+        code.function(&match helper {
+            HEAP_ALLOC => heap::alloc(),
+            HEAP_FREE => heap::free(),
+            HEAP_RESIZE_IN_PLACE => heap::resize_in_place(),
+            _ => unreachable!(),
+        });
+    }
     let memory = MemoryType {
-        minimum: u64::from(
-            data_start
-                .checked_add(index(literals.bytes.len())?)
-                .ok_or("wasm32 literal pool is too large")?,
-        )
+        minimum: u64::from(if has_head {
+            head_address
+                .checked_add(4)
+                .ok_or("wasm32 heap state overflow")?
+        } else {
+            data_end
+        })
         .div_ceil(65536),
         maximum: None,
         memory64: false,
@@ -289,8 +350,7 @@ fn encode(
     };
     if let Some(object) = object {
         imports.import("env", "__linear_memory", EntityType::Memory(memory));
-        let pool = (!literals.offsets.is_empty()).then_some(literals.bytes.as_slice());
-        return object.finish(&types, &imports, &funcs, &code, pool);
+        return object.finish(&types, &imports, &funcs, &code, pool, has_head);
     }
     let mut memories = MemorySection::new();
     memories.memory(memory);

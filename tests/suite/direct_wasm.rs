@@ -384,13 +384,19 @@ fn direct_wasm_relinks_cached_c_and_cpp_without_clang() {
 
     ws.write_file(
         "src/app/main.zeo",
-        r#"extern C fn shim(x: i32) -> i32;
+        r#"use intrinsic;
+extern C fn shim(x: i32) -> i32;
 struct Cell { value: i32, }
 export C fn result() -> i32 {
     const cell = Cell { value: 5 };
+    var heap = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move heap);
+    var buffer = intrinsic.mem.allocate_heap_or_panic(&heap, 8, 27);
+    defer intrinsic.mem.release(move buffer);
     const first = b"ab";
     const second = b"\x80\x00z";
-    if first[1] == b'b' {
+    const contents = intrinsic.mem.slice(&buffer);
+    if contents[7] == 27 && first[1] == b'b' {
         if second[2] == b'z' {
             unsafe { return shim(cell.value); }
         }

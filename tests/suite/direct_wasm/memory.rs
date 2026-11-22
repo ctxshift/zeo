@@ -94,3 +94,65 @@ export C fn narrow(raw: RawPtr<Option<i8>>) -> i32 {
         assert!(change.call(&mut store, (256, 3)).is_err());
     }
 }
+
+#[test]
+fn direct_wasm_heap_buffers_preserve_contents_and_reuse_storage() {
+    let source = r"
+use intrinsic;
+export C fn exercise(length: usize) -> i32 {
+    var heap = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move heap);
+    var first = match intrinsic.mem.allocate_heap(&heap, 8, 9) {
+        Result.Ok(b) => move b,
+        Result.Err(_) => return -1,
+    };
+    defer intrinsic.mem.release(move first);
+    var second = intrinsic.mem.allocate_heap_or_panic(&heap, 0, 7);
+    defer intrinsic.mem.release(move second);
+    match intrinsic.mem.resize(&mut first, length, 6) {
+        Result.Err(_) => {
+            const original = intrinsic.mem.slice(&first);
+            if intrinsic.mem.len(original) == 8 && original[7] == 9 { return -2; }
+            return -3;
+        }
+        Result.Ok => {}
+    }
+    const data = intrinsic.mem.slice(&first);
+    if intrinsic.mem.len(data) != length { return -4; }
+    if length == 0 { return 0; }
+    return intrinsic.num.assert_exact(i32, data[length - 1]);
+}
+export C fn fails(length: usize) -> i32 {
+    var heap = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move heap);
+    match intrinsic.mem.allocate_heap(&heap, length, 1) {
+        Result.Err(_) => return 1,
+        Result.Ok(b) => { intrinsic.mem.release(move b); return 0; }
+    }
+}
+";
+    for backend in ["direct-wasm", "c"] {
+        if backend == "c" && crate::common::wasi::installed_tools().is_none() {
+            continue;
+        }
+        let ws = Workspace::new("wasm-heap-buffer");
+        let (mut store, _, instance) = instantiate(&ws, source, backend, true);
+        let exercise = instance
+            .get_typed_func::<i32, i32>(&store, "exercise")
+            .unwrap();
+        let fails = instance
+            .get_typed_func::<i32, i32>(&store, "fails")
+            .unwrap();
+        assert_eq!(fails.call(&mut store, -1).unwrap(), 1);
+        assert_eq!(exercise.call(&mut store, -1).unwrap(), -2);
+        for (size, expected) in [(0, 0), (3, 9), (80_000, 6)] {
+            assert_eq!(exercise.call(&mut store, size).unwrap(), expected);
+        }
+        let mem = instance.get_memory(&store, "memory").unwrap();
+        let high_water = mem.data(&store).len();
+        for _ in 0..12 {
+            assert_eq!(exercise.call(&mut store, 80_000).unwrap(), 6);
+        }
+        assert_eq!(mem.data(&store).len(), high_water);
+    }
+}

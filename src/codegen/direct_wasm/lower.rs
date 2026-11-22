@@ -1,3 +1,4 @@
+mod buffer;
 mod control;
 mod frame;
 mod scalar;
@@ -380,7 +381,7 @@ impl Lowerer<'_> {
                 self.match_value(value, arms, expr.ty, *diverges)?;
             }
             E::Try(value, result, cleanup, _) => {
-                self.try_value(value, *result, expr.ty, cleanup)?
+                self.try_value(value, *result, expr.ty, cleanup)?;
             }
             E::Discard(value) => {
                 self.expr(value)?;

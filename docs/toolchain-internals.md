@@ -160,8 +160,11 @@ module is emitted on each build. The usual frontend cache can still be reused.
 The emitter supports standard 8-, 16-, 32- and 64-bit integers, raw pointers,
 addressable locals, record fields, arrays, byte literals and slices. Internal
 functions can pass and return records by value. Control flow includes integer
-range loops, conditionals and matching on word-sized `Option` and `Result`
-payloads. Exported C entry points can use integer and pointer parameters and
+range loops, conditionals, enum matches and `try` propagation for `Option`
+and `Result`, including values that carry a buffer. Freestanding heap buffers
+support allocation, resize and release. The allocator grows linear memory in
+pages and reuses released space within each module instance. It requires no
+host allocation import. Exported C entry points can use integer and pointer parameters and
 results. Unsupported reachable operations fail the build before output
 publication. The experiment
 targets freestanding Wasm32 shared libraries. The C path also supports Wasm64,

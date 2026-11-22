@@ -89,7 +89,7 @@ pub(crate) fn pointer(types: &Types, ty: Type) -> bool {
 pub(crate) fn by_address(types: &Types, ty: Type) -> bool {
     matches!(ty, Type::Aggregate(k) if matches!(types.get(k),
         Shape::Record { .. } | Shape::Array { .. } | Shape::Tuple(_) | Shape::Enumeration { .. }
-        | Shape::Memory(Kind::FixedAllocator | Kind::Buffer | Kind::UninitBuffer)))
+        | Shape::Memory(Kind::FixedAllocator | Kind::HeapAllocator | Kind::Buffer | Kind::UninitBuffer)))
         && !super::super::packed_variant(types, ty)
 }
 
@@ -421,6 +421,15 @@ impl Lowerer<'_> {
         ty: Type,
     ) -> Result<(), String> {
         match op {
+            Mem::Heap => {
+                let handle = self.reserve(ty)?;
+                self.frame_address(handle)?;
+                self.push(I::I32Const(0));
+                self.push(I::I32Store8(memarg(0)));
+                self.frame_address(handle)?;
+            }
+            Mem::HeapAllocate { panic } => self.heap_buffer(args, ty, panic)?,
+            Mem::Resize => self.resize_buffer(args, ty)?,
             Mem::Fixed(capacity) => {
                 let output = self.reserve(ty)?;
                 self.frame_address(output)?;
@@ -446,18 +455,7 @@ impl Lowerer<'_> {
                 self.expr(&args[0])?;
                 self.push(I::I64Load(memarg(4)));
             }
-            Mem::Release => {
-                self.expr(&args[0])?;
-                self.push(I::I32Load(memarg(0)));
-                let allocator = self.temp(ValType::I32)?;
-                self.push(I::LocalTee(allocator));
-                // Only fixed allocations are supported by this freestanding backend.
-                self.push(I::I32Eqz);
-                self.trap_if();
-                self.push(I::LocalGet(allocator));
-                self.push(I::I32Const(0));
-                self.push(I::I32Store8(memarg(8)));
-            }
+            Mem::Release => self.release_buffer(&args[0])?,
             Mem::End => {
                 self.expr(&args[0])?;
                 self.push(I::Drop);

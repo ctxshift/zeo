@@ -62,13 +62,21 @@ pub(super) fn literal_slice(
     addend: u32,
     length: u32,
 ) -> Result<Relocation, String> {
-    // Relocate only the address. The upper half of a Zeo slice holds its length.
-    function.raw([0x41]); // i32.const
-    let offset = function.byte_len();
-    function.raw([0x80, 0x80, 0x80, 0x80, 0]);
+    let relocation = address(function, pool_symbol, addend)?;
     function.instruction(&Instruction::I64ExtendI32U);
     function.instruction(&Instruction::I64Const(i64::from(length) << 32));
     function.instruction(&Instruction::I64Or);
+    Ok(relocation)
+}
+
+pub(super) fn address(
+    function: &mut Function,
+    pool_symbol: u32,
+    addend: u32,
+) -> Result<Relocation, String> {
+    function.raw([0x41]); // i32.const
+    let offset = function.byte_len();
+    function.raw([0x80, 0x80, 0x80, 0x80, 0]);
     Ok(Relocation {
         offset,
         symbol: pool_symbol,
@@ -115,6 +123,7 @@ impl Metadata {
         functions: &FunctionSection,
         code: &CodeSection,
         pool: Option<&[u8]>,
+        has_head: bool,
     ) -> Result<Vec<u8>, String> {
         let mut module = Module::new();
         module.section(types).section(imports).section(functions);
@@ -122,10 +131,10 @@ impl Metadata {
         let code_section_ordinal = 3u32;
         module.section(code);
         let mut linking = vec![2]; // Wasm linking metadata version
+        let mut data = DataSection::new();
         if let Some(pool) = pool {
-            let mut data = DataSection::new();
             data.active(0, &ConstExpr::i32_const(0), pool.iter().copied());
-            module.section(&data);
+
             self.symbols.data(
                 SymbolTable::WASM_SYM_BINDING_LOCAL,
                 "zeo.literal_pool",
@@ -136,11 +145,34 @@ impl Metadata {
                 }),
             );
         }
+        if has_head {
+            let segment = data.len();
+            data.active(0, &ConstExpr::i32_const(0), [0; 4]);
+            self.symbols.data(
+                SymbolTable::WASM_SYM_BINDING_LOCAL,
+                "zeo.heap.head",
+                Some(DataSymbolDefinition {
+                    index: segment,
+                    offset: 0,
+                    size: 4,
+                }),
+            );
+        }
+        if !data.is_empty() {
+            module.section(&data);
+        }
         self.symbols.encode(&mut linking);
-        if pool.is_some() {
-            let mut segments = vec![1]; // one byte-aligned, read-only segment
-            ".rodata.zeo_literals".encode(&mut segments);
-            segments.extend([0, 0]); // alignment exponent, flags
+        if !data.is_empty() {
+            let mut segments = Vec::new();
+            data.len().encode(&mut segments);
+            if pool.is_some() {
+                ".rodata.zeo_literals".encode(&mut segments);
+                segments.extend([0, 0]);
+            }
+            if has_head {
+                ".data.zeo_heap_head".encode(&mut segments);
+                segments.extend([2, 0]);
+            }
             linking.push(5); // WASM_SEGMENT_INFO
             segments.encode(&mut linking);
         }
