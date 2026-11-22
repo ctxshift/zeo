@@ -2,20 +2,32 @@
 use super::index;
 use crate::syntax::Boundary;
 use wasm_encoder::{
-    CodeSection, CustomSection, Encode, Function, FunctionSection, ImportSection, LinkingSection,
-    Module, SymbolTable, TypeSection,
+    CodeSection, ConstExpr, CustomSection, DataSection, DataSymbolDefinition, Encode, Function,
+    FunctionSection, ImportSection, Instruction, Module, SymbolTable, TypeSection,
 };
+
+pub(super) struct Relocation {
+    offset: usize,
+    symbol: u32,
+    kind: RelocKind,
+}
+
+enum RelocKind {
+    Call,
+    Data(i32),
+    Global,
+}
 
 #[derive(Default)]
 pub(super) struct Metadata {
     symbols: SymbolTable,
     // Offsets into code entries, excluding the section's function-count field.
-    calls: Vec<(u32, u32)>,
+    relocations: Vec<Relocation>,
 }
 
 // R_WASM_FUNCTION_INDEX_LEB requires a five-byte immediate so the linker can
 // replace the function index in place even when its encoded width changes.
-pub(super) fn call(function: &mut Function, index: u32) -> (usize, u32) {
+pub(super) fn call(function: &mut Function, index: u32) -> Relocation {
     function.raw([0x10]);
     let offset = function.byte_len();
     let mut value = index;
@@ -26,10 +38,51 @@ pub(super) fn call(function: &mut Function, index: u32) -> (usize, u32) {
     }
     bytes[4] = value.to_le_bytes()[0];
     function.raw(bytes);
-    (offset, index)
+    Relocation {
+        offset,
+        symbol: index,
+        kind: RelocKind::Call,
+    }
+}
+
+pub(super) fn stack_pointer(function: &mut Function, write: bool, symbol: u32) -> Relocation {
+    function.raw([if write { 0x24 } else { 0x23 }]); // global.set/get
+    let offset = function.byte_len();
+    function.raw([0x80, 0x80, 0x80, 0x80, 0]);
+    Relocation {
+        offset,
+        symbol,
+        kind: RelocKind::Global,
+    }
+}
+
+pub(super) fn literal_slice(
+    function: &mut Function,
+    pool_symbol: u32,
+    addend: u32,
+    length: u32,
+) -> Result<Relocation, String> {
+    // Relocate only the address. The upper half of a Zeo slice holds its length.
+    function.raw([0x41]); // i32.const
+    let offset = function.byte_len();
+    function.raw([0x80, 0x80, 0x80, 0x80, 0]);
+    function.instruction(&Instruction::I64ExtendI32U);
+    function.instruction(&Instruction::I64Const(i64::from(length) << 32));
+    function.instruction(&Instruction::I64Or);
+    Ok(Relocation {
+        offset,
+        symbol: pool_symbol,
+        kind: RelocKind::Data(
+            i32::try_from(addend).map_err(|_| "literal offset exceeds wasm32 relocation addend")?,
+        ),
+    })
 }
 
 impl Metadata {
+    pub fn stack(&mut self) {
+        self.symbols
+            .global(SymbolTable::WASM_SYM_UNDEFINED, 0, None);
+    }
     pub fn symbol(&mut self, boundary: Option<Boundary>, slot: u32, name: &str) {
         // Maintain exactly one symbol per function, in function-index order.
         // A call's input function index is consequently also its symbol index.
@@ -41,40 +94,81 @@ impl Metadata {
         self.symbols.function(flags, slot, name);
     }
 
-    pub fn add_calls(&mut self, calls: Vec<(usize, u32)>, body_start: usize) -> Result<(), String> {
-        for (offset, symbol) in calls {
-            self.calls.push((index(body_start + offset)?, symbol));
+    pub fn add_relocations(
+        &mut self,
+        relocations: Vec<Relocation>,
+        body_start: usize,
+    ) -> Result<(), String> {
+        for mut relocation in relocations {
+            relocation.offset = body_start
+                .checked_add(relocation.offset)
+                .ok_or("wasm32 code section is too large")?;
+            self.relocations.push(relocation);
         }
         Ok(())
     }
 
     pub fn finish(
-        self,
+        mut self,
         types: &TypeSection,
         imports: &ImportSection,
         functions: &FunctionSection,
         code: &CodeSection,
+        pool: Option<&[u8]>,
     ) -> Result<Vec<u8>, String> {
         let mut module = Module::new();
         module.section(types).section(imports).section(functions);
         // reloc.CODE references the zero-based section ordinal, not its Wasm section ID.
         let code_section_ordinal = 3u32;
         module.section(code);
-        module.section(LinkingSection::new().symbol_table(&self.symbols));
-        if !self.calls.is_empty() {
+        let mut linking = vec![2]; // Wasm linking metadata version
+        if let Some(pool) = pool {
+            let mut data = DataSection::new();
+            data.active(0, &ConstExpr::i32_const(0), pool.iter().copied());
+            module.section(&data);
+            self.symbols.data(
+                SymbolTable::WASM_SYM_BINDING_LOCAL,
+                "zeo.literal_pool",
+                Some(DataSymbolDefinition {
+                    index: 0,
+                    offset: 0,
+                    size: index(pool.len())?,
+                }),
+            );
+        }
+        self.symbols.encode(&mut linking);
+        if pool.is_some() {
+            let mut segments = vec![1]; // one byte-aligned, read-only segment
+            ".rodata.zeo_literals".encode(&mut segments);
+            segments.extend([0, 0]); // alignment exponent, flags
+            linking.push(5); // WASM_SEGMENT_INFO
+            segments.encode(&mut linking);
+        }
+        module.section(&CustomSection {
+            name: "linking".into(),
+            data: linking.into(),
+        });
+        if !self.relocations.is_empty() {
             let mut count = Vec::new();
             code.len().encode(&mut count);
             let prefix = index(count.len())?;
             let mut bytes = Vec::new();
             code_section_ordinal.encode(&mut bytes);
-            index(self.calls.len())?.encode(&mut bytes);
-            for (offset, symbol) in self.calls {
-                bytes.push(0); // R_WASM_FUNCTION_INDEX_LEB
-                offset
+            index(self.relocations.len())?.encode(&mut bytes);
+            for relocation in self.relocations {
+                bytes.push(match relocation.kind {
+                    RelocKind::Call => 0,    // R_WASM_FUNCTION_INDEX_LEB
+                    RelocKind::Data(_) => 4, // R_WASM_MEMORY_ADDR_SLEB
+                    RelocKind::Global => 7,  // R_WASM_GLOBAL_INDEX_LEB
+                });
+                index(relocation.offset)?
                     .checked_add(prefix)
                     .ok_or("wasm32 code section is too large")?
                     .encode(&mut bytes);
-                symbol.encode(&mut bytes);
+                relocation.symbol.encode(&mut bytes);
+                if let RelocKind::Data(addend) = relocation.kind {
+                    addend.encode(&mut bytes);
+                }
             }
             module.section(&CustomSection {
                 name: "reloc.CODE".into(),

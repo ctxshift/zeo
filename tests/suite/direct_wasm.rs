@@ -1,5 +1,7 @@
 use crate::common::{self, Workspace};
 use wasmi::{Engine, Instance, Linker, Module, Store};
+mod control;
+mod memory;
 
 const SCALAR: &str = include_str!("../fixtures/direct_wasm_scalar.zeo");
 
@@ -88,7 +90,7 @@ fn direct_wasm_scalar_needs_no_sdk() {
     let bytes = std::fs::read(workspace.0.join("output.wasm")).unwrap();
     let rejected = build(
         &workspace,
-        "export C fn too_wide(x: i64) -> i64 { return x; }",
+        "export C fn unsupported_float(x: f64) -> f64 { return x; }",
         "direct-wasm",
         true,
     );
@@ -98,6 +100,71 @@ fn direct_wasm_scalar_needs_no_sdk() {
         std::fs::read(workspace.0.join("output.wasm")).unwrap(),
         bytes
     );
+}
+
+#[test]
+fn direct_wasm_integer_boundaries_and_tagged_words() {
+    let source = r"
+        use intrinsic;
+        export C fn tag(value: i64) -> usize {
+            return intrinsic.num.wrapping_shl(intrinsic.num.truncate(usize, value), 4) | 3;
+        }
+        export C fn untag(term: usize) -> i64 {
+            return intrinsic.num.assert_exact(i64, intrinsic.num.truncate(isize, term) >> 4);
+        }
+        export C fn narrow(value: i64) -> u8 { return intrinsic.num.assert_exact(u8, value); }
+        export C fn product(a: i64, b: i64) -> i64 { return a * b; }
+        export C fn narrow_sum(a: u8, b: u8) -> u8 { return a + b; }
+        export C fn delta(a: i64, b: i64) -> i64 { return a - b; }
+        export C fn shifted(a: i16, n: u32) -> i16 {
+            return intrinsic.num.wrapping_shl(a, n);
+        }
+    ";
+    let ws = Workspace::new("direct-tagged-word");
+    for checks in [true, false] {
+        let (mut store, _, instance) = instantiate(&ws, source, "direct-wasm", checks);
+        let tag = instance.get_typed_func::<i64, i32>(&store, "tag").unwrap();
+        let untag = instance
+            .get_typed_func::<i32, i64>(&store, "untag")
+            .unwrap();
+        for value in [-134_217_728, -42, 0, 42, 134_217_727] {
+            let tagged = tag.call(&mut store, value).unwrap();
+            assert_eq!(tagged & 15, 3);
+            assert_eq!(untag.call(&mut store, tagged).unwrap(), value);
+        }
+        let narrow = instance
+            .get_typed_func::<i64, i32>(&store, "narrow")
+            .unwrap();
+        assert_eq!(narrow.call(&mut store, 255).unwrap(), 255);
+        assert!(narrow.call(&mut store, -1).is_err());
+        assert!(narrow.call(&mut store, 256).is_err());
+        let product = instance
+            .get_typed_func::<(i64, i64), i64>(&store, "product")
+            .unwrap();
+        assert_eq!(product.call(&mut store, (i64::MIN, 1)).unwrap(), i64::MIN);
+        assert_eq!(product.call(&mut store, (i64::MIN, 0)).unwrap(), 0);
+        let narrow_sum = instance
+            .get_typed_func::<(i32, i32), i32>(&store, "narrow_sum")
+            .unwrap();
+        let delta = instance
+            .get_typed_func::<(i64, i64), i64>(&store, "delta")
+            .unwrap();
+        let shifted = instance
+            .get_typed_func::<(i32, i32), i32>(&store, "shifted")
+            .unwrap();
+        assert_eq!(shifted.call(&mut store, (0x4000, 1)).unwrap(), -32768);
+        assert!(shifted.call(&mut store, (1, 16)).is_err());
+        assert_eq!(delta.call(&mut store, (0, i64::MAX)).unwrap(), -i64::MAX);
+        if checks {
+            assert!(delta.call(&mut store, (0, i64::MIN)).is_err());
+            assert!(product.call(&mut store, (i64::MIN, -1)).is_err());
+            assert!(narrow_sum.call(&mut store, (255, 1)).is_err());
+        } else {
+            assert_eq!(delta.call(&mut store, (0, i64::MIN)).unwrap(), i64::MIN);
+            assert_eq!(product.call(&mut store, (i64::MIN, -1)).unwrap(), i64::MIN);
+            assert_eq!(narrow_sum.call(&mut store, (255, 1)).unwrap(), 0);
+        }
+    }
 }
 
 #[test]
@@ -314,4 +381,48 @@ fn direct_wasm_relinks_cached_c_and_cpp_without_clang() {
     let diagnostic = String::from_utf8_lossy(&incompatible.stderr);
     assert!(diagnostic.contains("signature mismatch"), "{diagnostic}");
     assert_eq!(mixed_result(&ws), 12);
+
+    ws.write_file(
+        "src/app/main.zeo",
+        r#"extern C fn shim(x: i32) -> i32;
+struct Cell { value: i32, }
+export C fn result() -> i32 {
+    const cell = Cell { value: 5 };
+    const first = b"ab";
+    const second = b"\x80\x00z";
+    if first[1] == b'b' {
+        if second[2] == b'z' {
+            unsafe { return shim(cell.value); }
+        }
+    }
+    return 0;
+}"#,
+    );
+    assert_built(build());
+    assert_eq!(mixed_result(&ws), 15);
+
+    ws.write_file("src/app/main.zeo", "extern C fn shim(x: i32) -> i32; extern C fn clock() -> i32; export C fn result() -> i32 { unsafe { return shim(clock()); } }");
+    assert_built(build());
+    let bytes = std::fs::read(ws.join("build/app.wasm")).unwrap();
+    let engine = Engine::default();
+    let module = Module::new(&engine, &bytes[..]).unwrap();
+    let imports: Vec<_> = module.imports().map(|i| (i.module(), i.name())).collect();
+    assert_eq!(imports, [("env", "clock")]);
+    let mut store = Store::new(&engine, ());
+    let mut linker = Linker::new(&engine);
+    linker.func_wrap("env", "clock", || 32_i32).unwrap();
+    let instance = linker.instantiate_and_start(&mut store, &module).unwrap();
+    let result = instance
+        .get_typed_func::<(), i32>(&store, "result")
+        .unwrap();
+    assert_eq!(result.call(&mut store, ()).unwrap(), 42);
+
+    ws.write_file(
+        "src/shim.c",
+        "extern int missing_c_symbol(int); int shim(int n) { return missing_c_symbol(n); }",
+    );
+    let missing = build();
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("missing_c_symbol"));
+    assert_eq!(std::fs::read(ws.join("build/app.wasm")).unwrap(), bytes);
 }

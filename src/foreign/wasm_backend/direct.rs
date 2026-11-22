@@ -4,7 +4,7 @@ use std::path::Path;
 use zeo_build::{NativeSource, WasmBuild};
 
 pub(crate) fn build_direct_mixed(
-    object: &[u8],
+    object: &crate::codegen::direct_wasm::LinkedObject,
     native: &[packages::NativeSource],
     output: &Path,
     profile: &config::Profile,
@@ -29,7 +29,14 @@ pub(crate) fn build_direct_mixed(
             path_set_hash: source.path_set_hash.clone(),
         })
         .collect::<Vec<_>>();
-    zeo_build::build_wasm(&build, object, &sources, output, |message| {
-        cache.report(message);
-    })
+    zeo_build::build_wasm_with_options(
+        &build,
+        &object.bytes,
+        &sources,
+        output,
+        &object.options,
+        |message| {
+            cache.report(message);
+        },
+    )
 }

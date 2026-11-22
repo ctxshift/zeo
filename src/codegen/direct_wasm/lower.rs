@@ -1,13 +1,20 @@
+mod control;
+mod frame;
+mod scalar;
 use super::{Literals, index, layout};
 use crate::aggregate::Types;
-use crate::check::{Arm, Expression, ExpressionKind as E, Function, Statement as S, Type};
+use crate::check::{Expression, ExpressionKind as E, Function, Statement as S, Type};
 use crate::memory::Operation as Mem;
 use std::collections::BTreeMap;
 use wasm_encoder::{BlockType::Empty, Instruction as I, MemArg, ValType};
+pub(super) mod memory;
+pub(super) use memory::pointer;
 
 pub(super) struct Body {
     pub locals: Vec<ValType>,
     pub instructions: Vec<I<'static>>,
+    /// Packed slice constants whose address must be resolved in a linked object.
+    pub literal_slices: BTreeMap<usize, (u32, u32)>,
 }
 
 struct Lowerer<'a> {
@@ -16,6 +23,11 @@ struct Lowerer<'a> {
     checks: bool,
     parameters: u32,
     bindings: BTreeMap<usize, u32>,
+    slot_types: BTreeMap<u32, Type>,
+    frame: frame::Frame,
+    sret: bool,
+    depth: u32,
+    loops: Vec<(usize, u32, u32)>,
     body: Body,
 }
 
@@ -26,31 +38,54 @@ impl Body {
         literals: &mut Literals,
         checks: bool,
     ) -> Result<Self, String> {
+        let sret = memory::by_address(types, f.result);
         let mut lower = Lowerer {
+            sret,
+            depth: 0,
+            loops: vec![],
+            frame: frame::Frame::default(),
+            slot_types: BTreeMap::new(),
             types,
             literals,
             checks,
-            parameters: index(f.parameters.len())?,
+            parameters: index(f.parameters.len() + usize::from(sret))?,
             bindings: BTreeMap::new(),
             body: Self {
                 locals: vec![],
                 instructions: vec![],
+                literal_slices: BTreeMap::new(),
             },
         };
-        for (i, (id, _)) in f.parameters.iter().enumerate() {
-            lower.bindings.insert(*id, index(i)?);
+        for (i, (id, ty)) in f.parameters.iter().enumerate() {
+            let slot = index(i + usize::from(sret))?;
+            lower.bindings.insert(*id, slot);
+            lower.slot_types.insert(slot, *ty);
+            if f.boundary == Some(crate::syntax::Boundary::Export)
+                && let Type::Integer(ty) = ty
+                && ty.bits < 32
+            {
+                lower.push(I::LocalGet(slot));
+                lower.normalize(*ty);
+                lower.push(I::LocalSet(slot));
+            }
         }
         lower.statements(&f.body)?;
         if f.result != Type::Void {
             lower.push(I::Unreachable);
         }
         lower.push(I::End);
+        lower.finish_frame()?;
         Ok(lower.body)
     }
 }
 
 impl Lowerer<'_> {
     fn push(&mut self, i: I<'static>) {
+        match i {
+            I::If(_) | I::Block(_) | I::Loop(_) => self.depth += 1,
+            I::End => self.depth = self.depth.saturating_sub(1),
+            _ => {}
+        }
         self.body.instructions.push(i);
     }
 
@@ -67,6 +102,7 @@ impl Lowerer<'_> {
         let repr = layout(self.types, ty)?.ok_or("direct-wasm cannot store a void local")?;
         let slot = self.temp(repr)?;
         self.bindings.insert(id, slot);
+        self.slot_types.insert(slot, ty);
         Ok(slot)
     }
 
@@ -85,9 +121,38 @@ impl Lowerer<'_> {
                     value,
                     cleanup,
                     tail: false,
-                } if cleanup.normal.is_empty() && cleanup.error.is_empty() => {
+                } => {
+                    if self.sret {
+                        self.push(I::LocalGet(0));
+                    }
                     if let Some(expr) = value {
                         self.expr(expr)?;
+                        if self.sret {
+                            self.store_value(expr.ty)?;
+                        }
+                    }
+                    if !(cleanup.normal.is_empty() && cleanup.error.is_empty()) {
+                        let ty = value.as_ref().map_or(Type::Void, |expr| expr.ty);
+                        let option = self.types.option_parts(ty).is_some();
+                        if option || self.types.result_parts(ty).is_some() {
+                            if !super::packed_variant(self.types, ty) {
+                                return Err("unsupported direct-wasm tagged return cleanup".into());
+                            }
+                            let result = self.temp(ValType::I64)?;
+                            self.push(I::LocalTee(result));
+                            self.high_word();
+                            if option {
+                                self.push(I::I32Eqz);
+                            }
+                            self.push(I::If(Empty));
+                            self.statements(&cleanup.error)?;
+                            self.push(I::Else);
+                            self.statements(&cleanup.normal)?;
+                            self.push(I::End);
+                            self.push(I::LocalGet(result));
+                        } else {
+                            self.statements(&cleanup.normal)?;
+                        }
                     }
                     self.push(I::Return);
                 }
@@ -97,10 +162,36 @@ impl Lowerer<'_> {
                         self.push(I::Drop);
                     }
                 }
+                S::Break(id) | S::Continue(id) => {
+                    let (_, exit, next) = self
+                        .loops
+                        .iter()
+                        .rev()
+                        .find(|(label, _, _)| id.is_none_or(|x| x == *label))
+                        .ok_or("missing direct-wasm loop target")?;
+                    self.push(I::Br(
+                        self.depth
+                            - if matches!(stmt, S::Break(_)) {
+                                exit
+                            } else {
+                                next
+                            },
+                    ));
+                }
+                S::For {
+                    id,
+                    var,
+                    start,
+                    end,
+                    inclusive,
+                    body,
+                    ..
+                } => self.for_loop(*id, *var, start, end, *inclusive, body)?,
+                S::Uninitialized(id, ty) => {
+                    self.initialize(*id, *ty, None)?;
+                }
                 S::Local(id, value) => {
-                    self.expr(value)?;
-                    let slot = self.bind(*id, value.ty)?;
-                    self.push(I::LocalSet(slot));
+                    self.initialize(*id, value.ty, Some(value))?;
                 }
                 S::If(test, yes, no) => {
                     self.expr(test)?;
@@ -113,14 +204,19 @@ impl Lowerer<'_> {
                     self.push(I::End);
                 }
                 S::While {
-                    condition, body, ..
+                    id,
+                    condition,
+                    body,
+                    ..
                 } => {
                     self.push(I::Block(Empty));
                     self.push(I::Loop(Empty));
                     self.expr(condition)?;
                     self.push(I::I32Eqz);
                     self.push(I::BrIf(1));
+                    self.loops.push((*id, self.depth - 1, self.depth));
                     self.statements(body)?;
+                    self.loops.pop();
                     self.push(I::Br(0));
                     self.push(I::End);
                     self.push(I::End);
@@ -129,53 +225,12 @@ impl Lowerer<'_> {
                     value,
                     arms,
                     dispatch: false,
-                } if self.types.option_parts(value.ty).is_some() => {
-                    self.option_match(value, arms)?;
+                } => {
+                    self.match_value(value, arms, Type::Void, false)?;
                 }
                 _ => return Err("direct-wasm does not support this statement or cleanup".into()),
             }
         }
-        Ok(())
-    }
-
-    // Option<usize> stores its tag in the high word and its payload in the low word.
-    fn option_match(&mut self, value: &Expression, arms: &[Arm]) -> Result<(), String> {
-        let [a, b] = arms else {
-            return Err("direct-wasm requires both explicit Option arms".into());
-        };
-        let (some, none) = match (a.tag, b.tag) {
-            (Some(1), Some(0)) => (a, b),
-            (Some(0), Some(1)) => (b, a),
-            _ => return Err("direct-wasm requires explicit Some and None arms".into()),
-        };
-        if arms.iter().any(|arm| {
-            arm.guard.is_some()
-                || arm.literal.is_some()
-                || arm.tail.is_some()
-                || !arm.cleanup.is_empty()
-        }) {
-            return Err(
-                "direct-wasm does not support guarded or value-producing match arms".into(),
-            );
-        }
-        let subject = self.temp(ValType::I64)?;
-        self.expr(value)?;
-        self.push(I::LocalTee(subject));
-        self.high_word();
-        self.push(I::If(Empty));
-        for (id, field, ty) in &some.bindings {
-            if *field != 0 {
-                return Err("unsupported direct-wasm option payload".into());
-            }
-            let slot = self.bind(*id, *ty)?;
-            self.push(I::LocalGet(subject));
-            self.push(I::I32WrapI64);
-            self.push(I::LocalSet(slot));
-        }
-        self.statements(&some.body)?;
-        self.push(I::Else);
-        self.statements(&none.body)?;
-        self.push(I::End);
         Ok(())
     }
 
@@ -195,58 +250,106 @@ impl Lowerer<'_> {
         layout(self.types, expr.ty)?;
         match &expr.kind {
             E::Local(id) => self.push(I::LocalGet(self.slot(*id)?)),
-            E::Integer(n) => self.push(I::I32Const(
-                n.parse::<i32>()
-                    .or_else(|_| n.parse::<u32>().map(u32::cast_signed))
-                    .map_err(|_| "unsupported wasm32 literal")?,
-            )),
+            E::Integer(n) => self.integer_literal(expr.ty, n)?,
             E::Bool(b) => self.push(I::I32Const(i32::from(*b))),
             E::Call(id, args) => {
-                for arg in args {
-                    self.expr(arg)?;
+                self.call(*id, args, expr.ty)?;
+                if let Type::Integer(ty) = expr.ty {
+                    self.normalize(ty);
                 }
-                self.push(I::Call(index(*id)?));
+            }
+            E::Aggregate(fields) => self.aggregate(expr.ty, fields)?,
+            E::Repeat(value, length) => self.repeat(expr.ty, value, *length)?,
+            E::BorrowTemp(value) => {
+                let offset = self.reserve(value.ty)?;
+                self.frame_address(offset)?;
+                self.expr(value)?;
+                self.store_value(value.ty)?;
+                self.frame_address(offset)?;
             }
             E::Reference(inner, _) => self.expr(inner)?,
+            E::Borrow(inner) => self.address(inner)?,
+            E::Field(..) | E::Deref(_) | E::RawPtrIndex(..) | E::Index(..) => {
+                self.address(expr)?;
+                self.load_value(expr.ty)?;
+            }
             E::String(bytes) => {
-                let addr = self.literals.address(bytes)?;
-                let packed = (u64::from(index(bytes.len())?) << 32) | u64::from(addr);
-                self.push(I::I64Const(packed.cast_signed()));
+                let offset = self.literals.offset(bytes)?;
+                let length = index(bytes.len())?;
+                self.body
+                    .literal_slices
+                    .insert(self.body.instructions.len(), (offset, length));
+                // The encoder selects the final address once it knows the stack and data layout.
+                self.push(I::I64Const(0));
             }
             E::Assign(place, value) => {
-                let E::Local(id) = place.kind else {
-                    return Err("direct-wasm supports assignment only to locals".into());
-                };
-                self.expr(value)?;
-                self.push(I::LocalSet(self.slot(id)?));
+                if let E::Local(id) = place.kind
+                    && !memory::by_address(self.types, place.ty)
+                {
+                    self.expr(value)?;
+                    self.push(I::LocalSet(self.slot(id)?));
+                } else {
+                    let value_slot = if memory::by_address(self.types, value.ty) {
+                        // A destination index can call back into the program and
+                        // mutate the original aggregate; snapshot RHS first.
+                        let offset = self.reserve(value.ty)?;
+                        self.frame_address(offset)?;
+                        self.expr(value)?;
+                        self.store_value(value.ty)?;
+                        let slot = self.temp(ValType::I32)?;
+                        self.frame_address(offset)?;
+                        self.push(I::LocalSet(slot));
+                        slot
+                    } else {
+                        let repr = layout(self.types, value.ty)?
+                            .ok_or("void in direct-wasm assignment")?;
+                        self.save(value, repr)?
+                    };
+                    self.address(place)?;
+                    self.push(I::LocalGet(value_slot));
+                    self.store_value(place.ty)?;
+                }
             }
             E::Binary(op, left, right) => {
-                let Type::Integer(integer) = left.ty else {
-                    return Err("direct-wasm requires integer comparison operands".into());
-                };
-                let i = match op.as_str() {
-                    "==" => I::I32Eq,
-                    "<" if integer.signed => I::I32LtS,
-                    "<" => I::I32LtU,
-                    _ => return Err(format!("direct-wasm does not support binary operator {op}")),
-                };
                 self.expr(left)?;
-                self.expr(right)?;
-                self.push(i);
+                self.scalar_binary_value(op, left.ty, right)?;
             }
-            E::Numeric(op, args)
-                if op == "wrapping_add" && matches!(expr.ty, Type::Integer(i) if i.bits == 32) =>
-            {
-                for arg in args {
-                    self.expr(arg)?;
+            E::CompoundAssign(op, place, rhs) => {
+                let repr = layout(self.types, rhs.ty)?.ok_or("void in direct-wasm assignment")?;
+                let value = self.save(rhs, repr)?;
+                if let E::Local(id) = place.kind {
+                    self.push(I::LocalGet(self.slot(id)?));
+                    self.compound_scalar_value(op, place.ty, rhs.ty, value)?;
+                    self.push(I::LocalSet(self.slot(id)?));
+                } else {
+                    self.address(place)?;
+                    let dest = self.temp(ValType::I32)?;
+                    self.push(I::LocalTee(dest));
+                    self.push(I::LocalGet(dest));
+                    self.load_value(place.ty)?;
+                    self.compound_scalar_value(op, place.ty, rhs.ty, value)?;
+                    self.store_value(place.ty)?;
                 }
-                self.push(I::I32Add);
+            }
+            E::Not(value) => {
+                self.expr(value)?;
+                self.push(I::I32Eqz);
+            }
+            E::Unary(op, value) => self.unary_scalar(op, value)?,
+            E::Numeric(op, args) => self.numeric_scalar(op, args)?,
+            E::Convert(mode, _, value) => self.convert_scalar(*mode, expr.ty, value)?,
+            E::ConvertedLiteral(mode, value, error) if !mode.checked() => {
+                if *error && *mode == crate::arithmetic::convert::Mode::Assert {
+                    self.push(I::Unreachable);
+                }
+                self.expr(value)?;
             }
             E::Memory(Mem::Length, args) => {
                 self.expr(&args[0])?;
                 self.high_word();
             }
             E::Memory(Mem::Subslice, args) => self.subslice(args)?,
+            E::Memory(op, args) => self.pointer_op(*op, args, expr.ty)?,
             E::SliceIndex(slice, offset) => {
                 let base = self.save(slice, ValType::I64)?;
                 let offset = self.save(offset, ValType::I32)?;
@@ -267,22 +370,28 @@ impl Lowerer<'_> {
                     memory_index: 0,
                 }));
             }
-            E::Variant(tag, payload) if self.types.option_parts(expr.ty).is_some() => {
-                match (tag, payload) {
-                    (0, None) => self.push(I::I64Const(0)),
-                    (1, Some(value)) => {
-                        let E::Aggregate(fields) = &value.kind else {
-                            return Err("unsupported direct-wasm option payload".into());
-                        };
-                        let [(0, inner)] = fields.as_slice() else {
-                            return Err("unsupported direct-wasm option fields".into());
-                        };
-                        self.expr(inner)?;
-                        self.push(I::I64ExtendI32U);
-                        self.push(I::I64Const(1 << 32));
-                        self.push(I::I64Or);
-                    }
-                    _ => return Err("invalid direct-wasm Option constructor".into()),
+            E::Variant(tag, payload) if super::packed_variant(self.types, expr.ty) => {
+                self.variant(*tag, payload.as_deref())?;
+            }
+            E::If {
+                condition,
+                yes,
+                no,
+                diverges,
+            } => {
+                self.conditional(condition, yes, no, expr.ty, *diverges)?;
+            }
+            E::Match {
+                value,
+                arms,
+                diverges,
+            } => {
+                self.match_value(value, arms, expr.ty, *diverges)?;
+            }
+            E::Discard(value) => {
+                self.expr(value)?;
+                if value.ty != Type::Void {
+                    self.push(I::Drop);
                 }
             }
             E::Void => {}

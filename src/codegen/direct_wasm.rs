@@ -23,13 +23,39 @@ fn index(n: usize) -> Result<u32, String> {
     u32::try_from(n).map_err(|_| "direct-wasm module exceeds wasm32 limits".into())
 }
 
+fn packed_variant(types: &crate::aggregate::Types, ty: Type) -> bool {
+    let word = |t| {
+        lower::pointer(types, t)
+            || matches!(
+                t,
+                Type::Void
+                    | Type::Bool
+                    | Type::Integer(crate::arithmetic::integer::Integer { bits: 1..=32, .. })
+            )
+    };
+    types.option_parts(ty).is_some_and(word)
+        || types
+            .result_parts(ty)
+            .is_some_and(|(ok, err)| word(ok) && word(err))
+}
+
 fn layout(types: &crate::aggregate::Types, ty: Type) -> Result<Option<ValType>, String> {
     match ty {
         Type::Bool => Ok(Some(ValType::I32)),
-        Type::Integer(i) if i.bits == 32 || (i.bits == 8 && !i.signed) => Ok(Some(ValType::I32)),
+        Type::Integer(i) if matches!(i.bits, 8 | 16 | 32) => Ok(Some(ValType::I32)),
+        Type::Integer(i) if i.bits == 64 => Ok(Some(ValType::I64)),
         Type::Void => Ok(None),
-        _ if types.memory_kind(ty) == Some(crate::memory::Kind::Slice)
-            || matches!(types.option_parts(ty), Some(Type::Integer(i)) if i.index && !i.signed && i.bits == 32) =>
+        _ if lower::pointer(types, ty) || lower::memory::by_address(types, ty) => {
+            Ok(Some(ValType::I32))
+        }
+        _ if matches!(
+            types.memory_kind(ty),
+            Some(
+                crate::memory::Kind::Slice
+                    | crate::memory::Kind::SliceMut
+                    | crate::memory::Kind::Text
+            )
+        ) || packed_variant(types, ty) =>
         {
             Ok(Some(ValType::I64))
         }
@@ -42,25 +68,24 @@ fn layout(types: &crate::aggregate::Types, ty: Type) -> Result<Option<ValType>, 
 
 // Linear addresses below this offset stay unused, including the null pointer.
 const DATA_START: u32 = 1024;
+const STACK_BYTES: u32 = 8 * 1024 * 1024;
 #[derive(Default)]
 struct Literals {
     bytes: Vec<u8>,
     offsets: BTreeMap<Vec<u8>, u32>,
 }
 impl Literals {
-    fn address(&mut self, bytes: &[u8]) -> Result<u32, String> {
-        if let Some(address) = self.offsets.get(bytes) {
-            return Ok(*address);
+    fn offset(&mut self, bytes: &[u8]) -> Result<u32, String> {
+        if let Some(offset) = self.offsets.get(bytes) {
+            return Ok(*offset);
         }
-        let address = DATA_START
-            .checked_add(index(self.bytes.len())?)
-            .ok_or("wasm32 literal pool is too large")?;
-        address
+        let offset = index(self.bytes.len())?;
+        offset
             .checked_add(index(bytes.len())?)
             .ok_or("wasm32 literal pool is too large")?;
         self.bytes.extend(bytes);
-        self.offsets.insert(bytes.to_vec(), address);
-        Ok(address)
+        self.offsets.insert(bytes.to_vec(), offset);
+        Ok(offset)
     }
 }
 
@@ -68,15 +93,23 @@ pub(crate) fn emit(program: &Program, runtime_checks: bool) -> Result<Vec<u8>, S
     encode(program, runtime_checks, None)
 }
 
-pub(crate) fn emit_object(program: &Program, runtime_checks: bool) -> Result<Vec<u8>, String> {
-    encode(program, runtime_checks, Some(object::Metadata::default()))
+pub(crate) struct LinkedObject {
+    pub bytes: Vec<u8>,
+    pub options: zeo_build::LinkOptions,
+}
+
+pub(crate) fn emit_object(program: &Program, runtime_checks: bool) -> Result<LinkedObject, String> {
+    let mut options = zeo_build::LinkOptions::default();
+    let bytes = encode(program, runtime_checks, Some(&mut options))?;
+    Ok(LinkedObject { bytes, options })
 }
 
 fn encode(
     program: &Program,
     runtime_checks: bool,
-    mut object: Option<object::Metadata>,
+    mut options: Option<&mut zeo_build::LinkOptions>,
 ) -> Result<Vec<u8>, String> {
+    let mut object = options.is_some().then(object::Metadata::default);
     let mut pending: Vec<_> = program
         .functions
         .iter()
@@ -105,9 +138,6 @@ fn encode(
         }
     }
     let mut ordered: Vec<_> = reachable.into_iter().collect();
-    if object.is_some() && !literals.offsets.is_empty() {
-        return Err("direct-wasm mixed linking does not yet support Zeo byte literals".into());
-    }
     ordered.sort_by_key(|&id| program.functions[id].boundary != Some(Boundary::Import));
     let mut types = TypeSection::new();
     let mut imports = ImportSection::new();
@@ -127,27 +157,43 @@ fn encode(
                 .map(|(_, ty)| *ty)
                 .chain([f.result])
                 .any(|ty| {
-                    !matches!(
-                        ty,
-                        Type::Void
-                            | Type::Integer(crate::arithmetic::integer::Integer { bits: 32, .. })
-                    )
+                    !lower::pointer(&program.types, ty)
+                        && !matches!(
+                            ty,
+                            Type::Void
+                                | Type::Integer(crate::arithmetic::integer::Integer {
+                                    bits: 8 | 16 | 32 | 64,
+                                    ..
+                                })
+                        )
                 })
         {
             return Err(format!(
-                "direct-wasm supports only 32-bit integer or void boundary signatures ({})",
+                "direct-wasm supports only standard integer or void boundary signatures ({})",
                 f.symbol
             ));
         }
+        let sret = lower::memory::by_address(&program.types, f.result);
         let mut params = Vec::new();
+        if sret {
+            params.push(ValType::I32);
+        }
         for (_, ty) in &f.parameters {
             params.extend(layout(&program.types, *ty)?);
         }
-        types
-            .ty()
-            .function(params, layout(&program.types, f.result)?);
+        types.ty().function(
+            params,
+            if sret {
+                None
+            } else {
+                layout(&program.types, f.result)?
+            },
+        );
         if f.boundary == Some(Boundary::Import) {
             imports.import("env", &f.symbol, EntityType::Function(slot));
+            if let Some(options) = &mut options {
+                options.host_imports.push(f.symbol.clone());
+            }
         } else {
             funcs.function(slot);
             if f.boundary == Some(Boundary::Export) {
@@ -158,16 +204,66 @@ fn encode(
             }
         }
     }
+    let uses_stack = bodies.values().any(|body| {
+        body.instructions
+            .iter()
+            .any(|i| matches!(i, I::GlobalSet(0) | I::GlobalGet(0)))
+    });
+    let stack_global = wasm_encoder::GlobalType {
+        val_type: ValType::I32,
+        mutable: true,
+        shared: false,
+    };
+    // In object files the stack global must use the linker's resolved global index.
+    let stack_symbol = index(ordered.len())?;
+    let pool_symbol = stack_symbol + u32::from(uses_stack);
+    if uses_stack && let Some(metadata) = &mut object {
+        metadata.stack();
+        imports.import("env", "__stack_pointer", stack_global);
+    }
+    if uses_stack && let Some(options) = options {
+        options.stack_first_bytes = Some(STACK_BYTES);
+    }
+    let data_start = if uses_stack && object.is_none() {
+        STACK_BYTES
+    } else {
+        DATA_START
+    };
     let mut code = CodeSection::new();
     for id in ordered {
         if let Some(body) = bodies.remove(&id) {
             let mut function = wasm_encoder::Function::new_with_locals_types(body.locals);
-            let mut calls = Vec::new();
-            for mut instruction in body.instructions {
+            let mut relocations = Vec::new();
+            for (position, mut instruction) in body.instructions.into_iter().enumerate() {
+                if let Some(&(offset, length)) = body.literal_slices.get(&position) {
+                    if object.is_some() {
+                        relocations.push(object::literal_slice(
+                            &mut function,
+                            pool_symbol,
+                            offset,
+                            length,
+                        )?);
+                    } else {
+                        let address = data_start
+                            .checked_add(offset)
+                            .ok_or("wasm32 literal pool is too large")?;
+                        let packed = (u64::from(length) << 32) | u64::from(address);
+                        function.instruction(&I::I64Const(packed.cast_signed()));
+                    }
+                    continue;
+                }
+                if object.is_some() && matches!(instruction, I::GlobalGet(0) | I::GlobalSet(0)) {
+                    relocations.push(object::stack_pointer(
+                        &mut function,
+                        matches!(instruction, I::GlobalSet(0)),
+                        stack_symbol,
+                    ));
+                    continue;
+                }
                 if let I::Call(target) = &mut instruction {
                     *target = indices[&(*target as usize)];
                     if object.is_some() {
-                        calls.push(object::call(&mut function, *target));
+                        relocations.push(object::call(&mut function, *target));
                         continue;
                     }
                 }
@@ -175,12 +271,17 @@ fn encode(
             }
             code.function(&function);
             if let Some(object) = &mut object {
-                object.add_calls(calls, code.byte_len() - function.byte_len())?;
+                object.add_relocations(relocations, code.byte_len() - function.byte_len())?;
             }
         }
     }
     let memory = MemoryType {
-        minimum: (u64::from(DATA_START) + u64::from(index(literals.bytes.len())?)).div_ceil(65536),
+        minimum: u64::from(
+            data_start
+                .checked_add(index(literals.bytes.len())?)
+                .ok_or("wasm32 literal pool is too large")?,
+        )
+        .div_ceil(65536),
         maximum: None,
         memory64: false,
         shared: false,
@@ -188,7 +289,8 @@ fn encode(
     };
     if let Some(object) = object {
         imports.import("env", "__linear_memory", EntityType::Memory(memory));
-        return object.finish(&types, &imports, &funcs, &code);
+        let pool = (!literals.offsets.is_empty()).then_some(literals.bytes.as_slice());
+        return object.finish(&types, &imports, &funcs, &code, pool);
     }
     let mut memories = MemorySection::new();
     memories.memory(memory);
@@ -198,14 +300,21 @@ fn encode(
         .section(&types)
         .section(&imports)
         .section(&funcs)
-        .section(&memories)
-        .section(&exports)
-        .section(&code);
+        .section(&memories);
+    if uses_stack {
+        let mut globals = wasm_encoder::GlobalSection::new();
+        globals.global(
+            stack_global,
+            &ConstExpr::i32_const(STACK_BYTES.cast_signed()),
+        );
+        module.section(&globals);
+    }
+    module.section(&exports).section(&code);
     if !literals.bytes.is_empty() {
         let mut data = DataSection::new();
         data.active(
             0,
-            &ConstExpr::i32_const(DATA_START.cast_signed()),
+            &ConstExpr::i32_const(data_start.cast_signed()),
             literals.bytes,
         );
         module.section(&data);
