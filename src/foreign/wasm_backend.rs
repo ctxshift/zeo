@@ -28,18 +28,18 @@ pub(crate) struct Sources<'a> {
     pub native: &'a [packages::NativeSource],
 }
 
-fn source_language(path: &Path) -> [&'static str; 3] {
-    match path.extension().and_then(|ext| ext.to_str()) {
-        Some("cpp" | "cc" | "cxx") => ["-x", "c++", "-std=c++20"],
-        _ => ["-x", "c", "-std=c17"],
-    }
-}
+use zeo_build::source_language;
 
 fn optimization_flag(profile: &config::Profile) -> Result<&'static str, String> {
+    Ok(optimization(profile)?.flag())
+}
+
+fn optimization(profile: &config::Profile) -> Result<zeo_build::Optimization, String> {
+    use zeo_build::Optimization;
     match profile.name.as_str() {
-        "debug" => Ok("-O0"),
-        "iteration" => Ok("-O1"),
-        "shipping" => Ok("-Oz"),
+        "debug" => Ok(Optimization::None),
+        "iteration" => Ok(Optimization::Basic),
+        "shipping" => Ok(Optimization::Size),
         _ => Err("unsupported WASI build profile".into()),
     }
 }

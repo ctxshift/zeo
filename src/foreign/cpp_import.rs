@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+#[cfg(test)]
 pub(crate) use build::parse_depfile;
 pub use build::{compile_adapter, compile_source, compiler_identity, resolve_header};
 pub use inspect::{inspect, inspect_cached, inspect_inferred, inspect_inferred_cached};

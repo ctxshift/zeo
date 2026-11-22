@@ -392,33 +392,4 @@ pub(super) fn package_namespace_imports(
     imports.into_values().collect()
 }
 
-// Normalize Windows verbatim paths without consulting the filesystem.
-pub(crate) fn lexical_key(path: &Path) -> std::io::Result<PathBuf> {
-    let absolute = std::path::absolute(path)?;
-    #[cfg(windows)]
-    {
-        use std::path::{Component, Prefix};
-        let mut components = absolute.components();
-        let prefix = match components.next() {
-            Some(Component::Prefix(prefix)) => prefix.kind(),
-            _ => return Ok(absolute),
-        };
-        let mut normalized = match prefix {
-            Prefix::VerbatimDisk(letter) => PathBuf::from(format!("{}:", char::from(letter))),
-            Prefix::VerbatimUNC(server, share) => {
-                let mut prefix = std::ffi::OsString::from("\\\\");
-                prefix.push(server);
-                prefix.push("\\");
-                prefix.push(share);
-                PathBuf::from(prefix)
-            }
-            _ => return Ok(absolute),
-        };
-        for component in components {
-            normalized.push(component.as_os_str());
-        }
-        Ok(normalized)
-    }
-    #[cfg(not(windows))]
-    Ok(absolute)
-}
+pub(crate) use zeo_build::lexical_key;

@@ -4,7 +4,34 @@ Extract the reusable parts of Zeo's C and WebAssembly build pipelines into
 `zeo-build`. Zeo would depend on this package for its default C backend and
 its direct Wasm backend. Another language could depend on `zeo-build` alone,
 bring its own frontend and runtime, and use the same build tasks and tools.
-This is a design goal. The existing implementation lives in the Zeo compiler.
+The first implementation is the local Rust crate [zeo-build](../crates/zeo-build).
+Zeo's mixed direct-Wasm backend delegates C/C++ compilation, incremental object
+reuse and module linking to it. A caller can also select a Binaryen optimizer
+to run before publishing the linked module. Zeo's native C backend and frontend
+object emission still live in the compiler.
+
+## Using the first SDK
+
+Call `zeo_build::build_wasm` with the bytes of a relocatable wasm32 object,
+a list of freestanding C/C++ translation units, a destination, and a
+`WasmBuild` describing the compiler receipt, linker, cache, optimization
+settings and optional `wasm-opt`. The frontend supplies symbols and relocations
+and reserves a destination distinct from its inputs. Supply absolute source
+paths and a fingerprint of the package-local include candidate paths. The SDK
+uses this fingerprint to detect changes in include resolution and separately
+hashes the contents of the headers Clang selected. Use a fresh cache if
+external include search paths change.
+
+The [independent frontend](../crates/zeo-build/tests/independent_frontend.rs)
+compiles a single checksum expression and emits a data relocation for its byte
+literal. It links a C++ checksum through the C ABI and executes the result.
+To run the integration test, set `WASM_CLANG` to the absolute SDK Clang path
+with `wasm-ld` alongside it. Set `WASM_OPT` to an absolute Binaryen executable
+to exercise optional optimization as well.
+
+```sh
+cargo test --locked -p zeo-build --test independent_frontend -- --ignored
+```
 
 ## Package boundary
 

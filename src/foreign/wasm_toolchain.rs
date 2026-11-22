@@ -90,13 +90,7 @@ const ASSETS: &[Asset] = &[
 #[cfg(not(any(windows, target_os = "linux")))]
 const ASSETS: &[Asset] = &[];
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct Tool {
-    pub(crate) path: PathBuf,
-    pub(crate) sha256: String,
-    pub(crate) version: String,
-    pub(crate) archive_sha256: Option<String>,
-}
+pub(crate) use zeo_build::Compiler as Tool;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct FileIdentity {

@@ -211,47 +211,8 @@ pub fn compile_source(
     Ok(dependencies)
 }
 
-pub(crate) fn parse_depfile(bytes: &[u8]) -> Result<Vec<PathBuf>, String> {
-    let text = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
-    let (_, rest) = text
-        .split_once(':')
-        .ok_or("invalid C++ dependency output: missing target")?;
-    let mut paths = Vec::new();
-    let mut current = String::new();
-    let mut chars = rest.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '$' if chars.next_if_eq(&'$').is_some() => current.push('$'),
-            '\\' if cfg!(windows)
-                && !matches!(chars.peek(), Some(' ' | '\t' | '#' | '\r' | '\n')) =>
-            {
-                current.push('\\');
-            }
-            '\\' => match chars.next() {
-                Some('\n') => {}
-                Some('\r') => {
-                    if chars.next() != Some('\n') {
-                        return Err("invalid C++ dependency output: bad continuation".into());
-                    }
-                }
-                Some(escaped) => current.push(escaped),
-                None => return Err("invalid C++ dependency output: trailing escape".into()),
-            },
-            ' ' | '\t' | '\n' | '\r' if !current.is_empty() => {
-                paths.push(PathBuf::from(std::mem::take(&mut current)));
-            }
-            ' ' | '\t' | '\n' | '\r' => {}
-            _ => current.push(ch),
-        }
-    }
-    if !current.is_empty() {
-        paths.push(PathBuf::from(current));
-    }
-    if paths.is_empty() {
-        return Err("invalid C++ dependency output: no files".into());
-    }
-    Ok(paths)
-}
+#[cfg(any(not(windows), test))]
+pub(crate) use zeo_build::parse_depfile;
 
 /// Resolves a quoted header first beside its Zeo source, then in declared
 /// package include directories. Search order is part of the import contract.

@@ -1,3 +1,8 @@
+[workspace]
+members = ["crates/zeo-build"]
+default-members = [".", "crates/zeo-build"]
+resolver = "3"
+
 [package]
 name = "zeo"
 default-run = "zeo"
@@ -13,6 +18,7 @@ name = "run-example"
 path = "scripts/run-example.rs"
 
 [dependencies]
+zeo-build = { path = "crates/zeo-build" }
 crossbeam-channel = "=0.5.15"
 lsp-server = "=0.10.0"
 num-bigint = "0.5.1"
