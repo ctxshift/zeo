@@ -1,0 +1,12 @@
+package zeo:benchmark;
+
+world bridge {
+    export net-open: func() -> s32;
+    export net-bind: func(handle: s32, port: u16) -> s32;
+    export net-listen: func(handle: s32, backlog: u32) -> s32;
+    export net-accept: func(handle: s32) -> s32;
+    export net-poll: func(handle: s32, write: bool, timeout: u32) -> s32;
+    export net-recv: func(handle: s32, len: u32) -> result<list<u8>, s32>;
+    export net-send: func(handle: s32, data: list<u8>) -> s32;
+    export net-close: func(handle: s32);
+}

@@ -1,5 +1,5 @@
 # /// script
-# dependencies = ["wasmtime==51.0.0"]
+# dependencies = ["wasmtime==47.0.1"]
 # ///
 from contextlib import closing
 import argparse
@@ -25,6 +25,8 @@ import common
 def serve(module_path, directory, port, backend):
     if backend == "wasi":
         from wasi_net_host import WasiNetHost as NetHost
+    elif backend == "wasi-pipe":
+        from wasi_net_host import PipeWasiNetHost as NetHost
     else:
         from net_host import NetHost
     import wasmtime as wt
@@ -35,7 +37,7 @@ def serve(module_path, directory, port, backend):
     engine = wt.Engine(cfg)
     store = wt.Store(engine)
     module = wt.Module.from_file(engine, module_path)
-    with closing(NetHost(port)) as host:
+    with closing(NetHost(port, engine) if backend == "wasi" else NetHost(port)) as host:
         by_name = {}
         for base in (
             directory,
@@ -162,7 +164,7 @@ if __name__ == "__main__":
         serve(sys.argv[2], Path(sys.argv[3]), int(sys.argv[4]), sys.argv[5])
     else:
         ap = argparse.ArgumentParser()
-        ap.add_argument("backend", choices=["native", "core", "wasi"])
+        ap.add_argument("backend", choices=["native", "core", "wasi", "wasi-pipe"])
         ap.add_argument("module", nargs="?")
         ap.add_argument("--connections", type=int, default=4)
         ap.add_argument("--serial-requests", type=int, default=8000)

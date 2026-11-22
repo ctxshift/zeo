@@ -1,3 +1,5 @@
+wit_bindgen::generate!({ path: "wit" });
+
 use std::{cell::RefCell, collections::BTreeMap};
 use wasip2::{
     clocks::monotonic_clock::subscribe_duration,
@@ -43,7 +45,7 @@ fn wait_op(socket: &TcpSocket, op: impl Fn() -> Result<(), ErrorCode>) -> i32 {
     }
 }
 struct Bridge;
-impl Bridge {
+impl Guest for Bridge {
     fn net_open() -> i32 {
         create_tcp_socket(IpAddressFamily::Ipv4)
             .map(|socket| {
@@ -143,6 +145,8 @@ impl Bridge {
         });
     }
 }
+
+export!(Bridge);
 
 fn main() {
     use std::io::{Read, Write};

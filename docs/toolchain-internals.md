@@ -272,10 +272,11 @@ have no dependency on the host implementation.
 An independent [WASI TCP control](../benchmarks/fixtures/wasi-tcp/README.md)
 exercises the standard socket and poll interfaces on Wasmtime.
 The [Typhon benchmark and replay instructions](../benchmarks/typhon-http/README.md)
-also exercise the full guest through a separate WASI adapter process. This
-path passed the same 80,000 requests, including bytecode dependency loading
-and handling connection closure. It includes a pipe round trip per socket
-operation and leaves in-process hosting and idle CPU cost unmeasured.
+exercise the full guest through either an in-process WASI component or a
+separate WASI adapter process. In-process hosting uses a single Cranelift
+engine and independent stores for Typhon and the trusted component. The
+benchmark compares both transports using the same component binary and
+offers a separate process-tree idle CPU measurement.
 
 ### Spike measurements
 

@@ -6,5 +6,6 @@ publish = false
 
 [dependencies]
 wasip2 = "1"
+wit-bindgen = { version = "0.48", default-features = false, features = ["macros", "realloc"] }
 
 [workspace]
