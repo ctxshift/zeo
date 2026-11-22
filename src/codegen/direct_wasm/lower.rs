@@ -233,6 +233,7 @@ impl Lowerer<'_> {
                     self.push(I::End);
                     self.push(I::End);
                 }
+                S::Match { value, arms, dispatch: true } => self.dispatch_match(value, arms)?,
                 S::Match {
                     value,
                     arms,

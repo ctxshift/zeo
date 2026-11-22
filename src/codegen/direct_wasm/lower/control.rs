@@ -239,6 +239,59 @@ impl Lowerer<'_> {
         Ok(())
     }
 
+    /// Branch directly to the selected opcode body. Other subject types and
+    /// sparse keys keep the general match lowering and its payload bindings.
+    pub(super) fn dispatch_match(
+        &mut self,
+        value: &Expression,
+        arms: &[Arm],
+    ) -> Result<(), String> {
+        let Type::Integer(int) = value.ty else {
+            return self.match_value(value, arms, Type::Void, false);
+        };
+        let plan = crate::codegen::dispatch::jump_table_plan(arms);
+        let Some((keys, min, _, len)) = plan.filter(|_| int.bits <= 32) else {
+            return self.match_value(value, arms, Type::Void, false);
+        };
+        let end = index(arms.len())?;
+        let default = keys
+            .iter()
+            .position(Option::is_none)
+            .map(index)
+            .transpose()?
+            .unwrap_or(end);
+        let mut labels = vec![default; len];
+        for (i, key) in keys.into_iter().enumerate() {
+            if let Some(key) = key {
+                labels[usize::try_from(key - min).expect("bounded jump table")] = index(i)?;
+            }
+        }
+        self.push(I::Block(BlockType::Empty));
+        for _ in arms {
+            self.push(I::Block(BlockType::Empty));
+        }
+        self.expr(value)?;
+        if min != 0 {
+            let bits = if int.signed {
+                i32::try_from(min).map_err(|_| "dispatch key outside i32")?
+            } else {
+                u32::try_from(min)
+                    .map_err(|_| "dispatch key outside u32")?
+                    .cast_signed()
+            };
+            self.push(I::I32Const(bits));
+            self.push(I::I32Sub);
+        }
+        self.push(I::BrTable(labels.into(), default));
+        for (i, arm) in arms.iter().enumerate() {
+            self.push(I::End);
+            self.arm_body(&arm.body, arm.tail.as_deref(), &arm.cleanup, None)?;
+            self.push(I::Br(end - index(i + 1)?));
+        }
+        self.push(I::End);
+        Ok(())
+    }
+
     pub(super) fn match_value(
         &mut self,
         value: &Expression,
