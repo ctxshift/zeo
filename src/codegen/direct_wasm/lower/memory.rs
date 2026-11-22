@@ -106,6 +106,7 @@ pub(super) fn slot_payload_offset(types: &Types, element: Type) -> Result<u32, S
 pub(crate) fn by_address(types: &Types, ty: Type) -> bool {
     matches!(ty, Type::Aggregate(k) if matches!(types.get(k),
         Shape::Record { .. } | Shape::Array { .. } | Shape::Tuple(_) | Shape::Enumeration { .. }
+        | Shape::Interior(_)
         | Shape::Object {kind: ObjectKind::Vector | ObjectKind::Storage, ..}
         | Shape::Memory(Kind::FixedAllocator | Kind::HeapAllocator | Kind::Buffer | Kind::UninitBuffer)))
         && !super::super::packed_variant(types, ty)
@@ -133,6 +134,7 @@ pub(crate) fn storage_layout(types: &Types, ty: Type) -> Result<StorageLayout, S
                     align: element.align,
                 }
             }
+            Shape::Interior(kind) => storage_layout(types, kind.value_type(32))?,
             Shape::Record { .. } | Shape::Tuple(_) => fields(types, ty, None)?,
             Shape::Enumeration { variants, .. } => {
                 let mut payload = scalar(1);

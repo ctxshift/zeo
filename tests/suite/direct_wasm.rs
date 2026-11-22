@@ -1,5 +1,6 @@
 use crate::common::{self, Workspace};
 use wasmi::{Engine, Instance, Linker, Module, Store};
+mod atomic;
 mod control;
 mod memory;
 mod vector;

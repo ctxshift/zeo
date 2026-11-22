@@ -1,3 +1,4 @@
+mod atomic;
 mod buffer;
 mod control;
 mod frame;
@@ -344,6 +345,7 @@ impl Lowerer<'_> {
                 self.high_word();
             }
             E::Memory(Mem::Subslice, args) => self.subslice(args)?,
+            E::Interior(op, args) => self.interior(*op, args, expr.ty)?,
             E::Memory(Mem::Object(ObjectOp::Storage), _) => {
                 let offset = self.zeroed_frame_value(expr.ty)?;
                 self.frame_address(offset)?;
