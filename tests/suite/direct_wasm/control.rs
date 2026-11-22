@@ -149,3 +149,117 @@ export C fn write_empty(record: RawPtr<Empty>, array: RawPtr<[u8; 0]>, repeated:
         assert_eq!(&mem.data(&store)[256..260], &[0, 0, 0, 0x56]);
     }
 }
+
+#[test]
+fn direct_wasm_validates_utf8_arrays_and_slices() {
+    let source = r#"
+use intrinsic;
+fn verify(text: Text) -> i32 {
+    const bytes = intrinsic.text.bytes(text);
+    if intrinsic.text.len(text) == 0 { return 0; }
+    return intrinsic.num.assert_exact(i32, bytes[0]);
+}
+export C fn check(raw: RawPtr<[u8; 4]>) -> i32 {
+    unsafe {
+        return match intrinsic.text.validate(&*raw) {
+            Result.Ok(text) => verify(text),
+            Result.Err(error) => match error { TextError.InvalidUtf8 => -1, _ => -2, },
+        };
+    }
+}
+export C fn prefix(n: usize) -> i32 {
+    const bytes = b"\xF0\x9F\x98\x80";
+    return match intrinsic.text.validate(intrinsic.mem.subslice(bytes, 0, n)) {
+        Result.Ok(text) => verify(text), Result.Err(_) => -1,
+    };
+}
+"#;
+    for backend in ["direct-wasm", "c"] {
+        if backend == "c" && crate::common::wasi::installed_tools().is_none() {
+            continue;
+        }
+        let ws = Workspace::new("direct-wasm-text");
+        let (mut store, _, instance) = instantiate(&ws, source, backend, false);
+        let memory = instance.get_memory(&store, "memory").unwrap();
+        let offset = usize::try_from(memory.grow(&mut store, 1).unwrap() * 65_536).unwrap();
+        let check = instance
+            .get_typed_func::<i32, i32>(&store, "check")
+            .unwrap();
+        for bytes in [
+            [0, 0x7f, 0xc2, 0x80],
+            [0xdf, 0xbf, 1, 2],
+            [0xe0, 0xa0, 0x80, 0],
+            [0xed, 0x9f, 0xbf, 0],
+            [0xf0, 0x90, 0x80, 0x80],
+            [0xf4, 0x8f, 0xbf, 0xbf],
+            [0xc0, 0x80, 0, 0],
+            [0xe0, 0x9f, 0xbf, 0],
+            [0xed, 0xa0, 0x80, 0],
+            [0xf0, 0x8f, 0xbf, 0xbf],
+            [0xf4, 0x90, 0x80, 0x80],
+            [0, 0, 0, 0xc2],
+            [0xf0, 0x90, 0x80, 0x7f],
+            [0xf5, 0x80, 0x80, 0x80],
+        ] {
+            memory.write(&mut store, offset, &bytes).unwrap();
+            let expected = if std::str::from_utf8(&bytes).is_ok() {
+                i32::from(bytes[0])
+            } else {
+                -1
+            };
+            assert_eq!(
+                check
+                    .call(&mut store, i32::try_from(offset).unwrap())
+                    .unwrap(),
+                expected,
+                "{bytes:?}"
+            );
+        }
+        let prefix = instance
+            .get_typed_func::<i32, i32>(&store, "prefix")
+            .unwrap();
+        for (n, expected) in [(0, 0), (1, -1), (2, -1), (3, -1), (4, 0xf0)] {
+            assert_eq!(prefix.call(&mut store, n).unwrap(), expected);
+        }
+    }
+}
+#[test]
+fn direct_wasm_dispatch_match_preserves_loop_targets() {
+    let source = r"
+export C fn step(code: i32) -> i32 {
+    var sum: i32 = 0;
+    var i = 0;
+    while i < 4 {
+        i += 1;
+        dispatch match code {
+            -3 => { sum += 1; continue; }
+            -1 => { sum += 4; break; }
+            0 => { sum += 10; }
+            _ => { return -7; }
+        }
+        sum += 2;
+    }
+    return sum;
+}
+export C fn wide(code: u64) -> i32 {
+    dispatch match code {
+        4294967297 => return 6,
+        _ => return -6,
+    }
+}
+";
+    for backend in ["direct-wasm", "c"] {
+        if backend == "c" && crate::common::wasi::installed_tools().is_none() {
+            continue;
+        }
+        let ws = Workspace::new("wasm-dispatch-match");
+        let (mut store, _, instance) = instantiate(&ws, source, backend, true);
+        let step = instance.get_typed_func::<i32, i32>(&store, "step").unwrap();
+        for (arg, result) in [(-3, 4), (-1, 4), (0, 48), (-2, -7), (i32::MAX, -7)] {
+            assert_eq!(step.call(&mut store, arg).unwrap(), result);
+        }
+        let wide = instance.get_typed_func::<i64, i32>(&store, "wide").unwrap();
+        assert_eq!(wide.call(&mut store, 4_294_967_297).unwrap(), 6);
+        assert_eq!(wide.call(&mut store, 1).unwrap(), -6);
+    }
+}

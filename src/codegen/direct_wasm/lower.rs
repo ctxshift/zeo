@@ -3,6 +3,7 @@ mod buffer;
 mod control;
 mod frame;
 mod scalar;
+mod text;
 mod vector_alloc;
 mod vector_ops;
 use super::{Literals, index, layout};
@@ -349,6 +350,14 @@ impl Lowerer<'_> {
             E::Memory(Mem::Object(ObjectOp::Storage), _) => {
                 let offset = self.zeroed_frame_value(expr.ty)?;
                 self.frame_address(offset)?;
+            }
+            E::Memory(Mem::Text(crate::text::Operation::Bytes), args) => self.expr(&args[0])?,
+            E::Memory(Mem::Text(crate::text::Operation::Length), args) => {
+                self.expr(&args[0])?;
+                self.high_word();
+            }
+            E::Memory(Mem::Text(crate::text::Operation::Validate(len)), args) => {
+                self.validate_text(&args[0], *len, expr.ty)?;
             }
             E::Memory(Mem::Vector(op), args) => match *op {
                 VectorOp::Fixed(capacity) => self.vector_fixed(capacity, args, expr.ty)?,
