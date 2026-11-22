@@ -251,6 +251,32 @@ target using the same VM loaded the original `estone_lists.beam`, dispatched
 and checked the result after every VM reset. A host that also runs Clang-built
 modules should set `__stack_pointer` only when the module exports it.
 
+### Typhon HTTP reactor spike
+
+The canonical Elixir HTTP benchmark opens Typhon's TCP reactor port. The
+reactor owns the listener, delivers incoming bytes to a BEAM process and
+sends that process's response. To run this workload on freestanding Wasm,
+the spike connected the reactor's socket operations to eight core-module
+imports: open, bind, listen, accept, receive, send, poll and close. The host
+supplied module bytes separately when the VM requested an Elixir dependency.
+The HTTP parser, route selection, response generation and scheduler ran in
+the direct Wasm guest under Cranelift.
+
+With a loopback socket adapter, the guest passed the benchmark's response
+checks for 80,000 timed requests. This run used one scheduler, four client
+connections and both serial and depth-16 pipelined requests. The host mapped
+the guest's wildcard bind to loopback and checked the requested port.
+These imports are an experimental interface. The compiler and build SDK
+have no dependency on the host implementation.
+
+An independent [WASI TCP control](../benchmarks/fixtures/wasi-tcp/README.md)
+exercises the standard socket and poll interfaces on Wasmtime.
+The [Typhon benchmark and replay instructions](../benchmarks/typhon-http/README.md)
+also exercise the full guest through a separate WASI adapter process. This
+path passed the same 80,000 requests, including bytecode dependency loading
+and handling connection closure. It includes a pipe round trip per socket
+operation and leaves in-process hosting and idle CPU cost unmeasured.
+
 ### Spike measurements
 
 Run the comparison with the pinned SDK installed for the C reference.

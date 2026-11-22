@@ -1,0 +1,292 @@
+diff --git a/package.toml b/package.toml
+--- a/package.toml
++++ b/package.toml
+@@ -42,3 +42,9 @@
+ platform = "wasm32-freestanding"
+ native-dependencies = []
+ root-module = "wasm_fib"
++
++[targets.wasm32-http]
++kind = "shared-library"
++platform = "wasm32-freestanding"
++native-dependencies = []
++root-module = "wasm_http"
+diff --git a/src/net_host/mod.zeo b/src/net_host/mod.zeo
+new file mode 100644
+--- /dev/null
++++ b/src/net_host/mod.zeo
+@@ -0,0 +1,64 @@
++extern C fn net_open() -> i32;
++
++extern C fn net_bind(fd: i32, ip: u32, port_num: u32) -> i32;
++
++extern C fn net_listen(fd: i32, backlog: i32) -> i32;
++
++extern C fn net_accept(fd: i32) -> i32;
++
++extern C fn net_recv(fd: i32, ptr: usize, len: usize) -> i32;
++
++extern C fn net_send(fd: i32, ptr: usize, len: usize) -> i32;
++
++extern C fn net_poll(fd: i32, write: i32, timeout: i32) -> i32;
++
++extern C fn net_close(fd: i32) -> void;
++
++pub fn open_socket() -> i32 {
++    unsafe {
++        return net_open();
++    }
++}
++
++pub fn bind_socket(fd: i32, ip: u32, port_num: u32) -> i32 {
++    unsafe {
++        return net_bind(fd, ip, port_num);
++    }
++}
++
++pub fn listen_socket(fd: i32, backlog: i32) -> i32 {
++    unsafe {
++        return net_listen(fd, backlog);
++    }
++}
++
++pub fn accept_socket(fd: i32) -> i32 {
++    unsafe {
++        return net_accept(fd);
++    }
++}
++
++pub fn recv_socket(fd: i32, ptr: usize, len: usize) -> i32 {
++    unsafe {
++        return net_recv(fd, ptr, len);
++    }
++}
++
++pub fn send_socket(fd: i32, ptr: usize, len: usize) -> i32 {
++    unsafe {
++        return net_send(fd, ptr, len);
++    }
++}
++
++pub fn poll_socket(fd: i32, write: i32, timeout: i32) -> i32 {
++    unsafe {
++        return net_poll(fd, write, timeout);
++    }
++}
++
++pub fn close_socket(fd: i32) -> void {
++    unsafe {
++        net_close(fd);
++    }
++}
++
+diff --git a/src/port/port_table.zeo b/src/port/port_table.zeo
+--- a/src/port/port_table.zeo
++++ b/src/port/port_table.zeo
+@@ -1,4 +1,5 @@
+-﻿use std;
++use net_host;
++use std;
+ use term;
+ use atom;
+ use heap;
+@@ -401,7 +402,7 @@
+
+ pub fn net_open_stream() -> Option<SocketFd> {
+     comptime if std.comptime.is_wasm() {
+-        return Option.None();
++        unsafe { const n = net_host.open_socket(); if n < 0 { return Option.None(); } return Option.Some(SocketFd(std.num.assert_exact(i64,n))); }
+     } else {
+         // SAFETY: Allocates a non-blocking host TCP socket descriptor via `std.net.raw_open_tcp`.
+         unsafe {
+@@ -418,9 +419,7 @@
+         return false;
+     }
+     comptime if std.comptime.is_wasm() {
+-        _ = ip;
+-        _ = port_num;
+-        return false;
++        unsafe { return net_host.bind_socket(std.num.assert_exact(i32, fd.as_i64()),ip.0,std.num.assert_exact(u32,port_num.0)) == 0; }
+     } else {
+         // SAFETY: `fd` is a valid non-negative socket descriptor.
+         unsafe {
+@@ -437,8 +436,7 @@
+         return false;
+     }
+     comptime if std.comptime.is_wasm() {
+-        _ = backlog;
+-        return false;
++        unsafe { return net_host.listen_socket(std.num.assert_exact(i32, fd.as_i64()),backlog) == 0; }
+     } else {
+         // SAFETY: `fd` is a valid bound socket descriptor.
+         unsafe {
+@@ -455,7 +453,7 @@
+         return NetAcceptResult.Failed;
+     }
+     comptime if std.comptime.is_wasm() {
+-        return NetAcceptResult.Failed;
++        unsafe { const n = net_host.accept_socket(std.num.assert_exact(i32,lfd.as_i64())); if n == -2 { return NetAcceptResult.WouldBlock; } if n < 0 { return NetAcceptResult.Failed; } return NetAcceptResult.Accepted(SocketFd(std.num.assert_exact(i64,n))); }
+     } else {
+         // SAFETY: `lfd` is a valid listening socket descriptor.
+         unsafe {
+@@ -497,8 +495,7 @@
+         return NetIoResult.Closed;
+     }
+     comptime if std.comptime.is_wasm() {
+-        _ = dst;
+-        return NetIoResult.Closed;
++        unsafe { const n = net_host.recv_socket(std.num.assert_exact(i32, fd.as_i64()),std.mem.raw_ptr_addr(dst),max_len); if n == -2 { return NetIoResult.WouldBlock; } if n <= 0 { return NetIoResult.Closed; } return NetIoResult.Ready(std.num.assert_exact(usize,n)); }
+     } else {
+         // SAFETY: Caller guarantees `fd` is open and `dst` points to `max_len` writable bytes.
+         unsafe {
+@@ -563,7 +560,7 @@
+         return NetIoResult.Closed;
+     }
+     comptime if std.comptime.is_wasm() {
+-        return NetIoResult.Closed;
++        unsafe { const n = net_host.send_socket(std.num.assert_exact(i32, fd.as_i64()),std.mem.raw_ptr_addr(std.mem.slice_as_raw_ptr(u8,payload)),len); if n == -2 { return NetIoResult.WouldBlock; } if n <= 0 { return NetIoResult.Closed; } return NetIoResult.Ready(std.num.assert_exact(usize,n)); }
+     } else {
+         // SAFETY: `payload` stays borrowed with `len` readable bytes for synchronous `raw_send`.
+         unsafe {
+@@ -584,9 +581,7 @@
+         return false;
+     }
+     comptime if std.comptime.is_wasm() {
+-        _ = interest;
+-        _ = timeout_ms;
+-        return false;
++        unsafe { const w = match interest { PollInterest.Read => 0, PollInterest.Write => 1, }; return net_host.poll_socket(std.num.assert_exact(i32, fd.as_i64()),w,timeout_ms)>0; }
+     } else {
+         const events: i32 = match interest {
+             PollInterest.Read => std.poll.POLLIN,
+@@ -645,6 +640,7 @@
+         return;
+     }
+     comptime if std.comptime.is_wasm() {
++        unsafe { net_host.close_socket(std.num.assert_exact(i32, fd.as_i64())); }
+     } else {
+         // SAFETY: Valid host socket handle is closed once on owner teardown.
+         unsafe {
+@@ -729,9 +725,21 @@
+         return false;
+     }
+     comptime if std.comptime.is_wasm() {
+-        _ = data;
+-        _ = len;
+-        return false;
++        unsafe {
++            var off: usize = 0;
++            const base = std.mem.raw_ptr_addr(data);
++            const sock = std.num.assert_exact(i32,fd.as_i64());
++            while off < len {
++                const n = net_host.send_socket(sock,base+off,len-off);
++                if n == -2 {
++                    if net_host.poll_socket(sock,1,25) <= 0 {return false;}
++                    continue;
++                }
++                if n <= 0 {return false;}
++                off += std.num.assert_exact(usize,n);
++            }
++            return true;
++        }
+     } else {
+         // SAFETY: Caller guarantees `data` points to `len` readable bytes for synchronous `raw_send`.
+         unsafe {
+@@ -2401,3 +2409,4 @@
+     // SAFETY: A null output buffer requests the byte count without copying names.
+     unsafe { return guest_file_list(path, std.mem.raw_ptr_from_addr(u8, 0), 0); }
+ }
++
+diff --git a/src/wasm_http/mod.zeo b/src/wasm_http/mod.zeo
+new file mode 100644
+--- /dev/null
++++ b/src/wasm_http/mod.zeo
+@@ -0,0 +1,88 @@
++use std;
++use vm;
++use scheduler;
++use term;
++use atom;
++
++extern C fn typhon_module_size(name_ptr: usize, len: usize) -> usize;
++
++extern C fn typhon_module_copy(dst: usize, len: usize) -> void;
++
++extern C fn typhon_http_continue() -> i32;
++
++fn load(alloc: &HeapAllocator, rt: &mut vm.Runtime, name: Slice) -> Result<u32, i32> {
++    unsafe {
++        const n = typhon_module_size(std.mem.raw_ptr_addr(std.mem.slice_as_raw_ptr(u8, name)), std.mem.len(name));
++        if n == 0 || n > 4194304 {
++            return Result.Err(-701);
++        }
++        var buf = std.mem.allocate_heap_or_panic(alloc, n, 0);
++        defer std.mem.release(move buf);
++        typhon_module_copy(std.mem.raw_addr(std.mem.raw(&mut buf)), n);
++        return vm.rt_load_module(rt, std.mem.slice(&buf));
++    }
++}
++
++export C fn typhon_http_run() -> i32 {
++    var alloc = std.mem.heap();
++    defer std.mem.end(move alloc);
++    const wb = term.word_bytes();
++    var arena = std.mem.allocate_heap_or_panic(&alloc, (32768 + 131072 + 8192) * wb, 0);
++    defer std.mem.release(move arena);
++    var base: usize = 0;
++    unsafe {
++        base = std.mem.raw_addr(std.mem.raw(&mut arena));
++    }
++    var rt_heap = std.mem.heap();
++    defer std.mem.end(move rt_heap);
++    var rt = match vm.rt_create(&rt_heap, base, 32768, base+32768*wb, 4096, base+163840*wb, 8192) {
++        Result.Ok(v) => move v,
++        Result.Err(_) => return -702,
++    };
++    defer vm.rt_release(move rt);
++    if !vm.rt_set_max_procs(&mut rt, 32) {
++        return -705;
++    }
++    const mid = match load(&alloc, &mut rt, std.text.bytes("Elixir.HttpBench")) {
++        Result.Ok(v) => v,
++        Result.Err(err) => return err,
++    };
++    const start = match atom.find(&rt.atoms, std.text.bytes("start")) {
++        Option.Some(v) => v,
++        Option.None => return -703,
++    };
++    var sched = scheduler.create();
++    var args: [usize; 8] = [term.nil(); 8];
++    if vm.rt_spawn_mfa(&mut rt, &mut sched, mid, start, &args, 0) <= 0 {
++        return -704;
++    }
++    while true {
++        const rc = vm.rt_run_until_idle(&mut rt, &mut sched, 500);
++        if rc == vm.VM_MISSING_MODULE {
++            var name: [u8; 256] = [0; 256];
++            const m = atom.copy_name(&rt.atoms, rt.missing_mod_atom, &mut name);
++            var nb = std.mem.allocate_heap_or_panic(&alloc, m, 0);
++            defer std.mem.release(move nb);
++            {
++                const bytes = std.mem.slice_mut(&mut nb);
++                for i in 0..m {
++                    bytes[i]=name[i];
++                }
++            }
++            match load(&alloc, &mut rt, std.mem.slice(&nb)) {
++                Result.Ok(_) => {
++                },
++                Result.Err(err) => return err,
++            }
++        } else if rc != vm.VM_HALTED && rc != vm.VM_YIELD {
++            return rc;
++        }
++        unsafe {
++            if typhon_http_continue()==0 {
++                return 0;
++            }
++        }
++    }
++    return 0;
++}
++
