@@ -1,5 +1,8 @@
 # Reproducible measurements
 
+For native Clang and Wasm backend optimization quality, run the
+[Clang, wasm-opt and Cranelift comparison](optimizer-quality.md).
+
 For read-only Wasm grant checks and steady-state file I/O, see the
 [single-module policy benchmark](policy-io.md).
 

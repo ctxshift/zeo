@@ -1,0 +1,21 @@
+use intrinsic;
+
+export C fn mix(rounds: u32, seed: u32) -> u32 {
+    var left = seed;
+    var right: u32 = 123456789;
+    var i: u32 = 0;
+    while i < rounds {
+        if left < right {
+            left = intrinsic.num.wrapping_add(left, right);
+        } else {
+            right = intrinsic.num.wrapping_add(right, left);
+        }
+        left = intrinsic.num.wrapping_add(left, i);
+        i = intrinsic.num.wrapping_add(i, 1);
+    }
+    return intrinsic.num.wrapping_add(left, right);
+}
+
+fn main() -> i32 {
+    return 0;
+}
