@@ -24,6 +24,8 @@ import common
 
 def serve(module_path, directory, port, backend):
     if backend == "wasi":
+        from bulk_wasi_net_host import BulkWasiNetHost as NetHost
+    elif backend == "wasi-dynamic":
         from wasi_net_host import WasiNetHost as NetHost
     elif backend == "wasi-pipe":
         from wasi_net_host import PipeWasiNetHost as NetHost
@@ -37,7 +39,9 @@ def serve(module_path, directory, port, backend):
     engine = wt.Engine(cfg)
     store = wt.Store(engine)
     module = wt.Module.from_file(engine, module_path)
-    with closing(NetHost(port, engine) if backend == "wasi" else NetHost(port)) as host:
+    with closing(
+        NetHost(port, engine) if backend in ("wasi", "wasi-dynamic") else NetHost(port)
+    ) as host:
         by_name = {}
         for base in (
             directory,
@@ -74,10 +78,18 @@ def serve(module_path, directory, port, backend):
             product = ((ah << 64) | (al & mask)) * ((bh << 64) | (bl & mask))
             memory.write(store, (product % (1 << 128)).to_bytes(16, "little"), ptr)
 
+        stop_file = directory / "stop"
+        next_stop_check = 0.0
+
         def keep_running():
-            return int(
-                time.monotonic() < deadline and not (directory / "stop").exists()
-            )
+            nonlocal next_stop_check
+            now = time.monotonic()
+            if now >= deadline:
+                return 0
+            if now >= next_stop_check:
+                next_stop_check = now + 0.25
+                return int(not stop_file.exists())
+            return 1
 
         funcs = {
             "__multi3": mul,
@@ -164,7 +176,9 @@ if __name__ == "__main__":
         serve(sys.argv[2], Path(sys.argv[3]), int(sys.argv[4]), sys.argv[5])
     else:
         ap = argparse.ArgumentParser()
-        ap.add_argument("backend", choices=["native", "core", "wasi", "wasi-pipe"])
+        ap.add_argument(
+            "backend", choices=["native", "core", "wasi", "wasi-pipe", "wasi-dynamic"]
+        )
         ap.add_argument("module", nargs="?")
         ap.add_argument("--connections", type=int, default=4)
         ap.add_argument("--serial-requests", type=int, default=8000)

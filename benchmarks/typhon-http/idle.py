@@ -92,7 +92,9 @@ def measure(backend, module, seconds, directory):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("backend", choices=["core", "wasi-pipe", "wasi"])
+    parser.add_argument(
+        "backend", choices=["core", "wasi-pipe", "wasi", "wasi-dynamic"]
+    )
     parser.add_argument("module", type=Path)
     parser.add_argument("--seconds", type=int, default=5)
     args = parser.parse_args()

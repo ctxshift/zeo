@@ -16,6 +16,9 @@ def main():
     parser.add_argument("module", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--pairs", type=int, default=4)
+    parser.add_argument(
+        "--in-process", choices=["wasi", "wasi-dynamic"], default="wasi"
+    )
     args = parser.parse_args()
     if args.pairs < 1 or args.output.exists():
         parser.error("choose a positive pair count and a fresh output directory")
@@ -31,8 +34,14 @@ def main():
         )
     args.output.mkdir(parents=True)
     samples = []
+    backends = ["wasi-pipe", args.in_process]
+    expected = {
+        (path, mode, requests)
+        for path in ("/plaintext", "/json")
+        for mode, requests in (("serial", 8000), ("pipe-16", 32000))
+    }
     for pair in range(args.pairs):
-        order = ["wasi-pipe", "wasi"] if pair % 2 == 0 else ["wasi", "wasi-pipe"]
+        order = backends if pair % 2 == 0 else reversed(backends)
         for backend in order:
             result = subprocess.check_output(
                 ["uv", "run", "--script", driver, backend, module],
@@ -40,11 +49,6 @@ def main():
                 timeout=300,
             )
             rows = [json.loads(line) for line in result.splitlines() if line.strip()]
-            expected = {
-                (path, mode, requests)
-                for path in ("/plaintext", "/json")
-                for mode, requests in (("serial", 8000), ("pipe-16", 32000))
-            }
             if (
                 len(rows) != 4
                 or {(r["path"], r["mode"], r["requests"]) for r in rows} != expected
@@ -57,7 +61,7 @@ def main():
     medians = []
     for path, mode, _ in sorted(expected):
         row = {"path": path, "mode": mode}
-        for backend in ("wasi-pipe", "wasi"):
+        for backend in backends:
             row[backend] = statistics.median(
                 sample["rps"]
                 for sample in samples
