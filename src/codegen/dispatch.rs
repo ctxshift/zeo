@@ -1,5 +1,7 @@
 //! Plan bounded jump tables for explicit dispatch matches.
-pub(super) fn jump_table_plan(arms: &[crate::check::Arm]) -> Option<(Vec<Option<i128>>, i128, i128, usize)> {
+pub(super) fn jump_table_plan(
+    arms: &[crate::check::Arm],
+) -> Option<(Vec<Option<i128>>, i128, i128, usize)> {
     let case_values: Vec<Option<i128>> = arms
         .iter()
         .map(|arm| {

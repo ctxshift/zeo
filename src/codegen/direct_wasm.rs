@@ -8,6 +8,13 @@ const HEAP_ALLOC: u32 = u32::MAX;
 const HEAP_FREE: u32 = u32::MAX - 1;
 const HEAP_RESIZE_IN_PLACE: u32 = u32::MAX - 2;
 mod object;
+mod statics;
+
+#[derive(Clone, Copy)]
+enum DataRef {
+    Slice(u32, u32),
+    Static(usize),
+}
 use crate::config::{ArtifactKind, Platform};
 use crate::syntax::Boundary;
 use lower::Body;
@@ -48,7 +55,11 @@ fn packed_variant(types: &crate::aggregate::Types, ty: Type) -> bool {
 fn layout(types: &crate::aggregate::Types, ty: Type) -> Result<Option<ValType>, String> {
     match ty {
         Type::Bool => Ok(Some(ValType::I32)),
-        Type::Float(f) => Ok(Some(if f.bits()==32 {ValType::F32} else {ValType::F64})),
+        Type::Float(f) => Ok(Some(if f.bits() == 32 {
+            ValType::F32
+        } else {
+            ValType::F64
+        })),
         Type::Integer(i) if matches!(i.bits, 8 | 16 | 32) => Ok(Some(ValType::I32)),
         Type::Integer(i) if i.bits == 64 => Ok(Some(ValType::I64)),
         Type::Void => Ok(None),
@@ -172,7 +183,8 @@ fn encode(
                     !lower::pointer(&program.types, ty)
                         && !matches!(
                             ty,
-                            Type::Void | Type::Float(_)
+                            Type::Void
+                                | Type::Float(_)
                                 | Type::Integer(crate::arithmetic::integer::Integer {
                                     bits: 8 | 16 | 32 | 64,
                                     ..
@@ -267,20 +279,33 @@ fn encode(
     };
     let has_head = heap_calls.contains(&HEAP_ALLOC);
     let pool = (!literals.offsets.is_empty()).then_some(literals.bytes.as_slice());
-    let head_symbol = pool_symbol + u32::from(pool.is_some());
+    let state_symbol = pool_symbol + u32::from(pool.is_some());
     let data_end = data_start
         .checked_add(index(literals.bytes.len())?)
         .ok_or("wasm32 data overflow")?;
-    let head_address = data_end
-        .checked_next_multiple_of(4)
+    let state_address = data_end
+        .checked_next_multiple_of(8)
         .ok_or("wasm32 heap state overflow")?;
+    let mut state = statics::StaticData::new(has_head);
     let mut code = CodeSection::new();
     for id in ordered {
         if let Some(body) = bodies.remove(&id) {
             let mut function = wasm_encoder::Function::new_with_locals_types(body.locals);
             let mut relocations = Vec::new();
             for (position, mut instruction) in body.instructions.into_iter().enumerate() {
-                if let Some(&(offset, length)) = body.literal_slices.get(&position) {
+                if let Some(DataRef::Static(id)) = body.data_refs.get(&position) {
+                    let offset = state.offset(program, *id)?;
+                    if object.is_some() {
+                        relocations.push(object::address(&mut function, state_symbol, offset)?);
+                    } else {
+                        let address = state_address
+                            .checked_add(offset)
+                            .ok_or("wasm32 static address overflow")?;
+                        function.instruction(&I::I32Const(address.cast_signed()));
+                    }
+                    continue;
+                }
+                if let Some(&DataRef::Slice(offset, length)) = body.data_refs.get(&position) {
                     if object.is_some() {
                         relocations.push(object::literal_slice(
                             &mut function,
@@ -308,9 +333,9 @@ fn encode(
                 if let I::Call(target) = &mut instruction {
                     if *target == HEAP_ALLOC {
                         if object.is_some() {
-                            relocations.push(object::address(&mut function, head_symbol, 0)?);
+                            relocations.push(object::address(&mut function, state_symbol, 0)?);
                         } else {
-                            function.instruction(&I::I32Const(head_address.cast_signed()));
+                            function.instruction(&I::I32Const(state_address.cast_signed()));
                         }
                     }
                     *target = indices[&(*target as usize)];
@@ -336,12 +361,12 @@ fn encode(
         });
     }
     let memory = MemoryType {
-        minimum: u64::from(if has_head {
-            head_address
-                .checked_add(4)
-                .ok_or("wasm32 heap state overflow")?
-        } else {
+        minimum: u64::from(if state.bytes.is_empty() {
             data_end
+        } else {
+            state_address
+                .checked_add(index(state.bytes.len())?)
+                .ok_or("wasm32 static data overflow")?
         })
         .div_ceil(65536),
         maximum: None,
@@ -351,7 +376,7 @@ fn encode(
     };
     if let Some(object) = object {
         imports.import("env", "__linear_memory", EntityType::Memory(memory));
-        return object.finish(&types, &imports, &funcs, &code, pool, has_head);
+        return object.finish(&types, &imports, &funcs, &code, pool, &state.bytes);
     }
     let mut memories = MemorySection::new();
     memories.memory(memory);
@@ -371,13 +396,20 @@ fn encode(
         module.section(&globals);
     }
     module.section(&exports).section(&code);
-    if !literals.bytes.is_empty() {
+    if !literals.bytes.is_empty() || !state.bytes.is_empty() {
         let mut data = DataSection::new();
         data.active(
             0,
             &ConstExpr::i32_const(data_start.cast_signed()),
             literals.bytes,
         );
+        if !state.bytes.is_empty() {
+            data.active(
+                0,
+                &ConstExpr::i32_const(state_address.cast_signed()),
+                state.bytes,
+            );
+        }
         module.section(&data);
     }
     Ok(module.finish())

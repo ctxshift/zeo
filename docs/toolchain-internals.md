@@ -202,6 +202,8 @@ selected header, use a fresh cache directory.
 
 The mixed backend supports freestanding C17 and C++20 through the scalar C ABI.
 The linker resolves references to Zeo byte literals in a read-only data segment.
+Reachable integer and boolean statics with literal initializers occupy a separate
+writable segment. Each Wasm instance starts with its own copy.
 A reachable Zeo `extern C` declaration without an object definition becomes
 a host function import. Undefined dependencies introduced solely by a C or C++
 translation unit fail the link unless explicitly marked for host import there.
@@ -240,6 +242,14 @@ live root, copy the referenced cons cell and report the dead words. The target
 supplies its clock through `env.typhon_host_monotonic_ns`. These calls exercise
 the embedding ABI. Measuring bytecode execution requires a Typhon workload
 entry point and a separate timing harness.
+
+Typhon revision `56cc511` also exposes a `wasm32-fib` target. Its direct module
+executed the original `bench_fib.beam` under Wasmtime 51 with Cranelift,
+returning 46368 for Fibonacci(24) and −1 for truncated input. A local workload
+target using the same VM loaded the original `estone_lists.beam`, dispatched
+`estone_lists:run/0` and returned 0. The harness rejected invalid BEAM magic
+and checked the result after every VM reset. A host that also runs Clang-built
+modules should set `__stack_pointer` only when the module exports it.
 
 ### Spike measurements
 

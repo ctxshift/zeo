@@ -123,7 +123,7 @@ impl Metadata {
         functions: &FunctionSection,
         code: &CodeSection,
         pool: Option<&[u8]>,
-        has_head: bool,
+        state: &[u8],
     ) -> Result<Vec<u8>, String> {
         let mut module = Module::new();
         module.section(types).section(imports).section(functions);
@@ -145,16 +145,16 @@ impl Metadata {
                 }),
             );
         }
-        if has_head {
+        if !state.is_empty() {
             let segment = data.len();
-            data.active(0, &ConstExpr::i32_const(0), [0; 4]);
+            data.active(0, &ConstExpr::i32_const(0), state.iter().copied());
             self.symbols.data(
                 SymbolTable::WASM_SYM_BINDING_LOCAL,
-                "zeo.heap.head",
+                "zeo.static_data",
                 Some(DataSymbolDefinition {
                     index: segment,
                     offset: 0,
-                    size: 4,
+                    size: index(state.len())?,
                 }),
             );
         }
@@ -169,9 +169,9 @@ impl Metadata {
                 ".rodata.zeo_literals".encode(&mut segments);
                 segments.extend([0, 0]);
             }
-            if has_head {
-                ".data.zeo_heap_head".encode(&mut segments);
-                segments.extend([2, 0]);
+            if !state.is_empty() {
+                ".data.zeo_state".encode(&mut segments);
+                segments.extend([3, 0]);
             }
             linking.push(5); // WASM_SEGMENT_INFO
             segments.encode(&mut linking);

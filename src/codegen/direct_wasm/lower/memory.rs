@@ -182,6 +182,28 @@ pub(crate) fn storage_layout(types: &Types, ty: Type) -> Result<StorageLayout, S
 impl Lowerer<'_> {
     pub(super) fn address(&mut self, place: &Expression) -> Result<(), String> {
         match &place.kind {
+            E::SliceIndex(slice, offset) => {
+                let base = self.save(slice, ValType::I64)?;
+                let offset = self.save(offset, ValType::I32)?;
+                if self.checks {
+                    self.push(I::LocalGet(offset));
+                    self.push(I::LocalGet(base));
+                    self.high_word();
+                    self.push(I::I32GeU);
+                    self.trap_if();
+                }
+                self.push(I::LocalGet(base));
+                self.push(I::I32WrapI64);
+                self.push(I::LocalGet(offset));
+                self.push(I::I32Add);
+            }
+            E::Static(id) => {
+                self.body.data_refs.insert(
+                    self.body.instructions.len(),
+                    super::super::DataRef::Static(*id),
+                );
+                self.push(I::I32Const(0));
+            }
             E::Deref(base) => self.expr(base)?,
             E::Reference(value, _) => self.address(value)?,
             E::Field(base, field) => {
@@ -202,7 +224,12 @@ impl Lowerer<'_> {
             }
             E::Local(id) => self.local_address(*id)?,
             _ if by_address(self.types, place.ty) => self.expr(place)?,
-            _ => return Err("direct-wasm expected an addressable place".into()),
+            _ => {
+                return Err(format!(
+                    "direct-wasm expected an addressable place of type {}",
+                    self.types.name(place.ty)
+                ));
+            }
         }
         Ok(())
     }

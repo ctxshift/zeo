@@ -93,7 +93,7 @@ fn direct_wasm_scalar_needs_no_sdk() {
     let bytes = std::fs::read(workspace.0.join("output.wasm")).unwrap();
     let rejected = build(
         &workspace,
-        "export C fn unsupported_wide(x: u128) -> u128 { return x; }",
+        "fn wide(x: u128) -> u128 { return x; } export C fn unsupported_wide() -> bool { return wide(1) == 1; }",
         "direct-wasm",
         true,
     );
@@ -390,6 +390,7 @@ fn direct_wasm_relinks_cached_c_and_cpp_without_clang() {
         r#"use intrinsic;
 extern C fn shim(x: i32) -> i32;
 struct Cell { value: i32, }
+static mut SEED: i32 = 4;
 export C fn result() -> i32 {
     const cell = Cell { value: 5 };
     var heap = intrinsic.mem.heap();
@@ -401,14 +402,14 @@ export C fn result() -> i32 {
     const contents = intrinsic.mem.slice(&buffer);
     if contents[7] == 27 && first[1] == b'b' {
         if second[2] == b'z' {
-            unsafe { return shim(cell.value); }
+            unsafe { SEED += 1; return shim(SEED + cell.value); }
         }
     }
     return 0;
 }"#,
     );
     assert_built(build());
-    assert_eq!(mixed_result(&ws), 15);
+    assert_eq!(mixed_result(&ws), 20);
 
     ws.write_file("src/app/main.zeo", "extern C fn shim(x: i32) -> i32; extern C fn clock() -> i32; export C fn result() -> i32 { unsafe { return shim(clock()); } }");
     assert_built(build());

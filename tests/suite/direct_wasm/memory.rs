@@ -156,3 +156,58 @@ export C fn fails(length: usize) -> i32 {
         assert_eq!(mem.data(&store).len(), high_water);
     }
 }
+
+#[test]
+fn direct_wasm_static_words_persist_between_calls() {
+    let source = r"
+static mut SEED: u64 = 9600629759793949339;
+static mut COUNT: u8 = 2;
+export C fn next() -> u64 {
+    unsafe {
+        SEED = SEED - 1;
+        COUNT += 1;
+        if COUNT == 3 { return SEED; }
+        return 0;
+    }
+}
+";
+    let ws = Workspace::new("wasm-static-words");
+    let (mut store, _, instance) = instantiate(&ws, source, "direct-wasm", true);
+    let next = instance.get_typed_func::<(), i64>(&store, "next").unwrap();
+    assert_eq!(
+        next.call(&mut store, ()).unwrap().cast_unsigned(),
+        9_600_629_759_793_949_338
+    );
+    assert_eq!(next.call(&mut store, ()).unwrap(), 0);
+}
+
+#[test]
+fn direct_wasm_checks_mutable_byte_slice_writes() {
+    let source = r"
+use intrinsic;
+export C fn change(index: usize) -> u8 {
+    var backing: [u8; 4] = [0; 4];
+    var allocator = intrinsic.mem.fixed(&mut backing);
+    defer intrinsic.mem.end(move allocator);
+    var buffer = intrinsic.mem.allocate_or_panic(&mut allocator, 4, 1);
+    defer intrinsic.mem.release(move buffer);
+    const bytes = intrinsic.mem.slice_mut(&mut buffer);
+    bytes[index] = 40;
+    bytes[index] += 2;
+    return bytes[2];
+}
+";
+    for backend in ["direct-wasm", "c"] {
+        if backend == "c" && crate::common::wasi::installed_tools().is_none() {
+            continue;
+        }
+        let ws = Workspace::new("wasm-slice-write");
+        let (mut store, _, instance) = instantiate(&ws, source, backend, true);
+        let change = instance
+            .get_typed_func::<i32, i32>(&store, "change")
+            .unwrap();
+        assert_eq!(change.call(&mut store, 0).unwrap(), 1);
+        assert_eq!(change.call(&mut store, 2).unwrap(), 42);
+        assert!(change.call(&mut store, 4).is_err());
+    }
+}

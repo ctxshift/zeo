@@ -217,7 +217,7 @@ impl Lowerer<'_> {
             .ok_or("direct-wasm frame overflow")?;
         let required = size.checked_add(16).ok_or("direct-wasm frame overflow")?;
         let instructions = std::mem::take(&mut self.body.instructions);
-        let literals = std::mem::take(&mut self.body.literal_slices);
+        let data_refs = std::mem::take(&mut self.body.data_refs);
         self.push(I::GlobalGet(0));
         self.push(I::I32Const(required.cast_signed()));
         self.push(I::I32LtU);
@@ -237,10 +237,10 @@ impl Lowerer<'_> {
         }
         let final_end = instructions.len() - 1;
         for (position, instruction) in instructions.into_iter().enumerate() {
-            if let Some(&literal) = literals.get(&position) {
+            if let Some(&reference) = data_refs.get(&position) {
                 self.body
-                    .literal_slices
-                    .insert(self.body.instructions.len(), literal);
+                    .data_refs
+                    .insert(self.body.instructions.len(), reference);
             }
             match instruction {
                 I::LocalGet(slot) if spills.contains_key(&slot) => {

@@ -19,8 +19,8 @@ pub(super) use memory::pointer;
 pub(super) struct Body {
     pub locals: Vec<ValType>,
     pub instructions: Vec<I<'static>>,
-    /// Packed slice constants whose address must be resolved in a linked object.
-    pub literal_slices: BTreeMap<usize, (u32, u32)>,
+    /// Instructions that need a literal or static address during relocation.
+    pub data_refs: BTreeMap<usize, super::DataRef>,
 }
 
 struct Lowerer<'a> {
@@ -59,7 +59,7 @@ impl Body {
             body: Self {
                 locals: vec![],
                 instructions: vec![],
-                literal_slices: BTreeMap::new(),
+                data_refs: BTreeMap::new(),
             },
         };
         for (i, (id, ty)) in f.parameters.iter().enumerate() {
@@ -233,7 +233,11 @@ impl Lowerer<'_> {
                     self.push(I::End);
                     self.push(I::End);
                 }
-                S::Match { value, arms, dispatch: true } => self.dispatch_match(value, arms)?,
+                S::Match {
+                    value,
+                    arms,
+                    dispatch: true,
+                } => self.dispatch_match(value, arms)?,
                 S::Match {
                     value,
                     arms,
@@ -283,16 +287,22 @@ impl Lowerer<'_> {
             }
             E::Reference(inner, _) => self.expr(inner)?,
             E::Borrow(inner) => self.address(inner)?,
-            E::Field(..) | E::Deref(_) | E::RawPtrIndex(..) | E::Index(..) => {
+            E::SliceIndex(..)
+            | E::Static(_)
+            | E::Field(..)
+            | E::Deref(_)
+            | E::RawPtrIndex(..)
+            | E::Index(..) => {
                 self.address(expr)?;
                 self.load_value(expr.ty)?;
             }
             E::String(bytes) => {
                 let offset = self.literals.offset(bytes)?;
                 let length = index(bytes.len())?;
-                self.body
-                    .literal_slices
-                    .insert(self.body.instructions.len(), (offset, length));
+                self.body.data_refs.insert(
+                    self.body.instructions.len(),
+                    super::DataRef::Slice(offset, length),
+                );
                 // The encoder selects the final address once it knows the stack and data layout.
                 self.push(I::I64Const(0));
             }
@@ -336,7 +346,9 @@ impl Lowerer<'_> {
             }
             E::Unary(op, value) => self.unary_scalar(op, value)?,
             E::Numeric(op, args) => self.numeric_scalar(op, args, expr.ty)?,
-            E::Convert(mode, target, value) => self.convert_scalar(*mode, target.ty(), expr.ty, value)?,
+            E::Convert(mode, target, value) => {
+                self.convert_scalar(*mode, target.ty(), expr.ty, value)?;
+            }
             E::ConvertedLiteral(mode, value, error) if mode.checked() => {
                 let slot = self.snapshot(value)?;
                 self.numeric_option(expr.ty, slot, None, *error)?;
@@ -347,21 +359,17 @@ impl Lowerer<'_> {
                 }
                 self.expr(value)?;
             }
-            E::Memory(Mem::Length, args) => {
+            E::Interior(op, args) => self.interior(*op, args, expr.ty)?,
+            E::Memory(Mem::Length | Mem::Text(crate::text::Operation::Length), args) => {
                 self.expr(&args[0])?;
                 self.high_word();
             }
             E::Memory(Mem::Subslice, args) => self.subslice(args)?,
-            E::Interior(op, args) => self.interior(*op, args, expr.ty)?,
             E::Memory(Mem::Object(ObjectOp::Storage), _) => {
                 let offset = self.zeroed_frame_value(expr.ty)?;
                 self.frame_address(offset)?;
             }
             E::Memory(Mem::Text(crate::text::Operation::Bytes), args) => self.expr(&args[0])?,
-            E::Memory(Mem::Text(crate::text::Operation::Length), args) => {
-                self.expr(&args[0])?;
-                self.high_word();
-            }
             E::Memory(Mem::Text(crate::text::Operation::Validate(len)), args) => {
                 self.validate_text(&args[0], *len, expr.ty)?;
             }
@@ -373,26 +381,6 @@ impl Lowerer<'_> {
                 other => self.vector_contents(other, args, expr.ty)?,
             },
             E::Memory(op, args) => self.pointer_op(*op, args, expr.ty)?,
-            E::SliceIndex(slice, offset) => {
-                let base = self.save(slice, ValType::I64)?;
-                let offset = self.save(offset, ValType::I32)?;
-                if self.checks {
-                    self.push(I::LocalGet(offset));
-                    self.push(I::LocalGet(base));
-                    self.high_word();
-                    self.push(I::I32GeU);
-                    self.trap_if();
-                }
-                self.push(I::LocalGet(base));
-                self.push(I::I32WrapI64);
-                self.push(I::LocalGet(offset));
-                self.push(I::I32Add);
-                self.push(I::I32Load8U(MemArg {
-                    offset: 0,
-                    align: 0,
-                    memory_index: 0,
-                }));
-            }
             E::Variant(tag, payload) => {
                 self.variant(expr.ty, *tag, payload.as_deref())?;
             }
