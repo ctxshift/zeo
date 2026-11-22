@@ -60,6 +60,14 @@ pub struct NativeSource {
     pub path_set_hash: String,
 }
 
+#[derive(Default)]
+pub struct LinkOptions {
+    /// Place the stack at address zero and reserve this many bytes before static data.
+    pub stack_first_bytes: Option<u32>,
+    /// Declared frontend functions that may be supplied by the host if no object defines them.
+    pub host_imports: Vec<String>,
+}
+
 struct Scratch(PathBuf);
 
 impl Scratch {
@@ -262,6 +270,24 @@ pub fn build_wasm(
     object: &[u8],
     native: &[NativeSource],
     output: &Path,
+    report: impl FnMut(String),
+) -> Result<(), String> {
+    build_wasm_with_options(
+        build,
+        object,
+        native,
+        output,
+        &LinkOptions::default(),
+        report,
+    )
+}
+
+pub fn build_wasm_with_options(
+    build: &WasmBuild<'_>,
+    object: &[u8],
+    native: &[NativeSource],
+    output: &Path,
+    options: &LinkOptions,
     mut report: impl FnMut(String),
 ) -> Result<(), String> {
     let mut compile = Compilation {
@@ -279,6 +305,24 @@ pub fn build_wasm(
     let mut link = Command::new(build.linker);
     link.args(["--no-entry", "--export-memory", "--fatal-warnings"])
         .arg(frontend);
+    if let Some(bytes) = options.stack_first_bytes {
+        link.args(["--stack-first", "-z"])
+            .arg(format!("stack-size={bytes}"));
+    }
+    if !options.host_imports.is_empty() {
+        if options
+            .host_imports
+            .iter()
+            .any(|s| s.is_empty() || s.contains(['\r', '\n', '\0']))
+        {
+            return Err("invalid host import symbol".into());
+        }
+        let imports = work.0.join("host-imports.txt");
+        fs::write(&imports, options.host_imports.join("\n")).map_err(|e| e.to_string())?;
+        let mut flag = std::ffi::OsString::from("--allow-undefined-file=");
+        flag.push(imports);
+        link.arg(flag);
+    }
     for (i, source) in native.iter().enumerate() {
         let native_object = work.0.join(format!("native-{i}.o"));
         compile.object(source, &native_object)?;
