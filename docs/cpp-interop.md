@@ -93,7 +93,12 @@ link settings when the implementation comes from an external library.
 
 C++ imports are unsupported in WASI components. `zeo build --timings` shows
 importer and C++ object reuse. Objects and validated imports live under
-`.zeo-cache` beside the output.
+`.zeo-cache` beside the output. Enabling `cpp import` or `[cpp].sources`
+preserves Zeo native C object caching (and validated linking when complete
+linker closures are captured), keying `cpp_linker` only in the link recipe so C
+compilation caches remain shared: a private Zeo edit recompiles only changed
+Zeo units while reusing unchanged Zeo objects and foreign C++ artifacts, and a
+C++ edit rebuilds the changed C++ unit while reusing unchanged Zeo objects.
 
 ## Import an external library
 

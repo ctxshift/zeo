@@ -110,9 +110,6 @@ impl Toolchain {
         self.msvc && self.kind == crate::config::ArtifactKind::SharedLibrary
     }
     pub fn context(&self) -> Result<Option<ToolchainContext>, String> {
-        if self.cpp_linker {
-            return Ok(None);
-        }
         let _phase = crate::metrics::phase("toolchain_identity");
         // Reuse is enabled only for the validated native MSVC layout. Unknown
         // drivers/wrappers remain usable but never share native cached artifacts.

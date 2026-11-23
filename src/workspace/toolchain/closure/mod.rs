@@ -376,6 +376,15 @@ pub(super) fn context(toolchain: &Toolchain, bin: &Path) -> Result<ToolchainCont
         &["INCLUDE", "PATH", "TMP", "TEMP", "SystemRoot"],
         &compile_flags,
     );
+    let mut link_flags = vec![
+        "/nologo",
+        "/INCREMENTAL:NO",
+        "/LINKREPROFULLPATHRSP",
+        "/VERBOSE:LIB",
+    ];
+    if toolchain.cpp_linker {
+        link_flags.push("cpp_linker");
+    }
     let link_recipe = recipe(
         toolchain,
         &environment,
@@ -383,12 +392,7 @@ pub(super) fn context(toolchain: &Toolchain, bin: &Path) -> Result<ToolchainCont
         &link_components,
         &library_roots,
         &["LIB", "PATH", "TMP", "TEMP", "SystemRoot"],
-        &[
-            "/nologo",
-            "/INCREMENTAL:NO",
-            "/LINKREPROFULLPATHRSP",
-            "/VERBOSE:LIB",
-        ],
+        &link_flags,
     );
     let archive_recipe = recipe(
         toolchain,

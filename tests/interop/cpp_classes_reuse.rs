@@ -425,3 +425,138 @@ fn reuses_cpp_declarations_after_a_zeo_body_edit() {
     success(&fourth);
     assert_eq!(counts(&fourth)["cpp_adapter_objects_compiled"], 1);
 }
+
+#[test]
+fn reuses_zeo_objects_with_cpp_sources_and_imports() {
+    let work = Workspace::new("zeo-interop-zeo-reuse");
+    std::fs::create_dir_all(work.0.join("src/app")).unwrap();
+    std::fs::create_dir_all(work.0.join("src/helper")).unwrap();
+    std::fs::create_dir_all(work.0.join("src/native")).unwrap();
+    let manifest = work.0.join("package.toml");
+    common::write_source(
+        &manifest,
+        concat!(
+            "manifest-version = 1\n",
+            "[package]\n",
+            "name = 'cpp-zeo-reuse'\n",
+            "version = '0.1.0'\n",
+            "source-root = 'src'\n",
+            "[cpp]\n",
+            "sources = ['src/native/bonus.cpp']\n",
+            "[targets.app]\n",
+            "kind = 'executable'\n",
+            "root-module = 'app'\n",
+        ),
+    )
+    .unwrap();
+    let header = work.0.join("src/app/math.hpp");
+    let cpp_source = work.0.join("src/native/bonus.cpp");
+    let helper_zeo = work.0.join("src/helper/helper.zeo");
+    let main_zeo = work.0.join("src/app/main.zeo");
+    common::write_source(
+        &header,
+        "namespace demo { int base() noexcept { return 30; } }\n",
+    )
+    .unwrap();
+    common::write_source(&cpp_source, "extern \"C\" int cpp_bonus() { return 5; }\n").unwrap();
+    common::write_source(&helper_zeo, "pub fn scale() -> i32 { return 2; }\n").unwrap();
+    common::write_source(
+        &main_zeo,
+        concat!(
+            "use helper;\n",
+            "cpp import math from \"math.hpp\" { demo::base; }\n",
+            "extern C fn cpp_bonus() -> i32;\n",
+            "fn main() -> i32 {\n",
+            "    unsafe { return math.base() + cpp_bonus() * helper.scale(); }\n",
+            "}\n",
+        ),
+    )
+    .unwrap();
+    let executable = work
+        .0
+        .join(format!("cpp-zeo-reuse{}", std::env::consts::EXE_SUFFIX));
+    let build = || {
+        common::zeo_bin()
+            .arg("build")
+            .arg(&manifest)
+            .args(["--target", "app", "-o"])
+            .arg(&executable)
+            .args(["--profile", "iteration", "--timings"])
+            .output()
+            .unwrap()
+    };
+    let counts = |output: &std::process::Output| {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let timings = stderr
+            .lines()
+            .find(|line| line.contains("\"kind\":\"zeo.timings.v1\""))
+            .unwrap_or_else(|| panic!("missing timings: {stderr}"));
+        serde_json::from_str::<serde_json::Value>(timings).unwrap()["counts"].clone()
+    };
+    let run_exit = || Command::new(&executable).status().unwrap().code().unwrap();
+
+    let cold = build();
+    if String::from_utf8_lossy(&cold.stderr).contains("requires libclang") {
+        assert!(!cold.status.success());
+        return;
+    }
+    success(&cold);
+    assert_eq!(run_exit(), 40);
+    let cold_counts = counts(&cold);
+    assert!(cold_counts["c_units"].as_u64().unwrap() >= 2);
+    assert!(cold_counts["compiled_objects"].as_u64().unwrap() >= 2);
+    assert_eq!(cold_counts["cpp_import_cache_misses"], 1);
+    assert_eq!(cold_counts["cpp_adapter_objects_compiled"], 1);
+    assert_eq!(cold_counts["cpp_source_objects_compiled"], 1);
+    if cfg!(windows) {
+        assert!(cold_counts["static_dependency_captures"].as_u64().unwrap() >= 2);
+    }
+
+    let warm = build();
+    success(&warm);
+    assert_eq!(run_exit(), 40);
+    let warm_counts = counts(&warm);
+    assert_eq!(warm_counts["cpp_import_cache_hits"], 1);
+    assert_eq!(warm_counts["cpp_adapter_objects_reused"], 1);
+    assert_eq!(warm_counts["cpp_source_objects_reused"], 1);
+    assert!(warm_counts["compiled_objects"].is_null());
+    assert!(warm_counts["cpp_adapter_objects_compiled"].is_null());
+    assert!(warm_counts["cpp_source_objects_compiled"].is_null());
+    assert!(warm_counts["dependency_validations"].is_null());
+    if cfg!(windows) {
+        assert!(warm_counts["reused_objects"].as_u64().unwrap() >= 2);
+        assert!(
+            warm_counts["static_dependency_validations"]
+                .as_u64()
+                .unwrap()
+                >= 2
+        );
+    }
+
+    common::write_source(&helper_zeo, "pub fn scale() -> i32 { return 3; }\n").unwrap();
+    let zeo_edit = build();
+    success(&zeo_edit);
+    assert_eq!(run_exit(), 45);
+    let zeo_edit_counts = counts(&zeo_edit);
+    assert_eq!(zeo_edit_counts["cpp_import_cache_hits"], 1);
+    assert_eq!(zeo_edit_counts["cpp_adapter_objects_reused"], 1);
+    assert_eq!(zeo_edit_counts["cpp_source_objects_reused"], 1);
+    assert!(zeo_edit_counts["dependency_validations"].is_null());
+    if cfg!(windows) {
+        assert_eq!(zeo_edit_counts["compiled_objects"], 1);
+        assert!(zeo_edit_counts["reused_objects"].as_u64().unwrap() >= 1);
+    }
+
+    common::write_source(&cpp_source, "extern \"C\" int cpp_bonus() { return 6; }\n").unwrap();
+    let cpp_edit = build();
+    success(&cpp_edit);
+    assert_eq!(run_exit(), 48);
+    let cpp_edit_counts = counts(&cpp_edit);
+    assert_eq!(cpp_edit_counts["cpp_source_objects_compiled"], 1);
+    assert!(cpp_edit_counts["cpp_source_objects_reused"].is_null());
+    assert!(cpp_edit_counts["compiled_objects"].is_null());
+    assert!(cpp_edit_counts["dependency_validations"].is_null());
+    if cfg!(windows) {
+        assert!(cpp_edit_counts["reused_objects"].as_u64().unwrap() >= 2);
+    }
+}
