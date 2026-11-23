@@ -560,14 +560,18 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
     {
         destinations.push(output.with_extension("lib"));
     }
+    let canonical_destinations: Vec<PathBuf> = destinations
+        .iter()
+        .filter_map(|path| path.canonicalize().ok())
+        .collect();
     for input in link_inputs.iter().chain(&native_assets) {
         if !input.is_file() {
             return Err("link inputs must be files".into());
         }
-        if destinations
-            .iter()
-            .any(|path| path.canonicalize().ok().as_ref() == Some(input))
-        {
+        let canonical_input = input
+            .canonicalize()
+            .map_err(|error| format!("link input: {error}"))?;
+        if canonical_destinations.contains(&canonical_input) {
             return Err("output must differ from every link input".into());
         }
     }

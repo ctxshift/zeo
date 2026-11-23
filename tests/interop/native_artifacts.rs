@@ -988,3 +988,104 @@ fn fast_linker_and_incremental_link_preserve_objects_pdb_and_atomicity() {
         }
     }
 }
+
+#[test]
+fn rejects_build_output_overwriting_link_input_or_native_asset() {
+    let work = Workspace::new("zeo-link-input-overwrite");
+    let source = work.0.join("lib.zeo");
+    common::write_source(&source, "pub fn answer() -> i32 { return 42; }\n").unwrap();
+
+    let sentinel = b"sentinel-link-input";
+    let direct_ext = if cfg!(windows) { "lib" } else { "a" };
+    let direct_input = work.0.join(format!("existing.{direct_ext}"));
+    std::fs::write(&direct_input, sentinel).unwrap();
+
+    let direct_res = common::zeo_bin()
+        .arg("build")
+        .arg(&source)
+        .arg("-o")
+        .arg(&direct_input)
+        .args(["--kind", "static-library", "--link-input"])
+        .arg(&direct_input)
+        .output()
+        .unwrap();
+    assert!(!direct_res.status.success());
+    assert!(
+        String::from_utf8_lossy(&direct_res.stderr)
+            .contains("output must differ from every link input"),
+        "stderr was: {}",
+        String::from_utf8_lossy(&direct_res.stderr)
+    );
+    assert_eq!(std::fs::read(&direct_input).unwrap(), sentinel);
+
+    if cfg!(windows) {
+        let import_lib = work.0.join("shared.lib");
+        let shared_out = work.0.join("shared.dll");
+        std::fs::write(&import_lib, sentinel).unwrap();
+        let shared_res = common::zeo_bin()
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(&shared_out)
+            .args(["--kind", "shared-library", "--link-input"])
+            .arg(&import_lib)
+            .output()
+            .unwrap();
+        assert!(!shared_res.status.success());
+        assert!(
+            String::from_utf8_lossy(&shared_res.stderr)
+                .contains("output must differ from every link input"),
+            "stderr was: {}",
+            String::from_utf8_lossy(&shared_res.stderr)
+        );
+        assert_eq!(std::fs::read(&import_lib).unwrap(), sentinel);
+    }
+
+    if let Some((host, ext)) = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "x86_64") => Some(("windows-x64", "lib")),
+        ("linux", "x86_64") => Some(("linux-x64", "a")),
+        _ => None,
+    } {
+        let pkg = work.0.join("pkg");
+        std::fs::create_dir_all(pkg.join("src/app")).unwrap();
+        std::fs::create_dir_all(pkg.join("src/native")).unwrap();
+        common::write_source(
+            pkg.join("package.toml"),
+            format!(
+                "manifest-version = 1\n[native-assets.{host}]\nlink-inputs = ['src/native/answer.{ext}']\n[package]\nname = 'pkg'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'static-library'\nroot-module = 'app'\n"
+            ),
+        )
+        .unwrap();
+        common::write_source(
+            pkg.join("src/app/lib.zeo"),
+            "pub fn answer() -> i32 { return 42; }\n",
+        )
+        .unwrap();
+        let asset_path = pkg.join(format!("src/native/answer.{ext}"));
+        std::fs::write(&asset_path, sentinel).unwrap();
+        let manifest = pkg.join("package.toml");
+        success(
+            &common::zeo_bin()
+                .arg("lock")
+                .arg(&manifest)
+                .output()
+                .unwrap(),
+        );
+        let asset_res = common::zeo_bin()
+            .arg("build")
+            .arg(&manifest)
+            .arg("-o")
+            .arg(&asset_path)
+            .args(["--target", "app", "--locked"])
+            .output()
+            .unwrap();
+        assert!(!asset_res.status.success());
+        assert!(
+            String::from_utf8_lossy(&asset_res.stderr)
+                .contains("output must differ from every link input"),
+            "stderr was: {}",
+            String::from_utf8_lossy(&asset_res.stderr)
+        );
+        assert_eq!(std::fs::read(&asset_path).unwrap(), sentinel);
+    }
+}
