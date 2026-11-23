@@ -39,8 +39,13 @@ def serve(module_path, directory, port, backend):
     engine = wt.Engine(cfg)
     store = wt.Store(engine)
     module = wt.Module.from_file(engine, module_path)
+    stop_file = directory / "stop"
+    deadline = time.monotonic() + int(os.environ.get("TYPHON_WASM_TIMEOUT", "240"))
+    should_stop = lambda: time.monotonic() >= deadline or stop_file.exists()
     with closing(
-        NetHost(port, engine) if backend in ("wasi", "wasi-dynamic") else NetHost(port)
+        NetHost(port, engine, should_stop=should_stop)
+        if backend in ("wasi", "wasi-dynamic")
+        else NetHost(port, should_stop=should_stop)
     ) as host:
         by_name = {}
         for base in (
@@ -78,7 +83,6 @@ def serve(module_path, directory, port, backend):
             product = ((ah << 64) | (al & mask)) * ((bh << 64) | (bl & mask))
             memory.write(store, (product % (1 << 128)).to_bytes(16, "little"), ptr)
 
-        stop_file = directory / "stop"
         next_stop_check = 0.0
 
         def keep_running():
@@ -112,7 +116,6 @@ def serve(module_path, directory, port, backend):
         if "__stack_pointer" in exports:
             memory.grow(store, 128)
             exports["__stack_pointer"].set_value(store, memory.data_len(store) - 16)
-        deadline = time.monotonic() + int(os.environ.get("TYPHON_WASM_TIMEOUT", "240"))
         rc = exports["typhon_http_run"](store)
     print("typhon_http_run", rc, flush=True)
     if rc != 0:

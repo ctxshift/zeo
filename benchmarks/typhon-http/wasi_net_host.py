@@ -1,6 +1,7 @@
 import pathlib
 import subprocess
 import struct
+from net_host import interruptible_wait, wait_entries
 
 
 ADAPTER = (
@@ -10,8 +11,9 @@ ADAPTER = (
 
 
 class SocketGrant:
-    def __init__(self, port):
+    def __init__(self, port, should_stop=None):
         self.port = port
+        self.should_stop = should_stop
         self.bound = set()
 
     def callback(self, name, store=None):
@@ -37,6 +39,17 @@ class SocketGrant:
             if op == "poll":
                 h, wr, ms = args
                 return self.call(op, h, bool(wr), min(25, max(0, ms)))
+            if op == "wait":
+                p, n, ms = args
+                try:
+                    entries = wait_entries(caller, p, n)
+                except ValueError:
+                    return -1
+                return interruptible_wait(
+                    lambda timeout: self.call("wait", entries, timeout),
+                    ms,
+                    self.should_stop,
+                )
             if op in ("recv", "send"):
                 h, p, n = args
                 p &= 0xFFFFFFFF
@@ -59,8 +72,8 @@ class SocketGrant:
 
 
 class PipeWasiNetHost(SocketGrant):
-    def __init__(self, port):
-        super().__init__(port)
+    def __init__(self, port, should_stop=None):
+        super().__init__(port, should_stop=should_stop)
         self.proc = subprocess.Popen(
             ["wasmtime", "run", "-S", "inherit-network", ADAPTER],
             stdin=subprocess.PIPE,
@@ -77,13 +90,19 @@ class PipeWasiNetHost(SocketGrant):
             "recv",
             "send",
             "close",
+            "wait",
         ].index(name)
         h, a, b = (*args, 0, 0, 0)[:3]
         payload = b""
         if name == "send":
             payload = a
             a = len(payload)
-        self.proc.stdin.write(struct.pack("<iiii", op, h, a, b) + payload)
+        elif name == "wait":
+            payload = args[0]
+            h = 0
+            a = len(payload)
+            b = args[1]
+        self.proc.stdin.write(struct.pack("<iiiI", op, h, a, b & 0xFFFFFFFF) + payload)
         self.proc.stdin.flush()
         header = self.proc.stdout.read(4)
         if len(header) != 4:
@@ -112,8 +131,8 @@ class PipeWasiNetHost(SocketGrant):
 
 
 class WasiNetHost(SocketGrant):
-    def __init__(self, port, engine=None):
-        super().__init__(port)
+    def __init__(self, port, engine=None, should_stop=None):
+        super().__init__(port, should_stop=should_stop)
         import wasmtime
         from wasmtime import component
         from wasmtime import _bindings as ffi
@@ -142,6 +161,7 @@ class WasiNetHost(SocketGrant):
                     "send",
                     "poll",
                     "close",
+                    "wait",
                 ):
                     function = instance.get_func(self.store, "net-" + op)
                     if function is None:

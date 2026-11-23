@@ -28,6 +28,7 @@ SIGNATURES = {
     "recv": (S32, U32),
     "send": (S32, LIST),
     "close": (S32,),
+    "wait": (LIST, U32),
 }
 FIELDS = {S32: "s32", U32: "u32", U16: "u16", BOOL: "boolean"}
 STRIDE = ctypes.sizeof(Value)
@@ -67,8 +68,8 @@ def receive_result(value, max_size):
 
 
 class BulkWasiNetHost(WasiNetHost):
-    def __init__(self, port, engine=None):
-        super().__init__(port, engine)
+    def __init__(self, port, engine=None, should_stop=None):
+        super().__init__(port, engine, should_stop=should_stop)
         try:
             # The bulk decoder reads the byte column directly. Check the element
             # type once before accepting traffic, even for an empty first read.

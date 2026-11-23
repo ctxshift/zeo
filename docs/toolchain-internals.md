@@ -256,8 +256,9 @@ modules should set `__stack_pointer` only when the module exports it.
 The canonical Elixir HTTP benchmark opens Typhon's TCP reactor port. The
 reactor owns the listener, delivers incoming bytes to a BEAM process and
 sends that process's response. To run this workload on freestanding Wasm,
-the spike connected the reactor's socket operations to eight core-module
-imports: open, bind, listen, accept, receive, send, poll and close. The host
+the spike connected the reactor to core-module imports for open, bind,
+listen, accept, receive, send, poll, close and idle wait. The wait covers
+the VM's socket interests and the next guest timer deadline. The host
 supplied module bytes separately when the VM requested an Elixir dependency.
 The HTTP parser, route selection, response generation and scheduler ran in
 the direct Wasm guest under Cranelift.

@@ -15,7 +15,7 @@ diff --git a/src/net_host/mod.zeo b/src/net_host/mod.zeo
 new file mode 100644
 --- /dev/null
 +++ b/src/net_host/mod.zeo
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,72 @@
 +extern C fn net_open() -> i32;
 +
 +extern C fn net_bind(fd: i32, ip: u32, port_num: u32) -> i32;
@@ -29,6 +29,8 @@ new file mode 100644
 +extern C fn net_send(fd: i32, ptr: usize, len: usize) -> i32;
 +
 +extern C fn net_poll(fd: i32, write: i32, timeout: i32) -> i32;
++
++extern C fn net_wait(entries_ptr: usize, entries_len: usize, timeout_ms: i32) -> i32;
 +
 +extern C fn net_close(fd: i32) -> void;
 +
@@ -71,6 +73,12 @@ new file mode 100644
 +pub fn poll_socket(fd: i32, write: i32, timeout: i32) -> i32 {
 +    unsafe {
 +        return net_poll(fd, write, timeout);
++    }
++}
++
++pub fn wait_sockets(entries_addr: usize, count: usize, timeout_ms: i32) -> i32 {
++    unsafe {
++        return net_wait(entries_addr, count * 8, timeout_ms);
 +    }
 +}
 +
@@ -201,12 +209,13 @@ diff --git a/src/wasm_http/mod.zeo b/src/wasm_http/mod.zeo
 new file mode 100644
 --- /dev/null
 +++ b/src/wasm_http/mod.zeo
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,111 @@
 +use std;
 +use vm;
 +use scheduler;
 +use term;
 +use atom;
++use net_host;
 +
 +extern C fn typhon_module_size(name_ptr: usize, len: usize) -> usize;
 +
@@ -260,6 +269,12 @@ new file mode 100644
 +    if vm.rt_spawn_mfa(&mut rt, &mut sched, mid, start, &args, 0) <= 0 {
 +        return -704;
 +    }
++    var wait_buf = std.mem.allocate_heap_or_panic(&alloc, vm.MAX_WAIT_FDS * 8, 8);
++    defer std.mem.release(move wait_buf);
++    var wait_buf_addr: usize = 0;
++    unsafe {
++        wait_buf_addr = std.mem.raw_addr(std.mem.raw(&mut wait_buf));
++    }
 +    while true {
 +        const rc = vm.rt_run_until_idle(&mut rt, &mut sched, 500);
 +        if rc == vm.VM_MISSING_MODULE {
@@ -278,7 +293,23 @@ new file mode 100644
 +                },
 +                Result.Err(err) => return err,
 +            }
-+        } else if rc != vm.VM_HALTED && rc != vm.VM_YIELD {
++        } else if rc == vm.VM_HALTED {
++            var fd_count: usize = 0;
++            var timeout_ms: i32 = -1;
++            const wait_rc = vm.rt_prepare_idle_wait(&mut rt, &mut sched, wait_buf_addr, vm.MAX_WAIT_FDS, &mut fd_count, &mut timeout_ms);
++            if wait_rc == vm.IDLE_DONE {
++                return 0;
++            }
++            if wait_rc == vm.IDLE_WAIT {
++                const ready = net_host.wait_sockets(wait_buf_addr, fd_count, timeout_ms);
++                if ready == -3 {
++                    return 0;
++                }
++                if ready < 0 {
++                    return ready;
++                }
++            }
++        } else if rc != vm.VM_YIELD {
 +            return rc;
 +        }
 +        unsafe {

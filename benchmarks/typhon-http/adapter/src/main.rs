@@ -144,6 +144,50 @@ impl Guest for Bridge {
             m.remove(&h);
         });
     }
+    fn net_wait(entries: Vec<u8>, timeout: u32) -> i32 {
+        if entries.len() > 65536 || entries.len() % 8 != 0 {
+            return -1;
+        }
+        let subscriptions = HANDLES.with_borrow(|m| {
+            let mut pollables = Vec::with_capacity(entries.len() / 8 + 1);
+            for chunk in entries.chunks_exact(8) {
+                let h = i32::from_le_bytes(chunk[0..4].try_into().unwrap());
+                let ev = chunk[4];
+                let e = m.get(&h)?;
+                match &e.streams {
+                    None => {
+                        if (ev & 1) != 0 {
+                            pollables.push(e.socket.subscribe());
+                        }
+                    }
+                    Some((i, o)) => {
+                        if (ev & 1) != 0 {
+                            pollables.push(i.subscribe());
+                        }
+                        if (ev & 2) != 0 {
+                            pollables.push(o.subscribe());
+                        }
+                    }
+                }
+            }
+            Some(pollables)
+        });
+        let Some(mut pollables) = subscriptions else {
+            // A stale handle wakes the reactor so it can refresh its wait set.
+            return 1;
+        };
+        let socket_count = pollables.len();
+        if timeout == 0 {
+            return i32::from(pollables.iter().any(|p| p.ready()));
+        }
+        pollables.push(subscribe_duration(u64::from(timeout) * 1_000_000));
+        let refs: Vec<&Pollable> = pollables.iter().collect();
+        i32::from(
+            poll(&refs)
+                .into_iter()
+                .any(|idx| (idx as usize) < socket_count),
+        )
+    }
 }
 
 export!(Bridge);
@@ -179,6 +223,12 @@ fn main() {
             7 => {
                 Bridge::net_close(h);
                 0
+            }
+            8 => {
+                assert!((0..=65536).contains(&a) && a % 8 == 0);
+                let mut v = vec![0; a as usize];
+                input.read_exact(&mut v).unwrap();
+                Bridge::net_wait(v, b as u32)
             }
             _ => return,
         };

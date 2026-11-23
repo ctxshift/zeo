@@ -9,4 +9,5 @@ world bridge {
     export net-recv: func(handle: s32, len: u32) -> result<list<u8>, s32>;
     export net-send: func(handle: s32, data: list<u8>) -> s32;
     export net-close: func(handle: s32);
+    export net-wait: func(entries: list<u8>, timeout: u32) -> s32;
 }

@@ -5,6 +5,7 @@
 
 from contextlib import closing
 import socket
+import struct
 import time
 
 from bulk_wasi_net_host import BulkWasiNetHost
@@ -63,12 +64,16 @@ def check(host_type):
             else:
                 raise AssertionError("no backpressure after 16 MiB")
             peer.shutdown(socket.SHUT_WR)
+            wait_entry = struct.pack("<iB3xiB3x", listener, 1, handle, 1)
+            assert host.call("wait", wait_entry, 250) == 1
+            assert host.call("wait", b"", 25) == 0
+            assert host.call("wait", struct.pack("<iB3x", 9999, 1), 500) == 1
             assert host.call("poll", handle, False, 25) == 1
             assert host.call("recv", handle, 1) == b""
             host.call("close", handle)
         host.call("close", listener)
     print(
-        f"PASS {host_type.__name__}: binary data, errors, empty data and backpressure"
+        f"PASS {host_type.__name__}: binary data, errors, empty data, wait, and backpressure"
     )
 
 
