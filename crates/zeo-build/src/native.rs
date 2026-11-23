@@ -12,6 +12,35 @@ pub enum DriverKind {
     Gcc,
 }
 
+/// Native linker family selected for final image linking.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LinkerKind {
+    #[default]
+    System,
+    Lld,
+    Mold,
+}
+
+impl LinkerKind {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Lld => "lld",
+            Self::Mold => "mold",
+        }
+    }
+}
+
+/// Resolved native linker executable and identity details.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ResolvedLinker {
+    pub kind: LinkerKind,
+    pub executable: Option<PathBuf>,
+    pub version: Option<String>,
+}
+
 impl DriverKind {
     #[must_use]
     pub fn as_str(self) -> &'static str {
@@ -180,6 +209,163 @@ fn apply_env(command: &mut Command, extra_env: &[(&str, &OsStr)]) {
     }
 }
 
+fn env_lookup<'a>(extra_env: &'a [(&'a str, &'a OsStr)], target: &str) -> Option<&'a OsStr> {
+    extra_env
+        .iter()
+        .rev()
+        .find(|(key, _)| {
+            if cfg!(windows) {
+                key.eq_ignore_ascii_case(target)
+            } else {
+                *key == target
+            }
+        })
+        .map(|(_, value)| *value)
+}
+
+fn find_tool_near_compiler(
+    compiler: &Path,
+    names: &[&str],
+    extra_env: &[(&str, &OsStr)],
+    extra_dirs: &[&Path],
+) -> Option<PathBuf> {
+    if let Some(parent) = compiler.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        for name in names {
+            let candidate = parent.join(name);
+            if candidate.is_file() {
+                return lexical_key(&candidate).ok().or(Some(candidate));
+            }
+        }
+    }
+    let path_value = env_lookup(extra_env, "PATH")
+        .map(ToOwned::to_owned)
+        .or_else(|| std::env::var_os("PATH"))
+        .unwrap_or_default();
+    for dir in std::env::split_paths(&path_value) {
+        for name in names {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return lexical_key(&candidate).ok().or(Some(candidate));
+            }
+        }
+    }
+    for dir in extra_dirs {
+        for name in names {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return lexical_key(&candidate).ok().or(Some(candidate));
+            }
+        }
+    }
+    None
+}
+
+fn first_nonempty_line(text: &str) -> Option<String> {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn matches_gnu_linker_output(combined: &str, kind: LinkerKind) -> Option<String> {
+    let needle = kind.as_str();
+    let lower = combined.to_ascii_lowercase();
+    if !lower.contains(needle) {
+        return None;
+    }
+    combined
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && line.to_ascii_lowercase().contains(needle))
+        .map(ToOwned::to_owned)
+        .or_else(|| first_nonempty_line(combined))
+}
+
+/// Locate an `lld-link` executable adjacent to `compiler`, on `PATH`, or in
+/// the standard Windows LLVM installation directory.
+#[must_use]
+pub fn find_lld_link(compiler: &Path, extra_env: &[(&str, &OsStr)]) -> Option<PathBuf> {
+    let names: &[&str] = if cfg!(windows) {
+        &["lld-link.exe"]
+    } else {
+        &["lld-link"]
+    };
+    let fallback: &[&Path] = if cfg!(windows) {
+        &[Path::new(r"C:\Program Files\LLVM\bin")]
+    } else {
+        &[]
+    };
+    find_tool_near_compiler(compiler, names, extra_env, fallback)
+}
+
+/// Probe `lld-link` by invoking `--version` with `extra_env`.
+#[must_use]
+pub fn probe_lld_link(compiler: &Path, extra_env: &[(&str, &OsStr)]) -> Option<ResolvedLinker> {
+    let executable = find_lld_link(compiler, extra_env)?;
+    let mut command = Command::new(&executable);
+    command.arg("--version");
+    apply_env(&mut command, extra_env);
+    let output = command.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let mut combined = String::from_utf8_lossy(&output.stdout).into_owned();
+    if !output.stderr.is_empty() {
+        combined.push('\n');
+        combined.push_str(&String::from_utf8_lossy(&output.stderr));
+    }
+    Some(ResolvedLinker {
+        kind: LinkerKind::Lld,
+        executable: Some(executable),
+        version: first_nonempty_line(&combined),
+    })
+}
+
+/// Probe whether `compiler` supports `-fuse-ld=<kind>` for GNU/Clang drivers.
+#[must_use]
+pub fn probe_gnu_linker(
+    compiler: &Path,
+    kind: LinkerKind,
+    extra_env: &[(&str, &OsStr)],
+) -> Option<ResolvedLinker> {
+    if kind == LinkerKind::System {
+        return Some(ResolvedLinker::default());
+    }
+    let flag = match kind {
+        LinkerKind::System => unreachable!(),
+        LinkerKind::Lld => "-fuse-ld=lld",
+        LinkerKind::Mold => "-fuse-ld=mold",
+    };
+    let mut command = Command::new(compiler);
+    command.args([flag, "-Wl,--version"]);
+    apply_env(&mut command, extra_env);
+    let output = command.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let mut combined = String::from_utf8_lossy(&output.stdout).into_owned();
+    if !output.stderr.is_empty() {
+        combined.push('\n');
+        combined.push_str(&String::from_utf8_lossy(&output.stderr));
+    }
+    let version = matches_gnu_linker_output(&combined, kind)?;
+    let tool_names: &[&str] = match kind {
+        LinkerKind::System => &[],
+        LinkerKind::Lld if cfg!(windows) => &["ld.lld.exe", "lld.exe"],
+        LinkerKind::Lld => &["ld.lld", "lld"],
+        LinkerKind::Mold if cfg!(windows) => &["mold.exe"],
+        LinkerKind::Mold => &["mold"],
+    };
+    let executable = find_tool_near_compiler(compiler, tool_names, extra_env, &[]);
+    Some(ResolvedLinker {
+        kind,
+        executable,
+        version: Some(version),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -246,6 +432,32 @@ mod tests {
                 lexical_key(&base.join("nested/val.h")).unwrap(),
                 lexical_key(&base.join("folder/with space.h")).unwrap(),
             ]
+        );
+    }
+
+    #[test]
+    fn linker_kind_and_probe_helpers_behave_consistently() {
+        assert_eq!(LinkerKind::System.as_str(), "system");
+        assert_eq!(LinkerKind::Lld.as_str(), "lld");
+        assert_eq!(LinkerKind::Mold.as_str(), "mold");
+        assert_eq!(
+            matches_gnu_linker_output(
+                "Ubuntu LLD 14.0.0 (compatible with GNU linkers)\n",
+                LinkerKind::Lld
+            ),
+            Some("Ubuntu LLD 14.0.0 (compatible with GNU linkers)".into())
+        );
+        assert_eq!(
+            matches_gnu_linker_output("GNU ld (GNU Binutils) 2.38\n", LinkerKind::Lld),
+            None
+        );
+        assert_eq!(
+            matches_gnu_linker_output("mold 2.31.0 (compatible with GNU ld)\n", LinkerKind::Mold),
+            Some("mold 2.31.0 (compatible with GNU ld)".into())
+        );
+        assert_eq!(
+            probe_gnu_linker(Path::new("cc"), LinkerKind::System, &[]),
+            Some(ResolvedLinker::default())
         );
     }
 }

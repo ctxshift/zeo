@@ -216,11 +216,15 @@ lto = "off"
 | Profile | Optimization | Debug information | Cross-unit optimization |
 | --- | --- | --- | --- |
 | `debug` | `/Od` or `-O0` | On | Separate units, LTO off |
-| `iteration` (default for `build`/`run`/`serve`) | `/O2` or `-O2` | On | Separate units, LTO off |
+| `iteration` (default for `build`/`run`/`serve`) | `/O2` or `-O2` | On | Separate units, LTO off (supports `lto = "thin"`) |
 | `shipping` | `/O2` or `-O3` | Off | `/GL` + `/LTCG`, or `-flto` |
 
 Profile sections are optional and default to this table. Each supports
-`debug-info`; shipping additionally supports `lto = "off"` instead of `"auto"`.
+`debug-info`, `linker` (`"auto"`, `"system"`, `"lld"`, or `"mold"`), and (for
+`debug` / `iteration`) `incremental-link`. `iteration` also supports
+`lto = "thin"`, and `shipping` supports `lto = "off"`, `"thin"`, or `"auto"`.
+CLI builds accept `--linker`, `--lto`, and `--incremental-link`, and changing
+only `linker` or `incremental-link` reuses previously compiled objects.
 The optimization spellings are `none`, `speed`, and `maximum`, respectively;
 cross-unit-inlining is `explicit` for debug/iteration and `allowed` for shipping.
 Unsupported keys, profile names, conflicting profile boundaries, and unknown

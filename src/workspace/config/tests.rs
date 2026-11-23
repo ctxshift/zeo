@@ -211,3 +211,40 @@ fn freestanding_wasm_targets_configure_pointer_bits_and_reject_wit_worlds() {
         assert!(error.contains(expected), "{error}");
     }
 }
+
+#[test]
+fn parses_and_validates_fast_link_and_thin_lto_profile_options() {
+    let base = "manifest-version = 1\n[package]\nname = 'example'\nversion = '0.1.0'\nsource-root = 'src'\n";
+    let valid: Manifest = toml::from_str(&format!(
+        "{base}[profiles.iteration]\nlto = 'thin'\nlinker = 'lld'\nincremental-link = true\n"
+    ))
+    .unwrap();
+    let profile = valid.profile("iteration").unwrap();
+    assert_eq!(profile.lto, LtoMode::Thin);
+    assert_eq!(profile.linker, LinkerPreference::Lld);
+    assert!(profile.incremental_link);
+
+    for (toml_extra, expected) in [
+        ("[profiles.debug]\nlto = 'thin'\n", "lto must be 'off'"),
+        (
+            "[profiles.shipping]\nincremental-link = true\n",
+            "does not support incremental-link",
+        ),
+        (
+            "[profiles.iteration]\nlinker = 'gold'\n",
+            "unsupported linker",
+        ),
+    ] {
+        let manifest: Manifest = toml::from_str(&format!("{base}{toml_extra}")).unwrap();
+        let err = manifest
+            .profile(if toml_extra.contains("debug") {
+                "debug"
+            } else if toml_extra.contains("shipping") {
+                "shipping"
+            } else {
+                "iteration"
+            })
+            .unwrap_err();
+        assert!(err.contains(expected), "{err}");
+    }
+}

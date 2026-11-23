@@ -3,7 +3,7 @@
 //! Each identity kind owns its schema and encoding here. The cache still owns
 //! reuse policy and publication; this module only names and hashes inputs.
 
-use crate::config::{ArtifactKind, Profile};
+use crate::config::{ArtifactKind, CompileProfile, Profile};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -12,8 +12,8 @@ const CHECKED_SEMANTIC_SCHEMA: &str = "zeo-checked-semantic-v1";
 const SOURCE_REQUEST_SCHEMA: &str = "zeo-source-request-v2";
 const NATIVE_OBJECT_BASE_SCHEMA: &str = "zeo-native-object-base-v2";
 const NATIVE_OBJECT_SCHEMA: &str = "zeo-native-object-v4";
-// v6 includes the Windows executable stack-reserve change in the link recipe.
-const NATIVE_LINK_SCHEMA: &str = "zeo-native-link-v7";
+// v8 includes linker preference and incremental-link in NativeLinkIdentity.
+const NATIVE_LINK_SCHEMA: &str = "zeo-native-link-v8";
 const PACKAGE_INTEGRITY_SCHEMA: &str = "zeo-package-integrity-v1";
 const PACKAGE_LOGICAL_SCHEMA: &str = "zeo-package-logical-v1";
 const GENERATED_SYMBOL_SCHEMA: &str = "zeo-generated-symbol-v1";
@@ -119,7 +119,7 @@ pub(crate) fn source_request(
 struct NativeObjectBase<'a> {
     toolchain: Option<&'a str>,
     generated_c_digest: &'a str,
-    profile: &'a Profile,
+    profile: CompileProfile<'a>,
     artifact_kind: ArtifactKind,
     debug_location: &'a str,
     c_language_profile: &'static str,
@@ -141,7 +141,7 @@ impl<'a> NativeObjectIdentity<'a> {
             value: NativeObjectBase {
                 toolchain,
                 generated_c_digest,
-                profile,
+                profile: profile.compile_key(),
                 artifact_kind,
                 debug_location,
                 c_language_profile: "C11-profile-v1",
@@ -554,13 +554,44 @@ mod tests {
             )
         );
         let mut changed_profile = profile.clone();
-        changed_profile.lto = !changed_profile.lto;
+        changed_profile.lto = crate::config::LtoMode::Thin;
         assert_ne!(
             key,
             make(
                 Some("linker"),
                 &first,
                 &changed_profile,
+                ArtifactKind::StaticLibrary,
+                "debug-root",
+            )
+        );
+        let obj_base = NativeObjectIdentity::new(
+            Some("toolchain"),
+            "generated C",
+            &profile,
+            ArtifactKind::Executable,
+            "debug-root",
+        );
+        let mut linker_only_profile = profile.clone();
+        linker_only_profile.linker = crate::config::LinkerPreference::Lld;
+        linker_only_profile.incremental_link = true;
+        assert_eq!(
+            obj_base.key(Some("closure")),
+            NativeObjectIdentity::new(
+                Some("toolchain"),
+                "generated C",
+                &linker_only_profile,
+                ArtifactKind::Executable,
+                "debug-root",
+            )
+            .key(Some("closure"))
+        );
+        assert_ne!(
+            key,
+            make(
+                Some("linker"),
+                &first,
+                &linker_only_profile,
                 ArtifactKind::StaticLibrary,
                 "debug-root",
             )

@@ -16,6 +16,7 @@ pub(super) fn fake_context(component: &Path, include_roots: Vec<PathBuf>) -> Too
     ToolchainContext {
         schema: CONTEXT_SCHEMA.into(),
         driver: ToolchainDriver::Msvc,
+        supports_link_cache: true,
         compile_recipe: "compile".into(),
         link_recipe: "link".into(),
         archive_recipe: "archive".into(),

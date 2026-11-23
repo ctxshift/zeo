@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-const CONTEXT_SCHEMA: &str = "zeo-toolchain-context-v5";
+const CONTEXT_SCHEMA: &str = "zeo-toolchain-context-v6";
 const CLOSURE_SCHEMA: &str = "zeo-dependency-closure-v6";
 const COMPILE: u8 = 1;
 const LINK: u8 = 2;
@@ -260,6 +260,7 @@ const COMPONENT_SPECS: &[ComponentSpec] = &[
 pub(crate) struct ToolchainContext {
     schema: String,
     driver: ToolchainDriver,
+    supports_link_cache: bool,
     compile_recipe: String,
     link_recipe: String,
     archive_recipe: String,
@@ -332,7 +333,7 @@ impl ToolchainContext {
     }
 
     pub(crate) fn supports_link_cache(&self, _archive: bool) -> bool {
-        matches!(self.driver, ToolchainDriver::Msvc)
+        self.supports_link_cache
     }
 
     pub(in crate::workspace::toolchain) fn driver(&self) -> ToolchainDriver {
@@ -353,11 +354,23 @@ pub(super) fn depfile_context(
         .iter()
         .map(|name| ((*name).to_owned(), environment_value(toolchain, name)))
         .collect::<BTreeMap<_, _>>();
-    let mut component_paths = vec![probe.compiler.clone()];
-    component_paths.extend(probe.extra_components.iter().cloned());
+    let mut compile_paths = vec![probe.compiler.clone()];
+    compile_paths.extend(probe.extra_components.iter().cloned());
+    compile_paths.sort();
+    compile_paths.dedup();
+    let mut component_paths = compile_paths.clone();
+    if let Some(linker_exe) = &toolchain.resolved_linker.executable
+        && !component_paths.contains(linker_exe)
+    {
+        component_paths.push(linker_exe.clone());
+    }
     component_paths.sort();
     let components = snapshot_files(component_paths)?;
-    let component_refs = components.iter().collect::<Vec<_>>();
+    let compile_refs = components
+        .iter()
+        .filter(|file| compile_paths.contains(&file.path))
+        .collect::<Vec<_>>();
+    let link_refs = components.iter().collect::<Vec<_>>();
     let mut compile_flags = vec![
         probe.kind.as_str(),
         probe.version.as_str(),
@@ -384,8 +397,10 @@ pub(super) fn depfile_context(
         if toolchain.profile.name == "iteration" && toolchain.aggressive_inlining {
             compile_flags.push("/Ob3");
         }
-        if toolchain.profile.lto {
-            compile_flags.push("/GL");
+        match toolchain.profile.lto {
+            crate::config::LtoMode::Off => {}
+            crate::config::LtoMode::Thin => compile_flags.push("-flto=thin"),
+            crate::config::LtoMode::Auto => compile_flags.push("/GL"),
         }
     } else {
         compile_flags.extend([
@@ -413,8 +428,22 @@ pub(super) fn depfile_context(
         if toolchain.profile.debug_info {
             compile_flags.push("-g");
         }
-        if toolchain.profile.lto {
-            compile_flags.push("-flto");
+        match toolchain.profile.lto {
+            crate::config::LtoMode::Off => {}
+            crate::config::LtoMode::Thin => {
+                compile_flags.push(if probe.kind == zeo_build::native::DriverKind::Clang {
+                    "-flto=thin"
+                } else {
+                    "-flto=auto"
+                });
+            }
+            crate::config::LtoMode::Auto => compile_flags.push("-flto"),
+        }
+        if toolchain.profile.lto.is_enabled()
+            && probe.kind == zeo_build::native::DriverKind::Gcc
+            && toolchain.kind == crate::config::ArtifactKind::StaticLibrary
+        {
+            compile_flags.push("-ffat-lto-objects");
         }
         if toolchain.threads {
             compile_flags.push("-pthread");
@@ -424,12 +453,25 @@ pub(super) fn depfile_context(
         toolchain,
         &environment,
         "compile",
-        &component_refs,
+        &compile_refs,
         &include_roots,
         DEPFILE_ENV_VARS,
         &compile_flags,
     );
-    let mut link_flags = vec![probe.kind.as_str(), probe.version.as_str()];
+    let mut link_flags = vec![
+        probe.kind.as_str(),
+        probe.version.as_str(),
+        toolchain.resolved_linker.kind.as_str(),
+        toolchain.profile.lto.as_str(),
+        if toolchain.profile.incremental_link {
+            "incremental"
+        } else {
+            "full"
+        },
+    ];
+    if let Some(version) = &toolchain.resolved_linker.version {
+        link_flags.push(version.as_str());
+    }
     if toolchain.cpp_linker {
         link_flags.push("cpp_linker");
     }
@@ -443,7 +485,7 @@ pub(super) fn depfile_context(
         toolchain,
         &environment,
         "link",
-        &component_refs,
+        &link_refs,
         &[],
         DEPFILE_ENV_VARS,
         &link_flags,
@@ -452,7 +494,7 @@ pub(super) fn depfile_context(
         toolchain,
         &environment,
         "archive",
-        &component_refs,
+        &compile_refs,
         &[],
         DEPFILE_ENV_VARS,
         &[probe.kind.as_str(), probe.version.as_str()],
@@ -460,6 +502,7 @@ pub(super) fn depfile_context(
     Ok(ToolchainContext {
         schema: CONTEXT_SCHEMA.into(),
         driver: ToolchainDriver::Depfile(probe.kind),
+        supports_link_cache: false,
         compile_recipe,
         link_recipe,
         archive_recipe,
@@ -500,12 +543,26 @@ pub(super) fn context(toolchain: &Toolchain, bin: &Path) -> Result<ToolchainCont
         }
         component_paths.push(path);
     }
+    if let Some(linker_exe) = &toolchain.resolved_linker.executable
+        && !component_paths.contains(linker_exe)
+    {
+        component_paths.push(linker_exe.clone());
+    }
     component_paths.sort();
     let components = snapshot_files(component_paths)?;
     let component = |role: u8| {
         components
             .iter()
             .filter(|file| {
+                if role & LINK != 0
+                    && toolchain
+                        .resolved_linker
+                        .executable
+                        .as_ref()
+                        .is_some_and(|exe| exe == &file.path)
+                {
+                    return true;
+                }
                 file.path.file_name().is_some_and(|name| {
                     COMPONENT_SPECS
                         .iter()
@@ -533,6 +590,9 @@ pub(super) fn context(toolchain: &Toolchain, bin: &Path) -> Result<ToolchainCont
     if toolchain.profile.name == "iteration" && toolchain.aggressive_inlining {
         compile_flags.push("/Ob3");
     }
+    if toolchain.profile.lto.is_enabled() {
+        compile_flags.push("/GL");
+    }
     let compile_recipe = recipe(
         toolchain,
         &environment,
@@ -542,12 +602,26 @@ pub(super) fn context(toolchain: &Toolchain, bin: &Path) -> Result<ToolchainCont
         &["INCLUDE", "PATH", "TMP", "TEMP", "SystemRoot"],
         &compile_flags,
     );
+    let supports_link_cache = toolchain.resolved_linker.kind
+        == zeo_build::native::LinkerKind::System
+        && !toolchain.profile.incremental_link
+        && toolchain.profile.lto != crate::config::LtoMode::Thin;
     let mut link_flags = vec![
         "/nologo",
-        "/INCREMENTAL:NO",
-        "/LINKREPROFULLPATHRSP",
-        "/VERBOSE:LIB",
+        toolchain.resolved_linker.kind.as_str(),
+        toolchain.profile.lto.as_str(),
+        if toolchain.profile.incremental_link {
+            "incremental"
+        } else {
+            "full"
+        },
     ];
+    if supports_link_cache {
+        link_flags.extend(["/INCREMENTAL:NO", "/LINKREPROFULLPATHRSP", "/VERBOSE:LIB"]);
+    }
+    if let Some(version) = &toolchain.resolved_linker.version {
+        link_flags.push(version.as_str());
+    }
     if toolchain.cpp_linker {
         link_flags.push("cpp_linker");
     }
@@ -572,6 +646,7 @@ pub(super) fn context(toolchain: &Toolchain, bin: &Path) -> Result<ToolchainCont
     Ok(ToolchainContext {
         schema: CONTEXT_SCHEMA.into(),
         driver: ToolchainDriver::Msvc,
+        supports_link_cache,
         compile_recipe,
         link_recipe,
         archive_recipe,

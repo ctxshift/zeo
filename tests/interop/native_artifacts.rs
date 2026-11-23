@@ -774,3 +774,217 @@ fn links_prebuilt_archive_without_scratch_copies_and_invalidates_on_change() {
     build_app();
     assert_eq!(Command::new(&output).status().unwrap().code(), Some(51));
 }
+
+#[test]
+fn fast_linker_and_incremental_link_preserve_objects_pdb_and_atomicity() {
+    let work = Workspace::new("zeo-interop");
+    std::fs::create_dir_all(work.0.join("src/app")).unwrap();
+    std::fs::create_dir_all(work.0.join("src/helper")).unwrap();
+    let manifest = work.0.join("package.toml");
+    common::write_source(
+        &manifest,
+        "manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n",
+    )
+    .unwrap();
+    let helper = work.0.join("src/helper/helper.zeo");
+    common::write_source(&helper, "pub fn delta() -> i32 { return 2; }\n").unwrap();
+    let main_zeo = work.0.join("src/app/main.zeo");
+    common::write_source(
+        &main_zeo,
+        "use helper;\nfn main() -> i32 { return 40 + helper.delta(); }\n",
+    )
+    .unwrap();
+    let output = work.0.join(format!("app{}", std::env::consts::EXE_SUFFIX));
+    let cache_dir = work.0.join("cache");
+
+    let run_build = |extra_args: &[&str], custom_cc: Option<&Path>| {
+        let mut cmd = common::zeo_bin();
+        cmd.arg("build")
+            .arg(&manifest)
+            .arg("-o")
+            .arg(&output)
+            .args(["--target", "app", "--cache-dir"])
+            .arg(&cache_dir)
+            .args(["--timings", "--explain"])
+            .args(extra_args);
+        if let Some(cc) = custom_cc {
+            cmd.env("CC", cc);
+        }
+        cmd.output().unwrap()
+    };
+    let counts_of = |res: &std::process::Output| {
+        let stderr = String::from_utf8_lossy(&res.stderr);
+        let line = stderr
+            .lines()
+            .find(|line| line.contains("\"kind\":\"zeo.timings.v1\""))
+            .unwrap_or_else(|| panic!("missing timings: {stderr}"));
+        serde_json::from_str::<serde_json::Value>(line).unwrap()["counts"].clone()
+    };
+    let exit_code = || Command::new(&output).status().unwrap().code();
+    let has_valid_pdb = |dir: &Path| -> bool {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        entries.flatten().any(|entry| {
+            let path = entry.path();
+            path.extension().is_some_and(|ext| ext == "pdb")
+                && std::fs::read(&path).is_ok_and(|bytes| {
+                    bytes.starts_with(b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\0\0\0")
+                })
+        })
+    };
+    let has_extension_under = |dir: &Path, target_ext: &str| -> bool {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        entries.flatten().any(|entry| {
+            let slot = entry.path();
+            slot.is_dir()
+                && std::fs::read_dir(&slot).is_ok_and(|files| {
+                    files.flatten().any(|file| {
+                        file.path()
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case(target_ext))
+                    })
+                })
+        })
+    };
+
+    let system_res = run_build(&["--linker", "system"], None);
+    success(&system_res);
+    assert_eq!(exit_code(), Some(42));
+
+    let compiler =
+        std::env::var_os("CC").unwrap_or_else(|| if cfg!(windows) { "cl" } else { "cc" }.into());
+    let stem = Path::new(&compiler)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let is_cl = cfg!(windows) && stem == "cl";
+    let has_lld = if is_cl || (cfg!(windows) && stem == "clang-cl") {
+        zeo_build::native::probe_lld_link(Path::new(&compiler), &[]).is_some()
+    } else {
+        zeo_build::native::probe_gnu_linker(
+            Path::new(&compiler),
+            zeo_build::native::LinkerKind::Lld,
+            &[],
+        )
+        .is_some()
+    };
+    if has_lld {
+        let lld_res = run_build(&["--linker", "lld"], None);
+        success(&lld_res);
+        assert_eq!(exit_code(), Some(42));
+        let lld_counts = counts_of(&lld_res);
+        assert!(
+            lld_counts["compiled_objects"].is_null(),
+            "switching linker should reuse compiled objects: {lld_counts}"
+        );
+        assert_eq!(lld_counts["fast_linker_links"], 1, "{lld_counts}");
+        if cfg!(windows) {
+            assert!(has_valid_pdb(&cache_dir.join("links")));
+        }
+
+        common::write_source(&helper, "pub fn delta() -> i32 { return 5; }\n").unwrap();
+        let lld_edit = run_build(&["--linker", "lld"], None);
+        success(&lld_edit);
+        assert_eq!(exit_code(), Some(45));
+    }
+
+    if is_cl {
+        common::write_source(&helper, "pub fn delta() -> i32 { return 2; }\n").unwrap();
+        let inc1 = run_build(&["--linker", "system", "--incremental-link"], None);
+        success(&inc1);
+        assert_eq!(exit_code(), Some(42));
+        let inc1_counts = counts_of(&inc1);
+        assert_eq!(inc1_counts["incremental_links"], 1, "{inc1_counts}");
+        assert!(has_extension_under(
+            &cache_dir.join("incremental-links"),
+            "ilk"
+        ));
+        assert!(has_valid_pdb(&cache_dir.join("links")));
+
+        common::write_source(&helper, "pub fn delta() -> i32 { return 7; }\n").unwrap();
+        let inc2 = run_build(&["--linker", "system", "--incremental-link"], None);
+        success(&inc2);
+        assert_eq!(exit_code(), Some(47));
+        assert_eq!(counts_of(&inc2)["incremental_links"], 1);
+
+        common::write_source(
+            &main_zeo,
+            "use helper;\nextern C fn missing_incremental_symbol() -> i32;\nfn main() -> i32 { unsafe { return missing_incremental_symbol() + helper.delta(); } }\n",
+        )
+        .unwrap();
+        let failed = run_build(&["--linker", "system", "--incremental-link"], None);
+        assert!(!failed.status.success());
+        assert_eq!(exit_code(), Some(47));
+
+        common::write_source(
+            &main_zeo,
+            "use helper;\nfn main() -> i32 { return 40 + helper.delta(); }\n",
+        )
+        .unwrap();
+        let recovered = run_build(&["--linker", "system", "--incremental-link"], None);
+        success(&recovered);
+        assert_eq!(exit_code(), Some(47));
+
+        let ltcg1 = run_build(&["--linker", "system", "--lto", "thin"], None);
+        success(&ltcg1);
+        assert_eq!(exit_code(), Some(47));
+        assert_eq!(counts_of(&ltcg1)["incremental_links"], 1);
+        assert!(has_extension_under(
+            &cache_dir.join("incremental-links"),
+            "iobj"
+        ));
+        assert!(has_extension_under(
+            &cache_dir.join("incremental-links"),
+            "ipdb"
+        ));
+
+        common::write_source(&helper, "pub fn delta() -> i32 { return 8; }\n").unwrap();
+        let ltcg2 = run_build(&["--linker", "system", "--lto", "thin"], None);
+        success(&ltcg2);
+        assert_eq!(exit_code(), Some(48));
+
+        let llvm_clang_cl = Path::new(r"C:\Program Files\LLVM\bin\clang-cl.exe");
+        let llvm_lld = Path::new(r"C:\Program Files\LLVM\bin\lld-link.exe");
+        if llvm_clang_cl.is_file() && llvm_lld.is_file() && std::env::var_os("INCLUDE").is_some() {
+            let thin1 = run_build(&["--lto", "thin", "--linker", "lld"], Some(llvm_clang_cl));
+            success(&thin1);
+            assert_eq!(exit_code(), Some(48));
+            assert_eq!(counts_of(&thin1)["thinlto_links"], 1);
+            assert!(
+                std::fs::read_dir(cache_dir.join("thinlto"))
+                    .is_ok_and(|mut entries| entries.next().is_some())
+            );
+            common::write_source(&helper, "pub fn delta() -> i32 { return 9; }\n").unwrap();
+            let thin2 = run_build(&["--lto", "thin", "--linker", "lld"], Some(llvm_clang_cl));
+            success(&thin2);
+            assert_eq!(exit_code(), Some(49));
+        }
+    } else if !cfg!(windows) {
+        let clang_bin = if stem.contains("clang") {
+            std::path::PathBuf::from(&compiler)
+        } else {
+            std::path::PathBuf::from("clang")
+        };
+        if zeo_build::native::probe_gnu_linker(&clang_bin, zeo_build::native::LinkerKind::Lld, &[])
+            .is_some()
+        {
+            common::write_source(&helper, "pub fn delta() -> i32 { return 3; }\n").unwrap();
+            let thin1 = run_build(&["--lto", "thin", "--linker", "lld"], Some(&clang_bin));
+            success(&thin1);
+            assert_eq!(exit_code(), Some(43));
+            assert_eq!(counts_of(&thin1)["thinlto_links"], 1);
+            assert!(
+                std::fs::read_dir(cache_dir.join("thinlto"))
+                    .is_ok_and(|mut entries| entries.next().is_some())
+            );
+            common::write_source(&helper, "pub fn delta() -> i32 { return 4; }\n").unwrap();
+            let thin2 = run_build(&["--lto", "thin", "--linker", "lld"], Some(&clang_bin));
+            success(&thin2);
+            assert_eq!(exit_code(), Some(44));
+        }
+    }
+}

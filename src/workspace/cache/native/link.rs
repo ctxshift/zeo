@@ -7,6 +7,7 @@ pub(super) struct LinkedArtifacts {
     pub(super) executable: PathBuf,
     pub(super) import_library: PathBuf,
     pub(super) captured_link_closure: Option<crate::toolchain::DependencyClosure>,
+    pub(super) standalone_pdb: Option<(PathBuf, PathBuf)>,
     pub(super) newly_linked: bool,
 }
 
@@ -132,6 +133,7 @@ where
         let debug = linked.with_extension("pdb");
         let import_library = linked.with_extension("lib");
         let mut captured_link_closure = None;
+        let mut standalone_pdb = None;
         let mut newly_linked = false;
         let (executable, import_library) = if reusable_link
             && verified(&linked)
@@ -153,17 +155,46 @@ where
             if toolchain.separate_debug() && !verified(&debug) {
                 self.report("link: PDB missing or failed integrity verification");
             }
+            let incremental_slot = toolchain.uses_incremental_slot();
+            let link_dir = if incremental_slot {
+                let slot_key = crate::fingerprint::bytes(
+                    &serde_json::to_vec(&(
+                        "zeo-incremental-link-slot-v1",
+                        toolchain.resolved_linker().kind,
+                        context.map(|ctx| ctx.link_identity(archive)),
+                        profile,
+                        kind,
+                        output.file_name().map(std::ffi::OsStr::as_encoded_bytes),
+                        debug_location,
+                    ))
+                    .map_err(|e| e.to_string())?,
+                );
+                let dir = self.root.join("incremental-links").join(&slot_key);
+                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                dir
+            } else {
+                scratch.to_path_buf()
+            };
             let executable = if kind == crate::config::ArtifactKind::SharedLibrary {
-                scratch.join(
+                link_dir.join(
                     output
                         .file_name()
                         .ok_or("shared library requires a file name")?,
                 )
             } else {
-                scratch.join(format!("program.{}", kind.extension()))
+                link_dir.join(format!("program.{}", kind.extension()))
             };
-            let captured = toolchain.link(&prepared.objects, &executable, &debug, context)?;
+            let link_result = toolchain.link(&prepared.objects, &executable, &debug, context);
             drop(foreign_locks);
+            let captured = match link_result {
+                Ok(captured) => captured,
+                Err(error) => {
+                    if incremental_slot {
+                        let _ = std::fs::remove_dir_all(&link_dir);
+                    }
+                    return Err(error);
+                }
+            };
             if let (Some(context), Some(closure)) = (context, captured)
                 && context.supports_link_cache(false)
                 && crate::toolchain::Toolchain::closure_identity(context, &closure)?.is_some()
@@ -177,7 +208,7 @@ where
                 );
             } else if context.is_some() && !link_cache_supported {
                 self.report(
-                    "link: linker dependency capture unsupported for this driver; final-image cache unavailable",
+                    "link: linker dependency capture unsupported for this driver/mode; final-image cache unavailable",
                 );
             }
             self.report("link: linked; link inputs changed or cached image missing/invalid");
@@ -199,6 +230,8 @@ where
                         .pending
                         .push((executable.with_extension("lib"), import_library.clone()));
                 }
+            } else if toolchain.separate_debug() {
+                standalone_pdb = Some((executable.with_extension("pdb"), debug));
             }
             if cache_link {
                 prepared.pending_closures.push((
@@ -226,6 +259,7 @@ where
             executable,
             import_library,
             captured_link_closure,
+            standalone_pdb,
             newly_linked,
         })
     }

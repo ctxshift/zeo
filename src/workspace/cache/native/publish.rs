@@ -24,6 +24,7 @@ where
             executable,
             import_library,
             captured_link_closure,
+            standalone_pdb,
             newly_linked,
         } = linked;
         (self.event)(Event::BeforeFinalValidation);
@@ -85,6 +86,20 @@ where
         }
         for (path, bytes) in &prepared.pending_closures {
             publish_cached(path, bytes)?;
+        }
+        if let Some((src_pdb, dst_pdb)) = &standalone_pdb {
+            let _phase = crate::metrics::phase("cache_publish");
+            let pdb_bytes = std::fs::read(src_pdb)
+                .map_err(|error| format!("missing linked PDB {}: {error}", src_pdb.display()))?;
+            if !pdb_bytes.starts_with(b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\0\0\0") {
+                return Err(format!("invalid PDB format: {}", src_pdb.display()));
+            }
+            let pdb_digest = fingerprint::bytes(&pdb_bytes);
+            if let Some(parent) = dst_pdb.parent() {
+                std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+            }
+            publish_cached(dst_pdb, &pdb_bytes)?;
+            publish_cached(&integrity_path(dst_pdb), pdb_digest.as_bytes())?;
         }
         (self.event)(Event::CachePublished);
         // Publish next to the requested output so the final rename stays on the

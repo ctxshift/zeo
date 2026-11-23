@@ -176,6 +176,9 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
     let mut link_inputs = Vec::new();
     let mut profile_name = String::from("debug");
     let mut runtime_checks = None;
+    let mut linker_override = None;
+    let mut lto_override = None;
+    let mut incremental_link_override = None;
     let mut single_threaded = false;
     let mut comptime = comptime::config::Settings::default();
     let mut index = 4;
@@ -246,6 +249,18 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
                 Some("off") => false,
                 _ => return Err("--runtime-checks expects on or off".into()),
             });
+        } else if args[index] == "--linker" && index + 1 < args.len() {
+            index += 1;
+            linker_override = Some(config::LinkerPreference::parse(
+                args[index].to_str().ok_or("linker must be UTF-8")?,
+            )?);
+        } else if args[index] == "--lto" && index + 1 < args.len() {
+            index += 1;
+            lto_override = Some(config::LtoMode::parse(
+                args[index].to_str().ok_or("lto must be UTF-8")?,
+            )?);
+        } else if args[index] == "--incremental-link" {
+            incremental_link_override = Some(true);
         } else if args[index] == "--test-name" && index + 1 < args.len() {
             index += 1;
             test_names.push(
@@ -318,6 +333,16 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
     if let Some(checks) = runtime_checks {
         profile.runtime_checks = checks;
     }
+    if let Some(linker) = linker_override {
+        profile.linker = linker;
+    }
+    if let Some(lto) = lto_override {
+        profile.lto = lto;
+    }
+    if let Some(incremental) = incremental_link_override {
+        profile.incremental_link = incremental;
+    }
+    profile.validate_overrides()?;
     if no_cache {
         if args[0] != "build" {
             return Err("--no-cache is only supported by build".into());
@@ -730,7 +755,7 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
                     &source.file_hash,
                     &source.path_set_hash,
                     &compile_identity,
-                    &profile,
+                    &profile.compile_key(),
                     project.kind,
                     floating,
                     threads,

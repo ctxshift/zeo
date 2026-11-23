@@ -230,6 +230,77 @@ struct ProfileOverrides {
     cross_unit_inlining: Option<String>,
     lto: Option<String>,
     runtime_checks: Option<bool>,
+    linker: Option<String>,
+    incremental_link: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum LtoMode {
+    #[default]
+    Off,
+    Thin,
+    Auto,
+}
+
+impl LtoMode {
+    #[must_use]
+    pub fn is_enabled(self) -> bool {
+        self != Self::Off
+    }
+
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Thin => "thin",
+            Self::Auto => "auto",
+        }
+    }
+
+    pub fn parse(text: &str) -> Result<Self, String> {
+        match text {
+            "off" => Ok(Self::Off),
+            "thin" => Ok(Self::Thin),
+            "auto" => Ok(Self::Auto),
+            _ => Err(format!(
+                "unsupported lto '{text}'; expected off, thin, or auto"
+            )),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum LinkerPreference {
+    #[default]
+    Auto,
+    System,
+    Lld,
+    Mold,
+}
+
+impl LinkerPreference {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        match text {
+            "auto" => Ok(Self::Auto),
+            "system" => Ok(Self::System),
+            "lld" => Ok(Self::Lld),
+            "mold" => Ok(Self::Mold),
+            _ => Err(format!(
+                "unsupported linker '{text}'; expected auto, system, lld, or mold"
+            )),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct CompileProfile<'a> {
+    pub name: &'a str,
+    pub optimized: bool,
+    pub debug_info: bool,
+    pub lto: LtoMode,
+    pub runtime_checks: bool,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -237,8 +308,10 @@ pub struct Profile {
     pub name: String,
     pub optimized: bool,
     pub debug_info: bool,
-    pub lto: bool,
+    pub lto: LtoMode,
     pub runtime_checks: bool,
+    pub linker: LinkerPreference,
+    pub incremental_link: bool,
 }
 
 impl Profile {
@@ -252,9 +325,45 @@ impl Profile {
             name: name.into(),
             optimized: name != "debug",
             debug_info: name != "shipping",
-            lto: name == "shipping",
+            lto: if name == "shipping" {
+                LtoMode::Auto
+            } else {
+                LtoMode::Off
+            },
             runtime_checks: true,
+            linker: LinkerPreference::Auto,
+            incremental_link: false,
         })
+    }
+
+    #[must_use]
+    pub fn compile_key(&self) -> CompileProfile<'_> {
+        CompileProfile {
+            name: &self.name,
+            optimized: self.optimized,
+            debug_info: self.debug_info,
+            lto: self.lto,
+            runtime_checks: self.runtime_checks,
+        }
+    }
+
+    pub fn validate_overrides(&self) -> Result<(), String> {
+        match (self.name.as_str(), self.lto) {
+            ("debug", LtoMode::Thin | LtoMode::Auto) => {
+                return Err("profile 'debug': lto must be 'off'".into());
+            }
+            ("iteration", LtoMode::Auto) => {
+                return Err(
+                    "profile 'iteration': lto must be 'off' or 'thin'; shipping also supports 'auto'"
+                        .into(),
+                );
+            }
+            _ => {}
+        }
+        if self.name == "shipping" && self.incremental_link {
+            return Err("profile 'shipping' does not support incremental-link = true".into());
+        }
+        Ok(())
     }
 }
 
@@ -326,14 +435,22 @@ impl Manifest {
             }
             if let Some(lto) = &options.lto {
                 profile.lto = match lto.as_str() {
-                    "off" => false,
-                    "auto" if name == "shipping" => true,
+                    "off" => LtoMode::Off,
+                    "thin" if name == "iteration" || name == "shipping" => LtoMode::Thin,
+                    "auto" if name == "shipping" => LtoMode::Auto,
                     _ => {
                         return Err(format!(
-                            "profile '{name}': lto must be 'off'; shipping also supports 'auto'"
+                            "profile '{name}': lto must be 'off'; iteration also supports 'thin' and shipping supports 'auto'"
                         ));
                     }
                 };
+            }
+            if let Some(linker) = &options.linker {
+                profile.linker = LinkerPreference::parse(linker)
+                    .map_err(|error| format!("profile '{name}': {error}"))?;
+            }
+            if let Some(incremental) = options.incremental_link {
+                profile.incremental_link = incremental;
             }
             if let Some(debug) = options.debug_info {
                 profile.debug_info = debug;
@@ -342,6 +459,7 @@ impl Manifest {
                 profile.runtime_checks = checks;
             }
         }
+        profile.validate_overrides()?;
         Ok(profile)
     }
 
