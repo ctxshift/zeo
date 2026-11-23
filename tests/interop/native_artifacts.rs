@@ -541,3 +541,236 @@ fn emits_a_manifest_library_and_rejects_a_conflicting_cli_kind() {
             .contains("conflicts with the selected manifest target")
     );
 }
+
+#[test]
+fn reuses_native_sources_across_zeo_edits_and_invalidates_headers() {
+    let work = Workspace::new("zeo-interop");
+    std::fs::create_dir_all(work.0.join("src/app")).unwrap();
+    std::fs::create_dir_all(work.0.join("src/helper")).unwrap();
+    std::fs::create_dir_all(work.0.join("src/native/mid")).unwrap();
+    let manifest = work.0.join("package.toml");
+    common::write_source(
+        &manifest,
+        "manifest-version = 1\nnative-sources = ['src/native/answer.c', 'src/native/bonus.c']\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n",
+    )
+    .unwrap();
+    let helper = work.0.join("src/helper/helper.zeo");
+    common::write_source(&helper, "pub fn scale() -> i32 { return 1; }\n").unwrap();
+    common::write_source(
+        work.0.join("src/app/main.zeo"),
+        "use helper;\nextern C fn answer() -> i32;\nextern C fn bonus() -> i32;\nfn main() -> i32 { unsafe { return answer() + bonus() + helper.scale(); } }\n",
+    )
+    .unwrap();
+    let compiler =
+        std::env::var_os("CC").unwrap_or_else(|| if cfg!(windows) { "cl" } else { "cc" }.into());
+    let is_cl = cfg!(windows)
+        && Path::new(&compiler)
+            .file_stem()
+            .is_some_and(|stem| stem.eq_ignore_ascii_case("cl"));
+    let base_header = work.0.join("src/native/mid/leaf.h");
+    if is_cl {
+        common::write_source(work.0.join("src/native/shadow.h"), "#define SHADOW 0\n").unwrap();
+        common::write_source(&base_header, "#define ANSWER 30\n#include \"shadow.h\"\n").unwrap();
+        common::write_source(
+            work.0.join("src/native/answer.c"),
+            "#include \"mid/leaf.h\"\nint answer(void) { return ANSWER + SHADOW; }\n",
+        )
+        .unwrap();
+    } else {
+        common::write_source(&base_header, "#define ANSWER 30\n").unwrap();
+        common::write_source(
+            work.0.join("src/native/answer.c"),
+            "#include \"mid/leaf.h\"\nint answer(void) { return ANSWER; }\n",
+        )
+        .unwrap();
+    }
+    let bonus_c = work.0.join("src/native/bonus.c");
+    common::write_source(&bonus_c, "int bonus(void) { return 9; }\n").unwrap();
+    let output = work
+        .0
+        .join(format!("program{}", std::env::consts::EXE_SUFFIX));
+    let build = || {
+        let result = common::zeo_bin()
+            .arg("build")
+            .arg(&manifest)
+            .arg("-o")
+            .arg(&output)
+            .args(["--target", "app", "--timings"])
+            .output()
+            .unwrap();
+        success(&result);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        let timings = stderr
+            .lines()
+            .find(|line| line.contains("\"kind\":\"zeo.timings.v1\""))
+            .unwrap_or_else(|| panic!("missing timings: {stderr}"));
+        serde_json::from_str::<serde_json::Value>(timings).unwrap()["counts"].clone()
+    };
+    let exit_code = || Command::new(&output).status().unwrap().code();
+
+    let cold = build();
+    assert_eq!(exit_code(), Some(40));
+    assert_eq!(cold["native_source_objects_compiled"], 2);
+    assert!(cold["native_source_objects_reused"].is_null());
+
+    let warm = build();
+    assert_eq!(exit_code(), Some(40));
+    assert_eq!(warm["native_source_objects_reused"], 2);
+    assert!(warm["native_source_objects_compiled"].is_null());
+
+    common::write_source(&helper, "pub fn scale() -> i32 { return 2; }\n").unwrap();
+    let zeo_edit = build();
+    assert_eq!(exit_code(), Some(41));
+    assert_eq!(zeo_edit["native_source_objects_reused"], 2);
+    assert!(zeo_edit["native_source_objects_compiled"].is_null());
+
+    common::write_source(
+        &base_header,
+        if is_cl {
+            "#define ANSWER 32\n#include \"shadow.h\"\n"
+        } else {
+            "#define ANSWER 32\n"
+        },
+    )
+    .unwrap();
+    let header_edit = build();
+    assert_eq!(exit_code(), Some(43));
+    assert_eq!(header_edit["native_source_objects_compiled"], 1);
+    assert_eq!(header_edit["native_source_objects_reused"], 1);
+
+    common::write_source(&bonus_c, "int bonus(void) { return 10; }\n").unwrap();
+    let source_edit = build();
+    assert_eq!(exit_code(), Some(44));
+    assert_eq!(source_edit["native_source_objects_compiled"], 1);
+    assert_eq!(source_edit["native_source_objects_reused"], 1);
+
+    if is_cl {
+        common::write_source(work.0.join("src/native/mid/shadow.h"), "#define SHADOW 3\n").unwrap();
+        let shadow_edit = build();
+        assert_eq!(exit_code(), Some(47));
+        assert!(
+            shadow_edit["native_source_objects_compiled"]
+                .as_u64()
+                .unwrap_or(0)
+                >= 1,
+            "{shadow_edit}"
+        );
+    }
+}
+
+#[test]
+fn links_prebuilt_archive_without_scratch_copies_and_invalidates_on_change() {
+    let work = Workspace::new("zeo-interop");
+    let pad_c = work.0.join("pad.c");
+    let obj_ext = if cfg!(windows) { "obj" } else { "o" };
+    let pad_obj = work.0.join(format!("pad.{obj_ext}"));
+    common::write_source(
+        &pad_c,
+        "const unsigned char zeo_big_pad[1024 * 1024] = { 1 };\n",
+    )
+    .unwrap();
+    let compiler =
+        std::env::var_os("CC").unwrap_or_else(|| if cfg!(windows) { "cl" } else { "cc" }.into());
+    let is_cl = Path::new(&compiler)
+        .file_stem()
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("cl"));
+    let is_msvc_driver = is_cl
+        || Path::new(&compiler)
+            .file_stem()
+            .is_some_and(|stem| stem.eq_ignore_ascii_case("clang-cl"));
+    let mut compile = Command::new(&compiler);
+    if is_msvc_driver {
+        compile
+            .args(["/nologo", "/std:c11", "/c"])
+            .arg(&pad_c)
+            .arg(format!("/Fo{}", pad_obj.display()));
+    } else {
+        compile
+            .args(["-std=c11", "-c"])
+            .arg(&pad_c)
+            .arg("-o")
+            .arg(&pad_obj);
+    }
+    success(&compile.output().unwrap());
+
+    let api_zeo = work.0.join("api.zeo");
+    let lib_ext = if cfg!(windows) { "lib" } else { "a" };
+    let archive = work.0.join(format!("big.{lib_ext}"));
+    let build_archive = |value: i32| {
+        common::write_source(
+            &api_zeo,
+            format!("export C fn answer() -> i32 {{ return {value}; }}\n"),
+        )
+        .unwrap();
+        let res = common::zeo_bin()
+            .arg("build")
+            .arg(&api_zeo)
+            .arg("-o")
+            .arg(&archive)
+            .args(["--kind", "static-library", "--link-input"])
+            .arg(&pad_obj)
+            .output()
+            .unwrap();
+        success(&res);
+        assert!(
+            std::fs::metadata(&archive).unwrap().len() >= 1024 * 1024,
+            "expected >= 1 MiB archive"
+        );
+    };
+    build_archive(42);
+
+    std::fs::create_dir_all(work.0.join("src/app")).unwrap();
+    std::fs::create_dir_all(work.0.join("src/helper")).unwrap();
+    let manifest = work.0.join("package.toml");
+    common::write_source(
+        &manifest,
+        "manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n",
+    )
+    .unwrap();
+    let helper = work.0.join("src/helper/helper.zeo");
+    common::write_source(&helper, "pub fn delta() -> i32 { return 0; }\n").unwrap();
+    common::write_source(
+        work.0.join("src/app/main.zeo"),
+        "use helper;\nextern C fn answer() -> i32;\nfn main() -> i32 { unsafe { return answer() + helper.delta(); } }\n",
+    )
+    .unwrap();
+    let cache_dir = work.0.join("cache");
+    let output = work.0.join(format!("app{}", std::env::consts::EXE_SUFFIX));
+    let build_app = || {
+        let res = common::zeo_bin()
+            .arg("build")
+            .arg(&manifest)
+            .arg("-o")
+            .arg(&output)
+            .args(["--target", "app", "--cache-dir"])
+            .arg(&cache_dir)
+            .arg("--link-input")
+            .arg(&archive)
+            .arg("--explain")
+            .output()
+            .unwrap();
+        success(&res);
+        String::from_utf8_lossy(&res.stderr).to_string()
+    };
+
+    build_app();
+    assert_eq!(Command::new(&output).status().unwrap().code(), Some(42));
+    for entry in std::fs::read_dir(&cache_dir).unwrap() {
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+        assert!(!name.starts_with("foreign-"), "unexpected {name}");
+    }
+
+    let warm = build_app();
+    assert_eq!(Command::new(&output).status().unwrap().code(), Some(42));
+    if is_cl {
+        assert!(warm.contains("link: reused"), "{warm}");
+    }
+
+    common::write_source(&helper, "pub fn delta() -> i32 { return 1; }\n").unwrap();
+    build_app();
+    assert_eq!(Command::new(&output).status().unwrap().code(), Some(43));
+
+    build_archive(50);
+    build_app();
+    assert_eq!(Command::new(&output).status().unwrap().code(), Some(51));
+}

@@ -328,11 +328,29 @@ impl Toolchain {
         self.compile_with_hook(source, object, context, || {})
     }
 
+    #[cfg(test)]
     fn compile_with_hook<F: FnOnce()>(
         &self,
         source: &Path,
         object: &Path,
         context: Option<&ToolchainContext>,
+        between_discovery_and_compile: F,
+    ) -> Result<Option<DependencyClosure>, String> {
+        self.compile_with_options_and_hook(
+            source,
+            object,
+            context,
+            false,
+            between_discovery_and_compile,
+        )
+    }
+
+    fn compile_with_options_and_hook<F: FnOnce()>(
+        &self,
+        source: &Path,
+        object: &Path,
+        context: Option<&ToolchainContext>,
+        allow_empty: bool,
         between_discovery_and_compile: F,
     ) -> Result<Option<DependencyClosure>, String> {
         let is_depfile =
@@ -404,7 +422,7 @@ impl Toolchain {
                     )?)
                     .is_ok();
                 if discovered {
-                    match closure::compile_static(context, &discovery, source) {
+                    match closure::compile_static(context, &discovery, source, allow_empty) {
                         Ok(Some(closure)) => Some(closure),
                         Ok(None) => {
                             let command = self.preprocess_command(source, &preprocessed)?;
@@ -415,7 +433,14 @@ impl Toolchain {
                             )?)
                             .ok()
                             .and_then(|()| {
-                                closure::compile(context, &discovery, &preprocessed, source).ok()
+                                closure::compile(
+                                    context,
+                                    &discovery,
+                                    &preprocessed,
+                                    source,
+                                    allow_empty,
+                                )
+                                .ok()
                             })
                         }
                         Err(_) => None,
@@ -454,7 +479,7 @@ impl Toolchain {
             let valid = if is_depfile {
                 closure::verify_compile_depfile(context, &dep_file, source, &baseline)?
             } else {
-                closure::verify_compile(context, &dependency, source, &baseline)?
+                closure::verify_compile(context, &dependency, source, &baseline, allow_empty)?
             };
             if !valid {
                 return Err("C compiler dependencies changed during compilation; retry".into());
@@ -470,13 +495,22 @@ impl Toolchain {
         inputs: &[(PathBuf, PathBuf)],
         context: Option<&ToolchainContext>,
     ) -> Result<Vec<Option<DependencyClosure>>, String> {
-        self.compile_many_with_hook(inputs, context, || {})
+        self.compile_many_with_options_and_hook(inputs, context, false, || {})
     }
 
-    fn compile_many_with_hook<F: FnOnce()>(
+    pub fn compile_native_many(
         &self,
         inputs: &[(PathBuf, PathBuf)],
         context: Option<&ToolchainContext>,
+    ) -> Result<Vec<Option<DependencyClosure>>, String> {
+        self.compile_many_with_options_and_hook(inputs, context, true, || {})
+    }
+
+    fn compile_many_with_options_and_hook<F: FnOnce()>(
+        &self,
+        inputs: &[(PathBuf, PathBuf)],
+        context: Option<&ToolchainContext>,
+        allow_empty: bool,
         between_discovery_and_compile: F,
     ) -> Result<Vec<Option<DependencyClosure>>, String> {
         let Some((_, first)) = inputs.first() else {
@@ -484,10 +518,11 @@ impl Toolchain {
         };
         if inputs.len() == 1 {
             return self
-                .compile_with_hook(
+                .compile_with_options_and_hook(
                     &inputs[0].0,
                     &inputs[0].1,
                     context,
+                    allow_empty,
                     between_discovery_and_compile,
                 )
                 .map(|closure| vec![closure]);
@@ -520,6 +555,7 @@ impl Toolchain {
                 directory,
                 source_directory,
                 context,
+                allow_empty,
                 between_discovery_and_compile,
             );
         }
@@ -531,7 +567,12 @@ impl Toolchain {
                     between_discovery_and_compile,
                 );
             }
-            return self.compile_many_msvc_parallel(inputs, context, between_discovery_and_compile);
+            return self.compile_many_msvc_parallel(
+                inputs,
+                context,
+                allow_empty,
+                between_discovery_and_compile,
+            );
         }
         between_discovery_and_compile();
         let _phase = crate::metrics::phase("native_compile");
@@ -672,6 +713,7 @@ impl Toolchain {
         &self,
         inputs: &[(PathBuf, PathBuf)],
         context: &ToolchainContext,
+        allow_empty: bool,
         between_discovery_and_compile: F,
     ) -> Result<Vec<Option<DependencyClosure>>, String> {
         let discovery_pairs: Vec<(PathBuf, PathBuf)> = inputs
@@ -703,7 +745,7 @@ impl Toolchain {
                     Ok::<_, String>(self.run(prepared).is_ok())
                 })?;
             if discovery_results.into_iter().all(|ok| ok) {
-                match closure::compile_static_pairs(context, &discovery_pairs) {
+                match closure::compile_static_pairs(context, &discovery_pairs, allow_empty) {
                     Ok(mut static_batch) => {
                         if static_batch.fallback_inputs.is_empty() {
                             static_batch
@@ -785,7 +827,7 @@ impl Toolchain {
             for ((source, _), (dep_path, baseline)) in
                 inputs.iter().zip(dep_paths.iter().zip(&baselines))
             {
-                if !closure::verify_compile(context, dep_path, source, baseline)? {
+                if !closure::verify_compile(context, dep_path, source, baseline, allow_empty)? {
                     return Err("C compiler dependencies changed during compilation; retry".into());
                 }
             }
@@ -801,6 +843,7 @@ impl Toolchain {
         directory: &Path,
         source_directory: &Path,
         context: Option<&ToolchainContext>,
+        allow_empty: bool,
         between_discovery_and_compile: F,
     ) -> Result<Vec<Option<DependencyClosure>>, String> {
         let discovery_directory = directory.join("source-dependencies-discovery");
@@ -829,7 +872,8 @@ impl Toolchain {
                 true,
             )?);
             let mut static_batch = if result.is_ok() && !inputs.is_empty() {
-                closure::compile_many_static(context, &discovery_directory, inputs).ok()
+                closure::compile_many_static(context, &discovery_directory, inputs, allow_empty)
+                    .ok()
             } else {
                 None
             };
@@ -988,7 +1032,13 @@ impl Toolchain {
             true,
         )?)?;
         if let (Some(context), Some(baselines)) = (context, baselines) {
-            if !closure::verify_compile_many(context, &dependency_directory, inputs, &baselines)? {
+            if !closure::verify_compile_many(
+                context,
+                &dependency_directory,
+                inputs,
+                &baselines,
+                allow_empty,
+            )? {
                 return Err("C compiler dependencies changed during compilation; retry".into());
             }
             Ok(baselines.into_iter().map(Some).collect())

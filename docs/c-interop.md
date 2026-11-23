@@ -249,9 +249,11 @@ three optimization profiles and the independent runtime-check setting apply.
 `--link-input PATH` is repeatable and ordered. It accepts existing object files
 (`.obj`/`.o`) and static/import libraries (`.lib`/`.a`); static-library creation
 accepts objects only, leaving dependent archives to the final consumer. Inputs
-are snapshotted and hashed before linking and rechecked before publishing.
-Changing an archive's bytes invalidates the consuming executable even when its
-filename is unchanged. Failed native builds publish no successful cache entry.
+are validated and SHA-256 hashed in a streaming pass directly at their paths
+(and held read-shared on Windows when permitted across linking, or rechecked
+before publishing if unlocked) without copying archives into scratch. Changing
+an archive's bytes invalidates the consuming executable even when its filename
+is unchanged. Failed native builds publish no successful cache entry.
 Thin archives and linker scripts are outside this explicit-input contract.
 Final executable/shared links with supplied native inputs rerun conservatively:
 object files can name additional linker dependencies, whose full closure is not

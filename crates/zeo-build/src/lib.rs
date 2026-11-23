@@ -3,6 +3,7 @@
 pub mod artifact;
 pub mod fingerprint;
 mod inputs;
+pub mod link_input;
 pub mod native;
 pub mod parallel;
 pub use inputs::{lexical_key, parse_depfile, source_language};

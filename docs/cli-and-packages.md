@@ -381,10 +381,14 @@ For a freestanding mixed build, see
 Sources cannot appear in both the common
 and target-specific lists. A package with host native code must declare a WASI
 backend before a component can depend on it. Each source retains its original
-directory for local C includes. The published payload hash covers its source-root
-tree, including C files and adjacent headers. When the native toolchain has a
-validated identity, unchanged package inputs reuse compiled objects and their
-link. Other toolchains recompile the C sources on each build.
+directory for local C includes. On host builds, editable packages key each
+`native-sources` object by the C file's content hash, validated header
+dependency closure, and package path set so editing unrelated `.zeo` files
+reuses compiled C objects without recompiling them; published package payloads
+and `wasi-sources` still hash the full source-root tree, and package locks
+cover published files. When the native toolchain has a validated identity,
+unchanged package inputs reuse compiled objects and their link. Other
+toolchains recompile the C sources on each build.
 
 ### Native dependencies on freestanding Wasm
 

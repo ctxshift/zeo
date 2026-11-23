@@ -214,10 +214,11 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
             )?);
         } else if args[index] == "--link-input" && index + 1 < args.len() {
             index += 1;
+            let canonical = PathBuf::from(&args[index])
+                .canonicalize()
+                .map_err(|e| format!("link input: {e}"))?;
             link_inputs.push(
-                PathBuf::from(&args[index])
-                    .canonicalize()
-                    .map_err(|e| format!("link input: {e}"))?,
+                crate::project::lexical_key(&canonical).map_err(|e| format!("link input: {e}"))?,
             );
         } else if args[index] == "--explain" {
             explain = true;
@@ -713,38 +714,68 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
         let context = toolchain.context()?;
         let native_objects = cache.root.join("native-objects");
         std::fs::create_dir_all(&native_objects).map_err(|error| error.to_string())?;
+        let obj_ext = if cfg!(windows) { "obj" } else { "o" };
+        let compile_identity = context
+            .as_ref()
+            .map(crate::toolchain::ToolchainContext::compile_identity);
+        let mut cached_meta = Vec::new();
+        let mut cached_closures = Vec::new();
         let mut pending = Vec::new();
         let mut ordered = vec![None; native_sources.len()];
         for (index, source) in native_sources.iter().enumerate() {
-            let stable = native_objects.join(format!("native-{index}.obj"));
-            let record = native_objects.join(format!("native-{index}.json"));
             let key = crate::fingerprint::bytes(
                 &serde_json::to_vec(&(
+                    "zeo-native-source-v2",
                     &source.path,
-                    &source.input_hash,
-                    context
-                        .as_ref()
-                        .map(crate::toolchain::ToolchainContext::compile_identity),
+                    &source.file_hash,
+                    &source.path_set_hash,
+                    &compile_identity,
                     &profile,
                     project.kind,
                     floating,
                     threads,
+                    net,
+                    dl,
                 ))
                 .map_err(|error| error.to_string())?,
             );
-            let saved = std::fs::read(&record)
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<(String, String)>(&bytes).ok());
-            let reusable = context.is_some()
-                && saved.as_ref().is_some_and(|(previous, digest)| {
-                    previous == &key
-                        && crate::fingerprint::file(&stable).ok().as_ref() == Some(digest)
-                });
-            if reusable {
-                ordered[index] = Some(stable);
+            let stable = native_objects.join(format!("{key}.{obj_ext}"));
+            let record_path = native_objects.join(format!("{key}.json"));
+            let candidate = if context.is_some() {
+                std::fs::read(&record_path)
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<NativeSourceRecord>(&bytes).ok())
+                    .filter(|record| {
+                        record.key == key
+                            && record.closure.is_some()
+                            && crate::fingerprint::file(&stable).ok().as_ref()
+                                == Some(&record.object_digest)
+                    })
             } else {
-                let object = work.0.join(format!("native-{index}.obj"));
-                pending.push((index, source.path.clone(), object, stable, record, key));
+                None
+            };
+            if let Some(record) = candidate {
+                cached_meta.push((index, source.path.clone(), stable, record_path, key));
+                cached_closures.push(record.closure.unwrap());
+            } else {
+                let object = work.0.join(format!("native-{index}.{obj_ext}"));
+                pending.push((index, source.path.clone(), object, stable, record_path, key));
+            }
+        }
+        if let Some(ctx) = context.as_ref()
+            && !cached_closures.is_empty()
+        {
+            let validated = toolchain.validate_closures(ctx, &cached_closures)?;
+            for ((index, source_path, stable, record_path, key), valid) in
+                cached_meta.into_iter().zip(validated)
+            {
+                if valid.is_some() {
+                    crate::metrics::count("native_source_objects_reused", 1);
+                    ordered[index] = Some(stable);
+                } else {
+                    let object = work.0.join(format!("native-{index}.{obj_ext}"));
+                    pending.push((index, source_path, object, stable, record_path, key));
+                }
             }
         }
         if !pending.is_empty() {
@@ -752,16 +783,53 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
                 .iter()
                 .map(|(_, src, obj, _, _, _)| (src.clone(), obj.clone()))
                 .collect();
-            toolchain.compile_many(&compile_inputs, None)?;
-            for (index, _, object, stable, record, key) in pending {
-                let bytes = std::fs::read(&object).map_err(|error| error.to_string())?;
-                let digest = crate::fingerprint::bytes(&bytes);
-                crate::cache::publish(&stable, &bytes)?;
-                crate::cache::publish(
-                    &record,
-                    &serde_json::to_vec(&(key, digest)).map_err(|error| error.to_string())?,
-                )?;
-                ordered[index] = Some(stable);
+            let closures = toolchain.compile_native_many(&compile_inputs, context.as_ref())?;
+            let verified_closures = if let Some(ctx) = context.as_ref() {
+                let mut captured_indices = Vec::new();
+                let mut captured_closures = Vec::new();
+                for (index, closure) in closures.iter().enumerate() {
+                    if let Some(closure) = closure {
+                        captured_indices.push(index);
+                        captured_closures.push(closure.clone());
+                    }
+                }
+                let mut verified = vec![None; closures.len()];
+                if !captured_closures.is_empty() {
+                    let outcomes = toolchain.validate_closures(ctx, &captured_closures)?;
+                    for (idx, outcome) in captured_indices.into_iter().zip(outcomes) {
+                        if outcome.is_none() {
+                            return Err(
+                                "C compiler dependencies changed during compilation; retry".into(),
+                            );
+                        }
+                        verified[idx].clone_from(&closures[idx]);
+                    }
+                }
+                verified
+            } else {
+                vec![None; closures.len()]
+            };
+            for ((index, _, object, stable, record_path, key), closure) in
+                pending.into_iter().zip(verified_closures)
+            {
+                crate::metrics::count("native_source_objects_compiled", 1);
+                if let Some(closure) = closure {
+                    let bytes = std::fs::read(&object).map_err(|error| error.to_string())?;
+                    let object_digest = crate::fingerprint::bytes(&bytes);
+                    let record = NativeSourceRecord {
+                        key,
+                        object_digest,
+                        closure: Some(closure),
+                    };
+                    crate::cache::publish(&stable, &bytes)?;
+                    crate::cache::publish(
+                        &record_path,
+                        &serde_json::to_vec(&record).map_err(|error| error.to_string())?,
+                    )?;
+                    ordered[index] = Some(stable);
+                } else {
+                    ordered[index] = Some(object);
+                }
             }
         }
         for stable in ordered {
@@ -1076,4 +1144,11 @@ fn build_without_cache(
             .map_err(|error| error.to_string())?;
     }
     Ok(())
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct NativeSourceRecord {
+    key: String,
+    object_digest: String,
+    closure: Option<crate::toolchain::DependencyClosure>,
 }

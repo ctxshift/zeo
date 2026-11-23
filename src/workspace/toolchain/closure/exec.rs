@@ -40,9 +40,10 @@ pub(in crate::workspace::toolchain) fn compile(
     report: &Path,
     preprocessed: &Path,
     source: &Path,
+    allow_empty: bool,
 ) -> Result<DependencyClosure, String> {
     let bytes = std::fs::read(report).map_err(|e| format!("{}: {e}", report.display()))?;
-    let paths = source_dependency_paths(&bytes, source)?;
+    let paths = source_dependency_paths_with_options(&bytes, source, allow_empty)?;
     let files = snapshot_files(paths)?;
     let source_file = snapshot_single_file(source)?;
     make_preprocessor_closure(
@@ -60,9 +61,10 @@ pub(in crate::workspace::toolchain) fn compile_static(
     context: &ToolchainContext,
     report: &Path,
     source: &Path,
+    allow_empty: bool,
 ) -> Result<Option<DependencyClosure>, String> {
     let bytes = std::fs::read(report).map_err(|e| format!("{}: {e}", report.display()))?;
-    let paths = source_dependency_paths(&bytes, source)?;
+    let paths = source_dependency_paths_with_options(&bytes, source, allow_empty)?;
     let source_dir = identity(
         source
             .parent()
@@ -110,9 +112,10 @@ pub(in crate::workspace::toolchain) fn verify_compile(
     report: &Path,
     source: &Path,
     baseline: &DependencyClosure,
+    allow_empty: bool,
 ) -> Result<bool, String> {
     let bytes = std::fs::read(report).map_err(|e| format!("{}: {e}", report.display()))?;
-    verify_source_dependencies(context, &bytes, source, baseline)
+    verify_source_dependencies(context, &bytes, source, baseline, allow_empty)
 }
 
 fn collect_source_dependency_reports(
@@ -147,6 +150,7 @@ pub(in crate::workspace::toolchain) fn compile_many_static(
     context: &ToolchainContext,
     directory: &Path,
     inputs: &[(PathBuf, PathBuf)],
+    allow_empty: bool,
 ) -> Result<StaticCompileBatch, String> {
     let mut reports = collect_source_dependency_reports(directory, inputs.len())?;
     let mut per_input_paths = Vec::with_capacity(inputs.len());
@@ -155,7 +159,11 @@ pub(in crate::workspace::toolchain) fn compile_many_static(
         let bytes = reports
             .remove(&source_key)
             .ok_or_else(|| format!("MSVC omitted dependencies for {}", source.display()))?;
-        per_input_paths.push(source_dependency_paths(&bytes, source)?);
+        per_input_paths.push(source_dependency_paths_with_options(
+            &bytes,
+            source,
+            allow_empty,
+        )?);
     }
     prove_compile_batch(context, inputs, &per_input_paths, false)
 }
@@ -173,11 +181,16 @@ pub(in crate::workspace::toolchain) fn compile_depfile(
 pub(in crate::workspace::toolchain) fn compile_static_pairs(
     context: &ToolchainContext,
     discovery_pairs: &[(PathBuf, PathBuf)],
+    allow_empty: bool,
 ) -> Result<StaticCompileBatch, String> {
     let mut per_input_paths = Vec::with_capacity(discovery_pairs.len());
     for (source, report) in discovery_pairs {
         let bytes = std::fs::read(report).map_err(|e| format!("{}: {e}", report.display()))?;
-        per_input_paths.push(source_dependency_paths(&bytes, source)?);
+        per_input_paths.push(source_dependency_paths_with_options(
+            &bytes,
+            source,
+            allow_empty,
+        )?);
     }
     prove_compile_batch(context, discovery_pairs, &per_input_paths, false)
 }
@@ -293,6 +306,7 @@ pub(in crate::workspace::toolchain) fn verify_compile_many(
     directory: &Path,
     inputs: &[(PathBuf, PathBuf)],
     baselines: &[DependencyClosure],
+    allow_empty: bool,
 ) -> Result<bool, String> {
     if inputs.len() != baselines.len() {
         return Ok(false);
@@ -326,7 +340,7 @@ pub(in crate::workspace::toolchain) fn verify_compile_many(
         let Some(bytes) = reports.remove(&source_key) else {
             return Ok(false);
         };
-        if !observed_dependencies_match(&bytes, source, baseline)? {
+        if !observed_dependencies_match(&bytes, source, baseline, allow_empty)? {
             return Ok(false);
         }
     }
@@ -538,8 +552,9 @@ fn observed_dependencies_match(
     bytes: &[u8],
     expected_source: &Path,
     baseline: &DependencyClosure,
+    allow_empty: bool,
 ) -> Result<bool, String> {
-    let paths = source_dependency_paths(bytes, expected_source)?;
+    let paths = source_dependency_paths_with_options(bytes, expected_source, allow_empty)?;
     let observed = paths
         .iter()
         .map(|path| identity(path))
@@ -557,16 +572,26 @@ fn verify_source_dependencies(
     bytes: &[u8],
     expected_source: &Path,
     baseline: &DependencyClosure,
+    allow_empty: bool,
 ) -> Result<bool, String> {
     Ok(
-        observed_dependencies_match(bytes, expected_source, baseline)?
+        observed_dependencies_match(bytes, expected_source, baseline, allow_empty)?
             && validate(context, baseline)?.is_some(),
     )
 }
 
+#[cfg(test)]
 pub(super) fn source_dependency_paths(
     bytes: &[u8],
     expected_source: &Path,
+) -> Result<BTreeSet<PathBuf>, String> {
+    source_dependency_paths_with_options(bytes, expected_source, false)
+}
+
+fn source_dependency_paths_with_options(
+    bytes: &[u8],
+    expected_source: &Path,
+    allow_empty: bool,
 ) -> Result<BTreeSet<PathBuf>, String> {
     let report: SourceDependencies = serde_json::from_slice(bytes)
         .map_err(|e| format!("invalid MSVC source dependency JSON: {e}"))?;
@@ -577,7 +602,7 @@ pub(super) fn source_dependency_paths(
     {
         return Err("unsupported or incomplete MSVC source dependency report".into());
     }
-    if report.data.includes.is_empty() {
+    if !allow_empty && report.data.includes.is_empty() {
         return Err("MSVC source dependency report did not contain any includes".into());
     }
     Ok(report.data.includes.into_iter().collect())

@@ -1586,6 +1586,15 @@ pub(super) fn prove_depfile_closure(
     {
         return Ok(None);
     }
+    if files.is_empty() {
+        let FileStaticAnalysis::Static { includes, .. } = analyses[0] else {
+            return Ok(None);
+        };
+        if !includes.is_empty() {
+            return Ok(None);
+        }
+        return Ok(Some((Vec::new(), Vec::new())));
+    }
 
     let selected_targets: BTreeSet<&PathBuf> = files.iter().map(|file| &file.target).collect();
     let local_targets: BTreeSet<&PathBuf> = local_files.iter().map(|file| &file.target).collect();
@@ -1816,6 +1825,15 @@ pub(super) fn prove_static_closure(
         || closure_has_tainted_uses(&analyses)
     {
         return Ok(None);
+    }
+    if files.is_empty() {
+        let FileStaticAnalysis::Static { includes, .. } = analyses[0] else {
+            return Ok(None);
+        };
+        if !includes.is_empty() {
+            return Ok(None);
+        }
+        return Ok(Some((Vec::new(), Vec::new())));
     }
 
     let selected_targets: BTreeSet<&PathBuf> = files.iter().map(|file| &file.target).collect();

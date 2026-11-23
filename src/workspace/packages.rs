@@ -19,6 +19,7 @@ pub struct Graph {
 
 pub struct NativeSource {
     pub path: PathBuf,
+    pub file_hash: String,
     pub input_hash: String,
     pub path_set_hash: String,
 }
@@ -330,29 +331,53 @@ impl Graph {
             if selected.is_empty() && package.manifest.common_sources.is_empty() {
                 continue;
             }
-            let payload = if let Some(payload) = &package.payload {
-                payload.clone()
-            } else {
-                content_payload(&package.directory, &package.manifest)?
-            };
-            let input_hash = identity::package_integrity(&payload);
-            // A newly added header can shadow a header in an old dependency file.
-            // Track package paths separately from the contents of unrelated units.
-            let path_set_hash = fingerprint::bytes(
-                &serde_json::to_vec(&payload.keys().collect::<Vec<_>>())
-                    .map_err(|e| e.to_string())?,
-            );
+            let (full_input_hash, path_set_hash, wasm_input_hash) =
+                if let Some(payload) = &package.payload {
+                    (
+                        Some(identity::package_integrity(payload)),
+                        fingerprint::bytes(
+                            &serde_json::to_vec(&payload.keys().collect::<Vec<_>>())
+                                .map_err(|e| e.to_string())?,
+                        ),
+                        None,
+                    )
+                } else {
+                    let mode = if platform.is_wasm() {
+                        PayloadMode::SkipZeoContent
+                    } else {
+                        PayloadMode::PathsOnly
+                    };
+                    let editable_payload =
+                        collect_payload_with_mode(&package.directory, &package.manifest, mode)?;
+                    // A newly added header can shadow a header in an old dependency file.
+                    // Track package paths separately from unrelated .zeo file contents.
+                    let path_set_hash = fingerprint::bytes(
+                        &serde_json::to_vec(&editable_payload.keys().collect::<Vec<_>>())
+                            .map_err(|e| e.to_string())?,
+                    );
+                    let wasm_input = platform
+                        .is_wasm()
+                        .then(|| identity::package_integrity(&editable_payload));
+                    (None, path_set_hash, wasm_input)
+                };
+            let source_root = package
+                .directory
+                .join(&package.manifest.package.source_root)
+                .canonicalize()
+                .map_err(|error| error.to_string())?;
             for source in package.manifest.target_c_sources(platform) {
-                let path = package
-                    .directory
-                    .join(source)
+                let raw_path = package.directory.join(source);
+                let meta = std::fs::symlink_metadata(&raw_path)
+                    .map_err(|error| format!("native source '{}': {error}", source.display()))?;
+                if meta.file_type().is_symlink() {
+                    return Err(format!(
+                        "native source '{}' escapes source-root or is not a file",
+                        source.display()
+                    ));
+                }
+                let path = raw_path
                     .canonicalize()
                     .map_err(|error| format!("native source '{}': {error}", source.display()))?;
-                let source_root = package
-                    .directory
-                    .join(&package.manifest.package.source_root)
-                    .canonicalize()
-                    .map_err(|error| error.to_string())?;
                 if !path.starts_with(&source_root) || !path.is_file() {
                     return Err(format!(
                         "native source '{}' escapes source-root or is not a file",
@@ -363,16 +388,26 @@ impl Graph {
                     .to_str()
                     .ok_or("native source path must be UTF-8")?
                     .replace('\\', "/");
-                let digest = fingerprint::file(&path)?;
-                if payload.get(&relative) != Some(&digest) {
+                let file_hash = fingerprint::file(&path)?;
+                if let Some(payload) = &package.payload
+                    && payload.get(&relative) != Some(&file_hash)
+                {
                     return Err(format!(
                         "native source '{}' differs from the package payload",
                         source.display()
                     ));
                 }
+                let input_hash = if let Some(hash) = &full_input_hash {
+                    hash.clone()
+                } else if let Some(hash) = &wasm_input_hash {
+                    hash.clone()
+                } else {
+                    file_hash.clone()
+                };
                 sources.push(NativeSource {
                     path: crate::project::lexical_key(&path).map_err(|error| error.to_string())?,
-                    input_hash: input_hash.clone(),
+                    file_hash,
+                    input_hash,
                     path_set_hash: path_set_hash.clone(),
                 });
             }
@@ -389,20 +424,22 @@ impl Graph {
             if cpp.sources.is_empty() {
                 continue;
             }
-            let payload = if let Some(payload) = &package.payload {
-                payload.clone()
-            } else {
-                content_payload(&package.directory, &package.manifest)?
-            };
             let source_root = package
                 .directory
                 .join(&package.manifest.package.source_root)
                 .canonicalize()
                 .map_err(|error| error.to_string())?;
             for source in &cpp.sources {
-                let path = package
-                    .directory
-                    .join(source)
+                let raw_path = package.directory.join(source);
+                let meta = std::fs::symlink_metadata(&raw_path)
+                    .map_err(|error| format!("C++ source '{}': {error}", source.display()))?;
+                if meta.file_type().is_symlink() {
+                    return Err(format!(
+                        "C++ source '{}' escapes source-root or is not a file",
+                        source.display()
+                    ));
+                }
+                let path = raw_path
                     .canonicalize()
                     .map_err(|error| format!("C++ source '{}': {error}", source.display()))?;
                 if !path.starts_with(&source_root) || !path.is_file() {
@@ -415,7 +452,9 @@ impl Graph {
                     .to_str()
                     .ok_or("C++ source path must be UTF-8")?
                     .replace('\\', "/");
-                if payload.get(&relative) != Some(&fingerprint::file(&path)?) {
+                if let Some(payload) = &package.payload
+                    && payload.get(&relative) != Some(&fingerprint::file(&path)?)
+                {
                     return Err(format!(
                         "C++ source '{}' differs from package payload",
                         source.display()
@@ -651,23 +690,41 @@ fn relative(base: &Path, target: &Path) -> Result<String, String> {
         .replace('\\', "/"))
 }
 
+#[derive(Clone, Copy)]
+enum PayloadMode {
+    Full,
+    SkipZeoContent,
+    PathsOnly,
+}
+
 // The supported package payload is its manifest, source-root tree, and WIT tree.
 // Relative names and byte digests make integrity independent of cache location.
 fn content_payload(
     directory: &Path,
     manifest: &Manifest,
 ) -> Result<BTreeMap<String, String>, String> {
+    collect_payload_with_mode(directory, manifest, PayloadMode::Full)
+}
+
+fn collect_payload_with_mode(
+    directory: &Path,
+    manifest: &Manifest,
+    mode: PayloadMode,
+) -> Result<BTreeMap<String, String>, String> {
     let mut files = BTreeMap::new();
-    collect_content(directory, &directory.join("package.toml"), &mut files)?;
+    collect_content(directory, &directory.join("package.toml"), mode, &mut files)?;
     collect_content(
         directory,
         &directory.join(&manifest.package.source_root),
+        mode,
         &mut files,
     )?;
     if directory.join("wit").exists() {
-        collect_content(directory, &directory.join("wit"), &mut files)?;
+        collect_content(directory, &directory.join("wit"), mode, &mut files)?;
     }
-    if files.get("package.toml") != Some(&manifest.fingerprint) {
+    if !matches!(mode, PayloadMode::PathsOnly)
+        && files.get("package.toml") != Some(&manifest.fingerprint)
+    {
         return Err("package manifest changed during resolution; retry".into());
     }
     Ok(files)
@@ -676,6 +733,7 @@ fn content_payload(
 fn collect_content(
     root: &Path,
     path: &Path,
+    mode: PayloadMode,
     files: &mut BTreeMap<String, String>,
 ) -> Result<(), String> {
     let metadata =
@@ -698,11 +756,22 @@ fn collect_content(
         .ok_or("package paths must be UTF-8")?
         .replace('\\', "/");
     if metadata.is_file() {
-        files.insert(name, fingerprint::file(path)?);
+        let value = match mode {
+            PayloadMode::Full => fingerprint::file(path)?,
+            PayloadMode::SkipZeoContent => {
+                if path.extension().is_some_and(|ext| ext == "zeo") {
+                    String::from("zeo-source")
+                } else {
+                    fingerprint::file(path)?
+                }
+            }
+            PayloadMode::PathsOnly => String::new(),
+        };
+        files.insert(name, value);
     } else if metadata.is_dir() {
         files.insert(name, String::from("directory"));
         for entry in std::fs::read_dir(path).map_err(|e| e.to_string())? {
-            collect_content(root, &entry.map_err(|e| e.to_string())?.path(), files)?;
+            collect_content(root, &entry.map_err(|e| e.to_string())?.path(), mode, files)?;
         }
     } else {
         return Err("unsupported package payload file kind".into());

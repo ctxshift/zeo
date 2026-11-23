@@ -24,6 +24,7 @@ where
             executable,
             import_library,
             captured_link_closure,
+            newly_linked,
         } = linked;
         (self.event)(Event::BeforeFinalValidation);
         // Newly captured compiler dependencies are replayed after native work
@@ -56,9 +57,11 @@ where
                 return Err("native link dependencies changed during the build; retry".into());
             }
         }
-        for (path, digest) in &prepared.foreign_inputs {
-            if fingerprint::file(path)? != *digest {
-                return Err("native link inputs changed during the build; retry".into());
+        if newly_linked {
+            for (path, digest, locked) in &prepared.foreign_inputs {
+                if !locked && !path.starts_with(self.root) && fingerprint::file(path)? != *digest {
+                    return Err("native link inputs changed during the build; retry".into());
+                }
             }
         }
         (self.event)(Event::BeforeCachePublication);

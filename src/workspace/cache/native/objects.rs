@@ -12,7 +12,7 @@ pub(super) struct PreparedObjects<'a> {
     pub(super) pending_closures: Vec<(PathBuf, Vec<u8>)>,
     pub(super) pending_digests: HashMap<PathBuf, String>,
     pub(super) captured_compile_closures: Vec<crate::toolchain::DependencyClosure>,
-    pub(super) foreign_inputs: Vec<(&'a PathBuf, String)>,
+    pub(super) foreign_inputs: Vec<(&'a PathBuf, String, bool)>,
 }
 
 impl<R, O, F> NativeArtifacts<'_, R, O, F>

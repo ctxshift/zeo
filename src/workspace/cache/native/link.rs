@@ -1,6 +1,5 @@
 use super::objects::{PreparedObjects, load_closure, verified};
 use super::{BuildParams, Event, NativeArtifacts};
-use crate::fingerprint;
 use crate::identity;
 use std::path::{Path, PathBuf};
 
@@ -8,6 +7,7 @@ pub(super) struct LinkedArtifacts {
     pub(super) executable: PathBuf,
     pub(super) import_library: PathBuf,
     pub(super) captured_link_closure: Option<crate::toolchain::DependencyClosure>,
+    pub(super) newly_linked: bool,
 }
 
 impl<R, O, F> NativeArtifacts<'_, R, O, F>
@@ -32,51 +32,29 @@ where
             kind,
             debug_location,
         } = params;
-        // Snapshot explicit native inputs before linking and hash their exact
-        // bytes. Source paths alone never authorize reuse of an old link.
-        for (index, input) in link_inputs.iter().enumerate() {
-            let extension = input
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if !matches!(extension.as_str(), "obj" | "o" | "lib" | "a") {
-                return Err(
-                    "--link-input requires an object (.obj/.o) or static/import library (.lib/.a)"
-                        .into(),
-                );
-            }
-            if kind == crate::config::ArtifactKind::StaticLibrary
-                && !matches!(extension.as_str(), "obj" | "o")
-            {
-                return Err("static-library builds accept object link inputs; link dependent libraries into the consuming image".into());
-            }
-            let (bytes, digest) = {
+        // Stream-validate explicit native inputs and hold read locks on Windows
+        // across linking instead of copying full archives into scratch each build.
+        let mut foreign_locks = Vec::with_capacity(link_inputs.len());
+        for input in link_inputs {
+            let validated = {
                 let _phase = crate::metrics::phase("link_input_digest");
-                let bytes =
-                    std::fs::read(input).map_err(|e| format!("{}: {e}", input.display()))?;
+                let validated = zeo_build::link_input::validate_and_hash(
+                    input,
+                    kind == crate::config::ArtifactKind::StaticLibrary,
+                )?;
                 crate::metrics::count("link_input_files", 1);
-                crate::metrics::count("link_input_bytes", bytes.len() as u64);
-                if matches!(extension.as_str(), "lib" | "a") && !bytes.starts_with(b"!<arch>\n") {
-                    return Err("native archives must be regular self-contained archives; thin archives and linker scripts are unsupported".into());
-                }
-                if matches!(extension.as_str(), "obj" | "o")
-                    && !(bytes.starts_with(b"\x7fELF")
-                        || bytes.starts_with(&[0x64, 0x86])
-                        || bytes.starts_with(&[0, 0, 0xff, 0xff]))
-                {
-                    return Err("native objects must be ELF or x64 COFF objects; linker scripts are unsupported".into());
-                }
-                let digest = fingerprint::bytes(&bytes);
-                (bytes, digest)
+                crate::metrics::count("link_input_bytes", validated.bytes);
+                validated
             };
-            let snapshot = scratch.join(format!("foreign-{index}.{extension}"));
-            std::fs::write(&snapshot, bytes).map_err(|e| e.to_string())?;
+            prepared.object_inputs.push((
+                format!("{}", validated.path.display()),
+                validated.digest.clone(),
+            ));
             prepared
-                .object_inputs
-                .push((format!("{}", input.display()), digest.clone()));
-            prepared.foreign_inputs.push((input, digest));
-            prepared.objects.push(snapshot);
+                .foreign_inputs
+                .push((input, validated.digest.clone(), validated.is_locked()));
+            prepared.objects.push(validated.path.clone());
+            foreign_locks.push(validated);
         }
         self.observe(
             "link",
@@ -154,15 +132,18 @@ where
         let debug = linked.with_extension("pdb");
         let import_library = linked.with_extension("lib");
         let mut captured_link_closure = None;
+        let mut newly_linked = false;
         let (executable, import_library) = if reusable_link
             && verified(&linked)
             && (!toolchain.separate_debug() || verified(&debug))
             && (!toolchain.import_library() || verified(&import_library))
         {
+            drop(foreign_locks);
             self.report("link: reused; object/toolchain inputs and executable integrity match");
             crate::metrics::count("reused_links", 1);
             (linked.clone(), import_library)
         } else {
+            newly_linked = true;
             if link_cache_supported && !archive && !reusable_link && verified(&linked) {
                 self.report("link: implicit library dependencies changed or cache record invalid");
             }
@@ -182,6 +163,7 @@ where
                 scratch.join(format!("program.{}", kind.extension()))
             };
             let captured = toolchain.link(&prepared.objects, &executable, &debug, context)?;
+            drop(foreign_locks);
             if let (Some(context), Some(closure)) = (context, captured)
                 && context.supports_link_cache(false)
                 && crate::toolchain::Toolchain::closure_identity(context, &closure)?.is_some()
@@ -244,6 +226,7 @@ where
             executable,
             import_library,
             captured_link_closure,
+            newly_linked,
         })
     }
 }

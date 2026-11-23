@@ -207,3 +207,76 @@ fn owns_native_reuse_validation_and_publication_outcomes() {
     );
     assert!(!error.is_empty());
 }
+
+#[test]
+fn does_not_copy_foreign_link_inputs_into_scratch() {
+    let root = std::env::temp_dir().join(format!(
+        "zeo foreign no copy {} {:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    std::fs::create_dir(&root).unwrap();
+    let _cleanup = crate::Scratch(root.clone());
+    let cache = Cache::open(&root.join("cache"), crate::cache::ExplainMode::Off).unwrap();
+    let profile = Profile::named("iteration").unwrap();
+    let ext_c = root.join("ext.c");
+    let ext_obj = root.join("ext.obj");
+    std::fs::write(&ext_c, "int ext_value(void) { return 42; }\n").unwrap();
+    Toolchain::new(&profile, false, false, ArtifactKind::Executable)
+        .unwrap()
+        .compile_native_many(&[(ext_c, ext_obj.clone())], None)
+        .unwrap();
+    let unit = c::Unit {
+        threads: false,
+        identity: "/main.zeo".into(),
+        specialization: false,
+        code: "int ext_value(void);\nint main(void) { return ext_value(); }\n".into(),
+        cached_digest: None,
+        floating: false,
+        net: false,
+        dl: false,
+    };
+    let units = [unit];
+    let output = root.join("program.exe");
+    let link_inputs = [ext_obj];
+    let mut saw_validation = false;
+    build_with_events(
+        &cache,
+        &units,
+        &output,
+        &profile,
+        ArtifactKind::Executable,
+        &link_inputs,
+        &mut |event| {
+            if event == Event::BeforeFinalValidation {
+                saw_validation = true;
+                for entry in std::fs::read_dir(&cache.root).unwrap() {
+                    let path = entry.unwrap().path();
+                    if path
+                        .file_name()
+                        .is_some_and(|name| name.to_string_lossy().starts_with("work-"))
+                    {
+                        let has_foreign = std::fs::read_dir(&path).unwrap().any(|child| {
+                            child
+                                .unwrap()
+                                .file_name()
+                                .to_string_lossy()
+                                .starts_with("foreign-")
+                        });
+                        assert!(
+                            !has_foreign,
+                            "unexpected foreign scratch copy in {}",
+                            path.display()
+                        );
+                    }
+                }
+            }
+        },
+    )
+    .unwrap();
+    assert!(saw_validation);
+    assert_eq!(
+        std::process::Command::new(&output).status().unwrap().code(),
+        Some(42)
+    );
+}
