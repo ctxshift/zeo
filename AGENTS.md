@@ -15,3 +15,13 @@ is not required. Unix uses the existing `CC` or `cc` environment. For repeated
 direct Zeo invocations without task startup overhead, follow the current-shell
 setup in [the CLI guide](docs/cli-and-packages.md#quick-compile-and-run). Keep environment setup and building
 the Rust compiler outside Zeo compilation measurements.
+
+# Finish and commit related work
+
+Finish each related change, run its relevant checks, and commit the verified
+code, tests, fixtures, and documentation together. This includes changes made
+by subagents and companion changes needed to reproduce a benchmark. Verify
+the documented dependency revisions from a fresh checkout. Before handoff,
+inspect Git status in every repository touched and account for any remaining
+edits. Preserve other contributors' work. If a dependency prevents completion,
+record the blocker and tell the user what remains.
