@@ -344,3 +344,47 @@ They are not a frontend regression: the load target is met, while C emission,
 native dependency validation, linking, publication, and remaining cache
 traversal still dominate the complete unchanged build. Three samples are direct
 observations, not a confidence interval.
+
+## Static MSVC include-closure proof
+
+To eliminate per-unit `cl.exe /P` preprocessor replay from incremental native
+builds without weakening soundness, MSVC compile closures now prove static
+include resolution (`zeo-msvc-context-v4`, `zeo-msvc-dependency-closure-v5`,
+see [ADR-0037](../adr/0037-static-include-closure-proof-for-native-reuse.md)).
+During `/Zs /sourceDependencies` discovery, Zeo scans the generated `.c` unit
+and all unique dependencies once per batch (`compile_many_static`), verifies an
+anchored prefix/suffix/ordered-substring token-paste taint fixed point across
+the closure, checks literal `_Pragma` / `__pragma` / `#line` constraints, and
+proves every reported dependency path is explained by active `#include` search
+precedence (`accounted_targets == selected_targets`). Any unit touching dynamic
+constructs (`__has_include`, macro-expanded `#include`, `#pragma include_alias`,
+`..` traversal, non-UTF-8 files, or tainted paste chains) falls back per unit to
+controlled `cl.exe /P` transcript capture. On reuse, `validate_batch` checks
+deduplicated file digests, `source_dir` identity, root search order, and local
+shadow absence witnesses without spawning `cl.exe /P`.
+
+All measurements below were collected in restarted compiler processes (`iteration`
+profile, runtime checks on, 3 samples per scenario) before (`bc0c611cba27`) and
+after (`3668f31d6296`) the change using the same frozen fixtures:
+
+| Workload | Scenario | Baseline median E2L (`toolchain_identity`) | Static proof median E2L (`toolchain_identity`) | Change |
+| --- | --- | ---: | ---: | ---: |
+| `build` (2 files) | `cold` | 0.7806 s (0.180 s) | 0.6485 s (0.106 s) | -16.9% |
+| `build` (2 files) | `unchanged` | 0.2309 s (0.147 s) | 0.1328 s (0.052 s) | -42.5% |
+| `build` (2 files) | `private` | 0.8242 s (0.270 s) | 0.5880 s (0.106 s) | -28.7% |
+| `parser` (257 files) | `cold` | 78.2391 s (3.323 s) | 72.4347 s (1.369 s) | -7.4% |
+| `parser` (257 files) | `unchanged` | 3.3021 s (3.000 s) | 0.4609 s (0.119 s) | -86.0% |
+| `parser` (257 files) | `private` | 4.2676 s (3.217 s) | 1.2231 s (0.171 s) | -71.3% |
+| `services` (201 files) | `cold` | 44.8097 s (7.824 s) | 33.9423 s (4.368 s) | -24.3% |
+| `services` (201 files) | `unchanged` | 7.4040 s (7.012 s) | 0.9218 s (0.410 s) | -87.6% |
+| `services` (201 files) | `private` | 8.8093 s (7.202 s) | 2.2109 s (0.482 s) | -74.9% |
+
+Across all three final runs (`build`: `5f314d3deb5d` vs `fafcbd009eb1`;
+`parser`: `303d45632569` vs `e22c63298bb1`; `services`: `a63dbd363c54` vs
+`17b6bb5d7a9e` in [benchmark history](../../benchmarks/history.md)),
+`dependency_validations`, `transcript_dependency_captures`, and
+`native_dependency_validation` dropped to zero (`0` `/P` replays), with
+`static_dependency_validations` equal to `2`, `257`, and `201` respectively —
+confirming that even the 148+ Windows SDK headers pulled in by `<windows.h>` and
+`<process.h>` in `services` validate statically without preprocessor replay.
+Three samples per scenario are direct observations, not a confidence interval.

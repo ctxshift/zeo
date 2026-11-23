@@ -415,7 +415,7 @@ fn replay_rechecks_header_source_and_component_snapshots() {
         let object = root.join("main.obj");
         std::fs::write(
             &source,
-            "#include \"value.h\"\nint value(void) { return VALUE; }\n",
+            "#define CAT(a, b) a##b\n#if CAT(__has_, include)(\"optional.h\")\n#endif\n#include \"value.h\"\nint value(void) { return VALUE; }\n",
         )
         .unwrap();
         std::fs::write(&header, "#define VALUE 42\n#define UNUSED 1\n").unwrap();
@@ -448,7 +448,7 @@ fn replay_rechecks_header_source_and_component_snapshots() {
                 "source" => {
                     std::fs::write(
                         &source,
-                        "#include \"value.h\"\nint value(void) { return VALUE; } /* changed */\n",
+                        "#define CAT(a, b) a##b\n#if CAT(__has_, include)(\"optional.h\")\n#endif\n#include \"value.h\"\nint value(void) { return VALUE; } /* changed */\n",
                     )
                     .unwrap();
                 }
@@ -526,4 +526,183 @@ fn captured_absolute_include_detects_junction_retarget() {
             .unwrap()
             .is_none()
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn static_closure_validates_without_preprocessor_replay_and_detects_mutations() {
+    for mutation in ["header", "source", "shadow"] {
+        let root = std::env::temp_dir().join(format!(
+            "zeo static closure {mutation} {} {:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let _cleanup = crate::Scratch(root.clone());
+        let nested = root.join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        let source = root.join("main.c");
+        let wrapper = nested.join("wrapper.h");
+        let header = root.join("value.h");
+        let object = root.join("main.obj");
+        std::fs::write(
+            &source,
+            "#include \"nested/wrapper.h\"\nint value(void) { return VALUE; }\n",
+        )
+        .unwrap();
+        std::fs::write(&wrapper, "#include \"value.h\"\n").unwrap();
+        std::fs::write(&header, "#define VALUE 42\n#define EXTRA 1\n").unwrap();
+
+        let toolchain = Toolchain::new(
+            &Profile::named("iteration").unwrap(),
+            false,
+            false,
+            ArtifactKind::Executable,
+        )
+        .unwrap();
+        let context = toolchain.context().unwrap().unwrap();
+        let closure = toolchain
+            .compile(&source, &object, Some(&context))
+            .unwrap()
+            .unwrap();
+        assert!(closure::is_static_compile_closure(&closure));
+        assert!(closure::preprocessor_witness_data(&closure).is_none());
+
+        let mut replayed = false;
+        let valid = toolchain
+            .validate_closure_with_hook(&context, &closure, || replayed = true)
+            .unwrap();
+        assert!(valid.is_some());
+        assert!(!replayed, "{mutation} should not invoke /P replay");
+
+        match mutation {
+            "header" => std::fs::write(&header, "#define VALUE 42\n#define EXTRA 2\n").unwrap(),
+            "source" => std::fs::write(
+                &source,
+                "#include \"nested/wrapper.h\"\nint value(void) { return VALUE; } /* edit */\n",
+            )
+            .unwrap(),
+            "shadow" => std::fs::write(nested.join("value.h"), "#define VALUE 99\n").unwrap(),
+            _ => unreachable!(),
+        }
+        assert!(
+            toolchain
+                .validate_closure(&context, &closure)
+                .unwrap()
+                .is_none(),
+            "{mutation} mutation must invalidate static closure"
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn static_proof_falls_back_to_transcript_on_dynamic_constructs() {
+    let cases = [
+        (
+            "has_include",
+            "#if __has_include(\"value.h\")\n#include \"value.h\"\n#else\n#define VALUE 0\n#endif\nint value(void) { return VALUE; }\n",
+        ),
+        (
+            "macro_include",
+            "#define TARGET \"value.h\"\n#include TARGET\nint value(void) { return VALUE; }\n",
+        ),
+        (
+            "include_alias",
+            "#pragma include_alias(\"alias.h\", \"value.h\")\n#include \"alias.h\"\nint value(void) { return VALUE; }\n",
+        ),
+        (
+            "parent_include",
+            "#include \"../shared/value.h\"\nint value(void) { return VALUE; }\n",
+        ),
+    ];
+    for (name, body) in cases {
+        let root = std::env::temp_dir().join(format!(
+            "zeo fallback {name} {} {:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let _cleanup = crate::Scratch(root.clone());
+        let unit_dir = root.join("unit");
+        let shared = root.join("shared");
+        std::fs::create_dir(&unit_dir).unwrap();
+        std::fs::create_dir(&shared).unwrap();
+        std::fs::write(unit_dir.join("value.h"), "#define VALUE 7\n").unwrap();
+        std::fs::write(shared.join("value.h"), "#define VALUE 7\n").unwrap();
+        let source = unit_dir.join("main.c");
+        let object = unit_dir.join("main.obj");
+        std::fs::write(&source, body).unwrap();
+
+        let toolchain = Toolchain::new(
+            &Profile::named("iteration").unwrap(),
+            false,
+            false,
+            ArtifactKind::Executable,
+        )
+        .unwrap();
+        let context = toolchain.context().unwrap().unwrap();
+        let closure = toolchain
+            .compile(&source, &object, Some(&context))
+            .unwrap()
+            .unwrap();
+        assert!(
+            !closure::is_static_compile_closure(&closure),
+            "{name} must fall back to transcript proof"
+        );
+        assert!(closure::preprocessor_witness_data(&closure).is_some());
+        assert!(
+            toolchain
+                .validate_closure(&context, &closure)
+                .unwrap()
+                .is_some()
+        );
+        std::fs::write(&source, format!("{body}/* modified */\n")).unwrap();
+        assert!(
+            toolchain
+                .validate_closure(&context, &closure)
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn static_closure_proves_windows_sdk_headers_without_replay() {
+    let root = std::env::temp_dir().join(format!(
+        "zeo static windows sdk {} {:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    std::fs::create_dir(&root).unwrap();
+    let _cleanup = crate::Scratch(root.clone());
+    let source = root.join("main.c");
+    let object = root.join("main.obj");
+    std::fs::write(
+        &source,
+        "#include <windows.h>\n#include <process.h>\nint value(void) { return 42; }\n",
+    )
+    .unwrap();
+    let toolchain = Toolchain::new(
+        &Profile::named("iteration").unwrap(),
+        false,
+        false,
+        ArtifactKind::Executable,
+    )
+    .unwrap();
+    let context = toolchain.context().unwrap().unwrap();
+    let closure = toolchain
+        .compile(&source, &object, Some(&context))
+        .unwrap()
+        .unwrap();
+    assert!(closure::is_static_compile_closure(&closure));
+    assert!(closure::preprocessor_witness_data(&closure).is_none());
+
+    let mut replayed = false;
+    let valid = toolchain
+        .validate_closure_with_hook(&context, &closure, || replayed = true)
+        .unwrap();
+    assert!(valid.is_some());
+    assert!(!replayed);
 }

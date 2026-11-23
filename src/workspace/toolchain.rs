@@ -181,15 +181,26 @@ impl Toolchain {
         let _phase = crate::metrics::phase("toolchain_identity");
         let dependency_refs = dependencies.iter().collect::<Vec<_>>();
         let mut identities = closure::validate_batch(context, &dependency_refs)?;
+        let mut static_validations = 0u64;
         let pending = dependencies
             .iter()
             .enumerate()
             .filter(|(index, dependency)| {
-                identities[*index].is_some()
-                    && closure::preprocessor_witness_data(dependency).is_some()
+                if identities[*index].is_some() {
+                    if closure::preprocessor_witness_data(dependency).is_some() {
+                        return true;
+                    }
+                    if closure::is_static_compile_closure(dependency) {
+                        static_validations += 1;
+                    }
+                }
+                false
             })
             .map(|(index, _)| index)
             .collect::<Vec<_>>();
+        if static_validations > 0 {
+            crate::metrics::count("static_dependency_validations", static_validations);
+        }
         if pending.is_empty() {
             return Ok(identities);
         }
@@ -297,31 +308,41 @@ impl Toolchain {
                     .parent()
                     .ok_or("C source requires a parent directory")?,
             );
-            let result = self
+            let discovered = self
                 .run(response::prepare(
                     command,
                     &object.with_extension("discovery.rsp"),
                     self.msvc,
                 )?)
-                .and_then(|()| {
-                    let mut command = self.compile_command(object);
-                    let mut output = std::ffi::OsString::from("/Fi");
-                    output.push(&preprocessed);
-                    command.arg("/P").arg(output).arg(source);
-                    command.current_dir(
-                        source
-                            .parent()
-                            .ok_or("C source requires a parent directory")?,
-                    );
-                    self.run(response::prepare(
-                        command,
-                        &object.with_extension("preprocess.rsp"),
-                        self.msvc,
-                    )?)
-                });
-            result
-                .ok()
-                .and_then(|()| closure::compile(context, &discovery, &preprocessed, source).ok())
+                .is_ok();
+            if discovered {
+                match closure::compile_static(context, &discovery, source) {
+                    Ok(Some(closure)) => Some(closure),
+                    Ok(None) => {
+                        let mut command = self.compile_command(object);
+                        let mut output = std::ffi::OsString::from("/Fi");
+                        output.push(&preprocessed);
+                        command.arg("/P").arg(output).arg(source);
+                        command.current_dir(
+                            source
+                                .parent()
+                                .ok_or("C source requires a parent directory")?,
+                        );
+                        self.run(response::prepare(
+                            command,
+                            &object.with_extension("preprocess.rsp"),
+                            self.msvc,
+                        )?)
+                        .ok()
+                        .and_then(|()| {
+                            closure::compile(context, &discovery, &preprocessed, source).ok()
+                        })
+                    }
+                    Err(_) => None,
+                }
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -431,14 +452,24 @@ impl Toolchain {
                 &directory.join("discover.rsp"),
                 true,
             )?);
-            let mut preprocessed = Vec::with_capacity(inputs.len());
-            if result.is_ok() && !inputs.is_empty() {
+            let mut static_batch = if result.is_ok() && !inputs.is_empty() {
+                closure::compile_many_static(context, &discovery_directory, inputs).ok()
+            } else {
+                None
+            };
+            let mut batch_failed = false;
+            if let Some(batch) = &mut static_batch
+                && !batch.fallback_inputs.is_empty()
+            {
+                let fallback = &batch.fallback_inputs;
                 let worker_count = std::thread::available_parallelism()
                     .map_or(1, std::num::NonZeroUsize::get)
                     .min(8)
-                    .min(inputs.len());
+                    .min(fallback.len());
+                let mut preprocessed = Vec::with_capacity(fallback.len());
                 if worker_count <= 1 {
-                    for (source, object) in inputs {
+                    for fallback_item in fallback {
+                        let (source, object) = &inputs[fallback_item.index];
                         let output = object.with_extension("discovery.i");
                         let mut command = self.compile_command(object);
                         let mut argument = std::ffi::OsString::from("/Fi");
@@ -450,7 +481,7 @@ impl Toolchain {
                             &object.with_extension("preprocess.rsp"),
                             true,
                         )?);
-                        preprocessed.push(output);
+                        preprocessed.push((fallback_item.index, output));
                         if result.is_err() {
                             break;
                         }
@@ -467,12 +498,13 @@ impl Toolchain {
                                         if failed.load(std::sync::atomic::Ordering::Relaxed) {
                                             break;
                                         }
-                                        let index =
+                                        let slot =
                                             next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                                        if index >= inputs.len() {
+                                        if slot >= fallback.len() {
                                             break;
                                         }
-                                        let (source, object) = &inputs[index];
+                                        let input_index = fallback[slot].index;
+                                        let (source, object) = &inputs[input_index];
                                         let output = object.with_extension("discovery.i");
                                         let mut command = self.compile_command(object);
                                         let mut argument = std::ffi::OsString::from("/Fi");
@@ -485,13 +517,18 @@ impl Toolchain {
                                             true,
                                         )?;
                                         match self.run(prepared) {
-                                            Ok(()) => local.push((index, output, None)),
+                                            Ok(()) => local.push((slot, input_index, output, None)),
                                             Err(error) => {
                                                 failed.store(
                                                     true,
                                                     std::sync::atomic::Ordering::Relaxed,
                                                 );
-                                                local.push((index, output, Some(error)));
+                                                local.push((
+                                                    slot,
+                                                    input_index,
+                                                    output,
+                                                    Some(error),
+                                                ));
                                                 break;
                                             }
                                         }
@@ -509,19 +546,42 @@ impl Toolchain {
                         }
                         Ok::<_, String>(collected)
                     })?;
-                    outputs.sort_by_key(|(index, _, _)| *index);
-                    for (_, output, error) in outputs {
-                        preprocessed.push(output);
+                    outputs.sort_by_key(|(slot, _, _, _)| *slot);
+                    for (_, input_index, output, error) in outputs {
+                        preprocessed.push((input_index, output));
                         if let Some(error) = error {
                             result = Err(error);
                             break;
                         }
                     }
                 }
+                if result.is_ok() {
+                    for (fallback_item, (_, pre_path)) in batch
+                        .fallback_inputs
+                        .drain(..)
+                        .zip(preprocessed.into_iter())
+                    {
+                        let input_index = fallback_item.index;
+                        if let Ok(closure) =
+                            closure::make_preprocessor_closure(context, fallback_item, &pre_path)
+                        {
+                            batch.closures[input_index] = Some(closure);
+                        } else {
+                            batch_failed = true;
+                            break;
+                        }
+                    }
+                }
             }
-            result.ok().and_then(|()| {
-                closure::compile_many(context, &discovery_directory, &preprocessed, inputs).ok()
-            })
+            if batch_failed {
+                static_batch = None;
+            }
+            if result.is_ok() {
+                static_batch
+                    .and_then(|batch| batch.closures.into_iter().collect::<Option<Vec<_>>>())
+            } else {
+                None
+            }
         } else {
             None
         };

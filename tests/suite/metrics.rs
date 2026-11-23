@@ -158,9 +158,17 @@ fn assert_verified_object_hit(warm: &serde_json::Value) {
         "object_observation_loads",
         "link_input_files",
         "link_input_bytes",
+        "dependency_validations",
     ] {
         assert!(warm["counts"].get(skipped).is_none(), "{skipped}: {warm}");
     }
+    assert!(
+        warm["phases_seconds"]
+            .get("native_dependency_validation")
+            .is_none(),
+        "unexpected native_dependency_validation: {warm}"
+    );
+    assert_eq!(warm["counts"]["static_dependency_validations"], 1);
     assert_eq!(warm["counts"]["observation_loads"], 2);
     assert_eq!(warm["counts"]["reused_objects"], 1);
     assert_eq!(warm["counts"]["reused_object_digests"], 1);
@@ -211,4 +219,75 @@ fn reports_warm_cache_traversal_without_changing_the_image() {
 fn reports_unvalidated_toolchain_fallback() {
     let (warm, _, _) = warm_cache_metrics("unvalidated", true);
     assert_unvalidated_toolchain_fallback(&warm);
+}
+
+#[test]
+fn reports_static_dependency_validation_without_preprocessor_replay() {
+    let workspace = Workspace::new("zeo-static-validation-metrics");
+    workspace.write_file(
+        "math/answer.zeo",
+        "pub fn answer(value: i32) -> i32 { return value + 2; }\n",
+    );
+    let main = workspace.write_file(
+        "main.zeo",
+        "use math;\nfn main() -> i32 { return math.answer(40); }\n",
+    );
+    let cache = workspace.join("cache");
+    let extension = if cfg!(windows) { ".exe" } else { "" };
+    let image = workspace.join(format!("app{extension}"));
+
+    let run_build = || {
+        let output = common::zeo_bin()
+            .arg("build")
+            .arg(&main)
+            .arg("-o")
+            .arg(&image)
+            .arg("--cache-dir")
+            .arg(&cache)
+            .arg("--profile")
+            .arg("iteration")
+            .arg("--timings")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&output.stderr).unwrap()
+    };
+
+    let cold = run_build();
+    let warm = run_build();
+    workspace.write_file(
+        "math/answer.zeo",
+        "pub fn answer(value: i32) -> i32 { return value + 1 + 1; }\n",
+    );
+    let private_edit = run_build();
+
+    if warm["counts"]["reused_objects"].as_u64() == Some(2) {
+        for report in [&cold, &warm, &private_edit] {
+            assert!(
+                report["counts"].get("dependency_validations").is_none(),
+                "unexpected /P replay validation: {report}"
+            );
+            assert!(
+                report["phases_seconds"]
+                    .get("native_dependency_validation")
+                    .is_none(),
+                "unexpected native_dependency_validation phase: {report}"
+            );
+        }
+        assert_eq!(cold["counts"]["static_dependency_captures"], 2);
+        assert_eq!(cold["counts"]["static_dependency_validations"], 2);
+        assert_eq!(warm["counts"]["static_dependency_validations"], 2);
+        assert_eq!(warm["counts"]["reused_objects"], 2);
+        assert_eq!(private_edit["counts"]["reused_objects"], 1);
+        assert_eq!(private_edit["counts"]["compiled_objects"], 1);
+        assert_eq!(private_edit["counts"]["static_dependency_captures"], 1);
+        assert_eq!(private_edit["counts"]["static_dependency_validations"], 2);
+    } else if cfg!(windows) {
+        panic!("expected MSVC static validated object reuse on Windows: {warm}");
+    }
 }

@@ -171,9 +171,13 @@ families build normally with native reuse disabled; they still benefit from
 cached successful checks. These conservative toolchain scans are intentionally
 broader than actual header/library reads. Each scan reuses directory enumeration
 metadata and hashes file contents with up to eight workers, then combines results
-in stable path order. Both validation passes retain full content checks; timestamps
-are not used to skip hashing. See [toolchain validation measurements](../benchmarks/toolchain-validation.md)
-for measured latency and remaining corpus limitations. Persistent caches currently
+in stable path order. Both validation passes retain full content checks; timestamps are not used to
+skip hashing. Compile closures prove static C include resolution when possible
+and validate cached objects from content digests and search witnesses without
+replaying `cl.exe /P`, falling back to controlled `/P` transcripts when a unit
+uses dynamic preprocessor constructs. See
+[toolchain validation measurements](../benchmarks/toolchain-validation.md) for
+measured latency and remaining corpus limitations. Persistent caches currently
 have no automatic eviction policy.
 
 Programs with generic specializations use one native object per function.

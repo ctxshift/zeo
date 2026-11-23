@@ -1,5 +1,4 @@
 mod exec;
-#[cfg(test)]
 mod include_scan;
 #[cfg(test)]
 mod tests;
@@ -9,7 +8,8 @@ mod trace_tests;
 #[cfg(test)]
 pub(super) use exec::add_context_component_for_test;
 pub(super) use exec::{
-    compile, compile_many, link, preprocessor_witness_data, verify_compile, verify_compile_many,
+    compile, compile_many_static, compile_static, link, make_preprocessor_closure,
+    preprocessor_witness_data, verify_compile, verify_compile_many,
 };
 
 use super::Toolchain;
@@ -21,8 +21,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-const CONTEXT_SCHEMA: &str = "zeo-msvc-context-v3";
-const CLOSURE_SCHEMA: &str = "zeo-msvc-dependency-closure-v4";
+const CONTEXT_SCHEMA: &str = "zeo-msvc-context-v4";
+const CLOSURE_SCHEMA: &str = "zeo-msvc-dependency-closure-v5";
 const COMPILE: u8 = 1;
 const LINK: u8 = 2;
 const ARCHIVE: u8 = 4;
@@ -252,7 +252,16 @@ pub(crate) struct DependencyClosure {
     files: Vec<FileDependency>,
     searches: Vec<SearchResolution>,
     absent: Vec<PathBuf>,
-    preprocessor: Option<PreprocessorWitness>,
+    compile_proof: Option<CompileProof>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+enum CompileProof {
+    Static {
+        source: FileDependency,
+        source_dir: PathIdentity,
+    },
+    Preprocessor(PreprocessorWitness),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -353,7 +362,7 @@ pub(super) fn context(toolchain: &Toolchain, bin: &Path) -> Result<ToolchainCont
         "controlled current directory = generated C directory",
         "/Zs discovery",
         "/sourceDependencies discovery and production",
-        "/P preprocessor transcript discovery and validation",
+        "static C include closure proof with /P preprocessor transcript fallback",
     ];
     if toolchain.profile.name == "iteration" && toolchain.aggressive_inlining {
         compile_flags.push("/Ob3");
@@ -449,15 +458,22 @@ fn has_valid_shape(context: &ToolchainContext, dependency: &DependencyClosure) -
             recipe if recipe == context.compile_recipe || recipe == context.link_recipe
         )
         && is_sorted_unique(dependency.files.iter().map(|file| &file.path))
-        && (dependency.recipe == context.compile_recipe) == dependency.preprocessor.is_some()
+        && (dependency.recipe == context.compile_recipe) == dependency.compile_proof.is_some()
+        && match &dependency.compile_proof {
+            Some(CompileProof::Static { source, source_dir }) => {
+                source.path.parent() == Some(source_dir.path.as_path())
+            }
+            Some(CompileProof::Preprocessor(_)) | None => true,
+        }
 }
 
 fn finish_validate(
     context: &ToolchainContext,
     dependency: &DependencyClosure,
+    check_absent: &mut impl FnMut(&[PathBuf]) -> Result<bool, String>,
     resolve_search: &mut impl FnMut(bool, &Path) -> Result<Option<PathIdentity>, String>,
 ) -> Result<Option<String>, String> {
-    if !validate_absent(&dependency.absent)? {
+    if !check_absent(&dependency.absent)? {
         return Ok(None);
     }
     let is_compile = dependency.recipe == context.compile_recipe;
@@ -489,21 +505,44 @@ pub(super) fn validate(
     if !has_valid_shape(context, dependency) {
         return Ok(None);
     }
-    let source_valid = match &dependency.preprocessor {
-        Some(witness) => validate_files(std::slice::from_ref(&witness.source)),
-        None => true,
-    };
+    let source_valid = dependency
+        .compile_proof
+        .as_ref()
+        .is_none_or(|proof| validate_files(std::slice::from_ref(proof_source(proof))));
     if !source_valid || !validate_files(&dependency.files) {
         return Ok(None);
     }
-    finish_validate(context, dependency, &mut |is_compile, relative| {
-        let roots = if is_compile {
-            &context.include_roots
-        } else {
-            &context.library_roots
-        };
-        resolve(roots, relative)
-    })
+    if let Some(CompileProof::Static { source_dir, .. }) = &dependency.compile_proof
+        && exec::identity(&source_dir.path).as_ref() != Ok(source_dir)
+    {
+        return Ok(None);
+    }
+    finish_validate(
+        context,
+        dependency,
+        &mut validate_absent,
+        &mut |is_compile, relative| {
+            let roots = if is_compile {
+                &context.include_roots
+            } else {
+                &context.library_roots
+            };
+            resolve(roots, relative)
+        },
+    )
+}
+
+fn proof_source(proof: &CompileProof) -> &FileDependency {
+    match proof {
+        CompileProof::Static { source, .. }
+        | CompileProof::Preprocessor(PreprocessorWitness { source, .. }) => source,
+    }
+}
+
+pub(in crate::workspace::toolchain) fn is_static_compile_closure(
+    dependency: &DependencyClosure,
+) -> bool {
+    matches!(dependency.compile_proof, Some(CompileProof::Static { .. }))
 }
 
 pub(super) fn validate_batch(
@@ -518,8 +557,8 @@ pub(super) fn validate_batch(
         if !has_valid_shape(context, dependency) {
             continue;
         }
-        if let Some(witness) = &dependency.preprocessor {
-            unique_paths.insert(witness.source.path.clone());
+        if let Some(proof) = &dependency.compile_proof {
+            unique_paths.insert(proof_source(proof).path.clone());
         }
         for file in &dependency.files {
             unique_paths.insert(file.path.clone());
@@ -541,29 +580,51 @@ pub(super) fn validate_batch(
     };
     let mut search_cache: std::collections::BTreeMap<(bool, PathBuf), Option<PathIdentity>> =
         std::collections::BTreeMap::new();
+    let mut dir_cache: std::collections::BTreeMap<PathBuf, Option<PathIdentity>> =
+        std::collections::BTreeMap::new();
+    let mut absent_cache: std::collections::BTreeMap<PathBuf, bool> =
+        std::collections::BTreeMap::new();
 
     for (index, dependency) in candidates {
-        let source_valid = match &dependency.preprocessor {
-            Some(witness) => matches_snapshot(&witness.source),
-            None => true,
-        };
+        let source_valid = dependency
+            .compile_proof
+            .as_ref()
+            .is_none_or(|proof| matches_snapshot(proof_source(proof)));
         if !source_valid || !dependency.files.iter().all(matches_snapshot) {
             continue;
         }
-        results[index] = finish_validate(context, dependency, &mut |is_compile, relative| {
-            let key = (is_compile, relative.to_path_buf());
-            if let Some(cached) = search_cache.get(&key) {
-                return Ok(cached.clone());
-            }
-            let roots = if is_compile {
-                &context.include_roots
+        if let Some(CompileProof::Static { source_dir, .. }) = &dependency.compile_proof {
+            let dir_ok = if let Some(cached) = dir_cache.get(&source_dir.path) {
+                cached.as_ref() == Some(source_dir)
             } else {
-                &context.library_roots
+                let current = exec::identity(&source_dir.path).ok();
+                let ok = current.as_ref() == Some(source_dir);
+                dir_cache.insert(source_dir.path.clone(), current);
+                ok
             };
-            let resolved = resolve(roots, relative)?;
-            search_cache.insert(key, resolved.clone());
-            Ok(resolved)
-        })?;
+            if !dir_ok {
+                continue;
+            }
+        }
+        results[index] = finish_validate(
+            context,
+            dependency,
+            &mut |paths| exec::validate_absent_cached(paths, &mut absent_cache),
+            &mut |is_compile, relative| {
+                let key = (is_compile, relative.to_path_buf());
+                if let Some(cached) = search_cache.get(&key) {
+                    return Ok(cached.clone());
+                }
+                let roots = if is_compile {
+                    &context.include_roots
+                } else {
+                    &context.library_roots
+                };
+                let resolved = resolve(roots, relative)?;
+                search_cache.insert(key, resolved.clone());
+                Ok(resolved)
+            },
+        )?;
     }
 
     Ok(results)

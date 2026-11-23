@@ -5,8 +5,9 @@ use super::include_scan::{
     IncludeBinding, IncludeTrace, include_absence_witnesses, lexical_marker_key, literal_includes,
 };
 use super::{
-    CLOSURE_SCHEMA, CONTEXT_SCHEMA, DependencyClosure, PathIdentity, PreprocessorWitness,
-    SearchResolution, Toolchain, ToolchainContext, TreeWrite, recipe, resolve, tree, validate,
+    CLOSURE_SCHEMA, CONTEXT_SCHEMA, CompileProof, DependencyClosure, PathIdentity,
+    PreprocessorWitness, SearchResolution, Toolchain, ToolchainContext, TreeWrite, recipe, resolve,
+    tree, validate,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -101,17 +102,17 @@ pub(super) fn make_closure_with_trace(
         files,
         searches,
         absent,
-        preprocessor: if libraries_only {
+        compile_proof: if libraries_only {
             None
         } else {
-            Some(PreprocessorWitness {
+            Some(CompileProof::Preprocessor(PreprocessorWitness {
                 source: snapshot_files([source
                     .ok_or("compile closure requires source")?
                     .to_owned()])?
                 .pop()
                 .unwrap(),
                 digest: String::new(),
-            })
+            }))
         },
     })
 }
@@ -286,7 +287,7 @@ fn old_or_corrupt_closure_metadata_never_validates() {
         files: Vec::new(),
         searches: Vec::new(),
         absent: Vec::new(),
-        preprocessor: None,
+        compile_proof: None,
     };
     assert!(validate(&context, &closure).unwrap().is_none());
     closure.schema = CLOSURE_SCHEMA.into();
@@ -558,4 +559,127 @@ fn validate_context_for_test(context: &ToolchainContext) -> bool {
         return false;
     }
     validate_files(&context.components)
+}
+
+#[test]
+fn static_analysis_handles_line_safe_pastes_pragmas_utf8_and_inactive_includes() {
+    let root = tree("static_ok");
+    let header_path = root.write("café.h", "#define VAL 7\n");
+    let source = root.write(
+        "unit.c",
+        concat!(
+            "#line 12 \"C:\\\\src\\\\café.zeo\"\n",
+            "#include \"café.h\"\n",
+            "#if 0\n#include \"missing.h\"\n#endif\n",
+            "#define ZEO_FLOAT(BITS) static int zeo_f##BITS##_bits(void) { return VAL; }\n",
+            "#define DECLARE_HANDLE(name) struct name##__; typedef struct name##__ *name\n",
+            "_Pragma(\"pack(push, 8)\")\n",
+            "__pragma(warning(push))\n",
+            "ZEO_FLOAT(32)\n",
+            "DECLARE_HANDLE(MY_HANDLE);\n",
+        ),
+    );
+    let analysis = super::include_scan::analyze_file(&source).unwrap();
+    let super::include_scan::FileStaticAnalysis::Static { includes, .. } = analysis else {
+        panic!("expected static analysis");
+    };
+    assert_eq!(includes.len(), 2);
+    assert_eq!(includes[0].path, PathBuf::from("café.h"));
+
+    let source_dep = snapshot_files([source.clone()]).unwrap().pop().unwrap();
+    let header_dep = snapshot_files([header_path]).unwrap().pop().unwrap();
+    let mut scan_cache = std::collections::BTreeMap::new();
+    let mut search_cache = std::collections::BTreeMap::new();
+    let mut exists_cache = std::collections::BTreeMap::new();
+    let proven = super::include_scan::prove_static_closure(
+        &source_dep,
+        &[header_dep],
+        &[],
+        &mut scan_cache,
+        &mut search_cache,
+        &mut exists_cache,
+    )
+    .unwrap();
+    assert!(proven.is_some());
+}
+
+#[test]
+fn static_analysis_rejects_dynamic_or_incomplete_closures() {
+    let root = tree("static_dynamic");
+    let single_dynamic = [
+        ("has_inc.c", "#if __has_include(<stdio.h>)\n#endif\n"),
+        ("macro_inc.c", "#define H \"a.h\"\n#include H\n"),
+        ("alias.c", "#pragma include_alias(\"a.h\", \"b.h\")\n"),
+        ("pragma_macro.c", "#define P \"pack(pop)\"\n_Pragma(P)\n"),
+        (
+            "pragma_alias.c",
+            "_Pragma(\"include_alias(\\\"a.h\\\", \\\"b.h\\\")\")\n",
+        ),
+        ("parent.c", "#include \"../parent.h\"\n"),
+    ];
+    for (name, body) in single_dynamic {
+        let path = root.write(name, body);
+        let analysis = super::include_scan::analyze_file(&path).unwrap();
+        assert!(
+            matches!(analysis, super::include_scan::FileStaticAnalysis::Dynamic),
+            "{name} should classify as Dynamic"
+        );
+    }
+
+    let closure_rejected = [
+        (
+            "paste_if.c",
+            "#define CAT(a, b) a##b\n#if CAT(__has_, include)(\"a.h\")\n#endif\n",
+        ),
+        (
+            "paste_top.c",
+            "#define CAT(a, b) a##b\nCAT(_Prag, ma)(\"pack(pop)\")\n",
+        ),
+        (
+            "paste_second_order.c",
+            "#define CAT(a, b) a##b\n#define CALL_C(x) C##x(__has_, include)\n#if CALL_C(AT)(\"a.h\")\n#endif\n",
+        ),
+    ];
+    for (name, body) in closure_rejected {
+        let path = root.write(name, body);
+        let dep = snapshot_files([path]).unwrap().pop().unwrap();
+        let mut scan_cache = std::collections::BTreeMap::new();
+        let mut search_cache = std::collections::BTreeMap::new();
+        let mut exists_cache = std::collections::BTreeMap::new();
+        let proven = super::include_scan::prove_static_closure(
+            &dep,
+            &[],
+            &[],
+            &mut scan_cache,
+            &mut search_cache,
+            &mut exists_cache,
+        )
+        .unwrap();
+        assert!(proven.is_none(), "{name} should fail static closure proof");
+    }
+
+    let raw = root.0.join("non_utf8.c");
+    std::fs::write(&raw, [b'/', b'*', b' ', 0xff, b' ', b'*', b'/', b'\n']).unwrap();
+    assert!(matches!(
+        super::include_scan::analyze_file(&raw).unwrap(),
+        super::include_scan::FileStaticAnalysis::Dynamic
+    ));
+
+    let unexplained = root.write("extra.h", "#define X 1\n");
+    let main_c = root.write("unexplained.c", "int f(void) { return 0; }\n");
+    let source_dep = snapshot_files([main_c]).unwrap().pop().unwrap();
+    let header_dep = snapshot_files([unexplained]).unwrap().pop().unwrap();
+    let mut scan_cache = std::collections::BTreeMap::new();
+    let mut search_cache = std::collections::BTreeMap::new();
+    let mut exists_cache = std::collections::BTreeMap::new();
+    let proven = super::include_scan::prove_static_closure(
+        &source_dep,
+        &[header_dep],
+        &[],
+        &mut scan_cache,
+        &mut search_cache,
+        &mut exists_cache,
+    )
+    .unwrap();
+    assert!(proven.is_none());
 }

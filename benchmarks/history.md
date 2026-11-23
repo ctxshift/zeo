@@ -7,11 +7,31 @@ Deltas compare successful medians with the previous comparable run. These sample
 
 ## build / iteration / cold
 
+Metric: `edit_to_launch_seconds`. Comparable series: `d9905f2351e1`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-23T06:41:21Z | [zeo-388-before-build](reports/5f314d3deb5d67b0ba2622a7ae31f6671d89569ef49206ec60bc7a022dae76ce.json) | unknown | 3 / 3 | 0.7806 | 0.7721–1.2544 | — |
+| 2026-11-23T07:26:35Z | [zeo-388-after-build](reports/1e2b7a839f303a99b8eeb3c6a3232601b2696c9e9224e16b798150b15d79e69b.json) | unknown | 3 / 3 | 0.6650 | 0.6507–0.9440 | -14.8% |
+| 2026-11-23T07:52:30Z | [zeo-388-after2-build](reports/fafcbd009eb1942ed5e34075d4f9cd8fd9b00b3686688c35f7d234ac99487802.json) | unknown | 3 / 3 | 0.6485 | 0.6466–0.9467 | -2.5% |
+
+## build / iteration / cold
+
 Metric: `edit_to_launch_seconds`. Comparable series: `eb20a8b17b89`.
 
 | Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | 2026-09-17T01:38:42Z | bench-windows-investigation-20260916 (`bef5a8d60338`) | unknown | 3 / 3 | 1.1044 | 1.0808–6.4913 | — |
+
+## build / iteration / private
+
+Metric: `edit_to_launch_seconds`. Comparable series: `349d4d097ce7`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-23T06:41:21Z | [zeo-388-before-build](reports/5f314d3deb5d67b0ba2622a7ae31f6671d89569ef49206ec60bc7a022dae76ce.json) | unknown | 3 / 3 | 0.8242 | 0.7879–2.2200 | — |
+| 2026-11-23T07:26:35Z | [zeo-388-after-build](reports/1e2b7a839f303a99b8eeb3c6a3232601b2696c9e9224e16b798150b15d79e69b.json) | unknown | 3 / 3 | 0.5918 | 0.5854–0.6024 | -28.2% |
+| 2026-11-23T07:52:30Z | [zeo-388-after2-build](reports/fafcbd009eb1942ed5e34075d4f9cd8fd9b00b3686688c35f7d234ac99487802.json) | unknown | 3 / 3 | 0.5880 | 0.5857–0.5887 | -0.6% |
 
 ## build / iteration / private
 
@@ -79,6 +99,16 @@ Metric: `edit_to_launch_seconds`. Comparable series: `63c75f8b785a`.
 | 2026-09-17T17:03:08Z | zeo94-seventh-final-green (`a2c1d41d7d86`) | unknown | 3 / 3 | 0.4600 | 0.4385–0.4673 | -41.4% |
 | 2026-09-17T17:50:01Z | zeo94-transcript-final (`35a2e2a62d4a`) | unknown | 3 / 3 | 0.4373 | 0.4201–0.4581 | -4.9% |
 | 2026-09-17T18:02:22Z | zeo94-ninth-final (`e76216fc5902`) | unknown | 3 / 3 | 0.5247 | 0.5127–0.5319 | +20.0% |
+
+## build / iteration / unchanged
+
+Metric: `edit_to_launch_seconds`. Comparable series: `73cd2bc8bf25`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-23T06:41:21Z | [zeo-388-before-build](reports/5f314d3deb5d67b0ba2622a7ae31f6671d89569ef49206ec60bc7a022dae76ce.json) | unknown | 3 / 3 | 0.2309 | 0.2291–0.2430 | — |
+| 2026-11-23T07:26:35Z | [zeo-388-after-build](reports/1e2b7a839f303a99b8eeb3c6a3232601b2696c9e9224e16b798150b15d79e69b.json) | unknown | 3 / 3 | 0.1329 | 0.1323–0.1334 | -42.5% |
+| 2026-11-23T07:52:30Z | [zeo-388-after2-build](reports/fafcbd009eb1942ed5e34075d4f9cd8fd9b00b3686688c35f7d234ac99487802.json) | unknown | 3 / 3 | 0.1328 | 0.1327–0.1331 | -0.1% |
 
 ## build fixture (2 files) / debug / cold
 
@@ -702,6 +732,16 @@ Metric: `compiler_seconds`. Comparable series: `ac470bf2417e`.
 
 ## parser / iteration / cold
 
+Metric: `edit_to_launch_seconds`. Comparable series: `a5410ebd7ecc`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-23T06:41:40Z | [zeo-388-before-parser](reports/303d45632569c14647c26cc02f5a45f52e2d9bb6acd797b02f0c3353a46c984e.json) | unknown | 3 / 3 | 78.2391 | 78.0725–78.9851 | — |
+| 2026-11-23T07:26:49Z | [zeo-388-after-parser](reports/e1adc9f1782e93f1623c30c012cf9719f54dca51109da89970db2f17cbed0e8e.json) | unknown | 3 / 3 | 72.5218 | 72.0864–72.8689 | -7.3% |
+| 2026-11-23T07:52:44Z | [zeo-388-after2-parser](reports/e22c63298bb15204b89314515ed1ac509ab0058ca173a97b30ea0d3ccf681b19.json) | unknown | 3 / 3 | 72.4347 | 72.3269–72.9077 | -0.1% |
+
+## parser / iteration / cold
+
 Metric: `compiler_seconds`. Comparable series: `b94ce11bb7a3`.
 
 | Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
@@ -710,6 +750,16 @@ Metric: `compiler_seconds`. Comparable series: `b94ce11bb7a3`.
 | 2026-09-16T13:54:52Z | Response files and independent reflection budgets (partial run) (`0bf0e29f45d7`) | 9b4b6ae | 1 / 1 | 45.7395 | 45.7395–45.7395 | — |
 | 2026-09-16T14:11:39Z | MSVC native compilation batches (partial run) (`f357769a62a3`) | 61d2761 | 1 / 1 | 19.0400 | 19.0400–19.0400 | -58.4% |
 | 2026-09-16T14:18:05Z | Atomic buffered cache publication (`9186c0747f3c`) | 7ee802c | 1 / 1 | 9.2014 | 9.2014–9.2014 | -51.7% |
+
+## parser / iteration / private
+
+Metric: `edit_to_launch_seconds`. Comparable series: `214755b20675`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-23T06:41:40Z | [zeo-388-before-parser](reports/303d45632569c14647c26cc02f5a45f52e2d9bb6acd797b02f0c3353a46c984e.json) | unknown | 3 / 3 | 4.2676 | 4.2671–4.8726 | — |
+| 2026-11-23T07:26:49Z | [zeo-388-after-parser](reports/e1adc9f1782e93f1623c30c012cf9719f54dca51109da89970db2f17cbed0e8e.json) | unknown | 3 / 3 | 1.2145 | 1.2064–1.2217 | -71.5% |
+| 2026-11-23T07:52:44Z | [zeo-388-after2-parser](reports/e22c63298bb15204b89314515ed1ac509ab0058ca173a97b30ea0d3ccf681b19.json) | unknown | 3 / 3 | 1.2231 | 1.2121–1.2414 | +0.7% |
 
 ## parser / iteration / private
 
@@ -738,6 +788,16 @@ Metric: `runtime_seconds`. Comparable series: `72cf78456730`.
 | 2026-09-16T13:54:52Z | Response files and independent reflection budgets (partial run) (`0bf0e29f45d7`) | 9b4b6ae | 5 / 5 | 0.7101 | 0.6969–0.7620 | — |
 | 2026-09-16T14:11:39Z | MSVC native compilation batches (partial run) (`f357769a62a3`) | 61d2761 | 5 / 5 | 0.7759 | 0.7312–0.8152 | +9.3% |
 | 2026-09-16T14:18:05Z | Atomic buffered cache publication (`9186c0747f3c`) | 7ee802c | 5 / 5 | 0.7453 | 0.7132–0.8255 | -3.9% |
+
+## parser / iteration / unchanged
+
+Metric: `edit_to_launch_seconds`. Comparable series: `3263facb90af`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-23T06:41:40Z | [zeo-388-before-parser](reports/303d45632569c14647c26cc02f5a45f52e2d9bb6acd797b02f0c3353a46c984e.json) | unknown | 3 / 3 | 3.3021 | 3.3010–3.3058 | — |
+| 2026-11-23T07:26:49Z | [zeo-388-after-parser](reports/e1adc9f1782e93f1623c30c012cf9719f54dca51109da89970db2f17cbed0e8e.json) | unknown | 3 / 3 | 0.4549 | 0.4488–0.4567 | -86.2% |
+| 2026-11-23T07:52:44Z | [zeo-388-after2-parser](reports/e22c63298bb15204b89314515ed1ac509ab0058ca173a97b30ea0d3ccf681b19.json) | unknown | 3 / 3 | 0.4609 | 0.4523–0.4616 | +1.3% |
 
 ## parser / iteration / unchanged
 
@@ -788,6 +848,16 @@ Metric: `compiler_seconds`. Comparable series: `7264376ca0e8`.
 | 2026-09-16T04:11:00Z | acceptance-windows (`32331662a23a`) | unknown | 0 / 1 | unavailable | unavailable | — |
 | 2026-09-16T14:18:05Z | Atomic buffered cache publication (`9186c0747f3c`) | 7ee802c | 1 / 1 | 19.8205 | 19.8205–19.8205 | — |
 
+## services / iteration / cold
+
+Metric: `edit_to_launch_seconds`. Comparable series: `88b2ff565ff5`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-23T06:54:06Z | [zeo-388-before-services](reports/a63dbd363c54a65d8d57b213cc1b12f4f20a77e32361c2e4020c0105e07cb7e3.json) | unknown | 3 / 3 | 44.8097 | 44.1931–46.6605 | — |
+| 2026-11-23T07:37:59Z | [zeo-388-after-services](reports/f41922be22424613e162872a4b07e493ccb897171ef6ad9525a203526da8e48d.json) | unknown | 3 / 3 | 41.2871 | 41.0980–41.8135 | -7.9% |
+| 2026-11-23T08:03:59Z | [zeo-388-after2-services](reports/17b6bb5d7a9eeee7c734117ef607a04d893d88d479482f501f0e501a8bf894b5.json) | unknown | 3 / 3 | 33.9423 | 33.6967–34.0528 | -17.8% |
+
 ## services / iteration / frame
 
 Metric: `edit_to_launch_seconds`. Comparable series: `44add189a76d`.
@@ -830,6 +900,16 @@ Metric: `edit_to_launch_seconds`. Comparable series: `870a06ce7daa`.
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | 2026-09-16T14:18:05Z | Atomic buffered cache publication (`9186c0747f3c`) | 7ee802c | 3 / 3 | 3.1809 | 3.1289–3.3393 | — |
 
+## services / iteration / private
+
+Metric: `edit_to_launch_seconds`. Comparable series: `d65eb2b7d66b`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-23T06:54:06Z | [zeo-388-before-services](reports/a63dbd363c54a65d8d57b213cc1b12f4f20a77e32361c2e4020c0105e07cb7e3.json) | unknown | 3 / 3 | 8.8093 | 8.8008–9.4870 | — |
+| 2026-11-23T07:37:59Z | [zeo-388-after-services](reports/f41922be22424613e162872a4b07e493ccb897171ef6ad9525a203526da8e48d.json) | unknown | 3 / 3 | 7.4682 | 7.3748–7.7021 | -15.2% |
+| 2026-11-23T08:03:59Z | [zeo-388-after2-services](reports/17b6bb5d7a9eeee7c734117ef607a04d893d88d479482f501f0e501a8bf894b5.json) | unknown | 3 / 3 | 2.2109 | 2.2085–2.3370 | -70.4% |
+
 ## services / iteration / runtime variant 0
 
 Metric: `runtime_seconds`. Comparable series: `12186bfa9f61`.
@@ -845,6 +925,16 @@ Metric: `edit_to_launch_seconds`. Comparable series: `591d9ea0c3b7`.
 | Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | 2026-09-16T14:18:05Z | Atomic buffered cache publication (`9186c0747f3c`) | 7ee802c | 3 / 3 | 2.7423 | 2.6844–4.0694 | — |
+
+## services / iteration / unchanged
+
+Metric: `edit_to_launch_seconds`. Comparable series: `7486958c6625`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-23T06:54:06Z | [zeo-388-before-services](reports/a63dbd363c54a65d8d57b213cc1b12f4f20a77e32361c2e4020c0105e07cb7e3.json) | unknown | 3 / 3 | 7.4040 | 7.3727–7.4319 | — |
+| 2026-11-23T07:37:59Z | [zeo-388-after-services](reports/f41922be22424613e162872a4b07e493ccb897171ef6ad9525a203526da8e48d.json) | unknown | 3 / 3 | 6.1695 | 6.1006–8.7896 | -16.7% |
+| 2026-11-23T08:03:59Z | [zeo-388-after2-services](reports/17b6bb5d7a9eeee7c734117ef607a04d893d88d479482f501f0e501a8bf894b5.json) | unknown | 3 / 3 | 0.9218 | 0.9183–0.9336 | -85.1% |
 
 ## services / shipping / cold
 

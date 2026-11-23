@@ -1,11 +1,39 @@
 use super::{
-    CLOSURE_SCHEMA, DependencyClosure, FileDependency, PathIdentity, PreprocessorWitness,
-    SearchResolution, ToolchainContext, validate,
+    CLOSURE_SCHEMA, CompileProof, DependencyClosure, FileDependency, PathIdentity,
+    PreprocessorWitness, SearchResolution, ToolchainContext, validate, validate_batch,
 };
 use crate::toolchain::Toolchain;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+
+pub(in crate::workspace::toolchain) struct StaticFallback {
+    pub(in crate::workspace::toolchain) index: usize,
+    files: Vec<FileDependency>,
+    source: FileDependency,
+}
+
+pub(in crate::workspace::toolchain) struct StaticCompileBatch {
+    pub(in crate::workspace::toolchain) closures: Vec<Option<DependencyClosure>>,
+    pub(in crate::workspace::toolchain) fallback_inputs: Vec<StaticFallback>,
+}
+
+fn collect_snapshot_subset(
+    paths: &BTreeSet<PathBuf>,
+    snapshots: &BTreeMap<PathBuf, Option<FileDependency>>,
+) -> Result<Vec<FileDependency>, String> {
+    let mut files = Vec::with_capacity(paths.len());
+    for path in paths {
+        let entry = snapshots
+            .get(path)
+            .and_then(Clone::clone)
+            .ok_or_else(|| format!("unable to snapshot {}", path.display()))?;
+        files.push(entry);
+    }
+    files.sort_by(|left, right| left.path.cmp(&right.path));
+    files.dedup_by(|left, right| left.path == right.path);
+    Ok(files)
+}
 
 pub(in crate::workspace::toolchain) fn compile(
     context: &ToolchainContext,
@@ -15,7 +43,66 @@ pub(in crate::workspace::toolchain) fn compile(
 ) -> Result<DependencyClosure, String> {
     let bytes = std::fs::read(report).map_err(|e| format!("{}: {e}", report.display()))?;
     let paths = source_dependency_paths(&bytes, source)?;
-    make_compile_closure(&context.compile_recipe, paths, preprocessed, source)
+    let files = snapshot_files(paths)?;
+    let source_file = snapshot_single_file(source)?;
+    make_preprocessor_closure(
+        context,
+        StaticFallback {
+            index: 0,
+            files,
+            source: source_file,
+        },
+        preprocessed,
+    )
+}
+
+pub(in crate::workspace::toolchain) fn compile_static(
+    context: &ToolchainContext,
+    report: &Path,
+    source: &Path,
+) -> Result<Option<DependencyClosure>, String> {
+    let bytes = std::fs::read(report).map_err(|e| format!("{}: {e}", report.display()))?;
+    let paths = source_dependency_paths(&bytes, source)?;
+    let source_dir = identity(
+        source
+            .parent()
+            .ok_or("C source requires a parent directory")?,
+    )?;
+    let mut unique = paths.clone();
+    unique.insert(source.to_path_buf());
+    let unique_list = unique.into_iter().collect::<Vec<_>>();
+    let snapshots = snapshot_unique_paths(&unique_list);
+    let source_file = snapshots
+        .get(source)
+        .and_then(Clone::clone)
+        .ok_or_else(|| format!("unable to snapshot {}", source.display()))?;
+    let files = collect_snapshot_subset(&paths, &snapshots)?;
+    let mut scan_cache = BTreeMap::new();
+    let mut search_cache = BTreeMap::new();
+    let mut file_exists_cache = BTreeMap::new();
+    let Some((searches, absent)) = super::include_scan::prove_static_closure(
+        &source_file,
+        &files,
+        &context.include_roots,
+        &mut scan_cache,
+        &mut search_cache,
+        &mut file_exists_cache,
+    )?
+    else {
+        return Ok(None);
+    };
+    crate::metrics::count("static_dependency_captures", 1);
+    Ok(Some(DependencyClosure {
+        schema: CLOSURE_SCHEMA.into(),
+        recipe: context.compile_recipe.clone(),
+        files,
+        searches,
+        absent,
+        compile_proof: Some(CompileProof::Static {
+            source: source_file,
+            source_dir,
+        }),
+    }))
 }
 
 pub(in crate::workspace::toolchain) fn verify_compile(
@@ -28,15 +115,10 @@ pub(in crate::workspace::toolchain) fn verify_compile(
     verify_source_dependencies(context, &bytes, source, baseline)
 }
 
-pub(in crate::workspace::toolchain) fn compile_many(
-    context: &ToolchainContext,
+fn collect_source_dependency_reports(
     directory: &Path,
-    preprocessed: &[PathBuf],
-    inputs: &[(PathBuf, PathBuf)],
-) -> Result<Vec<DependencyClosure>, String> {
-    if preprocessed.len() != inputs.len() {
-        return Err("MSVC preprocessor output count does not match inputs".into());
-    }
+    input_count: usize,
+) -> Result<BTreeMap<PathBuf, Vec<u8>>, String> {
     let mut reports = BTreeMap::new();
     for entry in std::fs::read_dir(directory).map_err(|e| e.to_string())? {
         let path = entry.map_err(|e| e.to_string())?.path();
@@ -51,25 +133,97 @@ pub(in crate::workspace::toolchain) fn compile_many(
             return Err("MSVC emitted duplicate source dependency reports".into());
         }
     }
-    if reports.len() != inputs.len() {
+    if reports.len() != input_count {
         return Err(format!(
             "MSVC emitted {} source dependency reports for {} inputs",
             reports.len(),
-            inputs.len()
+            input_count
         ));
     }
-    inputs
-        .iter()
-        .zip(preprocessed)
-        .map(|((source, _), preprocessed)| {
-            let source_key = canonical(source)?;
-            let bytes = reports
-                .remove(&source_key)
-                .ok_or_else(|| format!("MSVC omitted dependencies for {}", source.display()))?;
-            let paths = source_dependency_paths(&bytes, source)?;
-            make_compile_closure(&context.compile_recipe, paths, preprocessed, source)
-        })
-        .collect()
+    Ok(reports)
+}
+
+pub(in crate::workspace::toolchain) fn compile_many_static(
+    context: &ToolchainContext,
+    directory: &Path,
+    inputs: &[(PathBuf, PathBuf)],
+) -> Result<StaticCompileBatch, String> {
+    let mut reports = collect_source_dependency_reports(directory, inputs.len())?;
+    let mut per_input_paths = Vec::with_capacity(inputs.len());
+    let mut unique = BTreeSet::new();
+    for (source, _) in inputs {
+        let source_key = canonical(source)?;
+        let bytes = reports
+            .remove(&source_key)
+            .ok_or_else(|| format!("MSVC omitted dependencies for {}", source.display()))?;
+        let paths = source_dependency_paths(&bytes, source)?;
+        unique.extend(paths.iter().cloned());
+        unique.insert(source.clone());
+        per_input_paths.push(paths);
+    }
+
+    let unique_list = unique.into_iter().collect::<Vec<_>>();
+    let snapshots = snapshot_unique_paths(&unique_list);
+    let mut scan_cache = BTreeMap::new();
+    let mut search_cache = BTreeMap::new();
+    let mut file_exists_cache = BTreeMap::new();
+    let mut dir_cache: BTreeMap<PathBuf, PathIdentity> = BTreeMap::new();
+    let mut closures = Vec::with_capacity(inputs.len());
+    let mut fallback_inputs = Vec::new();
+    let mut static_captures = 0u64;
+
+    for (index, ((source, _), paths)) in inputs.iter().zip(per_input_paths.iter()).enumerate() {
+        let source_file = snapshots
+            .get(source)
+            .and_then(Clone::clone)
+            .ok_or_else(|| format!("unable to snapshot {}", source.display()))?;
+        let files = collect_snapshot_subset(paths, &snapshots)?;
+        let parent = source
+            .parent()
+            .ok_or("C source requires a parent directory")?;
+        let source_dir = if let Some(cached) = dir_cache.get(parent) {
+            cached.clone()
+        } else {
+            let resolved = identity(parent)?;
+            dir_cache.insert(parent.to_path_buf(), resolved.clone());
+            resolved
+        };
+        if let Some((searches, absent)) = super::include_scan::prove_static_closure(
+            &source_file,
+            &files,
+            &context.include_roots,
+            &mut scan_cache,
+            &mut search_cache,
+            &mut file_exists_cache,
+        )? {
+            static_captures += 1;
+            closures.push(Some(DependencyClosure {
+                schema: CLOSURE_SCHEMA.into(),
+                recipe: context.compile_recipe.clone(),
+                files,
+                searches,
+                absent,
+                compile_proof: Some(CompileProof::Static {
+                    source: source_file,
+                    source_dir,
+                }),
+            }));
+        } else {
+            closures.push(None);
+            fallback_inputs.push(StaticFallback {
+                index,
+                files,
+                source: source_file,
+            });
+        }
+    }
+    if static_captures > 0 {
+        crate::metrics::count("static_dependency_captures", static_captures);
+    }
+    Ok(StaticCompileBatch {
+        closures,
+        fallback_inputs,
+    })
 }
 
 pub(in crate::workspace::toolchain) fn verify_compile_many(
@@ -98,12 +252,19 @@ pub(in crate::workspace::toolchain) fn verify_compile_many(
     if reports.len() != inputs.len() {
         return Ok(false);
     }
+    let baseline_refs = baselines.iter().collect::<Vec<_>>();
+    if validate_batch(context, &baseline_refs)?
+        .into_iter()
+        .any(|id| id.is_none())
+    {
+        return Ok(false);
+    }
     for ((source, _), baseline) in inputs.iter().zip(baselines) {
         let source_key = canonical(source)?;
         let Some(bytes) = reports.remove(&source_key) else {
             return Ok(false);
         };
-        if !verify_source_dependencies(context, &bytes, source, baseline)? {
+        if !observed_dependencies_match(&bytes, source, baseline)? {
             return Ok(false);
         }
     }
@@ -212,7 +373,7 @@ pub(in crate::workspace::toolchain) fn link(
         files,
         searches,
         absent: Vec::new(),
-        preprocessor: None,
+        compile_proof: None,
     })
 }
 
@@ -234,8 +395,7 @@ struct SourceDependencyData {
     imported_header_units: Vec<serde_json::Value>,
 }
 
-fn verify_source_dependencies(
-    context: &ToolchainContext,
+fn observed_dependencies_match(
     bytes: &[u8],
     expected_source: &Path,
     baseline: &DependencyClosure,
@@ -250,7 +410,19 @@ fn verify_source_dependencies(
         .iter()
         .map(FileDependency::identity)
         .collect::<BTreeSet<_>>();
-    Ok(observed == expected && validate(context, baseline)?.is_some())
+    Ok(observed == expected)
+}
+
+fn verify_source_dependencies(
+    context: &ToolchainContext,
+    bytes: &[u8],
+    expected_source: &Path,
+    baseline: &DependencyClosure,
+) -> Result<bool, String> {
+    Ok(
+        observed_dependencies_match(bytes, expected_source, baseline)?
+            && validate(context, baseline)?.is_some(),
+    )
 }
 
 pub(super) fn source_dependency_paths(
@@ -272,38 +444,47 @@ pub(super) fn source_dependency_paths(
     Ok(report.data.includes.into_iter().collect())
 }
 
-fn preprocessor_witness(preprocessed: &Path, source: &Path) -> Result<PreprocessorWitness, String> {
-    let bytes = std::fs::read(preprocessed)
-        .map_err(|error| format!("{}: {error}", preprocessed.display()))?;
-    Ok(PreprocessorWitness {
-        source: snapshot_files([source.to_owned()])?.pop().unwrap(),
-        digest: crate::fingerprint::bytes(&bytes),
+fn snapshot_single_file(path: &Path) -> Result<FileDependency, String> {
+    let PathIdentity { path, target } = identity(path)?;
+    let digest = measured_file(&path)?.0;
+    Ok(FileDependency {
+        path,
+        target,
+        digest,
     })
 }
 
-fn make_compile_closure(
-    recipe: &str,
-    paths: BTreeSet<PathBuf>,
+pub(in crate::workspace::toolchain) fn make_preprocessor_closure(
+    context: &ToolchainContext,
+    fallback: StaticFallback,
     preprocessed: &Path,
-    source: &Path,
 ) -> Result<DependencyClosure, String> {
+    let bytes = std::fs::read(preprocessed)
+        .map_err(|error| format!("{}: {error}", preprocessed.display()))?;
+    let digest = crate::fingerprint::bytes(&bytes);
+    crate::metrics::count("transcript_dependency_captures", 1);
     Ok(DependencyClosure {
         schema: CLOSURE_SCHEMA.into(),
-        recipe: recipe.into(),
-        files: snapshot_files(paths)?,
+        recipe: context.compile_recipe.clone(),
+        files: fallback.files,
         searches: Vec::new(),
         absent: Vec::new(),
-        preprocessor: Some(preprocessor_witness(preprocessed, source)?),
+        compile_proof: Some(CompileProof::Preprocessor(PreprocessorWitness {
+            source: fallback.source,
+            digest,
+        })),
     })
 }
 
 pub(in crate::workspace::toolchain) fn preprocessor_witness_data(
     dependency: &DependencyClosure,
 ) -> Option<(&Path, &str)> {
-    dependency
-        .preprocessor
-        .as_ref()
-        .map(|witness| (witness.source.path.as_path(), witness.digest.as_str()))
+    match &dependency.compile_proof {
+        Some(CompileProof::Preprocessor(witness)) => {
+            Some((witness.source.path.as_path(), witness.digest.as_str()))
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -604,14 +785,39 @@ pub(super) fn validate_paths(paths: &[PathIdentity]) -> bool {
     true
 }
 
+fn path_is_file(path: &Path) -> Result<bool, String> {
+    crate::metrics::count("fingerprint_paths", 1);
+    match std::fs::metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Ok(metadata) if !metadata.is_file() => Ok(false),
+        Ok(_) => Ok(true),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
+
 pub(super) fn validate_absent(paths: &[PathBuf]) -> Result<bool, String> {
     for path in paths {
-        crate::metrics::count("fingerprint_paths", 1);
-        match std::fs::metadata(path) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Ok(metadata) if !metadata.is_file() => {}
-            Ok(_) => return Ok(false),
-            Err(error) => return Err(format!("{}: {error}", path.display())),
+        if path_is_file(path)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+pub(super) fn validate_absent_cached(
+    paths: &[PathBuf],
+    cache: &mut BTreeMap<PathBuf, bool>,
+) -> Result<bool, String> {
+    for path in paths {
+        let present = if let Some(&cached) = cache.get(path) {
+            cached
+        } else {
+            let exists = path_is_file(path)?;
+            cache.insert(path.clone(), exists);
+            exists
+        };
+        if present {
+            return Ok(false);
         }
     }
     Ok(true)

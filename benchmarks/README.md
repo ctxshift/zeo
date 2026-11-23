@@ -128,11 +128,18 @@ During reuse validation, `fingerprint_hash` and
 `native_dependency_validation` are nested in `toolchain_identity`.
 `fingerprint_hash` covers exact MSVC and resolved runtime components plus
 captured source/header/library closure files, including the snapshots before
-and after each replay. `native_dependency_validation` reruns and compares
-controlled preprocessor transcripts for object candidates. On an object miss,
-the initial dependency snapshot and transcript run under
-`native_dependency_discovery`, so discovery-time hash work is nested there
-instead of `toolchain_identity`.
+and after each replay. For statically proven compile closures (ADR-0037),
+`validate_batch` verifies deduplicated file digests, root search order, source
+directory identity, and local shadow absence witnesses without invoking
+`cl.exe /P`, incrementing `static_dependency_validations` (leaving
+`dependency_validations` and `native_dependency_validation` absent when no unit
+requires preprocessor replay). Units that fall back to controlled `/P`
+transcripts record `transcript_dependency_captures` on discovery and
+`dependency_validations` under `native_dependency_validation` on reuse. On an
+object miss, the initial dependency snapshot, static proof or transcript
+capture run under `native_dependency_discovery`, recording
+`static_dependency_captures` or `transcript_dependency_captures`, so
+discovery-time hash work is nested there instead of `toolchain_identity`.
 `fingerprint_paths`,
 `fingerprint_files`, and `fingerprint_bytes` count content validation across the
 before/after passes. Older reports can also contain `fingerprint_collect` from

@@ -32,14 +32,19 @@ where
         // Tool components and explicit external link inputs are rechecked for
         // every newly linked candidate below.
         if let Some(context) = context {
-            if toolchain
-                .validate_closures(context, &prepared.captured_compile_closures)?
-                .into_iter()
-                .any(|identity| identity.is_none())
+            if !prepared.captured_compile_closures.is_empty()
+                && toolchain
+                    .validate_closures(context, &prepared.captured_compile_closures)?
+                    .into_iter()
+                    .any(|identity| identity.is_none())
             {
                 return Err("C compiler dependencies changed during the build; retry".into());
             }
-            if !toolchain.validate_context(context) {
+            if (!prepared.captured_compile_closures.is_empty()
+                || captured_link_closure.is_some()
+                || !prepared.pending.is_empty())
+                && !toolchain.validate_context(context)
+            {
                 return Err("C toolchain inputs changed during the build; retry".into());
             }
             if captured_link_closure.as_ref().is_some_and(|closure| {

@@ -41,6 +41,6 @@ For current behavior, use the guides above. The records here explain design choi
 
 - [Documentation Alignment Plan](documentation-alignment-plan.md) — completed documentation alignment checklist
 
-- [Architecture Decision Records (`docs/adr/`)](adr/) — numbered ADRs (`0001`–`0036`) documenting core design choices
+- [Architecture Decision Records (`docs/adr/`)](adr/) — numbered ADRs (`0001`–`0037`) documenting core design choices
 - [Research Notes (`docs/research/`)](research/) — interoperability, backend, WASI 0.3, and Windows build studies
 - [Design Archive (`docs/archive/`)](archive/) — frozen v0.1 Q1–Q80 design package, v0.1 grammar draft, and completed `cpp-interop` / `wasi-components` implementation plans
