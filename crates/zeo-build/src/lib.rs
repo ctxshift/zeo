@@ -3,6 +3,8 @@
 pub mod artifact;
 pub mod fingerprint;
 mod inputs;
+pub mod native;
+pub mod parallel;
 pub use inputs::{lexical_key, parse_depfile, source_language};
 
 use serde::{Deserialize, Serialize};

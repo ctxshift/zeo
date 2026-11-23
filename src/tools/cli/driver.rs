@@ -713,6 +713,8 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
         let context = toolchain.context()?;
         let native_objects = cache.root.join("native-objects");
         std::fs::create_dir_all(&native_objects).map_err(|error| error.to_string())?;
+        let mut pending = Vec::new();
+        let mut ordered = vec![None; native_sources.len()];
         for (index, source) in native_sources.iter().enumerate() {
             let stable = native_objects.join(format!("native-{index}.obj"));
             let record = native_objects.join(format!("native-{index}.json"));
@@ -738,9 +740,20 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
                     previous == &key
                         && crate::fingerprint::file(&stable).ok().as_ref() == Some(digest)
                 });
-            if !reusable {
+            if reusable {
+                ordered[index] = Some(stable);
+            } else {
                 let object = work.0.join(format!("native-{index}.obj"));
-                toolchain.compile_many(&[(source.path.clone(), object.clone())], None)?;
+                pending.push((index, source.path.clone(), object, stable, record, key));
+            }
+        }
+        if !pending.is_empty() {
+            let compile_inputs: Vec<_> = pending
+                .iter()
+                .map(|(_, src, obj, _, _, _)| (src.clone(), obj.clone()))
+                .collect();
+            toolchain.compile_many(&compile_inputs, None)?;
+            for (index, _, object, stable, record, key) in pending {
                 let bytes = std::fs::read(&object).map_err(|error| error.to_string())?;
                 let digest = crate::fingerprint::bytes(&bytes);
                 crate::cache::publish(&stable, &bytes)?;
@@ -748,8 +761,11 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
                     &record,
                     &serde_json::to_vec(&(key, digest)).map_err(|error| error.to_string())?,
                 )?;
+                ordered[index] = Some(stable);
             }
-            link_inputs.push(stable);
+        }
+        for stable in ordered {
+            link_inputs.push(stable.unwrap());
         }
     }
     let cpp_work = if project.cpp_bindings.is_empty() && cpp_sources.is_empty() {
@@ -768,6 +784,8 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
     };
     if let Some(work) = &cpp_work {
         let compiler_identity = crate::cpp_import::compiler_identity()?;
+        let mut ordered_adapters = vec![None; project.cpp_bindings.len()];
+        let mut dirty_adapters = Vec::new();
         for (index, binding) in project.cpp_bindings.iter().enumerate() {
             let adapter = crate::cpp_import::adapter(binding)?;
             let key = crate::fingerprint::bytes(
@@ -792,23 +810,36 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
                 });
             if reusable {
                 crate::metrics::count("cpp_adapter_objects_reused", 1);
-                link_inputs.push(stable);
+                ordered_adapters[index] = Some(stable);
                 continue;
             }
             let source = work.0.join(format!("adapter-{index}.cpp"));
             let object = work.0.join(format!("adapter-{index}.obj"));
             std::fs::write(&source, adapter).map_err(|error| error.to_string())?;
-            crate::cpp_import::compile_adapter(&source, &object, binding, profile.optimized)?;
-            let bytes = std::fs::read(&object).map_err(|error| error.to_string())?;
-            crate::cache::publish(&stable, &bytes)?;
-            crate::cache::publish(
-                &record,
-                &serde_json::to_vec(&crate::fingerprint::bytes(&bytes))
-                    .map_err(|error| error.to_string())?,
-            )?;
-            crate::metrics::count("cpp_adapter_objects_compiled", 1);
-            link_inputs.push(stable);
+            dirty_adapters.push((index, source, object, stable, record, binding));
         }
+        if !dirty_adapters.is_empty() {
+            zeo_build::parallel::try_map(&dirty_adapters, 8, |_, (_, src, obj, _, _, binding)| {
+                crate::cpp_import::compile_adapter(src, obj, binding, profile.optimized)
+            })?;
+            for (index, _, object, stable, record, _) in dirty_adapters {
+                let bytes = std::fs::read(&object).map_err(|error| error.to_string())?;
+                crate::cache::publish(&stable, &bytes)?;
+                crate::cache::publish(
+                    &record,
+                    &serde_json::to_vec(&crate::fingerprint::bytes(&bytes))
+                        .map_err(|error| error.to_string())?,
+                )?;
+                crate::metrics::count("cpp_adapter_objects_compiled", 1);
+                ordered_adapters[index] = Some(stable);
+            }
+        }
+        for stable in ordered_adapters {
+            link_inputs.push(stable.unwrap());
+        }
+
+        let mut ordered_sources = vec![None; cpp_sources.len()];
+        let mut dirty_sources = Vec::new();
         for (index, source) in cpp_sources.iter().enumerate() {
             let key = crate::fingerprint::bytes(
                 &serde_json::to_vec(&(
@@ -845,33 +876,45 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
                 });
             if reusable {
                 crate::metrics::count("cpp_source_objects_reused", 1);
-                link_inputs.push(stable);
+                ordered_sources[index] = Some(stable);
                 continue;
             }
             let object = work.0.join(format!("source-{index}.obj"));
-            let dependencies = crate::cpp_import::compile_source(
-                &source.path,
-                &object,
-                &source.standard,
-                &source.include_dirs,
-                &source.defines,
-                profile.optimized,
-            )?;
-            let mut dependencies = dependencies;
-            dependencies.push(source.path.clone());
-            let dependencies = dependencies
-                .iter()
-                .map(|path| Ok((path.clone(), crate::fingerprint::file(path)?)))
-                .collect::<Result<Vec<_>, String>>()?;
-            let bytes = std::fs::read(&object).map_err(|error| error.to_string())?;
-            crate::cache::publish(&stable, &bytes)?;
-            crate::cache::publish(
-                &record,
-                &serde_json::to_vec(&(crate::fingerprint::bytes(&bytes), dependencies))
-                    .map_err(|error| error.to_string())?,
-            )?;
-            crate::metrics::count("cpp_source_objects_compiled", 1);
-            link_inputs.push(stable);
+            dirty_sources.push((index, source, object, stable, record));
+        }
+        if !dirty_sources.is_empty() {
+            let compiled_deps =
+                zeo_build::parallel::try_map(&dirty_sources, 8, |_, (_, source, object, _, _)| {
+                    crate::cpp_import::compile_source(
+                        &source.path,
+                        object,
+                        &source.standard,
+                        &source.include_dirs,
+                        &source.defines,
+                        profile.optimized,
+                    )
+                })?;
+            for ((index, source, object, stable, record), mut dependencies) in
+                dirty_sources.into_iter().zip(compiled_deps)
+            {
+                dependencies.push(source.path.clone());
+                let dependencies = dependencies
+                    .iter()
+                    .map(|path| Ok((path.clone(), crate::fingerprint::file(path)?)))
+                    .collect::<Result<Vec<_>, String>>()?;
+                let bytes = std::fs::read(&object).map_err(|error| error.to_string())?;
+                crate::cache::publish(&stable, &bytes)?;
+                crate::cache::publish(
+                    &record,
+                    &serde_json::to_vec(&(crate::fingerprint::bytes(&bytes), dependencies))
+                        .map_err(|error| error.to_string())?,
+                )?;
+                crate::metrics::count("cpp_source_objects_compiled", 1);
+                ordered_sources[index] = Some(stable);
+            }
+        }
+        for stable in ordered_sources {
+            link_inputs.push(stable.unwrap());
         }
     }
     link_inputs.extend(native_assets);
@@ -995,13 +1038,21 @@ fn build_without_cache(
     toolchain.compile_many(&compile_inputs, None)?;
 
     let mut all_objects = compiled_objects;
+    let mut nocache_adapters = Vec::with_capacity(project.cpp_bindings.len());
     for (index, binding) in project.cpp_bindings.iter().enumerate() {
         let adapter = crate::cpp_import::adapter(binding)?;
         let source = scratch.0.join(format!("adapter-{index}.cpp"));
         let object = scratch.0.join(format!("adapter-{index}.{obj_ext}"));
         std::fs::write(&source, adapter).map_err(|error| error.to_string())?;
-        crate::cpp_import::compile_adapter(&source, &object, binding, profile.optimized)?;
-        all_objects.push(object);
+        nocache_adapters.push((source, object, binding));
+    }
+    if !nocache_adapters.is_empty() {
+        zeo_build::parallel::try_map(&nocache_adapters, 8, |_, (src, obj, binding)| {
+            crate::cpp_import::compile_adapter(src, obj, binding, profile.optimized)
+        })?;
+        for (_, object, _) in nocache_adapters {
+            all_objects.push(object);
+        }
     }
     all_objects.extend_from_slice(extra_link_inputs);
 

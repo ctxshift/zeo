@@ -62,6 +62,23 @@ fn warm_cache_metrics(
         paths.push(workspace.join("missing include directory"));
         std::env::join_paths(paths).unwrap()
     });
+    let unvalidated_compiler = (force_unvalidated && !cfg!(windows)).then(|| {
+        let wrapper = workspace.join("cc-wrapper.sh");
+        let real_cc = std::env::var("CC").unwrap_or_else(|_| String::from("cc"));
+        std::fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  echo \"custom-wrapper 1.0\"\n  exit 0\nfi\nexec \"{real_cc}\" \"$@\"\n"
+            ),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        wrapper
+    });
     let build = |name: &str, timed: bool| {
         let image = workspace.join(format!("{name}{extension}"));
         let mut command = common::zeo_bin();
@@ -74,6 +91,9 @@ fn warm_cache_metrics(
             .arg(&cache);
         if let Some(include) = &unvalidated_include {
             command.env("INCLUDE", include);
+        }
+        if let Some(compiler) = &unvalidated_compiler {
+            command.env("CC", compiler);
         }
         if timed {
             command.arg("--timings");
@@ -266,28 +286,115 @@ fn reports_static_dependency_validation_without_preprocessor_replay() {
     );
     let private_edit = run_build();
 
-    if warm["counts"]["reused_objects"].as_u64() == Some(2) {
+    assert_eq!(warm["counts"]["reused_objects"], 2, "{warm}");
+    for report in [&cold, &warm, &private_edit] {
+        assert!(
+            report["counts"].get("dependency_validations").is_none(),
+            "unexpected preprocessor replay validation: {report}"
+        );
+        assert!(
+            report["phases_seconds"]
+                .get("native_dependency_validation")
+                .is_none(),
+            "unexpected native_dependency_validation phase: {report}"
+        );
+    }
+    assert_eq!(cold["counts"]["static_dependency_captures"], 2);
+    assert_eq!(cold["counts"]["static_dependency_validations"], 2);
+    assert_eq!(warm["counts"]["static_dependency_validations"], 2);
+    assert_eq!(warm["counts"]["reused_objects"], 2);
+    assert_eq!(private_edit["counts"]["reused_objects"], 1);
+    assert_eq!(private_edit["counts"]["compiled_objects"], 1);
+    assert_eq!(private_edit["counts"]["static_dependency_captures"], 1);
+    assert_eq!(private_edit["counts"]["static_dependency_validations"], 2);
+}
+
+#[test]
+fn reports_depfile_cache_reuse_across_clang_drivers_when_installed() {
+    let mut drivers: Vec<std::path::PathBuf> = Vec::new();
+    #[cfg(windows)]
+    {
+        for candidate in [
+            r"C:\Program Files\LLVM\bin\clang.exe",
+            r"C:\Program Files\LLVM\bin\clang-cl.exe",
+        ] {
+            let path = std::path::PathBuf::from(candidate);
+            if path.is_file() {
+                drivers.push(path);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let path = std::path::PathBuf::from("/usr/bin/clang");
+        if path.is_file() {
+            drivers.push(path);
+        }
+    }
+    for (driver_idx, compiler) in drivers.into_iter().enumerate() {
+        let workspace = Workspace::new(&format!("zeo-depfile-metrics-{driver_idx}"));
+        workspace.write_file(
+            "math/answer.zeo",
+            "pub fn answer(value: i32) -> i32 { return value + 2; }\n",
+        );
+        let main = workspace.write_file(
+            "main.zeo",
+            "use math;\nfn main() -> i32 { return math.answer(40); }\n",
+        );
+        let cache = workspace.join("cache");
+        let image = workspace.join(format!("app{}", std::env::consts::EXE_SUFFIX));
+        let run_build = || {
+            let output = common::zeo_bin()
+                .arg("build")
+                .arg(&main)
+                .arg("-o")
+                .arg(&image)
+                .arg("--cache-dir")
+                .arg(&cache)
+                .arg("--profile")
+                .arg("iteration")
+                .arg("--timings")
+                .env("CC", &compiler)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}: {}{}",
+                compiler.display(),
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            serde_json::from_slice::<serde_json::Value>(&output.stderr).unwrap()
+        };
+
+        let cold = run_build();
+        assert_eq!(
+            std::process::Command::new(&image).status().unwrap().code(),
+            Some(42)
+        );
+        let warm = run_build();
+        workspace.write_file(
+            "math/answer.zeo",
+            "pub fn answer(value: i32) -> i32 { return value + 1 + 2; }\n",
+        );
+        let private_edit = run_build();
+        assert_eq!(
+            std::process::Command::new(&image).status().unwrap().code(),
+            Some(43)
+        );
+
         for report in [&cold, &warm, &private_edit] {
             assert!(
                 report["counts"].get("dependency_validations").is_none(),
-                "unexpected /P replay validation: {report}"
-            );
-            assert!(
-                report["phases_seconds"]
-                    .get("native_dependency_validation")
-                    .is_none(),
-                "unexpected native_dependency_validation phase: {report}"
+                "{}: {report}",
+                compiler.display()
             );
         }
         assert_eq!(cold["counts"]["static_dependency_captures"], 2);
-        assert_eq!(cold["counts"]["static_dependency_validations"], 2);
-        assert_eq!(warm["counts"]["static_dependency_validations"], 2);
         assert_eq!(warm["counts"]["reused_objects"], 2);
+        assert_eq!(warm["counts"]["static_dependency_validations"], 2);
         assert_eq!(private_edit["counts"]["reused_objects"], 1);
         assert_eq!(private_edit["counts"]["compiled_objects"], 1);
         assert_eq!(private_edit["counts"]["static_dependency_captures"], 1);
-        assert_eq!(private_edit["counts"]["static_dependency_validations"], 2);
-    } else if cfg!(windows) {
-        panic!("expected MSVC static validated object reuse on Windows: {warm}");
     }
 }

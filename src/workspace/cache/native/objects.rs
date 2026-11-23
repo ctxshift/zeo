@@ -210,7 +210,7 @@ where
                 _ => None,
             };
             if context.is_some() && closure_identity.is_none() {
-                self.report("object: MSVC dependency capture incomplete; native reuse disabled for this compilation");
+                self.report("object: native dependency capture incomplete; native reuse disabled for this compilation");
             }
             let object_identity = identity::NativeObjectIdentity::new(
                 context.map(crate::toolchain::ToolchainContext::compile_identity),

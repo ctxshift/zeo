@@ -150,16 +150,59 @@ pub(in crate::workspace::toolchain) fn compile_many_static(
 ) -> Result<StaticCompileBatch, String> {
     let mut reports = collect_source_dependency_reports(directory, inputs.len())?;
     let mut per_input_paths = Vec::with_capacity(inputs.len());
-    let mut unique = BTreeSet::new();
     for (source, _) in inputs {
         let source_key = canonical(source)?;
         let bytes = reports
             .remove(&source_key)
             .ok_or_else(|| format!("MSVC omitted dependencies for {}", source.display()))?;
-        let paths = source_dependency_paths(&bytes, source)?;
+        per_input_paths.push(source_dependency_paths(&bytes, source)?);
+    }
+    prove_compile_batch(context, inputs, &per_input_paths, false)
+}
+
+pub(in crate::workspace::toolchain) fn compile_depfile(
+    context: &ToolchainContext,
+    source: &Path,
+    depfile: &Path,
+) -> Result<StaticCompileBatch, String> {
+    let paths = parse_depfile_headers(depfile, source)?;
+    let single = [(source.to_path_buf(), depfile.to_path_buf())];
+    prove_compile_batch(context, &single, &[paths], true)
+}
+
+pub(in crate::workspace::toolchain) fn compile_static_pairs(
+    context: &ToolchainContext,
+    discovery_pairs: &[(PathBuf, PathBuf)],
+) -> Result<StaticCompileBatch, String> {
+    let mut per_input_paths = Vec::with_capacity(discovery_pairs.len());
+    for (source, report) in discovery_pairs {
+        let bytes = std::fs::read(report).map_err(|e| format!("{}: {e}", report.display()))?;
+        per_input_paths.push(source_dependency_paths(&bytes, source)?);
+    }
+    prove_compile_batch(context, discovery_pairs, &per_input_paths, false)
+}
+
+pub(in crate::workspace::toolchain) fn compile_many_depfile(
+    context: &ToolchainContext,
+    discovery_pairs: &[(PathBuf, PathBuf)],
+) -> Result<StaticCompileBatch, String> {
+    let mut per_input_paths = Vec::with_capacity(discovery_pairs.len());
+    for (source, depfile) in discovery_pairs {
+        per_input_paths.push(parse_depfile_headers(depfile, source)?);
+    }
+    prove_compile_batch(context, discovery_pairs, &per_input_paths, true)
+}
+
+fn prove_compile_batch(
+    context: &ToolchainContext,
+    inputs: &[(PathBuf, PathBuf)],
+    per_input_paths: &[BTreeSet<PathBuf>],
+    depfile_mode: bool,
+) -> Result<StaticCompileBatch, String> {
+    let mut unique = BTreeSet::new();
+    for ((source, _), paths) in inputs.iter().zip(per_input_paths) {
         unique.extend(paths.iter().cloned());
         unique.insert(source.clone());
-        per_input_paths.push(paths);
     }
 
     let unique_list = unique.into_iter().collect::<Vec<_>>();
@@ -188,25 +231,44 @@ pub(in crate::workspace::toolchain) fn compile_many_static(
             dir_cache.insert(parent.to_path_buf(), resolved.clone());
             resolved
         };
-        if let Some((searches, absent)) = super::include_scan::prove_static_closure(
-            &source_file,
-            &files,
-            &context.include_roots,
-            &mut scan_cache,
-            &mut search_cache,
-            &mut file_exists_cache,
-        )? {
+        let witness = if depfile_mode {
+            super::include_scan::prove_depfile_closure(
+                &source_file,
+                &files,
+                &context.include_roots,
+                &mut scan_cache,
+                &mut file_exists_cache,
+            )?
+        } else {
+            super::include_scan::prove_static_closure(
+                &source_file,
+                &files,
+                &context.include_roots,
+                &mut scan_cache,
+                &mut search_cache,
+                &mut file_exists_cache,
+            )?
+        };
+        if let Some((searches, absent)) = witness {
             static_captures += 1;
+            let compile_proof = if depfile_mode {
+                CompileProof::Depfile {
+                    source: source_file,
+                    source_dir,
+                }
+            } else {
+                CompileProof::Static {
+                    source: source_file,
+                    source_dir,
+                }
+            };
             closures.push(Some(DependencyClosure {
                 schema: CLOSURE_SCHEMA.into(),
                 recipe: context.compile_recipe.clone(),
                 files,
                 searches,
                 absent,
-                compile_proof: Some(CompileProof::Static {
-                    source: source_file,
-                    source_dir,
-                }),
+                compile_proof: Some(compile_proof),
             }));
         } else {
             closures.push(None);
@@ -269,6 +331,83 @@ pub(in crate::workspace::toolchain) fn verify_compile_many(
         }
     }
     Ok(true)
+}
+
+pub(in crate::workspace::toolchain) fn verify_compile_depfile(
+    context: &ToolchainContext,
+    depfile: &Path,
+    source: &Path,
+    baseline: &DependencyClosure,
+) -> Result<bool, String> {
+    let observed_paths = parse_depfile_headers(depfile, source)?;
+    Ok(observed_header_paths_match(&observed_paths, baseline)?
+        && validate(context, baseline)?.is_some())
+}
+
+pub(in crate::workspace::toolchain) fn verify_compile_many_depfile(
+    context: &ToolchainContext,
+    dependency_pairs: &[(PathBuf, PathBuf)],
+    baselines: &[DependencyClosure],
+) -> Result<bool, String> {
+    if dependency_pairs.len() != baselines.len() {
+        return Ok(false);
+    }
+    let baseline_refs = baselines.iter().collect::<Vec<_>>();
+    if validate_batch(context, &baseline_refs)?
+        .into_iter()
+        .any(|id| id.is_none())
+    {
+        return Ok(false);
+    }
+    for ((source, depfile), baseline) in dependency_pairs.iter().zip(baselines) {
+        let observed_paths = parse_depfile_headers(depfile, source)?;
+        if !observed_header_paths_match(&observed_paths, baseline)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn parse_depfile_headers(
+    depfile: &Path,
+    expected_source: &Path,
+) -> Result<BTreeSet<PathBuf>, String> {
+    let bytes =
+        std::fs::read(depfile).map_err(|error| format!("{}: {error}", depfile.display()))?;
+    let base_dir = expected_source
+        .parent()
+        .ok_or("C source requires a parent directory")?;
+    let resolved = zeo_build::native::resolve_depfile_paths(&bytes, base_dir)?;
+    let expected_canon = canonical(expected_source)?;
+    let mut found_source = false;
+    let mut headers = BTreeSet::new();
+    for path in resolved {
+        if canonical(&path)? == expected_canon {
+            found_source = true;
+        } else {
+            headers.insert(path);
+        }
+    }
+    if !found_source {
+        return Err("C compiler depfile omitted its translation unit".into());
+    }
+    Ok(headers)
+}
+
+fn observed_header_paths_match(
+    paths: &BTreeSet<PathBuf>,
+    baseline: &DependencyClosure,
+) -> Result<bool, String> {
+    let observed = paths
+        .iter()
+        .map(|path| identity(path))
+        .collect::<Result<BTreeSet<_>, _>>()?;
+    let expected = baseline
+        .files
+        .iter()
+        .map(FileDependency::identity)
+        .collect::<BTreeSet<_>>();
+    Ok(observed == expected)
 }
 
 pub(in crate::workspace::toolchain) fn link(

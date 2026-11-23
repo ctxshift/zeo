@@ -6,9 +6,12 @@ its direct Wasm backend. Another language could depend on `zeo-build` alone,
 bring its own frontend and runtime, and use the same build tasks and tools.
 The first implementation is the local Rust crate [zeo-build](../crates/zeo-build).
 Zeo's mixed direct-Wasm backend delegates C/C++ compilation, incremental object
-reuse and module linking to it. A caller can also select a Binaryen optimizer
-to run before publishing the linked module. Zeo's native C backend and frontend
-object emission still live in the compiler.
+reuse and module linking to it, while native host builds also consume
+`zeo_build::parallel` (bounded worker pools) and `zeo_build::native`
+(Clang/`clang-cl`/GCC driver detection, include search-root probing, and Make
+depfile path normalization). A caller can also select a Binaryen optimizer
+to run before publishing the linked module. Zeo's host cache orchestration and
+frontend object emission still live in the compiler.
 
 ## Using the first SDK
 

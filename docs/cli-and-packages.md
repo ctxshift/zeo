@@ -161,23 +161,24 @@ prevents concurrent writers and is released by the OS when the process exits;
 a competing build waits, then reuses the published artifacts. Final output
 publication is atomic and failed builds preserve an existing executable.
 
-Native reuse is currently validated for the normal Windows MSVC installation
-layout with explicit `INCLUDE` and `LIB` paths. Content fingerprints cover its
-compiler/tool binaries, include and library search trees (including directory
-membership), selected runtime DLLs, environment, driver implementation, and
-options. Tool inputs are verified again before new artifacts are published.
-Ambient `CL`/`_CL_` flags are rejected. Unknown driver layouts and other compiler
-families build normally with native reuse disabled; they still benefit from
-cached successful checks. These conservative toolchain scans are intentionally
-broader than actual header/library reads. Each scan reuses directory enumeration
-metadata and hashes file contents with up to eight workers, then combines results
-in stable path order. Both validation passes retain full content checks; timestamps are not used to
-skip hashing. Compile closures prove static C include resolution when possible
-and validate cached objects from content digests and search witnesses without
-replaying `cl.exe /P`, falling back to controlled `/P` transcripts when a unit
-uses dynamic preprocessor constructs. See
-[toolchain validation measurements](../benchmarks/toolchain-validation.md) for
-measured latency and remaining corpus limitations. Persistent caches currently
+Native object reuse is validated for Windows MSVC `cl.exe` as well as depfile-capable
+Clang, `clang-cl`, and GCC toolchains with controlled driver environments. Content
+fingerprints cover compiler/tool binaries (including GCC `cc1` and `as`), probed
+include search trees (including `#include_next` precedence chains), selected runtime
+DLLs on MSVC, environment variables, driver implementation, and options. Tool inputs
+are verified again before new artifacts are published. Ambient `CL`/`_CL_` flags
+are rejected on MSVC-style Windows drivers. Unknown driver layouts and custom compiler
+wrappers build normally with native reuse disabled; they still benefit from cached
+successful checks and parallel compilation of dirty units. Validates object caches
+across fresh compiler invocations using static C include-closure proofs on MSVC, static
+local plus `-M`/`-MD -MF` depfile closures on GCC/Clang/`clang-cl`, and automatic
+`/P` or `-E` preprocessor transcripts when a unit uses dynamic preprocessor constructs;
+both validation passes check full content digests rather than timestamps. MSVC `cl.exe`
+also validates and reuses linked executables/libraries when linker closure capture
+succeeds, whereas GCC/Clang/`clang-cl` reuse compiled C objects and conservatively
+relink final images. See [toolchain validation measurements](../benchmarks/toolchain-validation.md)
+and [ADR-0038](adr/0038-parallel-depfile-native-object-caching.md) for measured latency
+and corpus details. Persistent caches currently
 have no automatic eviction policy.
 
 Programs with generic specializations use one native object per function.

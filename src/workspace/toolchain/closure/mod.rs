@@ -8,8 +8,9 @@ mod trace_tests;
 #[cfg(test)]
 pub(super) use exec::add_context_component_for_test;
 pub(super) use exec::{
-    compile, compile_many_static, compile_static, link, make_preprocessor_closure,
-    preprocessor_witness_data, verify_compile, verify_compile_many,
+    compile, compile_depfile, compile_many_depfile, compile_many_static, compile_static,
+    compile_static_pairs, link, make_preprocessor_closure, preprocessor_witness_data,
+    verify_compile, verify_compile_depfile, verify_compile_many, verify_compile_many_depfile,
 };
 
 use super::Toolchain;
@@ -21,12 +22,34 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-const CONTEXT_SCHEMA: &str = "zeo-msvc-context-v4";
-const CLOSURE_SCHEMA: &str = "zeo-msvc-dependency-closure-v5";
+const CONTEXT_SCHEMA: &str = "zeo-toolchain-context-v5";
+const CLOSURE_SCHEMA: &str = "zeo-dependency-closure-v6";
 const COMPILE: u8 = 1;
 const LINK: u8 = 2;
 const ARCHIVE: u8 = 4;
 const ALL_ROLES: u8 = COMPILE | LINK | ARCHIVE;
+
+const DEPFILE_ENV_VARS: &[&str] = &[
+    "CPATH",
+    "C_INCLUDE_PATH",
+    "GCC_EXEC_PREFIX",
+    "COMPILER_PATH",
+    "SOURCE_DATE_EPOCH",
+    "INCLUDE",
+    "PATH",
+    "TMP",
+    "TEMP",
+    "TMPDIR",
+    "SystemRoot",
+    "SDKROOT",
+    "MACOSX_DEPLOYMENT_TARGET",
+];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub(in crate::workspace::toolchain) enum ToolchainDriver {
+    Msvc,
+    Depfile(zeo_build::native::DriverKind),
+}
 
 #[derive(Clone, Copy)]
 enum ComponentRoot {
@@ -236,6 +259,7 @@ const COMPONENT_SPECS: &[ComponentSpec] = &[
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct ToolchainContext {
     schema: String,
+    driver: ToolchainDriver,
     compile_recipe: String,
     link_recipe: String,
     archive_recipe: String,
@@ -258,6 +282,10 @@ pub(crate) struct DependencyClosure {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 enum CompileProof {
     Static {
+        source: FileDependency,
+        source_dir: PathIdentity,
+    },
+    Depfile {
         source: FileDependency,
         source_dir: PathIdentity,
     },
@@ -302,6 +330,144 @@ impl ToolchainContext {
             &self.link_recipe
         }
     }
+
+    pub(crate) fn supports_link_cache(&self, _archive: bool) -> bool {
+        matches!(self.driver, ToolchainDriver::Msvc)
+    }
+
+    pub(in crate::workspace::toolchain) fn driver(&self) -> ToolchainDriver {
+        self.driver
+    }
+}
+
+pub(super) fn depfile_context(
+    toolchain: &Toolchain,
+    probe: &zeo_build::native::DriverProbe,
+) -> Result<ToolchainContext, String> {
+    let include_roots = probe
+        .include_roots
+        .iter()
+        .map(|dir| exec::identity(dir))
+        .collect::<Result<Vec<_>, _>>()?;
+    let environment = DEPFILE_ENV_VARS
+        .iter()
+        .map(|name| ((*name).to_owned(), environment_value(toolchain, name)))
+        .collect::<BTreeMap<_, _>>();
+    let mut component_paths = vec![probe.compiler.clone()];
+    component_paths.extend(probe.extra_components.iter().cloned());
+    component_paths.sort();
+    let components = snapshot_files(component_paths)?;
+    let component_refs = components.iter().collect::<Vec<_>>();
+    let mut compile_flags = vec![
+        probe.kind.as_str(),
+        probe.version.as_str(),
+        "depfile closure proof with preprocessor transcript fallback",
+    ];
+    if toolchain.msvc {
+        compile_flags.extend([
+            "/nologo",
+            "/std:c11",
+            "/TC",
+            "/c",
+            if toolchain.profile.optimized {
+                "/O2"
+            } else {
+                "/Od"
+            },
+        ]);
+        if toolchain.floating {
+            compile_flags.push("/fp:strict");
+        }
+        if toolchain.profile.debug_info {
+            compile_flags.push("/Z7");
+        }
+        if toolchain.profile.name == "iteration" && toolchain.aggressive_inlining {
+            compile_flags.push("/Ob3");
+        }
+        if toolchain.profile.lto {
+            compile_flags.push("/GL");
+        }
+    } else {
+        compile_flags.extend([
+            "-std=c11",
+            "-pedantic-errors",
+            "-c",
+            if toolchain.profile.name == "shipping" {
+                "-O3"
+            } else if toolchain.profile.optimized {
+                "-O2"
+            } else {
+                "-O0"
+            },
+        ]);
+        if toolchain.kind == crate::config::ArtifactKind::SharedLibrary {
+            compile_flags.extend(["-fPIC", "-fvisibility=hidden"]);
+        }
+        if toolchain.floating {
+            compile_flags.extend([
+                "-ffp-contract=off",
+                "-frounding-math",
+                "-fexcess-precision=standard",
+            ]);
+        }
+        if toolchain.profile.debug_info {
+            compile_flags.push("-g");
+        }
+        if toolchain.profile.lto {
+            compile_flags.push("-flto");
+        }
+        if toolchain.threads {
+            compile_flags.push("-pthread");
+        }
+    }
+    let compile_recipe = recipe(
+        toolchain,
+        &environment,
+        "compile",
+        &component_refs,
+        &include_roots,
+        DEPFILE_ENV_VARS,
+        &compile_flags,
+    );
+    let mut link_flags = vec![probe.kind.as_str(), probe.version.as_str()];
+    if toolchain.cpp_linker {
+        link_flags.push("cpp_linker");
+    }
+    if toolchain.net {
+        link_flags.push("net");
+    }
+    if toolchain.dl {
+        link_flags.push("dl");
+    }
+    let link_recipe = recipe(
+        toolchain,
+        &environment,
+        "link",
+        &component_refs,
+        &[],
+        DEPFILE_ENV_VARS,
+        &link_flags,
+    );
+    let archive_recipe = recipe(
+        toolchain,
+        &environment,
+        "archive",
+        &component_refs,
+        &[],
+        DEPFILE_ENV_VARS,
+        &[probe.kind.as_str(), probe.version.as_str()],
+    );
+    Ok(ToolchainContext {
+        schema: CONTEXT_SCHEMA.into(),
+        driver: ToolchainDriver::Depfile(probe.kind),
+        compile_recipe,
+        link_recipe,
+        archive_recipe,
+        components,
+        include_roots,
+        library_roots: Vec::new(),
+        environment,
+    })
 }
 
 pub(super) fn context(toolchain: &Toolchain, bin: &Path) -> Result<ToolchainContext, String> {
@@ -405,6 +571,7 @@ pub(super) fn context(toolchain: &Toolchain, bin: &Path) -> Result<ToolchainCont
     );
     Ok(ToolchainContext {
         schema: CONTEXT_SCHEMA.into(),
+        driver: ToolchainDriver::Msvc,
         compile_recipe,
         link_recipe,
         archive_recipe,
@@ -464,9 +631,10 @@ fn has_valid_shape(context: &ToolchainContext, dependency: &DependencyClosure) -
         && is_sorted_unique(dependency.files.iter().map(|file| &file.path))
         && (dependency.recipe == context.compile_recipe) == dependency.compile_proof.is_some()
         && match &dependency.compile_proof {
-            Some(CompileProof::Static { source, source_dir }) => {
-                source.path.parent() == Some(source_dir.path.as_path())
-            }
+            Some(
+                CompileProof::Static { source, source_dir }
+                | CompileProof::Depfile { source, source_dir },
+            ) => source.path.parent() == Some(source_dir.path.as_path()),
             Some(CompileProof::Preprocessor(_)) | None => true,
         }
 }
@@ -475,7 +643,12 @@ fn finish_validate(
     context: &ToolchainContext,
     dependency: &DependencyClosure,
     check_absent: &mut impl FnMut(&[PathBuf]) -> Result<bool, String>,
-    resolve_search: &mut impl FnMut(bool, &Path) -> Result<Option<PathIdentity>, String>,
+    resolve_search: &mut impl FnMut(
+        bool,
+        usize,
+        &[PathIdentity],
+        &Path,
+    ) -> Result<Option<PathIdentity>, String>,
 ) -> Result<Option<String>, String> {
     if !check_absent(&dependency.absent)? {
         return Ok(None);
@@ -487,13 +660,17 @@ fn finish_validate(
         &context.library_roots
     };
     for search in &dependency.searches {
+        let Some(start_offset) = expected_roots.len().checked_sub(search.roots.len()) else {
+            return Ok(None);
+        };
         if search.roots.is_empty()
-            || &search.roots != expected_roots
+            || !expected_roots.ends_with(&search.roots)
             || !dependency
                 .files
                 .iter()
                 .any(|file| file.target == search.selected.target)
-            || resolve_search(is_compile, &search.relative)? != Some(search.selected.clone())
+            || resolve_search(is_compile, start_offset, &search.roots, &search.relative)?
+                != Some(search.selected.clone())
         {
             return Ok(None);
         }
@@ -516,7 +693,8 @@ pub(super) fn validate(
     if !source_valid || !validate_files(&dependency.files) {
         return Ok(None);
     }
-    if let Some(CompileProof::Static { source_dir, .. }) = &dependency.compile_proof
+    if let Some(CompileProof::Static { source_dir, .. } | CompileProof::Depfile { source_dir, .. }) =
+        &dependency.compile_proof
         && exec::identity(&source_dir.path).as_ref() != Ok(source_dir)
     {
         return Ok(None);
@@ -525,20 +703,14 @@ pub(super) fn validate(
         context,
         dependency,
         &mut validate_absent,
-        &mut |is_compile, relative| {
-            let roots = if is_compile {
-                &context.include_roots
-            } else {
-                &context.library_roots
-            };
-            resolve(roots, relative)
-        },
+        &mut |_is_compile, _start_offset, search_roots, relative| resolve(search_roots, relative),
     )
 }
 
 fn proof_source(proof: &CompileProof) -> &FileDependency {
     match proof {
         CompileProof::Static { source, .. }
+        | CompileProof::Depfile { source, .. }
         | CompileProof::Preprocessor(PreprocessorWitness { source, .. }) => source,
     }
 }
@@ -546,7 +718,10 @@ fn proof_source(proof: &CompileProof) -> &FileDependency {
 pub(in crate::workspace::toolchain) fn is_static_compile_closure(
     dependency: &DependencyClosure,
 ) -> bool {
-    matches!(dependency.compile_proof, Some(CompileProof::Static { .. }))
+    matches!(
+        dependency.compile_proof,
+        Some(CompileProof::Static { .. } | CompileProof::Depfile { .. })
+    )
 }
 
 pub(super) fn validate_batch(
@@ -582,7 +757,7 @@ pub(super) fn validate_batch(
             .and_then(Option::as_ref)
             .is_some_and(|current| current.target == file.target && current.digest == file.digest)
     };
-    let mut search_cache: std::collections::BTreeMap<(bool, PathBuf), Option<PathIdentity>> =
+    let mut search_cache: std::collections::BTreeMap<(bool, usize, PathBuf), Option<PathIdentity>> =
         std::collections::BTreeMap::new();
     let mut dir_cache: std::collections::BTreeMap<PathBuf, Option<PathIdentity>> =
         std::collections::BTreeMap::new();
@@ -597,7 +772,10 @@ pub(super) fn validate_batch(
         if !source_valid || !dependency.files.iter().all(matches_snapshot) {
             continue;
         }
-        if let Some(CompileProof::Static { source_dir, .. }) = &dependency.compile_proof {
+        if let Some(
+            CompileProof::Static { source_dir, .. } | CompileProof::Depfile { source_dir, .. },
+        ) = &dependency.compile_proof
+        {
             let dir_ok = if let Some(cached) = dir_cache.get(&source_dir.path) {
                 cached.as_ref() == Some(source_dir)
             } else {
@@ -614,17 +792,12 @@ pub(super) fn validate_batch(
             context,
             dependency,
             &mut |paths| exec::validate_absent_cached(paths, &mut absent_cache),
-            &mut |is_compile, relative| {
-                let key = (is_compile, relative.to_path_buf());
+            &mut |is_compile, start_offset, search_roots, relative| {
+                let key = (is_compile, start_offset, relative.to_path_buf());
                 if let Some(cached) = search_cache.get(&key) {
                     return Ok(cached.clone());
                 }
-                let roots = if is_compile {
-                    &context.include_roots
-                } else {
-                    &context.library_roots
-                };
-                let resolved = resolve(roots, relative)?;
+                let resolved = resolve(search_roots, relative)?;
                 search_cache.insert(key, resolved.clone());
                 Ok(resolved)
             },

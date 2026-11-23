@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #endif
 
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 #define ZEO_ALWAYS_INLINE static __forceinline
 #elif defined(__GNUC__) || defined(__clang__)
 #define ZEO_ALWAYS_INLINE static inline __attribute__((always_inline))

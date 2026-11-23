@@ -706,3 +706,199 @@ fn static_closure_proves_windows_sdk_headers_without_replay() {
     assert!(valid.is_some());
     assert!(!replayed);
 }
+
+#[test]
+fn depfile_toolchains_compile_parallel_and_reuse_validated_objects() {
+    use std::fmt::Write as _;
+    let mut compilers: Vec<PathBuf> = Vec::new();
+    #[cfg(windows)]
+    {
+        for candidate in [
+            r"C:\Program Files\LLVM\bin\clang.exe",
+            r"C:\Program Files\LLVM\bin\clang-cl.exe",
+        ] {
+            let path = PathBuf::from(candidate);
+            if path.is_file() {
+                compilers.push(path);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let default_cc = std::env::var_os("CC").unwrap_or_else(|| "cc".into());
+        if let Some(resolved) = super::resolve(default_cc.as_os_str()) {
+            compilers.push(resolved);
+        }
+        let clang = PathBuf::from("/usr/bin/clang");
+        if clang.is_file() && !compilers.contains(&clang) {
+            compilers.push(clang);
+        }
+    }
+
+    for (driver_idx, compiler) in compilers.into_iter().enumerate() {
+        let root = std::env::temp_dir().join(format!(
+            "zeo depfile toolchain {driver_idx} {} {:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let _cleanup = crate::Scratch(root.clone());
+
+        let header = root.join("shared.h");
+        std::fs::write(&header, "#include <stdint.h>\n#define SHARED_VAL 7\n").unwrap();
+        let ext = if compiler
+            .file_stem()
+            .is_some_and(|s| s.eq_ignore_ascii_case("clang-cl"))
+        {
+            "obj"
+        } else {
+            "o"
+        };
+        let mut inputs = Vec::new();
+        let mut decls = String::new();
+        let mut terms = Vec::new();
+        for idx in 0..6 {
+            let src = root.join(format!("part_{idx}.c"));
+            std::fs::write(
+                &src,
+                format!(
+                    "#include \"shared.h\"\nint32_t part_{idx}(void) {{ return SHARED_VAL; }}\n"
+                ),
+            )
+            .unwrap();
+            let _ = writeln!(decls, "int32_t part_{idx}(void);");
+            terms.push(format!("part_{idx}()"));
+            inputs.push((src, root.join(format!("part_{idx}.{ext}"))));
+        }
+        let main_src = root.join("main.c");
+        std::fs::write(
+            &main_src,
+            format!(
+                "#include <stdint.h>\n{decls}int main(void) {{ return (int)({}); }}\n",
+                terms.join(" + ")
+            ),
+        )
+        .unwrap();
+        inputs.push((main_src, root.join(format!("main.{ext}"))));
+
+        let toolchain = Toolchain::new(
+            &Profile::named("iteration").unwrap(),
+            false,
+            false,
+            ArtifactKind::Executable,
+        )
+        .unwrap()
+        .with_explicit_compiler_for_test(&compiler);
+        let context = toolchain
+            .context()
+            .unwrap()
+            .expect("supported depfile driver should validate");
+        let closures = toolchain
+            .compile_many(&inputs, Some(&context))
+            .unwrap()
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+            .expect("all standard units should produce depfile closures");
+        assert!(
+            closures.iter().all(closure::is_static_compile_closure),
+            "expected depfile static closures without preprocessor fallback"
+        );
+
+        let objects: Vec<_> = inputs.iter().map(|(_, obj)| obj.clone()).collect();
+        let exe = root.join(format!("app{}", std::env::consts::EXE_SUFFIX));
+        toolchain
+            .link(&objects, &exe, &root.join("app.pdb"), Some(&context))
+            .unwrap();
+        assert_eq!(Command::new(&exe).status().unwrap().code(), Some(42));
+
+        let fresh_toolchain = Toolchain::new(
+            &Profile::named("iteration").unwrap(),
+            false,
+            false,
+            ArtifactKind::Executable,
+        )
+        .unwrap()
+        .with_explicit_compiler_for_test(&compiler);
+        let fresh_context = fresh_toolchain.context().unwrap().unwrap();
+        assert!(
+            fresh_toolchain
+                .validate_closures(&fresh_context, &closures)
+                .unwrap()
+                .into_iter()
+                .all(|id| id.is_some())
+        );
+
+        let shipping_toolchain = Toolchain::new(
+            &Profile::named("shipping").unwrap(),
+            false,
+            false,
+            ArtifactKind::Executable,
+        )
+        .unwrap()
+        .with_explicit_compiler_for_test(&compiler);
+        let shipping_context = shipping_toolchain.context().unwrap().unwrap();
+        assert_ne!(
+            fresh_context.compile_identity(),
+            shipping_context.compile_identity()
+        );
+        assert!(
+            shipping_toolchain
+                .validate_closures(&shipping_context, &closures)
+                .unwrap()
+                .into_iter()
+                .all(|id| id.is_none())
+        );
+
+        std::fs::write(&header, "#include <stdint.h>\n#define SHARED_VAL 8\n").unwrap();
+        let post_edit = fresh_toolchain
+            .validate_closures(&fresh_context, &closures)
+            .unwrap();
+        assert!(post_edit[..6].iter().all(Option::is_none));
+        assert!(post_edit[6].is_some());
+
+        let hook_err = fresh_toolchain
+            .compile_with_hook(
+                &inputs[0].0,
+                &root.join(format!("hook.{ext}")),
+                Some(&fresh_context),
+                || {
+                    std::fs::write(&header, "#include <stdint.h>\n#define SHARED_VAL 9\n").unwrap();
+                },
+            )
+            .unwrap_err();
+        assert!(
+            hook_err.contains("dependencies changed during compilation"),
+            "{hook_err}"
+        );
+
+        let dyn_src = root.join("dyn.c");
+        std::fs::write(
+            &dyn_src,
+            "#if __has_include(\"opt.h\")\n#include \"opt.h\"\n#else\n#define OPT 1\n#endif\nint dyn_fn(void) { return OPT; }\n",
+        )
+        .unwrap();
+        let dyn_closure = fresh_toolchain
+            .compile(
+                &dyn_src,
+                &root.join(format!("dyn.{ext}")),
+                Some(&fresh_context),
+            )
+            .unwrap()
+            .unwrap();
+        assert!(!closure::is_static_compile_closure(&dyn_closure));
+        assert!(closure::preprocessor_witness_data(&dyn_closure).is_some());
+        assert!(
+            fresh_toolchain
+                .validate_closure(&fresh_context, &dyn_closure)
+                .unwrap()
+                .is_some()
+        );
+        std::fs::write(root.join("opt.h"), "#define OPT 2\n").unwrap();
+        assert!(
+            fresh_toolchain
+                .validate_closure(&fresh_context, &dyn_closure)
+                .unwrap()
+                .is_none()
+        );
+    }
+}

@@ -75,6 +75,20 @@ impl Toolchain {
         })
     }
 
+    #[cfg(test)]
+    pub fn with_explicit_compiler_for_test(mut self, compiler: &Path) -> Self {
+        let resolved = resolve(compiler.as_os_str())
+            .map_or_else(|| compiler.as_os_str().to_owned(), PathBuf::into_os_string);
+        let stem = Path::new(&resolved)
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        self.msvc = matches!(stem.as_str(), "cl" | "clang-cl");
+        self.compiler = resolved;
+        self
+    }
+
     pub(super) fn environment_value(&self, name: &str) -> OsString {
         #[cfg(windows)]
         if let Some(value) = self.environment.as_ref().and_then(|env| env.value(name)) {
@@ -111,35 +125,68 @@ impl Toolchain {
     }
     pub fn context(&self) -> Result<Option<ToolchainContext>, String> {
         let _phase = crate::metrics::phase("toolchain_identity");
-        // Reuse is enabled only for the validated native MSVC layout. Unknown
-        // drivers/wrappers remain usable but never share native cached artifacts.
-        if !cfg!(windows) || !self.msvc || !Path::new(&self.compiler).is_file() {
-            return Ok(None);
-        }
-        for option in ["CL", "_CL_", "LINK", "_LINK_"] {
-            if std::env::var_os(option).is_some_and(|value| !value.is_empty()) {
-                return Err(format!(
-                    "unset {option}; ambient native-tool flags are not supported by controlled Zeo builds"
-                ));
+        // Reuse is enabled for validated native MSVC (cl.exe) and depfile-capable
+        // Clang/GCC/clang-cl drivers. Unknown wrappers remain usable with reuse disabled.
+        if cfg!(windows) && self.msvc {
+            for option in ["CL", "_CL_", "LINK", "_LINK_"] {
+                if std::env::var_os(option).is_some_and(|value| !value.is_empty()) {
+                    return Err(format!(
+                        "unset {option}; ambient native-tool flags are not supported by controlled Zeo builds"
+                    ));
+                }
             }
         }
-        let bin = Path::new(&self.compiler).parent().unwrap();
-        if !["cl.exe", "c1.dll", "c2.dll", "link.exe"]
+        let path = Path::new(&self.compiler);
+        if !path.is_file() {
+            return Ok(None);
+        }
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        if cfg!(windows) && self.msvc && stem == "cl" {
+            let bin = path.parent().unwrap();
+            if !["cl.exe", "c1.dll", "c2.dll", "link.exe"]
+                .iter()
+                .all(|name| bin.join(name).is_file())
+            {
+                return Ok(None);
+            }
+            if path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                != "cl.exe"
+            {
+                return Ok(None);
+            }
+            return Ok(closure::context(self, bin).ok());
+        }
+        if self.msvc && stem != "clang-cl" {
+            return Ok(None);
+        }
+        #[cfg(windows)]
+        let env_pairs: Vec<(&str, OsString)> = if let Some(env) = &self.environment {
+            ["PATH", "INCLUDE", "LIB", "LIBPATH"]
+                .into_iter()
+                .filter_map(|name| env.value(name).map(|value| (name, value)))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        #[cfg(not(windows))]
+        let env_pairs: Vec<(&str, OsString)> = Vec::new();
+        let env_refs: Vec<(&str, &std::ffi::OsStr)> = env_pairs
             .iter()
-            .all(|name| bin.join(name).is_file())
-        {
+            .map(|(name, value)| (*name, value.as_os_str()))
+            .collect();
+        let Some(probe) = zeo_build::native::probe_depfile_driver(path, self.msvc, &env_refs)?
+        else {
             return Ok(None);
-        }
-        if Path::new(&self.compiler)
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .to_ascii_lowercase()
-            != "cl.exe"
-        {
-            return Ok(None);
-        }
-        Ok(closure::context(self, bin).ok())
+        };
+        Ok(closure::depfile_context(self, &probe).ok())
     }
     #[must_use]
     pub fn validate_context(&self, context: &ToolchainContext) -> bool {
@@ -288,57 +335,94 @@ impl Toolchain {
         context: Option<&ToolchainContext>,
         between_discovery_and_compile: F,
     ) -> Result<Option<DependencyClosure>, String> {
+        let is_depfile =
+            context.is_some_and(|ctx| matches!(ctx.driver(), closure::ToolchainDriver::Depfile(_)));
         let dependency = object.with_extension("dependencies.json");
+        let dep_file = sidecar_path(object, "d");
+        let discovery_dep_file = sidecar_path(object, "discovery.d");
         let discovery = object.with_extension("discovery.json");
         let preprocessed = object.with_extension("discovery.i");
         let baseline = if let Some(context) = context {
             let _phase = crate::metrics::phase("native_dependency_discovery");
             crate::metrics::count("dependency_discoveries", 1);
-            let mut command = self.compile_command(object);
-            command
-                .arg("/Zs")
-                .arg("/sourceDependencies")
-                .arg(&discovery)
-                .arg(source);
-            command.current_dir(
-                source
-                    .parent()
-                    .ok_or("C source requires a parent directory")?,
-            );
-            let discovered = self
-                .run(response::prepare(
-                    command,
-                    &object.with_extension("discovery.rsp"),
-                    self.msvc,
-                )?)
-                .is_ok();
-            if discovered {
-                match closure::compile_static(context, &discovery, source) {
-                    Ok(Some(closure)) => Some(closure),
-                    Ok(None) => {
-                        let mut command = self.compile_command(object);
-                        let mut output = std::ffi::OsString::from("/Fi");
-                        output.push(&preprocessed);
-                        command.arg("/P").arg(output).arg(source);
-                        command.current_dir(
-                            source
-                                .parent()
-                                .ok_or("C source requires a parent directory")?,
-                        );
-                        self.run(response::prepare(
-                            command,
-                            &object.with_extension("preprocess.rsp"),
-                            self.msvc,
-                        )?)
-                        .ok()
-                        .and_then(|()| {
-                            closure::compile(context, &discovery, &preprocessed, source).ok()
-                        })
+            if is_depfile {
+                let command = self.depfile_discovery_command(source, &discovery_dep_file)?;
+                let discovered = self
+                    .run(response::prepare(
+                        command,
+                        &sidecar_path(object, "discovery.rsp"),
+                        self.msvc,
+                    )?)
+                    .is_ok();
+                if discovered {
+                    match closure::compile_depfile(context, source, &discovery_dep_file) {
+                        Ok(mut batch) => {
+                            if let Some(closure) = batch.closures.pop().flatten() {
+                                Some(closure)
+                            } else if let Some(fallback) = batch.fallback_inputs.pop() {
+                                let command = self.preprocess_command(source, &preprocessed)?;
+                                self.run(response::prepare(
+                                    command,
+                                    &sidecar_path(object, "preprocess.rsp"),
+                                    self.msvc,
+                                )?)
+                                .ok()
+                                .and_then(|()| {
+                                    closure::make_preprocessor_closure(
+                                        context,
+                                        fallback,
+                                        &preprocessed,
+                                    )
+                                    .ok()
+                                })
+                            } else {
+                                None
+                            }
+                        }
+                        Err(_) => None,
                     }
-                    Err(_) => None,
+                } else {
+                    None
                 }
             } else {
-                None
+                let mut command = self.compile_command(object);
+                command
+                    .arg("/Zs")
+                    .arg("/sourceDependencies")
+                    .arg(&discovery)
+                    .arg(source);
+                command.current_dir(
+                    source
+                        .parent()
+                        .ok_or("C source requires a parent directory")?,
+                );
+                let discovered = self
+                    .run(response::prepare(
+                        command,
+                        &object.with_extension("discovery.rsp"),
+                        self.msvc,
+                    )?)
+                    .is_ok();
+                if discovered {
+                    match closure::compile_static(context, &discovery, source) {
+                        Ok(Some(closure)) => Some(closure),
+                        Ok(None) => {
+                            let command = self.preprocess_command(source, &preprocessed)?;
+                            self.run(response::prepare(
+                                command,
+                                &object.with_extension("preprocess.rsp"),
+                                self.msvc,
+                            )?)
+                            .ok()
+                            .and_then(|()| {
+                                closure::compile(context, &discovery, &preprocessed, source).ok()
+                            })
+                        }
+                        Err(_) => None,
+                    }
+                } else {
+                    None
+                }
             }
         } else {
             None
@@ -346,23 +430,33 @@ impl Toolchain {
         between_discovery_and_compile();
         let _phase = crate::metrics::phase("native_compile");
         crate::metrics::count("compiled_objects", 1);
-        let mut command = self.compile_command(object);
-        command.arg(source);
-        command.current_dir(
-            source
-                .parent()
-                .ok_or("C source requires a parent directory")?,
-        );
-        if baseline.is_some() {
-            command.arg("/sourceDependencies").arg(&dependency);
-        }
+        let command = if baseline.is_some() && is_depfile {
+            self.depfile_compile_command(source, object, &dep_file)?
+        } else {
+            let mut command = self.compile_command(object);
+            command.arg(source);
+            command.current_dir(
+                source
+                    .parent()
+                    .ok_or("C source requires a parent directory")?,
+            );
+            if baseline.is_some() {
+                command.arg("/sourceDependencies").arg(&dependency);
+            }
+            command
+        };
         self.run(response::prepare(
             command,
             &object.with_extension("rsp"),
             self.msvc,
         )?)?;
         if let (Some(context), Some(baseline)) = (context, baseline) {
-            if !closure::verify_compile(context, &dependency, source, &baseline)? {
+            let valid = if is_depfile {
+                closure::verify_compile_depfile(context, &dep_file, source, &baseline)?
+            } else {
+                closure::verify_compile(context, &dependency, source, &baseline)?
+            };
+            if !valid {
                 return Err("C compiler dependencies changed during compilation; retry".into());
             }
             Ok(Some(baseline))
@@ -388,6 +482,16 @@ impl Toolchain {
         let Some((_, first)) = inputs.first() else {
             return Ok(Vec::new());
         };
+        if inputs.len() == 1 {
+            return self
+                .compile_with_hook(
+                    &inputs[0].0,
+                    &inputs[0].1,
+                    context,
+                    between_discovery_and_compile,
+                )
+                .map(|closure| vec![closure]);
+        }
         let directory = first
             .parent()
             .ok_or("object requires an output directory")?;
@@ -395,35 +499,310 @@ impl Toolchain {
             .0
             .parent()
             .ok_or("C source requires a parent directory")?;
-        if inputs
+        let same_source_dir = inputs
             .iter()
-            .any(|(source, _)| source.parent() != Some(source_directory))
-        {
-            return Err("batched C sources require one controlled source directory".into());
-        }
+            .all(|(source, _)| source.parent() == Some(source_directory));
         let cl = Path::new(&self.compiler)
             .file_stem()
             .is_some_and(|name| name.eq_ignore_ascii_case("cl"));
         let mut outputs = std::collections::HashSet::new();
         let batch = cl
+            && same_source_dir
             && inputs.iter().all(|(source, object)| {
                 object.parent() == Some(directory)
                     && source.file_stem() == object.file_stem()
                     && object.extension().is_some_and(|ext| ext == "obj")
                     && outputs.insert(object)
             });
-        if !batch {
-            let mut dependencies = Vec::with_capacity(inputs.len());
-            let mut hook = Some(between_discovery_and_compile);
-            for (source, object) in inputs {
-                dependencies.push(self.compile_with_hook(source, object, context, || {
-                    if let Some(hook) = hook.take() {
-                        hook();
-                    }
-                })?);
-            }
-            return Ok(dependencies);
+        if batch {
+            return self.compile_many_msvc_batch(
+                inputs,
+                directory,
+                source_directory,
+                context,
+                between_discovery_and_compile,
+            );
         }
+        if let Some(context) = context {
+            if matches!(context.driver(), closure::ToolchainDriver::Depfile(_)) {
+                return self.compile_many_depfile_parallel(
+                    inputs,
+                    context,
+                    between_discovery_and_compile,
+                );
+            }
+            return self.compile_many_msvc_parallel(inputs, context, between_discovery_and_compile);
+        }
+        between_discovery_and_compile();
+        let _phase = crate::metrics::phase("native_compile");
+        crate::metrics::count("compiled_objects", inputs.len() as u64);
+        zeo_build::parallel::try_map(inputs, 8, |_, (source, object)| {
+            let mut command = self.compile_command(object);
+            command.arg(source);
+            command.current_dir(
+                source
+                    .parent()
+                    .ok_or("C source requires a parent directory")?,
+            );
+            self.run(response::prepare(
+                command,
+                &sidecar_path(object, "rsp"),
+                self.msvc,
+            )?)?;
+            Ok(None)
+        })
+    }
+
+    fn compile_many_depfile_parallel<F: FnOnce()>(
+        &self,
+        inputs: &[(PathBuf, PathBuf)],
+        context: &ToolchainContext,
+        between_discovery_and_compile: F,
+    ) -> Result<Vec<Option<DependencyClosure>>, String> {
+        let discovery_pairs: Vec<(PathBuf, PathBuf)> = inputs
+            .iter()
+            .map(|(source, object)| (source.clone(), sidecar_path(object, "discovery.d")))
+            .collect();
+        let baselines = {
+            let _phase = crate::metrics::phase("native_dependency_discovery");
+            crate::metrics::count("dependency_discoveries", inputs.len() as u64);
+            let discovery_results =
+                zeo_build::parallel::try_map(inputs, 8, |index, (source, object)| {
+                    let (_, dep_path) = &discovery_pairs[index];
+                    let command = self.depfile_discovery_command(source, dep_path)?;
+                    let prepared = response::prepare(
+                        command,
+                        &sidecar_path(object, "discovery.rsp"),
+                        self.msvc,
+                    )?;
+                    Ok::<_, String>(self.run(prepared).is_ok())
+                })?;
+            if discovery_results.into_iter().all(|ok| ok) {
+                match closure::compile_many_depfile(context, &discovery_pairs) {
+                    Ok(mut static_batch) => {
+                        if static_batch.fallback_inputs.is_empty() {
+                            static_batch
+                                .closures
+                                .into_iter()
+                                .collect::<Option<Vec<_>>>()
+                        } else {
+                            let fallback = std::mem::take(&mut static_batch.fallback_inputs);
+                            let pre_paths =
+                                zeo_build::parallel::try_map(&fallback, 8, |_, item| {
+                                    let (source, object) = &inputs[item.index];
+                                    let pre_path = sidecar_path(object, "discovery.i");
+                                    let command = self.preprocess_command(source, &pre_path)?;
+                                    let prepared = response::prepare(
+                                        command,
+                                        &sidecar_path(object, "preprocess.rsp"),
+                                        self.msvc,
+                                    )?;
+                                    Ok::<_, String>(self.run(prepared).is_ok().then_some(pre_path))
+                                })?;
+                            let mut failed = false;
+                            for (item, maybe_pre) in fallback.into_iter().zip(pre_paths) {
+                                let input_index = item.index;
+                                let Some(pre_path) = maybe_pre else {
+                                    failed = true;
+                                    break;
+                                };
+                                if let Ok(closure) =
+                                    closure::make_preprocessor_closure(context, item, &pre_path)
+                                {
+                                    static_batch.closures[input_index] = Some(closure);
+                                } else {
+                                    failed = true;
+                                    break;
+                                }
+                            }
+                            if failed {
+                                None
+                            } else {
+                                static_batch
+                                    .closures
+                                    .into_iter()
+                                    .collect::<Option<Vec<_>>>()
+                            }
+                        }
+                    }
+                    Err(_) => None,
+                }
+            } else {
+                None
+            }
+        };
+        between_discovery_and_compile();
+        let _phase = crate::metrics::phase("native_compile");
+        crate::metrics::count("compiled_objects", inputs.len() as u64);
+        let prod_pairs: Vec<(PathBuf, PathBuf)> = inputs
+            .iter()
+            .map(|(source, object)| (source.clone(), sidecar_path(object, "dependencies.d")))
+            .collect();
+        let has_baselines = baselines.is_some();
+        zeo_build::parallel::try_map(inputs, 8, |index, (source, object)| {
+            let command = if has_baselines {
+                self.depfile_compile_command(source, object, &prod_pairs[index].1)?
+            } else {
+                let mut command = self.compile_command(object);
+                command.arg(source);
+                command.current_dir(
+                    source
+                        .parent()
+                        .ok_or("C source requires a parent directory")?,
+                );
+                command
+            };
+            self.run(response::prepare(
+                command,
+                &sidecar_path(object, "rsp"),
+                self.msvc,
+            )?)
+        })?;
+        if let Some(baselines) = baselines {
+            if !closure::verify_compile_many_depfile(context, &prod_pairs, &baselines)? {
+                return Err("C compiler dependencies changed during compilation; retry".into());
+            }
+            Ok(baselines.into_iter().map(Some).collect())
+        } else {
+            Ok(vec![None; inputs.len()])
+        }
+    }
+
+    fn compile_many_msvc_parallel<F: FnOnce()>(
+        &self,
+        inputs: &[(PathBuf, PathBuf)],
+        context: &ToolchainContext,
+        between_discovery_and_compile: F,
+    ) -> Result<Vec<Option<DependencyClosure>>, String> {
+        let discovery_pairs: Vec<(PathBuf, PathBuf)> = inputs
+            .iter()
+            .map(|(source, object)| (source.clone(), sidecar_path(object, "discovery.json")))
+            .collect();
+        let baselines = {
+            let _phase = crate::metrics::phase("native_dependency_discovery");
+            crate::metrics::count("dependency_discoveries", inputs.len() as u64);
+            let discovery_results =
+                zeo_build::parallel::try_map(inputs, 8, |index, (source, object)| {
+                    let (_, discovery) = &discovery_pairs[index];
+                    let mut command = self.compile_command(object);
+                    command
+                        .arg("/Zs")
+                        .arg("/sourceDependencies")
+                        .arg(discovery)
+                        .arg(source);
+                    command.current_dir(
+                        source
+                            .parent()
+                            .ok_or("C source requires a parent directory")?,
+                    );
+                    let prepared = response::prepare(
+                        command,
+                        &sidecar_path(object, "discovery.rsp"),
+                        self.msvc,
+                    )?;
+                    Ok::<_, String>(self.run(prepared).is_ok())
+                })?;
+            if discovery_results.into_iter().all(|ok| ok) {
+                match closure::compile_static_pairs(context, &discovery_pairs) {
+                    Ok(mut static_batch) => {
+                        if static_batch.fallback_inputs.is_empty() {
+                            static_batch
+                                .closures
+                                .into_iter()
+                                .collect::<Option<Vec<_>>>()
+                        } else {
+                            let fallback = std::mem::take(&mut static_batch.fallback_inputs);
+                            let pre_paths =
+                                zeo_build::parallel::try_map(&fallback, 8, |_, item| {
+                                    let (source, object) = &inputs[item.index];
+                                    let pre_path = sidecar_path(object, "discovery.i");
+                                    let command = self.preprocess_command(source, &pre_path)?;
+                                    let prepared = response::prepare(
+                                        command,
+                                        &sidecar_path(object, "preprocess.rsp"),
+                                        self.msvc,
+                                    )?;
+                                    Ok::<_, String>(self.run(prepared).is_ok().then_some(pre_path))
+                                })?;
+                            let mut failed = false;
+                            for (item, maybe_pre) in fallback.into_iter().zip(pre_paths) {
+                                let input_index = item.index;
+                                let Some(pre_path) = maybe_pre else {
+                                    failed = true;
+                                    break;
+                                };
+                                if let Ok(closure) =
+                                    closure::make_preprocessor_closure(context, item, &pre_path)
+                                {
+                                    static_batch.closures[input_index] = Some(closure);
+                                } else {
+                                    failed = true;
+                                    break;
+                                }
+                            }
+                            if failed {
+                                None
+                            } else {
+                                static_batch
+                                    .closures
+                                    .into_iter()
+                                    .collect::<Option<Vec<_>>>()
+                            }
+                        }
+                    }
+                    Err(_) => None,
+                }
+            } else {
+                None
+            }
+        };
+        between_discovery_and_compile();
+        let _phase = crate::metrics::phase("native_compile");
+        crate::metrics::count("compiled_objects", inputs.len() as u64);
+        let has_baselines = baselines.is_some();
+        let dep_paths: Vec<PathBuf> = inputs
+            .iter()
+            .map(|(_, object)| sidecar_path(object, "dependencies.json"))
+            .collect();
+        zeo_build::parallel::try_map(inputs, 8, |index, (source, object)| {
+            let mut command = self.compile_command(object);
+            command.arg(source);
+            command.current_dir(
+                source
+                    .parent()
+                    .ok_or("C source requires a parent directory")?,
+            );
+            if has_baselines {
+                command.arg("/sourceDependencies").arg(&dep_paths[index]);
+            }
+            self.run(response::prepare(
+                command,
+                &sidecar_path(object, "rsp"),
+                self.msvc,
+            )?)
+        })?;
+        if let Some(baselines) = baselines {
+            for ((source, _), (dep_path, baseline)) in
+                inputs.iter().zip(dep_paths.iter().zip(&baselines))
+            {
+                if !closure::verify_compile(context, dep_path, source, baseline)? {
+                    return Err("C compiler dependencies changed during compilation; retry".into());
+                }
+            }
+            Ok(baselines.into_iter().map(Some).collect())
+        } else {
+            Ok(vec![None; inputs.len()])
+        }
+    }
+
+    fn compile_many_msvc_batch<F: FnOnce()>(
+        &self,
+        inputs: &[(PathBuf, PathBuf)],
+        directory: &Path,
+        source_directory: &Path,
+        context: Option<&ToolchainContext>,
+        between_discovery_and_compile: F,
+    ) -> Result<Vec<Option<DependencyClosure>>, String> {
         let discovery_directory = directory.join("source-dependencies-discovery");
         let baselines = if let Some(context) = context {
             std::fs::create_dir(&discovery_directory).map_err(|e| e.to_string())?;
@@ -618,13 +997,12 @@ impl Toolchain {
         }
     }
 
-    fn compile_command(&self, object: &Path) -> Command {
+    fn compile_base_command(&self) -> Command {
         let mut command = Command::new(&self.compiler);
         if self.msvc {
             command
-                .args(["/nologo", "/std:c11", "/TC", "/c"])
-                .arg(if self.profile.optimized { "/O2" } else { "/Od" })
-                .arg(path_option("/Fo", object));
+                .args(["/nologo", "/std:c11", "/TC"])
+                .arg(if self.profile.optimized { "/O2" } else { "/Od" });
             if self.floating {
                 command.arg("/fp:strict");
             }
@@ -638,17 +1016,15 @@ impl Toolchain {
                 command.arg("/GL");
             }
         } else {
-            command
-                .args(["-std=c11", "-pedantic-errors", "-c"])
-                .arg(if self.profile.name == "shipping" {
+            command.args(["-std=c11", "-pedantic-errors"]).arg(
+                if self.profile.name == "shipping" {
                     "-O3"
                 } else if self.profile.optimized {
                     "-O2"
                 } else {
                     "-O0"
-                })
-                .arg("-o")
-                .arg(object);
+                },
+            );
             if self.kind == crate::config::ArtifactKind::SharedLibrary {
                 command.args(["-fPIC", "-fvisibility=hidden"]);
             }
@@ -671,6 +1047,81 @@ impl Toolchain {
         }
         command
     }
+
+    fn compile_command(&self, object: &Path) -> Command {
+        let mut command = self.compile_base_command();
+        if self.msvc {
+            command.arg("/c").arg(path_option("/Fo", object));
+        } else {
+            command.arg("-c").arg("-o").arg(object);
+        }
+        command
+    }
+
+    fn depfile_discovery_command(&self, source: &Path, depfile: &Path) -> Result<Command, String> {
+        let mut command = self.compile_base_command();
+        if self.msvc {
+            command
+                .args(["/clang:-M", "/clang:-MT", "/clang:zeo", "/clang:-MF"])
+                .arg(path_option("/clang:", depfile));
+        } else {
+            command.args(["-M", "-MT", "zeo", "-MF"]).arg(depfile);
+        }
+        command.arg(source);
+        command.current_dir(
+            source
+                .parent()
+                .ok_or("C source requires a parent directory")?,
+        );
+        Ok(command)
+    }
+
+    fn depfile_compile_command(
+        &self,
+        source: &Path,
+        object: &Path,
+        depfile: &Path,
+    ) -> Result<Command, String> {
+        let mut command = self.compile_command(object);
+        if self.msvc {
+            command
+                .args(["/clang:-MD", "/clang:-MT", "/clang:zeo", "/clang:-MF"])
+                .arg(path_option("/clang:", depfile));
+        } else {
+            command.args(["-MD", "-MT", "zeo", "-MF"]).arg(depfile);
+        }
+        command.arg(source);
+        command.current_dir(
+            source
+                .parent()
+                .ok_or("C source requires a parent directory")?,
+        );
+        Ok(command)
+    }
+
+    fn preprocess_command(&self, source: &Path, output: &Path) -> Result<Command, String> {
+        let mut command = if self.msvc {
+            let object = output.with_extension("obj");
+            let mut command = self.compile_command(&object);
+            command.arg("/P").arg(path_option("/Fi", output));
+            command
+        } else {
+            let mut command = self.compile_base_command();
+            command.arg("-E");
+            command
+        };
+        command.arg(source);
+        if !self.msvc {
+            command.arg("-o").arg(output);
+        }
+        command.current_dir(
+            source
+                .parent()
+                .ok_or("C source requires a parent directory")?,
+        );
+        Ok(command)
+    }
+
     fn preprocessor_digest(&self, source: &Path) -> Result<String, String> {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -678,15 +1129,7 @@ impl Toolchain {
         let output = std::env::temp_dir().join(format!("{stem}.i"));
         let object = std::env::temp_dir().join(format!("{stem}.obj"));
         let response = std::env::temp_dir().join(format!("{stem}.rsp"));
-        let mut command = self.compile_command(&object);
-        let mut output_argument = std::ffi::OsString::from("/Fi");
-        output_argument.push(&output);
-        command.arg("/P").arg(output_argument).arg(source);
-        command.current_dir(
-            source
-                .parent()
-                .ok_or("C source requires a parent directory")?,
-        );
+        let command = self.preprocess_command(source, &output)?;
         let result = response::prepare(command, &response, self.msvc)
             .and_then(|command| self.run(command))
             .and_then(|()| {
@@ -769,7 +1212,7 @@ impl Toolchain {
             if self.kind == crate::config::ArtifactKind::Executable {
                 command.arg("/STACK:8388608");
             }
-            if context.is_some() {
+            if context.is_some_and(|ctx| ctx.supports_link_cache(false)) {
                 command.arg(path_option(
                     "/LINKREPROFULLPATHRSP:",
                     &executable.with_extension("link-inputs.rsp"),
@@ -808,7 +1251,7 @@ impl Toolchain {
                 self.msvc,
             )?)
             .map_err(summarize_link_failure)?;
-        if let Some(context) = context {
+        if let Some(context) = context.filter(|ctx| ctx.supports_link_cache(false)) {
             return Ok(closure::link(
                 context,
                 &executable.with_extension("link-inputs.rsp"),
@@ -888,4 +1331,11 @@ fn path_option(option: &str, path: &Path) -> OsString {
     let mut argument = OsString::from(option);
     argument.push(path);
     argument
+}
+
+fn sidecar_path(base: &Path, suffix: &str) -> PathBuf {
+    let mut out = base.as_os_str().to_owned();
+    out.push(".");
+    out.push(suffix);
+    PathBuf::from(out)
 }

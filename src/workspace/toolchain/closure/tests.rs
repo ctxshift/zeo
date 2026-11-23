@@ -6,8 +6,8 @@ use super::include_scan::{
 };
 use super::{
     CLOSURE_SCHEMA, CONTEXT_SCHEMA, CompileProof, DependencyClosure, PathIdentity,
-    PreprocessorWitness, SearchResolution, Toolchain, ToolchainContext, TreeWrite, recipe, resolve,
-    tree, validate,
+    PreprocessorWitness, SearchResolution, Toolchain, ToolchainContext, ToolchainDriver, TreeWrite,
+    recipe, resolve, tree, validate,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 pub(super) fn fake_context(component: &Path, include_roots: Vec<PathBuf>) -> ToolchainContext {
     ToolchainContext {
         schema: CONTEXT_SCHEMA.into(),
+        driver: ToolchainDriver::Msvc,
         compile_recipe: "compile".into(),
         link_recipe: "link".into(),
         archive_recipe: "archive".into(),
@@ -682,4 +683,97 @@ fn static_analysis_rejects_dynamic_or_incomplete_closures() {
     )
     .unwrap();
     assert!(proven.is_none());
+}
+
+#[test]
+fn depfile_closure_tracks_include_next_suffix_and_local_shadows() {
+    let root = tree("depfile_next_shadow");
+    let component = canonical(&root.write("clang", "compiler")).unwrap();
+    let earlier_dir = root.0.join("earlier");
+    std::fs::create_dir(&earlier_dir).unwrap();
+    let sys_first = root.write("sys1/stdint.h", "#include_next <stdint.h>\n");
+    let sys_second = root.write("sys2/stdint.h", "typedef int my_i32;\n");
+    let sys_unused = root.write("sys2/unused.h", "#define UNUSED 1\n");
+    let first_root = canonical(&root.0.join("sys1")).unwrap();
+    let second_root = canonical(&root.0.join("sys2")).unwrap();
+    let earlier_root = canonical(&earlier_dir).unwrap();
+
+    let local_val = root.write("src/val.h", "#define VAL 42\n");
+    let local_wrap = root.write("src/nested/wrap.h", "#include \"val.h\"\n");
+    let source = root.write(
+        "src/main.c",
+        "#include <stdint.h>\n#include \"nested/wrap.h\"\nint main(void) { return VAL; }\n",
+    );
+
+    let mut context = fake_context(
+        &component,
+        vec![earlier_root, first_root.clone(), second_root.clone()],
+    );
+    context.driver = ToolchainDriver::Depfile(zeo_build::native::DriverKind::Clang);
+
+    let source_dep = snapshot_files([source.clone()]).unwrap().pop().unwrap();
+    let files =
+        snapshot_files([sys_first.clone(), sys_second.clone(), local_val, local_wrap]).unwrap();
+    let mut scan_cache = BTreeMap::new();
+    let mut exists_cache = BTreeMap::new();
+    let (searches, absent) = super::include_scan::prove_depfile_closure(
+        &source_dep,
+        &files,
+        &context.include_roots,
+        &mut scan_cache,
+        &mut exists_cache,
+    )
+    .unwrap()
+    .expect("depfile closure should validate across #include_next system headers");
+
+    assert_eq!(searches.len(), 2);
+    let closure = DependencyClosure {
+        schema: CLOSURE_SCHEMA.into(),
+        recipe: context.compile_recipe.clone(),
+        files,
+        searches,
+        absent,
+        compile_proof: Some(CompileProof::Depfile {
+            source: source_dep,
+            source_dir: identity(source.parent().unwrap()).unwrap(),
+        }),
+    };
+
+    let mut refs = [&closure];
+    let baseline = super::validate_batch(&context, &refs).unwrap();
+    assert!(baseline[0].is_some());
+
+    // Editing an unused file under system roots preserves validation.
+    std::fs::write(&sys_unused, "#define UNUSED 2\n").unwrap();
+    assert!(super::validate_batch(&context, &refs).unwrap()[0].is_some());
+
+    // Creating a local shadow beside nested/wrap.h invalidates.
+    let local_shadow = root.write("src/nested/val.h", "#define VAL 7\n");
+    assert!(super::validate_batch(&context, &refs).unwrap()[0].is_none());
+    std::fs::remove_file(&local_shadow).unwrap();
+    assert!(super::validate_batch(&context, &refs).unwrap()[0].is_some());
+
+    // Prepending stdint.h into an earlier include root invalidates via SearchResolution.
+    let sys_shadow = root.write("earlier/stdint.h", "/* shadow */\n");
+    assert!(super::validate_batch(&context, &refs).unwrap()[0].is_none());
+    std::fs::remove_file(&sys_shadow).unwrap();
+    assert!(super::validate_batch(&context, &refs).unwrap()[0].is_some());
+
+    // Editing a dynamic construct in a local header drops back to preprocessor proof.
+    let dyn_source = root.write(
+        "src/dyn.c",
+        "#if __has_include(\"optional.h\")\n#endif\nint f(void) { return 0; }\n",
+    );
+    let dyn_dep = snapshot_files([dyn_source]).unwrap().pop().unwrap();
+    let dyn_result = super::include_scan::prove_depfile_closure(
+        &dyn_dep,
+        &[snapshot_files([sys_second]).unwrap().pop().unwrap()],
+        &context.include_roots,
+        &mut scan_cache,
+        &mut exists_cache,
+    )
+    .unwrap();
+    assert!(dyn_result.is_none());
+    let _ = &mut refs;
+    let _ = sys_first;
 }

@@ -497,7 +497,7 @@ fn relative_path(base: &Path, selected: &Path) -> Result<Option<PathBuf>, String
     Ok(Some(relative))
 }
 
-fn normalize_path(path: &Path) -> Result<PathBuf, String> {
+pub(super) fn normalize_path(path: &Path) -> Result<PathBuf, String> {
     let mut normalized = PathBuf::new();
     for component in path.components() {
         match component {
@@ -1340,7 +1340,7 @@ fn process_logical_line(
     }
 }
 
-fn cached_path_is_file(
+pub(super) fn cached_path_is_file(
     path: &Path,
     file_exists_cache: &mut BTreeMap<PathBuf, bool>,
 ) -> Result<bool, String> {
@@ -1357,7 +1357,7 @@ fn cached_path_is_file(
     Ok(exists)
 }
 
-fn cached_resolve(
+pub(super) fn cached_resolve(
     roots: &[PathIdentity],
     relative: &Path,
     search_cache: &mut BTreeMap<PathBuf, Option<PathIdentity>>,
@@ -1378,7 +1378,7 @@ fn cached_resolve(
     Ok(found)
 }
 
-fn closure_has_tainted_uses<'a>(analyses: &[&'a FileStaticAnalysis]) -> bool {
+pub(super) fn closure_has_tainted_uses<'a>(analyses: &[&'a FileStaticAnalysis]) -> bool {
     let mut tainted: BTreeSet<&'a str> = BTreeSet::new();
     let mut rev_edges: BTreeMap<&'a str, Vec<&'a str>> = BTreeMap::new();
     let mut all_paste_chains: Vec<(&'a str, &'a PastePattern)> = Vec::new();
@@ -1540,6 +1540,251 @@ fn resolve_static_include(
     Ok(())
 }
 
+pub(super) fn prove_depfile_closure(
+    source: &FileDependency,
+    files: &[FileDependency],
+    roots: &[PathIdentity],
+    scan_cache: &mut BTreeMap<PathBuf, FileStaticAnalysis>,
+    file_exists_cache: &mut BTreeMap<PathBuf, bool>,
+) -> Result<Option<DepfileClosureWitness>, String> {
+    let is_under_roots = |file: &FileDependency| {
+        roots.iter().any(|root| {
+            file.path.strip_prefix(&root.path).is_ok()
+                || file.target.strip_prefix(&root.target).is_ok()
+        })
+    };
+
+    let mut local_files = Vec::new();
+    let mut system_files = Vec::new();
+    for file in files {
+        if is_under_roots(file) {
+            system_files.push(file);
+        } else {
+            local_files.push(file);
+        }
+    }
+
+    let mut ordered_local = Vec::with_capacity(1 + local_files.len());
+    ordered_local.push((source.path.as_path(), source.target.clone()));
+    for file in &local_files {
+        ordered_local.push((file.path.as_path(), file.target.clone()));
+    }
+    for (disk_path, target_key) in &ordered_local {
+        if !scan_cache.contains_key(target_key) {
+            let parsed = analyze_file(disk_path)?;
+            scan_cache.insert(target_key.clone(), parsed);
+        }
+    }
+    let analyses: Vec<&FileStaticAnalysis> = ordered_local
+        .iter()
+        .map(|(_, key)| &scan_cache[key])
+        .collect();
+    if analyses
+        .iter()
+        .any(|analysis| matches!(analysis, FileStaticAnalysis::Dynamic))
+        || closure_has_tainted_uses(&analyses)
+    {
+        return Ok(None);
+    }
+
+    let selected_targets: BTreeSet<&PathBuf> = files.iter().map(|file| &file.target).collect();
+    let local_targets: BTreeSet<&PathBuf> = local_files.iter().map(|file| &file.target).collect();
+    let mut local_dirs = BTreeSet::new();
+    for (disk_path, target_key) in &ordered_local {
+        if let Some(parent) = disk_path.parent() {
+            local_dirs.insert(parent.to_path_buf());
+        }
+        if let Some(parent) = target_key.parent() {
+            local_dirs.insert(parent.to_path_buf());
+        }
+    }
+
+    let mut searches_map: BTreeMap<(usize, PathBuf), SearchResolution> = BTreeMap::new();
+    let mut absent_set = BTreeSet::new();
+    let mut accounted_local_targets = BTreeSet::new();
+    let mut root_search_cache: BTreeMap<(usize, PathBuf), Option<PathIdentity>> = BTreeMap::new();
+
+    for selected in system_files {
+        let mut matches = Vec::new();
+        for (root_index, root) in roots.iter().enumerate() {
+            let candidate = selected
+                .path
+                .strip_prefix(&root.path)
+                .or_else(|_| selected.target.strip_prefix(&root.target));
+            if let Ok(relative) = candidate {
+                matches.push((root_index, relative.to_owned()));
+            }
+        }
+        for (root_index, relative) in matches {
+            let zero_match = resolve_from_offset(
+                roots,
+                0,
+                &relative,
+                &mut root_search_cache,
+                file_exists_cache,
+            )?;
+            let start_index = if zero_match
+                .as_ref()
+                .is_some_and(|resolved| resolved.target == selected.target)
+            {
+                Some(0)
+            } else {
+                let mut previous_match = None;
+                for (prev, prev_root) in roots.iter().enumerate().take(root_index) {
+                    let probe = normalize_path(&prev_root.path.join(&relative))?;
+                    if cached_path_is_file(&probe, file_exists_cache)?
+                        && let Ok(canon) = canonical(&probe)
+                        && selected_targets.contains(&canon)
+                    {
+                        previous_match = Some(prev + 1);
+                    }
+                }
+                previous_match.filter(|&start| {
+                    resolve_from_offset(
+                        roots,
+                        start,
+                        &relative,
+                        &mut root_search_cache,
+                        file_exists_cache,
+                    )
+                    .ok()
+                    .flatten()
+                    .is_some_and(|resolved| resolved.target == selected.target)
+                })
+            };
+            if let Some(start) = start_index {
+                let resolved = resolve_from_offset(
+                    roots,
+                    start,
+                    &relative,
+                    &mut root_search_cache,
+                    file_exists_cache,
+                )?
+                .unwrap();
+                let search_roots = roots[start..].to_vec();
+                searches_map
+                    .entry((search_roots.len(), relative.clone()))
+                    .or_insert_with(|| SearchResolution {
+                        roots: search_roots,
+                        relative,
+                        selected: resolved,
+                    });
+                break;
+            }
+        }
+    }
+
+    let mut flat_search_cache = BTreeMap::new();
+    let mut seen_quoted = BTreeSet::new();
+    for ((disk_path, _), analysis) in ordered_local.iter().zip(analyses.iter()) {
+        let FileStaticAnalysis::Static { includes, .. } = analysis else {
+            return Ok(None);
+        };
+        let origin_dir = disk_path.parent();
+        for inc in includes {
+            if !inc.quoted {
+                continue;
+            }
+            if !seen_quoted.insert((origin_dir, inc.path.as_path())) {
+                continue;
+            }
+            if inc.path.is_absolute() {
+                if cached_path_is_file(&inc.path, file_exists_cache)?
+                    && let Ok(canon) = canonical(&inc.path)
+                    && local_targets.contains(&canon)
+                {
+                    accounted_local_targets.insert(canon);
+                }
+                continue;
+            }
+            if let Some(dir) = origin_dir {
+                let candidate = normalize_path(&dir.join(&inc.path))?;
+                if cached_path_is_file(&candidate, file_exists_cache)?
+                    && let Ok(canon) = canonical(&candidate)
+                    && selected_targets.contains(&canon)
+                {
+                    if local_targets.contains(&canon) {
+                        accounted_local_targets.insert(canon);
+                    }
+                    continue;
+                }
+            }
+            let mut matched_local = false;
+            let mut potential_absent = Vec::new();
+            for dir in &local_dirs {
+                let candidate = normalize_path(&dir.join(&inc.path))?;
+                if cached_path_is_file(&candidate, file_exists_cache)? {
+                    if let Ok(canon) = canonical(&candidate)
+                        && selected_targets.contains(&canon)
+                    {
+                        matched_local = true;
+                        if local_targets.contains(&canon) {
+                            accounted_local_targets.insert(canon);
+                        }
+                    }
+                } else {
+                    potential_absent.push(candidate);
+                }
+            }
+            let root_selected =
+                cached_resolve(roots, &inc.path, &mut flat_search_cache, file_exists_cache)?;
+            let matched_in_roots = root_selected
+                .as_ref()
+                .is_some_and(|sel| selected_targets.contains(&sel.target));
+            if !matched_local && !matched_in_roots {
+                continue;
+            }
+            absent_set.extend(potential_absent);
+            if !matched_local
+                && let Some(selected) = root_selected
+                && selected_targets.contains(&selected.target)
+            {
+                let search_roots = roots.to_vec();
+                searches_map
+                    .entry((search_roots.len(), inc.path.clone()))
+                    .or_insert_with(|| SearchResolution {
+                        roots: search_roots,
+                        relative: inc.path.clone(),
+                        selected,
+                    });
+            }
+        }
+    }
+
+    if accounted_local_targets.len() != local_targets.len() {
+        return Ok(None);
+    }
+
+    Ok(Some((
+        searches_map.into_values().collect(),
+        absent_set.into_iter().collect(),
+    )))
+}
+
+fn resolve_from_offset(
+    roots: &[PathIdentity],
+    start: usize,
+    relative: &Path,
+    cache: &mut BTreeMap<(usize, PathBuf), Option<PathIdentity>>,
+    file_exists_cache: &mut BTreeMap<PathBuf, bool>,
+) -> Result<Option<PathIdentity>, String> {
+    let key = (start, relative.to_path_buf());
+    if let Some(cached) = cache.get(&key) {
+        return Ok(cached.clone());
+    }
+    let mut found = None;
+    for root in &roots[start..] {
+        let candidate = root.path.join(relative);
+        if cached_path_is_file(&candidate, file_exists_cache)? {
+            found = Some(identity(&candidate)?);
+            break;
+        }
+    }
+    cache.insert(key, found.clone());
+    Ok(found)
+}
+
+pub(super) type DepfileClosureWitness = (Vec<SearchResolution>, Vec<PathBuf>);
 pub(super) type StaticClosureWitness = (Vec<SearchResolution>, Vec<PathBuf>);
 
 pub(super) fn prove_static_closure(

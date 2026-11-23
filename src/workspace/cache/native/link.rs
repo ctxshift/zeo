@@ -114,6 +114,7 @@ where
             ],
         )?;
         let archive = kind == crate::config::ArtifactKind::StaticLibrary;
+        let link_cache_supported = context.is_some_and(|ctx| ctx.supports_link_cache(archive));
         let link_identity = identity::NativeLinkIdentity::new(
             context.map(|context| context.link_identity(archive)),
             &prepared.object_inputs,
@@ -133,9 +134,9 @@ where
             .join("links")
             .join(format!("{base_link_key}.json"));
         let cached_link_closure = context
-            .filter(|_| !archive)
+            .filter(|ctx| !archive && ctx.supports_link_cache(false))
             .and_then(|_| load_closure(&link_closure_path));
-        let reusable_link = context.is_some()
+        let reusable_link = link_cache_supported
             && (archive
                 || cached_link_closure
                     .as_ref()
@@ -162,7 +163,7 @@ where
             crate::metrics::count("reused_links", 1);
             (linked.clone(), import_library)
         } else {
-            if context.is_some() && !archive && !reusable_link && verified(&linked) {
+            if link_cache_supported && !archive && !reusable_link && verified(&linked) {
                 self.report("link: implicit library dependencies changed or cache record invalid");
             }
             if !verified(&linked) {
@@ -182,14 +183,19 @@ where
             };
             let captured = toolchain.link(&prepared.objects, &executable, &debug, context)?;
             if let (Some(context), Some(closure)) = (context, captured)
+                && context.supports_link_cache(false)
                 && crate::toolchain::Toolchain::closure_identity(context, &closure)?.is_some()
             {
                 captured_link_closure = Some(closure);
             }
-            let cache_link = context.is_some() && (archive || captured_link_closure.is_some());
-            if context.is_some() && !cache_link {
+            let cache_link = link_cache_supported && (archive || captured_link_closure.is_some());
+            if link_cache_supported && !cache_link {
                 self.report(
                     "link: MSVC dependency capture incomplete; final-image cache unavailable",
+                );
+            } else if context.is_some() && !link_cache_supported {
+                self.report(
+                    "link: linker dependency capture unsupported for this driver; final-image cache unavailable",
                 );
             }
             self.report("link: linked; link inputs changed or cached image missing/invalid");
