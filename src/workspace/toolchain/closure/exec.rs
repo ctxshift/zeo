@@ -82,7 +82,7 @@ pub(in crate::workspace::toolchain) fn compile_static(
     let mut scan_cache = BTreeMap::new();
     let mut search_cache = BTreeMap::new();
     let mut file_exists_cache = BTreeMap::new();
-    let Some((searches, absent)) = super::include_scan::prove_static_closure(
+    let Some((searches, absent, present)) = super::include_scan::prove_static_closure(
         &source_file,
         &files,
         &context.include_roots,
@@ -100,6 +100,7 @@ pub(in crate::workspace::toolchain) fn compile_static(
         files,
         searches,
         absent,
+        present,
         compile_proof: Some(CompileProof::Static {
             source: source_file,
             source_dir,
@@ -245,10 +246,16 @@ fn prove_compile_batch(
             resolved
         };
         let witness = if depfile_mode {
+            let msvc_extensions = cfg!(windows)
+                || matches!(
+                    context.driver(),
+                    super::ToolchainDriver::Depfile(zeo_build::native::DriverKind::ClangCl)
+                );
             super::include_scan::prove_depfile_closure(
                 &source_file,
                 &files,
                 &context.include_roots,
+                msvc_extensions,
                 &mut scan_cache,
                 &mut file_exists_cache,
             )?
@@ -262,7 +269,7 @@ fn prove_compile_batch(
                 &mut file_exists_cache,
             )?
         };
-        if let Some((searches, absent)) = witness {
+        if let Some((searches, absent, present)) = witness {
             static_captures += 1;
             let compile_proof = if depfile_mode {
                 CompileProof::Depfile {
@@ -281,6 +288,7 @@ fn prove_compile_batch(
                 files,
                 searches,
                 absent,
+                present,
                 compile_proof: Some(compile_proof),
             }));
         } else {
@@ -526,6 +534,7 @@ pub(in crate::workspace::toolchain) fn link(
         files,
         searches,
         absent: Vec::new(),
+        present: Vec::new(),
         compile_proof: None,
     })
 }
@@ -633,6 +642,7 @@ pub(in crate::workspace::toolchain) fn make_preprocessor_closure(
         files: fallback.files,
         searches: Vec::new(),
         absent: Vec::new(),
+        present: Vec::new(),
         compile_proof: Some(CompileProof::Preprocessor(PreprocessorWitness {
             source: fallback.source,
             digest,
@@ -952,39 +962,52 @@ pub(super) fn validate_paths(paths: &[PathIdentity]) -> bool {
 fn path_is_file(path: &Path) -> Result<bool, String> {
     crate::metrics::count("fingerprint_paths", 1);
     match std::fs::metadata(path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(false)
+        }
         Ok(metadata) if !metadata.is_file() => Ok(false),
         Ok(_) => Ok(true),
         Err(error) => Err(format!("{}: {error}", path.display())),
     }
 }
 
-pub(super) fn validate_absent(paths: &[PathBuf]) -> Result<bool, String> {
+pub(super) fn validate_existence(paths: &[PathBuf], expected: bool) -> Result<bool, String> {
     for path in paths {
-        if path_is_file(path)? {
+        if path_is_file(path)? != expected {
             return Ok(false);
         }
     }
     Ok(true)
 }
 
-pub(super) fn validate_absent_cached(
+pub(super) fn validate_existence_cached(
     paths: &[PathBuf],
+    expected: bool,
     cache: &mut BTreeMap<PathBuf, bool>,
 ) -> Result<bool, String> {
     for path in paths {
-        let present = if let Some(&cached) = cache.get(path) {
+        let exists = if let Some(&cached) = cache.get(path) {
             cached
         } else {
             let exists = path_is_file(path)?;
             cache.insert(path.clone(), exists);
             exists
         };
-        if present {
+        if exists != expected {
             return Ok(false);
         }
     }
     Ok(true)
+}
+
+#[cfg(test)]
+pub(super) fn validate_absent(paths: &[PathBuf]) -> Result<bool, String> {
+    validate_existence(paths, false)
 }
 
 fn measured_file(path: &Path) -> Result<(String, u64), String> {
@@ -1005,8 +1028,12 @@ pub(super) fn resolve(
         let candidate = root.path.join(relative);
         match std::fs::metadata(&candidate) {
             Ok(metadata) if metadata.is_file() => return identity(&candidate).map(Some),
-            Ok(_) => return Ok(None),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(_) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) => {}
             Err(error) => return Err(format!("{}: {error}", candidate.display())),
         }
     }

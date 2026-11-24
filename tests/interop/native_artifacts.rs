@@ -1089,3 +1089,110 @@ fn rejects_build_output_overwriting_link_input_or_native_asset() {
         assert_eq!(std::fs::read(&asset_path).unwrap(), sentinel);
     }
 }
+
+#[test]
+fn native_include_closure_invalidates_across_include_roots_and_macros() {
+    let work = Workspace::new("zeo-include-closure-soundness");
+    let inc_early = work.0.join("inc_early");
+    let inc_late = work.0.join("inc_late");
+    let src_dir = work.0.join("src");
+    let app_dir = src_dir.join("app");
+    std::fs::create_dir_all(&inc_early).unwrap();
+    std::fs::create_dir_all(&inc_late).unwrap();
+    std::fs::create_dir_all(&app_dir).unwrap();
+
+    // Case 1: header inside compiler include root uses __has_include, plus quoted shadow in earlier root.
+    common::write_source(
+        inc_late.join("opt_root.h"),
+        "#if __has_include(\"optional.h\")\n#define OPT_VAL 2\n#else\n#define OPT_VAL 1\n#endif\n",
+    )
+    .unwrap();
+    common::write_source(inc_late.join("quoted.h"), "#define QUOTED_VAL 10\n").unwrap();
+    common::write_source(
+        src_dir.join("probe.c"),
+        "#include <opt_root.h>\n#include \"quoted.h\"\nint probe_value(void) { return OPT_VAL + QUOTED_VAL; }\n",
+    )
+    .unwrap();
+    common::write_source(
+        work.0.join("package.toml"),
+        "manifest-version = 1\nnative-sources = ['src/probe.c']\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n",
+    )
+    .unwrap();
+    common::write_source(
+        app_dir.join("main.zeo"),
+        "extern C fn probe_value() -> i32;\nfn main() -> i32 { unsafe { return probe_value(); } }\n",
+    )
+    .unwrap();
+
+    let manifest = work.0.join("package.toml");
+    let exe = work.0.join(format!("app{}", std::env::consts::EXE_SUFFIX));
+    let cache = work.0.join("cache");
+    let mut search_paths = vec![inc_early.clone(), inc_late.clone()];
+    let include_env = if cfg!(windows) {
+        if let Some(existing) = std::env::var_os("INCLUDE") {
+            search_paths.extend(std::env::split_paths(&existing));
+        }
+        std::env::join_paths(search_paths).unwrap()
+    } else {
+        std::env::join_paths(search_paths).unwrap()
+    };
+
+    let build_with_env = |extra_cc: Option<&Path>| {
+        let mut cmd = common::zeo_bin();
+        cmd.arg("build")
+            .arg(&manifest)
+            .arg("-o")
+            .arg(&exe)
+            .args(["--target", "app", "--profile", "iteration", "--cache-dir"])
+            .arg(&cache);
+        if cfg!(windows) {
+            cmd.env("INCLUDE", &include_env);
+        } else {
+            cmd.env("CPATH", &include_env);
+        }
+        if let Some(cc) = extra_cc {
+            cmd.env("CC", cc);
+        }
+        let res = cmd.output().unwrap();
+        success(&res);
+        Command::new(&exe).status().unwrap().code()
+    };
+
+    let mut compilers: Vec<Option<std::path::PathBuf>> = vec![None];
+    if cfg!(windows) {
+        let clang_cl = std::path::Path::new(r"C:\Program Files\LLVM\bin\clang-cl.exe");
+        if clang_cl.is_file() {
+            compilers.push(Some(clang_cl.to_path_buf()));
+        }
+    } else {
+        let clang = std::path::Path::new("/usr/bin/clang");
+        if clang.is_file() {
+            compilers.push(Some(clang.to_path_buf()));
+        }
+    }
+
+    for (idx, cc) in compilers.into_iter().enumerate() {
+        let optional = inc_early.join("optional.h");
+        let early_quoted = inc_early.join("quoted.h");
+        let _ = std::fs::remove_file(&optional);
+        let _ = std::fs::remove_file(&early_quoted);
+        if cache.exists() {
+            std::fs::remove_dir_all(&cache).unwrap();
+        }
+        assert_eq!(build_with_env(cc.as_deref()), Some(11), "cold idx={idx}");
+
+        common::write_source(&optional, "/* appears */\n").unwrap();
+        assert_eq!(
+            build_with_env(cc.as_deref()),
+            Some(12),
+            "optional header creation must invalidate idx={idx}"
+        );
+
+        common::write_source(&early_quoted, "#define QUOTED_VAL 20\n").unwrap();
+        assert_eq!(
+            build_with_env(cc.as_deref()),
+            Some(22),
+            "earlier include root shadow must invalidate idx={idx}"
+        );
+    }
+}

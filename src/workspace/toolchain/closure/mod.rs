@@ -15,7 +15,7 @@ pub(super) use exec::{
 
 use super::Toolchain;
 use exec::{
-    environment_value, is_sorted_unique, resolve, roots, snapshot_files, validate_absent,
+    environment_value, is_sorted_unique, resolve, roots, snapshot_files, validate_existence,
     validate_files, validate_paths,
 };
 use serde::{Deserialize, Serialize};
@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 const CONTEXT_SCHEMA: &str = "zeo-toolchain-context-v6";
-const CLOSURE_SCHEMA: &str = "zeo-dependency-closure-v6";
+const CLOSURE_SCHEMA: &str = "zeo-dependency-closure-v7";
 const COMPILE: u8 = 1;
 const LINK: u8 = 2;
 const ARCHIVE: u8 = 4;
@@ -277,6 +277,7 @@ pub(crate) struct DependencyClosure {
     files: Vec<FileDependency>,
     searches: Vec<SearchResolution>,
     absent: Vec<PathBuf>,
+    present: Vec<PathBuf>,
     compile_proof: Option<CompileProof>,
 }
 
@@ -717,7 +718,7 @@ fn has_valid_shape(context: &ToolchainContext, dependency: &DependencyClosure) -
 fn finish_validate(
     context: &ToolchainContext,
     dependency: &DependencyClosure,
-    check_absent: &mut impl FnMut(&[PathBuf]) -> Result<bool, String>,
+    check_existence: &mut impl FnMut(&[PathBuf], bool) -> Result<bool, String>,
     resolve_search: &mut impl FnMut(
         bool,
         usize,
@@ -725,7 +726,8 @@ fn finish_validate(
         &Path,
     ) -> Result<Option<PathIdentity>, String>,
 ) -> Result<Option<String>, String> {
-    if !check_absent(&dependency.absent)? {
+    if !check_existence(&dependency.absent, false)? || !check_existence(&dependency.present, true)?
+    {
         return Ok(None);
     }
     let is_compile = dependency.recipe == context.compile_recipe;
@@ -777,7 +779,7 @@ pub(super) fn validate(
     finish_validate(
         context,
         dependency,
-        &mut validate_absent,
+        &mut validate_existence,
         &mut |_is_compile, _start_offset, search_roots, relative| resolve(search_roots, relative),
     )
 }
@@ -836,7 +838,7 @@ pub(super) fn validate_batch(
         std::collections::BTreeMap::new();
     let mut dir_cache: std::collections::BTreeMap<PathBuf, Option<PathIdentity>> =
         std::collections::BTreeMap::new();
-    let mut absent_cache: std::collections::BTreeMap<PathBuf, bool> =
+    let mut exists_cache: std::collections::BTreeMap<PathBuf, bool> =
         std::collections::BTreeMap::new();
 
     for (index, dependency) in candidates {
@@ -866,7 +868,9 @@ pub(super) fn validate_batch(
         results[index] = finish_validate(
             context,
             dependency,
-            &mut |paths| exec::validate_absent_cached(paths, &mut absent_cache),
+            &mut |paths, expected| {
+                exec::validate_existence_cached(paths, expected, &mut exists_cache)
+            },
             &mut |is_compile, start_offset, search_roots, relative| {
                 let key = (is_compile, start_offset, relative.to_path_buf());
                 if let Some(cached) = search_cache.get(&key) {

@@ -104,6 +104,7 @@ pub(super) fn make_closure_with_trace(
         files,
         searches,
         absent,
+        present: Vec::new(),
         compile_proof: if libraries_only {
             None
         } else {
@@ -289,6 +290,7 @@ fn old_or_corrupt_closure_metadata_never_validates() {
         files: Vec::new(),
         searches: Vec::new(),
         absent: Vec::new(),
+        present: Vec::new(),
         compile_proof: None,
     };
     assert!(validate(&context, &closure).unwrap().is_none());
@@ -582,9 +584,10 @@ fn static_analysis_handles_line_safe_pastes_pragmas_utf8_and_inactive_includes()
         ),
     );
     let analysis = super::include_scan::analyze_file(&source).unwrap();
-    let super::include_scan::FileStaticAnalysis::Static { includes, .. } = analysis else {
+    let super::include_scan::FileStaticAnalysis::Static(data) = analysis else {
         panic!("expected static analysis");
     };
+    let includes = &data.includes;
     assert_eq!(includes.len(), 2);
     assert_eq!(includes[0].path, PathBuf::from("café.h"));
 
@@ -717,10 +720,11 @@ fn depfile_closure_tracks_include_next_suffix_and_local_shadows() {
         snapshot_files([sys_first.clone(), sys_second.clone(), local_val, local_wrap]).unwrap();
     let mut scan_cache = BTreeMap::new();
     let mut exists_cache = BTreeMap::new();
-    let (searches, absent) = super::include_scan::prove_depfile_closure(
+    let (searches, absent, present) = super::include_scan::prove_depfile_closure(
         &source_dep,
         &files,
         &context.include_roots,
+        false,
         &mut scan_cache,
         &mut exists_cache,
     )
@@ -734,6 +738,7 @@ fn depfile_closure_tracks_include_next_suffix_and_local_shadows() {
         files,
         searches,
         absent,
+        present,
         compile_proof: Some(CompileProof::Depfile {
             source: source_dep,
             source_dir: identity(source.parent().unwrap()).unwrap(),
@@ -770,6 +775,7 @@ fn depfile_closure_tracks_include_next_suffix_and_local_shadows() {
         &dyn_dep,
         &[snapshot_files([sys_second]).unwrap().pop().unwrap()],
         &context.include_roots,
+        false,
         &mut scan_cache,
         &mut exists_cache,
     )
@@ -777,4 +783,479 @@ fn depfile_closure_tracks_include_next_suffix_and_local_shadows() {
     assert!(dyn_result.is_none());
     let _ = &mut refs;
     let _ = sys_first;
+}
+
+#[test]
+fn depfile_closure_scans_include_root_headers_and_tracks_has_include_next() {
+    let root = tree("depfile_sys_scan");
+    let component = canonical(&root.write("clang", "compiler")).unwrap();
+    let earlier_dir = root.0.join("earlier");
+    std::fs::create_dir(&earlier_dir).unwrap();
+    let sys_first = root.write(
+        "sys1/stdint.h",
+        "#if __has_include_next(<stdint.h>)\n#include_next <stdint.h>\n#endif\n#if __has_include_next(<missing.h>)\n#define HAS_MISSING 1\n#endif\n#if 0 && __has_include_next(<present_only.h>)\n#endif\n",
+    );
+    let sys_second = root.write("sys2/stdint.h", "typedef int my_i32;\n");
+    let present_only = root.write("sys2/present_only.h", "/* present witness */\n");
+    let source = root.write(
+        "src/main.c",
+        "#include <stdint.h>\nint main(void) { return 0; }\n",
+    );
+
+    let mut context = fake_context(
+        &component,
+        vec![
+            canonical(&earlier_dir).unwrap(),
+            canonical(&root.0.join("sys1")).unwrap(),
+            canonical(&root.0.join("sys2")).unwrap(),
+        ],
+    );
+    context.driver = ToolchainDriver::Depfile(zeo_build::native::DriverKind::Clang);
+
+    let source_dep = snapshot_files([source.clone()]).unwrap().pop().unwrap();
+    let files = snapshot_files([sys_first.clone(), sys_second.clone()]).unwrap();
+    let mut scan_cache = BTreeMap::new();
+    let mut exists_cache = BTreeMap::new();
+    let (searches, absent, present) = super::include_scan::prove_depfile_closure(
+        &source_dep,
+        &files,
+        &context.include_roots,
+        false,
+        &mut scan_cache,
+        &mut exists_cache,
+    )
+    .unwrap()
+    .expect("valid __has_include_next and #include_next in system roots must prove");
+
+    let closure = DependencyClosure {
+        schema: CLOSURE_SCHEMA.into(),
+        recipe: context.compile_recipe.clone(),
+        files: files.clone(),
+        searches,
+        absent,
+        present,
+        compile_proof: Some(CompileProof::Depfile {
+            source: source_dep.clone(),
+            source_dir: identity(source.parent().unwrap()).unwrap(),
+        }),
+    };
+    let refs = [&closure];
+    assert!(super::validate_batch(&context, &refs).unwrap()[0].is_some());
+
+    // Appearing missing header in a later root invalidates __has_include_next(<missing.h>).
+    let missing = root.write("sys2/missing.h", "#define MISSING 1\n");
+    assert!(super::validate_batch(&context, &refs).unwrap()[0].is_none());
+    std::fs::remove_file(&missing).unwrap();
+    assert!(super::validate_batch(&context, &refs).unwrap()[0].is_some());
+
+    // Deleting a non-depended present witness invalidates __has_include_next(<present_only.h>).
+    std::fs::remove_file(&present_only).unwrap();
+    assert!(super::validate_batch(&context, &refs).unwrap()[0].is_none());
+    root.write("sys2/present_only.h", "/* present witness */\n");
+    assert!(super::validate_batch(&context, &refs).unwrap()[0].is_some());
+
+    // System header using __has_include must force preprocessor fallback.
+    std::fs::write(
+        &sys_first,
+        "#if __has_include(\"optional.h\")\n#define VALUE 2\n#else\n#define VALUE 1\n#endif\n",
+    )
+    .unwrap();
+    let mut uncached_scans = BTreeMap::new();
+    let mut uncached_exists = BTreeMap::new();
+    assert!(
+        super::include_scan::prove_depfile_closure(
+            &source_dep,
+            &snapshot_files([sys_first]).unwrap(),
+            &context.include_roots,
+            false,
+            &mut uncached_scans,
+            &mut uncached_exists,
+        )
+        .unwrap()
+        .is_none()
+    );
+
+    // MSVC static closure must reject #include_next / __has_include_next.
+    let next_hdr = root.write("next/wrap.h", "#include_next <stdint.h>\n");
+    let mut search_cache = BTreeMap::new();
+    let mut msvc_exists = BTreeMap::new();
+    assert!(
+        super::include_scan::prove_static_closure(
+            &source_dep,
+            &snapshot_files([next_hdr]).unwrap(),
+            &context.include_roots,
+            &mut uncached_scans,
+            &mut search_cache,
+            &mut msvc_exists,
+        )
+        .unwrap()
+        .is_none()
+    );
+}
+
+#[test]
+fn static_analysis_rejects_timestamp_and_trigraphs_and_pragma_taint() {
+    let root = tree("static_soundness_edges");
+    let direct_cases = [
+        (
+            "timestamp_direct.c",
+            "const char *ts(void) { return __TIMESTAMP__; }\n",
+        ),
+        (
+            "timestamp_define.c",
+            "#define TS __TIMESTAMP__\nconst char *ts(void) { return TS; }\n",
+        ),
+        (
+            "trigraph_comment_splice.c",
+            "// comment ??/\n#if __has_include(\"opt.h\")\n#endif\n",
+        ),
+        (
+            "trigraph_string_splice.c",
+            "const char *s = \"??/\"\n#if __has_include(\"opt.h\")\n#endif\n;\n",
+        ),
+        (
+            "trigraph_hash.c",
+            "??=if __has_include(\"opt.h\")\n??=endif\n",
+        ),
+    ];
+    for (name, body) in direct_cases {
+        let path = root.write(name, body);
+        assert!(
+            matches!(
+                super::include_scan::analyze_file(&path).unwrap(),
+                super::include_scan::FileStaticAnalysis::Dynamic
+            ),
+            "{name} must classify as Dynamic"
+        );
+    }
+
+    let pasted_cases = [
+        (
+            "timestamp_paste.c",
+            "#define CAT(a, b) a##b\nconst char *ts(void) { return CAT(__TIME, STAMP__); }\n",
+        ),
+        (
+            "timestamp_suffix_paste.c",
+            "#define SUF(x) x##__\nconst char *ts(void) { return SUF(__TIMESTAMP); }\n",
+        ),
+        (
+            "pragma_paste_alias.c",
+            "#define CAT(a, b) a##b\n#pragma CAT(include, _alias)(\"a.h\", \"b.h\")\nint f(void) { return 0; }\n",
+        ),
+    ];
+    for (name, body) in pasted_cases {
+        let path = root.write(name, body);
+        let dep = snapshot_files([path]).unwrap().pop().unwrap();
+        let mut scan_cache = BTreeMap::new();
+        let mut search_cache = BTreeMap::new();
+        let mut exists_cache = BTreeMap::new();
+        assert!(
+            super::include_scan::prove_static_closure(
+                &dep,
+                &[],
+                &[],
+                &mut scan_cache,
+                &mut search_cache,
+                &mut exists_cache,
+            )
+            .unwrap()
+            .is_none(),
+            "{name} must reject static proof"
+        );
+        let mut depfile_scans = BTreeMap::new();
+        let mut depfile_exists = BTreeMap::new();
+        assert!(
+            super::include_scan::prove_depfile_closure(
+                &dep,
+                &[],
+                &[],
+                false,
+                &mut depfile_scans,
+                &mut depfile_exists,
+            )
+            .unwrap()
+            .is_none(),
+            "{name} must reject depfile proof"
+        );
+    }
+}
+
+#[test]
+fn quoted_include_under_late_include_root_invalidates_when_earlier_root_shadows() {
+    let root = tree("late_root_quoted_shadow");
+    let component = canonical(&root.write("cl.exe", "compiler")).unwrap();
+    let early_dir = root.0.join("early");
+    std::fs::create_dir(&early_dir).unwrap();
+    let late_header = root.write("late/value.h", "#define VALUE 1\n");
+    let source = root.write("src/main.c", "#include \"value.h\"\n");
+    let context = fake_context(
+        &component,
+        vec![
+            canonical(&early_dir).unwrap(),
+            canonical(&root.0.join("late")).unwrap(),
+        ],
+    );
+    let source_dep = snapshot_files([source.clone()]).unwrap().pop().unwrap();
+    let files = snapshot_files([late_header]).unwrap();
+
+    let mut scan_cache = BTreeMap::new();
+    let mut search_cache = BTreeMap::new();
+    let mut exists_cache = BTreeMap::new();
+    let (searches, absent, present) = super::include_scan::prove_static_closure(
+        &source_dep,
+        &files,
+        &context.include_roots,
+        &mut scan_cache,
+        &mut search_cache,
+        &mut exists_cache,
+    )
+    .unwrap()
+    .expect("late-root quoted include should prove");
+    assert_eq!(searches.len(), 1);
+    let static_closure = DependencyClosure {
+        schema: CLOSURE_SCHEMA.into(),
+        recipe: context.compile_recipe.clone(),
+        files: files.clone(),
+        searches,
+        absent,
+        present,
+        compile_proof: Some(CompileProof::Static {
+            source: source_dep.clone(),
+            source_dir: identity(source.parent().unwrap()).unwrap(),
+        }),
+    };
+    assert!(validate(&context, &static_closure).unwrap().is_some());
+
+    let mut depfile_scans = BTreeMap::new();
+    let mut depfile_exists = BTreeMap::new();
+    let (dep_searches, dep_absent, dep_present) = super::include_scan::prove_depfile_closure(
+        &source_dep,
+        &files,
+        &context.include_roots,
+        false,
+        &mut depfile_scans,
+        &mut depfile_exists,
+    )
+    .unwrap()
+    .expect("depfile late-root quoted include should prove");
+    let depfile_closure = DependencyClosure {
+        schema: CLOSURE_SCHEMA.into(),
+        recipe: context.compile_recipe.clone(),
+        files,
+        searches: dep_searches,
+        absent: dep_absent,
+        present: dep_present,
+        compile_proof: Some(CompileProof::Depfile {
+            source: source_dep,
+            source_dir: identity(source.parent().unwrap()).unwrap(),
+        }),
+    };
+    assert!(validate(&context, &depfile_closure).unwrap().is_some());
+
+    root.write("early/value.h", "#define VALUE 2\n");
+    assert!(validate(&context, &static_closure).unwrap().is_none());
+    assert!(validate(&context, &depfile_closure).unwrap().is_none());
+}
+
+#[test]
+fn resolve_and_existence_probes_handle_directories_and_non_directory_ancestors() {
+    let root = tree("probe_dir_enotdir");
+    std::fs::create_dir_all(root.0.join("first/value.h")).unwrap();
+    let second_file = root.write("second/value.h", "#define VALUE 1\n");
+    let blocker = root.write("third/not_a_dir", "regular file");
+    let roots = vec![
+        identity(&root.0.join("first")).unwrap(),
+        identity(&root.0.join("second")).unwrap(),
+    ];
+    let resolved = resolve(&roots, Path::new("value.h"))
+        .unwrap()
+        .expect("directory in earlier root must not block later regular file");
+    assert_eq!(resolved.target, canonical(&second_file).unwrap());
+
+    let blocked = blocker.join("nested.h");
+    assert!(super::exec::validate_absent(std::slice::from_ref(&blocked)).unwrap());
+    let mut exists_cache = BTreeMap::new();
+    assert!(!super::include_scan::cached_path_is_file(&blocked, &mut exists_cache).unwrap());
+    let third_roots = vec![
+        identity(&root.0.join("third")).unwrap(),
+        identity(&root.0.join("second")).unwrap(),
+    ];
+    let skipped_enotdir = resolve(&third_roots, Path::new("not_a_dir/nested.h")).unwrap();
+    assert!(skipped_enotdir.is_none());
+}
+
+#[test]
+fn pure_paste_helper_specialization_and_directive_code_separation() {
+    let root = tree("paste_specialization");
+    let helper_ok = root.write(
+        "helper_ok.c",
+        concat!(
+            "#define JOIN3(a, b, c) a##b##c\n",
+            "#define INTN_MAX(n) JOIN3(INT, n, _MAX)\n",
+            "#define INT32_MAX 2147483647\n",
+            "#if 1 == INTN_MAX(32)\n#endif\n",
+        ),
+    );
+    let math_ok = root.write(
+        "math_ok.c",
+        concat!(
+            "#define MATH(name, r) name##l##r\n",
+            "extern void MATH(cos, 1)(void);\n",
+        ),
+    );
+    for (name, path) in [("helper_ok", helper_ok), ("math_ok", math_ok)] {
+        let dep = snapshot_files([path]).unwrap().pop().unwrap();
+        let mut scan_cache = BTreeMap::new();
+        let mut exists_cache = BTreeMap::new();
+        assert!(
+            super::include_scan::prove_depfile_closure(
+                &dep,
+                &[],
+                &[],
+                false,
+                &mut scan_cache,
+                &mut exists_cache,
+            )
+            .unwrap()
+            .is_some(),
+            "{name} must prove statically"
+        );
+    }
+
+    let rejected = [
+        (
+            "helper_probe",
+            "#define JOIN3(a, b, c) a##b##c\n#define PROBE(x) JOIN3(__has_, x, e)\n#if PROBE(includ)(\"a.h\")\n#endif\n",
+        ),
+        (
+            "helper_redef",
+            "#define JOIN3(a, b, c) a##b##c\n#define INT __has_\n#define BAD(n) JOIN3(INT, n, e)\n#if BAD(includ)\n#endif\n",
+        ),
+        (
+            "helper_wrap",
+            "#define JOIN3(a, b, c) a##b##c\n#define WRAP(a, b, c) JOIN3(a, b, c)\n#if WRAP(__has_, includ, e)(\"a.h\")\n#endif\n",
+        ),
+        (
+            "directive_in_if",
+            "#define MATH(name, r) name##l##r\n#if MATH(__has_inc, ude)(\"a.h\")\n#endif\n",
+        ),
+        (
+            "directive_in_pragma",
+            "#define MATH(name, r) name##l##r\n#pragma MATH(include_a, ias)\n",
+        ),
+    ];
+    for (name, body) in rejected {
+        let path = root.write(&format!("{name}.c"), body);
+        let dep = snapshot_files([path]).unwrap().pop().unwrap();
+        let mut scan_cache = BTreeMap::new();
+        let mut exists_cache = BTreeMap::new();
+        assert!(
+            super::include_scan::prove_depfile_closure(
+                &dep,
+                &[],
+                &[],
+                true,
+                &mut scan_cache,
+                &mut exists_cache,
+            )
+            .unwrap()
+            .is_none(),
+            "{name} must reject static proof"
+        );
+    }
+
+    let numeric_ok = root.write(
+        "numeric_ok.c",
+        concat!(
+            "#define JOIN3(a, b, c) a##b##c\n",
+            "#define INTN_MAX(n) JOIN3(INT, n, _MAX)\n",
+            "#define __int_c_join(a, b) a ## b\n",
+            "#define __int_c(v, suffix) __int_c_join(v, suffix)\n",
+            "#define __int64_c_suffix L\n",
+            "#ifdef USE_SUFFIX\n",
+            "#define INT64_C(v) __int_c(v, __int64_c_suffix)\n",
+            "#else\n",
+            "#define INT64_C(v) v\n",
+            "#endif\n",
+            "#define INT64_MAX INT64_C(9223372036854775807)\n",
+            "#if INT64_MAX == INTN_MAX(64)\n#endif\n",
+            "long val(void) { return INT64_C(1); }\n",
+        ),
+    );
+    let ok_dep = snapshot_files([numeric_ok]).unwrap().pop().unwrap();
+    let mut ok_scans = BTreeMap::new();
+    let mut ok_exists = BTreeMap::new();
+    assert!(
+        super::include_scan::prove_depfile_closure(
+            &ok_dep,
+            &[],
+            &[],
+            false,
+            &mut ok_scans,
+            &mut ok_exists,
+        )
+        .unwrap()
+        .is_some(),
+        "numeric literal prefix paste calls must remain statically provable"
+    );
+
+    let numeric_rejected = [
+        (
+            "numeric_ident_arg",
+            concat!(
+                "#define __int_c_join(a, b) a ## b\n",
+                "#define __int_c(v, suffix) __int_c_join(v, suffix)\n",
+                "#define INT64_C(v) __int_c(v, L)\n",
+                "long val(void) { return INT64_C(FOO); }\n",
+            ),
+        ),
+        (
+            "numeric_tainted_callee",
+            concat!(
+                "#define BAD(x) _Pragma(P)\n",
+                "int f(void) { return BAD(1); }\n",
+            ),
+        ),
+        (
+            "numeric_mixed_dual_branch",
+            concat!(
+                "#ifdef A\n",
+                "#define MIXED_C(v) _Pragma(v)\n",
+                "#else\n",
+                "#define MIXED_C(v) v\n",
+                "#endif\n",
+                "int f(void) { return MIXED_C(1); }\n",
+            ),
+        ),
+        (
+            "numeric_tainted_suffix",
+            concat!(
+                "#define CAT(a, b) a##b\n",
+                "#define BAD_SUF CAT(_Prag, ma)(\"pack(pop)\")\n",
+                "#define __int_c_join(a, b) a ## b\n",
+                "#define __int_c(v, suffix) __int_c_join(v, suffix)\n",
+                "#define WRAP(v) __int_c(v, BAD_SUF)\n",
+                "#if WRAP(1)\n#endif\n",
+            ),
+        ),
+    ];
+    for (name, body) in numeric_rejected {
+        let path = root.write(&format!("{name}.c"), body);
+        let dep = snapshot_files([path]).unwrap().pop().unwrap();
+        let mut scan_cache = BTreeMap::new();
+        let mut exists_cache = BTreeMap::new();
+        assert!(
+            super::include_scan::prove_depfile_closure(
+                &dep,
+                &[],
+                &[],
+                true,
+                &mut scan_cache,
+                &mut exists_cache,
+            )
+            .unwrap()
+            .is_none(),
+            "{name} must reject static proof"
+        );
+    }
 }

@@ -902,3 +902,66 @@ fn depfile_toolchains_compile_parallel_and_reuse_validated_objects() {
         );
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn msvc_timestamp_mtime_only_edit_falls_back_and_invalidates() {
+    let root = std::env::temp_dir().join(format!(
+        "zeo timestamp {} {:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    std::fs::create_dir(&root).unwrap();
+    let _cleanup = crate::Scratch(root.clone());
+    let source = root.join("main.c");
+    let header = root.join("value.h");
+    let object = root.join("main.obj");
+    std::fs::write(&header, "/* baseline */\n").unwrap();
+    std::fs::write(
+        &source,
+        "#include \"value.h\"\nint answer(void) { return __TIMESTAMP__[23] - '0'; }\n",
+    )
+    .unwrap();
+    let time_2021 = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_609_502_400);
+    let time_2022 = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_641_038_400);
+    std::fs::File::options()
+        .write(true)
+        .open(&source)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(time_2021))
+        .unwrap();
+
+    let toolchain = Toolchain::new(
+        &Profile::named("iteration").unwrap(),
+        false,
+        false,
+        ArtifactKind::Executable,
+    )
+    .unwrap();
+    let context = toolchain.context().unwrap().unwrap();
+    let closure = toolchain
+        .compile(&source, &object, Some(&context))
+        .unwrap()
+        .unwrap();
+    assert!(!closure::is_static_compile_closure(&closure));
+    assert!(closure::preprocessor_witness_data(&closure).is_some());
+    assert!(
+        toolchain
+            .validate_closure(&context, &closure)
+            .unwrap()
+            .is_some()
+    );
+
+    std::fs::File::options()
+        .write(true)
+        .open(&source)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(time_2022))
+        .unwrap();
+    assert!(
+        toolchain
+            .validate_closure(&context, &closure)
+            .unwrap()
+            .is_none()
+    );
+}

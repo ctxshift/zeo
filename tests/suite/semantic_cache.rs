@@ -182,12 +182,17 @@ fn reuses_unchanged_c_units_without_reading_generated_c() {
 
     let warm = workspace.build(1);
     assert!(warm.status.success(), "{}", diagnostic(&warm));
-    assert_eq!(count(&timing(&warm), "c_units_reused"), 2);
-    assert_eq!(count(&timing(&warm), "c_units_emitted"), 0);
-    // Only controlled MSVC builds reuse native objects. Other hosts verify the generated C before recompiling.
+    let warm_timing = timing(&warm);
+    assert_eq!(count(&warm_timing, "c_units_reused"), 2);
+    assert_eq!(count(&warm_timing, "c_units_emitted"), 0);
+    let native_object_reuse = count(&warm_timing, "reused_objects") == 2;
+    assert!(
+        native_object_reuse || (!cfg!(windows) && !cfg!(target_os = "linux")),
+        "validated Windows and Linux toolchains must reuse native objects: {warm_timing}"
+    );
     assert_eq!(
-        count(&timing(&warm), "generated_c_probes"),
-        if cfg!(windows) { 0 } else { 2 }
+        count(&warm_timing, "generated_c_probes"),
+        if native_object_reuse { 0 } else { 2 }
     );
     assert_eq!(workspace.run(1), Some(42));
 
@@ -220,7 +225,7 @@ fn reuses_unchanged_c_units_without_reading_generated_c() {
     assert_eq!(count(&timing(&edited), "c_units_reused"), 1);
     assert_eq!(
         count(&timing(&edited), "compiled_objects"),
-        if cfg!(windows) { 1 } else { 2 }
+        if native_object_reuse { 1 } else { 2 }
     );
     assert_eq!(workspace.run(3), Some(43));
 

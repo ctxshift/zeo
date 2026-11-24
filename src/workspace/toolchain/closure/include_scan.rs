@@ -282,7 +282,11 @@ pub(super) fn include_absence_witnesses(
                     first_candidate.get_or_insert(candidate);
                 }
                 Ok(_) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    ) => {}
                 Err(error) => return Err(format!("{}: {error}", candidate.display())),
             }
         }
@@ -320,7 +324,12 @@ pub(super) fn include_absence_witnesses(
         for candidate in local_candidates {
             match std::fs::metadata(&candidate) {
                 Ok(metadata) if metadata.is_file() => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    ) =>
+                {
                     absent.insert(candidate);
                 }
                 Ok(_) => {
@@ -416,7 +425,12 @@ fn alias_target_absence_witnesses(
                 Ok(_) => {
                     absent.insert(candidate);
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    ) =>
+                {
                     absent.insert(candidate);
                 }
                 Err(error) => return Err(format!("{}: {error}", candidate.display())),
@@ -516,18 +530,11 @@ pub(super) fn normalize_path(path: &Path) -> Result<PathBuf, String> {
     Ok(normalized)
 }
 
-const SPECIAL_DIRECTIVE_IDENTS: [&str; 5] = [
-    "__has_include",
-    "__has_include_next",
-    "__pragma",
-    "_Pragma",
-    "include_alias",
-];
-
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) struct StaticInclude {
     pub(super) quoted: bool,
     pub(super) path: PathBuf,
+    pub(super) include_next: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -538,6 +545,14 @@ pub(super) struct PastePattern {
 }
 
 impl PastePattern {
+    fn is_underscore_only(&self) -> bool {
+        !self.fixed_parts.is_empty()
+            && self
+                .fixed_parts
+                .iter()
+                .all(|part| part.bytes().all(|byte| byte == b'_'))
+    }
+
     fn can_match(&self, target: &str) -> bool {
         if let Some(prefix) = &self.first_fixed
             && !target.starts_with(prefix.as_str())
@@ -561,15 +576,43 @@ impl PastePattern {
 }
 
 #[derive(Clone, Debug)]
+pub(super) struct HelperPasteCall {
+    caller: String,
+    callee: String,
+    args: Vec<Option<String>>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum PrefixPasteDef {
+    Base,
+    Forward {
+        callee: String,
+        extra_refs: BTreeSet<String>,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct StaticAnalysisData {
+    pub(super) includes: Vec<StaticInclude>,
+    has_include_nexts: Vec<PathBuf>,
+    defined_macros: BTreeMap<String, usize>,
+    pure_paste_helpers: Vec<(String, usize)>,
+    helper_paste_calls: Vec<HelperPasteCall>,
+    prefix_paste_defs: Vec<(String, PrefixPasteDef)>,
+    direct_tainted_macros: BTreeSet<String>,
+    paste_chains: Vec<(String, PastePattern)>,
+    macro_refs: Vec<(String, BTreeSet<String>)>,
+    numeric_arg_macro_refs: Vec<(String, String)>,
+    directive_used_idents: BTreeSet<String>,
+    code_used_idents: BTreeSet<String>,
+    numeric_directive_used: BTreeSet<String>,
+    numeric_code_used: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug)]
 pub(super) enum FileStaticAnalysis {
     Dynamic,
-    Static {
-        includes: Vec<StaticInclude>,
-        direct_tainted_macros: BTreeSet<String>,
-        paste_chains: Vec<(String, PastePattern)>,
-        macro_refs: Vec<(String, BTreeSet<String>)>,
-        used_idents: BTreeSet<String>,
-    },
+    Static(Box<StaticAnalysisData>),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -577,6 +620,7 @@ enum PpTokenKind {
     Hash,
     Paste,
     Ident(String),
+    HasIncludeNext(PathBuf),
     StringLit(String),
     CharLit,
     LParen,
@@ -597,6 +641,9 @@ pub(super) fn analyze_file(path: &Path) -> Result<FileStaticAnalysis, String> {
         return Ok(FileStaticAnalysis::Dynamic);
     };
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    if contains_trigraph(text.as_bytes()) {
+        return Ok(FileStaticAnalysis::Dynamic);
+    }
     let spliced = join_line_splices(text);
     Ok(analyze_spliced(spliced.as_bytes()))
 }
@@ -640,6 +687,10 @@ fn is_trigraph_start(bytes: &[u8], index: usize) -> bool {
             bytes[index + 2],
             b'=' | b'/' | b'\'' | b'(' | b')' | b'!' | b'<' | b'>' | b'-'
         )
+}
+
+fn contains_trigraph(bytes: &[u8]) -> bool {
+    (0..bytes.len()).any(|index| is_trigraph_start(bytes, index))
 }
 
 fn skip_ws_and_comments(
@@ -757,7 +808,11 @@ fn scan_char_literal(bytes: &[u8], mut index: usize) -> usize {
     index
 }
 
-fn parse_include_rest(bytes: &[u8], mut index: usize) -> (Option<StaticInclude>, usize) {
+fn parse_include_rest(
+    bytes: &[u8],
+    mut index: usize,
+    include_next: bool,
+) -> (Option<StaticInclude>, usize) {
     let mut in_block = false;
     let Ok((next, _)) = skip_ws_and_comments(bytes, index, &mut in_block) else {
         return (None, bytes.len());
@@ -809,9 +864,46 @@ fn parse_include_rest(bytes: &[u8], mut index: usize) -> (Option<StaticInclude>,
         return (None, skip);
     }
     (
-        normalize_static_include(&raw).map(|path| StaticInclude { quoted, path }),
+        normalize_static_include(&raw).map(|path| StaticInclude {
+            quoted,
+            path,
+            include_next,
+        }),
         tail,
     )
+}
+
+fn parse_has_include_next_arg(bytes: &[u8], mut index: usize) -> Option<(PathBuf, usize)> {
+    let mut in_block = false;
+    let (next, _) = skip_ws_and_comments(bytes, index, &mut in_block).ok()?;
+    index = next;
+    if index >= bytes.len() || bytes[index] != b'(' {
+        return None;
+    }
+    index += 1;
+    let (next, _) = skip_ws_and_comments(bytes, index, &mut in_block).ok()?;
+    index = next;
+    if index >= bytes.len() || bytes[index] != b'<' {
+        return None;
+    }
+    let start = index + 1;
+    let mut cursor = start;
+    while cursor < bytes.len() && bytes[cursor] != b'>' && bytes[cursor] != b'\n' {
+        cursor += 1;
+    }
+    if cursor >= bytes.len() || bytes[cursor] != b'>' {
+        return None;
+    }
+    let raw = std::str::from_utf8(&bytes[start..cursor]).ok()?;
+    let normalized = normalize_static_include(raw)?;
+    if normalized.is_absolute() {
+        return None;
+    }
+    let (after, _) = skip_ws_and_comments(bytes, cursor + 1, &mut in_block).ok()?;
+    if after >= bytes.len() || bytes[after] != b')' {
+        return None;
+    }
+    Some((normalized, after + 1))
 }
 
 fn is_ident_start(byte: u8) -> bool {
@@ -885,7 +977,7 @@ fn decode_pragma_string(raw: &str) -> Option<String> {
 fn is_special_ident(ident: &str) -> bool {
     matches!(
         ident,
-        "__has_include" | "__has_include_next" | "include_alias"
+        "__TIMESTAMP__" | "__has_include" | "__has_include_next" | "include_alias"
     )
 }
 
@@ -942,7 +1034,7 @@ fn check_pragma_call(
         if is_special_ident(first)
             || params.is_some_and(|p| p.contains(first))
             || inner.iter().any(|tok| match &tok.kind {
-                PpTokenKind::Paste => true,
+                PpTokenKind::Paste | PpTokenKind::HasIncludeNext(_) => true,
                 PpTokenKind::Ident(id) => {
                     is_special_ident(id) || id == "_Pragma" || id == "__pragma"
                 }
@@ -963,22 +1055,48 @@ fn check_pragma_call(
     Some(index + 1)
 }
 
+fn is_numeric_single_arg_call(tokens: &[PpToken], index: usize) -> bool {
+    index + 3 < tokens.len()
+        && tokens[index + 1].kind == PpTokenKind::LParen
+        && matches!(
+            &tokens[index + 2].kind,
+            PpTokenKind::Other(num) if num.as_bytes().first().is_some_and(u8::is_ascii_digit)
+        )
+        && tokens[index + 3].kind == PpTokenKind::RParen
+}
+
+struct NonDefineScanOut<'a> {
+    directive_used: &'a mut BTreeSet<String>,
+    code_used: &'a mut BTreeSet<String>,
+    numeric_directive_used: &'a mut BTreeSet<String>,
+    numeric_code_used: &'a mut BTreeSet<String>,
+    has_include_nexts: &'a mut Vec<PathBuf>,
+}
+
 fn scan_non_define_tokens(
     tokens: &[PpToken],
     is_if_expr: bool,
-    used: &mut BTreeSet<String>,
+    out: &mut NonDefineScanOut<'_>,
 ) -> bool {
     let mut index = 0;
     let mut skip_defined_operand = false;
     while index < tokens.len() {
         match &tokens[index].kind {
             PpTokenKind::Paste => return false,
+            PpTokenKind::HasIncludeNext(path) => {
+                if !is_if_expr {
+                    return false;
+                }
+                out.has_include_nexts.push(path.clone());
+                skip_defined_operand = false;
+            }
             PpTokenKind::Ident(id) => {
                 if is_special_ident(id) {
                     return false;
                 }
                 if id == "_Pragma" || id == "__pragma" {
-                    let Some(next) = check_pragma_call(tokens, index, None, used) else {
+                    let Some(next) = check_pragma_call(tokens, index, None, out.directive_used)
+                    else {
                         return false;
                     };
                     index = next;
@@ -995,7 +1113,20 @@ fn scan_non_define_tokens(
                     index += 1;
                     continue;
                 }
-                used.insert(id.clone());
+                if is_numeric_single_arg_call(tokens, index) {
+                    if is_if_expr {
+                        out.numeric_directive_used.insert(id.clone());
+                    } else {
+                        out.numeric_code_used.insert(id.clone());
+                    }
+                    index += 4;
+                    continue;
+                }
+                if is_if_expr {
+                    out.directive_used.insert(id.clone());
+                } else {
+                    out.code_used.insert(id.clone());
+                }
             }
             PpTokenKind::LParen if skip_defined_operand => {}
             _ => {
@@ -1041,13 +1172,25 @@ fn paste_chain_pattern(chain: &[&PpToken], params: &BTreeSet<String>) -> Option<
     })
 }
 
-fn parse_macro_params(rest: &[PpToken]) -> Option<(BTreeSet<String>, usize)> {
+struct ParsedMacroParams {
+    params: BTreeSet<String>,
+    ordered_params: Vec<String>,
+    has_variadic: bool,
+    function_like: bool,
+    body_start: usize,
+}
+
+fn parse_macro_params(rest: &[PpToken]) -> Option<ParsedMacroParams> {
     let mut params = BTreeSet::new();
+    let mut ordered_params = Vec::new();
+    let mut has_variadic = false;
+    let mut function_like = false;
     let mut body_start = 1;
     if rest
         .get(1)
         .is_some_and(|tok| tok.kind == PpTokenKind::LParen && tok.adjacent_prev)
     {
+        function_like = true;
         let mut cursor = 2;
         while cursor < rest.len() {
             match &rest[cursor].kind {
@@ -1057,8 +1200,10 @@ fn parse_macro_params(rest: &[PpToken]) -> Option<(BTreeSet<String>, usize)> {
                 }
                 PpTokenKind::Ident(param) => {
                     params.insert(param.clone());
+                    ordered_params.push(param.clone());
                 }
                 PpTokenKind::Other(dots) if dots == "..." => {
+                    has_variadic = true;
                     params.insert("__VA_ARGS__".into());
                 }
                 PpTokenKind::Comma => {}
@@ -1070,15 +1215,216 @@ fn parse_macro_params(rest: &[PpToken]) -> Option<(BTreeSet<String>, usize)> {
             return None;
         }
     }
-    Some((params, body_start))
+    Some(ParsedMacroParams {
+        params,
+        ordered_params,
+        has_variadic,
+        function_like,
+        body_start,
+    })
 }
 
-fn analyze_define(
-    rest: &[PpToken],
-    direct_tainted: &mut BTreeSet<String>,
-    paste_chains: &mut Vec<(String, PastePattern)>,
-    macro_refs: &mut Vec<(String, BTreeSet<String>)>,
-) -> bool {
+fn is_pure_paste_helper(parsed: &ParsedMacroParams, body: &[PpToken]) -> Option<usize> {
+    let arity = parsed.ordered_params.len();
+    if !parsed.function_like
+        || parsed.has_variadic
+        || arity < 2
+        || parsed.params.len() != arity
+        || body.len() != 2 * arity - 1
+    {
+        return None;
+    }
+    for (index, param) in parsed.ordered_params.iter().enumerate() {
+        let PpTokenKind::Ident(id) = &body[2 * index].kind else {
+            return None;
+        };
+        if id != param {
+            return None;
+        }
+        if index + 1 < arity && body[2 * index + 1].kind != PpTokenKind::Paste {
+            return None;
+        }
+    }
+    Some(arity)
+}
+
+fn detect_helper_paste_call(
+    caller: &str,
+    body: &[PpToken],
+    params: &BTreeSet<String>,
+) -> Option<HelperPasteCall> {
+    if body.len() < 4 {
+        return None;
+    }
+    let PpTokenKind::Ident(callee) = &body[0].kind else {
+        return None;
+    };
+    if params.contains(callee)
+        || body[1].kind != PpTokenKind::LParen
+        || body.last()?.kind != PpTokenKind::RParen
+    {
+        return None;
+    }
+    let inner = &body[2..body.len() - 1];
+    let mut depth = 0usize;
+    let mut args = Vec::new();
+    let mut start = 0usize;
+    for (index, tok) in inner.iter().enumerate() {
+        match tok.kind {
+            PpTokenKind::LParen => depth += 1,
+            PpTokenKind::RParen => {
+                if depth == 0 {
+                    return None;
+                }
+                depth -= 1;
+            }
+            PpTokenKind::Comma if depth == 0 => {
+                args.push(&inner[start..index]);
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    args.push(&inner[start..]);
+    if args.len() < 2 {
+        return None;
+    }
+    let resolved_args = args
+        .into_iter()
+        .map(|slice| {
+            if slice.len() != 1 {
+                return None;
+            }
+            match &slice[0].kind {
+                PpTokenKind::Ident(id) if !params.contains(id) => Some(id.clone()),
+                PpTokenKind::Other(text) if !text.is_empty() => Some(text.clone()),
+                _ => None,
+            }
+        })
+        .collect();
+    Some(HelperPasteCall {
+        caller: caller.to_owned(),
+        callee: callee.clone(),
+        args: resolved_args,
+    })
+}
+
+fn is_prefix_paste_chain(tokens: &[PpToken], first_param: &str) -> bool {
+    if tokens.is_empty() || tokens.len().is_multiple_of(2) {
+        return false;
+    }
+    let PpTokenKind::Ident(first) = &tokens[0].kind else {
+        return false;
+    };
+    if first != first_param {
+        return false;
+    }
+    for (idx, tok) in tokens.iter().enumerate().skip(1) {
+        if !idx.is_multiple_of(2) {
+            if tok.kind != PpTokenKind::Paste {
+                return false;
+            }
+        } else if !matches!(tok.kind, PpTokenKind::Ident(_) | PpTokenKind::Other(_)) {
+            return false;
+        }
+    }
+    true
+}
+
+fn detect_prefix_paste_def(
+    parsed: &ParsedMacroParams,
+    body: &[PpToken],
+    tainted: bool,
+) -> Option<PrefixPasteDef> {
+    if tainted || !parsed.function_like || parsed.has_variadic || parsed.ordered_params.is_empty() {
+        return None;
+    }
+    if body.iter().any(
+        |tok| matches!(&tok.kind, PpTokenKind::Ident(id) if id == "_Pragma" || id == "__pragma"),
+    ) {
+        return None;
+    }
+    let p0 = &parsed.ordered_params[0];
+    if is_prefix_paste_chain(body, p0) {
+        return Some(PrefixPasteDef::Base);
+    }
+    if body.len() < 4 {
+        return None;
+    }
+    let PpTokenKind::Ident(callee) = &body[0].kind else {
+        return None;
+    };
+    if parsed.params.contains(callee)
+        || body[1].kind != PpTokenKind::LParen
+        || body.last()?.kind != PpTokenKind::RParen
+    {
+        return None;
+    }
+    let inner = &body[2..body.len() - 1];
+    let mut depth = 0usize;
+    let mut args = Vec::new();
+    let mut start = 0usize;
+    for (index, tok) in inner.iter().enumerate() {
+        match tok.kind {
+            PpTokenKind::LParen => depth += 1,
+            PpTokenKind::RParen => {
+                if depth == 0 {
+                    return None;
+                }
+                depth -= 1;
+            }
+            PpTokenKind::Comma if depth == 0 => {
+                args.push(&inner[start..index]);
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    args.push(&inner[start..]);
+    if !is_prefix_paste_chain(args[0], p0) {
+        return None;
+    }
+    let mut extra_refs = BTreeSet::new();
+    for tok in args[0].iter().skip(1) {
+        if let PpTokenKind::Ident(id) = &tok.kind
+            && !parsed.params.contains(id)
+        {
+            extra_refs.insert(id.clone());
+        }
+    }
+    for arg in args.iter().skip(1) {
+        for tok in *arg {
+            if let PpTokenKind::Ident(id) = &tok.kind
+                && !parsed.params.contains(id)
+            {
+                extra_refs.insert(id.clone());
+            }
+        }
+    }
+    Some(PrefixPasteDef::Forward {
+        callee: callee.clone(),
+        extra_refs,
+    })
+}
+
+struct DefineAnalysisOut<'a> {
+    defined_macros: &'a mut BTreeMap<String, usize>,
+    pure_paste_helpers: &'a mut Vec<(String, usize)>,
+    helper_paste_calls: &'a mut Vec<HelperPasteCall>,
+    prefix_paste_defs: &'a mut Vec<(String, PrefixPasteDef)>,
+    direct_tainted: &'a mut BTreeSet<String>,
+    paste_chains: &'a mut Vec<(String, PastePattern)>,
+    macro_refs: &'a mut Vec<(String, BTreeSet<String>)>,
+    numeric_arg_macro_refs: &'a mut Vec<(String, String)>,
+}
+
+fn analyze_define(rest: &[PpToken], out: &mut DefineAnalysisOut<'_>) -> bool {
     let Some(PpToken {
         kind: PpTokenKind::Ident(name),
         ..
@@ -1089,32 +1435,56 @@ fn analyze_define(
     if is_special_ident(name) {
         return false;
     }
-    let Some((params, body_start)) = parse_macro_params(rest) else {
+    let Some(parsed) = parse_macro_params(rest) else {
         return false;
     };
-    let body = &rest[body_start..];
+    *out.defined_macros.entry(name.clone()).or_insert(0) += 1;
+    let params = &parsed.params;
+    let body = &rest[parsed.body_start..];
+    if let Some(arity) = is_pure_paste_helper(&parsed, body) {
+        out.pure_paste_helpers.push((name.clone(), arity));
+    }
+    let helper_call = detect_helper_paste_call(name, body, params);
+    let skip_leading_callee = helper_call.is_some();
+    if let Some(call) = helper_call {
+        out.helper_paste_calls.push(call);
+    }
     let mut refs = BTreeSet::new();
+    let mut tainted = false;
     let mut i = 0;
     while i < body.len() {
-        if let PpTokenKind::Ident(id) = &body[i].kind {
-            if is_special_ident(id) {
-                return false;
-            }
-            if id == "_Pragma" || id == "__pragma" {
-                let Some(next) = check_pragma_call(body, i, Some(&params), &mut refs) else {
+        match &body[i].kind {
+            PpTokenKind::HasIncludeNext(_) => return false,
+            PpTokenKind::Ident(id) => {
+                if is_special_ident(id) {
                     return false;
-                };
-                i = next;
-                continue;
+                }
+                if id == "_Pragma" || id == "__pragma" {
+                    if let Some(next) = check_pragma_call(body, i, Some(params), &mut refs) {
+                        i = next;
+                        continue;
+                    }
+                    // Non-literal _Pragma/__pragma in a macro body (such as glibc
+                    // diagnostic helpers) only triggers fallback if that macro is
+                    // expanded directly or via token pasting.
+                    tainted = true;
+                    i += 1;
+                    continue;
+                }
+                if !(params.contains(id) || skip_leading_callee && i == 0) {
+                    if is_numeric_single_arg_call(body, i) {
+                        out.numeric_arg_macro_refs.push((name.clone(), id.clone()));
+                        i += 4;
+                        continue;
+                    }
+                    refs.insert(id.clone());
+                }
             }
-            if !params.contains(id) {
-                refs.insert(id.clone());
-            }
+            _ => {}
         }
         i += 1;
     }
     let mut k = 0;
-    let mut tainted = false;
     while k < body.len() {
         if k + 2 < body.len() && body[k + 1].kind == PpTokenKind::Paste {
             let mut chain = vec![&body[k], &body[k + 2]];
@@ -1123,8 +1493,8 @@ fn analyze_define(
                 chain.push(&body[k + 2]);
                 k += 2;
             }
-            if let Some(pattern) = paste_chain_pattern(&chain, &params) {
-                paste_chains.push((name.clone(), pattern));
+            if let Some(pattern) = paste_chain_pattern(&chain, params) {
+                out.paste_chains.push((name.clone(), pattern));
             }
             k += 1;
         } else if body[k].kind == PpTokenKind::Paste {
@@ -1134,11 +1504,14 @@ fn analyze_define(
             k += 1;
         }
     }
+    if let Some(prefix_def) = detect_prefix_paste_def(&parsed, body, tainted) {
+        out.prefix_paste_defs.push((name.clone(), prefix_def));
+    }
     if tainted {
-        direct_tainted.insert(name.clone());
+        out.direct_tainted.insert(name.clone());
     }
     if !refs.is_empty() {
-        macro_refs.push((name.clone(), refs));
+        out.macro_refs.push((name.clone(), refs));
     }
     true
 }
@@ -1205,9 +1578,17 @@ fn scan_next_token(
                 end += 1;
             }
             let ident = std::str::from_utf8(&bytes[start..end]).unwrap_or("");
-            if in_include_head && ident == "include" {
-                let (parsed, next_idx) = parse_include_rest(bytes, end);
+            if in_include_head && (ident == "include" || ident == "include_next") {
+                let (parsed, next_idx) = parse_include_rest(bytes, end, ident == "include_next");
                 return Some((ScannedStep::IncludeDirective(parsed?), next_idx));
+            }
+            if ident == "__has_include_next"
+                && let Some((path, next_idx)) = parse_has_include_next_arg(bytes, end)
+            {
+                return Some((
+                    ScannedStep::Token(PpTokenKind::HasIncludeNext(path)),
+                    next_idx,
+                ));
             }
             (
                 ScannedStep::Token(PpTokenKind::Ident(ident.to_owned())),
@@ -1224,10 +1605,19 @@ fn scan_next_token(
 
 fn analyze_spliced(bytes: &[u8]) -> FileStaticAnalysis {
     let mut includes = Vec::new();
+    let mut has_include_nexts = Vec::new();
+    let mut defined_macros = BTreeMap::new();
+    let mut pure_paste_helpers = Vec::new();
+    let mut helper_paste_calls = Vec::new();
+    let mut prefix_paste_defs = Vec::new();
     let mut direct_tainted_macros = BTreeSet::new();
     let mut paste_chains = Vec::new();
     let mut macro_refs = Vec::new();
-    let mut used_idents = BTreeSet::new();
+    let mut numeric_arg_macro_refs = Vec::new();
+    let mut directive_used_idents = BTreeSet::new();
+    let mut code_used_idents = BTreeSet::new();
+    let mut numeric_directive_used = BTreeSet::new();
+    let mut numeric_code_used = BTreeSet::new();
     let mut in_block = false;
     let mut index = 0;
 
@@ -1274,37 +1664,55 @@ fn analyze_spliced(bytes: &[u8]) -> FileStaticAnalysis {
                 }),
             }
         }
-        if !line.is_empty()
-            && !process_logical_line(
-                &line,
-                &mut direct_tainted_macros,
-                &mut paste_chains,
-                &mut macro_refs,
-                &mut used_idents,
-            )
-        {
-            return FileStaticAnalysis::Dynamic;
+        if !line.is_empty() {
+            let mut define_out = DefineAnalysisOut {
+                defined_macros: &mut defined_macros,
+                pure_paste_helpers: &mut pure_paste_helpers,
+                helper_paste_calls: &mut helper_paste_calls,
+                prefix_paste_defs: &mut prefix_paste_defs,
+                direct_tainted: &mut direct_tainted_macros,
+                paste_chains: &mut paste_chains,
+                macro_refs: &mut macro_refs,
+                numeric_arg_macro_refs: &mut numeric_arg_macro_refs,
+            };
+            let mut scan_out = NonDefineScanOut {
+                directive_used: &mut directive_used_idents,
+                code_used: &mut code_used_idents,
+                numeric_directive_used: &mut numeric_directive_used,
+                numeric_code_used: &mut numeric_code_used,
+                has_include_nexts: &mut has_include_nexts,
+            };
+            if !process_logical_line(&line, &mut define_out, &mut scan_out) {
+                return FileStaticAnalysis::Dynamic;
+            }
         }
     }
 
-    FileStaticAnalysis::Static {
+    FileStaticAnalysis::Static(Box::new(StaticAnalysisData {
         includes,
+        has_include_nexts,
+        defined_macros,
+        pure_paste_helpers,
+        helper_paste_calls,
+        prefix_paste_defs,
         direct_tainted_macros,
         paste_chains,
         macro_refs,
-        used_idents,
-    }
+        numeric_arg_macro_refs,
+        directive_used_idents,
+        code_used_idents,
+        numeric_directive_used,
+        numeric_code_used,
+    }))
 }
 
 fn process_logical_line(
     line: &[PpToken],
-    direct_tainted: &mut BTreeSet<String>,
-    paste_chains: &mut Vec<(String, PastePattern)>,
-    macro_refs: &mut Vec<(String, BTreeSet<String>)>,
-    used_idents: &mut BTreeSet<String>,
+    define_out: &mut DefineAnalysisOut<'_>,
+    scan_out: &mut NonDefineScanOut<'_>,
 ) -> bool {
     if line[0].kind != PpTokenKind::Hash {
-        return scan_non_define_tokens(line, false, used_idents);
+        return scan_non_define_tokens(line, false, scan_out);
     }
     if line.len() == 1 {
         return true;
@@ -1314,8 +1722,8 @@ fn process_logical_line(
     };
     let rest = &line[2..];
     match dir.as_str() {
-        "define" => analyze_define(rest, direct_tainted, paste_chains, macro_refs),
-        "if" | "elif" => scan_non_define_tokens(rest, true, used_idents),
+        "define" => analyze_define(rest, define_out),
+        "if" | "elif" => scan_non_define_tokens(rest, true, scan_out),
         "ifdef" | "ifndef" | "undef" => rest.first().is_none_or(|tok| match &tok.kind {
             PpTokenKind::Ident(id) => !is_special_ident(id),
             _ => false,
@@ -1331,11 +1739,21 @@ fn process_logical_line(
                     ] if n.bytes().all(|b| b.is_ascii_digit())
                 )
         }
-        "pragma" => !rest.iter().any(|tok| match &tok.kind {
-            PpTokenKind::Paste => true,
-            PpTokenKind::Ident(id) => is_special_ident(id) || id == "_Pragma" || id == "__pragma",
-            _ => false,
-        }),
+        "pragma" => {
+            for tok in rest {
+                match &tok.kind {
+                    PpTokenKind::Paste | PpTokenKind::HasIncludeNext(_) => return false,
+                    PpTokenKind::Ident(id) => {
+                        if is_special_ident(id) || id == "_Pragma" || id == "__pragma" {
+                            return false;
+                        }
+                        scan_out.directive_used.insert(id.clone());
+                    }
+                    _ => {}
+                }
+            }
+            true
+        }
         _ => false,
     }
 }
@@ -1350,7 +1768,14 @@ pub(super) fn cached_path_is_file(
     crate::metrics::count("fingerprint_paths", 1);
     let exists = match std::fs::metadata(path) {
         Ok(metadata) => metadata.is_file(),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            false
+        }
         Err(error) => return Err(format!("{}: {error}", path.display())),
     };
     file_exists_cache.insert(path.to_path_buf(), exists);
@@ -1378,41 +1803,13 @@ pub(super) fn cached_resolve(
     Ok(found)
 }
 
-pub(super) fn closure_has_tainted_uses<'a>(analyses: &[&'a FileStaticAnalysis]) -> bool {
-    let mut tainted: BTreeSet<&'a str> = BTreeSet::new();
-    let mut rev_edges: BTreeMap<&'a str, Vec<&'a str>> = BTreeMap::new();
-    let mut all_paste_chains: Vec<(&'a str, &'a PastePattern)> = Vec::new();
-    for analysis in analyses {
-        let FileStaticAnalysis::Static {
-            direct_tainted_macros,
-            paste_chains,
-            macro_refs,
-            ..
-        } = analysis
-        else {
-            return true;
-        };
-        for name in direct_tainted_macros {
-            tainted.insert(name.as_str());
-        }
-        for (name, pattern) in paste_chains {
-            if SPECIAL_DIRECTIVE_IDENTS
-                .iter()
-                .any(|kw| pattern.can_match(kw))
-            {
-                tainted.insert(name.as_str());
-            } else {
-                all_paste_chains.push((name.as_str(), pattern));
-            }
-        }
-        for (name, refs) in macro_refs {
-            for r in refs {
-                rev_edges.entry(r.as_str()).or_default().push(name.as_str());
-            }
-        }
-    }
+fn propagate_taint<'a>(
+    tainted: &mut BTreeSet<&'a str>,
+    rev_edges: &BTreeMap<&'a str, Vec<&'a str>>,
+    paste_patterns: &[(&'a str, PastePattern)],
+) {
     if tainted.is_empty() {
-        return false;
+        return;
     }
     let mut worklist: Vec<&'a str> = tainted.iter().copied().collect();
     while !worklist.is_empty() {
@@ -1425,17 +1822,254 @@ pub(super) fn closure_has_tainted_uses<'a>(analyses: &[&'a FileStaticAnalysis]) 
                 }
             }
         }
-        for &(name, pattern) in &all_paste_chains {
+        for (name, pattern) in paste_patterns {
             if !tainted.contains(name) && tainted.iter().any(|t| pattern.can_match(t)) {
                 tainted.insert(name);
                 worklist.push(name);
             }
         }
     }
+}
+
+fn specialize_helper_paste_pattern(
+    args: &[Option<String>],
+    all_defined_macros: &BTreeSet<&str>,
+) -> PastePattern {
+    let resolved: Vec<Option<String>> = args
+        .iter()
+        .map(|arg| {
+            arg.as_deref()
+                .filter(|s| !all_defined_macros.contains(*s) && !s.starts_with("__"))
+                .map(str::to_owned)
+        })
+        .collect();
+    let first_fixed = resolved.first().and_then(Clone::clone);
+    let last_fixed = resolved.last().and_then(Clone::clone);
+    let fixed_parts = resolved.into_iter().flatten().collect();
+    PastePattern {
+        first_fixed,
+        last_fixed,
+        fixed_parts,
+    }
+}
+
+fn compute_prefix_paste_safe<'a>(
+    all_prefix_only: &BTreeSet<&'a str>,
+    prefix_defs_map: &BTreeMap<&'a str, Vec<&'a PrefixPasteDef>>,
+    banned: &BTreeSet<&'a str>,
+) -> BTreeSet<&'a str> {
+    let mut safe = BTreeSet::new();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &name in all_prefix_only {
+            if safe.contains(name) || banned.contains(name) {
+                continue;
+            }
+            let Some(defs) = prefix_defs_map.get(name) else {
+                continue;
+            };
+            if defs.iter().all(|def| match def {
+                PrefixPasteDef::Base => true,
+                PrefixPasteDef::Forward { callee, .. } => safe.contains(callee.as_str()),
+            }) {
+                safe.insert(name);
+                changed = true;
+            }
+        }
+    }
+    safe
+}
+
+pub(super) fn closure_has_tainted_uses<'a>(
+    analyses: &[&'a FileStaticAnalysis],
+    msvc_extensions: bool,
+) -> bool {
+    let mut all_defined_macros: BTreeSet<&'a str> = BTreeSet::new();
+    let mut pure_helper_arity: BTreeMap<&'a str, Option<usize>> = BTreeMap::new();
+    let mut pure_counts: BTreeMap<&'a str, usize> = BTreeMap::new();
+    let mut def_counts: BTreeMap<&'a str, usize> = BTreeMap::new();
+    let mut prefix_defs_map: BTreeMap<&'a str, Vec<&'a PrefixPasteDef>> = BTreeMap::new();
+    for analysis in analyses {
+        let FileStaticAnalysis::Static(data) = analysis else {
+            return true;
+        };
+        let StaticAnalysisData {
+            defined_macros,
+            pure_paste_helpers,
+            prefix_paste_defs,
+            ..
+        } = &**data;
+        for (name, &count) in defined_macros {
+            all_defined_macros.insert(name.as_str());
+            *def_counts.entry(name.as_str()).or_insert(0) += count;
+        }
+        for (name, arity) in pure_paste_helpers {
+            *pure_counts.entry(name.as_str()).or_insert(0) += 1;
+            match pure_helper_arity.get(name.as_str()) {
+                None => {
+                    pure_helper_arity.insert(name.as_str(), Some(*arity));
+                }
+                Some(Some(existing)) if existing == arity => {}
+                Some(_) => {
+                    pure_helper_arity.insert(name.as_str(), None);
+                }
+            }
+        }
+        for (name, def) in prefix_paste_defs {
+            prefix_defs_map.entry(name.as_str()).or_default().push(def);
+        }
+    }
+    for (name, def_count) in &def_counts {
+        if pure_counts.get(name).copied().unwrap_or(0) != *def_count {
+            pure_helper_arity.insert(name, None);
+        }
+    }
+    let all_prefix_only: BTreeSet<&'a str> = def_counts
+        .iter()
+        .filter_map(|(&name, &def_count)| {
+            (prefix_defs_map.get(name).map_or(0, Vec::len) == def_count).then_some(name)
+        })
+        .collect();
+
+    let has_timestamp_fragment = analyses.iter().any(|analysis| match analysis {
+        FileStaticAnalysis::Static(data) => {
+            data.directive_used_idents.contains("__TIMESTAMP")
+                || data.directive_used_idents.contains("TIMESTAMP__")
+                || data.code_used_idents.contains("__TIMESTAMP")
+                || data.code_used_idents.contains("TIMESTAMP__")
+                || data
+                    .macro_refs
+                    .iter()
+                    .any(|(_, refs)| refs.contains("__TIMESTAMP") || refs.contains("TIMESTAMP__"))
+        }
+        FileStaticAnalysis::Dynamic => false,
+    });
+
+    let anywhere_targets: &[&str] = if msvc_extensions {
+        &["_Pragma", "__pragma"]
+    } else {
+        &["_Pragma"]
+    };
+    let directive_targets: &[&str] = if msvc_extensions {
+        &["__has_include", "__has_include_next", "include_alias"]
+    } else {
+        &["__has_include", "__has_include_next"]
+    };
+
+    let mut base_anywhere_tainted: BTreeSet<&'a str> = BTreeSet::new();
+    let mut base_directive_tainted: BTreeSet<&'a str> = BTreeSet::new();
+    let mut base_rev_edges: BTreeMap<&'a str, Vec<&'a str>> = BTreeMap::new();
+    let mut all_paste_patterns: Vec<(&'a str, PastePattern)> = Vec::new();
+    let mut all_numeric_refs: Vec<(&'a str, &'a str)> = Vec::new();
+
+    for analysis in analyses {
+        let FileStaticAnalysis::Static(data) = analysis else {
+            return true;
+        };
+        let StaticAnalysisData {
+            direct_tainted_macros,
+            paste_chains,
+            helper_paste_calls,
+            macro_refs,
+            numeric_arg_macro_refs,
+            ..
+        } = &**data;
+        for name in direct_tainted_macros {
+            base_anywhere_tainted.insert(name.as_str());
+        }
+        for (name, refs) in macro_refs {
+            for r in refs {
+                base_rev_edges
+                    .entry(r.as_str())
+                    .or_default()
+                    .push(name.as_str());
+            }
+        }
+        for (caller, callee) in numeric_arg_macro_refs {
+            all_numeric_refs.push((caller.as_str(), callee.as_str()));
+        }
+        let mut classify_pattern = |name: &'a str, pattern: PastePattern| {
+            let matches_anywhere = anywhere_targets.iter().any(|kw| pattern.can_match(kw))
+                || (pattern.can_match("__TIMESTAMP__")
+                    && (!pattern.is_underscore_only() || has_timestamp_fragment));
+            let matches_directive = directive_targets.iter().any(|kw| pattern.can_match(kw));
+            if matches_anywhere {
+                base_anywhere_tainted.insert(name);
+            } else {
+                if matches_directive {
+                    base_directive_tainted.insert(name);
+                }
+                all_paste_patterns.push((name, pattern));
+            }
+        };
+        for (name, pattern) in paste_chains {
+            classify_pattern(name.as_str(), pattern.clone());
+        }
+        for call in helper_paste_calls {
+            if pure_helper_arity.get(call.callee.as_str()) == Some(&Some(call.args.len())) {
+                let specialized = specialize_helper_paste_pattern(&call.args, &all_defined_macros);
+                classify_pattern(call.caller.as_str(), specialized);
+            } else {
+                base_rev_edges
+                    .entry(call.callee.as_str())
+                    .or_default()
+                    .push(call.caller.as_str());
+            }
+        }
+    }
+
+    let mut banned: BTreeSet<&'a str> = BTreeSet::new();
+    let (prefix_paste_safe, anywhere_tainted, directive_tainted) = loop {
+        let safe = compute_prefix_paste_safe(&all_prefix_only, &prefix_defs_map, &banned);
+        let mut rev_edges = base_rev_edges.clone();
+        for &(caller, callee) in &all_numeric_refs {
+            if !safe.contains(callee) {
+                rev_edges.entry(callee).or_default().push(caller);
+            }
+        }
+        let mut anywhere_tainted = base_anywhere_tainted.clone();
+        propagate_taint(&mut anywhere_tainted, &rev_edges, &all_paste_patterns);
+        let mut directive_tainted = base_directive_tainted.clone();
+        directive_tainted.extend(anywhere_tainted.iter().copied());
+        propagate_taint(&mut directive_tainted, &rev_edges, &all_paste_patterns);
+
+        let newly_banned: Vec<&'a str> = safe
+            .iter()
+            .copied()
+            .filter(|name| {
+                prefix_defs_map.get(name).is_some_and(|defs| {
+                    defs.iter().any(|def| match def {
+                        PrefixPasteDef::Base => false,
+                        PrefixPasteDef::Forward { extra_refs, .. } => extra_refs
+                            .iter()
+                            .any(|r| directive_tainted.contains(r.as_str())),
+                    })
+                })
+            })
+            .collect();
+        if newly_banned.is_empty() {
+            break (safe, anywhere_tainted, directive_tainted);
+        }
+        banned.extend(newly_banned);
+    };
+
     analyses.iter().any(|analysis| match analysis {
         FileStaticAnalysis::Dynamic => true,
-        FileStaticAnalysis::Static { used_idents, .. } => {
-            tainted.iter().any(|name| used_idents.contains(*name))
+        FileStaticAnalysis::Static(data) => {
+            anywhere_tainted.iter().any(|name| {
+                data.directive_used_idents.contains(*name) || data.code_used_idents.contains(*name)
+            }) || directive_tainted
+                .iter()
+                .any(|name| data.directive_used_idents.contains(*name))
+                || data.numeric_directive_used.iter().any(|name| {
+                    !prefix_paste_safe.contains(name.as_str())
+                        && directive_tainted.contains(name.as_str())
+                })
+                || data.numeric_code_used.iter().any(|name| {
+                    !prefix_paste_safe.contains(name.as_str())
+                        && anywhere_tainted.contains(name.as_str())
+                })
         }
     })
 }
@@ -1524,8 +2158,7 @@ fn resolve_static_include(
     for canon in &matched_dir_targets {
         ctx.accounted_targets.insert(canon.clone());
     }
-    if matched_dir_targets.is_empty()
-        && let Some(selected) = root_selected
+    if let Some(selected) = root_selected
         && ctx.selected_targets.contains(&selected.target)
     {
         ctx.accounted_targets.insert(selected.target.clone());
@@ -1544,6 +2177,7 @@ pub(super) fn prove_depfile_closure(
     source: &FileDependency,
     files: &[FileDependency],
     roots: &[PathIdentity],
+    msvc_extensions: bool,
     scan_cache: &mut BTreeMap<PathBuf, FileStaticAnalysis>,
     file_exists_cache: &mut BTreeMap<PathBuf, bool>,
 ) -> Result<Option<DepfileClosureWitness>, String> {
@@ -1564,52 +2198,53 @@ pub(super) fn prove_depfile_closure(
         }
     }
 
-    let mut ordered_local = Vec::with_capacity(1 + local_files.len());
-    ordered_local.push((source.path.as_path(), source.target.clone()));
-    for file in &local_files {
-        ordered_local.push((file.path.as_path(), file.target.clone()));
+    let mut ordered_all = Vec::with_capacity(1 + files.len());
+    ordered_all.push((source.path.as_path(), source.target.clone()));
+    for file in files {
+        ordered_all.push((file.path.as_path(), file.target.clone()));
     }
-    for (disk_path, target_key) in &ordered_local {
+    for (disk_path, target_key) in &ordered_all {
         if !scan_cache.contains_key(target_key) {
             let parsed = analyze_file(disk_path)?;
             scan_cache.insert(target_key.clone(), parsed);
         }
     }
-    let analyses: Vec<&FileStaticAnalysis> = ordered_local
+    let analyses: Vec<&FileStaticAnalysis> = ordered_all
         .iter()
         .map(|(_, key)| &scan_cache[key])
         .collect();
     if analyses
         .iter()
         .any(|analysis| matches!(analysis, FileStaticAnalysis::Dynamic))
-        || closure_has_tainted_uses(&analyses)
+        || closure_has_tainted_uses(&analyses, msvc_extensions)
     {
         return Ok(None);
     }
     if files.is_empty() {
-        let FileStaticAnalysis::Static { includes, .. } = analyses[0] else {
+        let FileStaticAnalysis::Static(data) = analyses[0] else {
             return Ok(None);
         };
-        if !includes.is_empty() {
+        if !data.includes.is_empty() || !data.has_include_nexts.is_empty() {
             return Ok(None);
         }
-        return Ok(Some((Vec::new(), Vec::new())));
+        return Ok(Some((Vec::new(), Vec::new(), Vec::new())));
     }
 
     let selected_targets: BTreeSet<&PathBuf> = files.iter().map(|file| &file.target).collect();
     let local_targets: BTreeSet<&PathBuf> = local_files.iter().map(|file| &file.target).collect();
-    let mut local_dirs = BTreeSet::new();
-    for (disk_path, target_key) in &ordered_local {
+    let mut all_dirs = BTreeSet::new();
+    for (disk_path, target_key) in &ordered_all {
         if let Some(parent) = disk_path.parent() {
-            local_dirs.insert(parent.to_path_buf());
+            all_dirs.insert(parent.to_path_buf());
         }
         if let Some(parent) = target_key.parent() {
-            local_dirs.insert(parent.to_path_buf());
+            all_dirs.insert(parent.to_path_buf());
         }
     }
 
     let mut searches_map: BTreeMap<(usize, PathBuf), SearchResolution> = BTreeMap::new();
     let mut absent_set = BTreeSet::new();
+    let mut present_set = BTreeSet::new();
     let mut accounted_local_targets = BTreeSet::new();
     let mut root_search_cache: BTreeMap<(usize, PathBuf), Option<PathIdentity>> = BTreeMap::new();
 
@@ -1685,16 +2320,81 @@ pub(super) fn prove_depfile_closure(
 
     let mut flat_search_cache = BTreeMap::new();
     let mut seen_quoted = BTreeSet::new();
-    for ((disk_path, _), analysis) in ordered_local.iter().zip(analyses.iter()) {
-        let FileStaticAnalysis::Static { includes, .. } = analysis else {
+    let mut seen_has_include_next = BTreeSet::new();
+    for ((disk_path, target_key), analysis) in ordered_all.iter().zip(analyses.iter()) {
+        let FileStaticAnalysis::Static(data) = analysis else {
             return Ok(None);
         };
-        let origin_dir = disk_path.parent();
-        for inc in includes {
-            if !inc.quoted {
+        let includes = &data.includes;
+        let has_include_nexts = &data.has_include_nexts;
+        let matching_root_indices: Vec<usize> = roots
+            .iter()
+            .enumerate()
+            .filter_map(|(root_index, root)| {
+                (disk_path.strip_prefix(&root.path).is_ok()
+                    || target_key.strip_prefix(&root.target).is_ok())
+                .then_some(root_index)
+            })
+            .collect();
+        for rel in has_include_nexts {
+            if !seen_has_include_next.insert((*disk_path, rel.as_path())) {
                 continue;
             }
-            if !seen_quoted.insert((origin_dir, inc.path.as_path())) {
+            if matching_root_indices.is_empty() {
+                return Ok(None);
+            }
+            for &root_index in &matching_root_indices {
+                let next_roots = &roots[root_index + 1..];
+                if let Some(found) = resolve_from_offset(
+                    roots,
+                    root_index + 1,
+                    rel,
+                    &mut root_search_cache,
+                    file_exists_cache,
+                )? {
+                    present_set.insert(found.path.clone());
+                    if selected_targets.contains(&found.target) {
+                        let search_roots = next_roots.to_vec();
+                        searches_map
+                            .entry((search_roots.len(), rel.clone()))
+                            .or_insert_with(|| SearchResolution {
+                                roots: search_roots,
+                                relative: rel.clone(),
+                                selected: found,
+                            });
+                    }
+                } else {
+                    for root in next_roots {
+                        absent_set.insert(normalize_path(&root.path.join(rel))?);
+                    }
+                }
+            }
+        }
+        let origin_dir = disk_path.parent();
+        for inc in includes {
+            if inc.include_next {
+                if inc.quoted || matching_root_indices.is_empty() {
+                    return Ok(None);
+                }
+                for &root_index in &matching_root_indices {
+                    if let Some(selected) = resolve_from_offset(
+                        roots,
+                        root_index + 1,
+                        &inc.path,
+                        &mut root_search_cache,
+                        file_exists_cache,
+                    )? && selected_targets.contains(&selected.target)
+                    {
+                        let search_roots = roots[root_index + 1..].to_vec();
+                        searches_map
+                            .entry((search_roots.len(), inc.path.clone()))
+                            .or_insert_with(|| SearchResolution {
+                                roots: search_roots,
+                                relative: inc.path.clone(),
+                                selected,
+                            });
+                    }
+                }
                 continue;
             }
             if inc.path.is_absolute() {
@@ -1704,6 +2404,12 @@ pub(super) fn prove_depfile_closure(
                 {
                     accounted_local_targets.insert(canon);
                 }
+                continue;
+            }
+            if !inc.quoted {
+                continue;
+            }
+            if !seen_quoted.insert((origin_dir, inc.path.as_path())) {
                 continue;
             }
             if let Some(dir) = origin_dir {
@@ -1718,15 +2424,15 @@ pub(super) fn prove_depfile_closure(
                     continue;
                 }
             }
-            let mut matched_local = false;
+            let mut matched_dir = false;
             let mut potential_absent = Vec::new();
-            for dir in &local_dirs {
+            for dir in &all_dirs {
                 let candidate = normalize_path(&dir.join(&inc.path))?;
                 if cached_path_is_file(&candidate, file_exists_cache)? {
                     if let Ok(canon) = canonical(&candidate)
                         && selected_targets.contains(&canon)
                     {
-                        matched_local = true;
+                        matched_dir = true;
                         if local_targets.contains(&canon) {
                             accounted_local_targets.insert(canon);
                         }
@@ -1740,12 +2446,11 @@ pub(super) fn prove_depfile_closure(
             let matched_in_roots = root_selected
                 .as_ref()
                 .is_some_and(|sel| selected_targets.contains(&sel.target));
-            if !matched_local && !matched_in_roots {
+            if !matched_dir && !matched_in_roots {
                 continue;
             }
             absent_set.extend(potential_absent);
-            if !matched_local
-                && let Some(selected) = root_selected
+            if let Some(selected) = root_selected
                 && selected_targets.contains(&selected.target)
             {
                 let search_roots = roots.to_vec();
@@ -1767,6 +2472,7 @@ pub(super) fn prove_depfile_closure(
     Ok(Some((
         searches_map.into_values().collect(),
         absent_set.into_iter().collect(),
+        present_set.into_iter().collect(),
     )))
 }
 
@@ -1793,8 +2499,8 @@ fn resolve_from_offset(
     Ok(found)
 }
 
-pub(super) type DepfileClosureWitness = (Vec<SearchResolution>, Vec<PathBuf>);
-pub(super) type StaticClosureWitness = (Vec<SearchResolution>, Vec<PathBuf>);
+pub(super) type DepfileClosureWitness = (Vec<SearchResolution>, Vec<PathBuf>, Vec<PathBuf>);
+pub(super) type StaticClosureWitness = (Vec<SearchResolution>, Vec<PathBuf>, Vec<PathBuf>);
 
 pub(super) fn prove_static_closure(
     source: &FileDependency,
@@ -1819,21 +2525,23 @@ pub(super) fn prove_static_closure(
         .iter()
         .map(|(_, key)| &scan_cache[key])
         .collect();
-    if analyses
-        .iter()
-        .any(|analysis| matches!(analysis, FileStaticAnalysis::Dynamic))
-        || closure_has_tainted_uses(&analyses)
+    if analyses.iter().any(|analysis| match analysis {
+        FileStaticAnalysis::Dynamic => true,
+        FileStaticAnalysis::Static(data) => {
+            !data.has_include_nexts.is_empty() || data.includes.iter().any(|inc| inc.include_next)
+        }
+    }) || closure_has_tainted_uses(&analyses, true)
     {
         return Ok(None);
     }
     if files.is_empty() {
-        let FileStaticAnalysis::Static { includes, .. } = analyses[0] else {
+        let FileStaticAnalysis::Static(data) = analyses[0] else {
             return Ok(None);
         };
-        if !includes.is_empty() {
+        if !data.includes.is_empty() {
             return Ok(None);
         }
-        return Ok(Some((Vec::new(), Vec::new())));
+        return Ok(Some((Vec::new(), Vec::new(), Vec::new())));
     }
 
     let selected_targets: BTreeSet<&PathBuf> = files.iter().map(|file| &file.target).collect();
@@ -1864,9 +2572,10 @@ pub(super) fn prove_static_closure(
     };
 
     for ((disk_path, _), analysis) in ordered_keys.iter().zip(analyses.iter()) {
-        let FileStaticAnalysis::Static { includes, .. } = analysis else {
+        let FileStaticAnalysis::Static(data) = analysis else {
             return Ok(None);
         };
+        let includes = &data.includes;
         let origin_dir = disk_path.parent();
         for inc in includes {
             let fresh = if inc.quoted {
@@ -1887,6 +2596,7 @@ pub(super) fn prove_static_closure(
     Ok(Some((
         searches_map.into_values().collect(),
         absent_set.into_iter().collect(),
+        Vec::new(),
     )))
 }
 
