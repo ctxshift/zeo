@@ -91,7 +91,7 @@ where
         for (path, bytes) in &prepared.pending_closures {
             publish_cached(path, bytes)?;
         }
-        if let Some((src_pdb, dst_pdb)) = &standalone_pdb {
+        let prepared_pdb = if let Some((src_pdb, dst_pdb)) = &standalone_pdb {
             let _phase = crate::metrics::phase("cache_publish");
             let pdb_bytes = std::fs::read(src_pdb)
                 .map_err(|error| format!("missing linked PDB {}: {error}", src_pdb.display()))?;
@@ -99,12 +99,14 @@ where
                 return Err(format!("invalid PDB format: {}", src_pdb.display()));
             }
             let pdb_digest = fingerprint::bytes(&pdb_bytes);
-            if let Some(parent) = dst_pdb.parent() {
-                std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-            }
-            publish_cached(dst_pdb, &pdb_bytes)?;
-            publish_cached(&integrity_path(dst_pdb), pdb_digest.as_bytes())?;
-        }
+            Some(StandalonePdb {
+                destination: dst_pdb,
+                bytes: pdb_bytes,
+                digest: pdb_digest,
+            })
+        } else {
+            None
+        };
         (self.event)(Event::CachePublished);
         // Publish next to the requested output so the final rename stays on the
         // same filesystem, even when the cache lives on another volume.
@@ -116,10 +118,22 @@ where
             toolchain
                 .import_library()
                 .then_some(published_import_library.as_path()),
+            prepared_pdb.as_ref(),
         )?;
         (self.event)(Event::OutputPublished);
         Ok(())
     }
+}
+
+struct StandalonePdb<'a> {
+    destination: &'a Path,
+    bytes: Vec<u8>,
+    digest: String,
+}
+
+struct SavedOutput {
+    bytes: Vec<u8>,
+    permissions: std::fs::Permissions,
 }
 
 pub(super) fn install_cached(
@@ -140,7 +154,101 @@ pub(super) fn install_cached(
     publish_cached(&integrity_path(destination), digest.as_bytes())
 }
 
-fn publish_image(output: &Path, image: &Path, import: Option<&Path>) -> Result<(), String> {
+fn read_optional_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => return Ok(None),
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    }
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn read_optional_output(path: &Path) -> Result<Option<SavedOutput>, String> {
+    let Some(bytes) = read_optional_bytes(path)? else {
+        return Ok(None);
+    };
+    let permissions = std::fs::metadata(path)
+        .map_err(|e| e.to_string())?
+        .permissions();
+    Ok(Some(SavedOutput { bytes, permissions }))
+}
+
+fn restore_optional_bytes(
+    path: &Path,
+    previous: Option<&[u8]>,
+    publication: Publication,
+) -> Result<(), String> {
+    if let Some(bytes) = previous {
+        publish_with_permissions(path, bytes, None, publication)
+    } else {
+        match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+}
+
+fn restore_optional_output(path: &Path, previous: Option<SavedOutput>) -> Result<(), String> {
+    if let Some(saved) = previous {
+        publish_with_permissions(
+            path,
+            &saved.bytes,
+            Some(saved.permissions),
+            Publication::Output,
+        )
+    } else {
+        match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+}
+
+fn rollback_published(
+    error: String,
+    pdb: Option<(&Path, Option<&[u8]>)>,
+    output: Option<(&Path, Option<SavedOutput>)>,
+    import: Option<(&Path, Option<&[u8]>)>,
+) -> String {
+    let mut rollback_errors = Vec::new();
+    if let Some((path, previous)) = pdb
+        && let Err(err) = restore_optional_bytes(path, previous, Publication::Cache)
+    {
+        rollback_errors.push(format!("restoring the previous PDB: {err}"));
+    }
+    if let Some((path, previous)) = output
+        && let Err(err) = restore_optional_output(path, previous)
+    {
+        rollback_errors.push(format!("restoring the previous output: {err}"));
+    }
+    if let Some((path, previous)) = import
+        && let Err(err) = restore_optional_bytes(path, previous, Publication::Output)
+    {
+        rollback_errors.push(format!("restoring the previous import library: {err}"));
+    }
+    if rollback_errors.is_empty() {
+        error
+    } else {
+        format!(
+            "{error}; rollback also failed ({})",
+            rollback_errors.join("; ")
+        )
+    }
+}
+
+fn publish_image(
+    output: &Path,
+    image: &Path,
+    import: Option<&Path>,
+    standalone_pdb: Option<&StandalonePdb<'_>>,
+) -> Result<(), String> {
     let _phase = crate::metrics::phase("final_image_publish");
     crate::metrics::count("final_image_publications", 1);
     let bytes = std::fs::read(image).map_err(|e| e.to_string())?;
@@ -149,13 +257,17 @@ fn publish_image(output: &Path, image: &Path, import: Option<&Path>) -> Result<(
     let permissions = std::fs::metadata(image)
         .map_err(|e| e.to_string())?
         .permissions();
+    let (previous_output, previous_pdb) = if let Some(pdb) = standalone_pdb {
+        (
+            read_optional_output(output)?,
+            read_optional_bytes(pdb.destination)?,
+        )
+    } else {
+        (None, None)
+    };
     let destination = output.with_extension("lib");
     let previous = if let Some(import) = import {
-        let previous = match std::fs::read(&destination) {
-            Ok(bytes) => Some(bytes),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error.to_string()),
-        };
+        let previous = read_optional_bytes(&destination)?;
         let import = std::fs::read(import).map_err(|e| e.to_string())?;
         crate::metrics::count("final_image_files", 1);
         crate::metrics::count("final_image_bytes", import.len() as u64);
@@ -164,20 +276,42 @@ fn publish_image(output: &Path, image: &Path, import: Option<&Path>) -> Result<(
     } else {
         None
     };
-    let result = publish_with_permissions(output, &bytes, Some(permissions), Publication::Output);
-    if let Err(error) = &result
-        && import.is_some()
+    let import_rollback = import.map(|_| (destination.as_path(), previous.as_deref()));
+    if let Err(error) =
+        publish_with_permissions(output, &bytes, Some(permissions), Publication::Output)
     {
-        let rollback = if let Some(previous) = previous {
-            publish(&destination, &previous)
-        } else {
-            std::fs::remove_file(&destination).map_err(|e| e.to_string())
-        };
-        if let Err(rollback) = rollback {
-            return Err(format!(
-                "{error}; restoring the previous import library also failed: {rollback}"
-            ));
-        }
+        return Err(rollback_published(error, None, None, import_rollback));
     }
-    result
+    let Some(pdb) = standalone_pdb else {
+        return Ok(());
+    };
+    // Publish standalone/slot PDBs only after the output binary succeeds so a
+    // locked executable never leaves the prior image pointing at a newer PDB.
+    if let Some(parent) = pdb.destination.parent()
+        && let Err(error) = std::fs::create_dir_all(parent)
+    {
+        return Err(rollback_published(
+            error.to_string(),
+            None,
+            Some((output, previous_output)),
+            import_rollback,
+        ));
+    }
+    if let Err(error) = publish_cached(pdb.destination, &pdb.bytes) {
+        return Err(rollback_published(
+            error,
+            None,
+            Some((output, previous_output)),
+            import_rollback,
+        ));
+    }
+    if let Err(error) = publish_cached(&integrity_path(pdb.destination), pdb.digest.as_bytes()) {
+        return Err(rollback_published(
+            error,
+            Some((pdb.destination, previous_pdb.as_deref())),
+            Some((output, previous_output)),
+            import_rollback,
+        ));
+    }
+    Ok(())
 }

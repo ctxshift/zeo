@@ -387,3 +387,139 @@ fn rejects_torn_shared_header_between_reused_and_compiled_units() {
         Some(22)
     );
 }
+
+struct IncrementalSlotFixture {
+    _cleanup: crate::Scratch,
+    cache: Cache,
+    profile: Profile,
+    output: PathBuf,
+    slot_pdb: PathBuf,
+    exe_v1: Vec<u8>,
+    pdb_v1: Vec<u8>,
+    sha_v1: Vec<u8>,
+}
+
+fn setup_incremental_slot_fixture(name: &str) -> IncrementalSlotFixture {
+    let root = std::env::temp_dir().join(format!(
+        "zeo {name} {} {:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    std::fs::create_dir(&root).unwrap();
+    let cleanup = crate::Scratch(root.clone());
+    let cache = Cache::open(&root.join("cache"), crate::cache::ExplainMode::Off).unwrap();
+    let mut profile = Profile::named("iteration").unwrap();
+    profile.incremental_link = true;
+    profile.linker = crate::config::LinkerPreference::System;
+    let toolchain = Toolchain::new(&profile, false, false, ArtifactKind::Executable).unwrap();
+    assert!(toolchain.uses_incremental_slot());
+
+    let output = root.join("program.exe");
+    let u1 = c::Unit {
+        threads: false,
+        identity: "/main.zeo".into(),
+        specialization: false,
+        code: "int main(void) { return 10; }\n".into(),
+        cached_digest: None,
+        floating: false,
+        net: false,
+        dl: false,
+    };
+    build_with_events(
+        &cache,
+        &[u1],
+        &output,
+        &profile,
+        ArtifactKind::Executable,
+        &[],
+        &mut |_| {},
+    )
+    .unwrap();
+    assert_eq!(
+        std::process::Command::new(&output).status().unwrap().code(),
+        Some(10)
+    );
+
+    let slot_pdb = std::fs::read_dir(cache.root.join("links"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("slot-"))
+                && path.extension().is_some_and(|ext| ext == "pdb")
+        })
+        .expect("slot PDB created on disk");
+    let exe_v1 = std::fs::read(&output).unwrap();
+    let pdb_v1 = std::fs::read(&slot_pdb).unwrap();
+    let sha_v1 = std::fs::read(integrity_path(&slot_pdb)).unwrap();
+    IncrementalSlotFixture {
+        _cleanup: cleanup,
+        cache,
+        profile,
+        output,
+        slot_pdb,
+        exe_v1,
+        pdb_v1,
+        sha_v1,
+    }
+}
+
+fn assert_incremental_rebuild_locked(fixture: &IncrementalSlotFixture, locked_path: &Path) {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    // Hold FILE_SHARE_READ so snapshots succeed while replacement fails on Windows.
+    let lock = OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(locked_path)
+        .unwrap();
+    let u2 = c::Unit {
+        threads: false,
+        identity: "/main.zeo".into(),
+        specialization: false,
+        code: "int extra_fn(void) { return 20; }\nint main(void) { return extra_fn(); }\n".into(),
+        cached_digest: None,
+        floating: false,
+        net: false,
+        dl: false,
+    };
+    assert!(
+        build_with_events(
+            &fixture.cache,
+            &[u2],
+            &fixture.output,
+            &fixture.profile,
+            ArtifactKind::Executable,
+            &[],
+            &mut |_| {},
+        )
+        .is_err()
+    );
+    drop(lock);
+
+    assert_eq!(std::fs::read(&fixture.output).unwrap(), fixture.exe_v1);
+    assert_eq!(
+        std::process::Command::new(&fixture.output)
+            .status()
+            .unwrap()
+            .code(),
+        Some(10)
+    );
+    assert_eq!(std::fs::read(&fixture.slot_pdb).unwrap(), fixture.pdb_v1);
+    assert_eq!(
+        std::fs::read(integrity_path(&fixture.slot_pdb)).unwrap(),
+        fixture.sha_v1
+    );
+}
+
+#[test]
+fn preserves_slot_pdb_when_incremental_output_is_locked() {
+    let fixture = setup_incremental_slot_fixture("slot pdb output lock");
+    assert_incremental_rebuild_locked(&fixture, &fixture.output);
+}
+
+#[test]
+fn rolls_back_incremental_output_when_slot_pdb_is_locked() {
+    let fixture = setup_incremental_slot_fixture("slot pdb lock rollback");
+    assert_incremental_rebuild_locked(&fixture, &fixture.slot_pdb);
+}
