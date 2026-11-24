@@ -431,13 +431,20 @@ impl Parser {
                 ">" => depth -= 1,
                 ">>" => depth -= 2,
                 ":" | "," | "*" | "&" => {}
+                "+" | "-" if depth > 0 && name.text.ends_with(['<', ',']) => {}
                 part if part
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_') => {}
                 _ => {
-                    return Err(
-                        Diagnostic::new(token.offset, "invalid C++ name token").end(token.end)
-                    );
+                    let message = if depth > 0 {
+                        format!(
+                            "unsupported token '{}' in C++ template argument; use a concrete type or constant",
+                            token.text
+                        )
+                    } else {
+                        "invalid C++ name token".into()
+                    };
+                    return Err(Diagnostic::new(token.offset, message).end(token.end));
                 }
             }
             if depth < 0 {

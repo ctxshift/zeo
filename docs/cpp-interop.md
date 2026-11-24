@@ -197,7 +197,16 @@ runtime `.dll`/`.so` dependencies. Keep the upstream license and binary
 provenance with vendored assets.
 
 Selected names are fully qualified, and a concrete template specialization
-such as `demo::Box<int>` may be selected. A class imported as `Box` exposes an
+such as `demo::Box<int>` may be selected. A class template can mix type and
+non-type arguments. For a header that declares `template<class T, int N, bool
+Enabled> struct Buffer`, select `demo::Buffer<int, -4, true> as Buffer;` or use
+the same specialization in a member block. Signed integer literals, booleans,
+and qualified C++ constants such as `demo::Mode::Ready` use C++ spelling.
+Clang checks argument kinds, conversions, and defaults and instantiates the
+matching class. To use a more complex constant expression, define a C++ alias
+for the specialization in the header and import that alias.
+
+A class imported as `Box` exposes an
 opaque owner `Box`, direct constructor/destructor/method calls (`Box(...)`, `destroy(move box)`, and `box.METHOD(...)`), as well as `Box_new`, `Box_release`, and `Box_METHOD`. Public scalar fields can be selected alongside the owner:
 `cpp import native from "box.hpp" { demo::Box as Box; demo::Box::value; }`.
 This exposes `Box_value(&owner)` and `Box_set_value(&mut owner, value)`;
@@ -233,6 +242,21 @@ appear as constants such as `native.Counter_KIND`.
 Including `new` exposes an owned object and its release operation. Omitting it
 produces a copyable handle with a public `raw: RawPointer` field. Supply a pointer
 from the foreign API and keep the native object alive for every handle call.
+Public virtual methods use C++ dynamic dispatch, including pure virtual methods
+on an abstract base. Select the base and its methods and obtain a base pointer
+or reference from the C++ API. For example, if `demo::instance()` returns
+`demo::Base&`, the following import makes `api.instance()` return a non-owning
+`api.Base` handle and `api.read(&handle)` call the virtual method on that object.
+
+```zeo
+cpp import api from "polymorphic.hpp" {
+    demo::instance;
+    demo::Base { read; }
+}
+```
+
+Abstract classes expose no constructors. C++ must perform any conversion to
+the base pointer before passing it across the boundary.
 
 Give overloaded selections a C++ parameter type list and distinct Zeo names.
 `operator() as call;` selects by name, while `operator()() const as call_zero;`
@@ -285,7 +309,7 @@ The adapter does not copy `what()` or retain the native exception, so these
 variants identify the category rather than a detailed cause. Call `destroy`
 on every successful owner path.
 
-Free functions, nonvirtual methods, and constructors use the following type
+Free functions, methods, and constructors use the following type
 mappings. Fields use the result type for getters and the parameter type for
 setters.
 
@@ -347,9 +371,10 @@ Bare class selections reject overloads and skip deleted members, copy and move
 constructors, and assignment operators. A member block can select a unique
 default constructor or a unique zero-argument `operator()` from an overload set.
 Use a signature to choose other overloads explicitly. Inferred imports resolve the
-constructors and members used through the import alias. Inheritance, virtual
-dispatch, function pointers, member pointers, rvalue references, and C++
-coroutines are outside this slice. C variadic functions are unsupported. In the
+constructors and members used through the import alias. Importing inheritance
+relationships, inherited members or class conversions, function pointers,
+member pointers, rvalue references, and C++ coroutines is outside this slice.
+C variadic functions are unsupported. In the
 editor, navigation from an imported call opens its declaration in the header.
 For a multi-file C++ library with overloaded functions, default arguments, and
 value structs wrapped via a reviewed `extern "C"` shim and `[cpp].sources` (with

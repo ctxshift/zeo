@@ -18,7 +18,7 @@ use std::sync::{Mutex, OnceLock};
 static CLANG_LOCK: Mutex<()> = Mutex::new(());
 static IMPORT_CACHE_LOCK: Mutex<()> = Mutex::new(());
 static CLANG_LOAD_FAILURE: OnceLock<String> = OnceLock::new();
-const INSPECTION_SCHEMA: u32 = 9;
+const INSPECTION_SCHEMA: u32 = 10;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -322,6 +322,7 @@ fn inspect_dependencies(
                     }
                     class(
                         &probe,
+                        entity,
                         entity,
                         selection,
                         class_selection(),
@@ -867,12 +868,12 @@ fn implicit_class(
     selection: &str,
     concrete: &str,
     template: Entity<'_>,
+    record: Entity<'_>,
     members: ClassSelection<'_>,
 ) -> Result<Class, String> {
     let children = template.get_children();
     let arguments = |member: Entity<'_>| {
-        let (prelude, replacements) =
-            specialization_probe_types(selection, concrete, template, &children)?;
+        let probe_types = specialization_probe_types(selection, concrete, template, &children)?;
         let types = member
             .get_arguments()
             .unwrap_or_default()
@@ -882,23 +883,29 @@ fn implicit_class(
                     .get_type()
                     .ok_or("unknown C++ parameter type")?
                     .get_display_name();
-                Ok(replace_template_identifiers(&name, &replacements))
+                Ok(replace_template_identifiers(
+                    &name,
+                    &probe_types.replacements,
+                ))
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let declarations = types
-            .iter()
-            .enumerate()
-            .map(|(i, ty)| format!("{ty} arg{i}"))
-            .collect::<Vec<_>>();
+        let mut aliases = String::new();
+        let mut declarations = Vec::new();
+        for (i, ty) in types.iter().enumerate() {
+            let name = format!("zeo_cpp_param{i}");
+            let _ = writeln!(aliases, "using {name} = {ty};");
+            declarations.push(format!("{} arg{i}", probe_types.qualified(&name)));
+        }
         let arguments = (0..types.len())
             .map(|i| format!("arg{i}"))
             .collect::<Vec<_>>()
             .join(", ");
-        Ok::<_, String>((prelude, declarations, arguments))
+        Ok::<_, String>((probe_types.with_scoped(&aliases), declarations, arguments))
     };
     class(
         probe,
         template,
+        record,
         selection,
         members,
         |member, qualified| {
@@ -912,9 +919,7 @@ fn implicit_class(
                     );
                     probe.reference(qualified, &body, EntityKind::Constructor)
                 }
-                EntityKind::Method | EntityKind::ConversionFunction
-                    if !member.is_virtual_method() =>
-                {
+                EntityKind::Method | EntityKind::ConversionFunction => {
                     let overloaded = children
                         .iter()
                         .filter(|child| child.get_name().as_deref() == Some(name.as_str()))
@@ -981,65 +986,126 @@ fn implicit_class(
     )
 }
 
+struct SpecializationProbeTypes {
+    prelude: String,
+    replacements: BTreeMap<String, String>,
+    namespace: String,
+}
+
+impl SpecializationProbeTypes {
+    fn with_scoped(&self, declarations: &str) -> String {
+        if self.namespace.is_empty() {
+            format!("{}{declarations}\n", self.prelude)
+        } else {
+            format!(
+                "{}namespace {} {{\n{declarations}\n}}\n",
+                self.prelude, self.namespace
+            )
+        }
+    }
+
+    fn qualified(&self, name: &str) -> String {
+        if self.namespace.is_empty() {
+            format!("::{name}")
+        } else {
+            format!("::{}::{name}", self.namespace)
+        }
+    }
+}
+
 fn specialization_probe_types(
     selection: &str,
     concrete: &str,
     template: Entity<'_>,
     children: &[Entity<'_>],
-) -> Result<(String, BTreeMap<String, String>), String> {
+) -> Result<SpecializationProbeTypes, String> {
     let segments = split_top_level(concrete, "::")?;
     let (concrete_name, namespaces) = segments.split_last().ok_or("missing C++ class name")?;
-    let (_, template_arguments) = template_id(concrete_name)?;
-    let template_arguments = template_arguments.ok_or("missing C++ template arguments")?;
-    let parameters = children.iter().filter(|child| {
+    let parameters = children
+        .iter()
+        .filter(|child| {
+            matches!(
+                child.get_kind(),
+                EntityKind::TemplateTypeParameter
+                    | EntityKind::NonTypeTemplateParameter
+                    | EntityKind::TemplateTemplateParameter
+            )
+        })
+        .collect::<Vec<_>>();
+    let partial = template.get_kind() == EntityKind::ClassTemplatePartialSpecialization;
+    let namespace_scope = template.get_semantic_parent().is_some_and(|parent| {
         matches!(
-            child.get_kind(),
-            EntityKind::TemplateTypeParameter
-                | EntityKind::NonTypeTemplateParameter
-                | EntityKind::TemplateTemplateParameter
+            parent.get_kind(),
+            EntityKind::TranslationUnit | EntityKind::Namespace
         )
     });
+    let deduce_values = parameters
+        .iter()
+        .any(|parameter| parameter.get_kind() == EntityKind::NonTypeTemplateParameter)
+        && namespace_scope
+        && parameters.iter().all(|parameter| {
+            parameter.get_kind() != EntityKind::TemplateTemplateParameter
+                && !has_keyword(**parameter, "...")
+        });
     let mut replacements = BTreeMap::new();
-    let mut prelude = String::new();
-    if template.get_kind() == EntityKind::ClassTemplatePartialSpecialization {
-        // Let C++ deduce the partial specialization's parameters from its pattern.
-        // For example, Box<int*> matches Box<T*> with T = int.
-        let pattern = template
-            .get_display_name()
-            .ok_or("missing C++ specialization pattern")?;
-        let namespace = namespaces.join("::");
+    let namespace = if namespace_scope {
+        namespaces.join("::")
+    } else {
+        String::new()
+    };
+    let mut prelude = format!("using zeo_cpp_selected_class = {selection};\n");
+    if partial || deduce_values {
+        // Deduce arguments in C++ so value replacements preserve their types, including enum
+        // values, defaults and the exact type of an argument to an `auto` parameter.
         if !namespace.is_empty() {
             let _ = writeln!(prelude, "namespace {namespace} {{");
         }
         prelude.push_str("template<class> struct zeo_cpp_template_args;\n");
         let mut declarations = Vec::new();
+        let mut primary_args = Vec::new();
         let mut aliases = String::new();
-        for (index, parameter) in parameters.enumerate() {
-            let declaration = parameter
-                .get_range()
-                .ok_or("missing C++ template parameter")?
-                .tokenize()
-                .iter()
-                .map(clang::token::Token::get_spelling)
-                .collect::<Vec<_>>()
-                .join(" ");
-            declarations.push(declaration);
+        for (index, parameter) in parameters.into_iter().enumerate() {
+            let kind = parameter.get_kind();
+            let argument = if partial {
+                let declaration = parameter
+                    .get_range()
+                    .ok_or("missing C++ template parameter")?
+                    .tokenize()
+                    .iter()
+                    .map(clang::token::Token::get_spelling)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                declarations.push(declaration);
+                parameter.get_name()
+            } else {
+                let argument = format!("zeo_arg{index}");
+                let declaration = if kind == EntityKind::TemplateTypeParameter {
+                    "class"
+                } else {
+                    "auto"
+                };
+                declarations.push(format!("{declaration} {argument}"));
+                primary_args.push(argument.clone());
+                Some(argument)
+            };
             if let Some(name) = parameter.get_name() {
+                let argument = argument.expect("named template parameter");
                 let alias = format!("arg{index}");
                 let qualification = if namespace.is_empty() {
                     "::".to_owned()
                 } else {
                     format!("::{namespace}::")
                 };
-                let concrete_parameter =
-                    format!("{qualification}zeo_cpp_template_args<{concrete}>::{alias}");
-                let replacement = match parameter.get_kind() {
+                let concrete_parameter = format!(
+                    "{qualification}zeo_cpp_template_args<::zeo_cpp_selected_class>::{alias}"
+                );
+                let replacement = match kind {
                     EntityKind::TemplateTypeParameter => {
-                        let _ = writeln!(aliases, "using {alias} = {name};");
+                        let _ = writeln!(aliases, "using {alias} = {argument};");
                         format!("typename {concrete_parameter}")
                     }
                     EntityKind::NonTypeTemplateParameter => {
-                        let _ = writeln!(aliases, "static constexpr auto {alias} = {name};");
+                        let _ = writeln!(aliases, "static constexpr auto {alias} = {argument};");
                         concrete_parameter
                     }
                     _ => continue,
@@ -1047,6 +1113,14 @@ fn specialization_probe_types(
                 replacements.insert(name, replacement);
             }
         }
+        let pattern = if partial {
+            template
+                .get_display_name()
+                .ok_or("missing C++ specialization pattern")?
+        } else {
+            let name = template.get_name().ok_or("missing C++ template name")?;
+            format!("{name}<{}>", primary_args.join(", "))
+        };
         let _ = writeln!(
             prelude,
             "template<{}> struct zeo_cpp_template_args<{pattern}> {{\n{aliases}}};",
@@ -1056,7 +1130,9 @@ fn specialization_probe_types(
             prelude.push_str("}\n");
         }
     } else {
-        for (parameter, argument) in parameters.zip(template_arguments) {
+        let (_, template_arguments) = template_id(concrete_name)?;
+        let template_arguments = template_arguments.ok_or("missing C++ template arguments")?;
+        for (parameter, argument) in parameters.into_iter().zip(template_arguments) {
             if let Some(name) = parameter.get_name() {
                 replacements.insert(name, argument.to_owned());
             }
@@ -1068,10 +1144,17 @@ fn specialization_probe_types(
             EntityKind::TypedefDecl | EntityKind::TypeAliasDecl
         ) && let Some(name) = child.get_name()
         {
-            replacements.insert(name.clone(), format!("typename {selection}::{name}"));
+            replacements.insert(
+                name.clone(),
+                format!("typename ::zeo_cpp_selected_class::{name}"),
+            );
         }
     }
-    Ok((prelude, replacements))
+    Ok(SpecializationProbeTypes {
+        prelude,
+        replacements,
+        namespace,
+    })
 }
 
 fn replace_template_identifiers(name: &str, replacements: &BTreeMap<String, String>) -> String {
@@ -1253,10 +1336,8 @@ impl ClassProbe<'_, '_> {
         qualified: &str,
         signature: &crate::syntax::CppSignature,
     ) -> Result<Function, String> {
-        let (prelude, replacements) =
-            specialization_probe_types(selection, concrete, template, children)?;
-        let params = self.signature_types(signature)?;
-        let arity = params.len();
+        let probe_types = specialization_probe_types(selection, concrete, template, children)?;
+        let arity = self.signature_types(signature)?.len();
         let mut seen = BTreeSet::new();
         let mut matches = candidates
             .iter()
@@ -1278,28 +1359,40 @@ impl ClassProbe<'_, '_> {
                     .into_iter()
                     .map(|arg| {
                         let name = arg.get_type()?.get_display_name();
-                        Some(replace_template_identifiers(&name, &replacements))
+                        Some(replace_template_identifiers(&name, &probe_types.replacements))
                     })
                     .collect::<Option<Vec<_>>>()?;
-                let probe_body = format!(
-                    "{prelude}\nusing zeo_cpp_probe = void({});",
+                let prelude = probe_types.with_scoped(&format!(
+                    "using zeo_cpp_candidate = void({});",
                     raw_params.join(", ")
+                ));
+                let probe_body = format!(
+                    "{prelude}template<class Requested, class Candidate> struct zeo_cpp_signatures;\nusing zeo_cpp_probe = zeo_cpp_signatures<void({}), {}>;",
+                    signature.params.join(", "),
+                    probe_types.qualified("zeo_cpp_candidate"),
                 );
                 let canonical = self
                     .with_entity(qualified, &probe_body, |probe_entity| {
-                        let ty = probe_entity
+                        let signatures = probe_entity
                             .get_typedef_underlying_type()
+                            .and_then(|ty| ty.get_template_argument_types())
                             .ok_or("missing parameter types")?;
-                        Ok(parameter_types(ty)
+                        let [Some(requested), Some(candidate)] = signatures.as_slice() else {
+                            return Err("missing parameter types".into());
+                        };
+                        let types = parameter_types(*candidate);
+                        // The same specialization can be spelled with or without default arguments.
+                        if !types.starts_with(&parameter_types(*requested)) {
+                            return Ok(None);
+                        }
+                        Ok(Some(types
                             .iter()
                             .map(Type::get_display_name)
-                            .collect::<Vec<_>>())
+                            .collect::<Vec<_>>()))
                     })
-                    .ok()?;
-                (canonical.starts_with(&params)
-                    && (arity == canonical.len()
-                        || arity >= min_arity(entity, candidates, canonical.len())))
-                .then_some((entity, canonical))
+                    .ok()??;
+                (arity == canonical.len() || arity >= min_arity(entity, candidates, canonical.len()))
+                    .then_some((entity, canonical))
             })
             .collect::<Vec<_>>();
         if !signature.const_method && matches.iter().any(|(entity, _)| !entity.is_const_method()) {
@@ -1319,9 +1412,9 @@ impl ClassProbe<'_, '_> {
             [matched] => (*matched).clone(),
             _ => return Err(format!("C++ call '{qualified}{signature}' is ambiguous")),
         };
-        if !public(entity) || entity.is_virtual_method() {
+        if !public(entity) {
             return Err(format!(
-                "C++ overload '{qualified}{signature}' must be public and non-virtual"
+                "C++ overload '{qualified}{signature}' must be public"
             ));
         }
         if entity.is_variadic() {
@@ -1343,10 +1436,14 @@ impl ClassProbe<'_, '_> {
             let raw_ret = entity
                 .get_result_type()
                 .map_or_else(|| "void".into(), |ty| ty.get_display_name());
-            let sub_ret = replace_template_identifiers(&raw_ret, &replacements);
+            let sub_ret = replace_template_identifiers(&raw_ret, &probe_types.replacements);
+            let prelude = probe_types.with_scoped(&format!("using zeo_cpp_result = {sub_ret};"));
             self.with_entity(
                 qualified,
-                &format!("{prelude}\nusing zeo_cpp_probe = {sub_ret};"),
+                &format!(
+                    "{prelude}using zeo_cpp_probe = {};",
+                    probe_types.qualified("zeo_cpp_result")
+                ),
                 |probe_entity| {
                     Ok(probe_entity.get_typedef_underlying_type().map_or_else(
                         || "void".into(),
@@ -1465,13 +1562,20 @@ impl ClassProbe<'_, '_> {
                 && (!declaration.is_definition()
                     || declaration.get_location() == template.get_location())
             {
-                let mut class =
-                    implicit_class(self, name, &ty.get_display_name(), template, members)?;
+                let mut class = implicit_class(
+                    self,
+                    name,
+                    &ty.get_display_name(),
+                    template,
+                    declaration,
+                    members,
+                )?;
                 class.type_key = record_key(ty);
                 return Ok(class);
             }
             class(
                 self,
+                declaration,
                 declaration,
                 name,
                 members,

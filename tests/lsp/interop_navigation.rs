@@ -107,12 +107,19 @@ fn imported_cpp_overloads_navigate_to_the_selected_declarations() {
     let project = Workspace::new("zeo lsp cpp overloads");
     project.write(
         "api.hpp",
-        "int choose(double) noexcept;\nint choose(int) noexcept;\nstruct Box {\n    int at(int) noexcept;\n    int at(int) const noexcept;\n};\n",
+        concat!(
+            "int choose(double) noexcept;\nint choose(int) noexcept;\n",
+            "struct Box {\n    int at(int) noexcept;\n    int at(int) const noexcept;\n};\n",
+            "template<class T, int N> struct Sized {\n",
+            "    virtual T measure(double) const & noexcept = 0;\n",
+            "    virtual T measure(int) const & noexcept = 0;\n};\n",
+        ),
     );
     let source = concat!(
-        "cpp import api from \"api.hpp\" { choose(int) as pick; Box { at(int) const as read; } }\n",
+        "cpp import api from \"api.hpp\" { choose(int) as pick; Box { at(int) const as read; } Sized<int,-2> { measure(int) const; } }\n",
         "fn main() -> i32 { unsafe { return api.pick(1); } }\n",
         "fn read(box: &api.Box) -> i32 { unsafe { return api.Box_read(box, 1); } }\n",
+        "fn size(box: &api.Sized) -> i32 { unsafe { return api.measure(box, 1); } }\n",
     );
     project.write("main.zeo", source);
     let uri = project.uri("main.zeo");
@@ -127,7 +134,7 @@ fn imported_cpp_overloads_navigate_to_the_selected_declarations() {
         return;
     }
     assert_eq!(diagnostics, json!([]), "{diagnostics}");
-    for (line, name, header_line) in [(1, "pick", 1), (2, "Box_read", 4)] {
+    for (line, name, header_line) in [(1, "pick", 1), (2, "Box_read", 4), (3, "measure", 8)] {
         let character = source.lines().nth(line).unwrap().find(name).unwrap();
         let definition = client.request(
             "textDocument/definition",

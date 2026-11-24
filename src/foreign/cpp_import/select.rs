@@ -101,7 +101,12 @@ pub(super) fn template_id(segment: &str) -> Result<(&str, Option<Vec<&str>>), St
             "invalid concrete C++ template selection '{segment}'"
         ));
     }
-    let arguments = split_top_level(&segment[start + 1..segment.len() - 1], ",")?
+    let contents = segment[start + 1..segment.len() - 1].trim();
+    if contents.is_empty() {
+        return Ok((&segment[..start], Some(Vec::new())));
+    }
+    let arguments = split_top_level(contents, ",")
+        .map_err(|_| format!("invalid concrete C++ template selection '{segment}'"))?
         .into_iter()
         .map(str::trim)
         .collect::<Vec<_>>();
@@ -480,10 +485,8 @@ pub(super) fn select_overload(
         _ => return Err(format!("C++ call '{name}{signature}' is ambiguous")),
     };
     let entity = *entity;
-    if class.is_some() && (!public(entity) || entity.is_virtual_method()) {
-        return Err(format!(
-            "C++ overload '{name}{signature}' must be public and non-virtual"
-        ));
+    if class.is_some() && !public(entity) {
+        return Err(format!("C++ overload '{name}{signature}' must be public"));
     }
     let lvalue_ref =
         entity.get_type().and_then(|ty| ty.get_ref_qualifier()) == Some(RefQualifier::LValue);
@@ -513,6 +516,7 @@ pub(super) fn select_overload(
 pub(super) fn class(
     probe: &ClassProbe<'_, '_>,
     entity: Entity<'_>,
+    record: Entity<'_>,
     name: &str,
     selection: ClassSelection<'_>,
     mut inspect: impl FnMut(Entity<'_>, &str) -> Result<ClassMember, String>,
@@ -525,11 +529,17 @@ pub(super) fn class(
                 && member.get_name() == entity.get_name())
     });
     let abstract_class = (clang_sys::clang_CXXRecord_isAbstract::is_loaded()
-        && entity.is_abstract_record())
+        && record.is_abstract_record())
         || children.iter().any(Entity::is_pure_virtual_method);
-    let can_default_construct = !has_user_constructor && !abstract_class;
+    let construction = if abstract_class {
+        Construction::Abstract
+    } else if has_user_constructor {
+        Construction::Declared
+    } else {
+        Construction::ImplicitDefault
+    };
     let implicit_default_ctor = matches!(selection, ClassSelection::Bare)
-        && can_default_construct
+        && construction == Construction::ImplicitDefault
         && probe.default_constructor(name).is_ok();
     let destructor = children
         .iter()
@@ -568,12 +578,12 @@ pub(super) fn class(
                 }
             }
             for member in children.iter().copied() {
-                if is_constructor(member) && usable(member) {
+                if !abstract_class && is_constructor(member) && usable(member) {
                     if member.get_arguments().is_some_and(|args| args.is_empty()) {
                         probe.default_constructor(name)?;
                     }
                     add_member(&mut class, member, "new", None, &mut inspect)?;
-                } else if member.get_kind() == EntityKind::Method && !member.is_virtual_method() {
+                } else if member.get_kind() == EntityKind::Method {
                     let member_name = member.get_name().unwrap_or_default();
                     if member_name == "operator=" || !usable(member) {
                         continue;
@@ -597,7 +607,7 @@ pub(super) fn class(
                     &mut class,
                     &children,
                     request,
-                    can_default_construct,
+                    construction,
                     true,
                     &mut inspect,
                     &mut resolve_overload,
@@ -631,7 +641,7 @@ pub(super) fn class(
                     &mut class,
                     &children,
                     request,
-                    can_default_construct,
+                    construction,
                     false,
                     &mut inspect,
                     &mut resolve_overload,
@@ -643,7 +653,11 @@ pub(super) fn class(
                     &mut class,
                     &children,
                     request,
-                    false,
+                    if abstract_class {
+                        Construction::Abstract
+                    } else {
+                        Construction::Declared
+                    },
                     false,
                     &mut inspect,
                     &mut resolve_overload,
@@ -663,11 +677,6 @@ pub(super) fn class(
     }
     class.owned = !class.constructors.is_empty() || class.implicit_default_ctor;
     if class.owned {
-        if abstract_class {
-            return Err(format!(
-                "C++ class member '{name}::new' cannot construct an abstract class"
-            ));
-        }
         probe.destructor(name)?;
     }
     Ok(class)
@@ -705,6 +714,13 @@ fn add_member(
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Construction {
+    Abstract,
+    ImplicitDefault,
+    Declared,
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "keeps explicit and inferred member dispatch unified"
@@ -714,13 +730,18 @@ fn select_member(
     class: &mut Class,
     children: &[Entity<'_>],
     request: &MemberRequest,
-    can_default_construct: bool,
+    construction: Construction,
     allow_default_overload: bool,
     inspect: &mut impl FnMut(Entity<'_>, &str) -> Result<ClassMember, String>,
     resolve_overload: &mut impl FnMut(&[Entity<'_>], &str, &CppSignature) -> Result<Function, String>,
 ) -> Result<(), String> {
     let name = request.name.as_str();
     let qualified = format!("{}::{name}", class.name);
+    if name == "new" && construction == Construction::Abstract {
+        return Err(format!(
+            "C++ class member '{qualified}' cannot construct an abstract class"
+        ));
+    }
     let allow_copy = name == "new" && request.signature.is_some();
     let mut candidates = children
         .iter()
@@ -738,7 +759,7 @@ fn select_member(
         })
         .collect::<Vec<_>>();
     if name == "new"
-        && can_default_construct
+        && construction == Construction::ImplicitDefault
         && request
             .signature
             .as_ref()
@@ -849,8 +870,7 @@ fn usable_method(member: Entity<'_>) -> bool {
     matches!(
         member.get_kind(),
         EntityKind::Method | EntityKind::FunctionTemplate
-    ) && !member.is_virtual_method()
-        && usable(member)
+    ) && usable(member)
 }
 
 fn is_constructor(member: Entity<'_>) -> bool {
@@ -886,15 +906,17 @@ pub(super) fn unavailable(entity: Entity<'_>) -> bool {
 
 pub(super) fn direct_member(entity: Entity<'_>, name: &str) -> Result<ClassMember, String> {
     match entity.get_kind() {
-        EntityKind::Constructor => function(entity, name).map(ClassMember::Function),
-        EntityKind::Method | EntityKind::ConversionFunction if !entity.is_virtual_method() => {
+        EntityKind::Constructor | EntityKind::Method | EntityKind::ConversionFunction => {
             function(entity, name).map(ClassMember::Function)
         }
         EntityKind::FieldDecl => field(entity, name).map(ClassMember::Field),
         EntityKind::VarDecl if has_keyword(entity, "constexpr") => {
             constant(entity, name).map(ClassMember::Constant)
         }
-        _ => Err("only public non-virtual scalar methods, fields, and static constexpr constants are supported".into()),
+        _ => Err(
+            "only supported public methods, fields, and static constexpr constants can be selected"
+                .into(),
+        ),
     }
 }
 

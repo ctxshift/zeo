@@ -468,6 +468,63 @@ fn inspects_implicit_class_template_specialization() {
 }
 
 #[test]
+fn resolves_dependent_signatures_with_cpp_value_arguments() {
+    let header = std::env::temp_dir().join(format!(
+        "zeo-cpp-value-args-{}-{}.hpp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::write(
+        &header,
+        r"
+        template<auto N> struct Tag {};
+        template<class T, auto N> struct Sized;
+        template<class T, auto N> struct Sized<T*, N> {
+            Sized(Tag<N>* size, T value);
+            virtual T read() const noexcept;
+        };
+        template<class T, auto N, bool = true> struct Wide {
+            Wide(Tag<N>* size, T value);
+        };
+        ",
+    )
+    .unwrap();
+    let limit = "18446744073709551615ULL";
+    let found = inspect(
+        &header,
+        &[
+            "Sized<int*,-3>".into(),
+            SelectionRequest {
+                members: Some(vec![MemberRequest {
+                    name: "new".into(),
+                    alias: None,
+                    signature: Some(signature(&[&format!("Tag<{limit}>*"), "long long"], false)),
+                }]),
+                ..SelectionRequest::from(format!("Wide<long long,{limit}>").as_str())
+            },
+        ],
+        &[],
+    );
+    std::fs::remove_file(&header).unwrap();
+    if found
+        .as_ref()
+        .is_err_and(|error| error.contains("requires libclang"))
+    {
+        return;
+    }
+    let found = found.unwrap();
+    for (decl, bits) in found.iter().zip([32, 64]) {
+        let Declaration::Class(class) = decl else {
+            panic!("expected an implicit class specialization");
+        };
+        assert!(class.owned);
+        assert_eq!(class.constructors.len(), 1);
+        assert_eq!(class.constructors[0].parameters[1], ValueType::Signed(bits));
+    }
+    assert!(matches!(&found[0], Declaration::Class(class) if class.methods[0].const_method));
+}
+
+#[test]
 fn resolves_concrete_class_templates_and_c_typedefs() {
     let header = std::env::temp_dir().join(format!(
         "zeo-cpp-concrete-{}-{}.hpp",
@@ -497,6 +554,13 @@ fn resolves_concrete_class_templates_and_c_typedefs() {
         template<class T, class U = int> struct Specialized {};
         template<> struct Specialized<int> { long long get() const noexcept; };
         typedef struct { int get() const noexcept; } AnonTypedef;
+        struct Scope {
+            template<class T> struct NestedBox {
+                NestedBox(T value);
+                T get() const noexcept;
+            };
+        };
+        using NestedAlias = Scope::NestedBox<int>;
         }
         ",
     )
@@ -508,6 +572,7 @@ fn resolves_concrete_class_templates_and_c_typedefs() {
         "demo::PSpecPtrAlias",
         "demo::Specialized<int>",
         "demo::AnonTypedef",
+        "demo::NestedAlias",
     ];
     let found = inspect(&header, &names.map(SelectionRequest::from), &[]);
     std::fs::remove_file(&header).unwrap();
@@ -532,7 +597,7 @@ fn resolves_concrete_class_templates_and_c_typedefs() {
                 class.constructors[0].parameters,
                 [ValueType::Signed(32), ValueType::Signed(32)]
             ),
-            2 | 3 => assert_eq!(class.constructors[0].parameters, [ValueType::Signed(32)]),
+            2 | 3 | 6 => assert_eq!(class.constructors[0].parameters, [ValueType::Signed(32)]),
             _ => assert!(class.implicit_default_ctor),
         }
     }
@@ -659,12 +724,12 @@ fn cached_import_tracks_transitive_headers_and_corruption() {
         .path();
     let mut saved: CachedInspection =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(saved.schema, 9);
-    saved.schema = 8;
+    assert_eq!(saved.schema, 10);
+    saved.schema = 9;
     std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
     inspect_cached(&header, &names, &[], &cache).unwrap();
     let rebuilt: CachedInspection = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(rebuilt.schema, 9);
+    assert_eq!(rebuilt.schema, 10);
     let payload: InspectionPayload = serde_json::from_str(&saved.payload).unwrap();
     assert!(payload.dependencies.contains_key(&included));
     std::fs::write(
@@ -729,7 +794,12 @@ fn selects_members_without_binding_unrelated_declarations() {
             int read() const noexcept;
             Unsupported read(int) = delete;
         };
-        struct Abstract { virtual int read() const = 0; };
+        struct Abstract {
+            Abstract(int);
+            virtual int read() const = 0;
+        private:
+            virtual void hidden();
+        };
         template<class T> struct AbstractBox { virtual T read() const = 0; };
     ",
     )
@@ -787,13 +857,19 @@ fn selects_members_without_binding_unrelated_declarations() {
         assert_eq!(class.fields[0].1.as_deref(), Some("number"));
         assert_eq!(class.constants[0].1.value, "7");
     }
-    let handle = select("Handle", &[("read", None)]).unwrap();
-    assert!(matches!(&handle[0], Declaration::Class(class) if !class.owned));
+    for name in ["Handle", "Abstract", "AbstractBox<int>"] {
+        let handle = select(name, &[("read", Some("chosen"))]).unwrap();
+        assert!(
+            matches!(&handle[0], Declaration::Class(class) if !class.owned
+            && class.methods[0].zeo_alias.as_deref() == Some("chosen"))
+        );
+    }
     for (name, member, reason) in [
         ("Box<int>", "hidden", "not public"),
         ("Box<int>", "missing", "not found"),
         ("Handle", "new", "not public"),
-        ("Abstract", "read", "non-virtual"),
+        ("Abstract", "new", "cannot construct an abstract class"),
+        ("Abstract", "hidden", "not public"),
     ] {
         let error = select(name, &[(member, Some("chosen"))]).unwrap_err();
         assert!(
@@ -813,8 +889,11 @@ fn selects_members_without_binding_unrelated_declarations() {
     .unwrap();
     assert!(matches!(&bare[0], Declaration::Class(class) if class.owned
         && class.constructors.len() == 1 && class.methods.len() == 1));
-    assert!(matches!(&bare[1], Declaration::Class(class) if !class.owned));
-    assert!(matches!(&bare[2], Declaration::Class(class) if !class.owned));
+    for decl in &bare[1..] {
+        assert!(matches!(decl, Declaration::Class(class) if !class.owned
+            && class.constructors.is_empty() && class.methods.len() == 1
+            && class.methods[0].name.ends_with("::read")));
+    }
     std::fs::remove_dir_all(&root).unwrap();
 }
 

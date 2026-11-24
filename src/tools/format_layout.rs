@@ -173,6 +173,14 @@ pub(crate) fn format_source(source: &str, tokens: &[Token]) -> String {
         }
         let gap = &source[tokens[previous].end..tokens[index].offset];
         let break_kind = break_before(tokens, &parent, &opening, &groups, previous, index);
+        let cpp_value_sign = previous > 0
+            && matches!(tokens[previous].text.as_str(), "+" | "-")
+            && matches!(tokens[previous - 1].text.as_str(), "<" | ",")
+            && tokens[index]
+                .text
+                .starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_')
+            && (cpp_signatures[previous]
+                || parent[previous].is_some_and(|open| is_cpp_import_group(tokens, &parent, open)));
         if gap.contains("//") || gap.contains("/*") {
             if let Some(last_newline) = gap.rfind('\n') {
                 output.push_str(&gap[..=last_newline]);
@@ -188,11 +196,13 @@ pub(crate) fn format_source(source: &str, tokens: &[Token]) -> String {
                 output.push_str(newline);
             }
             output.push_str(&" ".repeat(depth[index] * 4));
-        } else if if cpp_signatures[index] || cpp_signatures[previous] {
-            cpp_signature_space(&tokens[previous].text, &tokens[index].text)
-        } else {
-            inline_space(tokens, &groups, previous, index, gap)
-        } {
+        } else if !cpp_value_sign
+            && if cpp_signatures[index] || cpp_signatures[previous] {
+                cpp_signature_space(&tokens[previous].text, &tokens[index].text)
+            } else {
+                inline_space(tokens, &groups, previous, index, gap)
+            }
+        {
             output.push(' ');
         }
         output.push_str(&tokens[index].text);

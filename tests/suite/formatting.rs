@@ -216,7 +216,7 @@ fn formats_cpp_signatures_idempotently() {
     let source = trial.0.join("overloads.zeo");
     std::fs::write(
         &source,
-        "cpp import api from \"api.hpp\" { find ( const ns :: Box< ns::Box<ns::Box<int>>> * , unsigned long &, int [2] )as test_find; View { operator() as implicit; operator() ( )const as zero; operator()(int) as one; at(void); } }\n",
+        "cpp import api from \"api.hpp\" { find ( const ns :: Box< ns::Box<ns::Box<int>>> * , unsigned long &, int [2] )as test_find; View { operator() as implicit; operator() ( )const as zero; operator()(int) as one; at(void); } ns :: Sized<int, - 2, true> as Sized { read ( ns::Sized<int, + 3> )const; } ns :: Default<> as Default; }\n",
     )
     .unwrap();
     let result = trial.zeo(&["fmt", "overloads.zeo"]);
@@ -236,6 +236,10 @@ fn formats_cpp_signatures_idempotently() {
             "        operator()(int) as one;\n",
             "        at(void);\n",
             "    }\n",
+            "    ns::Sized<int, -2, true> as Sized {\n",
+            "        read(ns::Sized<int, +3>) const;\n",
+            "    }\n",
+            "    ns::Default<> as Default;\n",
             "}\n",
         )
     );

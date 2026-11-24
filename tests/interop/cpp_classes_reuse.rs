@@ -141,11 +141,7 @@ fn reports_cpp_overload_errors_before_codegen() {
             "E0205",
             "no C++ overload matches",
         ),
-        (
-            "Private { hidden() const; }",
-            "E0205",
-            "public and non-virtual",
-        ),
+        ("Private { hidden() const; }", "E0205", "must be public"),
         (
             "pick(int) as first;\n    pick(Number) as second;",
             "E0205",
@@ -1454,6 +1450,230 @@ fn main() -> i32 {
     )
     .unwrap();
     assert_cpp_run(&work, &source, 42);
+}
+
+#[test]
+fn dispatches_cpp_virtual_methods_through_base_handles() {
+    let work = Workspace::new("zeo-interop");
+    common::write_source(
+        work.0.join("api.hpp"),
+        r"
+        struct Prefix { virtual int prefix() const noexcept { return -1; } };
+        struct Base {
+            virtual int read() const noexcept = 0;
+            virtual int adjust(int n) & noexcept { return n; }
+            virtual int adjust(double) const & noexcept { return -1; }
+            virtual int defaulted(int n = 4) const noexcept { return n; }
+            virtual int value() const noexcept { return -1; }
+        };
+        class Derived final : public Prefix, public Base {
+            int read() const noexcept override { return 40; }
+            int adjust(int n) & noexcept override { return n + 1; }
+            int adjust(double) const & noexcept override { return 7; }
+            int defaulted(int n) const noexcept override { return n + 5; }
+            int value() const noexcept override { return 2; }
+        };
+        inline Base& instance() noexcept { static Derived derived; return derived; }
+        ",
+    )
+    .unwrap();
+    let source = work.0.join("main.zeo");
+    common::write_source(
+        &source,
+        r#"
+cpp import explicit from "api.hpp" {
+    instance;
+    Base {
+        read;
+        adjust(int) as adjust_int;
+        adjust(double) const as adjust_float;
+        defaulted() const;
+    }
+}
+cpp import lazy from "api.hpp";
+fn main() -> i32 {
+    unsafe {
+        var base = explicit.instance();
+        if explicit.read(&base) != 40 { return 1; }
+        if explicit.adjust_int(&mut base, 3) != 4 { return 2; }
+        if explicit.adjust_float(&base, 1.0) != 7 { return 3; }
+        match explicit.defaulted(&base) {
+            Result.Ok(value) => { if value != 9 { return 4; } }
+            Result.Err(_) => { return 5; }
+        }
+        var inferred = lazy.instance();
+        return lazy.value(&inferred) + lazy.Base_read(&inferred);
+    }
+}
+"#,
+    )
+    .unwrap();
+    assert_cpp_check_emit_run(&work, &source);
+}
+
+#[test]
+fn runs_implicit_cpp_class_templates_with_value_arguments() {
+    let work = Workspace::new("zeo-interop");
+    common::write_source(
+        work.0.join("api.hpp"),
+        r"
+        namespace demo {
+        enum class Mode { On = 3 };
+        template<class T, int N, bool Enabled = true, Mode M = Mode::On>
+        struct Slot { T value; };
+        template<class T, int N, bool Enabled = true, Mode M = Mode::On>
+        struct Box {
+            Box(Slot<T, N, Enabled, M> slot) noexcept : value(slot.value) {}
+            virtual T read(int offset) const & noexcept {
+                return value + offset + N + Enabled + static_cast<int>(M);
+            }
+            T read(double) const & noexcept { return 0; }
+            T value;
+        };
+        }
+        ",
+    )
+    .unwrap();
+    let source = work.0.join("main.zeo");
+    common::write_source(
+        &source,
+        r#"
+cpp import api from "api.hpp" {
+    value demo::Slot<int, -2> as Input;
+    demo::Box<int, -2> as Box { new(demo::Slot<int, -2>); read(int) const; }
+}
+fn run() -> Result<i32, api.CppError> {
+    unsafe {
+        const box = try api.Box(api.Input { value: 39 });
+        defer api.destroy(move box);
+        return Result.Ok(api.read(&box, 1));
+    }
+}
+fn main() -> i32 {
+    match run() {
+        Result.Ok(value) => { return value; }
+        Result.Err(_) => { return 1; }
+    }
+}
+"#,
+    )
+    .unwrap();
+    assert_cpp_check_emit_run(&work, &source);
+}
+
+#[test]
+fn runs_cpp_class_template_with_all_default_arguments() {
+    let work = Workspace::new("zeo-interop");
+    common::write_source(
+        work.0.join("api.hpp"),
+        "template<int N = 42> struct Box { int read() const noexcept { return N; } };\n",
+    )
+    .unwrap();
+    let source = work.0.join("main.zeo");
+    common::write_source(
+        &source,
+        r#"cpp import api from "api.hpp" { Box<> as Box { new; read; } }
+fn main() -> i32 {
+    unsafe {
+        match api.Box() {
+            Result.Ok(box) => {
+                defer api.destroy(move box);
+                return api.read(&box);
+            }
+            Result.Err(_) => { return 1; }
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    assert_cpp_check_emit_run(&work, &source);
+}
+
+fn assert_cpp_check_emit_run(work: &Workspace, source: &std::path::Path) {
+    let checked = common::zeo_bin().arg("check").arg(source).output().unwrap();
+    if String::from_utf8_lossy(&checked.stderr).contains("requires libclang") {
+        return;
+    }
+    success(&checked);
+    let output = work.0.join("check.c");
+    success(
+        &common::zeo_bin()
+            .arg("emit-c")
+            .arg(source)
+            .arg("-o")
+            .arg(&output)
+            .output()
+            .unwrap(),
+    );
+    assert!(std::fs::read_dir(output).unwrap().any(|entry| {
+        let entry = entry.unwrap();
+        entry.path().extension().is_some_and(|ext| ext == "c")
+            && entry.metadata().unwrap().len() > 0
+    }));
+    assert!(assert_cpp_run(work, source, 42));
+}
+
+#[test]
+fn rejects_invalid_cpp_class_templates_and_abstract_construction_before_codegen() {
+    let work = Workspace::new("zeo-interop");
+    common::write_source(
+        work.0.join("api.hpp"),
+        r"
+        template<class T, int N> struct Box { int read() const; };
+        struct Base {
+            Base() = default;
+            virtual int read() const = 0;
+        private:
+            virtual void hidden();
+        };
+        template<int N> struct Abstract : Base { int count() const; };
+        ",
+    )
+    .unwrap();
+    let source = work.0.join("main.zeo");
+    for (selection, message) in [
+        ("Box<>;", "too few template arguments"),
+        ("Box<,>;", "invalid concrete C++ template selection"),
+        ("Box<int,>;", "invalid concrete C++ template selection"),
+        ("Box<int;", "unclosed '<' in C++ name"),
+        ("Box<int, double> { read; }", "non-type template parameter"),
+        ("Box<int, (1 + 2)>;", "use a concrete type or constant"),
+        ("Base { new; }", "cannot construct an abstract class"),
+        ("Base { new(); }", "cannot construct an abstract class"),
+        ("Base { hidden(); }", "must be public"),
+        ("Abstract<1> { new; }", "cannot construct an abstract class"),
+    ] {
+        common::write_source(
+            &source,
+            format!("cpp import api from \"api.hpp\" {{\n    {selection}\n}}\nfn main() -> i32 {{ return 0; }}\n"),
+        )
+        .unwrap();
+        let mut diagnostics = Vec::new();
+        for command in ["check", "emit-c", "build"] {
+            let mut invocation = common::zeo_bin();
+            invocation.arg(command).arg(&source);
+            if command != "check" {
+                invocation.arg("-o").arg(work.0.join("out"));
+            }
+            let result = invocation.output().unwrap();
+            let error = String::from_utf8(result.stderr).unwrap();
+            if error.contains("requires libclang") {
+                return;
+            }
+            assert!(!result.status.success(), "{command}: {selection}");
+            assert!(
+                error.contains("main.zeo:2:")
+                    && error.contains(message)
+                    && !error.contains(".cpp-generated.zeo")
+                    && !error.contains("zeo-cpp-class-probe.cpp"),
+                "{command}: {error}"
+            );
+            diagnostics.push(error);
+        }
+        assert!(diagnostics.windows(2).all(|pair| pair[0] == pair[1]));
+        assert!(!work.0.join("out").exists());
+    }
 }
 
 #[test]
