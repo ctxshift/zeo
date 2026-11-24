@@ -111,7 +111,10 @@ class BuildEquivalenceTests(unittest.TestCase):
             self.assertNotIn("failure", record)
             self.assertEqual(len(calls), 3)
             self.assertEqual(calls[0][0], calls[1][0])
-            self.assertEqual(calls[2][0], [str(root / "sample/artifacts/zeo.exe")])
+            self.assertEqual(
+                calls[2][0],
+                [str(root / f"sample/artifacts/zeo{build.host_config()['exe_suffix']}")],
+            )
             self.assertEqual(record["build"]["seconds"], 0.1)
             self.assertEqual(record["oracle"]["seconds"], 0.01)
             cache_path = Path(record["command"][record["command"].index("--cache-dir") + 1])
@@ -133,6 +136,29 @@ class BuildEquivalenceTests(unittest.TestCase):
                              str(root / "sample/cache/rust/target"))
             self.assertEqual(specs["go"]["env"]["GOCACHE"],
                              str(root / "sample/cache/go"))
+
+    def test_linux_host_config_selects_gnu_targets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            compiler = root / "zeo"
+            compiler.write_bytes(b"compiler")
+            with patch.object(build.os, "name", "posix"), patch.object(build.sys, "platform", "linux"):
+                cfg = build.host_config()
+                self.assertEqual(cfg["platform"], "linux")
+                self.assertEqual(cfg["rust_target"], "x86_64-unknown-linux-gnu")
+                self.assertEqual(cfg["go_os"], "linux")
+                self.assertEqual(cfg["exe_suffix"], "")
+                fixture = root / "fixture"
+                manifest = build.generate(fixture)
+                self.assertEqual(manifest["settings"]["rust"]["target"], "x86_64-unknown-linux-gnu")
+                self.assertEqual(manifest["settings"]["go"]["GOOS"], "linux")
+                tools = {"zeo": compiler, "rustc": root / "rustc", "cargo": root / "cargo",
+                         "go": root / "go", "native": root / "cc"}
+                specs = {language: build.build_spec(language, tools, fixture, root / "sample")
+                         for language in build.LANGUAGES}
+                self.assertTrue(str(specs["zeo"]["artifact"]).endswith("zeo"))
+                self.assertIn("x86_64-unknown-linux-gnu", specs["rust"]["command"])
+                self.assertEqual(specs["go"]["env"]["GOOS"], "linux")
 
     def test_controlled_commands_neutralize_hostile_build_environment(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -163,7 +189,7 @@ class BuildEquivalenceTests(unittest.TestCase):
                                  hostile[name])
             self.assertEqual(Path(rust["command"][0]), tools["cargo"])
             self.assertEqual(rust["env"]["RUSTC"], str(tools["rustc"]))
-            self.assertIn("x86_64-pc-windows-msvc", rust["command"])
+            self.assertIn(build.host_config()["rust_target"], rust["command"])
             self.assertNotIn("RUSTFLAGS", rust["env"])
             self.assertNotIn("RUSTC_WRAPPER", rust["env"])
             self.assertNotIn("RUSTC_BOOTSTRAP", rust["env"])

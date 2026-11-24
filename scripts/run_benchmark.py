@@ -37,6 +37,10 @@ def main():
         args.remove("--cpp-interop")
         runner = benchmark_history.ROOT / "benchmarks/cpp_interop.py"
         return subprocess.run([sys.executable, str(runner), *args]).returncode
+    if "--game-loop" in args:
+        args.remove("--game-loop")
+        runner = benchmark_history.ROOT / "benchmarks/game_loop.py"
+        return subprocess.run([sys.executable, str(runner), *args]).returncode
     if "--wasi-http-service" in args:
         args.remove("--wasi-http-service")
         runner = benchmark_history.ROOT / "benchmarks/wasi_http_service.py"

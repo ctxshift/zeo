@@ -27,6 +27,10 @@ with runtime-equivalence measurements.
 For direct C++ header imports versus a handwritten C ABI adapter, use the
 [C++ interop benchmark](cpp-interop.md).
 
+For a mixed C++17 / prebuilt-asset / float game-loop workload measuring incremental
+rebuilds and `strict` vs `fast` floating-point iteration parity, use the
+[mixed C++/float game-loop benchmark](game-loop.md).
+
 Run from an ordinary terminal with the C toolchain installed:
 
 ```sh
@@ -170,8 +174,9 @@ filesystem reads.
 Artifact changes describe content hashes, while compiler counters/explanations
 describe work performed. Identical output bytes do not prove that compilation
 was skipped. Compiler identity changes invalidate prior cached verdicts. Native
-reuse currently requires the validated MSVC toolchain; GCC/unknown toolchains
-conservatively rebuild native objects. Report that limitation rather than
+reuse supports both MSVC and depfile-enabled GCC/Clang toolchains; unknown
+toolchains without validated identity or dependency discovery conservatively
+rebuild native objects. Report unknown-toolchain fallbacks rather than
 interpreting a correct executable as evidence of reuse.
 
 Checked semantic state always follows the Zeo executable identity. Native

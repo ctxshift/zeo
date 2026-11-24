@@ -1,6 +1,8 @@
 # Matched cross-language build baseline
 
-The [Windows report](results/build-equivalence-windows.json) compares compiler
+The [earlier Windows report](results/build-equivalence-windows.json) and the
+post-`zeo-387` [Windows](results/build-equivalence-windows-zeo396.json) and
+[Linux](results/build-equivalence-linux-zeo396.json) reports compare compiler
 latency on a generated build graph rather than reusing the runtime-equivalence VM.
 All 36 measured builds and executable oracles passed. These three-sample results
 are observations of this workstation, not confidence claims or general language
@@ -59,6 +61,38 @@ The report is atomically checkpointed before sampling and after every observatio
 An interruption terminates and drains the active process tree, retains its raw
 output and duration, marks the report partial, and stops later samples. Builds
 have a 300-second timeout and oracle launches have a 30-second timeout.
+
+## Post-`zeo-387` Windows and Linux results (2026-11-24)
+
+Re-running the matched 129-node graph (`zeo-396`, compiler rev `2237dc3`,
+`harness_sha256` `e5b66d044a4ebcf6015f4ffb02e8690a8e8ce87538bbbdaae7db16c377f7ad44`,
+`36/36` scenarios ok on both hosts) cuts Zeo Windows incremental latency by
+more than an order of magnitude compared with the September 17 baseline
+(`0.249s` unchanged, `0.837s` private-body, `0.923s` public-signature), putting
+Zeo faster than `rustc` (`cargo check`) on unchanged, private-body, and
+public-signature edits on Windows while trailing Go on edits. On Linux (WSL2
+ext4), Zeo hits `0.179s` / `0.306s` / `0.329s` (and `1.791s` cold, faster than
+Go's `2.879s` cold build).
+
+Wall-clock compiler command seconds, shown as minimum / median / maximum:
+
+### Windows (`results/build-equivalence-windows-zeo396.json`)
+
+| Scenario | Zeo (`zeoc` iteration) | Rust (`cargo check`) | Go (`go build`) |
+| --- | --- | --- | --- |
+| Cold build | `5.485 / 5.498 / 5.816` | `3.654 / 3.985 / 4.223` | `4.092 / 4.263 / 11.946` |
+| Unchanged rebuild | `0.247 / 0.249 / 0.251` | `0.254 / 0.254 / 0.259` | `0.301 / 0.306 / 0.316` |
+| Private body edit | `0.810 / 0.837 / 0.849` | `1.067 / 1.075 / 1.085` | `0.317 / 0.317 / 0.328` |
+| Public signature edit | `0.920 / 0.923 / 0.948` | `1.095 / 1.101 / 1.116` | `0.606 / 0.615 / 0.618` |
+
+### Linux WSL2 ext4 (`results/build-equivalence-linux-zeo396.json`)
+
+| Scenario | Zeo (`zeoc` iteration) | Rust (`cargo check`) | Go (`go build`) |
+| --- | --- | --- | --- |
+| Cold build | `1.790 / 1.791 / 1.815` | `0.871 / 0.883 / 1.042` | `2.754 / 2.879 / 3.173` |
+| Unchanged rebuild | `0.179 / 0.179 / 0.189` | `0.038 / 0.040 / 0.041` | `0.039 / 0.041 / 0.043` |
+| Private body edit | `0.278 / 0.306 / 0.326` | `0.208 / 0.213 / 0.249` | `0.039 / 0.042 / 0.042` |
+| Public signature edit | `0.291 / 0.329 / 0.339` | `0.189 / 0.218 / 0.222` | `0.101 / 0.110 / 0.116` |
 
 ## Windows result
 

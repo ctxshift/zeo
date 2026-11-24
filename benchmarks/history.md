@@ -488,6 +488,14 @@ Metric: `edit_to_launch_seconds`. Comparable series: `c2725236860c`.
 
 ## containers / debug / cold
 
+Metric: `compiler_seconds`. Comparable series: `2e107c325485`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 1 / 1 | 26.5577 | 26.5577–26.5577 | — |
+
+## containers / debug / cold
+
 Metric: `compiler_seconds`. Comparable series: `4cae33aa1e78`.
 
 | Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
@@ -496,6 +504,30 @@ Metric: `compiler_seconds`. Comparable series: `4cae33aa1e78`.
 | 2026-09-16T13:54:52Z | Response files and independent reflection budgets (partial run) (`0bf0e29f45d7`) | 9b4b6ae | 0 / 1 | unavailable | unavailable | — |
 | 2026-09-16T14:11:39Z | MSVC native compilation batches (partial run) (`f357769a62a3`) | 61d2761 | 1 / 1 | 97.9975 | 97.9975–97.9975 | — |
 | 2026-09-16T14:18:05Z | Atomic buffered cache publication (`9186c0747f3c`) | 7ee802c | 1 / 1 | 45.8673 | 45.8673–45.8673 | -53.2% |
+
+## containers / debug / cold
+
+Metric: `compiler_seconds`. Comparable series: `529e79a1e466`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 1 / 1 | 26.3907 | 26.3907–26.3907 | — |
+
+## containers / iteration / cold
+
+Metric: `compiler_seconds`. Comparable series: `3da6b777b096`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 1 / 1 | 112.4136 | 112.4136–112.4136 | — |
+
+## containers / iteration / cold
+
+Metric: `compiler_seconds`. Comparable series: `eb60f34ccc8e`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 1 / 1 | 19.0185 | 19.0185–19.0185 | — |
 
 ## containers / iteration / cold
 
@@ -514,6 +546,38 @@ Metric: `edit_to_launch_seconds`. Comparable series: `845d015e37a9`.
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | 2026-09-16T14:18:05Z | Atomic buffered cache publication (`9186c0747f3c`) | 7ee802c | 3 / 3 | 22.1219 | 21.2389–22.5427 | — |
 
+## containers / iteration / comptime
+
+Metric: `edit_to_launch_seconds`. Comparable series: `a1914c393aaa`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 3 / 3 | 2.2860 | 2.2851–2.2950 | — |
+
+## containers / iteration / comptime
+
+Metric: `edit_to_launch_seconds`. Comparable series: `b2e6c4968b0d`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 3 / 3 | 7.8332 | 7.6843–7.8672 | — |
+
+## containers / iteration / generic
+
+Metric: `edit_to_launch_seconds`. Comparable series: `4ee17fa1f744`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 3 / 3 | 5.5235 | 5.4611–5.6094 | — |
+
+## containers / iteration / generic
+
+Metric: `edit_to_launch_seconds`. Comparable series: `ce282bafcd79`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 3 / 3 | 1.5735 | 1.5670–1.6028 | — |
+
 ## containers / iteration / generic
 
 Metric: `edit_to_launch_seconds`. Comparable series: `f384ad55544f`.
@@ -529,6 +593,14 @@ Metric: `edit_to_launch_seconds`. Comparable series: `230b192ed3ae`.
 | Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | 2026-09-17T05:29:04Z | zeo92-containers-timed-20260917 (`8c76b894d211`) | unknown | 3 / 3 | 6.6897 | 6.3150–6.8456 | — |
+
+## containers / iteration / private
+
+Metric: `edit_to_launch_seconds`. Comparable series: `43f63f6358ed`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 3 / 3 | 5.4934 | 5.4289–5.5319 | — |
 
 ## containers / iteration / private
 
@@ -584,6 +656,14 @@ Metric: `edit_to_launch_seconds`. Comparable series: `c4c0e852f783`.
 
 ## containers / iteration / private
 
+Metric: `edit_to_launch_seconds`. Comparable series: `c8e1c0ba4f0c`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 3 / 3 | 1.4481 | 1.4321–1.5141 | — |
+
+## containers / iteration / private
+
 Metric: `edit_to_launch_seconds`. Comparable series: `ee35839f5542`.
 
 | Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
@@ -597,6 +677,38 @@ Metric: `runtime_seconds`. Comparable series: `845d651a7f12`.
 | Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | 2026-09-16T14:18:05Z | Atomic buffered cache publication (`9186c0747f3c`) | 7ee802c | 5 / 5 | 2.2278 | 2.1820–2.3448 | — |
+
+## containers / iteration / runtime variant 0
+
+Metric: `runtime_seconds`. Comparable series: `a4bd1b81c180`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 5 / 5 | 0.3238 | 0.3170–0.3920 | — |
+
+## containers / iteration / runtime variant 0
+
+Metric: `runtime_seconds`. Comparable series: `c843860beb7d`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 5 / 5 | 0.3405 | 0.3117–0.4016 | — |
+
+## containers / iteration / runtime variant 1
+
+Metric: `runtime_seconds`. Comparable series: `397d160b5f05`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 5 / 5 | 0.3254 | 0.3200–0.3908 | — |
+
+## containers / iteration / runtime variant 1
+
+Metric: `runtime_seconds`. Comparable series: `abd16b20d0cb`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 5 / 5 | 0.3208 | 0.3101–0.4625 | — |
 
 ## containers / iteration / runtime variant 1
 
@@ -614,6 +726,38 @@ Metric: `runtime_seconds`. Comparable series: `1d5a6f648e1c`.
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | 2026-09-16T14:18:05Z | Atomic buffered cache publication (`9186c0747f3c`) | 7ee802c | 5 / 5 | 2.2873 | 2.2118–2.4152 | — |
 
+## containers / iteration / runtime variant 2
+
+Metric: `runtime_seconds`. Comparable series: `3fc9f05d183e`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 5 / 5 | 0.3919 | 0.3785–0.4549 | — |
+
+## containers / iteration / runtime variant 2
+
+Metric: `runtime_seconds`. Comparable series: `b8f05e86124f`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 5 / 5 | 0.3624 | 0.3603–0.3789 | — |
+
+## containers / iteration / runtime variant 3
+
+Metric: `runtime_seconds`. Comparable series: `2d02cad562ef`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 5 / 5 | 0.2246 | 0.2231–0.2468 | — |
+
+## containers / iteration / runtime variant 3
+
+Metric: `runtime_seconds`. Comparable series: `bde827838aa7`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 5 / 5 | 0.3117 | 0.2882–0.3901 | — |
+
 ## containers / iteration / runtime variant 3
 
 Metric: `runtime_seconds`. Comparable series: `dfecaa30f593`.
@@ -621,6 +765,22 @@ Metric: `runtime_seconds`. Comparable series: `dfecaa30f593`.
 | Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | 2026-09-16T14:18:05Z | Atomic buffered cache publication (`9186c0747f3c`) | 7ee802c | 5 / 5 | 1.9380 | 1.9351–2.0612 | — |
+
+## containers / iteration / runtime variant 4
+
+Metric: `runtime_seconds`. Comparable series: `a2dad2591f7e`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 5 / 5 | 0.0192 | 0.0190–0.0198 | — |
+
+## containers / iteration / runtime variant 4
+
+Metric: `runtime_seconds`. Comparable series: `e5ef3c8d4862`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 5 / 5 | 0.0502 | 0.0494–0.0540 | — |
 
 ## containers / iteration / runtime variant 4
 
@@ -664,11 +824,43 @@ Metric: `edit_to_launch_seconds`. Comparable series: `908807d71d47`.
 
 ## containers / iteration / unchanged
 
+Metric: `edit_to_launch_seconds`. Comparable series: `b94b3f51486a`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 3 / 3 | 0.7499 | 0.7145–0.7549 | — |
+
+## containers / iteration / unchanged
+
 Metric: `edit_to_launch_seconds`. Comparable series: `c61e2242a44b`.
 
 | Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | 2026-09-17T03:58:32Z | zeo91-containers-timed-20260916 (`31549a3d0d73`) | unknown | 3 / 3 | 5.7774 | 4.6864–8.1770 | — |
+
+## containers / iteration / unchanged
+
+Metric: `edit_to_launch_seconds`. Comparable series: `dfa20bdcb338`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 3 / 3 | 4.0354 | 3.9259–4.5014 | — |
+
+## containers / shipping / cold
+
+Metric: `compiler_seconds`. Comparable series: `3958f5b52c1c`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 1 / 1 | 115.4784 | 115.4784–115.4784 | — |
+
+## containers / shipping / cold
+
+Metric: `compiler_seconds`. Comparable series: `f33c69dcfcdd`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 1 / 1 | 17.4495 | 17.4495–17.4495 | — |
 
 ## containers / shipping / cold
 
@@ -687,6 +879,22 @@ Metric: `runtime_seconds`. Comparable series: `1976360e62c8`.
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | 2026-09-16T14:18:05Z | Atomic buffered cache publication (`9186c0747f3c`) | 7ee802c | 5 / 5 | 1.5106 | 1.5036–1.5731 | — |
 
+## containers / shipping / runtime variant 0
+
+Metric: `runtime_seconds`. Comparable series: `a9cc5dffaae7`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 5 / 5 | 0.1205 | 0.1140–0.1227 | — |
+
+## containers / shipping / runtime variant 0
+
+Metric: `runtime_seconds`. Comparable series: `f3dd5d988087`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 5 / 5 | 0.2085 | 0.2070–0.2127 | — |
+
 ## containers / shipping / runtime variant 1
 
 Metric: `runtime_seconds`. Comparable series: `01e371fe19d7`.
@@ -694,6 +902,22 @@ Metric: `runtime_seconds`. Comparable series: `01e371fe19d7`.
 | Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | 2026-09-16T14:18:05Z | Atomic buffered cache publication (`9186c0747f3c`) | 7ee802c | 5 / 5 | 1.5463 | 1.4979–1.5717 | — |
+
+## containers / shipping / runtime variant 1
+
+Metric: `runtime_seconds`. Comparable series: `182b97a5efa7`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 5 / 5 | 0.2099 | 0.2070–0.2251 | — |
+
+## containers / shipping / runtime variant 1
+
+Metric: `runtime_seconds`. Comparable series: `20af1ec32ad8`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 5 / 5 | 0.1226 | 0.1143–0.1391 | — |
 
 ## containers / shipping / runtime variant 2
 
@@ -703,6 +927,22 @@ Metric: `runtime_seconds`. Comparable series: `1ca57a18e309`.
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | 2026-09-16T14:18:05Z | Atomic buffered cache publication (`9186c0747f3c`) | 7ee802c | 5 / 5 | 2.5175 | 2.4873–2.5803 | — |
 
+## containers / shipping / runtime variant 2
+
+Metric: `runtime_seconds`. Comparable series: `a17e49fc8840`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 5 / 5 | 0.3178 | 0.3043–0.3353 | — |
+
+## containers / shipping / runtime variant 2
+
+Metric: `runtime_seconds`. Comparable series: `c7abde7763fe`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 5 / 5 | 0.2378 | 0.2223–0.2930 | — |
+
 ## containers / shipping / runtime variant 3
 
 Metric: `runtime_seconds`. Comparable series: `56ce0b50f8b5`.
@@ -711,6 +951,22 @@ Metric: `runtime_seconds`. Comparable series: `56ce0b50f8b5`.
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | 2026-09-16T14:18:05Z | Atomic buffered cache publication (`9186c0747f3c`) | 7ee802c | 5 / 5 | 1.3586 | 1.3551–1.4092 | — |
 
+## containers / shipping / runtime variant 3
+
+Metric: `runtime_seconds`. Comparable series: `576d66cb04b7`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 5 / 5 | 0.0927 | 0.0884–0.1071 | — |
+
+## containers / shipping / runtime variant 3
+
+Metric: `runtime_seconds`. Comparable series: `7addc86385db`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 5 / 5 | 0.0782 | 0.0774–0.0801 | — |
+
 ## containers / shipping / runtime variant 4
 
 Metric: `runtime_seconds`. Comparable series: `1660ab548d53`.
@@ -718,6 +974,30 @@ Metric: `runtime_seconds`. Comparable series: `1660ab548d53`.
 | Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | 2026-09-16T14:18:05Z | Atomic buffered cache publication (`9186c0747f3c`) | 7ee802c | 5 / 5 | 0.7981 | 0.7898–0.8261 | — |
+
+## containers / shipping / runtime variant 4
+
+Metric: `runtime_seconds`. Comparable series: `521e561fe473`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 5 / 5 | 0.0202 | 0.0201–0.0235 | — |
+
+## containers / shipping / runtime variant 4
+
+Metric: `runtime_seconds`. Comparable series: `667e024ee870`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 5 / 5 | 0.0339 | 0.0338–0.0411 | — |
+
+## parser / debug / cold
+
+Metric: `compiler_seconds`. Comparable series: `99e7f33640c8`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 1 / 1 | 9.9653 | 9.9653–9.9653 | — |
 
 ## parser / debug / cold
 
@@ -729,6 +1009,30 @@ Metric: `compiler_seconds`. Comparable series: `ac470bf2417e`.
 | 2026-09-16T13:54:52Z | Response files and independent reflection budgets (partial run) (`0bf0e29f45d7`) | 9b4b6ae | 1 / 1 | 28.3428 | 28.3428–28.3428 | — |
 | 2026-09-16T14:11:39Z | MSVC native compilation batches (partial run) (`f357769a62a3`) | 61d2761 | 1 / 1 | 14.1221 | 14.1221–14.1221 | -50.2% |
 | 2026-09-16T14:18:05Z | Atomic buffered cache publication (`9186c0747f3c`) | 7ee802c | 1 / 1 | 6.5393 | 6.5393–6.5393 | -53.7% |
+
+## parser / debug / cold
+
+Metric: `compiler_seconds`. Comparable series: `ef56c13220e4`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 1 / 1 | 12.3721 | 12.3721–12.3721 | — |
+
+## parser / iteration / cold
+
+Metric: `compiler_seconds`. Comparable series: `20190d97dafc`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 1 / 1 | 71.8117 | 71.8117–71.8117 | — |
+
+## parser / iteration / cold
+
+Metric: `compiler_seconds`. Comparable series: `a52bc154740c`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 1 / 1 | 10.3540 | 10.3540–10.3540 | — |
 
 ## parser / iteration / cold
 
@@ -750,6 +1054,14 @@ Metric: `compiler_seconds`. Comparable series: `b94ce11bb7a3`.
 | 2026-09-16T13:54:52Z | Response files and independent reflection budgets (partial run) (`0bf0e29f45d7`) | 9b4b6ae | 1 / 1 | 45.7395 | 45.7395–45.7395 | — |
 | 2026-09-16T14:11:39Z | MSVC native compilation batches (partial run) (`f357769a62a3`) | 61d2761 | 1 / 1 | 19.0400 | 19.0400–19.0400 | -58.4% |
 | 2026-09-16T14:18:05Z | Atomic buffered cache publication (`9186c0747f3c`) | 7ee802c | 1 / 1 | 9.2014 | 9.2014–9.2014 | -51.7% |
+
+## parser / iteration / private
+
+Metric: `edit_to_launch_seconds`. Comparable series: `0107707adc0c`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 3 / 3 | 0.6588 | 0.6497–0.6616 | — |
 
 ## parser / iteration / private
 
@@ -778,6 +1090,30 @@ Metric: `edit_to_launch_seconds`. Comparable series: `b195229624b0`.
 | 2026-09-16T13:54:52Z | Response files and independent reflection budgets (partial run) (`0bf0e29f45d7`) | 9b4b6ae | 3 / 3 | 7.6193 | 6.9916–7.6593 | — |
 | 2026-09-16T14:11:39Z | MSVC native compilation batches (partial run) (`f357769a62a3`) | 61d2761 | 3 / 3 | 2.4987 | 2.4819–2.7028 | -67.2% |
 | 2026-09-16T14:18:05Z | Atomic buffered cache publication (`9186c0747f3c`) | 7ee802c | 3 / 3 | 2.4071 | 2.3942–2.4383 | -3.7% |
+
+## parser / iteration / private
+
+Metric: `edit_to_launch_seconds`. Comparable series: `dea6ad29f4d9`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 3 / 3 | 2.5747 | 2.5719–2.6200 | — |
+
+## parser / iteration / runtime variant 0
+
+Metric: `runtime_seconds`. Comparable series: `1509e092ec8f`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 5 / 5 | 0.4867 | 0.4798–0.4900 | — |
+
+## parser / iteration / runtime variant 0
+
+Metric: `runtime_seconds`. Comparable series: `2a1134a4aaf5`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 5 / 5 | 0.2517 | 0.2488–0.2523 | — |
 
 ## parser / iteration / runtime variant 0
 
@@ -809,6 +1145,22 @@ Metric: `edit_to_launch_seconds`. Comparable series: `42088fb4778f`.
 | 2026-09-16T14:11:39Z | MSVC native compilation batches (partial run) (`f357769a62a3`) | 61d2761 | 3 / 3 | 2.6004 | 2.2530–3.4606 | -42.4% |
 | 2026-09-16T14:18:05Z | Atomic buffered cache publication (`9186c0747f3c`) | 7ee802c | 3 / 3 | 2.3114 | 2.2988–3.5334 | -11.1% |
 
+## parser / iteration / unchanged
+
+Metric: `edit_to_launch_seconds`. Comparable series: `c38d580d1df6`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 3 / 3 | 1.7353 | 1.7017–2.8730 | — |
+
+## parser / iteration / unchanged
+
+Metric: `edit_to_launch_seconds`. Comparable series: `d94bc439d2ad`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 3 / 3 | 0.3709 | 0.3668–0.3941 | — |
+
 ## parser / shipping / cold
 
 Metric: `compiler_seconds`. Comparable series: `0ba6df597ac4`.
@@ -819,6 +1171,38 @@ Metric: `compiler_seconds`. Comparable series: `0ba6df597ac4`.
 | 2026-09-16T13:54:52Z | Response files and independent reflection budgets (partial run) (`0bf0e29f45d7`) | 9b4b6ae | 1 / 1 | 39.3821 | 39.3821–39.3821 | — |
 | 2026-09-16T14:11:39Z | MSVC native compilation batches (partial run) (`f357769a62a3`) | 61d2761 | 1 / 1 | 23.6817 | 23.6817–23.6817 | -39.9% |
 | 2026-09-16T14:18:05Z | Atomic buffered cache publication (`9186c0747f3c`) | 7ee802c | 1 / 1 | 12.3907 | 12.3907–12.3907 | -47.7% |
+
+## parser / shipping / cold
+
+Metric: `compiler_seconds`. Comparable series: `74095e3d4d60`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 1 / 1 | 70.5531 | 70.5531–70.5531 | — |
+
+## parser / shipping / cold
+
+Metric: `compiler_seconds`. Comparable series: `d02d12054505`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 1 / 1 | 11.1731 | 11.1731–11.1731 | — |
+
+## parser / shipping / runtime variant 0
+
+Metric: `runtime_seconds`. Comparable series: `350532a60412`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 5 / 5 | 0.1977 | 0.1910–0.2082 | — |
+
+## parser / shipping / runtime variant 0
+
+Metric: `runtime_seconds`. Comparable series: `5972351f175e`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 5 / 5 | 0.4750 | 0.4709–0.4885 | — |
 
 ## parser / shipping / runtime variant 0
 
@@ -832,12 +1216,28 @@ Metric: `runtime_seconds`. Comparable series: `750573087556`.
 
 ## services / debug / cold
 
+Metric: `compiler_seconds`. Comparable series: `14956a42f521`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 1 / 1 | 29.7726 | 29.7726–29.7726 | — |
+
+## services / debug / cold
+
 Metric: `compiler_seconds`. Comparable series: `40e58ff1624f`.
 
 | Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | 2026-09-16T04:11:00Z | acceptance-windows (`32331662a23a`) | unknown | 1 / 1 | 68.0868 | 68.0868–68.0868 | — |
 | 2026-09-16T14:18:05Z | Atomic buffered cache publication (`9186c0747f3c`) | 7ee802c | 1 / 1 | 11.4270 | 11.4270–11.4270 | -83.2% |
+
+## services / debug / cold
+
+Metric: `compiler_seconds`. Comparable series: `605682b3dd82`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 1 / 1 | 10.2731 | 10.2731–10.2731 | — |
 
 ## services / iteration / cold
 
@@ -858,6 +1258,22 @@ Metric: `edit_to_launch_seconds`. Comparable series: `88b2ff565ff5`.
 | 2026-11-23T07:37:59Z | [zeo-388-after-services](reports/f41922be22424613e162872a4b07e493ccb897171ef6ad9525a203526da8e48d.json) | unknown | 3 / 3 | 41.2871 | 41.0980–41.8135 | -7.9% |
 | 2026-11-23T08:03:59Z | [zeo-388-after2-services](reports/17b6bb5d7a9eeee7c734117ef607a04d893d88d479482f501f0e501a8bf894b5.json) | unknown | 3 / 3 | 33.9423 | 33.6967–34.0528 | -17.8% |
 
+## services / iteration / cold
+
+Metric: `compiler_seconds`. Comparable series: `98ed0d12602d`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 1 / 1 | 38.4933 | 38.4933–38.4933 | — |
+
+## services / iteration / cold
+
+Metric: `compiler_seconds`. Comparable series: `b5e9c9989d4e`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 1 / 1 | 11.6141 | 11.6141–11.6141 | — |
+
 ## services / iteration / frame
 
 Metric: `edit_to_launch_seconds`. Comparable series: `44add189a76d`.
@@ -865,6 +1281,38 @@ Metric: `edit_to_launch_seconds`. Comparable series: `44add189a76d`.
 | Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | 2026-09-16T14:18:05Z | Atomic buffered cache publication (`9186c0747f3c`) | 7ee802c | 3 / 3 | 3.4258 | 3.3985–3.6498 | — |
+
+## services / iteration / frame
+
+Metric: `edit_to_launch_seconds`. Comparable series: `bdcff913911a`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 3 / 3 | 4.6554 | 4.5953–4.7181 | — |
+
+## services / iteration / frame
+
+Metric: `edit_to_launch_seconds`. Comparable series: `f726ef46aabe`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 3 / 3 | 1.2230 | 1.1882–1.2394 | — |
+
+## services / iteration / permission
+
+Metric: `edit_to_launch_seconds`. Comparable series: `01508d3bca31`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 3 / 3 | 2.7029 | 2.6617–2.8082 | — |
+
+## services / iteration / permission
+
+Metric: `edit_to_launch_seconds`. Comparable series: `05d967f0b132`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 3 / 3 | 0.9237 | 0.8593–0.9347 | — |
 
 ## services / iteration / permission
 
@@ -876,11 +1324,27 @@ Metric: `edit_to_launch_seconds`. Comparable series: `7192c9c7bbf2`.
 
 ## services / iteration / permission_rejected
 
+Metric: `diagnostic_seconds`. Comparable series: `41818ea92d75`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 3 / 3 | 0.3338 | 0.3121–0.3356 | — |
+
+## services / iteration / permission_rejected
+
 Metric: `diagnostic_seconds`. Comparable series: `58d269c291ef`.
 
 | Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | 2026-09-16T14:18:05Z | Atomic buffered cache publication (`9186c0747f3c`) | 7ee802c | 3 / 3 | 0.3544 | 0.3448–0.3667 | — |
+
+## services / iteration / permission_rejected
+
+Metric: `diagnostic_seconds`. Comparable series: `aa858af83109`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 3 / 3 | 0.4824 | 0.4764–0.4854 | — |
 
 ## services / iteration / private
 
@@ -891,6 +1355,22 @@ Metric: `edit_to_launch_seconds`. Comparable series: `01c0819b96f6`.
 | 2026-09-23T19:48:33Z | zeo97-final-exact (`281387ecb4bc`) | unknown | 1 / 1 | 17.3368 | 17.3368–17.3368 | — |
 | 2026-09-23T20:45:57Z | zeo76-services-edit-final (`0ba1ba49aa42`) | unknown | 1 / 1 | 19.5348 | 19.5348–19.5348 | +12.7% |
 | 2026-09-23T21:09:07Z | zeo76-services-edit-scoped (`d5762e4b153b`) | unknown | 1 / 1 | 19.7420 | 19.7420–19.7420 | +1.1% |
+
+## services / iteration / private
+
+Metric: `edit_to_launch_seconds`. Comparable series: `603164897b5f`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 3 / 3 | 3.8076 | 3.7658–3.8216 | — |
+
+## services / iteration / private
+
+Metric: `edit_to_launch_seconds`. Comparable series: `82b0eb31a300`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 3 / 3 | 1.1732 | 1.1055–1.1890 | — |
 
 ## services / iteration / private
 
@@ -918,6 +1398,38 @@ Metric: `runtime_seconds`. Comparable series: `12186bfa9f61`.
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | 2026-09-16T14:18:05Z | Atomic buffered cache publication (`9186c0747f3c`) | 7ee802c | 5 / 5 | 0.2840 | 0.2620–0.2942 | — |
 
+## services / iteration / runtime variant 0
+
+Metric: `runtime_seconds`. Comparable series: `6c943dbcb104`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 5 / 5 | 0.2421 | 0.2382–0.2441 | — |
+
+## services / iteration / runtime variant 0
+
+Metric: `runtime_seconds`. Comparable series: `bdd9081e256f`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 5 / 5 | 0.2486 | 0.2455–0.2700 | — |
+
+## services / iteration / unchanged
+
+Metric: `edit_to_launch_seconds`. Comparable series: `3b9fc59f510d`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 3 / 3 | 2.2460 | 2.1435–2.8137 | — |
+
+## services / iteration / unchanged
+
+Metric: `edit_to_launch_seconds`. Comparable series: `3f5ac052c3de`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 3 / 3 | 0.4488 | 0.4362–0.4621 | — |
+
 ## services / iteration / unchanged
 
 Metric: `edit_to_launch_seconds`. Comparable series: `591d9ea0c3b7`.
@@ -938,12 +1450,28 @@ Metric: `edit_to_launch_seconds`. Comparable series: `7486958c6625`.
 
 ## services / shipping / cold
 
+Metric: `compiler_seconds`. Comparable series: `286ac1a6ffc6`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 1 / 1 | 14.4020 | 14.4020–14.4020 | — |
+
+## services / shipping / cold
+
 Metric: `compiler_seconds`. Comparable series: `3ada7401ec99`.
 
 | Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | 2026-09-16T04:11:00Z | acceptance-windows (`32331662a23a`) | unknown | 0 / 1 | unavailable | unavailable | — |
 | 2026-09-16T14:18:05Z | Atomic buffered cache publication (`9186c0747f3c`) | 7ee802c | 1 / 1 | 21.4131 | 21.4131–21.4131 | — |
+
+## services / shipping / cold
+
+Metric: `compiler_seconds`. Comparable series: `4d36e8de5e75`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 1 / 1 | 41.3949 | 41.3949–41.3949 | — |
 
 ## services / shipping / runtime variant 0
 
@@ -953,6 +1481,22 @@ Metric: `runtime_seconds`. Comparable series: `405e93907433`.
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | 2026-09-16T14:18:05Z | Atomic buffered cache publication (`9186c0747f3c`) | 7ee802c | 5 / 5 | 0.3308 | 0.3140–0.3545 | — |
 
+## services / shipping / runtime variant 0
+
+Metric: `runtime_seconds`. Comparable series: `ac207ff42f54`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 5 / 5 | 0.2486 | 0.2460–0.2684 | — |
+
+## services / shipping / runtime variant 0
+
+Metric: `runtime_seconds`. Comparable series: `fa6349e7e458`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 5 / 5 | 0.2437 | 0.2417–0.2478 | — |
+
 ## vm / debug / cold
 
 Metric: `compiler_seconds`. Comparable series: `5264edd154c9`.
@@ -961,6 +1505,38 @@ Metric: `compiler_seconds`. Comparable series: `5264edd154c9`.
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | 2026-09-16T04:11:00Z | acceptance-windows (`32331662a23a`) | unknown | 0 / 1 | unavailable | unavailable | — |
 | 2026-09-16T14:18:05Z | Atomic buffered cache publication (`9186c0747f3c`) | 7ee802c | 1 / 1 | 11.1926 | 11.1926–11.1926 | — |
+
+## vm / debug / cold
+
+Metric: `compiler_seconds`. Comparable series: `ca6861a44575`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 1 / 1 | 16.9257 | 16.9257–16.9257 | — |
+
+## vm / debug / cold
+
+Metric: `compiler_seconds`. Comparable series: `ec76bed29ccf`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 1 / 1 | 10.6622 | 10.6622–10.6622 | — |
+
+## vm / iteration / cold
+
+Metric: `compiler_seconds`. Comparable series: `20e5f054d94b`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 1 / 1 | 37.8662 | 37.8662–37.8662 | — |
+
+## vm / iteration / cold
+
+Metric: `compiler_seconds`. Comparable series: `c212bad69974`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 1 / 1 | 15.4132 | 15.4132–15.4132 | — |
 
 ## vm / iteration / cold
 
@@ -973,11 +1549,35 @@ Metric: `compiler_seconds`. Comparable series: `f5a210c5315d`.
 
 ## vm / iteration / layout
 
+Metric: `edit_to_launch_seconds`. Comparable series: `343a011d1d6f`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 3 / 3 | 4.4222 | 4.3973–4.4236 | — |
+
+## vm / iteration / layout
+
 Metric: `edit_to_launch_seconds`. Comparable series: `a366d0206cb0`.
 
 | Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | 2026-09-16T14:18:05Z | Atomic buffered cache publication (`9186c0747f3c`) | 7ee802c | 3 / 3 | 6.1079 | 5.8302–6.3223 | — |
+
+## vm / iteration / layout
+
+Metric: `edit_to_launch_seconds`. Comparable series: `b915158a8f63`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 3 / 3 | 1.6186 | 1.5636–1.6291 | — |
+
+## vm / iteration / private
+
+Metric: `edit_to_launch_seconds`. Comparable series: `5dc3973b1642`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 3 / 3 | 1.0746 | 1.0087–1.1024 | — |
 
 ## vm / iteration / private
 
@@ -1015,6 +1615,30 @@ Metric: `edit_to_launch_seconds`. Comparable series: `e9949974070e`.
 | 2026-09-18T07:32:06Z | zeo96-vm-private-accepted-v2 (`9ada8f39c3d1`) | unknown | 3 / 3 | 7.3065 | 7.2510–7.3171 | -2.7% |
 | 2026-09-18T07:59:10Z | zeo96-vm-private-accepted-v3 (`068c8e6b1edc`) | unknown | 3 / 3 | 7.3652 | 7.1931–7.7119 | +0.8% |
 
+## vm / iteration / private
+
+Metric: `edit_to_launch_seconds`. Comparable series: `fe07a4f3d9eb`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 3 / 3 | 3.8843 | 3.8522–3.8949 | — |
+
+## vm / iteration / runtime variant 0
+
+Metric: `runtime_seconds`. Comparable series: `3aae4993abea`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 5 / 5 | 0.0996 | 0.0994–0.1016 | — |
+
+## vm / iteration / runtime variant 0
+
+Metric: `runtime_seconds`. Comparable series: `85a9979679db`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 5 / 5 | 0.1217 | 0.1163–0.1351 | — |
+
 ## vm / iteration / runtime variant 0
 
 Metric: `runtime_seconds`. Comparable series: `a11bf613d9cb`.
@@ -1025,6 +1649,14 @@ Metric: `runtime_seconds`. Comparable series: `a11bf613d9cb`.
 
 ## vm / iteration / unchanged
 
+Metric: `edit_to_launch_seconds`. Comparable series: `2b492b529d1a`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 3 / 3 | 0.5063 | 0.4962–0.5279 | — |
+
+## vm / iteration / unchanged
+
 Metric: `edit_to_launch_seconds`. Comparable series: `b5af53a4ab55`.
 
 | Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
@@ -1032,6 +1664,14 @@ Metric: `edit_to_launch_seconds`. Comparable series: `b5af53a4ab55`.
 | 2026-09-18T03:42:52Z | zeo95-vm-bench-20260917-2320 (`f1e6125f418c`) | unknown | 3 / 3 | 7.6745 | 7.4440–8.0828 | — |
 | 2026-09-18T04:00:26Z | zeo95-vm-bench-repair-20260917-2305 (`f341e5a72053`) | unknown | 3 / 3 | 8.5555 | 8.1130–9.3075 | +11.5% |
 | 2026-09-18T04:19:34Z | zeo95-vm-bench-diagnostic-repair-20260917-231900 (`8b1e1aef9863`) | unknown | 3 / 3 | 7.8498 | 7.6867–7.8674 | -8.2% |
+
+## vm / iteration / unchanged
+
+Metric: `edit_to_launch_seconds`. Comparable series: `ca4c61563519`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 3 / 3 | 2.6790 | 2.6674–3.8232 | — |
 
 ## vm / iteration / unchanged
 
@@ -1049,6 +1689,38 @@ Metric: `compiler_seconds`. Comparable series: `5a49b26cddd0`.
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | 2026-09-16T04:11:00Z | acceptance-windows (`32331662a23a`) | unknown | 0 / 1 | unavailable | unavailable | — |
 | 2026-09-16T14:18:05Z | Atomic buffered cache publication (`9186c0747f3c`) | 7ee802c | 1 / 1 | 25.4560 | 25.4560–25.4560 | — |
+
+## vm / shipping / cold
+
+Metric: `compiler_seconds`. Comparable series: `61a27208f8da`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 1 / 1 | 35.5554 | 35.5554–35.5554 | — |
+
+## vm / shipping / cold
+
+Metric: `compiler_seconds`. Comparable series: `cd6de337655e`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 1 / 1 | 37.9335 | 37.9335–37.9335 | — |
+
+## vm / shipping / runtime variant 0
+
+Metric: `runtime_seconds`. Comparable series: `24c0654fc141`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T06:35:54Z | [zeo-396-acceptance-windows](reports/cd0ac2015c307ea5c3308ab693b518b0dab520af8cc8e600313224450c97fc49.json) | 2237dc3 | 5 / 5 | 0.1014 | 0.1006–0.1021 | — |
+
+## vm / shipping / runtime variant 0
+
+Metric: `runtime_seconds`. Comparable series: `7353ebca0ceb`.
+
+| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24T07:13:06Z | [zeo-396-acceptance-linux](reports/67e9504a2beeb27dcdfc0d0d79bb9a032510912f5d680dfb89686af285e91c43.json) | 2237dc3 | 5 / 5 | 0.1099 | 0.1060–0.1125 | — |
 
 ## vm / shipping / runtime variant 0
 

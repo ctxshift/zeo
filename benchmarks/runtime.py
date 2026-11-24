@@ -59,12 +59,15 @@ def oracle(spec, seed, rounds, variant=0):
 
 def native_object(directory, profile, timeout=300, fixture=None):
     compiler = os.environ.get("CC", "cl" if os.name == "nt" else "cc")
-    if Path(compiler).stem.lower() in {"cl", "clang-cl"}:
+    compiler_stem = Path(compiler).stem.lower()
+    if compiler_stem in {"cl", "clang-cl"}:
         flags = ["/nologo", "/std:c11", "/O2", "/fp:strict", "/c"]
+        ext = "obj"
         if profile == "shipping":
             flags.append("/GL")
     else:
         flags = ["-std=c11", "-O2", "-fno-fast-math", "-ffp-contract=off", "-c"]
+        ext = "o"
         if profile == "shipping":
             flags.append("-flto")
     sources = [run.ROOT / "native.c", run.ROOT / "manual.c"]
@@ -72,8 +75,8 @@ def native_object(directory, profile, timeout=300, fixture=None):
         sources.append(fixture / "baseline.c")
     objects, commands = [], []
     for index, source in enumerate(sources):
-        output = directory / f"native{index}.obj"
-        if Path(compiler).stem.lower() in {"cl", "clang-cl"}:
+        output = directory / f"native{index}.{ext}"
+        if compiler_stem in {"cl", "clang-cl"}:
             args = [compiler, *flags, f"/I{run.ROOT}", str(source), f"/Fo{output}"]
         else:
             args = [compiler, *flags, "-I", str(run.ROOT), str(source), "-o", str(output)]

@@ -12,7 +12,30 @@ import shutil
 import signal
 import statistics
 import subprocess
+import sys
 import time
+
+
+def host_config():
+    if os.name == "nt":
+        return {
+            "platform": "windows",
+            "rust_target": "x86_64-pc-windows-msvc",
+            "rust_toolchain": "1.91.1-x86_64-pc-windows-msvc",
+            "go_os": "windows",
+            "exe_suffix": ".exe",
+            "native_default": "cl",
+        }
+    if sys.platform.startswith("linux"):
+        return {
+            "platform": "linux",
+            "rust_target": "x86_64-unknown-linux-gnu",
+            "rust_toolchain": "1.91.1-x86_64-unknown-linux-gnu",
+            "go_os": "linux",
+            "exe_suffix": "",
+            "native_default": "cc",
+        }
+    raise ValueError("supported hosts are Windows x64 and Linux x64")
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -339,6 +362,7 @@ def generate(output):
                 not in sources[language]
             },
         }
+    cfg = host_config()
     manifest = {
         "schema": "zeo.build-equivalence-fixture.v1",
         "graph": graph,
@@ -356,8 +380,8 @@ def generate(output):
             "zeo": {"profile": "iteration", "runtime_checks": "on"},
             "rust": {"version": "1.91.1", "opt_level": 3, "lto": False,
                      "incremental": True, "codegen_units": 1, "overflow_checks": True,
-                     "target": "x86_64-pc-windows-msvc"},
-            "go": {"version": "1.27.0", "compiler": "gc", "GOOS": "windows",
+                     "target": cfg["rust_target"]},
+            "go": {"version": "1.27.0", "compiler": "gc", "GOOS": cfg["go_os"],
                    "GOARCH": "amd64", "GOAMD64": "v1", "CGO_ENABLED": "0",
                    "pgo": "off", "trimpath": True, "buildvcs": False},
         },
@@ -454,13 +478,14 @@ def reject_cargo_ancestry_config(directory):
 
 
 def build_spec(language, tools, fixture, sample_root):
+    cfg = host_config()
     cache = sample_root / "cache" / language
     artifacts = sample_root / "artifacts"
     artifacts.mkdir(parents=True, exist_ok=True)
     if language == "zeo":
         environment, removed = cleaned_environment(names=NATIVE_BUILD_OVERRIDE_NAMES)
         environment["CC"] = str(tools["native"])
-        artifact = artifacts / "zeo.exe"
+        artifact = artifacts / f"zeo{cfg['exe_suffix']}"
         command = [str(tools["zeo"]), "build", str(fixture / "zeo"), "-o", str(artifact),
                    "--cache-dir", str(cache), "--profile", "iteration", "--runtime-checks", "on"]
         relevant_environment = {key: environment.get(key) for key in ("CC", "CL", "_CL_", "INCLUDE", "LIB")}
@@ -477,25 +502,25 @@ def build_spec(language, tools, fixture, sample_root):
             prefixes=("CARGO_PROFILE_", "CARGO_BUILD_", "CARGO_TARGET_"))
         target = cache / "target"
         cargo_home = cache / "cargo-home"
-        artifact = target / "x86_64-pc-windows-msvc/debug/build_equivalence_app.exe"
+        artifact = target / cfg["rust_target"] / "debug" / f"build_equivalence_app{cfg['exe_suffix']}"
         command = [str(tools["cargo"]), "build", "--manifest-path", str(fixture / "rust/Cargo.toml"),
                    "--package", "build_equivalence_app", "--offline", "--locked",
-                   "--target", "x86_64-pc-windows-msvc"]
+                   "--target", cfg["rust_target"]]
         environment.update({"CARGO_TARGET_DIR": str(target), "CARGO_INCREMENTAL": "1",
                             "CARGO_HOME": str(cargo_home), "RUSTC": str(tools["rustc"])})
         relevant_environment = {key: environment[key] for key in
                                 ("CARGO_TARGET_DIR", "CARGO_INCREMENTAL", "CARGO_HOME", "RUSTC")}
-        relevant_environment.update({"target": "x86_64-pc-windows-msvc",
+        relevant_environment.update({"target": cfg["rust_target"],
                                 "neutralized_ambient": removed,
                                 "registry_relevance": "none; workspace has no external dependencies"})
         cwd = fixture / "rust"
     else:
         environment, removed = cleaned_environment(prefixes=("GO",))
-        artifact = artifacts / "go.exe"
+        artifact = artifacts / f"go{cfg['exe_suffix']}"
         gomodcache = sample_root / "cache/go-mod"
         command = [str(tools["go"]), "build", "-trimpath", "-buildvcs=false", "-pgo=off",
                    "-o", str(artifact), "./app"]
-        environment.update({"GOOS": "windows", "GOARCH": "amd64", "GOAMD64": "v1",
+        environment.update({"GOOS": cfg["go_os"], "GOARCH": "amd64", "GOAMD64": "v1",
                             "CGO_ENABLED": "0", "GOCACHE": str(cache),
                             "GOMODCACHE": str(gomodcache), "GOENV": "off",
                             "GOTOOLCHAIN": "local", "GOEXPERIMENT": "", "GOFLAGS": "",
@@ -531,23 +556,37 @@ def resolved_command_path(command):
 
 
 def controlled_go_environment():
+    cfg = host_config()
     environment, _ = cleaned_environment(prefixes=("GO",))
-    environment.update({"GOOS": "windows", "GOARCH": "amd64", "GOAMD64": "v1",
+    environment.update({"GOOS": cfg["go_os"], "GOARCH": "amd64", "GOAMD64": "v1",
                         "CGO_ENABLED": "0", "GOENV": "off", "GOTOOLCHAIN": "local",
                         "GOEXPERIMENT": "", "GOFLAGS": "", "GOCACHEPROG": ""})
     return environment
 
 
 def exact_tools(compiler):
-    toolchain = "1.91.1-x86_64-pc-windows-msvc"
+    cfg = host_config()
+    toolchain = cfg["rust_toolchain"]
     rustc_path, rustc_resolution = resolved_command_path(
         ["rustup", "which", "--toolchain", toolchain, "rustc"])
     cargo_path, cargo_resolution = resolved_command_path(
         ["rustup", "which", "--toolchain", toolchain, "cargo"])
-    go_path, go_resolution = resolved_command_path(["mise", "which", "go"])
-    native_path = Path(shutil.which("cl") or "").resolve()
+    if shutil.which("mise"):
+        go_path, go_resolution = resolved_command_path(["mise", "which", "go"])
+    else:
+        go_resolved = shutil.which("go")
+        if not go_resolved:
+            raise ValueError("cannot resolve go executable")
+        go_path = Path(go_resolved).resolve()
+        go_resolution = {"command": ["which", "go"], "exit": 0, "stdout": str(go_path), "stderr": ""}
+    native_candidate = (
+        shutil.which("cl")
+        if os.name == "nt"
+        else (shutil.which(os.environ.get("CC") or "") or shutil.which("cc") or shutil.which("gcc"))
+    )
+    native_path = Path(native_candidate or "").resolve()
     if not native_path.is_file():
-        raise ValueError("cannot resolve the configured MSVC compiler")
+        raise ValueError(f"cannot resolve the configured {cfg['native_default']} compiler")
     rustc = capture_command([str(rustc_path), "-vV"])
     cargo = capture_command([str(cargo_path), "-vV"])
     go_environment = controlled_go_environment()
@@ -558,11 +597,11 @@ def exact_tools(compiler):
         if result["exit"] != 0:
             raise ValueError(f"{name} is unavailable: {result['stderr']}")
     if not rustc["stdout"].startswith("rustc 1.91.1 ") or \
-            "host: x86_64-pc-windows-msvc" not in rustc["stdout"]:
-        raise ValueError("rustc is not pinned 1.91.1 with the MSVC host")
+            f"host: {cfg['rust_target']}" not in rustc["stdout"]:
+        raise ValueError(f"rustc is not pinned 1.91.1 with the {cfg['rust_target']} host")
     if not cargo["stdout"].startswith("cargo 1.91.1 ") or \
-            "host: x86_64-pc-windows-msvc" not in cargo["stdout"]:
-        raise ValueError("Cargo is not pinned 1.91.1 with the MSVC host")
+            f"host: {cfg['rust_target']}" not in cargo["stdout"]:
+        raise ValueError(f"Cargo is not pinned 1.91.1 with the {cfg['rust_target']} host")
     if not re.search(r"\bgo1\.27\.0\b", go["stdout"]):
         raise ValueError("go is not pinned 1.27.0")
     resolved_paths = {
@@ -609,6 +648,15 @@ def host_environment(notes, native=None):
                  "power=(powercfg /getactivescheme)} | ConvertTo-Json -Depth 4")
         result["windows"] = capture_command(["powershell", "-NoProfile", "-Command", query])
         result["native_compiler"] = capture_command([str(native or "cl"), "/Bv"])
+    else:
+        result["linux"] = {
+            "cpu": capture_command(["lscpu", "--json"]),
+            "disks": capture_command(["lsblk", "--json", "-o", "NAME,MODEL,ROTA,SIZE,TRAN"]),
+            "filesystem": capture_command(["df", "-T", str(Path.cwd())]),
+            "ram": Path("/proc/meminfo").read_text(encoding="utf-8") if Path("/proc/meminfo").exists() else None,
+            "power": "unavailable; operator must describe in notes",
+        }
+        result["native_compiler"] = capture_command([str(native or "cc"), "--version"])
     return result
 
 
@@ -690,8 +738,7 @@ def atomic_write_json(path, value):
 
 
 def run_measurement(compiler, output, samples, build_timeout, oracle_timeout, notes, cases=CASES):
-    if os.name != "nt":
-        raise ValueError("the committed baseline method is Windows-only")
+    host_config()
     if samples < 3:
         raise ValueError("at least three samples are required")
     if any(case not in CASES for case in cases):

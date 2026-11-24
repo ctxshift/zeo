@@ -17,7 +17,8 @@ impl Read for First {{ fn read(value: &Self) -> i32 {{ return (*value).value; }}
 impl Read for Second {{ fn read(value: &Self) -> i32 {{ return intrinsic.num.wrapping_add((*value).value, 1); }} }}
 """
         write(root, f"part{module}/types.zeo", types)
-        dispatch = """fn generic<T: Read>(value: &T) -> i32 { return value.read(); }
+        dispatch = """use intrinsic;
+fn generic<T: Read>(value: &T) -> i32 { return value.read(); }
 fn concrete_first(value: &First) -> i32 { return value.read(); }
 fn concrete_second(value: &Second) -> i32 { return value.read(); }
 fn consume(value: View<Read>) -> i32 { return value.read(); }
