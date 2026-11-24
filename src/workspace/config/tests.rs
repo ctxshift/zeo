@@ -216,13 +216,14 @@ fn freestanding_wasm_targets_configure_pointer_bits_and_reject_wit_worlds() {
 fn parses_and_validates_fast_link_and_thin_lto_profile_options() {
     let base = "manifest-version = 1\n[package]\nname = 'example'\nversion = '0.1.0'\nsource-root = 'src'\n";
     let valid: Manifest = toml::from_str(&format!(
-        "{base}[profiles.iteration]\nlto = 'thin'\nlinker = 'lld'\nincremental-link = true\n"
+        "{base}[profiles.iteration]\nlto = 'thin'\nlinker = 'lld'\nincremental-link = true\nfloat-mode = 'fast'\n"
     ))
     .unwrap();
     let profile = valid.profile("iteration").unwrap();
     assert_eq!(profile.lto, LtoMode::Thin);
     assert_eq!(profile.linker, LinkerPreference::Lld);
     assert!(profile.incremental_link);
+    assert_eq!(profile.float_mode, FloatMode::Fast);
 
     for (toml_extra, expected) in [
         ("[profiles.debug]\nlto = 'thin'\n", "lto must be 'off'"),
@@ -233,6 +234,10 @@ fn parses_and_validates_fast_link_and_thin_lto_profile_options() {
         (
             "[profiles.iteration]\nlinker = 'gold'\n",
             "unsupported linker",
+        ),
+        (
+            "[profiles.iteration]\nfloat-mode = 'relaxed'\n",
+            "unsupported float-mode",
         ),
     ] {
         let manifest: Manifest = toml::from_str(&format!("{base}{toml_extra}")).unwrap();

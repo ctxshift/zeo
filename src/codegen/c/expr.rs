@@ -154,9 +154,16 @@ impl Emitter<'_> {
                 let call = format!("{callee_temp}({})", values.join(", "));
                 if expression.ty == Type::Void {
                     self.line(&format!("{call};"));
+                    if self.strict_float_boundaries {
+                        self.line("zeo_float_environment();");
+                    }
                     String::new()
                 } else {
-                    self.temporary(expression.ty, &call)
+                    let result = self.temporary(expression.ty, &call);
+                    if self.strict_float_boundaries {
+                        self.line("zeo_float_environment();");
+                    }
+                    result
                 }
             }
             E::Reference(value, _) => self.expression(value),
@@ -347,6 +354,10 @@ impl Emitter<'_> {
             E::Unary(op, inner) => {
                 let operand = self.expression(inner);
                 if let Type::Float(bits) = inner.ty {
+                    if self.float_mode.is_fast() {
+                        let operand = self.temporary(inner.ty, &operand);
+                        return self.temporary(inner.ty, &format!("(-({operand}))"));
+                    }
                     let bits = bits.bits();
                     return self.temporary(inner.ty, &format!("zeo_f{bits}_neg({operand})"));
                 }
@@ -384,6 +395,10 @@ impl Emitter<'_> {
                     let right = self.expression(right);
                     let right = self.temporary(right_type, &right);
                     if let Type::Float(bits) = left.ty {
+                        if self.float_mode.is_fast() {
+                            return self
+                                .temporary(expression.ty, &format!("({left_value} {op} {right})"));
+                        }
                         let bits = bits.bits();
                         let (kind, operation) = match op.as_str() {
                             "==" => ("compare", 0),
@@ -473,6 +488,9 @@ impl Emitter<'_> {
                     let value = self.expression(argument);
                     values.push(self.temporary(argument.ty, &value));
                 }
+                let restore_float_env = self.strict_float_boundaries
+                    && self.program.functions[*id].boundary
+                        == Some(crate::syntax::Boundary::Import);
                 let call = format!(
                     "{}({})",
                     self.program.functions[*id].symbol,
@@ -480,9 +498,16 @@ impl Emitter<'_> {
                 );
                 if expression.ty == Type::Void {
                     self.line(&format!("{call};"));
+                    if restore_float_env {
+                        self.line("zeo_float_environment();");
+                    }
                     String::new()
                 } else {
-                    self.temporary(expression.ty, &call)
+                    let result = self.temporary(expression.ty, &call);
+                    if restore_float_env {
+                        self.line("zeo_float_environment();");
+                    }
+                    result
                 }
             }
             E::TestExpect(condition, location) => {
@@ -748,12 +773,17 @@ impl Emitter<'_> {
                     self.temporary_c(&format!("{} *", c_type(place.ty)), &format!("&({target})"));
                 let current = self.temporary(place.ty, &format!("*{target_ptr}"));
                 let updated = if let Type::Float(bits) = place.ty {
-                    let bits = bits.bits();
-                    let operation = crate::arithmetic::integer::operation(op);
-                    self.temporary(
-                        place.ty,
-                        &format!("zeo_f{bits}_binary({operation}, {current}, {rhs})"),
-                    )
+                    if self.float_mode.is_fast() {
+                        let c_op = op.strip_suffix('=').unwrap_or(op);
+                        self.temporary(place.ty, &format!("({current} {c_op} {rhs})"))
+                    } else {
+                        let bits = bits.bits();
+                        let operation = crate::arithmetic::integer::operation(op);
+                        self.temporary(
+                            place.ty,
+                            &format!("zeo_f{bits}_binary({operation}, {current}, {rhs})"),
+                        )
+                    }
                 } else if op == ">>"
                     && let Type::Integer(integer) = place.ty
                     && !integer.signed

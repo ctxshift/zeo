@@ -89,6 +89,8 @@ impl Helper {
             next: 0,
             mapping: String::new(),
             runtime_checks,
+            float_mode: crate::config::FloatMode::Strict,
+            strict_float_boundaries: false,
             task_state: None,
             threaded_dispatch: Vec::new(),
             inner_loop_depth: 0,

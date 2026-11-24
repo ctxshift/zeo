@@ -26,7 +26,12 @@ pub(super) fn task_id(program: &Program, task: &Task) -> usize {
         })
         .expect("checked async function")
 }
-pub(super) fn frames(program: &Program, runtime_checks: bool) -> BTreeMap<usize, Frame> {
+pub(super) fn frames(
+    program: &Program,
+    runtime_checks: bool,
+    float_mode: crate::config::FloatMode,
+    strict_float_boundaries: bool,
+) -> BTreeMap<usize, Frame> {
     program
         .functions
         .iter()
@@ -44,6 +49,8 @@ pub(super) fn frames(program: &Program, runtime_checks: bool) -> BTreeMap<usize,
                 next: 0,
                 mapping: String::new(),
                 runtime_checks,
+                float_mode,
+                strict_float_boundaries,
                 task_state: Some(State {
                     fields,
                     ..Default::default()
@@ -68,13 +75,8 @@ pub(super) fn frames(program: &Program, runtime_checks: bool) -> BTreeMap<usize,
                 let _ = write!(dispatch, "case {label}: goto zeo_resume_{label}; ");
             }
             dispatch.push_str("default: return true; }\n");
-            let environment = if features.floating {
-                "zeo_float_environment();\n"
-            } else {
-                ""
-            };
             let code = format!(
-                "bool {name}_poll({name}_frame *zeo_frame) {{\n{environment}{dispatch}{}\n}}\n",
+                "bool {name}_poll({name}_frame *zeo_frame) {{\n{dispatch}{}\n}}\n",
                 emitter.output,
                 name = f.symbol
             );
@@ -116,6 +118,10 @@ pub(super) fn expand_frames(
             features.memory |= frame.features.memory;
             features.indices |= frame.features.indices;
             features.floating |= frame.features.floating;
+            features.callback_call |= frame.features.callback_call;
+            features
+                .callback_targets
+                .extend(&frame.features.callback_targets);
             features.conversions |= frame.features.conversions;
             features.bounds |= frame.features.bounds;
         }

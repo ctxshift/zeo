@@ -230,6 +230,7 @@ struct ProfileOverrides {
     cross_unit_inlining: Option<String>,
     lto: Option<String>,
     runtime_checks: Option<bool>,
+    float_mode: Option<String>,
     linker: Option<String>,
     incremental_link: Option<bool>,
 }
@@ -294,6 +295,39 @@ impl LinkerPreference {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum FloatMode {
+    #[default]
+    Strict,
+    Fast,
+}
+
+impl FloatMode {
+    #[must_use]
+    pub fn is_fast(self) -> bool {
+        self == Self::Fast
+    }
+
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Strict => "strict",
+            Self::Fast => "fast",
+        }
+    }
+
+    pub fn parse(text: &str) -> Result<Self, String> {
+        match text {
+            "strict" => Ok(Self::Strict),
+            "fast" => Ok(Self::Fast),
+            _ => Err(format!(
+                "unsupported float-mode '{text}'; expected strict or fast"
+            )),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct CompileProfile<'a> {
     pub name: &'a str,
@@ -301,6 +335,7 @@ pub struct CompileProfile<'a> {
     pub debug_info: bool,
     pub lto: LtoMode,
     pub runtime_checks: bool,
+    pub float_mode: FloatMode,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -310,6 +345,7 @@ pub struct Profile {
     pub debug_info: bool,
     pub lto: LtoMode,
     pub runtime_checks: bool,
+    pub float_mode: FloatMode,
     pub linker: LinkerPreference,
     pub incremental_link: bool,
 }
@@ -331,6 +367,7 @@ impl Profile {
                 LtoMode::Off
             },
             runtime_checks: true,
+            float_mode: FloatMode::Strict,
             linker: LinkerPreference::Auto,
             incremental_link: false,
         })
@@ -344,6 +381,7 @@ impl Profile {
             debug_info: self.debug_info,
             lto: self.lto,
             runtime_checks: self.runtime_checks,
+            float_mode: self.float_mode,
         }
     }
 
@@ -457,6 +495,10 @@ impl Manifest {
             }
             if let Some(checks) = options.runtime_checks {
                 profile.runtime_checks = checks;
+            }
+            if let Some(float_mode) = &options.float_mode {
+                profile.float_mode = FloatMode::parse(float_mode)
+                    .map_err(|error| format!("profile '{name}': {error}"))?;
             }
         }
         profile.validate_overrides()?;

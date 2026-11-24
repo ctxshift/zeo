@@ -393,7 +393,11 @@ pub(super) fn depfile_context(
             },
         ]);
         if toolchain.floating {
-            compile_flags.push("/fp:strict");
+            compile_flags.push(if toolchain.profile.float_mode.is_fast() {
+                "/fp:fast"
+            } else {
+                "/fp:strict"
+            });
         }
         if toolchain.profile.debug_info {
             compile_flags.push("/Z7");
@@ -423,11 +427,19 @@ pub(super) fn depfile_context(
             compile_flags.extend(["-fPIC", "-fvisibility=hidden"]);
         }
         if toolchain.floating {
-            compile_flags.extend([
-                "-ffp-contract=off",
-                "-frounding-math",
-                "-fexcess-precision=standard",
-            ]);
+            if toolchain.profile.float_mode.is_fast() {
+                compile_flags.extend([
+                    "-ffast-math",
+                    "-fno-finite-math-only",
+                    "-ffp-contract=fast",
+                ]);
+            } else {
+                compile_flags.extend([
+                    "-ffp-contract=off",
+                    "-frounding-math",
+                    "-fexcess-precision=standard",
+                ]);
+            }
         }
         if toolchain.profile.debug_info {
             compile_flags.push("-g");
@@ -593,6 +605,13 @@ pub(super) fn context(toolchain: &Toolchain, bin: &Path) -> Result<ToolchainCont
     ];
     if toolchain.profile.name == "iteration" && toolchain.aggressive_inlining {
         compile_flags.push("/Ob3");
+    }
+    if toolchain.floating {
+        compile_flags.push(if toolchain.profile.float_mode.is_fast() {
+            "/fp:fast"
+        } else {
+            "/fp:strict"
+        });
     }
     let lto = toolchain.effective_lto();
     if lto.is_enabled() {

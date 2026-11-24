@@ -202,6 +202,9 @@ typedef struct {
 } zeo_thread_handle;
 static unsigned __stdcall zeo_thread_entry(void *ctx) {
     zeo_thread_state *s = (zeo_thread_state *)ctx;
+#ifdef ZEO_HAS_FLOAT_ENV
+    zeo_float_environment();
+#endif
     s->result = s->fn(s->arg);
     return 0;
 }
@@ -372,6 +375,9 @@ typedef struct {
 } zeo_thread_handle;
 static void *zeo_thread_entry(void *ctx) {
     zeo_thread_state *s = (zeo_thread_state *)ctx;
+#ifdef ZEO_HAS_FLOAT_ENV
+    zeo_float_environment();
+#endif
     s->result = s->fn(s->arg);
     return NULL;
 }

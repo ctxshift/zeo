@@ -1139,7 +1139,11 @@ impl Toolchain {
                 .args(["/nologo", "/std:c11", "/TC"])
                 .arg(if self.profile.optimized { "/O2" } else { "/Od" });
             if self.floating {
-                command.arg("/fp:strict");
+                command.arg(if self.profile.float_mode.is_fast() {
+                    "/fp:fast"
+                } else {
+                    "/fp:strict"
+                });
             }
             if self.profile.debug_info {
                 command.arg("/Z7");
@@ -1170,11 +1174,15 @@ impl Toolchain {
                 command.args(["-fPIC", "-fvisibility=hidden"]);
             }
             if self.floating {
-                command.args([
-                    "-ffp-contract=off",
-                    "-frounding-math",
-                    "-fexcess-precision=standard",
-                ]);
+                if self.profile.float_mode.is_fast() {
+                    command.args(["-ffast-math", "-fno-finite-math-only", "-ffp-contract=fast"]);
+                } else {
+                    command.args([
+                        "-ffp-contract=off",
+                        "-frounding-math",
+                        "-fexcess-precision=standard",
+                    ]);
+                }
             }
             if self.profile.debug_info {
                 command.arg("-g");

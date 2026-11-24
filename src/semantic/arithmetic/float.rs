@@ -126,6 +126,17 @@ fn exceeds_finite_range(text: &str, format: Format) -> bool {
     }
 }
 
-pub fn helpers() -> &'static str {
-    include_str!("../../codegen/runtime/float.c")
+pub fn env_helper() -> &'static str {
+    include_str!("../../codegen/runtime/float_env.c")
+}
+
+pub fn helpers(mode: crate::config::FloatMode) -> String {
+    if mode.is_fast() {
+        format!(
+            "#define ZEO_FLOAT_FAST 1\n{}",
+            include_str!("../../codegen/runtime/float.c")
+        )
+    } else {
+        include_str!("../../codegen/runtime/float.c").to_owned()
+    }
 }

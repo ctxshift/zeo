@@ -110,7 +110,7 @@ where
         .with_aggressive_inlining(units.iter().any(|unit| unit.specialization || unit.threads))
         .with_cache_root(self.root);
         self.report(format!(
-            "profile: {}; optimization={}, debug-info={}, cross-unit={}, lto={}, linker={}, incremental-link={}, runtime-checks={}",
+            "profile: {}; optimization={}, debug-info={}, cross-unit={}, lto={}, linker={}, incremental-link={}, runtime-checks={}, float-mode={}",
             profile.name,
             if profile.optimized { "enabled" } else { "none" },
             profile.debug_info,
@@ -122,7 +122,8 @@ where
             profile.lto.as_str(),
             toolchain.resolved_linker().kind.as_str(),
             profile.incremental_link,
-            if profile.runtime_checks { "on" } else { "off" }
+            if profile.runtime_checks { "on" } else { "off" },
+            profile.float_mode.as_str()
         ));
         let debug_location = if profile.debug_info {
             self.root.to_string_lossy().into_owned()

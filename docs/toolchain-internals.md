@@ -110,7 +110,7 @@ call the helper it is meant to stand in for.
 | Runtime sources | Needed by | Boundary |
 | --- | --- | --- |
 | `integer.c`, `wide_integer.c` | checked and wide integer operators | Primitive arithmetic and traps; Zeo algorithms may call them. |
-| `float.c`, `conversion.c`, `float_conversion.c` | strict floating arithmetic, bit conversions, numeric casts | Strict FP environment and exact primitive conversion remain compiler-owned. Higher-level decimal conversion belongs in Core. |
+| `float.c`, `float_env.c`, `conversion.c`, `float_conversion.c` | boundary FP setup, strict/fast float arithmetic, bit conversions, numeric casts | Boundary FP setup, strict/fast IEEE modes, and exact primitive conversion remain compiler-owned. Higher-level decimal conversion belongs in Core. |
 | `memory.c`, `heap.c`, `buffer.c` | storage layout, allocation, resize, release | Allocator and pointer ABI stay native; policy and loops can use Zeo resources. |
 | `utf8.zeo`, `decimal.zeo`, `text.c` | text validation, decimal parsing and owned copy | Zeo handles scalar validation and digit accumulation. Owned copies still call the allocator. |
 | `atomic.c`, `cpu.c` | atomic operations and worker threads | Atomic instructions and OS thread entry/join stay native; lifecycle policy is a Zeo candidate. |

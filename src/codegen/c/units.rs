@@ -47,6 +47,8 @@ pub(super) struct Features {
     pub(super) indices: bool,
     pub(super) floating: bool,
     pub(super) conversions: bool,
+    pub(super) callback_call: bool,
+    pub(super) callback_targets: std::collections::BTreeSet<usize>,
     pub(super) aggregates: std::collections::BTreeSet<crate::aggregate::Key>,
     pub(super) bounds: bool,
     pub(super) assertions: bool,
@@ -183,11 +185,30 @@ pub fn emit(
     program: &Program,
     project: &crate::project::Project,
     runtime_checks: bool,
+    float_mode: crate::config::FloatMode,
     artifacts: bool,
     cache: Option<&crate::cache::Cache>,
 ) -> Result<Vec<Unit>, crate::diagnostics::Failure> {
+    let mut program_features = Features::default();
+    for function in &program.functions {
+        let mut ignored_calls = std::collections::BTreeSet::new();
+        collect_statements(&function.body, &mut ignored_calls, &mut program_features);
+        program_features.observe(function.result);
+        if let Some(task) = function.task {
+            program_features.observe(task);
+        }
+        for (_, ty) in &function.parameters {
+            program_features.observe(*ty);
+        }
+    }
+    for value in &program.statics {
+        program_features.observe(value.ty);
+    }
+    program_features.expand(&program.types);
+    let strict_float_boundaries = program_features.floating && !float_mode.is_fast();
+    let callback_targets = program_features.callback_targets;
     let frame_phase = crate::metrics::phase("emit_frames");
-    let frames = tasks::frames(program, runtime_checks);
+    let frames = tasks::frames(program, runtime_checks, float_mode, strict_float_boundaries);
     drop(frame_phase);
     let separate = artifacts
         && program
@@ -295,7 +316,7 @@ pub fn emit(
         .collect();
     let global_input = crate::fingerprint::bytes(
         &serde_json::to_vec(&(
-            "zeo-c-input-v4",
+            "zeo-c-input-v5",
             crate::fingerprint::bytes(super::bundled::UTF8.source.as_bytes()),
             crate::fingerprint::bytes(super::bundled::DECIMAL.source.as_bytes()),
             crate::fingerprint::bytes(super::bundled::CAPACITY.source.as_bytes()),
@@ -307,7 +328,12 @@ pub fn emit(
             &project.settings,
             project.kind,
             &project.entry,
-            runtime_checks,
+            (
+                runtime_checks,
+                float_mode,
+                strict_float_boundaries,
+                &callback_targets,
+            ),
             separate,
             &cross_unit,
             cache.map(crate::cache::Cache::compiler_id),
@@ -377,16 +403,28 @@ pub fn emit(
         for (id, value) in program.statics.iter().enumerate() { if members.contains(&value.initializer) { features.statics.insert(id); features.observe(value.ty); } }
         features.expand(&program.types);
         tasks::expand_frames(&mut features, program, &frames);
+        let unit_has_float_boundary = program.main.is_some_and(|main| members.contains(&main))
+            || members.iter().any(|id| {
+                program.functions[*id].boundary == Some(crate::syntax::Boundary::Export)
+                    || callback_targets.contains(id)
+            })
+            || needed.iter().any(|id| {
+                program.functions[*id].boundary == Some(crate::syntax::Boundary::Import)
+            })
+            || features.callback_call
+            || features.threads
+            || features.sync;
         let frame_ids: Vec<_> = features.frames.iter().copied().collect();
         let input = unit_input(&frame_ids).expect("checked frame ids");
         crate::metrics::count("c_units_emitted", 1);
-        let mut emitter = Emitter { output: String::from("#if !defined(_WIN32) && !defined(__wasm__)\n#ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200809L\n#endif\n#ifndef _DEFAULT_SOURCE\n#define _DEFAULT_SOURCE\n#endif\n#endif\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <limits.h>\n#if defined(__wasm__) && !defined(__wasi__)\n#define memmove __builtin_memmove\n#define memcpy __builtin_memcpy\n#define memset __builtin_memset\n#define memcmp __builtin_memcmp\n#define strlen __builtin_strlen\n#else\n#include <string.h>\n#endif\n_Static_assert(INT_MAX >= INT32_MAX, \"host requires at least 32-bit int\");\n"), next: 0, program, mapping: String::new(), runtime_checks, task_state: None, threaded_dispatch: Vec::new(), inner_loop_depth: 0 };
+        let mut emitter = Emitter { output: String::from("#if !defined(_WIN32) && !defined(__wasm__)\n#ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200809L\n#endif\n#ifndef _DEFAULT_SOURCE\n#define _DEFAULT_SOURCE\n#endif\n#endif\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <limits.h>\n#if defined(__wasm__) && !defined(__wasi__)\n#define memmove __builtin_memmove\n#define memcpy __builtin_memcpy\n#define memset __builtin_memset\n#define memcmp __builtin_memcmp\n#define strlen __builtin_strlen\n#else\n#include <string.h>\n#endif\n_Static_assert(INT_MAX >= INT32_MAX, \"host requires at least 32-bit int\");\n"), next: 0, program, mapping: String::new(), runtime_checks, float_mode, strict_float_boundaries, task_state: None, threaded_dispatch: Vec::new(), inner_loop_depth: 0 };
         emitter.output.push_str(&crate::arithmetic::integer::helpers(runtime_checks));
         if features.bitops { emitter.output.push_str(include_str!("../runtime/bitops.c")); }
         if features.indices {
             emitter.line(&format!("_Static_assert(sizeof(uintptr_t) * CHAR_BIT == {}, \"unsupported C target index width: selected Zeo and C target must agree\");", project.settings.pointer_bits));
         }
-        if features.floating { emitter.output.push_str(crate::arithmetic::float::helpers()); }
+        if strict_float_boundaries && unit_has_float_boundary { emitter.output.push_str(crate::arithmetic::float::env_helper()); }
+        if features.floating { emitter.output.push_str(&crate::arithmetic::float::helpers(float_mode)); }
         if features.conversions || features.decimal { emitter.output.push_str(crate::arithmetic::convert::helpers()); if features.floating { emitter.output.push_str(crate::arithmetic::convert::float_helpers()); } }
         if features.assertions { emitter.line("#if !(defined(__wasm__) && !defined(__wasi__))\n#include <stdio.h>\n#include <stdlib.h>\n#endif"); }
         if features.bounds && runtime_checks { emitter.line("#if defined(__wasm__) && !defined(__wasi__)\nstatic inline void zeo_bounds_failure(void) { __builtin_trap(); }\n#else\nstatic inline void zeo_bounds_failure(void) { fputs(\"Zeo panic: array index out of bounds\\n\", stderr); fflush(stderr); _Exit(101); }\n#endif"); }
@@ -470,7 +508,12 @@ pub fn emit(
             function_features.observe(function.result);
             for (_, ty) in &function.parameters { function_features.observe(*ty); }
             function_features.expand(&program.types);
-            if function_features.floating { emitter.line("zeo_float_environment();"); }
+            if strict_float_boundaries
+                && (function.boundary == Some(crate::syntax::Boundary::Export)
+                    || callback_targets.contains(&id))
+            {
+                emitter.line("zeo_float_environment();");
+            }
             if function.task.is_some() { emitter.task_constructor(function); } else { emitter.statements(&function.body); }
             emitter.line("}");
             if let Some(frame) = frames.get(&id) { emitter.output.push_str(&frame.code); }
@@ -483,14 +526,19 @@ pub fn emit(
             } else {
                 ("void", "")
             };
+            let float_init = if strict_float_boundaries {
+                "zeo_float_environment(); "
+            } else {
+                ""
+            };
             if project.test_entry.is_some() {
                 emitter.line(&format!(
-                    "int main({sig}) {{ {capture}{} result = {}(); if (result.tag != 0) {{ fprintf(stderr, \"Zeo test error code: %d\\n\", (int)result.payload.v1.f0); return 101; }} return 0; }}",
+                    "int main({sig}) {{ {capture}{float_init}{} result = {}(); if (result.tag != 0) {{ fprintf(stderr, \"Zeo test error code: %d\\n\", (int)result.payload.v1.f0); return 101; }} return 0; }}",
                     c_type(program.functions[main].result), program.functions[main].symbol
                 ));
             } else {
                 emitter.line(&format!(
-                    "int main({sig}) {{ {capture}return (int){}(); }}",
+                    "int main({sig}) {{ {capture}{float_init}return (int){}(); }}",
                     program.functions[main].symbol
                 ));
             }
@@ -513,7 +561,12 @@ pub fn emit(
         Ok(Unit { threads: unit_threads, identity, specialization, code: emitter.output, cached_digest: None, floating: features.floating, net: features.net, dl: features.dl })
     }).collect::<Result<Vec<_>, crate::diagnostics::Failure>>()?;
     if !program.test_cases.is_empty() {
-        units.push(emit_test_harness_unit(program, &global_input, cache)?);
+        units.push(emit_test_harness_unit(
+            program,
+            &global_input,
+            strict_float_boundaries,
+            cache,
+        )?);
     }
     Ok(units)
 }
@@ -521,6 +574,7 @@ pub fn emit(
 fn emit_test_harness_unit(
     program: &Program,
     global_input: &str,
+    strict_float_boundaries: bool,
     cache: Option<&crate::cache::Cache>,
 ) -> Result<Unit, String> {
     use std::fmt::Write as _;
@@ -533,7 +587,7 @@ fn emit_test_harness_unit(
         .map(|&id| (&program.functions[id].symbol, program.functions[id].result))
         .collect();
     let input = crate::fingerprint::bytes(
-        &serde_json::to_vec(&(global_input, &case_refs))
+        &serde_json::to_vec(&(global_input, &case_refs, strict_float_boundaries))
             .expect("test harness codegen input serializes"),
     );
     if let Some(saved) = cache.and_then(|cache| cache.cached_codegen(&identity))
@@ -561,6 +615,9 @@ fn emit_test_harness_unit(
         "#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#define ZEO_EXPORT\n",
     );
     code.push_str(&type_defs);
+    if strict_float_boundaries {
+        code.push_str(crate::arithmetic::float::env_helper());
+    }
     code.push_str("int zeo_process_argc = 0;\nchar **zeo_process_argv = 0;\n");
     for &id in &program.test_cases {
         let decl = signature(&program.functions[id], types::Linkage::Separate);
@@ -571,7 +628,13 @@ fn emit_test_harness_unit(
         code.push_str(";\n");
     }
     code.push_str(
-        "int main(int argc, char **argv) {\n    zeo_process_argc = argc;\n    zeo_process_argv = argv;\n    const char *raw = getenv(\"ZEO_TEST_INDEX\");\n    if (!raw || !*raw) {\n        fprintf(stderr, \"missing ZEO_TEST_INDEX\\n\");\n        return 101;\n    }\n    char *end = NULL;\n    unsigned long index = strtoul(raw, &end, 10);\n    if (!end || *end != '\\0') {\n        fprintf(stderr, \"invalid ZEO_TEST_INDEX: %s\\n\", raw);\n        return 101;\n    }\n    switch (index) {\n",
+        "int main(int argc, char **argv) {\n    zeo_process_argc = argc;\n    zeo_process_argv = argv;\n",
+    );
+    if strict_float_boundaries {
+        code.push_str("    zeo_float_environment();\n");
+    }
+    code.push_str(
+        "    const char *raw = getenv(\"ZEO_TEST_INDEX\");\n    if (!raw || !*raw) {\n        fprintf(stderr, \"missing ZEO_TEST_INDEX\\n\");\n        return 101;\n    }\n    char *end = NULL;\n    unsigned long index = strtoul(raw, &end, 10);\n    if (!end || *end != '\\0') {\n        fprintf(stderr, \"invalid ZEO_TEST_INDEX: %s\\n\", raw);\n        return 101;\n    }\n    switch (index) {\n",
     );
     for (index, &id) in program.test_cases.iter().enumerate() {
         let function = &program.functions[id];
@@ -629,7 +692,7 @@ pub(crate) fn emit_type_definitions(
     }
     features.expand(&program.types);
     features.frames.extend(frames.iter().copied());
-    let task_frames = tasks::frames(program, true);
+    let task_frames = tasks::frames(program, true, crate::config::FloatMode::Strict, false);
     tasks::expand_frames(&mut features, program, &task_frames);
     let mut emitter = Emitter {
         program,
@@ -637,6 +700,8 @@ pub(crate) fn emit_type_definitions(
         next: 0,
         mapping: String::new(),
         runtime_checks: true,
+        float_mode: crate::config::FloatMode::Strict,
+        strict_float_boundaries: false,
         task_state: None,
         threaded_dispatch: Vec::new(),
         inner_loop_depth: 0,
@@ -771,9 +836,11 @@ fn collect_expression(
             }
         }
         E::FunctionPointer(id) => {
+            features.callback_targets.insert(*id);
             calls.insert(*id);
         }
         E::CallbackCall { callee, arguments } => {
+            features.callback_call = true;
             collect_expression(callee, calls, features);
             for argument in arguments {
                 collect_expression(argument, calls, features);

@@ -64,6 +64,7 @@ fn compile_c_sources(
     target_flag: &str,
     optimization: &str,
     debug_info: bool,
+    float_mode: config::FloatMode,
     directory: &Path,
     sources: &Sources<'_>,
     binding_dir: Option<&Path>,
@@ -82,11 +83,16 @@ fn compile_c_sources(
         let object = directory.join(format!("unit-{index}.o"));
         std::fs::write(&source, code).map_err(|error| error.to_string())?;
         let mut command = Command::new(sdk_path);
+        command.arg(target_flag).arg("-std=c17");
+        if float_mode.is_fast() {
+            command
+                .arg("-ffast-math")
+                .arg("-fno-finite-math-only")
+                .arg("-ffp-contract=fast");
+        } else {
+            command.arg("-fno-fast-math").arg("-ffp-contract=off");
+        }
         command
-            .arg(target_flag)
-            .arg("-std=c17")
-            .arg("-fno-fast-math")
-            .arg("-ffp-contract=off")
             .arg(optimization)
             .arg("-c")
             .arg(&source)
@@ -223,6 +229,7 @@ pub(crate) fn build(
         "--target=wasm32-wasip3",
         optimization,
         profile.debug_info,
+        profile.float_mode,
         &directory,
         sources,
         binding_dir.as_deref(),
@@ -383,6 +390,7 @@ pub(crate) fn build_freestanding(
         target_flag,
         optimization,
         profile.debug_info,
+        profile.float_mode,
         &directory,
         sources,
         None,

@@ -23,6 +23,9 @@ static unsigned __stdcall zeo_worker_entry(void *context) {
 static void *zeo_worker_entry(void *context) {
 #endif
     zeo_worker *worker = (zeo_worker *)context;
+#ifdef ZEO_HAS_FLOAT_ENV
+    zeo_float_environment();
+#endif
     while (!worker->poll(worker->frame)) { }
     zeo_atomic_store(&worker->done, 1);
 #if defined(_WIN32)

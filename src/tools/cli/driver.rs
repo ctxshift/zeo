@@ -176,6 +176,7 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
     let mut link_inputs = Vec::new();
     let mut profile_name = String::from("debug");
     let mut runtime_checks = None;
+    let mut float_mode_override = None;
     let mut linker_override = None;
     let mut lto_override = None;
     let mut incremental_link_override = None;
@@ -249,6 +250,11 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
                 Some("off") => false,
                 _ => return Err("--runtime-checks expects on or off".into()),
             });
+        } else if args[index] == "--float-mode" && index + 1 < args.len() {
+            index += 1;
+            float_mode_override = Some(config::FloatMode::parse(
+                args[index].to_str().ok_or("float-mode must be UTF-8")?,
+            )?);
         } else if args[index] == "--linker" && index + 1 < args.len() {
             index += 1;
             linker_override = Some(config::LinkerPreference::parse(
@@ -332,6 +338,9 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
     };
     if let Some(checks) = runtime_checks {
         profile.runtime_checks = checks;
+    }
+    if let Some(mode) = float_mode_override {
+        profile.float_mode = mode;
     }
     if let Some(linker) = linker_override {
         profile.linker = linker;
@@ -641,6 +650,7 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
         &program,
         project,
         profile.runtime_checks,
+        profile.float_mode,
         args[0] == "build",
         (args[0] == "build").then_some(cache.as_ref()).flatten(),
     )?;
@@ -669,12 +679,19 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
         return build_without_cache(&generated, output, &profile, project, &link_inputs);
     }
     let regenerate = |identity: &str| {
-        c::emit(&program, project, profile.runtime_checks, true, None)
-            .map_err(|error| format!("{error:?}"))?
-            .into_iter()
-            .find(|unit| unit.identity == identity)
-            .map(|unit| unit.code)
-            .ok_or_else(|| format!("missing checked C unit {identity}"))
+        c::emit(
+            &program,
+            project,
+            profile.runtime_checks,
+            profile.float_mode,
+            true,
+            None,
+        )
+        .map_err(|error| format!("{error:?}"))?
+        .into_iter()
+        .find(|unit| unit.identity == identity)
+        .map(|unit| unit.code)
+        .ok_or_else(|| format!("missing checked C unit {identity}"))
     };
     let cache = cache.unwrap();
     if project.kind == config::ArtifactKind::Component {

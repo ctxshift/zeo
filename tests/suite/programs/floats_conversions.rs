@@ -216,7 +216,7 @@ fn rejects_invalid_floating_literals_and_implicit_conversions() {
 #[test]
 fn establishes_float_state_at_function_entry_for_runtime_inputs() {
     let workspace = Workspace::new("zeo-programs");
-    let source = workspace.source("pub fn single(a: f32, b: f32) -> f32 { return a + b; } pub fn double(a: f64, b: f64) -> f64 { return a + b; } fn main() -> i32 { return 0; }");
+    let source = workspace.source("fn inner_add_f32(a: f32, b: f32) -> f32 { return a + b; } fn inner_add_f64(a: f64, b: f64) -> f64 { return a + b; } export C fn add_single(a: f32, b: f32) -> f32 { return inner_add_f32(a, b); } export C fn add_double(a: f64, b: f64) -> f64 { return inner_add_f64(a, b); } fn main() -> i32 { return 0; }");
     let generated = workspace.0.join("generated.c");
     let output = common::zeo_bin()
         .arg("emit-c")
@@ -229,7 +229,11 @@ fn establishes_float_state_at_function_entry_for_runtime_inputs() {
     let code = std::fs::read_to_string(&generated).unwrap();
     let function = |ty: &str| {
         code.lines()
-            .find_map(|line| line.strip_prefix(ty).filter(|rest| rest.contains('(')))
+            .find_map(|line| {
+                line.strip_prefix("ZEO_EXPORT ")
+                    .and_then(|rest| rest.strip_prefix(ty))
+                    .filter(|rest| rest.contains('('))
+            })
             .unwrap()
             .split('(')
             .next()
@@ -295,14 +299,10 @@ fn establishes_float_state_at_function_entry_for_runtime_inputs() {
             );
         }
     }
-    // State setup belongs at the emitted function entry, not each arithmetic helper.
-    assert!(
-        !code
-            .split_once("#line ")
-            .unwrap()
-            .0
-            .contains("zeo_float_environment();")
-    );
+    // State setup belongs at boundary entries (export C fn / main), not internal helpers.
+    let (runtime_preamble, bodies) = code.split_once("#line ").unwrap();
+    assert!(!runtime_preamble.contains("zeo_float_environment();"));
+    assert_eq!(bodies.matches("zeo_float_environment();").count(), 3);
 }
 
 #[test]
@@ -668,4 +668,323 @@ fn main() -> i32 {
         String::from_utf8_lossy(&build.stderr)
     );
     assert_eq!(workspace.run_exe().code(), Some(0));
+}
+
+#[test]
+fn internal_float_functions_and_async_polls_skip_float_environment_reset() {
+    let workspace = Workspace::new("zeo-programs");
+    let source = workspace.source(
+        r"
+        fn helper_f32(a: f32, b: f32) -> f32 { return a * b + 1.0; }
+        fn helper_f64(a: f64, b: f64) -> f64 { return (a - b) / 2.0; }
+        async fn compute_async(a: f32, b: f32) -> f32 {
+            await intrinsic.task.suspend();
+            return helper_f32(a, b);
+        }
+        fn main() -> i32 {
+            var slot = intrinsic.task.storage(compute_async);
+            var running = intrinsic.task.start(&mut slot, compute_async(2.0, 3.0));
+            const out = intrinsic.task.run(move running);
+            if out == 7.0 && helper_f64(10.0, 2.0) == 4.0 { return 42; }
+            return 1;
+        }
+        ",
+    );
+    let generated = workspace.0.join("generated.c");
+    let output = common::zeo_bin()
+        .args(["emit-c"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&generated)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let code = std::fs::read_to_string(&generated).unwrap();
+    let (_, bodies) = code.split_once("#line ").unwrap();
+    assert_eq!(
+        bodies.matches("zeo_float_environment();").count(),
+        1,
+        "expected only main() boundary reset in emitted bodies:\n{bodies}"
+    );
+    assert!(bodies.contains("int main(void) { zeo_float_environment();"));
+
+    let built = workspace.build_program(&source);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    assert_eq!(workspace.run_exe().code(), Some(42));
+}
+
+#[test]
+fn restores_strict_float_environment_after_extern_c_and_threads() {
+    let workspace = Workspace::new("zeo-programs");
+    let manifest = workspace.write_file(
+        "package.toml",
+        "manifest-version = 1\nnative-sources = [\"src/native/poison.c\"]\n[package]\nname = 'float-boundaries'\nversion = '0.1.0'\nsource-root = 'src'\n[c]\ninclude-dirs = [\"src/native\"]\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n",
+    );
+    workspace.write_file(
+        "src/native/poison.h",
+        "float c_poison_and_call(float (*cb)(float), float x);\nint c_poison_and_return(int x);\nvoid c_poison_void(void);\n",
+    );
+    workspace.write_file(
+        "src/native/poison.c",
+        r#"
+#include "poison.h"
+#include <fenv.h>
+#if defined(__x86_64__) || defined(_M_X64)
+#include <xmmintrin.h>
+#endif
+static void poison_fp(void) {
+    fesetround(FE_UPWARD);
+#if defined(__x86_64__) || defined(_M_X64)
+    _mm_setcsr(_mm_getcsr() | 0x8040);
+#endif
+}
+float c_poison_and_call(float (*cb)(float), float x) {
+    poison_fp();
+    float out = cb(x);
+    poison_fp();
+    return out;
+}
+int c_poison_and_return(int x) {
+    poison_fp();
+    return x;
+}
+void c_poison_void(void) {
+    poison_fp();
+}
+"#,
+    );
+    workspace.write_file(
+        "src/math/math.zeo",
+        r"
+        pub fn strict_check() -> bool {
+            const n: f32 = 16777216.0;
+            const tiny: f32 = 1.401298464324817e-45;
+            return n + 1.0 == n && tiny * 1.5 == tiny + tiny;
+        }
+        pub fn add_one(x: f32) -> f32 { return x + 1.0; }
+        ",
+    );
+    workspace.write_file(
+        "src/app/main.zeo",
+        r"
+        use math;
+        extern C fn c_poison_and_call(cb: Callback<f32, f32>, x: f32) -> f32;
+        extern C fn c_poison_and_return(x: i32) -> i32;
+        extern C fn c_poison_void() -> void;
+        export C fn cb_add(x: f32) -> f32 { return math.add_one(x); }
+        fn tail_poison(x: i32) -> i32 {
+            unsafe { tail return c_poison_and_return(x); }
+        }
+        async fn cpu_worker(ok_ptr: SendRawPtr) -> i32 {
+            if !math.strict_check() { return 1; }
+            return 42;
+        }
+        export C fn thread_worker(arg: RawPointer) -> i32 {
+            if !math.strict_check() { return 1; }
+            return 42;
+        }
+        fn main() -> i32 {
+            unsafe {
+                c_poison_void();
+                if !math.strict_check() { return 1; }
+                const r = c_poison_and_call(intrinsic.ffi.callback(cb_add), 16777216.0);
+                if r != 16777216.0 || !math.strict_check() { return 2; }
+                if tail_poison(7) != 7 || !math.strict_check() { return 3; }
+
+                const send_null = intrinsic.thread.send_raw(intrinsic.mem.raw_from_addr(0));
+                var executor = intrinsic.cpu.storage(cpu_worker);
+                match intrinsic.cpu.start(&mut executor, cpu_worker(send_null)) {
+                    Result.Ok(w) => {
+                        const cpu_res = intrinsic.cpu.run(move w);
+                        intrinsic.cpu.shutdown(&mut executor);
+                        if cpu_res != 42 { return 4; }
+                    }
+                    Result.Err(f) => {
+                        intrinsic.task.discard(move f);
+                        intrinsic.cpu.shutdown(&mut executor);
+                        return 5;
+                    }
+                }
+
+                const t = intrinsic.sync.spawn_thread(intrinsic.ffi.callback(thread_worker), send_null);
+                if intrinsic.sync.join_thread(move t) != 42 { return 6; }
+            }
+            return 42;
+        }
+        ",
+    );
+    for profile in ["debug", "iteration", "shipping"] {
+        let exe = workspace.executable();
+        let build = common::zeo_bin()
+            .arg("build")
+            .arg(&manifest)
+            .arg("-o")
+            .arg(&exe)
+            .args(["--profile", profile])
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "{profile}: {}{}",
+            String::from_utf8_lossy(&build.stdout),
+            String::from_utf8_lossy(&build.stderr)
+        );
+        assert_eq!(
+            Command::new(&exe).status().unwrap().code(),
+            Some(42),
+            "{profile}"
+        );
+    }
+}
+
+#[test]
+fn supports_fast_float_mode_in_cli_manifest_and_cache() {
+    let workspace = Workspace::new("zeo-programs");
+    let source = workspace.source(
+        r"
+        use intrinsic;
+        fn dot_step(acc: f32, x: f32, y: f32) -> f32 {
+            return acc + x * y;
+        }
+        fn main() -> i32 {
+            const nan = intrinsic.num.from_bits(f32, 0x7fc00000);
+            const inf = intrinsic.num.from_bits(f32, 0x7f800000);
+            const neg_zero = intrinsic.num.from_bits(f32, 0x80000000);
+            var acc: f32 = 1.0;
+            acc = dot_step(acc, 2.0, 3.0);
+            acc += 4.0;
+            const neg = -acc;
+            if neg != -11.0 { return 1; }
+            if !intrinsic.num.is_nan(nan) || !intrinsic.num.is_inf(inf) || !intrinsic.num.signbit(neg_zero) {
+                return 2;
+            }
+            if intrinsic.num.to_bits(intrinsic.num.from_bits(f32, 0x3f800000)) != 0x3f800000 {
+                return 3;
+            }
+            if intrinsic.num.fma(2.0, 3.0, 4.0) != 10.0 {
+                return 4;
+            }
+            return 42;
+        }
+        ",
+    );
+    let fast_c = workspace.0.join("fast.c");
+    let emit = common::zeo_bin()
+        .args(["emit-c"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&fast_c)
+        .args(["--profile", "iteration", "--float-mode", "fast"])
+        .output()
+        .unwrap();
+    assert!(
+        emit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&emit.stderr)
+    );
+    let fast_code = std::fs::read_to_string(&fast_c).unwrap();
+    assert!(fast_code.contains("#define ZEO_FLOAT_FAST 1"));
+    assert!(!fast_code.contains("zeo_float_environment("));
+    assert!(!fast_code.contains("zeo_f32_binary("));
+
+    let cache = workspace.join("cache");
+    let exe = workspace.executable();
+    let strict_build = common::zeo_bin()
+        .arg("build")
+        .arg(&source)
+        .arg("-o")
+        .arg(&exe)
+        .args(["--cache-dir"])
+        .arg(&cache)
+        .args([
+            "--profile",
+            "iteration",
+            "--float-mode",
+            "strict",
+            "--explain",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        strict_build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&strict_build.stderr)
+    );
+    assert!(String::from_utf8_lossy(&strict_build.stderr).contains("float-mode=strict"));
+    assert_eq!(workspace.run_exe().code(), Some(42));
+
+    let fast_build = common::zeo_bin()
+        .arg("build")
+        .arg(&source)
+        .arg("-o")
+        .arg(&exe)
+        .args(["--cache-dir"])
+        .arg(&cache)
+        .args([
+            "--profile",
+            "iteration",
+            "--float-mode",
+            "fast",
+            "--explain",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        fast_build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fast_build.stderr)
+    );
+    let fast_explain = String::from_utf8_lossy(&fast_build.stderr);
+    assert!(fast_explain.contains("float-mode=fast"), "{fast_explain}");
+    assert!(
+        fast_explain.contains("object /input.zeo: compiled;"),
+        "{fast_explain}"
+    );
+    assert_eq!(workspace.run_exe().code(), Some(42));
+
+    let manifest = workspace.write_file(
+        "package.toml",
+        "manifest-version = 1\n[package]\nname = 'fast-fp-pkg'\nversion = '0.1.0'\nsource-root = 'src'\n[profiles.iteration]\nfloat-mode = 'fast'\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n",
+    );
+    workspace.write_file(
+        "src/app/main.zeo",
+        "fn sum(a: f64, b: f64) -> f64 { return a + b * 2.0; } fn main() -> i32 { if sum(1.0, 20.5) == 42.0 { return 42; } return 1; }",
+    );
+    let pkg_build = common::zeo_bin()
+        .arg("build")
+        .arg(&manifest)
+        .arg("-o")
+        .arg(&exe)
+        .args(["--explain"])
+        .output()
+        .unwrap();
+    assert!(
+        pkg_build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pkg_build.stderr)
+    );
+    assert!(String::from_utf8_lossy(&pkg_build.stderr).contains("float-mode=fast"));
+    assert_eq!(workspace.run_exe().code(), Some(42));
+
+    let invalid = common::zeo_bin()
+        .args(["build"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&exe)
+        .args(["--float-mode", "relaxed"])
+        .output()
+        .unwrap();
+    assert!(!invalid.status.success());
+    assert!(
+        String::from_utf8_lossy(&invalid.stderr).contains("unsupported float-mode"),
+        "{invalid:?}"
+    );
 }

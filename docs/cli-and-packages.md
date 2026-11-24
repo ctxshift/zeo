@@ -220,11 +220,13 @@ lto = "off"
 | `shipping` | `/O2` or `-O3` | Off | `/GL` + `/LTCG`, or `-flto` |
 
 Profile sections are optional and default to this table. Each supports
-`debug-info`, `linker` (`"auto"`, `"system"`, `"lld"`, or `"mold"`), and (for
-`debug` / `iteration`) `incremental-link`. `iteration` also supports
-`lto = "thin"`, and `shipping` supports `lto = "off"`, `"thin"`, or `"auto"`.
-CLI builds accept `--linker`, `--lto`, and `--incremental-link`, and changing
-only `linker` or `incremental-link` reuses previously compiled objects.
+`debug-info`, `float-mode` (`"strict"` or `"fast"`), `linker` (`"auto"`,
+`"system"`, `"lld"`, or `"mold"`), and (for `debug` / `iteration`)
+`incremental-link`. `iteration` also supports `lto = "thin"`, and `shipping`
+supports `lto = "off"`, `"thin"`, or `"auto"`.
+CLI builds accept `--float-mode`, `--linker`, `--lto`, and `--incremental-link`;
+changing only `linker` or `incremental-link` reuses previously compiled objects,
+while changing `float-mode` invalidates affected native artifacts cleanly.
 The optimization spellings are `none`, `speed`, and `maximum`, respectively;
 cross-unit-inlining is `explicit` for debug/iteration and `allowed` for shipping.
 Unsupported keys, profile names, conflicting profile boundaries, and unknown

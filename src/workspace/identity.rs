@@ -10,10 +10,10 @@ use std::ffi::OsStr;
 
 const CHECKED_SEMANTIC_SCHEMA: &str = "zeo-checked-semantic-v1";
 const SOURCE_REQUEST_SCHEMA: &str = "zeo-source-request-v2";
-const NATIVE_OBJECT_BASE_SCHEMA: &str = "zeo-native-object-base-v2";
+const NATIVE_OBJECT_BASE_SCHEMA: &str = "zeo-native-object-base-v3";
 const NATIVE_OBJECT_SCHEMA: &str = "zeo-native-object-v4";
-// v8 includes linker preference and incremental-link in NativeLinkIdentity.
-const NATIVE_LINK_SCHEMA: &str = "zeo-native-link-v8";
+// v9 includes float_mode in NativeLinkIdentity alongside linker and incremental_link.
+const NATIVE_LINK_SCHEMA: &str = "zeo-native-link-v9";
 const PACKAGE_INTEGRITY_SCHEMA: &str = "zeo-package-integrity-v1";
 const PACKAGE_LOGICAL_SCHEMA: &str = "zeo-package-logical-v1";
 const GENERATED_SYMBOL_SCHEMA: &str = "zeo-generated-symbol-v1";
@@ -481,6 +481,19 @@ mod tests {
             )
             .key(Some("closure"))
         );
+        let mut fast_float_profile = profile.clone();
+        fast_float_profile.float_mode = crate::config::FloatMode::Fast;
+        assert_ne!(
+            key,
+            NativeObjectIdentity::new(
+                Some("toolchain"),
+                "generated C",
+                &fast_float_profile,
+                ArtifactKind::Executable,
+                "debug-root",
+            )
+            .key(Some("closure"))
+        );
         assert_ne!(
             key,
             NativeObjectIdentity::new(
@@ -561,6 +574,18 @@ mod tests {
                 Some("linker"),
                 &first,
                 &changed_profile,
+                ArtifactKind::StaticLibrary,
+                "debug-root",
+            )
+        );
+        let mut fast_float_profile = profile.clone();
+        fast_float_profile.float_mode = crate::config::FloatMode::Fast;
+        assert_ne!(
+            key,
+            make(
+                Some("linker"),
+                &first,
+                &fast_float_profile,
                 ArtifactKind::StaticLibrary,
                 "debug-root",
             )

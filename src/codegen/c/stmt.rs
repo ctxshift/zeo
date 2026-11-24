@@ -148,17 +148,23 @@ impl Emitter<'_> {
                     let Some(value) = value else {
                         unreachable!("tail return requires a call expression");
                     };
-                    let call = match &value.kind {
+                    let (call, needs_float_restore) = match &value.kind {
                         E::Call(id, arguments) => {
+                            let restore = self.strict_float_boundaries
+                                && self.program.functions[*id].boundary
+                                    == Some(crate::syntax::Boundary::Import);
                             let mut values = Vec::new();
                             for argument in arguments {
                                 let arg = self.expression(argument);
                                 values.push(self.temporary(argument.ty, &arg));
                             }
-                            format!(
-                                "{}({})",
-                                self.program.functions[*id].symbol,
-                                values.join(", ")
+                            (
+                                format!(
+                                    "{}({})",
+                                    self.program.functions[*id].symbol,
+                                    values.join(", ")
+                                ),
+                                restore,
                             )
                         }
                         E::CallbackCall { callee, arguments } => {
@@ -169,11 +175,24 @@ impl Emitter<'_> {
                                 let arg = self.expression(argument);
                                 values.push(self.temporary(argument.ty, &arg));
                             }
-                            format!("{callee_temp}({})", values.join(", "))
+                            (
+                                format!("{callee_temp}({})", values.join(", ")),
+                                self.strict_float_boundaries,
+                            )
                         }
                         _ => unreachable!("tail return requires a direct or callback call"),
                     };
-                    if value.ty == Type::Void {
+                    if needs_float_restore {
+                        if value.ty == Type::Void {
+                            self.line(&format!("{call};"));
+                            self.line("zeo_float_environment();");
+                            self.line("return;");
+                        } else {
+                            let result = self.temporary(value.ty, &call);
+                            self.line("zeo_float_environment();");
+                            self.line(&format!("return {result};"));
+                        }
+                    } else if value.ty == Type::Void {
                         self.line("#if defined(__has_attribute)");
                         self.line("#if __has_attribute(musttail)");
                         self.line(&format!("__attribute__((musttail)) return {call};"));

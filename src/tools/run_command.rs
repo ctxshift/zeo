@@ -200,6 +200,7 @@ fn run_mode(args: &[OsString], serve: bool) -> Result<(), diagnostics::Failure> 
     let mut target = None;
     let mut profile = "iteration".to_owned();
     let mut runtime_checks = None;
+    let mut float_mode = None;
     let mut package_cache = None;
     let mut cache_directory = None;
     let mut locked = false;
@@ -254,6 +255,10 @@ fn run_mode(args: &[OsString], serve: bool) -> Result<(), diagnostics::Failure> 
                 Some("off") => "off",
                 _ => return Err("--runtime-checks expects on or off".into()),
             });
+        } else if args[index] == "--float-mode" && index + 1 < args.len() {
+            index += 1;
+            let raw = args[index].to_str().ok_or("float-mode must be UTF-8")?;
+            float_mode = Some(config::FloatMode::parse(raw)?.as_str());
         } else if args[index] == "--package-cache" && index + 1 < args.len() {
             index += 1;
             package_cache = Some(PathBuf::from(&args[index]));
@@ -305,6 +310,7 @@ fn run_mode(args: &[OsString], serve: bool) -> Result<(), diagnostics::Failure> 
             || package_cache.is_some()
             || cache_directory.is_some()
             || runtime_checks.is_some()
+            || float_mode.is_some()
             || profile != "iteration"
         {
             return Err(
@@ -407,6 +413,9 @@ fn run_mode(args: &[OsString], serve: bool) -> Result<(), diagnostics::Failure> 
     build.arg("--profile").arg(&profile);
     if let Some(checks) = runtime_checks {
         build.arg("--runtime-checks").arg(checks);
+    }
+    if let Some(mode) = float_mode {
+        build.arg("--float-mode").arg(mode);
     }
     if locked {
         build.arg("--locked");

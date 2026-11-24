@@ -76,17 +76,22 @@ classify values. Ordinary multiplication/addition does not implicitly fuse.
 
 The current float backend validates hosted x86-64 and `wasm32-wasip3` with IEEE binary32/binary64, hardware subnormals, and no excess evaluation precision. Other targets fail explicitly; software floating point and embedded ports remain future work.
 
-Functions that use floats establish nearest/even and disable flush-to-zero at
-entry, rather than around each arithmetic operation. They replace the incoming
-floating environment; foreign-call preservation/entry wrappers remain future
-boundary work. There are no forced `volatile` arithmetic temporaries. Remaining
-function-entry/helper costs have not been benchmarked.
+Strict floating-point execution (`float-mode = "strict"`, the default) establishes
+nearest/even rounding and disables flush-to-zero/denormals-are-zero once at
+program entry, thread startup, exported C entries, callback entries, and on return
+from foreign calls and callbacks—rather than inside every internal Zeo function.
+There are no forced `volatile` arithmetic temporaries.
 
-`build` uses MSVC `/fp:strict`, or GCC-compatible
+Default strict `build` uses MSVC `/fp:strict`, or GCC-compatible
 `-ffp-contract=off -frounding-math -fexcess-precision=standard` and links `-lm`.
-Use these options when compiling float-containing `emit-c` output independently.
-Fast-math, finite-math-only, and detected MSVC contraction modes are rejected.
-Disabling integer runtime checks does not change these floating-point rules.
+Use these options when compiling strict `emit-c` output independently.
+Fast-math, finite-math-only, and detected MSVC contraction modes are rejected
+unless `float-mode = "fast"` (`--float-mode fast`) is selected in a profile or
+on the CLI. Fast mode enables native C floating-point operators, contraction,
+and auto-vectorization (`/fp:fast` on MSVC; `-ffast-math -fno-finite-math-only
+-ffp-contract=fast` on GCC/Clang) while preserving explicit IEEE layout checks
+and bit-level intrinsics. Disabling integer runtime checks does not change
+these floating-point rules.
 
 ### Explicit numeric conversions
 
