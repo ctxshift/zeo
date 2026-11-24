@@ -1,6 +1,6 @@
 ---
 name: implement-zeo
-description: Default workflow for substantive Zeo compiler, language, runtime, stdlib, or tooling issues: single-writer Sol High implementer and independent adversarial Astra High reviewer, reusing both sessions across repair rounds.
+description: Default workflow for substantive Zeo compiler, language, runtime, stdlib, or tooling issues: single-writer Sol High implementer reused across repair rounds and independent adversarial Astra High reviewer with fresh scoped rechecks.
 ---
 
 # Implement Zeo
@@ -146,26 +146,28 @@ do **not** pass Sol's summary, reasoning, or test claims. Provide only:
     profile-specific behavior touched by the diff.
   - **Skip re-running the full baseline `mise run test` suite** inside Astra
     (Sol and the coordinator run it); spend review budget on targeted probes and
-    edge cases.
+    edge cases. If a transient Windows file lock blocks Cargo inside a review
+    worktree, verify directly against the built `zeo`/`zeo-lsp` binaries over
+    CLI/stdio rather than blocking.
   - Every behavioral/Spec finding must be proven by a reproducible failing test,
     repro files under `target/`, exact command, observed output, and expected
     contract output. Keep Standards findings strictly to violated documented
     contracts/standards; drop unverified guesses, style preferences, or
     hypothetical risks requiring future changes.
 
-**Keep Astra's child thread alive** until final acceptance; if review passes on
-round 1 (`PASS`), skip the repair loop.
+If review passes on round 1 (`PASS`), skip the repair loop.
 
-## Repair loop (reusing existing sessions)
+## Repair loop (warm Sol repairs + fresh scoped Astra rechecks)
 
 Triage Astra's findings before mutation. Documented-standard and spec defects are
 must-fix. Accept judgment calls when they simplify the change or strengthen
 evidence without changing requested behavior. Ask the user before accepting a
 finding that changes Zeo's requested semantics or materially expands scope.
 
-Reuse **both** existing sessions across every repair round so prompt caches,
-codebase familiarity, Cargo `target/` artifacts, and Astra's repro harnesses stay
-warm:
+Keep Sol's session and worktree warm across repair rounds so prompt caches,
+codebase familiarity, and Cargo `target/` artifacts stay hot, while spawning a
+fresh, diff-scoped Astra delegate for each recheck (matching T3 orchestration
+rules and preserving review independence):
 
 1. **Send accepted findings to Sol's existing thread** via `t3_thread_send`
    (`mode: "auto"`, `freshContext: false`). Include each finding's title,
@@ -174,20 +176,24 @@ warm:
    - add red regression test(s) for each behavioral defect;
    - fix only accepted findings in its existing worktree while keeping
      `.bees/issues.jsonl` untouched;
-   - run affected narrow checks, then `mise run fmt`, `mise run precommit`, and
-     relevant qualification suites (`mise run test -- ...` or full `mise run test`);
+   - on intermediate repair rounds, run affected narrow and regression tests
+     (`mise run test -- ...`), `mise run fmt`, and `mise run precommit`,
+     skipping a redundant full `mise run test` run (reserving the full suite for
+     round 1 and final coordinator qualification on `main`, unless the repair
+     alters shared core compiler infrastructure);
    - commit the repair cleanly and report the new commit SHA and observed check
      counts.
 2. **Advance the coordinator branch** with Sol's repair commit.
-3. **Return the same Astra thread to read-only review** via `t3_thread_send`
-   (`mode: "auto"`, `freshContext: false`). Provide only the updated commit SHA
-   and ask Astra to:
-   - sync its read-only worktree to that commit (`git fetch` / `git reset --hard <new-sha>`
-     without changing tracked files or deleting retained repros outside `target/`);
-   - rebuild `zeo` once, re-run its retained repros under `target/` to verify
-     every prior finding is resolved, probe for regressions around the fixes,
-     and re-evaluate Standards and Spec.
-   Continue withholding Sol's summary, reasoning, and claimed check outputs.
+3. **Spawn a fresh read-only Astra High delegate** via `delegate_task`
+   (`isolation: "worktree"`, `mode: "async"`). Pass the baseline SHA, previous
+   candidate SHA, and repaired candidate SHA (`git diff <prev>..<new>` in the
+   context of the issue diff), the prior findings with exact repro specs and
+   commands (plus any reusable paths under `target/`), and instructions to build
+   `zeo` once, re-run the prior repros, probe adjacent bypasses or regressions,
+   and re-evaluate Standards and Spec (skipping full `mise run test`, and using
+   built `zeo`/`zeo-lsp` binaries over CLI/stdio if a Windows Cargo file lock
+   blocks a harness). Continue withholding Sol's summary, reasoning, and claimed
+   check outputs.
 4. Repeat until Astra explicitly passes both Standards and Spec.
 
 If Sol reports a concrete blocker with evidence or two repair rounds leave an
