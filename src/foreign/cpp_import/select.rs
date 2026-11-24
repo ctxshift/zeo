@@ -1,5 +1,7 @@
 use super::inspect::ClassProbe;
-use super::{Class, Constant, Declaration, Field, Function, Location, MemberRequest, ValueType};
+use super::{
+    Class, Constant, Declaration, Field, Function, Location, MemberRequest, RecordUse, ValueType,
+};
 use clang::{
     Accessibility, Availability, Entity, EntityKind, EvaluationResult, ExceptionSpecification,
     TemplateArgument, Type, TypeKind,
@@ -229,7 +231,7 @@ pub(super) fn field(entity: Entity<'_>, name: &str) -> Result<Field, String> {
     let ty = entity
         .get_type()
         .ok_or_else(|| format!("C++ field '{name}' has no type"))?;
-    let readonly = ty.is_const_qualified();
+    let readonly = ty.get_canonical_type().is_const_qualified();
     let value_ty = value_type(ty).map_err(|error| format!("C++ field '{name}': {error}"))?;
     if value_ty == ValueType::Void {
         return Err(format!("C++ field '{name}' cannot be void"));
@@ -253,14 +255,9 @@ pub(super) fn constant(entity: Entity<'_>, name: &str) -> Result<Constant, Strin
     ) {
         return Err(format!("C++ constant '{name}' is not public"));
     }
-    let ty = if entity.get_kind() == EntityKind::EnumConstantDecl {
-        entity
-            .get_semantic_parent()
-            .and_then(|parent| parent.get_enum_underlying_type())
-    } else {
-        entity.get_type()
-    }
-    .ok_or_else(|| format!("C++ constant '{name}' has no supported type"))?;
+    let ty = entity
+        .get_type()
+        .ok_or_else(|| format!("C++ constant '{name}' has no supported type"))?;
     let ty = value_type(ty)?;
     if ty == ValueType::Void {
         return Err(format!("C++ constant '{name}' cannot be void"));
@@ -269,7 +266,7 @@ pub(super) fn constant(entity: Entity<'_>, name: &str) -> Result<Constant, Strin
         let (signed, unsigned) = entity
             .get_enum_constant_value()
             .ok_or_else(|| format!("C++ enum constant '{name}' has no value"))?;
-        if matches!(ty, ValueType::Unsigned(_)) {
+        if matches!(ty.enum_integer(), Some(ValueType::Unsigned(_))) {
             EvaluationResult::UnsignedInteger(unsigned)
         } else {
             EvaluationResult::SignedInteger(signed)
@@ -292,6 +289,8 @@ pub(super) fn scalar_constant_value(
     ty: &ValueType,
     name: &str,
 ) -> Result<String, String> {
+    let integer = ty.enum_integer();
+    let ty = integer.as_ref().unwrap_or(ty);
     let value = match (evaluated, ty) {
         (EvaluationResult::SignedInteger(value), ValueType::Bool) => (value != 0).to_string(),
         (EvaluationResult::UnsignedInteger(value), ValueType::Bool) => (value != 0).to_string(),
@@ -355,11 +354,15 @@ pub(super) fn class(
         .find(|member| member.get_kind() == EntityKind::Destructor && usable(*member));
     let mut class = Class {
         name: name.into(),
+        type_key: entity
+            .get_type()
+            .map_or_else(|| name.to_owned(), |ty| record_key(ty.get_canonical_type())),
         constructors: Vec::new(),
         methods: Vec::new(),
         fields: Vec::new(),
         constants: Vec::new(),
         unavailable_methods: BTreeMap::new(),
+        lazy_members: BTreeSet::new(),
         implicit_default_ctor,
         owned: false,
         destructor: destructor.is_some(),
@@ -444,6 +447,8 @@ pub(super) fn class(
                     class
                         .unavailable_methods
                         .insert(request.name.clone(), error);
+                } else {
+                    class.lazy_members.insert(request.name.clone());
                 }
             }
             for (field, _) in &mut class.fields {
@@ -724,22 +729,153 @@ pub(super) fn value_type(value: Type<'_>) -> Result<ValueType, String> {
         TypeKind::Bool => Ok(ValueType::Bool),
         TypeKind::Float => Ok(ValueType::Float(32)),
         TypeKind::Double => Ok(ValueType::Float(64)),
-        TypeKind::SChar | TypeKind::Short | TypeKind::Int | TypeKind::Long | TypeKind::LongLong => {
-            bits.map(ValueType::Signed)
-                .ok_or_else(|| format!("unknown C++ width for {}", value.get_display_name()))
-        }
-        TypeKind::UChar
+        TypeKind::CharS
+        | TypeKind::SChar
+        | TypeKind::Short
+        | TypeKind::Int
+        | TypeKind::Long
+        | TypeKind::LongLong => bits
+            .map(ValueType::Signed)
+            .ok_or_else(|| format!("unknown C++ width for {}", value.get_display_name())),
+        TypeKind::CharU
+        | TypeKind::UChar
         | TypeKind::UShort
         | TypeKind::UInt
         | TypeKind::ULong
         | TypeKind::ULongLong => bits
             .map(ValueType::Unsigned)
             .ok_or_else(|| format!("unknown C++ width for {}", value.get_display_name())),
-        _ => Err(format!(
-            "unsupported C++ type '{}'; first imports accept scalars only",
-            value.get_display_name()
-        )),
+        TypeKind::Enum => {
+            let underlying = canonical
+                .get_declaration()
+                .and_then(|entity| entity.get_enum_underlying_type())
+                .ok_or_else(|| unsupported_type(value))?;
+            let (underlying_signed, underlying_bits) = match value_type(underlying)? {
+                ValueType::Signed(bits) => (true, bits),
+                ValueType::Unsigned(bits) => (false, bits),
+                ValueType::Bool => (false, 8),
+                _ => return Err(unsupported_type(value)),
+            };
+            Ok(ValueType::Enum {
+                cpp_type: canonical.get_display_name(),
+                underlying_signed,
+                underlying_bits,
+            })
+        }
+        TypeKind::Record => record_type(canonical, RecordUse::Value),
+        TypeKind::Pointer | TypeKind::LValueReference => {
+            let pointee = canonical
+                .get_pointee_type()
+                .ok_or_else(|| unsupported_type(value))?;
+            if !object_pointee(pointee) {
+                return Err(unsupported_type(value));
+            }
+            let is_ref = kind == TypeKind::LValueReference;
+            let is_const = pointee.is_const_qualified();
+            if is_ref && pointee.get_kind() == TypeKind::Record {
+                return record_type(
+                    pointee,
+                    if is_const {
+                        RecordUse::ConstRef
+                    } else {
+                        RecordUse::MutRef
+                    },
+                );
+            }
+            Ok(ValueType::Pointer {
+                cpp_type: if is_ref { pointee } else { canonical }.get_display_name(),
+                is_ref,
+                is_const,
+            })
+        }
+        _ => Err(unsupported_type(value)),
     }
+}
+
+fn unsupported_type(value: Type<'_>) -> String {
+    format!("unsupported C++ type '{}'", value.get_display_name())
+}
+
+fn object_pointee(pointee: Type<'_>) -> bool {
+    !pointee.is_volatile_qualified()
+        && match pointee.get_kind() {
+            TypeKind::FunctionPrototype
+            | TypeKind::FunctionNoPrototype
+            | TypeKind::MemberPointer
+            | TypeKind::ConstantArray
+            | TypeKind::IncompleteArray => false,
+            TypeKind::Pointer => pointee.get_pointee_type().is_some_and(object_pointee),
+            _ => true,
+        }
+}
+
+fn record_type(ty: Type<'_>, use_kind: RecordUse) -> Result<ValueType, String> {
+    if ty.is_volatile_qualified() {
+        return Err(unsupported_type(ty));
+    }
+    let spelling = ty.get_display_name();
+    let cpp_type = spelling.strip_prefix("const ").unwrap_or(&spelling);
+    if use_kind != RecordUse::MutRef && is_string_view(ty) {
+        return Ok(ValueType::StringView {
+            by_const_ref: use_kind == RecordUse::ConstRef,
+        });
+    }
+    Ok(ValueType::Record {
+        cpp_type: cpp_type.to_owned(),
+        key: record_key(ty),
+        use_kind,
+    })
+}
+
+pub(super) fn record_key(ty: Type<'_>) -> String {
+    ty.get_declaration()
+        .and_then(|declaration| declaration.get_usr())
+        .map_or_else(
+            || {
+                let spelling = ty.get_display_name();
+                spelling
+                    .strip_prefix("const ")
+                    .unwrap_or(&spelling)
+                    .to_owned()
+            },
+            |usr| usr.0,
+        )
+}
+
+fn is_string_view(ty: Type<'_>) -> bool {
+    let Some(declaration) = ty.get_declaration() else {
+        return false;
+    };
+    if declaration.get_name().as_deref() != Some("basic_string_view") {
+        return false;
+    }
+    let mut parent = declaration.get_semantic_parent();
+    while let Some(namespace) = parent {
+        if namespace.get_kind() != EntityKind::Namespace {
+            return false;
+        }
+        if namespace.get_name().as_deref() == Some("std") {
+            break;
+        }
+        if !clang_sys::clang_Cursor_isInlineNamespace::is_loaded()
+            || !namespace.is_inline_namespace()
+        {
+            return false;
+        }
+        parent = namespace.get_semantic_parent();
+    }
+    let spelling = ty.get_display_name();
+    parent.is_some()
+        && spelling.trim_start_matches("const ").starts_with("std::")
+        && ty.get_template_argument_types().is_some_and(|args| {
+            matches!(
+                args.first().copied().flatten().map(|arg| arg.get_kind()),
+                Some(TypeKind::CharS | TypeKind::CharU)
+            ) && args.get(1).copied().flatten().is_none_or(|arg| {
+                let spelling = arg.get_display_name();
+                spelling.starts_with("std::") && spelling.ends_with("::char_traits<char>")
+            })
+        })
 }
 
 pub(super) fn location(entity: Entity<'_>) -> Result<Location, String> {

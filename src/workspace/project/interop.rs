@@ -1,5 +1,6 @@
 use super::source::module_key;
 use super::{CBackends, Project, Source};
+use crate::cpp_import::{Declaration, ValueType};
 use crate::diagnostics::Failure;
 use crate::syntax::{self, Diagnostic};
 use std::collections::{BTreeMap, BTreeSet};
@@ -239,7 +240,9 @@ impl Project {
             .iter()
             .map(|selection| crate::cpp_import::SelectionRequest {
                 name: selection.name.text.clone(),
+                alias: selection.alias.as_ref().map(|alias| alias.text.clone()),
                 macro_constant: selection.macro_constant,
+                value_struct: selection.value_struct,
                 members: selection.members.as_ref().map(|members| {
                     members
                         .iter()
@@ -278,12 +281,30 @@ impl Project {
                         "selection '{}':",
                         if selection.macro_constant {
                             format!("macro {}", selection.name.text)
+                        } else if selection.value_struct {
+                            selection.alias.as_ref().map_or_else(
+                                || format!("value {}", selection.name.text),
+                                |alias| format!("value {} as {}", selection.name.text, alias.text),
+                            )
                         } else {
                             selection.name.text.clone()
                         }
                     ))
                 })
-                .map_or(import.alias.offset, |selection| selection.name.offset);
+                .map_or(import.alias.offset, |selection| {
+                    selection
+                        .members
+                        .as_deref()
+                        .unwrap_or_default()
+                        .iter()
+                        .find(|member| {
+                            error.contains(&format!(
+                                "'{}::{}'",
+                                selection.name.text, member.name.text
+                            ))
+                        })
+                        .map_or(selection.name.offset, |member| member.name.offset)
+                });
             source.diagnostic(
                 Diagnostic::new(offset, format!("C++ import failed: {error}")).code("E0205"),
             )
@@ -311,6 +332,7 @@ impl Project {
                         },
                         alias: None,
                         macro_constant,
+                        value_struct: false,
                         members: None,
                     }
                 })
@@ -322,18 +344,7 @@ impl Project {
         let import_digest = inspected.identity;
         let class_name = |selection: &syntax::CppSelection| {
             selection.alias.as_ref().map_or_else(
-                || {
-                    selection
-                        .name
-                        .text
-                        .split('<')
-                        .next()
-                        .unwrap_or(&selection.name.text)
-                        .rsplit("::")
-                        .next()
-                        .unwrap_or(&selection.name.text)
-                        .to_owned()
-                },
+                || crate::cpp_import::default_type_name(&selection.name.text),
                 |alias| alias.text.clone(),
             )
         };
@@ -346,8 +357,20 @@ impl Project {
             .map(|(selection, _)| (selection.name.text.clone(), class_name(selection)))
             .collect::<BTreeMap<_, _>>();
         let needs_intrinsic = declarations.iter().any(|declaration| {
-            matches!(declaration, crate::cpp_import::Declaration::Class(class) if class.owned)
+            matches!(declaration, Declaration::Class(class) if class.owned)
+                || crate::cpp_import::declaration_types(declaration)
+                    .iter()
+                    .any(|(ty, parameter)| *parameter && matches!(ty, ValueType::StringView { .. }))
         });
+        let explicit_records = declarations
+            .iter()
+            .filter_map(|decl| match decl {
+                Declaration::ValueStruct(record) => Some(record.key.clone()),
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>();
+        let mut emitted_records = BTreeSet::new();
+        let mut has_string_view = false;
         let mut generated = if needs_intrinsic {
             "use intrinsic;\n".to_owned()
         } else {
@@ -363,6 +386,40 @@ impl Project {
         let mut method_errors = BTreeMap::new();
         for (selection, declaration) in selections.iter().zip(declarations) {
             let token = selection.alias.as_ref().unwrap_or(&selection.name);
+            let mut records = Vec::new();
+            if let Declaration::ValueStruct(record) = &declaration {
+                records.push((record, true));
+            }
+            for (ty, parameter) in crate::cpp_import::declaration_types(&declaration) {
+                match ty {
+                    ValueType::ValueStruct { definition, .. } => records.push((definition, false)),
+                    ValueType::StringView { .. } if !parameter && !has_string_view => {
+                        record_cpp_export(source, &mut imported_names, "CppStringView", token)?;
+                        generated.push_str("pub repr(C) struct CppStringView { pub data: RawPointer, pub len: usize }\n");
+                        has_string_view = true;
+                    }
+                    _ => {}
+                }
+            }
+            while let Some((record, explicit)) = records.pop() {
+                if (!explicit && explicit_records.contains(&record.key))
+                    || !emitted_records.insert(record.key.clone())
+                {
+                    continue;
+                }
+                record_cpp_export(source, &mut imported_names, &record.zeo_name, token)?;
+                crate::cpp_import::render_value_struct(record, &mut generated).map_err(
+                    |error| source.diagnostic(Diagnostic::new(token.offset, error).code("E0205")),
+                )?;
+                origin_names.insert(record.zeo_name.clone(), record.location.clone());
+                records.extend(record.fields.iter().filter_map(|field| match &field.ty {
+                    ValueType::ValueStruct { definition, .. } => Some((definition.as_ref(), false)),
+                    _ => None,
+                }));
+            }
+            if matches!(declaration, Declaration::ValueStruct(_)) {
+                continue;
+            }
             if let crate::cpp_import::Declaration::Field(field) = &declaration {
                 let owner = class_names.get(&field.class).ok_or_else(|| {
                     source.diagnostic(
@@ -495,78 +552,13 @@ impl Project {
                     .code("E0205"),
                 ));
             }
-            let function = &functions[0];
-            let name = selection.alias.as_ref().map_or_else(
-                || selection.name.text.rsplit("::").next().unwrap().to_owned(),
-                |alias| alias.text.clone(),
-            );
-            let symbol = format!(
-                "zcpp_{}",
-                &crate::fingerprint::bytes(
-                    format!("{}\0{}", header.display(), selection.name.text).as_bytes()
-                )[..24]
-            );
+            let function = functions.into_iter().next().expect("one function");
+            let name = class_name(selection);
             record_cpp_export(source, &mut imported_names, &name, token)?;
-            let names = crate::cpp_import::zeo_parameter_names(function, false);
-            let parameters = function
-                .parameters
-                .iter()
-                .zip(&names)
-                .map(|(ty, name)| crate::cpp_import::zeo_type(ty).map(|ty| format!("{name}: {ty}")))
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|error| {
-                    source.diagnostic(Diagnostic::new(selection.name.offset, error))
-                })?;
-            let result = crate::cpp_import::zeo_type(&function.result).map_err(|error| {
-                source.diagnostic(Diagnostic::new(selection.name.offset, error))
-            })?;
-            if function.may_throw {
-                if !has_cpp_error {
-                    record_cpp_export(source, &mut imported_names, "CppError", token)?;
-                    generated.push_str("pub enum CppError { AllocationFailure, StandardException, UnknownException }\n");
-                    has_cpp_error = true;
-                }
-                let suffix = symbol.trim_start_matches("zcpp_");
-                let outcome = format!("CppOutcome_{suffix}");
-                let raw = format!("raw_{suffix}");
-                let value_field = if result == "void" {
-                    String::new()
-                } else {
-                    format!(", pub value: {result}")
-                };
-                if emitted_raw.insert(raw.clone()) {
-                    let _ = writeln!(
-                        generated,
-                        "repr(C) struct {outcome} {{ pub error: i32{value_field} }}\nextern C fn {raw}({}) -> {outcome};",
-                        parameters.join(", ")
-                    );
-                }
-                let arguments = names.join(", ");
-                let success = if result == "void" {
-                    "Result.Ok".to_owned()
-                } else {
-                    "Result.Ok(outcome.value)".to_owned()
-                };
-                let _ = writeln!(
-                    generated,
-                    "pub fn {name}({}) -> Result<{result}, CppError> {{ unsafe {{ const outcome = {raw}({arguments}); if outcome.error == 0 {{ return {success}; }} if outcome.error == 1 {{ return Result.Err(CppError.AllocationFailure); }} if outcome.error == 2 {{ return Result.Err(CppError.StandardException); }} return Result.Err(CppError.UnknownException); }} }}",
-                    parameters.join(", ")
-                );
-                symbols.insert(raw, symbol.clone());
-                unsafe_wrappers.insert(name.clone());
-            } else {
-                let _ = writeln!(
-                    generated,
-                    "pub extern C fn {name}({}) -> {result};",
-                    parameters.join(", ")
-                );
-                symbols.insert(name.clone(), symbol.clone());
-            }
-            bindings.push(crate::cpp_import::Binding {
-                header: header.clone(),
-                cxx_name: selection.name.text.clone(),
-                link_name: symbol,
-                function: function.clone(),
+            let context = crate::cpp_import::ClassContext {
+                header: &header,
+                cxx_name: &selection.name.text,
+                zeo_name: &name,
                 include_dirs: cpp.map_or_else(Vec::new, |settings| {
                     settings
                         .include_dirs
@@ -574,15 +566,24 @@ impl Project {
                         .map(|directory| package_root.join(directory))
                         .collect()
                 }),
-                standard: cpp.map_or_else(
-                    || "c++17".to_owned(),
-                    |settings| settings.language_standard.clone(),
-                ),
+                standard: cpp.map_or("c++17", |settings| settings.language_standard.as_str()),
                 defines: cpp.map_or_else(BTreeMap::new, |settings| settings.defines.clone()),
-                operation: None,
-                import_digest: import_digest.clone(),
-            });
-            origin_names.insert(name, function.location.clone());
+                import_digest: &import_digest,
+            };
+            origin_names.insert(name.clone(), function.location.clone());
+            let rendered = crate::cpp_import::render_function(function, &context, &mut emitted_raw)
+                .map_err(|error| {
+                    source.diagnostic(Diagnostic::new(token.offset, error).code("E0205"))
+                })?;
+            if rendered.needs_error && !has_cpp_error {
+                record_cpp_export(source, &mut imported_names, "CppError", token)?;
+                generated.push_str("pub enum CppError { AllocationFailure, StandardException, UnknownException }\n");
+                has_cpp_error = true;
+            }
+            generated.push_str(&rendered.source);
+            symbols.extend(rendered.symbols);
+            unsafe_wrappers.extend(rendered.unsafe_wrappers);
+            bindings.extend(rendered.bindings);
         }
         let (mut unit, errors) = syntax::parse_recover(&generated);
         if let Some(error) = errors.first() {

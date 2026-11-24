@@ -1,4 +1,5 @@
-use super::{Binding, ClassOperation, ValueType};
+use super::{Binding, ClassOperation, HandleMode, ValueStructDef, ValueType};
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 pub fn adapter(binding: &Binding) -> Result<String, String> {
@@ -24,191 +25,302 @@ pub fn adapter_unit(bindings: &[&Binding]) -> Result<String, String> {
     }
 
     let mut source = String::from("#include <cstdint>\n#include <cstddef>\n");
+    let results = bindings.iter().map(|binding| &binding.function.result);
+    let types = || {
+        results.clone().chain(
+            bindings
+                .iter()
+                .flat_map(|binding| &binding.function.parameters),
+        )
+    };
+    let has_values = types().any(|ty| matches!(ty, ValueType::ValueStruct { .. }));
+    let has_view = types().any(|ty| matches!(ty, ValueType::StringView { .. }));
     if bindings.iter().any(|binding| {
         binding.function.may_throw
             || matches!(binding.operation, Some(ClassOperation::Constructor(_)))
     }) {
         source.push_str("#include <exception>\n#include <new>\n");
     }
-    if bindings
-        .iter()
-        .any(|binding| matches!(binding.operation, Some(ClassOperation::Release(_))))
+    if has_values
+        || bindings
+            .iter()
+            .any(|binding| matches!(binding.operation, Some(ClassOperation::Release(_))))
     {
         source.push_str("#include <type_traits>\n");
     }
+    if has_values {
+        source.push_str("#include <cstring>\n");
+    }
+    if has_view {
+        source.push_str("#include <string_view>\n");
+    }
+    if results.clone().any(|ty| {
+        matches!(
+            ty,
+            ValueType::Pointer { is_ref: true, .. }
+                | ValueType::ClassHandle {
+                    mode: HandleMode::NonOwningRefReturn,
+                    ..
+                }
+        )
+    }) {
+        source.push_str("#include <memory>\n");
+    }
     let _ = writeln!(source, "#include \"{header}\"");
+    if has_values {
+        // The compiler intrinsic can produce a trivially copyable type even when
+        // it has no accessible default constructor.
+        source.push_str(concat!(
+            "template<class To, class From> static To zcpp_bit_cast(const From& value) noexcept {\n",
+            "    return __builtin_bit_cast(To, value);\n",
+            "}\n",
+        ));
+        let mut emitted = BTreeSet::new();
+        for ty in types() {
+            if let ValueType::ValueStruct { definition, .. } = ty {
+                value_layout(&mut source, definition, &mut emitted)?;
+            }
+        }
+    }
+    if results
+        .clone()
+        .any(|ty| matches!(ty, ValueType::StringView { .. }))
+    {
+        source.push_str("struct zcpp_string_view { const void* data; size_t len; };\n");
+    }
     for binding in bindings {
         source.push_str(&wrapper(binding)?);
     }
     Ok(source)
 }
 
-fn wrapper(binding: &Binding) -> Result<String, String> {
-    if let Some(operation) = &binding.operation {
-        return class_adapter(binding, operation);
+fn value_name(record: &ValueStructDef) -> String {
+    format!(
+        "zcpp_val_{}",
+        &crate::fingerprint::bytes(record.key.as_bytes())[..24]
+    )
+}
+
+pub(super) fn value_layout(
+    source: &mut String,
+    record: &ValueStructDef,
+    emitted: &mut BTreeSet<String>,
+) -> Result<(), String> {
+    let native = value_name(record);
+    if !emitted.insert(native.clone()) {
+        return Ok(());
     }
-    let result = cpp_type(&binding.function.result)?;
-    let parameters = binding
-        .function
-        .parameters
-        .iter()
-        .enumerate()
-        .map(|(index, ty)| cpp_type(ty).map(|ty| format!("{ty} p{index}")))
-        .collect::<Result<Vec<_>, _>>()?;
-    let arguments = (0..binding.function.parameters.len())
-        .map(|index| format!("p{index}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let call = format!("{}({arguments})", binding.cxx_name);
-    let body = if result == "void" {
-        format!("{call};")
-    } else {
-        format!("return {call};")
-    };
-    if binding.function.may_throw {
-        let outcome = format!("zcpp_outcome_{}", binding.link_name);
-        let value_field = if result == "void" {
-            String::new()
-        } else {
-            format!(" {result} value;")
+    for field in &record.fields {
+        if let ValueType::ValueStruct { definition, .. } = &field.ty {
+            value_layout(source, definition, emitted)?;
+        }
+    }
+    let original = format!("{native}_cpp");
+    let _ = writeln!(source, "using {original} = {};", record.cpp_type);
+    let _ = writeln!(source, "struct {native} {{");
+    for (index, field) in record.fields.iter().enumerate() {
+        let ty = cpp_type(&field.ty)?;
+        let _ = writeln!(source, "    {ty} f{index};");
+    }
+    let _ = writeln!(source, "}};");
+    let _ = writeln!(
+        source,
+        "static_assert(std::is_trivially_copyable_v<{original}> && std::is_standard_layout_v<{original}>);"
+    );
+    let _ = writeln!(
+        source,
+        "static_assert(sizeof({native}) == sizeof({original}));"
+    );
+    let _ = writeln!(
+        source,
+        "static_assert(alignof({native}) == alignof({original}));"
+    );
+    for (index, field) in record.fields.iter().enumerate() {
+        let _ = writeln!(
+            source,
+            "static_assert(offsetof({native}, f{index}) == offsetof({original}, {}));",
+            field.name
+        );
+    }
+    Ok(())
+}
+
+fn wrapper(binding: &Binding) -> Result<String, String> {
+    let function = &binding.function;
+    let symbol = &binding.link_name;
+    let mut parameters = Vec::new();
+    let mut arguments = Vec::new();
+    let mut setup = String::new();
+    for (index, ty) in function.parameters.iter().enumerate() {
+        let p = format!("zcpp_p{index}");
+        if matches!(ty, ValueType::StringView { .. }) {
+            parameters.push(format!("void* {p}_data"));
+            parameters.push(format!("size_t {p}_len"));
+            let _ = write!(
+                setup,
+                "const auto {p}_view = {p}_len == 0 ? std::string_view() : std::string_view(static_cast<const char*>({p}_data), {p}_len); "
+            );
+            arguments.push(format!("{p}_view"));
+            continue;
+        }
+        parameters.push(format!("{} {p}", cpp_type(ty)?));
+        let argument = match ty {
+            ValueType::Pointer {
+                cpp_type,
+                is_ref: true,
+                ..
+            } => format!("*reinterpret_cast<{cpp_type}*>({p})"),
+            ValueType::Pointer { cpp_type, .. } => {
+                let cast = if matches!(cpp_type.as_str(), "void *" | "const void *") {
+                    "static_cast"
+                } else {
+                    "reinterpret_cast"
+                };
+                format!("{cast}<{cpp_type}>({p})")
+            }
+            ValueType::Enum { cpp_type, .. } => format!("static_cast<{cpp_type}>({p})"),
+            ValueType::ValueStruct {
+                definition,
+                by_const_ref,
+            } => {
+                let cast = format!("zcpp_bit_cast<{}>({p})", definition.cpp_type);
+                if *by_const_ref {
+                    let _ = write!(setup, "const auto {p}_value = {cast}; ");
+                    format!("{p}_value")
+                } else {
+                    cast
+                }
+            }
+            ValueType::ClassHandle { cpp_type, mode, .. } => {
+                let qualifier = if *mode == HandleMode::ConstRefParam {
+                    "const "
+                } else {
+                    ""
+                };
+                format!("*static_cast<{qualifier}{cpp_type}*>({p})")
+            }
+            _ => p,
         };
-        let success = if result == "void" {
-            format!("{call}; return {{0}};")
+        arguments.push(argument);
+    }
+    let arguments = arguments.join(", ");
+    let result = cpp_type(&function.result)?;
+    let mut constructor = false;
+    let call = match &binding.operation {
+        None => format!("{}({arguments})", binding.cxx_name),
+        Some(ClassOperation::Constructor(class)) => {
+            constructor = true;
+            format!("new {class}({arguments})")
+        }
+        Some(ClassOperation::Method { class, name }) if function.static_method => {
+            format!("{class}::{name}({arguments})")
+        }
+        Some(ClassOperation::Method { class, name }) => {
+            parameters.insert(0, "void* zcpp_self".into());
+            let qualifier = if function.const_method { "const " } else { "" };
+            format!("static_cast<{qualifier}{class}*>(zcpp_self)->{name}({arguments})")
+        }
+        Some(ClassOperation::Release(class)) => {
+            return Ok(format!(
+                "static_assert(std::is_nothrow_destructible_v<{class}>);\nextern \"C\" void {symbol}(void* zcpp_self) noexcept {{ delete static_cast<{class}*>(zcpp_self); }}\n"
+            ));
+        }
+        Some(ClassOperation::FieldGet { class, name }) => {
+            parameters.insert(0, "void* zcpp_self".into());
+            format!("static_cast<const {class}*>(zcpp_self)->{name}")
+        }
+        Some(ClassOperation::FieldSet { class, name }) => {
+            parameters.insert(0, "void* zcpp_self".into());
+            format!("static_cast<{class}*>(zcpp_self)->{name} = {arguments}")
+        }
+    };
+    let (result, value) = if constructor {
+        ("void*".into(), call)
+    } else {
+        let value = match &function.result {
+            ValueType::Pointer { is_ref: true, .. }
+            | ValueType::ClassHandle {
+                mode: HandleMode::NonOwningRefReturn,
+                ..
+            } => {
+                format!("const_cast<void*>(static_cast<const void*>(std::addressof({call})))")
+            }
+            ValueType::Pointer { .. } => {
+                format!("const_cast<void*>(static_cast<const void*>({call}))")
+            }
+            ValueType::Enum { .. } => format!("static_cast<{result}>({call})"),
+            ValueType::ValueStruct { .. } => format!("zcpp_bit_cast<{result}>({call})"),
+            ValueType::ClassHandle {
+                cpp_type,
+                mode: HandleMode::OwnedValueReturn,
+                ..
+            } => format!("new {cpp_type}({call})"),
+            ValueType::StringView { .. } => {
+                let _ = write!(setup, "const auto zcpp_view = {call}; ");
+                "zcpp_string_view{zcpp_view.data(), zcpp_view.size()}".into()
+            }
+            _ => call,
+        };
+        (result, value)
+    };
+    let parameters = parameters.join(", ");
+    let is_void = result == "void";
+    if function.may_throw || constructor {
+        let outcome = format!("zcpp_outcome_{symbol}");
+        let (field, success) = if is_void {
+            (String::new(), format!("{value}; return {{0}};"))
         } else {
-            format!("return {{0, {call}}};")
+            (
+                format!(" {result} value;"),
+                format!("return {{0, {value}}};"),
+            )
         };
         let failure = |code| {
-            if result == "void" {
-                format!("return {{{code}}};")
+            if is_void {
+                format!("{{{code}}}")
             } else {
-                format!("return {{{code}, {{}}}};")
+                format!("{{{code}, {{}}}}")
             }
         };
-        return Ok(format!(
-            "struct {outcome} {{ int32_t error;{value_field} }};\nextern \"C\" {outcome} {}({}) noexcept {{ try {{ {success} }} catch (const std::bad_alloc&) {{ {} }} catch (const std::exception&) {{ {} }} catch (...) {{ {} }} }}\n",
-            binding.link_name,
-            parameters.join(", "),
+        Ok(format!(
+            "struct {outcome} {{ int32_t error;{field} }};\nextern \"C\" {outcome} {symbol}({parameters}) noexcept {{ try {{ {setup}{success} }} catch (const std::bad_alloc&) {{ return {}; }} catch (const std::exception&) {{ return {}; }} catch (...) {{ return {}; }} }}\n",
             failure(1),
             failure(2),
             failure(3)
-        ));
-    }
-    Ok(format!(
-        "extern \"C\" {result} {}({}) noexcept {{ {body} }}\n",
-        binding.link_name,
-        parameters.join(", ")
-    ))
-}
-
-fn class_adapter(binding: &Binding, operation: &ClassOperation) -> Result<String, String> {
-    let parameters = binding
-        .function
-        .parameters
-        .iter()
-        .enumerate()
-        .map(|(index, ty)| cpp_type(ty).map(|ty| format!("{ty} p{index}")))
-        .collect::<Result<Vec<_>, _>>()?;
-    let arguments = (0..parameters.len())
-        .map(|index| format!("p{index}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let symbol = &binding.link_name;
-    match operation {
-        ClassOperation::Constructor(class) => {
-            let outcome = format!("zcpp_outcome_{symbol}");
-            Ok(format!(
-                "struct {outcome} {{ int32_t error; void* value; }};\nextern \"C\" {outcome} {symbol}({}) noexcept {{ try {{ return {{0, new {class}({arguments})}}; }} catch (const std::bad_alloc&) {{ return {{1, nullptr}}; }} catch (const std::exception&) {{ return {{2, nullptr}}; }} catch (...) {{ return {{3, nullptr}}; }} }}\n",
-                parameters.join(", ")
-            ))
-        }
-        ClassOperation::Method { class, name } => {
-            let result = cpp_type(&binding.function.result)?;
-            let receiver = if binding.function.const_method {
-                format!("const {class}*")
-            } else {
-                format!("{class}*")
-            };
-            let parameters = if binding.function.static_method {
-                parameters.join(", ")
-            } else {
-                std::iter::once("void* self".to_owned())
-                    .chain(parameters)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
-            let call = if binding.function.static_method {
-                format!("{class}::{name}({arguments})")
-            } else {
-                format!("static_cast<{receiver}>(self)->{name}({arguments})")
-            };
-            if binding.function.may_throw {
-                let outcome = format!("zcpp_outcome_{symbol}");
-                let value_field = if result == "void" {
-                    String::new()
-                } else {
-                    format!(" {result} value;")
-                };
-                let success = if result == "void" {
-                    format!("{call}; return {{0}};")
-                } else {
-                    format!("return {{0, {call}}};")
-                };
-                let failure = |code| {
-                    if result == "void" {
-                        format!("return {{{code}}};")
-                    } else {
-                        format!("return {{{code}, {{}}}};")
-                    }
-                };
-                Ok(format!(
-                    "struct {outcome} {{ int32_t error;{value_field} }};\nextern \"C\" {outcome} {symbol}({parameters}) noexcept {{ try {{ {success} }} catch (const std::bad_alloc&) {{ {} }} catch (const std::exception&) {{ {} }} catch (...) {{ {} }} }}\n",
-                    failure(1),
-                    failure(2),
-                    failure(3)
-                ))
-            } else {
-                let body = if result == "void" {
-                    format!("{call};")
-                } else {
-                    format!("return {call};")
-                };
-                Ok(format!(
-                    "extern \"C\" {result} {symbol}({parameters}) noexcept {{ {body} }}\n"
-                ))
-            }
-        }
-        ClassOperation::Release(class) => Ok(format!(
-            "static_assert(std::is_nothrow_destructible_v<{class}>);\nextern \"C\" void {symbol}(void* self) noexcept {{ delete static_cast<{class}*>(self); }}\n"
-        )),
-        ClassOperation::FieldGet { class, name } => {
-            let ty = cpp_type(&binding.function.result)?;
-            Ok(format!(
-                "extern \"C\" {ty} {symbol}(void* self) noexcept {{ return static_cast<const {class}*>(self)->{name}; }}\n"
-            ))
-        }
-        ClassOperation::FieldSet { class, name } => {
-            let ty = cpp_type(&binding.function.parameters[0])?;
-            Ok(format!(
-                "extern \"C\" void {symbol}(void* self, {ty} value) noexcept {{ static_cast<{class}*>(self)->{name} = value; }}\n"
-            ))
-        }
+        ))
+    } else {
+        let body = if is_void {
+            format!("{value};")
+        } else {
+            format!("return {value};")
+        };
+        Ok(format!(
+            "extern \"C\" {result} {symbol}({parameters}) noexcept {{ {setup}{body} }}\n"
+        ))
     }
 }
 
-fn cpp_type(value: &ValueType) -> Result<&'static str, String> {
-    match value {
-        ValueType::Void => Ok("void"),
-        ValueType::Bool => Ok("bool"),
-        ValueType::Signed(8) => Ok("int8_t"),
-        ValueType::Signed(16) => Ok("int16_t"),
-        ValueType::Signed(32) => Ok("int32_t"),
-        ValueType::Signed(64) => Ok("int64_t"),
-        ValueType::Unsigned(8) => Ok("uint8_t"),
-        ValueType::Unsigned(16) => Ok("uint16_t"),
-        ValueType::Unsigned(32) => Ok("uint32_t"),
-        ValueType::Unsigned(64) => Ok("uint64_t"),
-        ValueType::Float(32) => Ok("float"),
-        ValueType::Float(64) => Ok("double"),
-        _ => Err(format!("unsupported C++ scalar width: {value:?}")),
+fn cpp_type(value: &ValueType) -> Result<String, String> {
+    if let Some(integer) = value.enum_integer() {
+        return cpp_type(&integer);
     }
+    let name = match value {
+        ValueType::Void => "void",
+        ValueType::Bool => "bool",
+        ValueType::Signed(8) => "int8_t",
+        ValueType::Signed(16) => "int16_t",
+        ValueType::Signed(32) => "int32_t",
+        ValueType::Signed(64) => "int64_t",
+        ValueType::Unsigned(8) => "uint8_t",
+        ValueType::Unsigned(16) => "uint16_t",
+        ValueType::Unsigned(32) => "uint32_t",
+        ValueType::Unsigned(64) => "uint64_t",
+        ValueType::Float(32) => "float",
+        ValueType::Float(64) => "double",
+        ValueType::Pointer { .. } | ValueType::ClassHandle { .. } => "void*",
+        ValueType::ValueStruct { definition, .. } => return Ok(value_name(definition)),
+        ValueType::StringView { .. } => "zcpp_string_view",
+        _ => return Err(format!("unsupported C++ ABI type: {value:?}")),
+    };
+    Ok(name.into())
 }

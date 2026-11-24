@@ -1,4 +1,5 @@
 use super::inspect::{CachedInspection, InspectionPayload};
+use super::render_zeo::zeo_parameter_names;
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -158,7 +159,7 @@ fn inspects_selected_overloads_and_public_class_methods() {
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    std::fs::write(&header, "namespace demo {\nint answer(int value) noexcept;\nint answer(double scale);\nclass Accumulator { public: explicit Accumulator(int initial) noexcept; int add(int amount) const noexcept; static int scaled(double scale); ~Accumulator() noexcept; private: void hidden(); };\nvoid unsupported(int*);\n}\n").unwrap();
+    std::fs::write(&header, "namespace demo {\nint answer(int value) noexcept;\nint answer(double scale);\nclass Accumulator { public: explicit Accumulator(int initial) noexcept; int add(int amount) const noexcept; static int scaled(double scale); ~Accumulator() noexcept; private: void hidden(); };\nvoid unsupported(int (*callback)(int));\n}\n").unwrap();
     let found = inspect(
         &header,
         &["demo::answer".into(), "demo::Accumulator".into()],
@@ -212,7 +213,7 @@ fn inspects_selected_overloads_and_public_class_methods() {
     assert!(missing.contains("not found"), "{missing}");
     let unsupported = inspect(&header, &["demo::unsupported".into()], &[]).unwrap_err();
     assert!(
-        unsupported.contains("unsupported C++ type 'int *'"),
+        unsupported.contains("unsupported C++ type 'int (*)(int)'"),
         "{unsupported}"
     );
     assert!(
@@ -575,6 +576,8 @@ fn selects_members_without_binding_unrelated_declarations() {
         inspect(
             &header,
             &[SelectionRequest {
+                alias: None,
+                value_struct: false,
                 name: name.into(),
                 macro_constant: false,
                 members: Some(
@@ -625,7 +628,6 @@ fn selects_members_without_binding_unrelated_declarations() {
         ("Box<int>", "hidden", "not public"),
         ("Box<int>", "missing", "not found"),
         ("Handle", "new", "not public"),
-        ("Regular", "operator=", "unsupported C++ type"),
         ("Abstract", "read", "non-virtual"),
     ] {
         let error = select(name, &[(member, Some("chosen"))]).unwrap_err();
@@ -649,4 +651,95 @@ fn selects_members_without_binding_unrelated_declarations() {
     assert!(matches!(&bare[1], Declaration::Class(class) if !class.owned));
     assert!(matches!(&bare[2], Declaration::Class(class) if !class.owned));
     std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn resolves_value_aliases_and_reuses_native_mirrors() {
+    let header = std::env::temp_dir().join(format!(
+        "zeo-cpp-value-{}-{}.hpp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::write(
+        &header,
+        r"
+        namespace demo {
+            struct Context;
+            enum class Mode : unsigned short { Large = 50000 };
+            template<class T> struct Pair {
+                T x, y;
+                constexpr Pair(T x, T y) : x(x), y(y) {}
+            };
+            using Point = Pair<float>;
+            struct Nested { Point point; Mode mode; Context* context; };
+            inline Nested round_trip(const Nested& value) noexcept { return value; }
+        }
+        ",
+    )
+    .unwrap();
+    let requests = [
+        SelectionRequest::from("demo::round_trip"),
+        SelectionRequest {
+            alias: Some("Position".into()),
+            value_struct: true,
+            ..SelectionRequest::from("demo::Point")
+        },
+        SelectionRequest::from("demo::Mode::Large"),
+    ];
+    let declarations = match inspect(&header, &requests, &[]) {
+        Ok(declarations) => declarations,
+        Err(error) if error.contains("requires libclang") => return,
+        Err(error) => panic!("{error}"),
+    };
+    let Declaration::Functions(functions) = &declarations[0] else {
+        panic!("expected free function");
+    };
+    let ValueType::ValueStruct {
+        definition,
+        by_const_ref: true,
+    } = &functions[0].parameters[0]
+    else {
+        panic!("expected a translated const-reference parameter");
+    };
+    assert!(
+        matches!(&definition.fields[0].ty, ValueType::ValueStruct { definition, .. } if definition.zeo_name == "Position")
+    );
+    assert!(matches!(
+        &definition.fields[1].ty,
+        ValueType::Enum {
+            underlying_signed: false,
+            underlying_bits: 16,
+            ..
+        }
+    ));
+    assert!(matches!(
+        &definition.fields[2].ty,
+        ValueType::Pointer { is_ref: false, .. }
+    ));
+    assert!(
+        matches!(&declarations[2], Declaration::Constant(constant) if constant.value == "50000")
+    );
+    let mut binding = test_binding("zcpp_value");
+    binding.header = header;
+    binding.cxx_name = requests[0].name.clone();
+    binding.function = functions[0].clone();
+    let rendered = adapter(&binding).unwrap();
+    assert_eq!(rendered.matches("static To zcpp_bit_cast").count(), 1);
+    assert_eq!(rendered.matches("struct zcpp_val_").count(), 2);
+    assert_eq!(rendered.matches("static_assert(offsetof(").count(), 5);
+
+    let repeated = [
+        requests[1].clone(),
+        SelectionRequest {
+            alias: Some("OtherPosition".into()),
+            value_struct: true,
+            ..SelectionRequest::from("demo::Pair<float>")
+        },
+    ];
+    assert!(
+        inspect(&binding.header, &repeated, &[])
+            .unwrap_err()
+            .contains("duplicate C++ value type")
+    );
+    std::fs::remove_file(&binding.header).unwrap();
 }

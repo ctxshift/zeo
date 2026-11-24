@@ -69,6 +69,7 @@ impl Parser {
                 name,
                 alias: rename,
                 macro_constant,
+                value_struct: false,
                 members: None,
             });
         }
@@ -122,6 +123,23 @@ impl Parser {
             if macro_constant {
                 self.take();
             }
+            let value_struct = self.at("value")
+                && self.tokens.get(self.index + 1).is_some_and(|token| {
+                    token.text != "as"
+                        && token
+                            .text
+                            .starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                });
+            if value_struct {
+                let modifier = self.take();
+                if macro_constant || self.at("macro") {
+                    return Err(Diagnostic::new(
+                        modifier.offset,
+                        "C++ value selection cannot be combined with macro",
+                    )
+                    .end(modifier.end));
+                }
+            }
             let name = self.cpp_name()?;
             let rename = if self.at("as") {
                 self.take();
@@ -130,6 +148,13 @@ impl Parser {
                 None
             };
             let members = if self.at("{") {
+                if value_struct {
+                    return Err(Diagnostic::new(
+                        name.offset,
+                        "C++ value selection cannot list class members",
+                    )
+                    .end(name.end));
+                }
                 if macro_constant {
                     return Err(Diagnostic::new(
                         name.offset,
@@ -146,6 +171,7 @@ impl Parser {
                 name,
                 alias: rename,
                 macro_constant,
+                value_struct,
                 members,
             });
         }

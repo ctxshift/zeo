@@ -634,3 +634,91 @@ fn imported_cpp_implicit_members_keep_distinct_hovers_for_shared_header_origins(
     }
     client.shutdown();
 }
+
+#[test]
+fn imported_cpp_value_signatures_navigate_to_the_header() {
+    let project = Workspace::new("zeo lsp cpp value ABI");
+    project.write(
+        "api.hpp",
+        r"#include <string_view>
+struct Context;
+enum class Mode : unsigned short { Ready = 50000 };
+struct Vec { float x, y; constexpr Vec(float x, float y): x(x), y(y) {} };
+struct IO { int value; };
+inline IO& get_io() noexcept { static IO io; return io; }
+inline Context* get_context() noexcept { return nullptr; }
+inline Vec translate(const Vec& point, Mode mode, const IO& io, std::string_view label, Context* context) noexcept { return point; }
+",
+    );
+    let source = r#"cpp import api from "api.hpp" {
+    get_io;
+    get_context;
+    translate;
+    IO as Settings { value; }
+    value Vec as Point;
+}
+fn main() -> i32 {
+    unsafe {
+        const io = api.get_io();
+        const point = api.Point { x: 1.0, y: 2.0 };
+        const moved = api.translate(point, 50000, &io, "label", api.get_context());
+        _ = moved;
+    }
+    return 0;
+}
+"#;
+    project.write("main.zeo", source);
+    let uri = project.uri("main.zeo");
+    let mut client = Client::initialize(json!({"capabilities":{},"rootUri":project.uri("")}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":source}}),
+    );
+    let diagnostics = client.diagnostics(&uri, 1);
+    if diagnostics.to_string().contains("requires libclang") {
+        client.shutdown();
+        return;
+    }
+    assert_eq!(diagnostics, json!([]), "{diagnostics}");
+    for (name, header_line, expected) in [
+        ("get_io", 5, &["-> Settings"][..]),
+        ("get_context", 6, &["-> RawPointer"][..]),
+        (
+            "translate",
+            7,
+            &[
+                "point: Point",
+                "mode: u16",
+                "io: &Settings",
+                "label: Text",
+                "context: RawPointer",
+                "-> Point",
+            ][..],
+        ),
+    ] {
+        let call = format!("api.{name}(");
+        let (line, character) = source
+            .lines()
+            .enumerate()
+            .find_map(|(line, text)| {
+                text.find(&call)
+                    .map(|position| (line, position + "api.".len()))
+            })
+            .unwrap();
+        let position =
+            json!({"textDocument":{"uri":uri},"position":{"line":line,"character":character}});
+        let definition = client.request("textDocument/definition", position.clone());
+        assert_eq!(
+            definition["result"]["uri"],
+            project.uri("api.hpp"),
+            "{definition}"
+        );
+        assert_eq!(definition["result"]["range"]["start"]["line"], header_line);
+        let hover = client.request("textDocument/hover", position);
+        let contents = hover["result"]["contents"]["value"].as_str().unwrap_or("");
+        for part in expected {
+            assert!(contents.contains(part), "{hover}");
+        }
+    }
+    client.shutdown();
+}

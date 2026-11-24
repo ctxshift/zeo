@@ -326,7 +326,7 @@ fn accesses_selected_public_cpp_fields_through_opaque_owner() {
         .unwrap();
     assert!(!rejected.status.success());
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("Box_set_fixed"));
-    for (member, expected) in [("secret", "not public"), ("items", "scalars only")] {
+    for (member, expected) in [("secret", "not public"), ("items", "unsupported C++ type")] {
         common::write_source(&source, format!("cpp import native from \"box.hpp\" {{ demo::Box as Box; demo::Box::{member}; }}\nfn main() -> i32 {{ return 0; }}\n")).unwrap();
         let rejected = common::zeo_bin()
             .arg("check")

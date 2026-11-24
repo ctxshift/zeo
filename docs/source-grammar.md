@@ -41,7 +41,8 @@ c_import        = "c" "import" name "from" string "{" c_selection+ "}" ;
 c_selection     = "macro"? name ("as" name)? ";" ;
 cpp_import      = "cpp" "import" name "from" string
                   (";" | "{" cpp_selection+ "}") ;
-cpp_selection   = "macro"? cpp_name ("as" name)? (";" | "{" cpp_member+ "}") ;
+cpp_selection   = ("macro" | "value")? cpp_name ("as" name)? ";"
+                  | cpp_name ("as" name)? "{" cpp_member+ "}" ;
 cpp_member      = cpp_member_name ("as" name)? ";" ;
 cpp_member_name = name | "operator" cpp_operator ;
 cpp_operator    = name | "()" | "[]" | "+" | "-" | "*" | "/" | "%" | "^"
@@ -109,6 +110,8 @@ Notes on declarations:
 - `inline` requests explicit cross-unit C inlining for `iteration` builds (`inline` requires a body block and cannot combine with `async`, `extern C`, or `export C`).
 - Generic parameters (`<...>`), including interface bounds (`T: Bound1 + Bound2`), `comptime` value parameters (`comptime N: usize`), and lifetime parameters (`'a`), are supported symmetrically on `fn`, `struct`, `enum`, and `impl` declarations.
 - `impl` supports both interface implementations (`impl ... Interface for Type`) and inherent blocks (`impl ... Type`, with optional visibility modifiers on individual inherent methods).
+
+Inside a C++ selection block, `value` is a modifier when the next token starts a C++ name. It cannot be combined with `macro` or a member block. Selections named `value`, such as `value;`, `value as item;`, and `value { size; }`, keep their ordinary meaning. Inside a class member block, `value` is an ordinary member name.
 
 ## Type grammar
 

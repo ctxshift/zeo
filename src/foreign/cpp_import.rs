@@ -7,6 +7,7 @@ mod render_zeo;
 mod select;
 #[cfg(test)]
 mod tests;
+mod value_abi;
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,7 +18,8 @@ pub(crate) use build::parse_depfile;
 pub use build::{compile_adapter_group, compile_source, compiler_identity, resolve_header};
 pub use inspect::{Usage, inspect, inspect_cached, inspect_inferred, inspect_inferred_cached};
 pub use render_cxx::{adapter, adapter_unit};
-pub use render_zeo::{render_class, render_field, zeo_parameter_names};
+pub use render_zeo::{render_class, render_field, render_function, render_value_struct};
+pub use value_abi::{declaration_types, default_type_name};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ValueType {
@@ -27,9 +29,93 @@ pub enum ValueType {
     Unsigned(u8),
     Float(u8),
     Text,
+    Pointer {
+        cpp_type: String,
+        is_ref: bool,
+        is_const: bool,
+    },
+    Enum {
+        cpp_type: String,
+        underlying_signed: bool,
+        underlying_bits: u8,
+    },
+    ValueStruct {
+        definition: Box<ValueStructDef>,
+        by_const_ref: bool,
+    },
+    ClassHandle {
+        cpp_type: String,
+        zeo_name: String,
+        mode: HandleMode,
+    },
+    StringView {
+        by_const_ref: bool,
+    },
+    // Resolved after every class selection has established its ownership mode.
+    Record {
+        cpp_type: String,
+        key: String,
+        use_kind: RecordUse,
+    },
 }
 
-pub fn zeo_type(value: &ValueType) -> Result<&'static str, String> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RecordUse {
+    Value,
+    ConstRef,
+    MutRef,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HandleMode {
+    ConstRefParam,
+    MutRefParam,
+    NonOwningRefReturn,
+    OwnedValueReturn,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ValueStructDef {
+    pub cpp_type: String,
+    pub key: String,
+    pub zeo_name: String,
+    pub fields: Vec<Field>,
+    pub location: Location,
+}
+
+impl ValueType {
+    fn enum_integer(&self) -> Option<Self> {
+        if let Self::Enum {
+            underlying_signed,
+            underlying_bits,
+            ..
+        } = self
+        {
+            Some(if *underlying_signed {
+                Self::Signed(*underlying_bits)
+            } else {
+                Self::Unsigned(*underlying_bits)
+            })
+        } else {
+            None
+        }
+    }
+}
+
+pub fn zeo_type(value: &ValueType) -> Result<&str, String> {
+    if let Some(integer) = value.enum_integer() {
+        return zeo_scalar(&integer);
+    }
+    match value {
+        ValueType::Pointer { .. } => Ok("RawPointer"),
+        ValueType::ValueStruct { definition, .. } => Ok(&definition.zeo_name),
+        ValueType::ClassHandle { zeo_name, .. } => Ok(zeo_name),
+        ValueType::StringView { .. } => Ok("CppStringView"),
+        _ => zeo_scalar(value),
+    }
+}
+
+fn zeo_scalar(value: &ValueType) -> Result<&'static str, String> {
     match value {
         ValueType::Void => Ok("void"),
         ValueType::Bool => Ok("bool"),
@@ -51,7 +137,9 @@ pub fn zeo_type(value: &ValueType) -> Result<&'static str, String> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SelectionRequest {
     pub name: String,
+    pub alias: Option<String>,
     pub macro_constant: bool,
+    pub value_struct: bool,
     pub members: Option<Vec<MemberRequest>>,
 }
 
@@ -59,7 +147,9 @@ impl From<&str> for SelectionRequest {
     fn from(name: &str) -> Self {
         Self {
             name: name.into(),
+            alias: None,
             macro_constant: false,
+            value_struct: false,
             members: None,
         }
     }
@@ -87,11 +177,14 @@ pub struct Function {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Class {
     pub name: String,
+    pub type_key: String,
     pub constructors: Vec<Function>,
     pub methods: Vec<Function>,
     pub fields: Vec<(Field, Option<String>)>,
     pub constants: Vec<(MemberRequest, Constant)>,
     pub unavailable_methods: BTreeMap<String, String>,
+    #[serde(skip)]
+    pub(super) lazy_members: BTreeSet<String>,
     pub implicit_default_ctor: bool,
     pub owned: bool,
     pub destructor: bool,
@@ -129,6 +222,7 @@ pub enum Declaration {
     Class(Class),
     Constant(Constant),
     Field(Field),
+    ValueStruct(ValueStructDef),
 }
 
 pub struct CachedDeclarations {

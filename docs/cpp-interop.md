@@ -226,7 +226,7 @@ cpp import native from "counter.hpp" {
 ```
 
 Call the operator as `native.next(&mut counter)` or
-`native.Counter_next(&mut counter)`. Operators require a Zeo alias. Scalar
+`native.Counter_next(&mut counter)`. Operators require a Zeo alias. Supported
 fields expose a getter and, if writable, a setter. Static `constexpr` scalars
 appear as constants such as `native.Counter_KIND`.
 
@@ -255,9 +255,53 @@ The adapter does not copy `what()` or retain the native exception, so these
 variants identify the category rather than a detailed cause. Call `destroy`
 on every successful owner path.
 
-The current importer accepts scalar parameters and results, selected free
-functions, nonvirtual class methods, constructors, concrete templates, and
-selected enum members and `constexpr` scalar values. For example,
+Free functions, nonvirtual methods, and constructors use the following type
+mappings. Fields use the result type for getters and the parameter type for
+setters.
+
+| C++ type | Zeo type |
+| --- | --- |
+| Scalar | Matching Zeo scalar |
+| Object pointer, including pointers to incomplete types, `void*`, and `const char*` | `RawPointer` |
+| Unscoped enum or `enum class` | Integer with the underlying type's width and signedness |
+| Eligible record by value or by `const&` | Generated `repr(C)` struct |
+| `const C&` / `C&` parameter for a selected class | `&C` / `&mut C` using the selected class's Zeo name |
+| `C&` or `const C&` result for a selected non-owning class | Non-owning handle |
+| `C` result for a selected owning class | `Result<C, CppError>` |
+| Other object lvalue references, including results that borrow a selected owning class | `RawPointer` |
+| `std::string_view` or `const std::string_view&` | `Text` parameter or `CppStringView` result |
+
+Pointer and reference imports are unsafe. Keep the object alive, respect C++
+constness, and supply valid, aligned pointers for references. A raw pointer
+result never transfers ownership automatically. Call `destroy` on a successful
+owned result just as you would for an imported constructor. If several class
+aliases select the same C++ type in one block, signatures use the first alias.
+
+```zeo
+cpp import native from "geometry.hpp" {
+    value geometry::Vec2 as Point;
+    geometry::offset;
+}
+```
+
+`value` gives a C++ record an explicit Zeo name. The importer also generates
+record types used by selected signatures, unless the record is selected as a
+class in the same block. If both forms are selected explicitly, by-value
+signatures use the value type and reference signatures follow the class rules.
+Eligible records are trivially copyable and
+standard-layout, with at least one public non-static, non-bitfield field, no base classes,
+and no unions. Fields can be scalars, pointers, enums, or eligible nested
+records. Typedefs and concrete template specializations are supported. A
+`constexpr` constructor is compatible with these requirements. The adapter
+checks size, alignment, and member offsets against the C ABI layout. A C++
+`const&` value parameter receives a temporary copy valid for the call.
+
+`CppStringView` contains `data: RawPointer` and `len: usize`. Its bytes may
+contain NULs and may require UTF-8 validation. Keep the backing storage alive
+for the duration of every use, including when C++ stores a view passed as
+`Text` or when a field setter stores it. An empty view may have a null pointer.
+
+You can select enum members and `constexpr` values. For example,
 `cpp import native from "constants.hpp" { demo::Mode::Ready as ready; demo::limit; }`
 exposes `native.ready` and `native.limit` as typed Zeo constants. Constant
 imports must be usable in a C++ compile-time expression; ordinary runtime
@@ -273,8 +317,9 @@ Bare class selections reject overloads and skip deleted members, copy and move
 constructors, and assignment operators. A member block can select a unique
 default constructor or a unique zero-argument `operator()` from an overload set.
 Other selected overload sets are ambiguous. Inferred imports resolve the
-constructors and members used through the import alias. Inheritance, virtual dispatch, callbacks, C++
-coroutines, and by-value nontrivial C++ objects are outside this slice. In the
+constructors and members used through the import alias. Inheritance, virtual
+dispatch, function pointers, member pointers, rvalue references, and C++
+coroutines are outside this slice. In the
 editor, navigation from an imported call opens its declaration in the header.
 For a multi-file C++ library with overloaded functions, default arguments, and
 value structs wrapped via a reviewed `extern "C"` shim and `[cpp].sources` (with

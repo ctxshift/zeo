@@ -1422,3 +1422,518 @@ fn assert_cpp_run(work: &Workspace, source: &std::path::Path, code: i32) -> bool
     );
     true
 }
+
+#[test]
+fn round_trips_cpp_value_abi_and_handle_ownership() {
+    let work = Workspace::new("zeo-cpp-value-abi");
+    common::write_source(
+        work.0.join("api.hpp"),
+        r#"
+#include <string_view>
+namespace demo {
+    struct Context;
+    inline Context* context() noexcept { return nullptr; }
+    inline const void* identity(const void* pointer) noexcept { return pointer; }
+    inline int number = 7;
+    inline int& number_ref() noexcept { return number; }
+    inline int read_number(const int& value) noexcept { return value; }
+
+    enum Flag : signed char { Negative = -3 };
+    enum class Mode : unsigned short { Ready = 50000 };
+    inline Flag flag(Flag flag) noexcept { return flag; }
+    inline Mode mode(Mode mode) noexcept { return mode; }
+
+    struct Vec {
+        float x, y;
+        constexpr Vec(float x, float y) : x(x), y(y) {}
+    };
+    struct Viewport { Vec size; Mode mode; };
+    inline Viewport update(const Viewport& viewport, Vec size) noexcept {
+        return {size, viewport.mode};
+    }
+
+    struct IO {
+        Viewport viewport{{1, 2}, Mode::Ready};
+        const char* filename = "before";
+        Mode current = Mode::Ready;
+        std::string_view title = "before";
+    };
+    using IOAlias = IO;
+    inline IOAlias& get_io() noexcept { static IO io; return io; }
+    inline const char* filename() noexcept { return "after"; }
+    inline unsigned read_title(const IOAlias& io) noexcept {
+        return static_cast<unsigned>(io.title.size());
+    }
+    inline void reset(IOAlias& io) noexcept { io.title = {}; }
+
+    class Counter {
+        int value;
+    public:
+        explicit Counter(int initial) noexcept : value(initial) {}
+        int get() const noexcept { return value; }
+    };
+    inline Counter make_counter(int initial) noexcept { return Counter(initial); }
+    inline const Counter& borrow_counter(const Counter& counter) noexcept { return counter; }
+
+    inline unsigned text_length(const std::string_view& text) noexcept {
+        return static_cast<unsigned>(text.size());
+    }
+    inline std::string_view text() { return std::string_view("a\0b", 3); }
+}
+"#,
+    )
+    .unwrap();
+    let source = work.0.join("main.zeo");
+    common::write_source(
+        &source,
+        r#"
+use intrinsic;
+cpp import api from "api.hpp" {
+    demo::get_io;
+    demo::make_counter;
+    demo::borrow_counter;
+    demo::IO as Settings { viewport; filename; current; title; }
+    demo::Counter as Owner { new; get; }
+    demo::context;
+    demo::identity;
+    demo::number_ref;
+    demo::read_number;
+    demo::Flag::Negative as negative;
+    demo::Mode::Ready as ready;
+    demo::flag;
+    demo::mode;
+    demo::update;
+    value demo::Vec as Point;
+    demo::filename;
+    demo::read_title;
+    demo::reset;
+    demo::text_length;
+    demo::text;
+}
+fn run() -> Result<i32, api.CppError> {
+    unsafe {
+        if intrinsic.mem.raw_addr(api.identity(api.context())) != 0 { return Result.Ok(1); }
+        if api.read_number(api.number_ref()) != 7 { return Result.Ok(2); }
+        if api.flag(api.negative) != -3 || api.mode(api.ready) != 50000 { return Result.Ok(3); }
+
+        var io = api.get_io();
+        const point = api.Point { x: 14.0, y: 28.0 };
+        const viewport = api.update(api.Settings_viewport(&io), point);
+        api.Settings_set_viewport(&mut io, viewport);
+        const changed = api.Settings_viewport(&io);
+        if changed.size.x != 14.0 || changed.size.y != 28.0 || changed.mode != api.ready {
+            return Result.Ok(4);
+        }
+        api.Settings_set_filename(&mut io, api.filename());
+        if intrinsic.mem.raw_addr(api.Settings_filename(&io)) != intrinsic.mem.raw_addr(api.filename()) {
+            return Result.Ok(5);
+        }
+        api.Settings_set_current(&mut io, 12);
+        if api.Settings_current(&io) != 12 { return Result.Ok(6); }
+
+        api.Settings_set_title(&mut io, "a\0b");
+        const title: api.CppStringView = api.Settings_title(&io);
+        if title.len != 3 || api.read_title(&io) != 3 { return Result.Ok(7); }
+        api.reset(&mut io);
+        api.Settings_set_title(&mut io, "");
+        if api.Settings_title(&io).len != 0 || api.read_title(&io) != 0 {
+            return Result.Ok(8);
+        }
+        if api.text_length("") != 0 || api.text_length("a\0b") != 3 {
+            return Result.Ok(9);
+        }
+        const text = try api.text();
+        if text.len != 3 || intrinsic.mem.raw_addr(text.data) == 0 { return Result.Ok(10); }
+
+        const counter = try api.make_counter(42);
+        defer api.Owner_release(move counter);
+        if intrinsic.mem.raw_addr(api.borrow_counter(&counter)) == 0 { return Result.Ok(11); }
+        return Result.Ok(api.Owner_get(&counter));
+    }
+}
+fn main() -> i32 {
+    match run() {
+        Result.Ok(value) => { return value; }
+        Result.Err(_) => { return 99; }
+    }
+}
+"#,
+    )
+    .unwrap();
+    assert_cpp_run(&work, &source, 42);
+}
+
+#[test]
+fn handles_cpp_view_named_string_view_function_without_shadowing() {
+    let work = Workspace::new("zeo-interop");
+    let header = work.0.join("api.hpp");
+    let source = work.0.join("main.zeo");
+    common::write_source(
+        &header,
+        r#"#pragma once
+#include <string_view>
+
+inline std::string_view view() noexcept { return "hello"; }
+
+struct Thrower {
+    std::string_view view(int p0) const {
+        return p0 > 0 ? "world!" : "";
+    }
+};
+
+namespace throwing {
+inline std::string_view view() {
+    return "1234567890123456789012345678901";
+}
+}
+"#,
+    )
+    .unwrap();
+    common::write_source(
+        &source,
+        r#"cpp import api from "api.hpp" {
+    view;
+    Thrower { new; view; }
+    throwing::view as throwing_view;
+}
+
+fn run() -> Result<i32, api.CppError> {
+    unsafe {
+        const a = api.view();
+        var t = try api.Thrower();
+        defer api.destroy(move t);
+        const b = try api.Thrower.view(&t, 1);
+        const c = try api.throwing_view();
+        if a.len == 5 && b.len == 6 && c.len == 31 {
+            return Result.Ok(42);
+        }
+        return Result.Ok(3);
+    }
+}
+
+fn main() -> i32 {
+    match run() {
+        Result.Ok(code) => { return code; }
+        Result.Err(_) => { return 1; }
+    }
+}
+"#,
+    )
+    .unwrap();
+    assert_cpp_run(&work, &source, 42);
+}
+
+#[test]
+fn constructs_immobile_cpp_owned_return_via_copy_elision() {
+    let work = Workspace::new("zeo-interop");
+    let header = work.0.join("api.hpp");
+    let source = work.0.join("main.zeo");
+    common::write_source(
+        &header,
+        r"#pragma once
+
+struct Immobile {
+    int v;
+    explicit Immobile(int x) noexcept : v(x) {}
+    Immobile(const Immobile&) = delete;
+    Immobile(Immobile&&) = delete;
+    Immobile& operator=(const Immobile&) = delete;
+    Immobile& operator=(Immobile&&) = delete;
+    int get() const noexcept { return v; }
+};
+
+inline Immobile make_immobile() noexcept { return Immobile(42); }
+",
+    )
+    .unwrap();
+    common::write_source(
+        &source,
+        r#"cpp import api from "api.hpp" {
+    Immobile { new; get; }
+    make_immobile;
+}
+
+fn run() -> Result<i32, api.CppError> {
+    unsafe {
+        var item = try api.make_immobile();
+        defer api.destroy(move item);
+        return Result.Ok(api.get(&item));
+    }
+}
+
+fn main() -> i32 {
+    match run() {
+        Result.Ok(code) => { return code; }
+        Result.Err(_) => { return 1; }
+    }
+}
+"#,
+    )
+    .unwrap();
+    assert_cpp_run(&work, &source, 42);
+}
+
+#[test]
+fn rejects_anonymous_union_and_struct_members_in_value_structs() {
+    let work = Workspace::new("zeo-interop");
+    let header = work.0.join("api.hpp");
+    let source = work.0.join("main.zeo");
+    common::write_source(
+        &header,
+        r"#pragma once
+struct TailAnonUnion {
+    long long x;
+    char tag;
+    union {
+        char a;
+        short b;
+    };
+};
+
+struct InteriorAnonUnion {
+    char tag;
+    union {
+        char a;
+        char b;
+    };
+    long long x;
+};
+
+struct TailAnonStruct {
+    long long x;
+    char tag;
+    struct {
+        char a;
+        char b;
+    };
+};
+
+template <typename T>
+struct TmplAnonUnion {
+    T x;
+    char tag;
+    union {
+        char a;
+        short b;
+    };
+};
+",
+    )
+    .unwrap();
+    for selection in [
+        "value TailAnonUnion;",
+        "value InteriorAnonUnion;",
+        "value TailAnonStruct;",
+        "value TmplAnonUnion<long long> as TmplAnon;",
+    ] {
+        common::write_source(
+            &source,
+            format!("cpp import api from \"api.hpp\" {{\n    {selection}\n}}\nfn main() -> i32 {{ return 0; }}\n"),
+        )
+        .unwrap();
+        for command in ["check", "emit-c", "build"] {
+            let mut invocation = common::zeo_bin();
+            invocation.arg(command).arg(&source);
+            if command != "check" {
+                invocation.arg("-o").arg(work.0.join("out"));
+            }
+            let result = invocation.output().unwrap();
+            let error = String::from_utf8_lossy(&result.stderr);
+            if error.contains("requires libclang") {
+                return;
+            }
+            assert!(!result.status.success(), "{command}: {selection}");
+            assert!(error.contains("E0205"), "{command}: {error}");
+            assert!(
+                error.contains("main.zeo:2:") && !error.contains(".cpp-generated.zeo"),
+                "{command}: {error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn materializes_inferred_cpp_value_struct_literals_and_annotations() {
+    let work = Workspace::new("zeo-interop");
+    let header = work.0.join("api.hpp");
+    let source = work.0.join("main.zeo");
+    common::write_source(
+        &header,
+        r"#pragma once
+struct Point {
+    int x;
+    int y;
+};
+
+inline Point add_pt(Point a, Point b) noexcept {
+    return Point{a.x + b.x, a.y + b.y};
+}
+",
+    )
+    .unwrap();
+    common::write_source(
+        &source,
+        r#"cpp import api from "api.hpp";
+
+fn main() -> i32 {
+    const a = api.Point { x: 10, y: 12 };
+    const origin: api.Point = api.Point { x: 0, y: 0 };
+    unsafe {
+        const b: api.Point = api.add_pt(a, api.add_pt(origin, api.Point { x: 11, y: 9 }));
+        return b.x + b.y;
+    }
+}
+"#,
+    )
+    .unwrap();
+    assert_cpp_run(&work, &source, 42);
+}
+
+#[test]
+fn falls_back_on_const_ref_and_defers_lazy_methods_with_keyword_value_fields() {
+    let work = Workspace::new("zeo-interop");
+    let header = work.0.join("api.hpp");
+    let source = work.0.join("main.zeo");
+    common::write_source(
+        &header,
+        r"#pragma once
+struct BadKw {
+    int type;
+};
+
+inline int read_bad_kw(const BadKw& ref) noexcept {
+    return ref.type;
+}
+
+inline const BadKw& get_bad_kw() noexcept {
+    static BadKw val{21};
+    return val;
+}
+",
+    )
+    .unwrap();
+    common::write_source(
+        &source,
+        r#"cpp import api from "api.hpp" {
+    read_bad_kw;
+    get_bad_kw;
+}
+
+fn main() -> i32 {
+    unsafe {
+        const ptr = api.get_bad_kw();
+        return api.read_bad_kw(ptr) * 2;
+    }
+}
+"#,
+    )
+    .unwrap();
+    assert_cpp_run(&work, &source, 42);
+
+    let lazy_header = work.0.join("lazy.hpp");
+    let lazy_source = work.0.join("lazy.zeo");
+    common::write_source(
+        &lazy_header,
+        r"#pragma once
+struct BadKw {
+    int type;
+};
+
+class Good {
+    int val;
+public:
+    explicit Good(int v) noexcept : val(v) {}
+    ~Good() noexcept {}
+    int read() const noexcept { return val; }
+};
+
+struct Other {
+    int x = 0;
+    int read(BadKw b) const noexcept { return b.type; }
+};
+",
+    )
+    .unwrap();
+    common::write_source(
+        &lazy_source,
+        r#"cpp import api from "lazy.hpp";
+
+fn run() -> Result<i32, api.CppError> {
+    unsafe {
+        var g = try api.Good(42);
+        defer api.destroy(move g);
+        var o = try api.Other();
+        defer api.destroy(move o);
+        return Result.Ok(api.read(&g));
+    }
+}
+
+fn main() -> i32 {
+    match run() {
+        Result.Ok(code) => { return code; }
+        Result.Err(_) => { return 1; }
+    }
+}
+"#,
+    )
+    .unwrap();
+    assert_cpp_run(&work, &lazy_source, 42);
+}
+
+#[test]
+fn rejects_invalid_cpp_value_abis_at_the_selection_in_every_mode() {
+    let work = Workspace::new("zeo-cpp-value-errors");
+    common::write_source(
+        work.0.join("api.hpp"),
+        r"
+struct Bad {
+public:
+    int first;
+private:
+    int second;
+};
+inline Bad take(Bad value) noexcept { return value; }
+struct Packed { alignas(16) int value; };
+inline void function_pointer(void (*fn)()) noexcept {}
+inline void member_pointer(int Bad::* ptr) noexcept {}
+inline void rvalue_ref(int&& value) noexcept {}
+",
+    )
+    .unwrap();
+    let source = work.0.join("main.zeo");
+    for (selection, expected) in [
+        ("value Bad", "standard-layout"),
+        ("take", "standard-layout"),
+        ("value Packed", "C field layout"),
+        ("function_pointer", "unsupported C++ type"),
+        ("member_pointer", "unsupported C++ type"),
+        ("rvalue_ref", "unsupported C++ type"),
+    ] {
+        common::write_source(
+            &source,
+            format!("cpp import api from \"api.hpp\" {{\n    {selection};\n}}\nfn main() -> i32 {{ return 0; }}"),
+        )
+        .unwrap();
+        for command in ["check", "emit-c", "build"] {
+            let mut invocation = common::zeo_bin();
+            invocation.arg(command).arg(&source);
+            if command != "check" {
+                invocation.arg("-o").arg(work.0.join("out"));
+            }
+            let result = invocation.output().unwrap();
+            let error = String::from_utf8_lossy(&result.stderr);
+            if error.contains("requires libclang") {
+                return;
+            }
+            assert!(!result.status.success(), "{command}: {selection}");
+            assert!(
+                error.contains("E0205") && error.contains(expected),
+                "{command}: {error}"
+            );
+            assert!(
+                error.contains("main.zeo:2:") && !error.contains(".cpp-generated.zeo"),
+                "{command}: {error}"
+            );
+        }
+    }
+}

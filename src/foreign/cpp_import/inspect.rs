@@ -1,7 +1,7 @@
 use super::select::{
     ClassMember, ClassSelection, class, constant, direct_member, function, has_keyword,
-    has_usable_method, location, scalar_constant_value, select, split_top_level, template_id,
-    value_type,
+    has_usable_method, location, record_key, scalar_constant_value, select, split_top_level,
+    template_id, value_type,
 };
 use super::{
     CachedDeclarations, Class, Constant, Declaration, Field, MemberRequest, SelectionRequest,
@@ -122,7 +122,7 @@ fn inspect_cached_inner(
     let path = cache_root.join(format!("{key}.json"));
     if let Ok(bytes) = std::fs::read(&path)
         && let Ok(cached) = serde_json::from_slice::<CachedInspection>(&bytes)
-        && cached.schema == 7
+        && cached.schema == 8
         && crate::fingerprint::bytes(cached.payload.as_bytes()) == cached.digest
         && let Ok(payload) = serde_json::from_str::<InspectionPayload>(&cached.payload)
         && crate::fingerprint::file(&payload.importer).ok().as_deref()
@@ -155,7 +155,7 @@ fn inspect_cached_inner(
     })
     .map_err(|error| error.to_string())?;
     let saved = CachedInspection {
-        schema: 7,
+        schema: 8,
         digest: crate::fingerprint::bytes(payload.as_bytes()),
         payload,
     };
@@ -268,17 +268,26 @@ fn inspect_dependencies(
         .map(|request| {
             if request.macro_constant {
                 format!("macro {}", request.name)
+            } else if request.value_struct {
+                request.alias.as_ref().map_or_else(
+                    || format!("value {}", request.name),
+                    |alias| format!("value {} as {alias}", request.name),
+                )
             } else {
                 request.name.clone()
             }
         })
         .collect::<Vec<_>>();
-    let declarations = selections
+    let mut declarations = selections
         .iter()
         .zip(&names)
         .map(|(request, display)| {
             let selection = request.name.as_str();
             let resolve = || {
+                if request.value_struct {
+                    // Resolve all aliases before inspecting any nested fields.
+                    return Ok(Declaration::ValueStruct(probe.value_record(selection)?));
+                }
                 if request.macro_constant {
                     return macro_constant(unit.get_entity(), &index, &args, header, selection)
                         .map(Declaration::Constant);
@@ -350,6 +359,7 @@ fn inspect_dependencies(
             resolve().map_err(|error| format!("selection '{display}': {error}"))
         })
         .collect::<Result<Vec<_>, _>>()?;
+    super::value_abi::resolve(&probe, selections, &names, &mut declarations)?;
     Ok((declarations, names, dependencies, importer))
 }
 
@@ -419,7 +429,9 @@ fn infer_selections(
                     format!("macro {}", usage.name),
                     SelectionRequest {
                         name: usage.name.clone(),
+                        alias: None,
                         macro_constant: true,
+                        value_struct: false,
                         members: None,
                     },
                 );
@@ -462,6 +474,22 @@ fn infer_selections(
                 (called || !field.readonly).then_some(name)
             })
             .collect::<BTreeSet<_>>();
+        if members.is_empty()
+            && candidates.is_empty()
+            && super::value_abi::is_value_record(probe, &name)
+        {
+            selections.insert(
+                name.clone(),
+                SelectionRequest {
+                    name,
+                    alias: None,
+                    macro_constant: false,
+                    value_struct: true,
+                    members: None,
+                },
+            );
+            continue;
+        }
         short_calls.insert(
             name.clone(),
             candidates.iter().map(|name| to_member(name)).collect(),
@@ -470,7 +498,9 @@ fn infer_selections(
             name.clone(),
             SelectionRequest {
                 name,
+                alias: None,
                 macro_constant: false,
+                value_struct: false,
                 members: Some(members.into_iter().map(to_member).collect()),
             },
         );
@@ -1018,7 +1048,10 @@ impl ClassProbe<'_, '_> {
                 && (!declaration.is_definition()
                     || declaration.get_location() == template.get_location())
             {
-                return implicit_class(self, name, &ty.get_display_name(), template, members);
+                let mut class =
+                    implicit_class(self, name, &ty.get_display_name(), template, members)?;
+                class.type_key = record_key(ty);
+                return Ok(class);
             }
             class(self, declaration, name, members, direct_member)
         })
@@ -1068,7 +1101,7 @@ impl ClassProbe<'_, '_> {
         })
     }
 
-    fn with_entity<T>(
+    pub(super) fn with_entity<T>(
         &self,
         name: &str,
         body: &str,

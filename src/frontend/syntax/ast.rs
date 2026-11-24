@@ -214,6 +214,8 @@ pub struct CppSelection {
     pub alias: Option<Token>,
     pub macro_constant: bool,
     #[serde(default)]
+    pub value_struct: bool,
+    #[serde(default)]
     pub members: Option<Vec<CppMemberSelection>>,
 }
 

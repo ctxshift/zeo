@@ -170,7 +170,7 @@ fn formats_nested_cpp_member_selections_idempotently() {
     let source = trial.0.join("members.zeo");
     std::fs::write(
         &source,
-        "cpp /* native */ import api from \"api.hpp\" { demo::Box<unsigned int, double> as Box { new; operator() as next; operator[] as get; operator<=> as compare; operator, as comma; operator bool as ready; value as item; } demo::answer; }\n",
+        "cpp /* native */ import api from \"api.hpp\" { demo::Box<unsigned int, double> as Box { new; operator() as next; operator[] as get; operator<=> as compare; operator, as comma; operator bool as ready; value; } value demo::Point as Point; value; value as item; value { size; } demo::answer; }\n",
     )
     .unwrap();
     let result = trial.zeo(&["fmt", "members.zeo"]);
@@ -190,7 +190,13 @@ fn formats_nested_cpp_member_selections_idempotently() {
             "        operator<=> as compare;\n",
             "        operator, as comma;\n",
             "        operator bool as ready;\n",
-            "        value as item;\n",
+            "        value;\n",
+            "    }\n",
+            "    value demo::Point as Point;\n",
+            "    value;\n",
+            "    value as item;\n",
+            "    value {\n",
+            "        size;\n",
             "    }\n",
             "    demo::answer;\n",
             "}\n",
@@ -234,6 +240,18 @@ fn rejects_malformed_cpp_imports_at_the_declaration() {
             "C++ macro selection cannot list class members",
         ),
         (
+            "cpp import math from \"math.hpp\" { value Point { x; } }",
+            "C++ value selection cannot list class members",
+        ),
+        (
+            "cpp import math from \"math.hpp\" { macro value Point; }",
+            "C++ value selection cannot be combined with macro",
+        ),
+        (
+            "cpp import math from \"math.hpp\" { value macro Point; }",
+            "C++ value selection cannot be combined with macro",
+        ),
+        (
             "cpp import math from \"math.hpp\" { Counter { operator+; } }",
             "C++ operator selection requires an alias",
         ),
@@ -244,6 +262,7 @@ fn rejects_malformed_cpp_imports_at_the_declaration() {
         let diagnostic = String::from_utf8_lossy(&result.stderr);
         assert!(diagnostic.contains(expected), "{diagnostic}");
         assert!(diagnostic.contains("invalid.zeo:1:"), "{diagnostic}");
+        assert!(diagnostic.contains("E0001"), "{diagnostic}");
     }
 }
 
