@@ -5,6 +5,158 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
+fn signature(params: &[&str], const_method: bool) -> CppSignature {
+    CppSignature {
+        params: params.iter().map(|param| (*param).into()).collect(),
+        const_method,
+    }
+}
+
+#[test]
+fn matches_canonical_overloads_and_only_adapts_supplied_parameters() {
+    let root = std::env::temp_dir().join(format!(
+        "zeo-cpp-overloads-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let header = root.join("overloads.hpp");
+    std::fs::write(
+        &header,
+        r"
+        namespace api {
+        using Number = int;
+        inline int choose(Number n) noexcept { return n; }
+        inline int choose(double n) noexcept { return static_cast<int>(n); }
+        int choose(int n, void (*callback)());
+        }
+        namespace api {
+        inline int choose(int n, void (*callback)() = nullptr) { return n; }
+        }
+        inline int prefix(int n, void (*callback)() = nullptr) { return n; }
+        namespace api { int late(int n, int extra, void (*callback)() = nullptr); }
+        namespace api { inline int late(int n, int extra = 4, void (*callback)()) { return n + extra; } }
+        inline int array(const int values[2]) noexcept { return values[0]; }
+        inline int variadic(int, ...) { return 1; }
+        inline int ambiguous(int, int = 0) { return 1; }
+        inline int ambiguous(int, double = 0) { return 2; }
+        inline int missing(int, double) { return 0; }
+        struct View {
+            int at(int) noexcept { return 1; }
+            int at(int) const noexcept { return 2; }
+            int operator()() const noexcept { return 3; }
+            int operator()(int n) const noexcept { return n; }
+        };
+        ",
+    )
+    .unwrap();
+    let request = |name: &str, params: &[&str]| SelectionRequest {
+        signature: Some(signature(params, false)),
+        ..SelectionRequest::from(name)
+    };
+    let class = SelectionRequest {
+        members: Some(
+            [
+                ("at", "mutable", &["int"][..], false),
+                ("at", "readonly", &["int"][..], true),
+                ("operator()", "zero", &[][..], false),
+                ("operator()", "one", &["int"][..], true),
+            ]
+            .into_iter()
+            .map(|(name, alias, params, const_method)| MemberRequest {
+                name: name.into(),
+                alias: Some(alias.into()),
+                signature: Some(signature(params, const_method)),
+            })
+            .collect(),
+        ),
+        ..SelectionRequest::from("View")
+    };
+    let found = match inspect(
+        &header,
+        &[
+            request("api::choose", &["const api::Number"]),
+            request("prefix", &["int"]),
+            request("array", &["int const*"]),
+            class,
+            request("api::late", &["int"]),
+        ],
+        &[],
+    ) {
+        Err(error) if error.contains("requires libclang") => {
+            std::fs::remove_dir_all(&root).unwrap();
+            return;
+        }
+        result => result.unwrap(),
+    };
+    let Declaration::Functions(chosen) = &found[0] else {
+        panic!("{found:?}")
+    };
+    assert_eq!(chosen[0].parameters, [ValueType::Signed(32)]);
+    assert!(!chosen[0].may_throw);
+    let Declaration::Functions(prefix) = &found[1] else {
+        panic!("{found:?}")
+    };
+    assert_eq!(prefix[0].parameters, [ValueType::Signed(32)]);
+    assert_eq!(
+        prefix[0].overload.as_ref().unwrap().canonical_params.len(),
+        2
+    );
+    let Declaration::Class(view) = &found[3] else {
+        panic!("{found:?}")
+    };
+    assert_eq!(
+        view.methods
+            .iter()
+            .map(|method| method.const_method)
+            .collect::<Vec<_>>(),
+        [false, true, true, true],
+    );
+    for (name, params, message) in [
+        ("variadic", &["int"][..], "variadic"),
+        ("ambiguous", &["int"][..], "ambiguous"),
+        ("missing", &["int"][..], "no C++ overload matches"),
+        ("prefix", &["BadType"][..], "invalid C++ signature"),
+        ("prefix", &["int", "void (*)()"][..], "unsupported C++ type"),
+    ] {
+        let error = inspect(&header, &[request(name, params)], &[]).unwrap_err();
+        assert!(error.contains(message), "{error}");
+    }
+    let cache = root.join("cache");
+    std::fs::create_dir(&cache).unwrap();
+    let int = inspect_cached(&header, &[request("api::choose", &["int"])], &[], &cache).unwrap();
+    let double =
+        inspect_cached(&header, &[request("api::choose", &["double"])], &[], &cache).unwrap();
+    assert_ne!(int.identity, double.identity);
+    assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 2);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn operator_names_and_explicit_signatures_are_distinct() {
+    let (unit, errors) = crate::syntax::parse_recover(
+        r#"cpp import api from "api.hpp" {
+            View {
+                operator() as by_name;
+                operator()() as zero;
+                operator()(void) const as const_zero;
+                operator()(int) const as const_one;
+            }
+        }"#,
+    );
+    assert!(errors.is_empty());
+    let members = unit.cpp_imports[0].selections[0].members.as_ref().unwrap();
+    assert!(
+        members
+            .iter()
+            .all(|member| member.name.text == "operator()")
+    );
+    assert_eq!(members[0].signature, None);
+    assert_eq!(members[1].signature, Some(signature(&[], false)));
+    assert_eq!(members[2].signature, Some(signature(&[], true)));
+    assert_eq!(members[3].signature, Some(signature(&["int"], true)));
+}
+
 fn test_binding(symbol: &str) -> Binding {
     let header = PathBuf::from("demo.hpp");
     Binding {
@@ -20,6 +172,8 @@ fn test_binding(symbol: &str) -> Binding {
             static_method: false,
             const_method: false,
             may_throw: false,
+            overload: None,
+            usr: None,
             location: Location {
                 path: header,
                 line: 1,
@@ -242,6 +396,8 @@ fn invalid_or_conflicting_header_names_get_unique_fallbacks() {
         static_method: false,
         const_method: false,
         may_throw: true,
+        overload: None,
+        usr: None,
         location: Location {
             path: PathBuf::new(),
             line: 0,
@@ -501,7 +657,14 @@ fn cached_import_tracks_transitive_headers_and_corruption() {
         .unwrap()
         .unwrap()
         .path();
-    let saved: CachedInspection = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let mut saved: CachedInspection =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved.schema, 9);
+    saved.schema = 8;
+    std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    inspect_cached(&header, &names, &[], &cache).unwrap();
+    let rebuilt: CachedInspection = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(rebuilt.schema, 9);
     let payload: InspectionPayload = serde_json::from_str(&saved.payload).unwrap();
     assert!(payload.dependencies.contains_key(&included));
     std::fs::write(
@@ -580,12 +743,14 @@ fn selects_members_without_binding_unrelated_declarations() {
                 value_struct: false,
                 name: name.into(),
                 macro_constant: false,
+                signature: None,
                 members: Some(
                     members
                         .iter()
                         .map(|(name, alias)| MemberRequest {
                             name: (*name).into(),
                             alias: alias.map(str::to_owned),
+                            signature: None,
                         })
                         .collect(),
                 ),

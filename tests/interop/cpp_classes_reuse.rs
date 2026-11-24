@@ -3,6 +3,490 @@ use crate::success;
 use std::process::Command;
 
 #[test]
+fn runs_cpp_overloads_and_default_arity_bindings() {
+    let work = Workspace::new("zeo-interop");
+    common::write_source(
+        work.0.join("api.hpp"),
+        r"
+        using Count = int;
+        inline int pick(int n) noexcept { return n + 10; }
+        inline int pick(double n) noexcept { return static_cast<int>(n) + 20; }
+        inline int pick(int n, int extra = 0) noexcept { return n + extra + 30; }
+        inline int prefix(int n, void (*callback)() = nullptr) noexcept { return callback ? -1 : n; }
+        struct Counter {
+            int value;
+            Counter() : value(2) {}
+            Counter(int n) : value(n) {}
+            int at(int n) noexcept { return value + n; }
+            int at(int n, int extra = 0) noexcept { return value + n + extra + 40; }
+            int at(int n) const noexcept { return value + n + 50; }
+            int operator()() const noexcept { return value + 60; }
+            int operator()(int n) const noexcept { return value + n + 70; }
+            int extra(int n, int amount = 3) const noexcept { return value + n + amount; }
+        };
+        ",
+    )
+    .unwrap();
+    let source = work.0.join("main.zeo");
+    common::write_source(
+        &source,
+        r#"
+        cpp import api from "api.hpp" {
+            pick(const Count) as pick_int;
+            pick(double) as pick_double;
+            pick(int, int) as pick_pair;
+            prefix(int);
+            Counter {
+                new(void) as empty;
+                new(int) as sized;
+                at(int) as at_mut;
+                at(int) const as at_const;
+                operator()() const as zero;
+                operator()(int) as one;
+                extra(int) const as extra_prefix;
+                extra(int, int) const as extra_full;
+            }
+        }
+        fn run() -> Result<bool, api.CppError> {
+            unsafe {
+                const empty = try api.Counter_empty();
+                defer api.destroy(move empty);
+                var sized = try api.Counter_sized(8);
+                defer api.destroy(move sized);
+                const prefix = try api.prefix(12);
+                const extra = try api.Counter_extra_prefix(&sized, 1);
+                return Result.Ok(
+                    api.pick_int(1) == 11 &&
+                    api.pick_double(2.0) == 22 &&
+                    api.pick_pair(3, 4) == 37 &&
+                    prefix == 12 &&
+                    api.Counter_at_mut(&mut sized, 3) == 11 &&
+                    api.Counter_at_const(&sized, 3) == 61 &&
+                    api.Counter_zero(&empty) == 62 &&
+                    api.Counter_one(&sized, 1) == 79 &&
+                    extra == 12 &&
+                    api.Counter_extra_full(&sized, 1, 2) == 11
+                );
+            }
+        }
+        fn main() -> i32 {
+            match run() {
+                Result.Ok(ok) => { if ok { return 0; } }
+                Result.Err(_) => {}
+            }
+            return 1;
+        }
+        "#,
+    )
+    .unwrap();
+    let output = work
+        .0
+        .join(format!("overloads{}", std::env::consts::EXE_SUFFIX));
+    for command in ["check", "emit-c", "build"] {
+        let mut invocation = common::zeo_bin();
+        invocation.arg(command).arg(&source);
+        match command {
+            "emit-c" => {
+                invocation.arg("-o").arg(work.0.join("out.c"));
+            }
+            "build" => {
+                invocation.arg("-o").arg(&output);
+            }
+            _ => {}
+        }
+        let result = invocation.output().unwrap();
+        if String::from_utf8_lossy(&result.stderr).contains("requires libclang") {
+            return;
+        }
+        success(&result);
+    }
+    assert_eq!(Command::new(output).status().unwrap().code(), Some(0));
+}
+
+#[test]
+fn reports_cpp_overload_errors_before_codegen() {
+    let work = Workspace::new("zeo-interop");
+    common::write_source(
+        work.0.join("api.hpp"),
+        r"
+        using Number = int;
+        void variadic(int, ...);
+        int deleted(int) = delete;
+        int missing(int, int);
+        int ambiguous(int, int = 0);
+        int ambiguous(int&&, long = 0);
+        int pick(int);
+        int pick(double);
+        class Private { int hidden() const; };
+        struct Box {
+            Box(int);
+            Box(int, int = 0);
+            static int stat(int);
+            int at(int);
+            int at(double);
+        };
+        ",
+    )
+    .unwrap();
+    let source = work.0.join("main.zeo");
+    for (selection, code, message) in [
+        ("variadic;", "E0205", "variadic"),
+        ("variadic(int);", "E0205", "variadic"),
+        ("deleted(int);", "E0205", "deleted"),
+        ("missing(int);", "E0205", "no C++ overload matches"),
+        ("ambiguous(int);", "E0205", "ambiguous"),
+        ("Box { new(int); }", "E0205", "ambiguous"),
+        (
+            "Box { stat(int) const; }",
+            "E0205",
+            "no C++ overload matches",
+        ),
+        (
+            "Private { hidden() const; }",
+            "E0205",
+            "public and non-virtual",
+        ),
+        (
+            "pick(int) as first;\n    pick(Number) as second;",
+            "E0205",
+            "duplicate C++ overload selection",
+        ),
+        (
+            "Box { at(int) as first;\n    at(Number) as second; }",
+            "E0205",
+            "duplicate C++ overload selection",
+        ),
+        (
+            "Box { at(int) as same;\n    at(double) as same; }",
+            "E0202",
+            "duplicate C++ member name",
+        ),
+        ("pick(UndefinedType);", "E0205", "invalid C++ signature"),
+    ] {
+        common::write_source(
+            &source,
+            format!("cpp import api from \"api.hpp\" {{\n    {selection}\n}}\nfn main() -> i32 {{ return 0; }}\n"),
+        )
+        .unwrap();
+        for command in ["check", "emit-c", "build"] {
+            let mut invocation = common::zeo_bin();
+            invocation.arg(command).arg(&source);
+            if command != "check" {
+                invocation.arg("-o").arg(work.0.join("out"));
+            }
+            let result = invocation.output().unwrap();
+            let error = String::from_utf8_lossy(&result.stderr);
+            if error.contains("requires libclang") {
+                return;
+            }
+            assert!(!result.status.success(), "{command}: {selection}");
+            assert!(
+                error.contains(code) && error.contains(message),
+                "{command}: {error}"
+            );
+            let line = if selection.contains('\n') { 3 } else { 2 };
+            assert!(
+                error.contains(&format!("main.zeo:{line}:"))
+                    && !error.contains(".cpp-generated.zeo"),
+                "{command}: {error}"
+            );
+            assert!(!work.0.join("main.cpp-generated.zeo").exists());
+        }
+    }
+}
+
+#[test]
+fn runs_cpp_overload_audit_fixes() {
+    let work = Workspace::new("zeo-interop");
+    common::write_source(
+        work.0.join("api.hpp"),
+        r"#pragma once
+#define DEFINE_PAIR(fn) \
+    inline int fn(int x) noexcept { return x + 1; } \
+    inline int fn(double x) noexcept { return static_cast<int>(x) + 2; }
+#define DEFINE_AT() \
+    int at(int x) noexcept { return x + 10; } \
+    int at(int x) const noexcept { return x + 20; }
+#define OPT = nullptr
+#define DEF_FIVE = 5
+
+DEFINE_PAIR(calc)
+
+inline int mac(int a, void* p OPT) noexcept { return p == nullptr ? a + 65 : a; }
+inline int mdef(int a, int b DEF_FIVE) noexcept { return a + b; }
+inline int mix(int x) noexcept { return x + 70; }
+inline int mix(int x, ...) noexcept { return x; }
+inline int zcpp_p0(int x) noexcept { return x + 3; }
+
+namespace demo {
+template <class T>
+struct Holder {
+    T val;
+    explicit Holder(T v) noexcept : val(v) {}
+    ~Holder() noexcept {}
+    T get(T delta) const noexcept { return val + delta; }
+};
+
+using IntHolder = Holder<int>;
+
+template <class T>
+struct Box {
+    T val;
+    Box() noexcept : val(1) {}
+    ~Box() noexcept {}
+    int at(int idx) noexcept { return static_cast<int>(val) + idx; }
+    int at(int idx) const noexcept { return static_cast<int>(val) + idx + 10; }
+};
+
+template <class T>
+struct Box<T*> {
+    T val;
+    explicit Box(T v) noexcept : val(v) {}
+    ~Box() noexcept {}
+    int get() const noexcept { return static_cast<int>(val) + 100; }
+};
+
+template <class T>
+T id(T x) noexcept { return x + 1; }
+template <class T>
+T id(T x, T y) noexcept { return x + y; }
+}
+
+struct MacroBox {
+    DEFINE_AT()
+};
+
+struct RefQ {
+    int v;
+    RefQ(int x) noexcept : v(x) {}
+    ~RefQ() noexcept {}
+    int read() & noexcept { return v + 1; }
+    int read() const & noexcept { return v + 2; }
+    int get() const & noexcept { return v + 3; }
+    int get(int d) const & noexcept { return v + d; }
+};
+
+struct Vec {
+    int v;
+    Vec() noexcept : v(7) {}
+    explicit Vec(int x) noexcept : v(x) {}
+    Vec(const Vec& other) noexcept : v(other.v + 5) {}
+    ~Vec() noexcept {}
+    int get() const noexcept { return v; }
+};
+",
+    )
+    .unwrap();
+    let source = work.0.join("main.zeo");
+    common::write_source(
+        &source,
+        r#"cpp import api from "api.hpp" {
+    calc(int) as calc_i;
+    calc(double) as calc_d;
+    mac(int);
+    mdef(int);
+    mix(int);
+    zcpp_p0(int);
+    demo::id<int>(int) as id1;
+    demo::id<int>(int, int) as id2;
+    demo::Holder<int> as Holder {
+        new(int) as make;
+        get(int);
+    }
+    demo::IntHolder as IntHolder {
+        new(int) as make;
+        get(int);
+    }
+    demo::Box<int> as IntBox {
+        new;
+        at(int) as at_mut;
+        at(int) const as at_const;
+    }
+    demo::Box<int*> as PtrBox {
+        new(int) as make;
+        get;
+    }
+    MacroBox {
+        new;
+        at(int) as at_mut;
+        at(int) const as at_const;
+    }
+    RefQ {
+        new(int);
+        read() as read_mut;
+        read() const as read_const;
+        get() const as get0;
+        get(int) const as get1;
+    }
+    Vec {
+        new() as empty;
+        new(int) as from_int;
+        new(const Vec&) as copy;
+        get;
+    }
+}
+cpp import bare from "api.hpp" {
+    zcpp_p0 as zcpp_p0_bare;
+}
+
+fn check_all() -> Result<bool, api.CppError> {
+    unsafe {
+        if api.calc_i(10) != 11 { return Result.Ok(false); }
+        if api.calc_d(10.0) != 12 { return Result.Ok(false); }
+        if try api.mac(5) != 70 { return Result.Ok(false); }
+        if try api.mdef(10) != 15 { return Result.Ok(false); }
+        if api.mix(8) != 78 { return Result.Ok(false); }
+        if api.zcpp_p0(4) != 7 || bare.zcpp_p0_bare(5) != 8 { return Result.Ok(false); }
+        if api.id1(9) != 10 || api.id2(4, 5) != 9 { return Result.Ok(false); }
+
+        var holder = try api.Holder_make(10);
+        defer api.destroy(move holder);
+        if api.Holder_get(&holder, 3) != 13 { return Result.Ok(false); }
+
+        var alias = try api.IntHolder_make(20);
+        defer api.destroy(move alias);
+        if api.IntHolder_get(&alias, 4) != 24 { return Result.Ok(false); }
+
+        var int_box = try api.IntBox();
+        defer api.destroy(move int_box);
+        if api.IntBox_at_mut(&mut int_box, 2) != 3 || api.IntBox_at_const(&int_box, 2) != 13 {
+            return Result.Ok(false);
+        }
+
+        var ptr_box = try api.PtrBox_make(7);
+        defer api.destroy(move ptr_box);
+        if api.PtrBox_get(&ptr_box) != 107 { return Result.Ok(false); }
+
+        var mb = try api.MacroBox();
+        defer api.destroy(move mb);
+        if api.MacroBox_at_mut(&mut mb, 1) != 11 || api.MacroBox_at_const(&mb, 1) != 21 {
+            return Result.Ok(false);
+        }
+
+        var rq = try api.RefQ(70);
+        defer api.destroy(move rq);
+        if api.RefQ_read_mut(&mut rq) != 71
+            || api.RefQ_read_const(&rq) != 72
+            || api.RefQ_get0(&rq) != 73
+            || api.RefQ_get1(&rq, 6) != 76
+        {
+            return Result.Ok(false);
+        }
+
+        var v0 = try api.Vec_empty();
+        defer api.destroy(move v0);
+        var v1 = try api.Vec_from_int(30);
+        defer api.destroy(move v1);
+        var v2 = try api.Vec_copy(&v1);
+        defer api.destroy(move v2);
+        return Result.Ok(
+            api.Vec_get(&v0) == 7 && api.Vec_get(&v1) == 30 && api.Vec_get(&v2) == 35
+        );
+    }
+}
+
+fn main() -> i32 {
+    match check_all() {
+        Result.Ok(ok) => {
+            if ok { return 0; }
+            return 1;
+        }
+        Result.Err(_) => { return 2; }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let output = work
+        .0
+        .join(format!("overload-audit{}", std::env::consts::EXE_SUFFIX));
+    for command in ["check", "emit-c", "build"] {
+        let mut invocation = common::zeo_bin();
+        invocation.arg(command).arg(&source);
+        match command {
+            "emit-c" => {
+                invocation.arg("-o").arg(work.0.join("emit.c"));
+            }
+            "build" => {
+                invocation.arg("-o").arg(&output);
+            }
+            _ => {}
+        }
+        let result = invocation.output().unwrap();
+        if String::from_utf8_lossy(&result.stderr).contains("requires libclang") {
+            return;
+        }
+        success(&result);
+    }
+    assert_eq!(Command::new(output).status().unwrap().code(), Some(0));
+}
+
+#[test]
+fn rejects_duplicate_default_ctor_and_rvalue_overloads() {
+    let work = Workspace::new("zeo-interop");
+    common::write_source(
+        work.0.join("api.hpp"),
+        r"
+        struct Box {
+            int v;
+            Box(int x = 21) noexcept : v(x) {}
+            Box(double d) noexcept : v(static_cast<int>(d)) {}
+            ~Box() noexcept {}
+        };
+        struct RefRval {
+            int only_rv() && noexcept { return 1; }
+        };
+        namespace demo {
+            template <class T> T only_d(double x) noexcept { return static_cast<T>(x); }
+        }
+        ",
+    )
+    .unwrap();
+    let source = work.0.join("main.zeo");
+    for (selection, expected) in [
+        (
+            "Box { new as a;\n    new() as b; }",
+            "duplicate C++ overload selection",
+        ),
+        (
+            "Box { new as a;\n    new(void) as b; }",
+            "duplicate C++ overload selection",
+        ),
+        ("RefRval { only_rv(); }", "no C++ overload matches"),
+        ("RefRval { only_rv; }", "rvalue-qualified"),
+        ("demo::only_d<int>(int);", "no C++ overload matches"),
+    ] {
+        common::write_source(
+            &source,
+            format!("cpp import api from \"api.hpp\" {{\n    {selection}\n}}\nfn main() -> i32 {{ return 0; }}\n"),
+        )
+        .unwrap();
+        for command in ["check", "emit-c", "build"] {
+            let mut invocation = common::zeo_bin();
+            invocation.arg(command).arg(&source);
+            if command != "check" {
+                invocation.arg("-o").arg(work.0.join("out"));
+            }
+            let result = invocation.output().unwrap();
+            let error = String::from_utf8_lossy(&result.stderr);
+            if error.contains("requires libclang") {
+                return;
+            }
+            assert!(!result.status.success(), "{command}: {selection}");
+            assert!(
+                error.contains("E0205") && error.contains(expected),
+                "{command}: {error}"
+            );
+            assert!(
+                error.contains("main.zeo:") && !error.contains(".cpp-generated.zeo"),
+                "{command}: {error}"
+            );
+            assert!(!work.0.join("main.cpp-generated.zeo").exists());
+        }
+    }
+}
+
+#[test]
 fn reuses_package_cpp_objects_without_libclang() {
     let work = Workspace::new("zeo-interop");
     std::fs::create_dir_all(work.0.join("src/app")).unwrap();

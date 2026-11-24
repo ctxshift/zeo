@@ -234,6 +234,36 @@ Including `new` exposes an owned object and its release operation. Omitting it
 produces a copyable handle with a public `raw: RawPointer` field. Supply a pointer
 from the foreign API and keep the native object alive for every handle call.
 
+Give overloaded selections a C++ parameter type list and distinct Zeo names.
+`operator() as call;` selects by name, while `operator()() const as call_zero;`
+selects the zero-parameter const overload. A lone `void` means zero parameters.
+
+```zeo
+cpp import native from "counter.hpp" {
+    demo::parse(const char*) as parse_text;
+    demo::parse(int) as parse_number;
+    demo::Counter as Counter {
+        new() as empty;
+        new(int) as sized;
+        at(int) as at_mut;
+        at(int) const as at_const;
+        operator()(int) const as call_at;
+    }
+}
+```
+
+These constructors are `native.Counter_empty()` and `native.Counter_sized(n)`.
+Both return the same owner type and share `destroy` and `Counter_release`.
+Parameter matching uses C++ types, including typedefs, qualified names,
+templates, pointers, and references. The trailing `const` selects a const
+instance method. Without it, selection prefers a matching non-const method.
+
+An explicit signature can omit trailing defaulted parameters. For example,
+`demo::open(const char*)` can select `open(const char*, Options* = nullptr)`.
+Zeo uses only the supplied parameter types for the binding ABI. Defaulted
+calls must resolve unambiguously in C++ and return a `Result` because evaluating
+a default argument can throw.
+
 Possible C++ exceptions become `Result<_, CppError>` with allocation failure,
 standard exception, and unknown exception cases. A verified `noexcept` method
 returns its value directly. `CppError` is an enum, so match its variants rather
@@ -316,10 +346,10 @@ a define or transitive header invalidates the cached import. String values are
 Bare class selections reject overloads and skip deleted members, copy and move
 constructors, and assignment operators. A member block can select a unique
 default constructor or a unique zero-argument `operator()` from an overload set.
-Other selected overload sets are ambiguous. Inferred imports resolve the
+Use a signature to choose other overloads explicitly. Inferred imports resolve the
 constructors and members used through the import alias. Inheritance, virtual
 dispatch, function pointers, member pointers, rvalue references, and C++
-coroutines are outside this slice. In the
+coroutines are outside this slice. C variadic functions are unsupported. In the
 editor, navigation from an imported call opens its declaration in the header.
 For a multi-file C++ library with overloaded functions, default arguments, and
 value structs wrapped via a reviewed `extern "C"` shim and `[cpp].sources` (with

@@ -61,10 +61,20 @@ pub(crate) fn format_source(source: &str, tokens: &[Token]) -> String {
         return clean_lines(source, newline);
     }
 
+    let mut cpp_signatures = vec![false; count];
+    for (index, token) in tokens[..count].iter().enumerate() {
+        cpp_signatures[index] = parent[index].is_some_and(|open| {
+            cpp_signatures[open] || token.text == "(" && is_cpp_import_group(tokens, &parent, open)
+        }) || opening[index].is_some_and(|open| cpp_signatures[open]);
+    }
     let mut groups = vec![None; count];
     for (open, end) in closing.iter().enumerate() {
         let Some(close) = end else { continue };
-        let kind = classify(tokens, &parent, open);
+        let kind = if cpp_signatures[open] {
+            GroupKind::Other
+        } else {
+            classify(tokens, &parent, open)
+        };
         let inner = &source[tokens[open].end..tokens[*close].offset];
         let contains_comment = gaps_contain_comment(source, tokens, open, *close);
         let commas = (open + 1..*close)
@@ -178,13 +188,26 @@ pub(crate) fn format_source(source: &str, tokens: &[Token]) -> String {
                 output.push_str(newline);
             }
             output.push_str(&" ".repeat(depth[index] * 4));
-        } else if inline_space(tokens, &groups, previous, index, gap) {
+        } else if if cpp_signatures[index] || cpp_signatures[previous] {
+            cpp_signature_space(&tokens[previous].text, &tokens[index].text)
+        } else {
+            inline_space(tokens, &groups, previous, index, gap)
+        } {
             output.push(' ');
         }
         output.push_str(&tokens[index].text);
     }
     output.push_str(&source[tokens[count - 1].end..]);
     clean_lines(&output, newline)
+}
+
+fn cpp_signature_space(before: &str, current: &str) -> bool {
+    match (before, current) {
+        (">", ">" | ">>") | ("&", "&") => true,
+        (_, "(" | ")" | "[" | "]" | "," | ";" | ":" | "<" | ">" | ">>" | "*" | "&" | "&&")
+        | ("(" | "[" | ":" | "<", _) => false,
+        _ => true,
+    }
 }
 
 fn classify(tokens: &[Token], parent: &[Option<usize>], open: usize) -> GroupKind {

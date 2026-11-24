@@ -211,6 +211,43 @@ fn formats_nested_cpp_member_selections_idempotently() {
 }
 
 #[test]
+fn formats_cpp_signatures_idempotently() {
+    let trial = Workspace::new("zeo-fmt-test");
+    let source = trial.0.join("overloads.zeo");
+    std::fs::write(
+        &source,
+        "cpp import api from \"api.hpp\" { find ( const ns :: Box< ns::Box<ns::Box<int>>> * , unsigned long &, int [2] )as test_find; View { operator() as implicit; operator() ( )const as zero; operator()(int) as one; at(void); } }\n",
+    )
+    .unwrap();
+    let result = trial.zeo(&["fmt", "overloads.zeo"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&source).unwrap(),
+        concat!(
+            "cpp import api from \"api.hpp\" {\n",
+            "    find(const ns::Box<ns::Box<ns::Box<int>>>*, unsigned long&, int[2]) as test_find;\n",
+            "    View {\n",
+            "        operator() as implicit;\n",
+            "        operator()() const as zero;\n",
+            "        operator()(int) as one;\n",
+            "        at(void);\n",
+            "    }\n",
+            "}\n",
+        )
+    );
+    assert!(
+        trial
+            .zeo(&["fmt", "--check", "overloads.zeo"])
+            .status
+            .success()
+    );
+}
+
+#[test]
 fn rejects_malformed_cpp_imports_at_the_declaration() {
     let trial = Workspace::new("zeo-fmt-test");
     let source = trial.0.join("invalid.zeo");
@@ -254,6 +291,38 @@ fn rejects_malformed_cpp_imports_at_the_declaration() {
         (
             "cpp import math from \"math.hpp\" { Counter { operator+; } }",
             "C++ operator selection requires an alias",
+        ),
+        (
+            "cpp import math from \"math.hpp\" { f(int,); }",
+            "expected a C++ parameter type",
+        ),
+        (
+            "cpp import math from \"math.hpp\" { f(, int); }",
+            "expected a C++ parameter type",
+        ),
+        (
+            "cpp import math from \"math.hpp\" { f(Owner<int); }",
+            "expected a C++ parameter type",
+        ),
+        (
+            "cpp import math from \"math.hpp\" { macro FLAG(); }",
+            "signatures can only select functions",
+        ),
+        (
+            "cpp import math from \"math.hpp\" { value Point(); }",
+            "signatures can only select functions",
+        ),
+        (
+            "cpp import math from \"math.hpp\" { Counter() { new; } }",
+            "signatures can only select functions",
+        ),
+        (
+            "cpp import math from \"math.hpp\" { f() const; }",
+            "free function selections cannot specify const",
+        ),
+        (
+            "cpp import math from \"math.hpp\" { Counter { new() const; } }",
+            "constructors cannot specify const",
         ),
     ] {
         std::fs::write(&source, text).unwrap();

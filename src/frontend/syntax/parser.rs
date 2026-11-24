@@ -1,8 +1,8 @@
 use super::lexer::{decode_string, is_identifier};
 use super::{
     Arm, AssociatedConstant, AssociatedType, Block, CImport, CppImport, CppMemberSelection,
-    CppSelection, Diagnostic, Expression, Function, GenericParameter, PatternBindings, Result,
-    Statement, Token, TypeExpr, TypeKind, Visibility,
+    CppSelection, CppSignature, Diagnostic, Expression, Function, GenericParameter,
+    PatternBindings, Result, Statement, Token, TypeExpr, TypeKind, Visibility,
 };
 
 pub(super) struct Parser {
@@ -70,6 +70,7 @@ impl Parser {
                 alias: rename,
                 macro_constant,
                 value_struct: false,
+                signature: None,
                 members: None,
             });
         }
@@ -141,6 +142,7 @@ impl Parser {
                 }
             }
             let name = self.cpp_name()?;
+            let signature = self.cpp_signature()?;
             let rename = if self.at("as") {
                 self.take();
                 Some(self.name()?)
@@ -167,11 +169,24 @@ impl Parser {
                 self.expect(";")?;
                 None
             };
+            if let Some(signature) = &signature {
+                let message = if value_struct || macro_constant || members.is_some() {
+                    Some("C++ signatures can only select functions or individual class members")
+                } else if signature.const_method {
+                    Some("C++ free function selections cannot specify const")
+                } else {
+                    None
+                };
+                if let Some(message) = message {
+                    return Err(Diagnostic::new(name.offset, message).end(name.end));
+                }
+            }
             selections.push(CppSelection {
                 name,
                 alias: rename,
                 macro_constant,
                 value_struct,
+                signature,
                 members,
             });
         }
@@ -199,13 +214,18 @@ impl Parser {
             if operator {
                 let symbol = self.take();
                 name.end = symbol.end;
-                if is_identifier(&symbol.text) && symbol.text != "as" {
+                if matches!(symbol.text.as_str(), "(" | "[") {
+                    let close = self.expect(if symbol.text == "(" { ")" } else { "]" })?;
+                    name.text.push_str(&symbol.text);
+                    name.text.push_str(&close.text);
+                    name.end = close.end;
+                } else if is_identifier(&symbol.text) && symbol.text != "as" {
                     name.text.push(' ');
                     name.text.push_str(&symbol.text);
                 } else {
                     let mut spelling = symbol.text;
                     while self.tokens[self.index].offset == name.end
-                        && !matches!(self.tokens[self.index].text.as_str(), "" | ";" | "}")
+                        && !matches!(self.tokens[self.index].text.as_str(), "" | ";" | "}" | "(")
                         && !is_identifier(&self.tokens[self.index].text)
                     {
                         let part = self.take();
@@ -214,9 +234,7 @@ impl Parser {
                     }
                     if !matches!(
                         spelling.as_str(),
-                        "()" | "[]"
-                            | "+"
-                            | "-"
+                        "+" | "-"
                             | "*"
                             | "/"
                             | "%"
@@ -261,6 +279,13 @@ impl Parser {
                     name.text.push_str(&spelling);
                 }
             }
+            let signature = self.cpp_signature()?;
+            if name.text == "new" && signature.as_ref().is_some_and(|sig| sig.const_method) {
+                return Err(
+                    Diagnostic::new(name.offset, "C++ constructors cannot specify const")
+                        .end(name.end),
+                );
+            }
             let alias = if self.at("as") {
                 self.take();
                 Some(self.name()?)
@@ -274,7 +299,11 @@ impl Parser {
                 None
             };
             self.expect(";")?;
-            members.push(CppMemberSelection { name, alias });
+            members.push(CppMemberSelection {
+                name,
+                alias,
+                signature,
+            });
         }
         let close = self.expect("}")?;
         if members.is_empty() {
@@ -285,6 +314,98 @@ impl Parser {
             .end(close.end));
         }
         Ok(members)
+    }
+
+    fn cpp_signature(&mut self) -> Result<Option<CppSignature>> {
+        if !self.at("(") {
+            return Ok(None);
+        }
+        self.take();
+        let mut params = Vec::new();
+        if !self.at(")") {
+            loop {
+                params.push(self.cpp_parameter_type()?);
+                if !self.at(",") {
+                    break;
+                }
+                self.take();
+            }
+        }
+        self.expect(")")?;
+        let const_method = self.at("const");
+        if const_method {
+            self.take();
+        }
+        if matches!(params.as_slice(), [ty] if ty == "void") {
+            params.clear();
+        }
+        Ok(Some(CppSignature {
+            params,
+            const_method,
+        }))
+    }
+
+    fn cpp_parameter_type(&mut self) -> Result<String> {
+        let mut ty = String::new();
+        let mut previous_word = false;
+        let mut closing = Vec::new();
+        loop {
+            let token = &self.tokens[self.index];
+            let part = token.text.as_str();
+            if closing.is_empty() && matches!(part, "," | ")") && !ty.is_empty() {
+                return Ok(ty);
+            }
+            let word = !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
+            let valid = match part {
+                "<" => {
+                    closing.push(">");
+                    true
+                }
+                "(" => {
+                    closing.push(")");
+                    true
+                }
+                "[" => {
+                    closing.push("]");
+                    true
+                }
+                ">" | ")" | "]" => closing.pop() == Some(part),
+                ">>" => closing.pop() == Some(">") && closing.pop() == Some(">"),
+                "," => !closing.is_empty(),
+                ":" => {
+                    if self
+                        .tokens
+                        .get(self.index + 1)
+                        .is_some_and(|next| next.text == ":")
+                    {
+                        ty.push_str("::");
+                        previous_word = false;
+                        self.index += 2;
+                        continue;
+                    }
+                    false
+                }
+                "*" | "&" | "&&" | "+" | "-" => true,
+                _ => word,
+            };
+            if !valid {
+                return Err(
+                    Diagnostic::new(token.offset, "expected a C++ parameter type").end(token.end),
+                );
+            }
+            if word && (previous_word || ty.ends_with('*')) {
+                ty.push(' ');
+            } else if ty.ends_with('>') && part.starts_with('>') {
+                // Adjacent template closers remain valid under older C++ standards.
+                ty.push(' ');
+            }
+            ty.push_str(part);
+            previous_word = word;
+            self.index += 1;
+        }
     }
 
     fn cpp_name(&mut self) -> Result<Token> {
@@ -302,7 +423,7 @@ impl Parser {
         while !(self.at("")
             || self.at(";")
             || self.at("}")
-            || depth == 0 && (self.at("as") || self.at("{")))
+            || depth == 0 && (self.at("as") || self.at("{") || self.at("(")))
         {
             let token = self.take();
             match token.text.as_str() {

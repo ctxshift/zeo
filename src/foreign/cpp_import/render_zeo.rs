@@ -10,7 +10,13 @@ pub fn render_class(
     context: &ClassContext<'_>,
     emitted_raw: &mut BTreeSet<String>,
 ) -> Result<ClassRendered, String> {
-    if class.constructors.len() > 1 {
+    if class
+        .constructors
+        .iter()
+        .filter(|function| function.zeo_alias.is_none())
+        .count()
+        > 1
+    {
         return Err(format!(
             "C++ class '{}' has multiple constructors; select an overload explicitly",
             context.cxx_name
@@ -50,19 +56,17 @@ pub fn render_class(
         bindings.push(binding);
         symbol
     };
-    if class.owned {
-        let constructor = class
-            .constructors
-            .first()
-            .cloned()
-            .unwrap_or_else(|| super::select::default_constructor(class, None));
+    let implicit = class
+        .implicit_default_ctor
+        .then(|| super::select::default_constructor(class, None));
+    for constructor in class.constructors.iter().chain(implicit.iter()) {
         let ctor = format!(
             "{name}_{}",
             constructor.zeo_alias.as_deref().unwrap_or("new")
         );
         exports.push(ClassExport {
             name: ctor.clone(),
-            member: Some("new".into()),
+            member: Some(("new".into(), constructor.zeo_alias.clone())),
             location: constructor.location.clone(),
         });
         let symbol = make_binding(
@@ -74,7 +78,7 @@ pub fn render_class(
             &mut source,
             &ctor,
             &symbol,
-            &constructor,
+            constructor,
             None,
             Some(name),
             emitted_raw,
@@ -82,14 +86,7 @@ pub fn render_class(
         symbols.insert(raw, symbol);
         unsafe_wrappers.insert(ctor);
     }
-    let mut seen = BTreeSet::new();
     for method in &class.methods {
-        if !seen.insert(&method.name) {
-            return Err(format!(
-                "C++ method '{}' is overloaded; select an overload explicitly",
-                method.name
-            ));
-        }
         let method_name = method
             .name
             .strip_prefix(&format!("{}::", class.name))
@@ -98,7 +95,7 @@ pub fn render_class(
         let zeo_name = format!("{name}_{short_name}");
         exports.push(ClassExport {
             name: zeo_name.clone(),
-            member: Some(method_name.to_owned()),
+            member: Some((method_name.to_owned(), method.zeo_alias.clone())),
             location: method.location.clone(),
         });
         let symbol = make_binding(
@@ -142,6 +139,8 @@ pub fn render_class(
             static_method: false,
             const_method: false,
             may_throw: false,
+            overload: None,
+            usr: None,
             location: release_location,
         };
         let symbol = make_binding(
@@ -179,7 +178,7 @@ pub fn render_class(
         let name = format!("{name}_{constant_name}");
         exports.push(ClassExport {
             name: name.clone(),
-            member: Some(member.name.clone()),
+            member: Some((member.name.clone(), member.alias.clone())),
             location: constant.location.clone(),
         });
         let _ = writeln!(source, "pub const {name}: {ty} = {};", constant.value);
@@ -217,7 +216,10 @@ pub fn render_field(
         };
         exports.push(ClassExport {
             name: zeo_name.clone(),
-            member: Some(field.name.clone()),
+            member: Some((
+                field.name.clone(),
+                (name != field.name).then(|| name.to_owned()),
+            )),
             location: field.location.clone(),
         });
         let function = Function {
@@ -241,6 +243,8 @@ pub fn render_field(
             static_method: false,
             const_method: !setter,
             may_throw: false,
+            overload: None,
+            usr: None,
             location: field.location.clone(),
         };
         let signature = signature(context, &function, &format!("field:{}:{tag}", field.name));
@@ -338,9 +342,14 @@ fn signature(context: &ClassContext<'_>, function: &Function, tag: &str) -> Stri
     let parameters = function.parameters.iter().map(key).collect::<Vec<_>>();
     let result = key(&function.result);
     format!(
-        "{}\0{}\0{tag}\0{parameters:?}\0{result}\0{}:{}:{}",
+        "{}\0{}\0{tag}\0{parameters:?}\0{result}\0{:?}\0{}:{}:{}:{}",
         context.header.display(),
         context.cxx_name,
+        function
+            .overload
+            .as_ref()
+            .map(|overload| &overload.canonical_params),
+        function.parameters.len(),
         function.static_method,
         function.const_method,
         function.may_throw,

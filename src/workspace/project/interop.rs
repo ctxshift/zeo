@@ -222,8 +222,9 @@ impl Project {
             .filter_map(|selection| selection.members.as_ref())
         {
             let mut names = BTreeSet::new();
+            let mut overload_names = BTreeSet::new();
             for member in members {
-                if !names.insert(&member.name.text) {
+                if member.signature.is_none() && !names.insert(&member.name.text) {
                     return Err(source.diagnostic(
                         Diagnostic::new(
                             member.name.offset,
@@ -232,6 +233,19 @@ impl Project {
                         .end(member.name.end)
                         .code("E0202"),
                     ));
+                }
+                if member.signature.is_some() {
+                    let token = member.alias.as_ref().unwrap_or(&member.name);
+                    if !overload_names.insert((&member.name.text, &token.text)) {
+                        return Err(source.diagnostic(
+                            Diagnostic::new(
+                                token.offset,
+                                format!("duplicate C++ member name '{}'", token.text),
+                            )
+                            .end(token.end)
+                            .code("E0202"),
+                        ));
+                    }
                 }
             }
         }
@@ -243,12 +257,14 @@ impl Project {
                 alias: selection.alias.as_ref().map(|alias| alias.text.clone()),
                 macro_constant: selection.macro_constant,
                 value_struct: selection.value_struct,
+                signature: selection.signature.clone(),
                 members: selection.members.as_ref().map(|members| {
                     members
                         .iter()
                         .map(|member| crate::cpp_import::MemberRequest {
                             name: member.name.text.clone(),
                             alias: member.alias.as_ref().map(|alias| alias.text.clone()),
+                            signature: member.signature.clone(),
                         })
                         .collect()
                 }),
@@ -287,7 +303,11 @@ impl Project {
                                 |alias| format!("value {} as {}", selection.name.text, alias.text),
                             )
                         } else {
-                            selection.name.text.clone()
+                            crate::cpp_import::selection_display(
+                                &selection.name.text,
+                                selection.signature.as_ref(),
+                                selection.alias.as_ref().map(|alias| alias.text.as_str()),
+                            )
                         }
                     ))
                 })
@@ -298,10 +318,12 @@ impl Project {
                         .unwrap_or_default()
                         .iter()
                         .find(|member| {
-                            error.contains(&format!(
-                                "'{}::{}'",
-                                selection.name.text, member.name.text
-                            ))
+                            let display = crate::cpp_import::selection_display(
+                                &member.name.text,
+                                member.signature.as_ref(),
+                                member.alias.as_ref().map(|alias| alias.text.as_str()),
+                            );
+                            error.contains(&format!("member '{display}':"))
                         })
                         .map_or(selection.name.offset, |member| member.name.offset)
                 });
@@ -333,6 +355,7 @@ impl Project {
                         alias: None,
                         macro_constant,
                         value_struct: false,
+                        signature: None,
                         members: None,
                     }
                 })
@@ -511,12 +534,17 @@ impl Project {
                         let origin = export
                             .member
                             .as_ref()
-                            .and_then(|name| {
-                                selection
-                                    .members
-                                    .as_ref()?
-                                    .iter()
-                                    .find(|member| &member.name.text == name)
+                            .and_then(|(name, alias)| {
+                                selection.members.as_ref()?.iter().find(|member| {
+                                    member.name.text == *name
+                                        && (member.alias.as_ref().map(|token| &token.text)
+                                            == alias.as_ref()
+                                            || alias.is_none()
+                                                && member
+                                                    .alias
+                                                    .as_ref()
+                                                    .is_some_and(|token| token.text == *name))
+                                })
                             })
                             .map_or(token, |member| {
                                 member.alias.as_ref().unwrap_or(&member.name)

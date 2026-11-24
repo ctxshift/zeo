@@ -9,6 +9,7 @@ mod select;
 mod tests;
 mod value_abi;
 
+use crate::syntax::CppSignature;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -140,6 +141,7 @@ pub struct SelectionRequest {
     pub alias: Option<String>,
     pub macro_constant: bool,
     pub value_struct: bool,
+    pub signature: Option<CppSignature>,
     pub members: Option<Vec<MemberRequest>>,
 }
 
@@ -150,6 +152,7 @@ impl From<&str> for SelectionRequest {
             alias: None,
             macro_constant: false,
             value_struct: false,
+            signature: None,
             members: None,
         }
     }
@@ -159,6 +162,36 @@ impl From<&str> for SelectionRequest {
 pub struct MemberRequest {
     pub name: String,
     pub alias: Option<String>,
+    pub signature: Option<CppSignature>,
+}
+
+impl MemberRequest {
+    pub(super) fn display_name(&self) -> String {
+        selection_display(&self.name, self.signature.as_ref(), self.alias.as_deref())
+    }
+}
+
+pub(crate) fn selection_display(
+    name: &str,
+    signature: Option<&CppSignature>,
+    alias: Option<&str>,
+) -> String {
+    let Some(signature) = signature else {
+        return name.to_owned();
+    };
+    match alias {
+        Some(alias) => format!("{name}{signature} as {alias}"),
+        None => format!("{name}{signature}"),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Overload {
+    pub declaration: String,
+    pub canonical_params: Vec<String>,
+    pub return_type: String,
+    #[serde(default)]
+    pub lvalue_ref: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,7 +204,58 @@ pub struct Function {
     pub static_method: bool,
     pub const_method: bool,
     pub may_throw: bool,
+    pub overload: Option<Overload>,
+    #[serde(default)]
+    pub usr: Option<String>,
     pub location: Location,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum SelectionIdentity {
+    DefaultConstructor(String),
+    Declaration {
+        name: String,
+        usr: String,
+        arity: usize,
+        const_method: bool,
+    },
+    Location {
+        name: String,
+        path: PathBuf,
+        line: u32,
+        column: u32,
+        arity: usize,
+        const_method: bool,
+    },
+}
+
+impl Function {
+    pub(super) fn selection_identity(&self) -> SelectionIdentity {
+        if self.name.ends_with("::new") && self.parameters.is_empty() {
+            return SelectionIdentity::DefaultConstructor(self.name.clone());
+        }
+        if let Some(usr) = self
+            .overload
+            .as_ref()
+            .map(|overload| overload.declaration.as_str())
+            .or(self.usr.as_deref())
+        {
+            return SelectionIdentity::Declaration {
+                name: self.name.clone(),
+                usr: usr.to_owned(),
+                arity: self.parameters.len(),
+                const_method: self.const_method,
+            };
+        }
+        SelectionIdentity::Location {
+            name: self.name.clone(),
+            path: self.location.path.clone(),
+            line: self.location.line,
+            column: self.location.column,
+            arity: self.parameters.len(),
+            const_method: self.const_method,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -337,6 +421,6 @@ pub struct ClassRendered {
 
 pub struct ClassExport {
     pub name: String,
-    pub member: Option<String>,
+    pub member: Option<(String, Option<String>)>,
     pub location: Location,
 }

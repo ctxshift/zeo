@@ -1,16 +1,19 @@
 use super::inspect::ClassProbe;
 use super::{
-    Class, Constant, Declaration, Field, Function, Location, MemberRequest, RecordUse, ValueType,
+    Class, Constant, Declaration, Field, Function, Location, MemberRequest, Overload, RecordUse,
+    ValueType,
 };
+use crate::syntax::CppSignature;
 use clang::{
     Accessibility, Availability, Entity, EntityKind, EvaluationResult, ExceptionSpecification,
-    TemplateArgument, Type, TypeKind,
+    RefQualifier, TemplateArgument, Type, TypeKind,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn select<'tu>(
     root: Entity<'tu>,
     selection: &str,
+    explicit: Option<(&ClassProbe<'_, '_>, &CppSignature)>,
     resolve_class: impl FnOnce(Entity<'tu>) -> Result<Class, String>,
 ) -> Result<Declaration, String> {
     let mut parents = vec![root];
@@ -33,6 +36,14 @@ pub(super) fn select<'tu>(
             })
             .collect::<Vec<_>>();
         if index + 1 == segments.len() {
+            if let Some((probe, signature)) = explicit {
+                let candidates = matches
+                    .into_iter()
+                    .filter(|entity| entity.get_kind() == EntityKind::FunctionDecl)
+                    .collect::<Vec<_>>();
+                return select_overload(probe, &candidates, selection, None, signature)
+                    .map(|function| Declaration::Functions(vec![function]));
+            }
             return selected(matches, selection, resolve_class);
         }
         parents = matches
@@ -328,12 +339,184 @@ pub(super) enum ClassMember {
     Constant(Constant),
 }
 
+pub(super) fn parameter_types(ty: Type<'_>) -> Vec<Type<'_>> {
+    ty.get_canonical_type()
+        .get_argument_types()
+        .unwrap_or_default()
+}
+
+fn bracket_spans(tokens: &[clang::token::Token<'_>]) -> Vec<(u32, u32)> {
+    let mut spans = Vec::new();
+    let mut angle_stack = Vec::new();
+    let mut square_stack = Vec::new();
+    for token in tokens {
+        let offset = token.get_location().get_expansion_location().offset;
+        let end = token.get_range().get_end().get_expansion_location().offset;
+        match token.get_spelling().as_str() {
+            "<" => angle_stack.push(offset),
+            ">" => {
+                if let Some(start) = angle_stack.pop() {
+                    spans.push((start, end));
+                }
+            }
+            ">>" => {
+                if let Some(start) = angle_stack.pop() {
+                    spans.push((start, end));
+                }
+                if let Some(start) = angle_stack.pop() {
+                    spans.push((start, end));
+                }
+            }
+            "[" => square_stack.push(offset),
+            "]" => {
+                if let Some(start) = square_stack.pop() {
+                    spans.push((start, end));
+                }
+            }
+            _ => {}
+        }
+    }
+    spans
+}
+
+fn has_default_argument(parameter: Entity<'_>) -> bool {
+    if has_keyword(parameter, "=") {
+        return true;
+    }
+    let Some(range) = parameter.get_range() else {
+        return false;
+    };
+    let spans = bracket_spans(&range.tokenize());
+    parameter.get_children().into_iter().any(|child| {
+        if !child.is_expression() {
+            return false;
+        }
+        let Some(loc) = child.get_location() else {
+            return false;
+        };
+        let offset = loc.get_expansion_location().offset;
+        !spans
+            .iter()
+            .any(|(start, end)| offset >= *start && offset <= *end)
+    })
+}
+
+pub(super) fn min_arity(entity: Entity<'_>, redeclarations: &[Entity<'_>], arity: usize) -> usize {
+    let canonical = entity.get_canonical_entity();
+    let mut defaulted = vec![false; arity];
+    for declaration in redeclarations
+        .iter()
+        .copied()
+        .filter(|member| member.get_canonical_entity() == canonical)
+        .chain([canonical])
+        .chain(entity.get_definition())
+    {
+        for (flag, parameter) in defaulted
+            .iter_mut()
+            .zip(declaration.get_arguments().unwrap_or_default())
+        {
+            *flag |= has_default_argument(parameter);
+        }
+    }
+    defaulted
+        .iter()
+        .rposition(|default| !default)
+        .map_or(0, |i| i + 1)
+}
+
+pub(super) fn select_overload(
+    probe: &ClassProbe<'_, '_>,
+    declarations: &[Entity<'_>],
+    name: &str,
+    class: Option<&str>,
+    signature: &CppSignature,
+) -> Result<Function, String> {
+    let params = probe.signature_types(signature)?;
+    let arity = params.len();
+    let mut seen = BTreeSet::new();
+    let mut matches = declarations
+        .iter()
+        .copied()
+        .filter(|entity| {
+            matches!(
+                entity.get_kind(),
+                EntityKind::FunctionDecl
+                    | EntityKind::Constructor
+                    | EntityKind::Method
+                    | EntityKind::ConversionFunction
+            ) && entity.get_usr().is_none_or(|usr| seen.insert(usr))
+                && (!signature.const_method
+                    || (entity.is_const_method() && !entity.is_static_method()))
+                && entity.get_type().and_then(|ty| ty.get_ref_qualifier())
+                    != Some(RefQualifier::RValue)
+        })
+        .filter_map(|entity| {
+            let types = parameter_types(entity.get_type()?);
+            let canonical = types.iter().map(Type::get_display_name).collect::<Vec<_>>();
+            (canonical.starts_with(&params)
+                && (arity == canonical.len()
+                    || arity >= min_arity(entity, declarations, canonical.len())))
+            .then_some((entity, types, canonical))
+        })
+        .collect::<Vec<_>>();
+    if !signature.const_method
+        && matches
+            .iter()
+            .any(|(entity, _, _)| !entity.is_const_method())
+    {
+        matches.retain(|(entity, _, _)| !entity.is_const_method());
+    }
+    if matches.iter().any(|(entity, _, _)| !entity.is_variadic()) {
+        matches.retain(|(entity, _, _)| !entity.is_variadic());
+    }
+    // A full signature identifies a declaration exactly. Its call can use a typed
+    // pointer even when another declaration could be called using default arguments.
+    if matches.iter().any(|(_, _, params)| params.len() == arity) {
+        matches.retain(|(_, _, params)| params.len() == arity);
+    }
+    let (entity, types, canonical) = match matches.as_slice() {
+        [] => return Err(format!("no C++ overload matches '{name}{signature}'")),
+        [matched] => matched,
+        _ => return Err(format!("C++ call '{name}{signature}' is ambiguous")),
+    };
+    let entity = *entity;
+    if class.is_some() && (!public(entity) || entity.is_virtual_method()) {
+        return Err(format!(
+            "C++ overload '{name}{signature}' must be public and non-virtual"
+        ));
+    }
+    let lvalue_ref =
+        entity.get_type().and_then(|ty| ty.get_ref_qualifier()) == Some(RefQualifier::LValue);
+    let mut function = function_prefix(entity, name, Some(&types[..arity]))?;
+    let declaration = entity
+        .get_usr()
+        .ok_or("C++ overload has no declaration identity")?
+        .0;
+    function.overload = Some(Overload {
+        declaration,
+        canonical_params: canonical.clone(),
+        return_type: entity.get_result_type().map_or_else(
+            || "void".into(),
+            |ty| ty.get_canonical_type().get_display_name(),
+        ),
+        lvalue_ref,
+    });
+    function.may_throw |= arity < canonical.len();
+    probe.overload_call(
+        &function,
+        class,
+        entity.get_kind() == EntityKind::Constructor,
+    )?;
+    Ok(function)
+}
+
 pub(super) fn class(
     probe: &ClassProbe<'_, '_>,
     entity: Entity<'_>,
     name: &str,
     selection: ClassSelection<'_>,
     mut inspect: impl FnMut(Entity<'_>, &str) -> Result<ClassMember, String>,
+    mut resolve_overload: impl FnMut(&[Entity<'_>], &str, &CppSignature) -> Result<Function, String>,
 ) -> Result<Class, String> {
     let children = entity.get_children();
     let has_user_constructor = children.iter().any(|member| {
@@ -407,6 +590,7 @@ pub(super) fn class(
             }
         }
         ClassSelection::Explicit(requests) => {
+            let mut seen = BTreeSet::new();
             for request in requests {
                 select_member(
                     probe,
@@ -416,7 +600,25 @@ pub(super) fn class(
                     can_default_construct,
                     true,
                     &mut inspect,
-                )?;
+                    &mut resolve_overload,
+                )
+                .map_err(|error| format!("member '{}': {error}", request.display_name()))?;
+                let function = if request.name == "new" {
+                    class.constructors.last()
+                } else {
+                    class
+                        .methods
+                        .last()
+                        .filter(|method| method.name == format!("{name}::{}", request.name))
+                };
+                if let Some(function) = function
+                    && !seen.insert(function.selection_identity())
+                {
+                    return Err(format!(
+                        "member '{}': duplicate C++ overload selection",
+                        request.display_name()
+                    ));
+                }
             }
         }
         ClassSelection::Inferred {
@@ -432,6 +634,7 @@ pub(super) fn class(
                     can_default_construct,
                     false,
                     &mut inspect,
+                    &mut resolve_overload,
                 )?;
             }
             for request in short_calls {
@@ -443,6 +646,7 @@ pub(super) fn class(
                     false,
                     false,
                     &mut inspect,
+                    &mut resolve_overload,
                 ) {
                     class
                         .unavailable_methods
@@ -493,6 +697,7 @@ fn add_member(
             MemberRequest {
                 name: name.to_owned(),
                 alias: alias.map(str::to_owned),
+                signature: None,
             },
             constant,
         )),
@@ -500,6 +705,10 @@ fn add_member(
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "keeps explicit and inferred member dispatch unified"
+)]
 fn select_member(
     probe: &ClassProbe<'_, '_>,
     class: &mut Class,
@@ -508,25 +717,47 @@ fn select_member(
     can_default_construct: bool,
     allow_default_overload: bool,
     inspect: &mut impl FnMut(Entity<'_>, &str) -> Result<ClassMember, String>,
+    resolve_overload: &mut impl FnMut(&[Entity<'_>], &str, &CppSignature) -> Result<Function, String>,
 ) -> Result<(), String> {
     let name = request.name.as_str();
     let qualified = format!("{}::{name}", class.name);
+    let allow_copy = name == "new" && request.signature.is_some();
     let mut candidates = children
         .iter()
         .copied()
         .filter(|member| {
             if name == "new" {
-                is_constructor(*member)
+                if allow_copy {
+                    member.get_kind() == EntityKind::Constructor && !member.is_move_constructor()
+                } else {
+                    is_constructor(*member)
+                }
             } else {
                 member.get_name().as_deref() == Some(name)
             }
         })
         .collect::<Vec<_>>();
-    if name == "new" && can_default_construct {
+    if name == "new"
+        && can_default_construct
+        && request
+            .signature
+            .as_ref()
+            .is_none_or(|sig| sig.params.is_empty())
+    {
         probe.default_constructor(&class.name)?;
         class
             .constructors
             .push(default_constructor(class, request.alias.clone()));
+        return Ok(());
+    }
+    if let Some(signature) = &request.signature {
+        let mut function = resolve_overload(&candidates, &qualified, signature)?;
+        function.zeo_alias.clone_from(&request.alias);
+        if name == "new" {
+            class.constructors.push(function);
+        } else {
+            class.methods.push(function);
+        }
         return Ok(());
     }
     if candidates.is_empty() {
@@ -594,11 +825,13 @@ pub(super) fn default_constructor(class: &Class, zeo_alias: Option<String>) -> F
         static_method: false,
         const_method: false,
         may_throw: true,
+        overload: None,
+        usr: None,
         location: class.location.clone(),
     }
 }
 
-fn public(member: Entity<'_>) -> bool {
+pub(super) fn public(member: Entity<'_>) -> bool {
     member.get_accessibility() == Some(Accessibility::Public)
 }
 
@@ -635,7 +868,7 @@ pub(super) fn has_keyword(entity: Entity<'_>, keyword: &str) -> bool {
     })
 }
 
-fn unavailable(entity: Entity<'_>) -> bool {
+pub(super) fn unavailable(entity: Entity<'_>) -> bool {
     if matches!(
         entity.get_availability(),
         Availability::Unavailable | Availability::Inaccessible
@@ -666,6 +899,25 @@ pub(super) fn direct_member(entity: Entity<'_>, name: &str) -> Result<ClassMembe
 }
 
 pub(super) fn function(entity: Entity<'_>, name: &str) -> Result<Function, String> {
+    function_prefix(entity, name, None)
+}
+
+pub(super) fn function_prefix(
+    entity: Entity<'_>,
+    name: &str,
+    prefix: Option<&[Type<'_>]>,
+) -> Result<Function, String> {
+    if entity.is_variadic() {
+        return Err(format!("C++ variadic function '{name}' is unsupported"));
+    }
+    if unavailable(entity) {
+        return Err(format!("C++ function '{name}' is deleted or unavailable"));
+    }
+    if entity.get_type().and_then(|ty| ty.get_ref_qualifier()) == Some(RefQualifier::RValue) {
+        return Err(format!(
+            "C++ rvalue-qualified method '{name}' is unsupported"
+        ));
+    }
     let origin = location(entity)?;
     let at_origin = |error: String| {
         format!(
@@ -686,7 +938,13 @@ pub(super) fn function(entity: Entity<'_>, name: &str) -> Result<Function, Strin
         .map_err(&at_origin)?
     };
     let arguments = entity.get_arguments().unwrap_or_default();
-    let parameters =
+    let parameters = if let Some(types) = prefix {
+        types
+            .iter()
+            .copied()
+            .map(value_type)
+            .collect::<Result<Vec<_>, _>>()
+    } else {
         arguments
             .iter()
             .map(|argument| {
@@ -695,9 +953,11 @@ pub(super) fn function(entity: Entity<'_>, name: &str) -> Result<Function, Strin
                 })?)
             })
             .collect::<Result<Vec<_>, _>>()
-            .map_err(&at_origin)?;
+    }
+    .map_err(&at_origin)?;
     let parameter_names = arguments
         .iter()
+        .take(parameters.len())
         .map(|argument| argument.get_name().unwrap_or_default())
         .collect();
     let may_throw = !matches!(
@@ -713,6 +973,8 @@ pub(super) fn function(entity: Entity<'_>, name: &str) -> Result<Function, Strin
         static_method: entity.is_static_method(),
         const_method: entity.is_const_method(),
         may_throw,
+        overload: None,
+        usr: entity.get_usr().map(|usr| usr.0),
         location: origin,
     })
 }

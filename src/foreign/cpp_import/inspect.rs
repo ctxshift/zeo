@@ -1,13 +1,14 @@
 use super::select::{
-    ClassMember, ClassSelection, class, constant, direct_member, function, has_keyword,
-    has_usable_method, location, record_key, scalar_constant_value, select, split_top_level,
-    template_id, value_type,
+    ClassMember, ClassSelection, class, constant, direct_member, function, function_prefix,
+    has_keyword, has_usable_method, location, min_arity, parameter_types, public, record_key,
+    scalar_constant_value, select, select_overload, split_top_level, template_id, unavailable,
+    value_type,
 };
 use super::{
-    CachedDeclarations, Class, Constant, Declaration, Field, MemberRequest, SelectionRequest,
-    ValueType,
+    CachedDeclarations, Class, Constant, Declaration, Field, Function, MemberRequest, Overload,
+    SelectionRequest, ValueType, selection_display,
 };
-use clang::{Clang, Entity, EntityKind, EvaluationResult, Index, Unsaved};
+use clang::{Clang, Entity, EntityKind, EvaluationResult, Index, RefQualifier, Type, Unsaved};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -17,6 +18,7 @@ use std::sync::{Mutex, OnceLock};
 static CLANG_LOCK: Mutex<()> = Mutex::new(());
 static IMPORT_CACHE_LOCK: Mutex<()> = Mutex::new(());
 static CLANG_LOAD_FAILURE: OnceLock<String> = OnceLock::new();
+const INSPECTION_SCHEMA: u32 = 9;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -122,7 +124,7 @@ fn inspect_cached_inner(
     let path = cache_root.join(format!("{key}.json"));
     if let Ok(bytes) = std::fs::read(&path)
         && let Ok(cached) = serde_json::from_slice::<CachedInspection>(&bytes)
-        && cached.schema == 8
+        && cached.schema == INSPECTION_SCHEMA
         && crate::fingerprint::bytes(cached.payload.as_bytes()) == cached.digest
         && let Ok(payload) = serde_json::from_str::<InspectionPayload>(&cached.payload)
         && crate::fingerprint::file(&payload.importer).ok().as_deref()
@@ -155,7 +157,7 @@ fn inspect_cached_inner(
     })
     .map_err(|error| error.to_string())?;
     let saved = CachedInspection {
-        schema: 8,
+        schema: INSPECTION_SCHEMA,
         digest: crate::fingerprint::bytes(payload.as_bytes()),
         payload,
     };
@@ -274,7 +276,11 @@ fn inspect_dependencies(
                     |alias| format!("value {} as {alias}", request.name),
                 )
             } else {
-                request.name.clone()
+                selection_display(
+                    &request.name,
+                    request.signature.as_ref(),
+                    request.alias.as_deref(),
+                )
             }
         })
         .collect::<Vec<_>>();
@@ -301,7 +307,11 @@ fn inspect_dependencies(
                     None => ClassSelection::Bare,
                 };
                 let mut matched_class = false;
-                let found = select(unit.get_entity(), selection, |entity| {
+                let explicit = request
+                    .signature
+                    .as_ref()
+                    .map(|signature| (&probe, signature));
+                let found = select(unit.get_entity(), selection, explicit, |entity| {
                     matched_class = true;
                     if let Some(template) = entity.get_template()
                         && (!entity.is_definition()
@@ -310,8 +320,29 @@ fn inspect_dependencies(
                     {
                         return probe.specialization(selection, class_selection());
                     }
-                    class(&probe, entity, selection, class_selection(), direct_member)
+                    class(
+                        &probe,
+                        entity,
+                        selection,
+                        class_selection(),
+                        direct_member,
+                        |candidates, qualified, signature| {
+                            select_overload(
+                                &probe,
+                                candidates,
+                                qualified,
+                                Some(selection),
+                                signature,
+                            )
+                        },
+                    )
                 });
+                if let Some((_, signature)) = explicit {
+                    if found.is_ok() || !selection.contains('<') {
+                        return found;
+                    }
+                    return probe.function_template_overload(selection, signature);
+                }
                 if matches!(found, Ok(Declaration::Constant(_))) {
                     validate_constant(&index, &args, header, selection)?;
                 }
@@ -359,6 +390,22 @@ fn inspect_dependencies(
             resolve().map_err(|error| format!("selection '{display}': {error}"))
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let mut selected = BTreeMap::new();
+    for ((request, display), declaration) in selections.iter().zip(&names).zip(&declarations) {
+        if let Declaration::Functions(functions) = declaration {
+            for function in functions {
+                let explicit = request.signature.is_some();
+                if let Some(previous_explicit) =
+                    selected.insert(function.selection_identity(), explicit)
+                    && (explicit || previous_explicit)
+                {
+                    return Err(format!(
+                        "selection '{display}': duplicate C++ overload selection"
+                    ));
+                }
+            }
+        }
+    }
     super::value_abi::resolve(&probe, selections, &names, &mut declarations)?;
     Ok((declarations, names, dependencies, importer))
 }
@@ -432,6 +479,7 @@ fn infer_selections(
                         alias: None,
                         macro_constant: true,
                         value_struct: false,
+                        signature: None,
                         members: None,
                     },
                 );
@@ -443,6 +491,7 @@ fn infer_selections(
     let to_member = |name: &str| MemberRequest {
         name: name.to_owned(),
         alias: None,
+        signature: None,
     };
     let mut short_calls = BTreeMap::new();
     for (name, (entity, members)) in classes {
@@ -485,6 +534,7 @@ fn infer_selections(
                     alias: None,
                     macro_constant: false,
                     value_struct: true,
+                    signature: None,
                     members: None,
                 },
             );
@@ -501,6 +551,7 @@ fn infer_selections(
                 alias: None,
                 macro_constant: false,
                 value_struct: false,
+                signature: None,
                 members: Some(members.into_iter().map(to_member).collect()),
             },
         );
@@ -845,76 +896,89 @@ fn implicit_class(
             .join(", ");
         Ok::<_, String>((prelude, declarations, arguments))
     };
-    class(probe, template, selection, members, |member, qualified| {
-        let name = member.get_name().unwrap_or_default();
-        match member.get_kind() {
-            EntityKind::Constructor => {
-                let (prelude, parameters, arguments) = arguments(member)?;
-                let body = format!(
-                    "{prelude}auto zeo_cpp_probe({}) {{ return new {selection}({arguments}); }}",
-                    parameters.join(", ")
-                );
-                probe.reference(qualified, &body, EntityKind::Constructor)
-            }
-            EntityKind::Method | EntityKind::ConversionFunction if !member.is_virtual_method() => {
-                let overloaded = children
-                    .iter()
-                    .filter(|child| child.get_name().as_deref() == Some(name.as_str()))
-                    .take(2)
-                    .count()
-                    > 1;
-                let body = if overloaded {
-                    // The address of an overload set also sees inaccessible overloads.
-                    let (prelude, mut parameters, arguments) = arguments(member)?;
-                    let call = if member.is_static_method() {
-                        format!("{selection}::{name}")
-                    } else {
-                        let qualifier = if member.is_const_method() {
-                            "const "
-                        } else {
-                            ""
-                        };
-                        parameters.insert(0, format!("{qualifier}{selection}* self"));
-                        format!("self->{name}")
-                    };
-                    format!(
-                        "{prelude}auto zeo_cpp_probe({}) {{ return {call}({arguments}); }}",
+    class(
+        probe,
+        template,
+        selection,
+        members,
+        |member, qualified| {
+            let name = member.get_name().unwrap_or_default();
+            match member.get_kind() {
+                EntityKind::Constructor => {
+                    let (prelude, parameters, arguments) = arguments(member)?;
+                    let body = format!(
+                        "{prelude}auto zeo_cpp_probe({}) {{ return new {selection}({arguments}); }}",
                         parameters.join(", ")
-                    )
-                } else {
-                    format!("auto zeo_cpp_probe = &{selection}::{name};")
-                };
-                probe.reference(qualified, &body, member.get_kind())
+                    );
+                    probe.reference(qualified, &body, EntityKind::Constructor)
+                }
+                EntityKind::Method | EntityKind::ConversionFunction
+                    if !member.is_virtual_method() =>
+                {
+                    let overloaded = children
+                        .iter()
+                        .filter(|child| child.get_name().as_deref() == Some(name.as_str()))
+                        .take(2)
+                        .count()
+                        > 1;
+                    let body = if overloaded {
+                        // The address of an overload set also sees inaccessible overloads.
+                        let (prelude, mut parameters, arguments) = arguments(member)?;
+                        let call = if member.is_static_method() {
+                            format!("{selection}::{name}")
+                        } else {
+                            let qualifier = if member.is_const_method() {
+                                "const "
+                            } else {
+                                ""
+                            };
+                            parameters.insert(0, format!("{qualifier}{selection}* self"));
+                            format!("self->{name}")
+                        };
+                        format!(
+                            "{prelude}auto zeo_cpp_probe({}) {{ return {call}({arguments}); }}",
+                            parameters.join(", ")
+                        )
+                    } else {
+                        format!("auto zeo_cpp_probe = &{selection}::{name};")
+                    };
+                    probe.reference(qualified, &body, member.get_kind())
+                }
+                EntityKind::FieldDecl if member.get_bit_field_width().is_none() => {
+                    let body = format!(
+                        "inline auto zeo_cpp_field_addr({selection}* self) {{ return &self->{name}; }}\nusing zeo_cpp_probe = decltype(static_cast<{selection}*>(nullptr)->{name});"
+                    );
+                    probe.with_entity(qualified, &body, |entity| {
+                        let ty = entity
+                            .get_type()
+                            .ok_or("unknown C++ field type")?
+                            .get_canonical_type();
+                        Ok(ClassMember::Field(Field {
+                            class: selection.to_owned(),
+                            name,
+                            ty: value_type(ty)?,
+                            readonly: ty.is_const_qualified(),
+                            location: location(member)?,
+                        }))
+                    })
+                }
+                EntityKind::VarDecl if has_keyword(member, "constexpr") => {
+                    let body = format!("constexpr auto zeo_cpp_probe = {selection}::{name};");
+                    probe.with_entity(qualified, &body, |entity| {
+                        let mut result = constant(entity, qualified)?;
+                        result.location = location(member)?;
+                        Ok(ClassMember::Constant(result))
+                    })
+                }
+                _ => direct_member(member, qualified),
             }
-            EntityKind::FieldDecl if member.get_bit_field_width().is_none() => {
-                let body = format!(
-                    "inline auto zeo_cpp_field_addr({selection}* self) {{ return &self->{name}; }}\nusing zeo_cpp_probe = decltype(static_cast<{selection}*>(nullptr)->{name});"
-                );
-                probe.with_entity(qualified, &body, |entity| {
-                    let ty = entity
-                        .get_type()
-                        .ok_or("unknown C++ field type")?
-                        .get_canonical_type();
-                    Ok(ClassMember::Field(Field {
-                        class: selection.to_owned(),
-                        name,
-                        ty: value_type(ty)?,
-                        readonly: ty.is_const_qualified(),
-                        location: location(member)?,
-                    }))
-                })
-            }
-            EntityKind::VarDecl if has_keyword(member, "constexpr") => {
-                let body = format!("constexpr auto zeo_cpp_probe = {selection}::{name};");
-                probe.with_entity(qualified, &body, |entity| {
-                    let mut result = constant(entity, qualified)?;
-                    result.location = location(member)?;
-                    Ok(ClassMember::Constant(result))
-                })
-            }
-            _ => direct_member(member, qualified),
-        }
-    })
+        },
+        |candidates, qualified, signature| {
+            probe.template_member_overload(
+                selection, concrete, template, &children, candidates, qualified, signature,
+            )
+        },
+    )
 }
 
 fn specialization_probe_types(
@@ -1033,6 +1097,359 @@ pub(super) struct ClassProbe<'a, 'clang> {
 }
 
 impl ClassProbe<'_, '_> {
+    pub(super) fn signature_types(
+        &self,
+        signature: &crate::syntax::CppSignature,
+    ) -> Result<Vec<String>, String> {
+        let body = format!(
+            "using zeo_cpp_probe = void({});",
+            signature.params.join(", ")
+        );
+        self.with_entity("signature", &body, |entity| {
+            let ty = entity
+                .get_typedef_underlying_type()
+                .ok_or("missing signature type")?;
+            Ok(parameter_types(ty)
+                .iter()
+                .map(clang::Type::get_display_name)
+                .collect())
+        })
+        .map_err(|error| format!("invalid C++ signature '{signature}': {error}"))
+    }
+
+    pub(super) fn overload_call(
+        &self,
+        function: &Function,
+        class: Option<&str>,
+        constructor: bool,
+    ) -> Result<(), String> {
+        let overload = function.overload.as_ref().expect("selected overload");
+        let parameters = &overload.canonical_params[..function.parameters.len()];
+        let declarations = parameters
+            .iter()
+            .enumerate()
+            .map(|(index, ty)| {
+                format!(
+                    "using zeo_cpp_param{index} = {ty}; zeo_cpp_param{index} zeo_cpp_arg{index}();"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let arguments = (0..parameters.len())
+            .map(|index| format!("zeo_cpp_arg{index}()"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let receiver = class
+            .filter(|_| !constructor && !function.static_method)
+            .map_or_else(String::new, |class| {
+                let qualifier = if function.const_method { "const " } else { "" };
+                format!("{qualifier}{class}* zcpp_self")
+            });
+        let expression = super::render_cxx::overload_call(
+            function,
+            &function.name,
+            class,
+            constructor,
+            &arguments,
+        );
+        let body = format!(
+            "{declarations}\ninline void zeo_cpp_probe({receiver}) {{ (void)({expression}); }}"
+        );
+        self.with_entity(&function.name, &body, |entity| {
+            let mut pending = entity.get_children();
+            while let Some(child) = pending.pop() {
+                if child
+                    .get_reference()
+                    .and_then(|entity| entity.get_usr())
+                    .is_some_and(|usr| usr.0 == overload.declaration)
+                {
+                    return Ok(());
+                }
+                pending.extend(child.get_children());
+            }
+            Err(format!(
+                "C++ call '{}' resolves to a different overload",
+                function.name
+            ))
+        })
+    }
+
+    fn function_template_overload(
+        &self,
+        selection: &str,
+        signature: &crate::syntax::CppSignature,
+    ) -> Result<Declaration, String> {
+        if signature.const_method {
+            return Err(format!("no C++ overload matches '{selection}{signature}'"));
+        }
+        let params = self.signature_types(signature)?;
+        let arity = params.len();
+        let declarations = params
+            .iter()
+            .enumerate()
+            .map(|(index, ty)| {
+                format!(
+                    "using zeo_cpp_param{index} = {ty}; zeo_cpp_param{index} zeo_cpp_arg{index}();"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let arguments = (0..arity)
+            .map(|index| format!("zeo_cpp_arg{index}()"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let target = if selection.starts_with("::") {
+            selection.to_owned()
+        } else {
+            format!("::{selection}")
+        };
+        let body = format!(
+            "{declarations}\ninline void zeo_cpp_probe() {{ (void)({target}({arguments})); }}"
+        );
+        let function = self.with_entity(selection, &body, |entity| {
+            let reference = find_call_reference(entity, &[EntityKind::FunctionDecl])
+                .ok_or_else(|| format!("no C++ overload matches '{selection}{signature}'"))?;
+            let types = parameter_types(
+                reference
+                    .get_type()
+                    .ok_or_else(|| format!("C++ overload '{selection}{signature}' has no type"))?,
+            );
+            let canonical = types.iter().map(Type::get_display_name).collect::<Vec<_>>();
+            if !canonical.starts_with(&params) || arity > canonical.len() {
+                return Err(format!("no C++ overload matches '{selection}{signature}'"));
+            }
+            let declaration = reference
+                .get_usr()
+                .ok_or("C++ overload has no declaration identity")?
+                .0;
+            let mut function = function_prefix(reference, selection, Some(&types[..arity]))?;
+            function.overload = Some(Overload {
+                declaration,
+                canonical_params: canonical.clone(),
+                return_type: reference.get_result_type().map_or_else(
+                    || "void".into(),
+                    |ty| ty.get_canonical_type().get_display_name(),
+                ),
+                lvalue_ref: false,
+            });
+            function.may_throw |= arity < canonical.len();
+            Ok(function)
+        })?;
+        self.overload_call(&function, None, false)?;
+        Ok(Declaration::Functions(vec![function]))
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "keeps specialization probing helper unified"
+    )]
+    fn template_member_overload(
+        &self,
+        selection: &str,
+        concrete: &str,
+        template: Entity<'_>,
+        children: &[Entity<'_>],
+        candidates: &[Entity<'_>],
+        qualified: &str,
+        signature: &crate::syntax::CppSignature,
+    ) -> Result<Function, String> {
+        let (prelude, replacements) =
+            specialization_probe_types(selection, concrete, template, children)?;
+        let params = self.signature_types(signature)?;
+        let arity = params.len();
+        let mut seen = BTreeSet::new();
+        let mut matches = candidates
+            .iter()
+            .copied()
+            .filter(|entity| {
+                matches!(
+                    entity.get_kind(),
+                    EntityKind::Constructor | EntityKind::Method | EntityKind::ConversionFunction
+                ) && entity.get_usr().is_none_or(|usr| seen.insert(usr))
+                    && (!signature.const_method
+                        || (entity.is_const_method() && !entity.is_static_method()))
+                    && entity.get_type().and_then(|ty| ty.get_ref_qualifier())
+                        != Some(RefQualifier::RValue)
+            })
+            .filter_map(|entity| {
+                let raw_params = entity
+                    .get_arguments()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|arg| {
+                        let name = arg.get_type()?.get_display_name();
+                        Some(replace_template_identifiers(&name, &replacements))
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                let probe_body = format!(
+                    "{prelude}\nusing zeo_cpp_probe = void({});",
+                    raw_params.join(", ")
+                );
+                let canonical = self
+                    .with_entity(qualified, &probe_body, |probe_entity| {
+                        let ty = probe_entity
+                            .get_typedef_underlying_type()
+                            .ok_or("missing parameter types")?;
+                        Ok(parameter_types(ty)
+                            .iter()
+                            .map(Type::get_display_name)
+                            .collect::<Vec<_>>())
+                    })
+                    .ok()?;
+                (canonical.starts_with(&params)
+                    && (arity == canonical.len()
+                        || arity >= min_arity(entity, candidates, canonical.len())))
+                .then_some((entity, canonical))
+            })
+            .collect::<Vec<_>>();
+        if !signature.const_method && matches.iter().any(|(entity, _)| !entity.is_const_method()) {
+            matches.retain(|(entity, _)| !entity.is_const_method());
+        }
+        if matches.iter().any(|(entity, _)| !entity.is_variadic()) {
+            matches.retain(|(entity, _)| !entity.is_variadic());
+        }
+        if matches
+            .iter()
+            .any(|(_, canonical)| canonical.len() == arity)
+        {
+            matches.retain(|(_, canonical)| canonical.len() == arity);
+        }
+        let (entity, canonical) = match matches.as_slice() {
+            [] => return Err(format!("no C++ overload matches '{qualified}{signature}'")),
+            [matched] => (*matched).clone(),
+            _ => return Err(format!("C++ call '{qualified}{signature}' is ambiguous")),
+        };
+        if !public(entity) || entity.is_virtual_method() {
+            return Err(format!(
+                "C++ overload '{qualified}{signature}' must be public and non-virtual"
+            ));
+        }
+        if entity.is_variadic() {
+            return Err(format!(
+                "C++ variadic function '{qualified}' is unsupported"
+            ));
+        }
+        if unavailable(entity) {
+            return Err(format!(
+                "C++ function '{qualified}' is deleted or unavailable"
+            ));
+        }
+        let is_ctor = entity.get_kind() == EntityKind::Constructor;
+        let lvalue_ref =
+            entity.get_type().and_then(|ty| ty.get_ref_qualifier()) == Some(RefQualifier::LValue);
+        let return_type = if is_ctor || arity < canonical.len() {
+            "void".into()
+        } else {
+            let raw_ret = entity
+                .get_result_type()
+                .map_or_else(|| "void".into(), |ty| ty.get_display_name());
+            let sub_ret = replace_template_identifiers(&raw_ret, &replacements);
+            self.with_entity(
+                qualified,
+                &format!("{prelude}\nusing zeo_cpp_probe = {sub_ret};"),
+                |probe_entity| {
+                    Ok(probe_entity.get_typedef_underlying_type().map_or_else(
+                        || "void".into(),
+                        |ty| ty.get_canonical_type().get_display_name(),
+                    ))
+                },
+            )?
+        };
+        let header_loc = location(entity)?;
+        let provisional = Function {
+            name: qualified.to_owned(),
+            zeo_alias: None,
+            result: ValueType::Void,
+            parameters: vec![ValueType::Void; arity],
+            parameter_names: Vec::new(),
+            static_method: entity.is_static_method(),
+            const_method: entity.is_const_method(),
+            may_throw: false,
+            overload: Some(Overload {
+                declaration: String::new(),
+                canonical_params: canonical.clone(),
+                return_type,
+                lvalue_ref,
+            }),
+            usr: None,
+            location: header_loc.clone(),
+        };
+        let declarations = canonical[..arity]
+            .iter()
+            .enumerate()
+            .map(|(index, ty)| {
+                format!(
+                    "using zeo_cpp_param{index} = {ty}; zeo_cpp_param{index} zeo_cpp_arg{index}();"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let arguments = (0..arity)
+            .map(|index| format!("zeo_cpp_arg{index}()"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let receiver = if !is_ctor && !provisional.static_method {
+            let qualifier = if provisional.const_method {
+                "const "
+            } else {
+                ""
+            };
+            format!("{qualifier}{selection}* zcpp_self")
+        } else {
+            String::new()
+        };
+        let expression = super::render_cxx::overload_call(
+            &provisional,
+            qualified,
+            Some(selection),
+            is_ctor,
+            &arguments,
+        );
+        let probe_body = format!(
+            "{declarations}\ninline void zeo_cpp_probe({receiver}) {{ (void)({expression}); }}"
+        );
+        let expected_kind = if is_ctor {
+            &[EntityKind::Constructor][..]
+        } else {
+            &[EntityKind::Method, EntityKind::ConversionFunction][..]
+        };
+        let function = self.with_entity(qualified, &probe_body, |probe_entity| {
+            let reference = find_call_reference(probe_entity, expected_kind).ok_or_else(|| {
+                format!("C++ call '{qualified}' could not resolve template overload")
+            })?;
+            let inst_types = parameter_types(
+                reference
+                    .get_type()
+                    .ok_or_else(|| format!("C++ overload '{qualified}{signature}' has no type"))?,
+            );
+            let inst_canonical = inst_types
+                .iter()
+                .map(Type::get_display_name)
+                .collect::<Vec<_>>();
+            let inst_lvalue_ref = reference.get_type().and_then(|ty| ty.get_ref_qualifier())
+                == Some(RefQualifier::LValue);
+            let declaration = reference
+                .get_usr()
+                .ok_or("C++ overload has no declaration identity")?
+                .0;
+            let mut function = function_prefix(reference, qualified, Some(&inst_types[..arity]))?;
+            function.location = header_loc;
+            function.overload = Some(Overload {
+                declaration,
+                canonical_params: inst_canonical.clone(),
+                return_type: reference.get_result_type().map_or_else(
+                    || "void".into(),
+                    |ty| ty.get_canonical_type().get_display_name(),
+                ),
+                lvalue_ref: inst_lvalue_ref,
+            });
+            function.may_throw |= arity < inst_canonical.len();
+            Ok(function)
+        })?;
+        self.overload_call(&function, Some(selection), is_ctor)?;
+        Ok(function)
+    }
+
     fn specialization(&self, name: &str, members: ClassSelection<'_>) -> Result<Class, String> {
         let body =
             format!("using zeo_cpp_probe = {name};\nstatic_assert(sizeof(zeo_cpp_probe) > 0);");
@@ -1053,7 +1470,16 @@ impl ClassProbe<'_, '_> {
                 class.type_key = record_key(ty);
                 return Ok(class);
             }
-            class(self, declaration, name, members, direct_member)
+            class(
+                self,
+                declaration,
+                name,
+                members,
+                direct_member,
+                |candidates, qualified, signature| {
+                    select_overload(self, candidates, qualified, Some(name), signature)
+                },
+            )
         })
     }
 
@@ -1141,4 +1567,20 @@ impl ClassProbe<'_, '_> {
             .ok_or_else(|| format!("C++ class member '{name}' probe failed"))?;
         read(entity)
     }
+}
+
+fn find_call_reference<'tu>(root: Entity<'tu>, kinds: &[EntityKind]) -> Option<Entity<'tu>> {
+    let mut pending = root.get_children();
+    while let Some(child) = pending.pop() {
+        if let Some(reference) = child.get_reference()
+            && kinds.contains(&reference.get_kind())
+            && !reference
+                .get_name()
+                .is_some_and(|name| name.starts_with("zeo_cpp_arg"))
+        {
+            return Some(reference);
+        }
+        pending.extend(child.get_children());
+    }
+    None
 }

@@ -103,6 +103,50 @@ fn imported_cpp_call_navigates_to_header() {
 }
 
 #[test]
+fn imported_cpp_overloads_navigate_to_the_selected_declarations() {
+    let project = Workspace::new("zeo lsp cpp overloads");
+    project.write(
+        "api.hpp",
+        "int choose(double) noexcept;\nint choose(int) noexcept;\nstruct Box {\n    int at(int) noexcept;\n    int at(int) const noexcept;\n};\n",
+    );
+    let source = concat!(
+        "cpp import api from \"api.hpp\" { choose(int) as pick; Box { at(int) const as read; } }\n",
+        "fn main() -> i32 { unsafe { return api.pick(1); } }\n",
+        "fn read(box: &api.Box) -> i32 { unsafe { return api.Box_read(box, 1); } }\n",
+    );
+    project.write("main.zeo", source);
+    let uri = project.uri("main.zeo");
+    let mut client = Client::initialize(json!({"capabilities":{},"rootUri":project.uri("")}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":source}}),
+    );
+    let diagnostics = client.diagnostics(&uri, 1);
+    if diagnostics.to_string().contains("requires libclang") {
+        client.shutdown();
+        return;
+    }
+    assert_eq!(diagnostics, json!([]), "{diagnostics}");
+    for (line, name, header_line) in [(1, "pick", 1), (2, "Box_read", 4)] {
+        let character = source.lines().nth(line).unwrap().find(name).unwrap();
+        let definition = client.request(
+            "textDocument/definition",
+            json!({"textDocument":{"uri":uri},"position":{"line":line,"character":character}}),
+        );
+        assert_eq!(
+            definition["result"]["uri"],
+            project.uri("api.hpp"),
+            "{definition}"
+        );
+        assert_eq!(
+            definition["result"]["range"]["start"]["line"], header_line,
+            "{definition}"
+        );
+    }
+    client.shutdown();
+}
+
+#[test]
 fn imported_c_call_uses_header_names_and_location() {
     let project = Workspace::new("zeo lsp ü");
     project.write("math.h", "int answer(int measurement);\n");

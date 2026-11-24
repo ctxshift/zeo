@@ -145,6 +145,46 @@ pub(super) fn value_layout(
     Ok(())
 }
 
+pub(super) fn overload_call(
+    function: &super::Function,
+    name: &str,
+    class: Option<&str>,
+    constructor: bool,
+    arguments: &str,
+) -> String {
+    if constructor {
+        return format!("new {}({arguments})", class.expect("constructor class"));
+    }
+    let instance = class.filter(|_| !function.static_method);
+    let member = name.rsplit("::").next().unwrap_or(name);
+    let target = if class.is_none() && !name.starts_with("::") {
+        format!("::{name}")
+    } else {
+        name.to_owned()
+    };
+    let overload = function.overload.as_ref().expect("selected overload");
+    if overload.canonical_params.len() == function.parameters.len() {
+        let result = &overload.return_type;
+        let params = overload.canonical_params.join(", ");
+        if let Some(class) = instance {
+            let qualifier = match (function.const_method, overload.lvalue_ref) {
+                (true, true) => " const &",
+                (true, false) => " const",
+                (false, true) => " &",
+                (false, false) => "",
+            };
+            return format!(
+                "(zcpp_self->*static_cast<{result} ({class}::*)({params}){qualifier}>(&{target}))({arguments})"
+            );
+        }
+        return format!("static_cast<{result} (*)({params})>(&{target})({arguments})");
+    }
+    match instance {
+        Some(_) => format!("zcpp_self->{member}({arguments})"),
+        None => format!("{target}({arguments})"),
+    }
+}
+
 fn wrapper(binding: &Binding) -> Result<String, String> {
     let function = &binding.function;
     let symbol = &binding.link_name;
@@ -153,6 +193,13 @@ fn wrapper(binding: &Binding) -> Result<String, String> {
     let mut setup = String::new();
     for (index, ty) in function.parameters.iter().enumerate() {
         let p = format!("zcpp_p{index}");
+        let exact_argument = |argument: String| match &function.overload {
+            Some(overload) => format!(
+                "static_cast<{}>({argument})",
+                overload.canonical_params[index]
+            ),
+            None => argument,
+        };
         if matches!(ty, ValueType::StringView { .. }) {
             parameters.push(format!("void* {p}_data"));
             parameters.push(format!("size_t {p}_len"));
@@ -160,7 +207,7 @@ fn wrapper(binding: &Binding) -> Result<String, String> {
                 setup,
                 "const auto {p}_view = {p}_len == 0 ? std::string_view() : std::string_view(static_cast<const char*>({p}_data), {p}_len); "
             );
-            arguments.push(format!("{p}_view"));
+            arguments.push(exact_argument(format!("{p}_view")));
             continue;
         }
         parameters.push(format!("{} {p}", cpp_type(ty)?));
@@ -201,37 +248,58 @@ fn wrapper(binding: &Binding) -> Result<String, String> {
             }
             _ => p,
         };
-        arguments.push(argument);
+        arguments.push(exact_argument(argument));
     }
     let arguments = arguments.join(", ");
     let result = cpp_type(&function.result)?;
-    let mut constructor = false;
-    let call = match &binding.operation {
-        None => format!("{}({arguments})", binding.cxx_name),
-        Some(ClassOperation::Constructor(class)) => {
-            constructor = true;
-            format!("new {class}({arguments})")
-        }
-        Some(ClassOperation::Method { class, name }) if function.static_method => {
-            format!("{class}::{name}({arguments})")
-        }
-        Some(ClassOperation::Method { class, name }) => {
-            parameters.insert(0, "void* zcpp_self".into());
-            let qualifier = if function.const_method { "const " } else { "" };
-            format!("static_cast<{qualifier}{class}*>(zcpp_self)->{name}({arguments})")
-        }
-        Some(ClassOperation::Release(class)) => {
-            return Ok(format!(
-                "static_assert(std::is_nothrow_destructible_v<{class}>);\nextern \"C\" void {symbol}(void* zcpp_self) noexcept {{ delete static_cast<{class}*>(zcpp_self); }}\n"
-            ));
-        }
-        Some(ClassOperation::FieldGet { class, name }) => {
-            parameters.insert(0, "void* zcpp_self".into());
-            format!("static_cast<const {class}*>(zcpp_self)->{name}")
-        }
-        Some(ClassOperation::FieldSet { class, name }) => {
-            parameters.insert(0, "void* zcpp_self".into());
-            format!("static_cast<{class}*>(zcpp_self)->{name} = {arguments}")
+    let constructor = matches!(&binding.operation, Some(ClassOperation::Constructor(_)));
+    let call = if function.overload.is_some() {
+        let class = match &binding.operation {
+            Some(ClassOperation::Constructor(class)) => Some(class.as_str()),
+            Some(ClassOperation::Method { class, .. }) => {
+                if !function.static_method {
+                    parameters.insert(0, "void* zcpp_raw_self".into());
+                    let qualifier = if function.const_method { "const " } else { "" };
+                    let _ = write!(
+                        setup,
+                        "auto* zcpp_self = static_cast<{qualifier}{class}*>(zcpp_raw_self); "
+                    );
+                }
+                Some(class.as_str())
+            }
+            _ => None,
+        };
+        overload_call(function, &function.name, class, constructor, &arguments)
+    } else {
+        match &binding.operation {
+            None => format!(
+                "::{}({arguments})",
+                binding.cxx_name.trim_start_matches("::")
+            ),
+            Some(ClassOperation::Constructor(class)) => {
+                format!("new {class}({arguments})")
+            }
+            Some(ClassOperation::Method { class, name }) if function.static_method => {
+                format!("{class}::{name}({arguments})")
+            }
+            Some(ClassOperation::Method { class, name }) => {
+                parameters.insert(0, "void* zcpp_self".into());
+                let qualifier = if function.const_method { "const " } else { "" };
+                format!("static_cast<{qualifier}{class}*>(zcpp_self)->{name}({arguments})")
+            }
+            Some(ClassOperation::Release(class)) => {
+                return Ok(format!(
+                    "static_assert(std::is_nothrow_destructible_v<{class}>);\nextern \"C\" void {symbol}(void* zcpp_self) noexcept {{ delete static_cast<{class}*>(zcpp_self); }}\n"
+                ));
+            }
+            Some(ClassOperation::FieldGet { class, name }) => {
+                parameters.insert(0, "void* zcpp_self".into());
+                format!("static_cast<const {class}*>(zcpp_self)->{name}")
+            }
+            Some(ClassOperation::FieldSet { class, name }) => {
+                parameters.insert(0, "void* zcpp_self".into());
+                format!("static_cast<{class}*>(zcpp_self)->{name} = {arguments}")
+            }
         }
     };
     let (result, value) = if constructor {

@@ -216,6 +216,8 @@ pub struct CppSelection {
     #[serde(default)]
     pub value_struct: bool,
     #[serde(default)]
+    pub signature: Option<CppSignature>,
+    #[serde(default)]
     pub members: Option<Vec<CppMemberSelection>>,
 }
 
@@ -223,6 +225,24 @@ pub struct CppSelection {
 pub struct CppMemberSelection {
     pub name: Token,
     pub alias: Option<Token>,
+    #[serde(default)]
+    pub signature: Option<CppSignature>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CppSignature {
+    pub params: Vec<String>,
+    pub const_method: bool,
+}
+
+impl std::fmt::Display for CppSignature {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "({})", self.params.join(", "))?;
+        if self.const_method {
+            out.write_str(" const")?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]

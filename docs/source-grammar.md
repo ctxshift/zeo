@@ -41,9 +41,12 @@ c_import        = "c" "import" name "from" string "{" c_selection+ "}" ;
 c_selection     = "macro"? name ("as" name)? ";" ;
 cpp_import      = "cpp" "import" name "from" string
                   (";" | "{" cpp_selection+ "}") ;
-cpp_selection   = ("macro" | "value")? cpp_name ("as" name)? ";"
+cpp_selection   = ("macro" | "value") cpp_name ("as" name)? ";"
+                  | cpp_name cpp_signature? ("as" name)? ";"
                   | cpp_name ("as" name)? "{" cpp_member+ "}" ;
-cpp_member      = cpp_member_name ("as" name)? ";" ;
+cpp_member      = cpp_member_name cpp_signature? ("as" name)? ";" ;
+cpp_signature   = "(" cpp_type_list? ")" "const"? ;
+cpp_type_list   = cpp_type ("," cpp_type)* ;
 cpp_member_name = name | "operator" cpp_operator ;
 cpp_operator    = name | "()" | "[]" | "+" | "-" | "*" | "/" | "%" | "^"
                   | "&" | "|" | "~" | "!" | "=" | "<" | ">" | "+=" | "-="
@@ -112,6 +115,14 @@ Notes on declarations:
 - `impl` supports both interface implementations (`impl ... Interface for Type`) and inherent blocks (`impl ... Type`, with optional visibility modifiers on individual inherent methods).
 
 Inside a C++ selection block, `value` is a modifier when the next token starts a C++ name. It cannot be combined with `macro` or a member block. Selections named `value`, such as `value;`, `value as item;`, and `value { size; }`, keep their ordinary meaning. Inside a class member block, `value` is an ordinary member name.
+
+`cpp_type` is a C++ parameter type spelling. It accepts qualified and
+templated names, type qualifiers, pointers, references, and abstract
+declarators. C++ validates the type spelling and Zeo checks whether the adjusted
+parameter type has a supported ABI. A sole `void` is equivalent to an empty
+list. A trailing `const` is valid only on instance methods. The parentheses in
+the operator name `operator()` come before any signature, as in
+`operator()() const as invoke;`.
 
 ## Type grammar
 
