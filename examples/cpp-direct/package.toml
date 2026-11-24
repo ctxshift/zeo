@@ -1,0 +1,15 @@
+manifest-version = 1
+
+[package]
+name = "cpp-direct-example"
+version = "0.1.0"
+source-root = "src"
+
+[cpp]
+include-dirs = ["src/native", "src/vendor/pcg-cpp"]
+language-standard = "c++17"
+defines = { PCG_BRIDGE_CAPACITY_LIMIT = "1024" }
+
+[targets.app]
+kind = "executable"
+root-module = "app"

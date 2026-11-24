@@ -1,0 +1,90 @@
+use pcg;
+
+fn exercise_streams() -> Result<void, pcg.PcgError> {
+    if pcg.api_version() != 1 || pcg.max_capacity() != 1024 {
+        return Result.Err(pcg.PcgError.StandardException);
+    }
+    if pcg.engine_kind_code(pcg.EngineKind.Pcg32) != 1 {
+        return Result.Err(pcg.PcgError.StandardException);
+    }
+    if pcg.clamp_unit_f64(2.0) != 1.0 || pcg.clamp_unit_f32(-0.5) != 0.0 {
+        return Result.Err(pcg.PcgError.StandardException);
+    }
+
+    var dstream = try pcg.DoubleStream.create(pcg.default_seed(), pcg.default_stream(), 4);
+    defer pcg.DoubleStream.destroy(move dstream);
+
+    var istream = try pcg.IntStream.create(pcg.default_seed(), pcg.default_stream(), 4);
+    defer pcg.IntStream.destroy(move istream);
+
+    var channel = try pcg.Channel.create(pcg.default_seed(), pcg.default_stream());
+    defer pcg.Channel.destroy(move channel);
+
+    if pcg.active_streams() != 2 || pcg.active_channels() != 1 {
+        return Result.Err(pcg.PcgError.StandardException);
+    }
+
+    const fsample = try pcg.DoubleStream.sample_range(&mut dstream, 0.0, 1.0);
+    const isample = try pcg.IntStream.sample_range(&mut istream, 1, 100);
+    const first_hist = try pcg.DoubleStream.history_at(&dstream, 0);
+    if fsample < 0.0 || fsample > 1.0 || first_hist != fsample || isample < 1 || isample > 100 {
+        return Result.Err(pcg.PcgError.StandardException);
+    }
+
+    if pcg.Channel.initial_seed(&channel) != pcg.default_seed() {
+        return Result.Err(pcg.PcgError.StandardException);
+    }
+    pcg.Channel.set_stream_id(&mut channel, 99);
+    if pcg.Channel.stream_id(&channel) != 99 {
+        return Result.Err(pcg.PcgError.StandardException);
+    }
+    const raw = pcg.Channel.next_u32(&mut channel);
+    if pcg.Channel.draws(&channel) != 1 || raw != pcg.DoubleStream.last_raw(&dstream) {
+        return Result.Err(pcg.PcgError.StandardException);
+    }
+
+    // Verify all three C++ exception classes are caught without unwinding.
+    match pcg.DoubleStream.grow_capacity(&mut dstream, 4096) {
+        Result.Ok(_) => { return Result.Err(pcg.PcgError.StandardException); }
+        Result.Err(err) => {
+            match err {
+                pcg.PcgError.AllocationFailure => {
+                }
+                _ => { return Result.Err(pcg.PcgError.StandardException); }
+            }
+        }
+    }
+    match pcg.DoubleStream.check_protocol(&dstream, pcg.ProtocolCheckMode.InvalidArg) {
+        Result.Ok(_) => { return Result.Err(pcg.PcgError.StandardException); }
+        Result.Err(err) => {
+            match err {
+                pcg.PcgError.StandardException => {
+                }
+                _ => { return Result.Err(pcg.PcgError.StandardException); }
+            }
+        }
+    }
+    match pcg.DoubleStream.check_protocol(&dstream, pcg.ProtocolCheckMode.Fault) {
+        Result.Ok(_) => { return Result.Err(pcg.PcgError.StandardException); }
+        Result.Err(err) => {
+            match err {
+                pcg.PcgError.UnknownException => {
+                }
+                _ => { return Result.Err(pcg.PcgError.UnknownException); }
+            }
+        }
+    }
+    return Result.Ok;
+}
+
+fn main() -> i32 {
+    match exercise_streams() {
+        Result.Ok => {
+            if pcg.active_streams() != 0 || pcg.active_channels() != 0 {
+                return 2;
+            }
+            return 0;
+        }
+        Result.Err(_) => { return 1; }
+    }
+}

@@ -250,3 +250,9 @@ For a multi-file C++ library with overloaded functions, default arguments, and
 value structs wrapped via a reviewed `extern "C"` shim and `[cpp].sources` (with
 incremental C++ object caching across Zeo edits), see the
 [Dear ImGui C++ binding example](../examples/cpp-imgui/README.md).
+
+For a direct `cpp import` package with zero handwritten `extern "C"` glue
+(concrete template specializations, `constexpr`/enum/`macro` constants,
+`[cpp].defines`, public scalar field accessors, caught `CppError` variants, and
+deterministic `destroy` cleanup), see the
+[direct C++ import PCG example](../examples/cpp-direct/README.md).
