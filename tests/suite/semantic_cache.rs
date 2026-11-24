@@ -1,14 +1,7 @@
 use crate::common;
 use common::Workspace;
-use sha2::{Digest, Sha256};
-use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-
-#[derive(serde::Deserialize, serde::Serialize)]
-struct SavedEdge {
-    target: String,
-    kind: String,
-}
+use zeo::cache_inspect::{self, SemanticDamage};
 
 trait SemanticCacheExt {
     fn write(&self, relative: &str, text: &str);
@@ -103,62 +96,6 @@ fn diagnostic(output: &Output) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-fn semantic_state(cache: &Path) -> PathBuf {
-    std::fs::read_dir(cache.join("semantic-state"))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .next()
-        .unwrap()
-}
-
-fn decode_state(path: &Path) -> (Vec<u8>, serde_json::Value) {
-    let bytes = std::fs::read(path).unwrap();
-    let prefix = b"zeo-cache-envelope-v1\n";
-    let rest = bytes.strip_prefix(prefix).unwrap();
-    let mut fields = rest.splitn(3, |byte| *byte == b'\n');
-    let schema = fields.next().unwrap().to_vec();
-    fields.next().unwrap();
-    let state = serde_json::from_slice(fields.next().unwrap()).unwrap();
-    (schema, state)
-}
-
-fn hex_digest(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    let mut digest = String::with_capacity(64);
-    for byte in Sha256::digest(bytes) {
-        let _ = write!(digest, "{byte:02x}");
-    }
-    digest
-}
-
-fn write_state(path: &Path, schema: &[u8], state: &serde_json::Value) {
-    let state = serde_json::to_vec(state).unwrap();
-    let digest = hex_digest(&state);
-    let mut encoded = b"zeo-cache-envelope-v1\n".to_vec();
-    encoded.extend_from_slice(schema);
-    encoded.push(b'\n');
-    encoded.extend_from_slice(digest.as_bytes());
-    encoded.push(b'\n');
-    encoded.extend_from_slice(&state);
-    common::write_source(path, encoded).unwrap();
-}
-
-fn rewrite_edge_digest(state: &mut serde_json::Value) {
-    let edge_inputs = state["units"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|unit| {
-            (
-                unit["identity"].as_str().unwrap().to_owned(),
-                serde_json::from_value::<Vec<SavedEdge>>(unit["dependencies"].clone()).unwrap(),
-            )
-        })
-        .collect::<Vec<_>>();
-    state["edge_digest"] =
-        serde_json::Value::String(hex_digest(&serde_json::to_vec(&edge_inputs).unwrap()));
 }
 
 fn manifest(workspace: &Workspace) {
@@ -286,14 +223,27 @@ fn invalidates_codegen_for_global_contracts_and_external_frames() {
     );
     let layout = workspace.build(2);
     assert!(layout.status.success(), "{}", diagnostic(&layout));
-    assert_eq!(count(&timing(&layout), "c_units_emitted"), 2);
+    let layout_timing = timing(&layout);
+    assert_eq!(count(&layout_timing, "c_units_emitted"), 1);
+    assert_eq!(count(&layout_timing, "c_units_reused"), 1);
     assert_eq!(workspace.run(2), Some(42));
+
+    workspace.write(
+        "app/worker.zeo",
+        "async fn work(value: i32) -> i32 { await intrinsic.task.suspend(); const result = value + 2; return result; } struct Extra { value: i32 } fn unused(value: i64) -> i64 { return value; }",
+    );
+    let signature = workspace.build(3);
+    assert!(signature.status.success(), "{}", diagnostic(&signature));
+    let signature_timing = timing(&signature);
+    assert_eq!(count(&signature_timing, "c_units_emitted"), 1);
+    assert_eq!(count(&signature_timing, "c_units_reused"), 1);
+    assert_eq!(workspace.run(3), Some(42));
 
     let options = common::zeo_bin()
         .arg("build")
         .arg(workspace.0.join("app/package.toml"))
         .arg("-o")
-        .arg(workspace.0.join("out-3.exe"))
+        .arg(workspace.0.join("out-4.exe"))
         .arg("--cache-dir")
         .arg(workspace.0.join("cache"))
         .args(["--target", "app", "--runtime-checks", "off", "--timings"])
@@ -301,16 +251,33 @@ fn invalidates_codegen_for_global_contracts_and_external_frames() {
         .unwrap();
     assert!(options.status.success(), "{}", diagnostic(&options));
     assert_eq!(count(&timing(&options), "c_units_emitted"), 2);
-    assert_eq!(workspace.run(3), Some(42));
+    assert_eq!(workspace.run(4), Some(42));
+
+    workspace.write("app/main.zeo", "fn main() -> i32 { return make().value; }");
+    workspace.write(
+        "app/worker.zeo",
+        "struct Payload { value: i32 } fn make() -> Payload { return Payload { value: 42 }; }",
+    );
+    let initial_payload = workspace.build(5);
+    assert!(
+        initial_payload.status.success(),
+        "{}",
+        diagnostic(&initial_payload)
+    );
+    assert_eq!(workspace.run(5), Some(42));
 
     workspace.write(
         "app/worker.zeo",
-        "async fn work(value: i32) -> i32 { await intrinsic.task.suspend(); const result = value + 2; return result; } struct Extra { value: i32 } fn unused(value: i64) -> i64 { return value; }",
+        "struct Payload { pad: i32, value: i32 } fn make() -> Payload { return Payload { pad: 0, value: 42 }; }",
     );
-    let signature = workspace.build(4);
-    assert!(signature.status.success(), "{}", diagnostic(&signature));
-    assert_eq!(count(&timing(&signature), "c_units_emitted"), 2);
-    assert_eq!(workspace.run(4), Some(42));
+    let referenced_layout = workspace.build(6);
+    assert!(
+        referenced_layout.status.success(),
+        "{}",
+        diagnostic(&referenced_layout)
+    );
+    assert_eq!(count(&timing(&referenced_layout), "c_units_emitted"), 2);
+    assert_eq!(workspace.run(6), Some(42));
 }
 
 #[test]
@@ -366,27 +333,7 @@ fn private_edit_rechecks_real_function_units_and_reuses_unrelated_bodies() {
 
     // The legacy checked artifact wrapped its payload as an escaped JSON
     // string. Preserve read compatibility for an unchanged full-program hit.
-    let checked = std::fs::read_dir(workspace.0.join("cache/checked"))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .next()
-        .unwrap();
-    let bytes = std::fs::read(&checked).unwrap();
-    let rest = bytes.strip_prefix(b"zeo-cache-envelope-v1\n").unwrap();
-    let mut fields = rest.splitn(3, |byte| *byte == b'\n');
-    let schema = std::str::from_utf8(fields.next().unwrap()).unwrap();
-    let digest = std::str::from_utf8(fields.next().unwrap()).unwrap();
-    let payload = std::str::from_utf8(fields.next().unwrap()).unwrap();
-    common::write_source(
-        &checked,
-        serde_json::to_vec(&serde_json::json!({
-            "schema": schema,
-            "digest": digest,
-            "program": payload,
-        }))
-        .unwrap(),
-    )
-    .unwrap();
+    cache_inspect::rewrite_checked_as_legacy_json(&workspace.0.join("cache"));
     let legacy = workspace.timing(1);
     assert_eq!(count(&legacy, "checker_invocations"), 0);
 
@@ -398,6 +345,12 @@ fn private_edit_rechecks_real_function_units_and_reuses_unrelated_bodies() {
     assert_eq!(count(&edited, "semantic_units_rechecked"), 1);
     assert_eq!(count(&edited, "semantic_units_reused"), 2);
     assert_eq!(count(&edited, "checker_invocations"), 1);
+
+    cache_inspect::corrupt_first_checked_unit_shard(&workspace.0.join("cache"));
+    let repaired = workspace.timing(3);
+    assert_eq!(count(&repaired, "checker_invocations"), 1);
+    let warm_after_shard_repair = workspace.timing(4);
+    assert_eq!(count(&warm_after_shard_repair, "checker_invocations"), 0);
 }
 
 #[test]
@@ -493,18 +446,10 @@ fn contract_changes_and_incomplete_dependency_edges_fail_closed() {
     assert_eq!(count(&closure, "semantic_units_rechecked"), 2);
     assert_eq!(count(&closure, "semantic_units_reused"), 1);
 
-    let path = semantic_state(&workspace.0.join("cache"));
-    let (schema, mut state) = decode_state(&path);
-    let units = state["units"].as_array_mut().unwrap();
-    let dependent = units
-        .iter_mut()
-        .find(|unit| !unit["dependencies"].as_array().unwrap().is_empty())
-        .unwrap();
-    dependent["dependencies"].as_array_mut().unwrap().clear();
-    // Rewrite the aggregate edge checksum too. Validation must derive edges
-    // from the cached checked bodies, rather than trusting either checksum.
-    rewrite_edge_digest(&mut state);
-    write_state(&path, &schema, &state);
+    cache_inspect::damage_semantic_state(
+        &workspace.0.join("cache"),
+        SemanticDamage::ClearFirstDependencies,
+    );
 
     workspace.write("app/answer.zeo", "fn answer() -> i32 { return 5 * 4; }");
     let omitted_edge = workspace.timing(2);
@@ -526,64 +471,62 @@ fn contract_changes_and_incomplete_dependency_edges_fail_closed() {
 
 #[test]
 fn malformed_and_stale_semantic_facts_fail_closed_across_semantic_categories() {
-    enum Damage {
-        UnknownSchema,
-        Truncated,
-        MissingUnit,
-        WrongSymbol,
-        WrongSafety,
-        UnknownEdge,
-        WrongPermissionFact,
-    }
     let cases = [
         (
             "signature",
             "fn answer()->i32{return 42;}fn main()->i32{return answer();}",
             "fn answer()->bool{return true;}fn main()->i32{return answer();}",
             "expected i32",
-            Damage::UnknownSchema,
+            SemanticDamage::UnknownSchema,
         ),
         (
             "layout",
             "struct Value{value:i32}fn main()->i32{const v=Value{value:42};return v.value;}",
             "struct Value{value:bool}fn main()->i32{const v=Value{value:42};return 0;}",
             "expected bool",
-            Damage::Truncated,
+            SemanticDamage::TruncatedManifest,
+        ),
+        (
+            "unit-shard",
+            "fn answer()->i32{return 42;}fn main()->i32{return answer();}",
+            "fn answer()->i32{return true;}fn main()->i32{return answer();}",
+            "expected i32",
+            SemanticDamage::TruncatedUnitShard,
         ),
         (
             "generic-specialization",
             "fn same<T>(value:T)->T{return move value;}fn main()->i32{return same::<i32>(42);}",
             "fn same<T>(value:T)->T{return true;}fn main()->i32{return same::<i32>(42);}",
             "found bool",
-            Damage::MissingUnit,
+            SemanticDamage::MissingUnit,
         ),
         (
             "reflection",
             "struct Source{x:i32}schema Shape=reflect.fields(Source);comptime struct Generated=reflect.record(Shape);fn main()->i32{const v=Generated{x:42};return v.x;}",
             "struct Source{x:i32}schema Shape=reflect.select(reflect.fields(Source),missing);comptime struct Generated=reflect.record(Shape);fn main()->i32{return 0;}",
             "unknown schema field",
-            Damage::WrongSymbol,
+            SemanticDamage::WrongSymbol,
         ),
         (
             "async-frame",
             "async fn work()->i32{return 42;}fn main()->i32{return 42;}",
             "async fn work()->i32{return true;}fn main()->i32{return 42;}",
             "expected i32",
-            Damage::WrongSafety,
+            SemanticDamage::WrongSafety,
         ),
         (
             "lifetime-contract",
             "fn borrow<'a>(value:&'a i32)->&'a i32{return value;}fn main()->i32{const v=42;return *borrow(&v);}",
             "fn borrow<'a>(value:&'a i32)->&'b i32{return value;}fn main()->i32{const v=42;return *borrow(&v);}",
             "undeclared",
-            Damage::UnknownEdge,
+            SemanticDamage::UnknownEdge,
         ),
         (
             "permission-transfer",
             "struct Handle{value:i32}portable async fn work(handle:Handle)->i32{return handle.value;}fn main()->i32{return 42;}",
             "local struct Handle{value:i32}portable async fn work(handle:Handle)->i32{return handle.value;}fn main()->i32{return 42;}",
             "thread-affine",
-            Damage::WrongPermissionFact,
+            SemanticDamage::WrongPermissionFact,
         ),
     ];
     for (index, (name, initial, invalid, expected, damage)) in cases.into_iter().enumerate() {
@@ -591,41 +534,7 @@ fn malformed_and_stale_semantic_facts_fail_closed_across_semantic_categories() {
         manifest(&workspace);
         workspace.write("app/main.zeo", initial);
         workspace.timing(index * 3);
-        let path = semantic_state(&workspace.0.join("cache"));
-        let (schema, mut state) = decode_state(&path);
-        match damage {
-            Damage::UnknownSchema => write_state(&path, b"unknown-semantic-schema", &state),
-            Damage::Truncated => {
-                let mut bytes = std::fs::read(&path).unwrap();
-                bytes.truncate(bytes.len() / 2);
-                common::write_source(&path, bytes).unwrap();
-            }
-            Damage::MissingUnit => {
-                state["units"].as_array_mut().unwrap().pop();
-                rewrite_edge_digest(&mut state);
-                write_state(&path, &schema, &state);
-            }
-            Damage::WrongSymbol => {
-                state["raw_program"]["functions"][0]["symbol"] = "stale-symbol".into();
-                write_state(&path, &schema, &state);
-            }
-            Damage::WrongSafety => {
-                state["units"][0]["safety_fingerprint"] = "stale-safety".into();
-                write_state(&path, &schema, &state);
-            }
-            Damage::UnknownEdge => {
-                state["units"][1]["dependencies"][0]["target"] = "missing-target".into();
-                rewrite_edge_digest(&mut state);
-                write_state(&path, &schema, &state);
-            }
-            Damage::WrongPermissionFact => {
-                let portable = state["raw_program"]["functions"][0]["portable"]
-                    .as_bool()
-                    .unwrap();
-                state["raw_program"]["functions"][0]["portable"] = (!portable).into();
-                write_state(&path, &schema, &state);
-            }
-        }
+        cache_inspect::damage_semantic_state(&workspace.0.join("cache"), damage);
         workspace.write("app/main.zeo", &format!("{initial}\n"));
         let repaired = workspace.timing(index * 3 + 1);
         assert_eq!(count(&repaired, "semantic_units_reused"), 0, "{name}");
@@ -666,4 +575,215 @@ fn incremental_diagnostics_keep_content_order_and_source_locations() {
     assert_eq!(first, second);
     assert!(first.contains("answer.zeo"), "{first}");
     assert!(first.contains("expected i32, found bool"), "{first}");
+}
+
+#[test]
+fn large_workspace_incremental_edits_avoid_full_reparse_recheck_and_reemit() {
+    let workspace = Workspace::new("zeo-semantic-cache");
+    manifest(&workspace);
+    workspace.write(
+        "app/mod_000.zeo",
+        "pub fn mod_000_a() -> i32 { return 20; }\npub fn mod_000_b() -> i32 { return 22; }",
+    );
+    for index in 1..304usize {
+        workspace.write(
+            &format!("app/mod_{index:03}.zeo"),
+            &format!(
+                "pub fn mod_{index:03}_fn() -> i32 {{ return {}; }}",
+                index % 10
+            ),
+        );
+    }
+    workspace.write(
+        "app/main.zeo",
+        "fn main() -> i32 { return mod_000_a() + mod_000_b(); }",
+    );
+
+    let cold = workspace.build(0);
+    assert!(cold.status.success(), "{}", diagnostic(&cold));
+    let cold_timing = timing(&cold);
+    assert_eq!(count(&cold_timing, "parsed_source_files"), 305);
+    assert_eq!(count(&cold_timing, "c_units_emitted"), 305);
+    assert_eq!(workspace.run(0), Some(42));
+
+    // Multi-line offset-shifting edit above an unchanged sibling function in mod_000.zeo.
+    workspace.write(
+        "app/mod_000.zeo",
+        "\n\n\npub fn mod_000_a() -> i32 {\n    return 21;\n}\npub fn mod_000_b() -> i32 { return 22; }",
+    );
+    let shifted = workspace.build(1);
+    assert!(shifted.status.success(), "{}", diagnostic(&shifted));
+    let shifted_timing = timing(&shifted);
+    assert_eq!(count(&shifted_timing, "parsed_ast_hits"), 304);
+    assert_eq!(count(&shifted_timing, "parsed_source_files"), 1);
+    assert_eq!(count(&shifted_timing, "semantic_units_rechecked"), 1);
+    assert_eq!(count(&shifted_timing, "semantic_units_reused"), 305);
+    assert_eq!(count(&shifted_timing, "c_units_emitted"), 1);
+    assert_eq!(count(&shifted_timing, "c_units_reused"), 304);
+    assert_eq!(workspace.run(1), Some(43));
+
+    // Adding a file-private helper rechecks only the defining file while every other file reuses.
+    workspace.write(
+        "app/mod_000.zeo",
+        "\nprivate fn extra_helper() -> i32 { return 7; }\n\npub fn mod_000_a() -> i32 {\n    return 21;\n}\npub fn mod_000_b() -> i32 { return 22; }",
+    );
+    let added = workspace.build(2);
+    assert!(added.status.success(), "{}", diagnostic(&added));
+    let added_timing = timing(&added);
+    assert_eq!(count(&added_timing, "parsed_ast_hits"), 304);
+    assert_eq!(count(&added_timing, "parsed_source_files"), 1);
+    assert_eq!(count(&added_timing, "semantic_units_rechecked"), 3);
+    assert_eq!(count(&added_timing, "semantic_units_reused"), 304);
+    assert_eq!(count(&added_timing, "c_units_emitted"), 1);
+    assert_eq!(count(&added_timing, "c_units_reused"), 304);
+    assert_eq!(workspace.run(2), Some(43));
+
+    std::fs::remove_dir_all(workspace.0.join("cache")).unwrap();
+    let cold_verify = workspace.build(3);
+    assert!(cold_verify.status.success(), "{}", diagnostic(&cold_verify));
+    assert_eq!(workspace.run(3), Some(43));
+}
+
+#[test]
+fn async_body_edit_rechecks_only_async_dependents_including_storage() {
+    let workspace = Workspace::new("zeo-semantic-cache");
+    manifest(&workspace);
+    workspace.write(
+        "app/worker.zeo",
+        "async fn work(value: i32) -> i32 { await intrinsic.task.suspend(); return value + 2; }",
+    );
+    workspace.write(
+        "app/wrapper.zeo",
+        "async fn wrapper(value: i32) -> i32 { return await work(value); }",
+    );
+    workspace.write(
+        "app/main.zeo",
+        "fn main() -> i32 { var storage = intrinsic.task.storage(work); const running = intrinsic.task.start(&mut storage, work(40)); return intrinsic.task.run(move running); }",
+    );
+    for index in 0..4usize {
+        workspace.write(
+            &format!("app/u{index}.zeo"),
+            &format!("fn unrelated_{index}() -> i32 {{ return {index}; }}"),
+        );
+    }
+    workspace.write(
+        "app/u4.zeo",
+        "async fn unrelated_async() -> i32 { await intrinsic.task.suspend(); return 9; }",
+    );
+
+    let cold = workspace.build(0);
+    assert!(cold.status.success(), "{}", diagnostic(&cold));
+    assert_eq!(workspace.run(0), Some(42));
+
+    workspace.write(
+        "app/worker.zeo",
+        "async fn work(value: i32) -> i32 { const a = 1; await intrinsic.task.suspend(); const b = value + a + 1; return b; }",
+    );
+    let warm = workspace.build(1);
+    assert!(warm.status.success(), "{}", diagnostic(&warm));
+    let warm_timing = timing(&warm);
+    assert_eq!(count(&warm_timing, "semantic_units_rechecked"), 3);
+    assert_eq!(count(&warm_timing, "semantic_units_reused"), 5);
+    assert_eq!(workspace.run(1), Some(42));
+
+    std::fs::remove_dir_all(workspace.0.join("cache")).unwrap();
+    let cold_after = workspace.build(2);
+    assert!(cold_after.status.success(), "{}", diagnostic(&cold_after));
+    assert_eq!(workspace.run(2), Some(42));
+}
+
+#[test]
+fn cache_prunes_oldest_unpinned_entries_under_configured_limits() {
+    let workspace = Workspace::new("zeo-semantic-cache");
+    manifest(&workspace);
+    let cache = workspace.0.join("cache");
+    let count_managed_files = |dir: &std::path::Path| -> usize {
+        let mut total = 0usize;
+        for subdir in [
+            "parsed",
+            "checked",
+            "checked-units",
+            "semantic-state",
+            "semantic-units",
+            "source-manifests",
+            "codegen",
+            "generated",
+            "objects",
+            "links",
+            "object-closures",
+            "link-closures",
+            "wasm-components",
+            "cpp-import",
+            "cpp-objects",
+            "cpp-source-objects",
+        ] {
+            let mut stack = vec![dir.join(subdir)];
+            while let Some(current) = stack.pop() {
+                let Ok(entries) = std::fs::read_dir(&current) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        stack.push(path);
+                    } else if path.is_file() {
+                        total += 1;
+                    }
+                }
+            }
+        }
+        total
+    };
+
+    let mut total_evicted = 0u64;
+    for revision in 0..6usize {
+        workspace.write(
+            "app/main.zeo",
+            &format!("fn main() -> i32 {{ return {}; }}", 40 + revision),
+        );
+        let output = common::zeo_bin()
+            .arg("emit-c")
+            .arg(workspace.0.join("app/package.toml"))
+            .arg("-o")
+            .arg(workspace.0.join(format!("out-entry-{revision}")))
+            .arg("--cache-dir")
+            .arg(&cache)
+            .args(["--target", "app", "--timings"])
+            .env("ZEO_CACHE_MAX_ENTRIES", "12")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", diagnostic(&output));
+        total_evicted += count(&timing(&output), "cache_entries_evicted");
+        assert!(
+            count_managed_files(&cache) <= 12,
+            "cache exceeded entry cap: {}",
+            count_managed_files(&cache)
+        );
+    }
+    assert!(
+        total_evicted > 0,
+        "expected entry-cap eviction across revisions"
+    );
+
+    workspace.write("app/main.zeo", "fn main() -> i32 { return 42; }");
+    let byte_capped = common::zeo_bin()
+        .arg("emit-c")
+        .arg(workspace.0.join("app/package.toml"))
+        .arg("-o")
+        .arg(workspace.0.join("out-byte-cap"))
+        .arg("--cache-dir")
+        .arg(&cache)
+        .args(["--target", "app", "--timings"])
+        .env("ZEO_CACHE_MAX_BYTES", "2048")
+        .output()
+        .unwrap();
+    assert!(byte_capped.status.success(), "{}", diagnostic(&byte_capped));
+    assert!(
+        count(&timing(&byte_capped), "cache_entries_evicted") > 0,
+        "expected byte-cap eviction when cache exceeds ZEO_CACHE_MAX_BYTES"
+    );
+
+    let follow_up = workspace.build(99);
+    assert!(follow_up.status.success(), "{}", diagnostic(&follow_up));
+    assert_eq!(workspace.run(99), Some(42));
 }

@@ -1,9 +1,44 @@
-use crate::{c, check, fingerprint, identity, project, project::Project};
+use crate::{c, check, codec, fingerprint, identity, project, project::Project};
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
+#[doc(hidden)]
+pub mod inspect;
 mod native;
+
+const DEFAULT_CACHE_MAX_BYTES: u64 = 512 * 1024 * 1024;
+const DEFAULT_CACHE_MAX_ENTRIES: usize = 16_384;
+const FRONTEND_CACHE_DIRS: [&str; 7] = [
+    "parsed",
+    "checked",
+    "checked-units",
+    "semantic-state",
+    "semantic-units",
+    "source-manifests",
+    "cpp-import",
+];
+const MANAGED_CACHE_DIRS: [&str; 16] = [
+    "parsed",
+    "checked",
+    "checked-units",
+    "semantic-state",
+    "semantic-units",
+    "source-manifests",
+    "codegen",
+    "generated",
+    "objects",
+    "links",
+    "object-closures",
+    "link-closures",
+    "wasm-components",
+    "cpp-import",
+    "cpp-objects",
+    "cpp-source-objects",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExplainMode {
@@ -17,7 +52,8 @@ pub struct Cache {
     _lock: File,
     explain: ExplainMode,
     compiler: String,
-    summary: std::sync::Mutex<BuildSummary>,
+    summary: Mutex<BuildSummary>,
+    pinned: Arc<Mutex<HashSet<PathBuf>>>,
 }
 
 #[derive(Default)]
@@ -71,10 +107,13 @@ impl BuildSummary {
     }
 }
 
-const CHECKED_SCHEMA: &str = "zeo-checked-artifact-v2";
+const LEGACY_CHECKED_SCHEMA: &str = "zeo-checked-artifact-v2";
+const CHECKED_INDEX_SCHEMA: &str = "zeo-checked-index-v3";
+const CHECKED_UNIT_SCHEMA: &str = "zeo-checked-unit-v1";
 const SOURCE_MANIFEST_SCHEMA: &str = "zeo-source-manifest-v2";
-const SEMANTIC_STATE_SCHEMA: &str = "zeo-semantic-state-v5";
-const CODEGEN_SCHEMA: &str = "zeo-codegen-unit-v2";
+const SEMANTIC_MANIFEST_SCHEMA: &str = "zeo-semantic-manifest-v6";
+const SEMANTIC_UNIT_SCHEMA: &str = "zeo-semantic-unit-v1";
+const CODEGEN_SCHEMA: &str = "zeo-codegen-unit-v3";
 const WASM_COMPONENT_SCHEMA: &str = "zeo-wasm-component-v1";
 
 #[derive(Serialize, Deserialize)]
@@ -82,9 +121,13 @@ const WASM_COMPONENT_SCHEMA: &str = "zeo-wasm-component-v1";
 pub(crate) struct CachedCodegen {
     pub(crate) input: String,
     pub(crate) digest: String,
-    pub(crate) frames: Vec<usize>,
+    pub(crate) frames: Vec<String>,
     #[serde(default)]
-    pub(crate) inlined: Vec<usize>,
+    pub(crate) inlined: Vec<String>,
+    #[serde(default)]
+    pub(crate) referenced_fns: Vec<String>,
+    #[serde(default)]
+    pub(crate) referenced_statics: Vec<String>,
     pub(crate) threads: bool,
     pub(crate) floating: bool,
     #[serde(default)]
@@ -99,6 +142,16 @@ struct Checked {
     schema: String,
     digest: String,
     program: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckedIndex {
+    statics: Vec<crate::statics::Static>,
+    types: crate::aggregate::Types,
+    main: Option<usize>,
+    test_cases: Vec<usize>,
+    units: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -120,15 +173,24 @@ struct SourceManifestPayload {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SavedSemanticState {
-    schema: String,
-    digest: String,
-    state: String,
+struct SemanticManifest {
+    contract: check::ContractFingerprint,
+    generic_validation_fingerprint: String,
+    generic_validation_digest: String,
+    generic_bindings: Vec<((usize, usize), check::DispatchBinding)>,
+    statics: Vec<crate::statics::Static>,
+    types: crate::aggregate::Types,
+    main: Option<usize>,
+    test_cases: Vec<usize>,
+    edge_digest: String,
+    units: Vec<check::UnitState>,
+    shards: Vec<String>,
 }
 
 pub(crate) struct PreparedProject {
     pub project: Project,
     manifest_path: PathBuf,
+    parse_cache: project::ParseCache,
     request: String,
     cached: Option<(String, String)>,
     allow_checked_lookup: bool,
@@ -139,7 +201,7 @@ pub(crate) struct PreparedProject {
 impl PreparedProject {
     pub(crate) fn select_test(&mut self, name: &str) -> Result<(), crate::diagnostics::Failure> {
         if !self.parsed {
-            self.project.parse_cached()?;
+            self.project.parse_cached(Some(&self.parse_cache))?;
             self.parsed = true;
         }
         self.semantic_state = None;
@@ -151,7 +213,7 @@ impl PreparedProject {
         names: &[String],
     ) -> Result<(), crate::diagnostics::Failure> {
         if !self.parsed {
-            self.project.parse_cached()?;
+            self.project.parse_cached(Some(&self.parse_cache))?;
             self.parsed = true;
         }
         self.semantic_state = None;
@@ -176,30 +238,17 @@ impl Cache {
             .map_err(|e| e.to_string())?;
         lock.lock()
             .map_err(|e| format!("cannot lock build cache: {e}"))?;
-        for directory in [
-            "checked",
-            "semantic-state",
-            "source-manifests",
-            "generated",
-            "codegen",
-            "objects",
-            "links",
-            "observed",
-            "object-closures",
-            "link-closures",
-            "wasm-components",
-            "cpp-import",
-            "cpp-objects",
-            "cpp-source-objects",
-        ] {
+        for directory in MANAGED_CACHE_DIRS {
             std::fs::create_dir_all(root.join(directory)).map_err(|e| e.to_string())?;
         }
+        std::fs::create_dir_all(root.join("observed")).map_err(|e| e.to_string())?;
         Ok(Self {
             root,
             _lock: lock,
             explain,
-            summary: std::sync::Mutex::new(BuildSummary::default()),
+            summary: Mutex::new(BuildSummary::default()),
             compiler: fingerprint::file(&std::env::current_exe().map_err(|e| e.to_string())?)?,
+            pinned: Arc::new(Mutex::new(HashSet::new())),
         })
     }
     pub fn report(&self, message: impl AsRef<str>) {
@@ -269,35 +318,113 @@ impl Cache {
         &self.compiler
     }
 
+    fn pin(&self, path: &Path) {
+        if let Ok(mut guard) = self.pinned.lock() {
+            guard.insert(path.to_path_buf());
+        }
+    }
+
+    pub(crate) fn prune_codegen(&self) {
+        self.prune_dirs(&["codegen"]);
+    }
+
+    pub(crate) fn prune(&self) {
+        self.prune_dirs(&MANAGED_CACHE_DIRS);
+    }
+
+    fn prune_dirs(&self, dirs: &[&str]) {
+        let max_bytes = std::env::var("ZEO_CACHE_MAX_BYTES")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(DEFAULT_CACHE_MAX_BYTES);
+        let max_entries = std::env::var("ZEO_CACHE_MAX_ENTRIES")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(DEFAULT_CACHE_MAX_ENTRIES);
+
+        let mut entries = Vec::new();
+        for directory in dirs {
+            collect_prunable_files(&self.root.join(directory), &mut entries);
+        }
+        let mut total_bytes: u64 = entries.iter().map(|entry| entry.len).sum();
+        let mut total_entries = entries.len();
+        if total_bytes <= max_bytes && total_entries <= max_entries {
+            return;
+        }
+        let pinned = self
+            .pinned
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default();
+        entries.retain(|entry| !pinned.contains(&entry.path));
+        entries.sort_by(|left, right| {
+            left.modified
+                .cmp(&right.modified)
+                .then_with(|| left.path.cmp(&right.path))
+        });
+        let mut evicted = 0u64;
+        for entry in entries {
+            if total_bytes <= max_bytes && total_entries <= max_entries {
+                break;
+            }
+            if std::fs::remove_file(&entry.path).is_ok() {
+                total_bytes = total_bytes.saturating_sub(entry.len);
+                total_entries = total_entries.saturating_sub(1);
+                evicted += 1;
+            }
+        }
+        if evicted > 0 {
+            crate::metrics::count("cache_entries_evicted", evicted);
+        }
+    }
+
     pub(crate) fn cached_component(&self, key: &str) -> Option<Vec<u8>> {
-        let bytes = std::fs::read(self.root.join("wasm-components").join(key)).ok()?;
+        let path = self.root.join("wasm-components").join(key);
+        let bytes = std::fs::read(&path).ok()?;
         let (schema, digest, payload) = decode_envelope(&bytes)?;
-        (schema == WASM_COMPONENT_SCHEMA
+        if schema == WASM_COMPONENT_SCHEMA
             && fingerprint::bytes(payload) == digest
-            && payload.starts_with(b"\0asm\x0d\0\x01\0"))
-        .then(|| payload.to_vec())
+            && payload.starts_with(b"\0asm\x0d\0\x01\0")
+        {
+            self.pin(&path);
+            Some(payload.to_vec())
+        } else {
+            None
+        }
     }
 
     pub(crate) fn record_component(&self, key: &str, bytes: &[u8]) -> Result<(), String> {
-        publish_cached(
-            &self.root.join("wasm-components").join(key),
-            &encode_envelope(WASM_COMPONENT_SCHEMA, bytes),
-        )
+        let path = self.root.join("wasm-components").join(key);
+        publish_cached(&path, &encode_envelope(WASM_COMPONENT_SCHEMA, bytes))?;
+        self.pin(&path);
+        self.prune_dirs(&["wasm-components"]);
+        Ok(())
     }
 
     fn codegen_path(&self, identity: &str) -> PathBuf {
         self.root
             .join("codegen")
-            .join(format!("{}.json", project::symbol(identity)))
+            .join(format!("{}.bin", project::symbol(identity)))
     }
 
     pub(crate) fn cached_codegen(&self, identity: &str) -> Option<CachedCodegen> {
-        let bytes = std::fs::read(self.codegen_path(identity)).ok()?;
-        let (schema, digest, payload) = decode_envelope(&bytes)?;
+        let path = self.codegen_path(identity);
+        let bytes = std::fs::read(&path).ok()?;
+        let Some((schema, digest, payload)) = decode_envelope(&bytes) else {
+            let _ = std::fs::remove_file(&path);
+            return None;
+        };
         if schema != CODEGEN_SCHEMA || fingerprint::bytes(payload) != digest {
+            let _ = std::fs::remove_file(&path);
             return None;
         }
-        serde_json::from_slice(payload).ok()
+        if let Ok(entry) = codec::from_slice(payload) {
+            self.pin(&path);
+            Some(entry)
+        } else {
+            let _ = std::fs::remove_file(&path);
+            None
+        }
     }
 
     pub(crate) fn record_codegen(
@@ -305,11 +432,11 @@ impl Cache {
         identity: &str,
         entry: &CachedCodegen,
     ) -> Result<(), String> {
-        let payload = serde_json::to_vec(entry).map_err(|e| e.to_string())?;
-        publish_cached(
-            &self.codegen_path(identity),
-            &encode_envelope(CODEGEN_SCHEMA, &payload),
-        )
+        let path = self.codegen_path(identity);
+        let payload = codec::to_vec(entry).map_err(String::from)?;
+        publish_cached(&path, &encode_envelope(CODEGEN_SCHEMA, &payload))?;
+        self.pin(&path);
+        Ok(())
     }
     pub fn checked(
         &self,
@@ -345,11 +472,11 @@ impl Cache {
             && let Some((program, digest)) = self.load_checked(&key, expected)
         {
             self.report("check: reused; source membership, contents and compiler identity match");
-            Self::publish_source_manifest(prepared, &key, &digest)?;
+            self.publish_source_manifest(prepared, &key, &digest)?;
             return Ok(program);
         }
         if !prepared.parsed {
-            prepared.project.parse_cached()?;
+            prepared.project.parse_cached(Some(&prepared.parse_cache))?;
             prepared.parsed = true;
         }
         let project = &prepared.project;
@@ -369,12 +496,27 @@ impl Cache {
                 )?;
             }
         }
-        let payload = serde_json::to_string(&program).map_err(|e| e.to_string())?;
-        let digest = fingerprint::bytes(payload.as_bytes());
-        let path = self.root.join("checked").join(format!("{key}.json"));
-        publish_cached(&path, &encode_envelope(CHECKED_SCHEMA, payload.as_bytes()))?;
+        let checked_units_dir = self.root.join("checked-units");
+        let unit_digests = program
+            .functions
+            .iter()
+            .map(|function| self.store_shard(&checked_units_dir, CHECKED_UNIT_SCHEMA, function))
+            .collect::<Result<Vec<_>, _>>()?;
+        let index = CheckedIndex {
+            statics: program.statics.clone(),
+            types: program.types.clone(),
+            main: program.main,
+            test_cases: program.test_cases.clone(),
+            units: unit_digests,
+        };
+        let payload = codec::to_vec(&index).map_err(String::from)?;
+        let digest = fingerprint::bytes(&payload);
+        let path = self.root.join("checked").join(format!("{key}.bin"));
+        publish_cached(&path, &encode_envelope(CHECKED_INDEX_SCHEMA, &payload))?;
+        self.pin(&path);
         self.publish_semantic_state(&prepared.request, &semantic_state)?;
-        Self::publish_source_manifest(prepared, &key, &digest)?;
+        self.publish_source_manifest(prepared, &key, &digest)?;
+        self.prune_dirs(&FRONTEND_CACHE_DIRS);
         self.report("check: checked; source/compiler fingerprint changed or checked artifact missing/invalid");
         Ok(program)
     }
@@ -400,7 +542,12 @@ impl Cache {
             .root
             .join("source-manifests")
             .join(format!("{request}.json"));
-        let saved_manifest = Self::load_source_manifest(&manifest_path, &request);
+        let saved_manifest = self.load_source_manifest(&manifest_path, &request);
+        let parse_cache = project::ParseCache {
+            root: self.root.join("parsed"),
+            compiler: self.compiler.clone(),
+            pinned: Some(Arc::clone(&self.pinned)),
+        };
         if let Some(payload) = saved_manifest
             && let Some(mut project) =
                 Project::restore(&payload.project, input, settings.clone(), kind)
@@ -413,6 +560,7 @@ impl Cache {
                 return Ok(PreparedProject {
                     project,
                     manifest_path,
+                    parse_cache,
                     request,
                     cached: Some((payload.checked_key, payload.checked_digest)),
                     allow_checked_lookup: true,
@@ -423,7 +571,11 @@ impl Cache {
         }
         self.report("load: source manifest missing, invalid, or source graph changed");
         crate::metrics::count("source_manifest_misses", 1);
-        let mut project = Project::load_input(input, Some(&self.root.join("cpp-import")))?;
+        let mut project = Project::load_input(
+            input,
+            Some(&self.root.join("cpp-import")),
+            Some(&parse_cache),
+        )?;
         if !matches!(input, crate::project::Input::Source(_)) {
             // Restored target sources carry the same absolute spelling in generated diagnostics.
             for source in &mut project.sources {
@@ -437,6 +589,7 @@ impl Cache {
         Ok(PreparedProject {
             project,
             manifest_path,
+            parse_cache,
             request,
             cached: None,
             allow_checked_lookup: false,
@@ -445,72 +598,139 @@ impl Cache {
         })
     }
 
+    fn store_shard<T: Serialize>(
+        &self,
+        dir: &Path,
+        schema: &str,
+        value: &T,
+    ) -> Result<String, String> {
+        let digest = store_unit_shard(dir, schema, value)?;
+        self.pin(&dir.join(format!("{digest}.bin")));
+        Ok(digest)
+    }
+
+    fn load_shard<T: serde::de::DeserializeOwned>(
+        &self,
+        dir: &Path,
+        schema: &str,
+        expected_digest: &str,
+    ) -> Option<T> {
+        let unit = load_unit_shard(dir, schema, expected_digest)?;
+        self.pin(&dir.join(format!("{expected_digest}.bin")));
+        Some(unit)
+    }
+
     fn load_checked(&self, key: &str, expected: Option<&str>) -> Option<(check::Program, String)> {
-        let path = self.root.join("checked").join(format!("{key}.json"));
-        let bytes = std::fs::read(path).ok()?;
+        let bin_path = self.root.join("checked").join(format!("{key}.bin"));
+        if let Ok(bytes) = std::fs::read(&bin_path)
+            && let Some((schema, digest, payload)) = decode_envelope(&bytes)
+            && schema == CHECKED_INDEX_SCHEMA
+            && fingerprint::bytes(payload) == digest
+            && expected.is_none_or(|expected| expected == digest)
+            && let Ok(index) = codec::from_slice::<CheckedIndex>(payload)
+        {
+            let units_dir = self.root.join("checked-units");
+            let functions = index
+                .units
+                .iter()
+                .map(|unit_digest| {
+                    self.load_shard::<check::Function>(&units_dir, CHECKED_UNIT_SCHEMA, unit_digest)
+                })
+                .collect::<Option<Vec<_>>>()?;
+            self.pin(&bin_path);
+            return Some((
+                check::Program {
+                    statics: index.statics,
+                    types: index.types,
+                    functions,
+                    main: index.main,
+                    test_cases: index.test_cases,
+                    dispatch_bindings: HashMap::new(),
+                },
+                digest.into(),
+            ));
+        }
+        let legacy_path = self.root.join("checked").join(format!("{key}.json"));
+        let bytes = std::fs::read(&legacy_path).ok()?;
         if let Some((schema, digest, payload)) = decode_envelope(&bytes) {
-            if schema != CHECKED_SCHEMA
+            if schema != LEGACY_CHECKED_SCHEMA
                 || fingerprint::bytes(payload) != digest
                 || expected.is_some_and(|expected| expected != digest)
             {
                 return None;
             }
-            return serde_json::from_slice(payload)
-                .ok()
-                .map(|program| (program, digest.into()));
+            return serde_json::from_slice(payload).ok().map(|program| {
+                self.pin(&legacy_path);
+                (program, digest.into())
+            });
         }
         // Older artifacts used a JSON string wrapper. Keep accepting that
         // escaped-payload format so an unchanged checked program remains reusable.
         let saved: Checked = serde_json::from_slice(&bytes).ok()?;
-        if saved.schema != CHECKED_SCHEMA
+        if saved.schema != LEGACY_CHECKED_SCHEMA
             || fingerprint::bytes(saved.program.as_bytes()) != saved.digest
             || expected.is_some_and(|expected| expected != saved.digest)
         {
             return None;
         }
-        serde_json::from_str(&saved.program)
-            .ok()
-            .map(|program| (program, saved.digest))
+        serde_json::from_str(&saved.program).ok().map(|program| {
+            self.pin(&legacy_path);
+            (program, saved.digest)
+        })
     }
 
     fn load_semantic_state(&self, request: &str) -> Option<check::SemanticState> {
         let path = self
             .root
             .join("semantic-state")
-            .join(format!("{request}.json"));
-        let bytes = std::fs::read(path).ok()?;
-        if let Some((schema, digest, payload)) = decode_envelope(&bytes) {
-            if schema != SEMANTIC_STATE_SCHEMA || fingerprint::bytes(payload) != digest {
-                crate::metrics::count("semantic_snapshot_integrity_misses", 1);
-                return None;
-            }
-            return if let Ok(state) = serde_json::from_slice(payload) {
-                crate::metrics::count("semantic_snapshots_loaded", 1);
-                Some(state)
-            } else {
-                crate::metrics::count("semantic_snapshot_decode_misses", 1);
-                None
-            };
-        }
-        let saved: SavedSemanticState = if let Ok(saved) = serde_json::from_slice(&bytes) {
-            saved
-        } else {
-            crate::metrics::count("semantic_snapshot_decode_misses", 1);
+            .join(format!("{request}.bin"));
+        let bytes = std::fs::read(&path).ok()?;
+        let Some((schema, digest, payload)) = decode_envelope(&bytes) else {
+            crate::metrics::count("semantic_snapshot_integrity_misses", 1);
             return None;
         };
-        if saved.schema != SEMANTIC_STATE_SCHEMA
-            || fingerprint::bytes(saved.state.as_bytes()) != saved.digest
-        {
+        if schema != SEMANTIC_MANIFEST_SCHEMA || fingerprint::bytes(payload) != digest {
             crate::metrics::count("semantic_snapshot_integrity_misses", 1);
             return None;
         }
-        if let Ok(state) = serde_json::from_str(&saved.state) {
-            crate::metrics::count("semantic_snapshots_loaded", 1);
-            Some(state)
-        } else {
+        let Ok(manifest) = codec::from_slice::<SemanticManifest>(payload) else {
             crate::metrics::count("semantic_snapshot_decode_misses", 1);
-            None
+            return None;
+        };
+        if manifest.units.len() != manifest.shards.len() {
+            crate::metrics::count("semantic_snapshot_integrity_misses", 1);
+            return None;
         }
+        let units_dir = self.root.join("semantic-units");
+        let Some(functions) = manifest
+            .shards
+            .iter()
+            .map(|shard| {
+                self.load_shard::<check::Function>(&units_dir, SEMANTIC_UNIT_SCHEMA, shard)
+            })
+            .collect::<Option<Vec<_>>>()
+        else {
+            crate::metrics::count("semantic_snapshot_integrity_misses", 1);
+            return None;
+        };
+        self.pin(&path);
+        crate::metrics::count("semantic_snapshots_loaded", 1);
+        Some(check::SemanticState {
+            contract: manifest.contract,
+            generic_validation_fingerprint: manifest.generic_validation_fingerprint,
+            generic_validation_digest: manifest.generic_validation_digest,
+            generic_bindings: manifest.generic_bindings,
+            raw_program: check::Program {
+                statics: manifest.statics,
+                types: manifest.types,
+                functions,
+                main: manifest.main,
+                test_cases: manifest.test_cases,
+                dispatch_bindings: HashMap::new(),
+            },
+            edge_digest: manifest.edge_digest,
+            units: manifest.units,
+        })
     }
 
     fn publish_semantic_state(
@@ -518,17 +738,37 @@ impl Cache {
         request: &str,
         state: &check::SemanticState,
     ) -> Result<(), String> {
-        let payload = serde_json::to_string(state).map_err(|e| e.to_string())?;
-        publish_cached(
-            &self
-                .root
-                .join("semantic-state")
-                .join(format!("{request}.json")),
-            &encode_envelope(SEMANTIC_STATE_SCHEMA, payload.as_bytes()),
-        )
+        let units_dir = self.root.join("semantic-units");
+        let shards = state
+            .raw_program
+            .functions
+            .iter()
+            .map(|function| self.store_shard(&units_dir, SEMANTIC_UNIT_SCHEMA, function))
+            .collect::<Result<Vec<_>, _>>()?;
+        let manifest = SemanticManifest {
+            contract: state.contract.clone(),
+            generic_validation_fingerprint: state.generic_validation_fingerprint.clone(),
+            generic_validation_digest: state.generic_validation_digest.clone(),
+            generic_bindings: state.generic_bindings.clone(),
+            statics: state.raw_program.statics.clone(),
+            types: state.raw_program.types.clone(),
+            main: state.raw_program.main,
+            test_cases: state.raw_program.test_cases.clone(),
+            edge_digest: state.edge_digest.clone(),
+            units: state.units.clone(),
+            shards,
+        };
+        let payload = codec::to_vec(&manifest).map_err(String::from)?;
+        let path = self
+            .root
+            .join("semantic-state")
+            .join(format!("{request}.bin"));
+        publish_cached(&path, &encode_envelope(SEMANTIC_MANIFEST_SCHEMA, &payload))?;
+        self.pin(&path);
+        Ok(())
     }
 
-    fn load_source_manifest(path: &Path, request: &str) -> Option<SourceManifestPayload> {
+    fn load_source_manifest(&self, path: &Path, request: &str) -> Option<SourceManifestPayload> {
         let Ok(bytes) = std::fs::read(path) else {
             return None;
         };
@@ -543,10 +783,16 @@ impl Cache {
         let Ok(payload) = serde_json::from_str::<SourceManifestPayload>(&saved.payload) else {
             return None;
         };
-        (payload.request == request).then_some(payload)
+        if payload.request == request {
+            self.pin(path);
+            Some(payload)
+        } else {
+            None
+        }
     }
 
     fn publish_source_manifest(
+        &self,
         prepared: &PreparedProject,
         checked_key: &str,
         checked_digest: &str,
@@ -566,7 +812,9 @@ impl Cache {
         publish_cached(
             &prepared.manifest_path,
             &serde_json::to_vec(&saved).map_err(|e| e.to_string())?,
-        )
+        )?;
+        self.pin(&prepared.manifest_path);
+        Ok(())
     }
 
     fn observe(&self, item: &str, inputs: &[(&str, String)]) -> Result<(), String> {
@@ -626,6 +874,7 @@ impl Cache {
         cpp_linker: bool,
         regenerate: &dyn Fn(&str) -> Result<String, String>,
     ) -> Result<(), String> {
+        let build_start = SystemTime::now();
         native::build(
             &native::Build {
                 root: &self.root,
@@ -639,12 +888,105 @@ impl Cache {
             |message| self.report(message),
             |item, inputs| self.observe(item, inputs),
             regenerate,
-        )
+        )?;
+        for unit in units {
+            let generated = self
+                .root
+                .join("generated")
+                .join(format!("{}.c", unit.digest()));
+            if generated.is_file() {
+                self.pin(&generated);
+            }
+        }
+        for directory in ["objects", "links", "object-closures", "link-closures"] {
+            let mut touched = Vec::new();
+            collect_prunable_files(&self.root.join(directory), &mut touched);
+            for entry in touched {
+                if entry.modified >= build_start {
+                    self.pin(&entry.path);
+                }
+            }
+        }
+        self.prune();
+        Ok(())
+    }
+}
+
+struct PrunableEntry {
+    path: PathBuf,
+    len: u64,
+    modified: SystemTime,
+}
+
+fn collect_prunable_files(dir: &Path, out: &mut Vec<PrunableEntry>) {
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(current) = pending.pop() {
+        let Ok(read_dir) = std::fs::read_dir(&current) else {
+            continue;
+        };
+        for entry in read_dir.flatten() {
+            let path = entry.path();
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with(".zeo-publish-"))
+            {
+                continue;
+            }
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            if metadata.is_dir() {
+                pending.push(path);
+            } else if metadata.is_file() {
+                out.push(PrunableEntry {
+                    path,
+                    len: metadata.len(),
+                    modified: metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                });
+            }
+        }
     }
 }
 
 use zeo_build::artifact::{Publication, publish_with_permissions};
 pub(crate) use zeo_build::artifact::{decode_envelope, encode_envelope, publish};
+
+fn store_unit_shard<T: Serialize>(dir: &Path, schema: &str, value: &T) -> Result<String, String> {
+    let payload = codec::to_vec(value).map_err(String::from)?;
+    let digest = fingerprint::bytes(&payload);
+    let path = dir.join(format!("{digest}.bin"));
+    if !path.is_file() {
+        publish_cached(&path, &encode_envelope(schema, &payload))?;
+    }
+    Ok(digest)
+}
+
+fn load_unit_shard<T: serde::de::DeserializeOwned>(
+    dir: &Path,
+    schema: &str,
+    expected_digest: &str,
+) -> Option<T> {
+    let path = dir.join(format!("{expected_digest}.bin"));
+    let bytes = std::fs::read(&path).ok()?;
+    let Some((found_schema, digest, payload)) = decode_envelope(&bytes) else {
+        let _ = std::fs::remove_file(&path);
+        return None;
+    };
+    if found_schema != schema
+        || digest != expected_digest
+        || fingerprint::bytes(payload) != expected_digest
+    {
+        let _ = std::fs::remove_file(&path);
+        return None;
+    }
+    if let Ok(unit) = codec::from_slice(payload) {
+        Some(unit)
+    } else {
+        let _ = std::fs::remove_file(&path);
+        None
+    }
+}
 
 pub(crate) fn publish_cached(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let _phase = crate::metrics::phase("cache_publish");

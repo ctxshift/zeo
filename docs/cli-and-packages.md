@@ -142,10 +142,13 @@ The explicit single-file mode loads just that root file, for standalone examples
 
 ## Persistent builds
 
-Builds store separate checked-program, generated-C, object, and link artifacts
-in `.zeo-cache` beside the requested executable. Use `--cache-dir DIR` to
-choose another cache and `--explain` to report checking, C-content reuse, object
-compilation/reuse, and linking/reuse with their input reasons:
+Builds store separate per-file parsed ASTs (`parsed/`), sharded binary
+semantic and checked-unit caches (`semantic-state/`, `semantic-units/`,
+`checked/`, `checked-units/`), symbol-keyed C-generation metadata (`codegen/`),
+generated C, object, and link artifacts in `.zeo-cache` beside the requested
+executable. Use `--cache-dir DIR` to choose another cache and `--explain` to
+report checking, C-content reuse, object compilation/reuse, and linking/reuse
+with their input reasons:
 
 ```text
 zeo build app -o build/app.exe --cache-dir build/cache --explain
@@ -178,8 +181,10 @@ also validates and reuses linked executables/libraries when linker closure captu
 succeeds, whereas GCC/Clang/`clang-cl` reuse compiled C objects and conservatively
 relink final images. See [toolchain validation measurements](../benchmarks/toolchain-validation.md)
 and [ADR-0038](adr/0038-parallel-depfile-native-object-caching.md) for measured latency
-and corpus details. Persistent caches currently
-have no automatic eviction policy.
+and corpus details. After publishing new frontend or native artifacts, cached
+entries outside active session locks and `observed/` state are automatically
+pruned oldest-first once total managed cache size exceeds `512 MiB` or `16,384`
+entries (configurable via `ZEO_CACHE_MAX_BYTES` and `ZEO_CACHE_MAX_ENTRIES`).
 
 Programs with generic specializations use one native object per function.
 Equivalent type/value applications share a canonical specialization across

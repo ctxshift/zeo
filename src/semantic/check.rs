@@ -45,7 +45,9 @@ use crate::syntax::{self, Diagnostic, ExpressionKind as E, Result, Statement as 
 
 pub(crate) use declarations::ResolvedSignature;
 use declarations::{Signature, check_expanded_collect};
-pub(crate) use incremental::SemanticState;
+pub(crate) use incremental::{
+    ContractFingerprint, SemanticState, UnitState, edge_list_digest, shape_children,
+};
 pub use ir::*;
 pub(crate) use places::integer;
 

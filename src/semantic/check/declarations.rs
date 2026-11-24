@@ -31,7 +31,8 @@ pub(super) fn check_expanded_collect(
     mut resolved: Option<&mut Vec<ResolvedSignature>>,
     previous: Option<SemanticState>,
     validate_artifact: bool,
-) -> std::result::Result<(Program, String), crate::diagnostics::Failure> {
+) -> std::result::Result<(Program, incremental::ContractFingerprint), crate::diagnostics::Failure> {
+    let mut nominal_keys = HashMap::new();
     for (file, source) in project.sources.iter().enumerate() {
         for name in source
             .unit
@@ -50,17 +51,23 @@ pub(super) fn check_expanded_collect(
             if !record.generics.is_empty() || !record.lifetimes.is_empty() {
                 continue;
             }
-            types
+            let ty = types
                 .named(project, file, &record.name)
                 .map_err(|e| source.diagnostic(e))?;
+            if let Type::Aggregate(key) = ty {
+                nominal_keys.insert(key, (file, record.visibility));
+            }
         }
         for enumeration in &source.unit.enumerations {
             if !enumeration.generics.is_empty() || !enumeration.lifetimes.is_empty() {
                 continue;
             }
-            types
+            let ty = types
                 .named(project, file, &enumeration.name)
                 .map_err(|e| source.diagnostic(e))?;
+            if let Type::Aggregate(key) = ty {
+                nominal_keys.insert(key, (file, enumeration.visibility));
+            }
         }
     }
     let declarations: Vec<_> = project
@@ -256,18 +263,27 @@ pub(super) fn check_expanded_collect(
     )?;
     let contract = {
         let _phase = crate::metrics::phase("semantic_contract");
-        incremental::contract_fingerprint(project, &types, &statics, &declarations, &signatures)
+        incremental::contract_fingerprint(
+            project,
+            &types,
+            &nominal_keys,
+            &statics,
+            &declarations,
+            &signatures,
+            main,
+            &test_cases,
+        )
     };
     let mut plan = {
         let _phase = crate::metrics::phase("semantic_plan");
-        incremental::Plan::new(previous, project, &contract, &declarations)
+        incremental::Plan::new(previous, project, &contract, &declarations, &statics)
     };
     plan.merge_types(&mut types);
     let mut checked = Vec::new();
     let mut dispatch_bindings = HashMap::new();
     for (function_id, &(file, function)) in declarations.iter().enumerate() {
         let source = &project.sources[file];
-        if let Some(reused) = plan.take_reused(function_id) {
+        if let Some(reused) = plan.take_reused(function_id, file, function.name.offset) {
             checked.push(reused);
             crate::metrics::count("semantic_units_reused", 1);
             continue;

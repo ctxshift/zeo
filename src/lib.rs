@@ -24,9 +24,11 @@ pub use tools::{analysis, lsp};
 pub(crate) use tools::{
     cli, format_layout, formatter, init, run_command, source_tools, test_runner,
 };
+#[doc(hidden)]
+pub use workspace::cache::inspect as cache_inspect;
 pub(crate) use workspace::{
-    build_steps, cache, config, fingerprint, identity, metrics, package_fetch, packages, project,
-    toolchain, toolchain_env,
+    build_steps, cache, codec, config, fingerprint, identity, metrics, package_fetch, packages,
+    project, toolchain, toolchain_env,
 };
 
 use std::path::PathBuf;

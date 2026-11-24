@@ -329,74 +329,75 @@ pub fn emit(
             );
         }
     }
-    let declarations: Vec<_> = program
+    let type_digests = compute_c_type_digests(&program.types);
+    let fn_by_symbol: std::collections::HashMap<&str, usize> = program
         .functions
         .iter()
-        .map(|function| {
-            (
-                function.portable,
-                function.inline,
-                function.transfer,
-                function.task,
-                function.boundary,
-                &function.symbol,
-                function.file,
-                function.private,
-                function.specialization,
-                function.generated,
-                &function.parameters,
-                function.result,
-            )
-        })
+        .enumerate()
+        .map(|(id, function)| (function.symbol.as_str(), id))
         .collect();
-    let statics: Vec<_> = program
+    let static_by_symbol: std::collections::HashMap<&str, usize> = program
         .statics
         .iter()
-        .map(|value| {
-            (
-                &value.name,
-                &value.symbol,
-                value.file,
-                value.mutable,
-                value.visibility,
-                value.ty,
-                value.initializer,
-            )
-        })
+        .enumerate()
+        .map(|(id, value)| (value.symbol.as_str(), id))
         .collect();
-    let global_input = crate::fingerprint::bytes(
-        &serde_json::to_vec(&(
-            "zeo-c-input-v6",
-            crate::fingerprint::bytes(super::bundled::UTF8.source.as_bytes()),
-            crate::fingerprint::bytes(super::bundled::DECIMAL.source.as_bytes()),
-            crate::fingerprint::bytes(super::bundled::CAPACITY.source.as_bytes()),
-            &program.types,
-            &declarations,
-            &statics,
-            program.main,
-            &program.test_cases,
-            &project.settings,
-            project.kind,
-            &project.entry,
-            (
-                runtime_checks,
-                float_mode,
-                strict_float_boundaries,
-                &callback_targets,
-            ),
-            separate,
-            &cross_unit,
-            cache.map(crate::cache::Cache::compiler_id),
-        ))
-        .expect("checked codegen inputs serialize"),
-    );
+    let main_symbol = program.main.map(|id| program.functions[id].symbol.as_str());
+    let test_case_symbols: Vec<_> = program
+        .test_cases
+        .iter()
+        .map(|&id| program.functions[id].symbol.as_str())
+        .collect();
+    let base_input = crate::codec::digest(&(
+        "zeo-c-input-v7",
+        crate::fingerprint::bytes(super::bundled::UTF8.source.as_bytes()),
+        crate::fingerprint::bytes(super::bundled::DECIMAL.source.as_bytes()),
+        crate::fingerprint::bytes(super::bundled::CAPACITY.source.as_bytes()),
+        &project.settings,
+        project.kind,
+        &project.entry,
+        (runtime_checks, float_mode, strict_float_boundaries),
+        separate,
+        cache.map(crate::cache::Cache::compiler_id),
+        main_symbol,
+        &test_case_symbols,
+    ))
+    .expect("checked base codegen inputs serialize");
     let body_inputs: Vec<_> = program
         .functions
         .iter()
-        .map(|function| {
-            crate::fingerprint::bytes(
-                &serde_json::to_vec(&function.body).expect("checked body serializes"),
+        .map(|function| hash_checked_body(program, &type_digests, &function.body))
+        .collect();
+    let fn_sig_digests: Vec<_> = program
+        .functions
+        .iter()
+        .enumerate()
+        .map(|(id, function)| {
+            hash_fn_signature(
+                &type_digests,
+                function,
+                separate || cross_unit.contains(&id),
+                callback_targets.contains(&id),
+                program.statics.iter().any(|value| value.initializer == id),
             )
+        })
+        .collect();
+    let static_digests: Vec<_> = program
+        .statics
+        .iter()
+        .map(|value| {
+            let mut hasher = crate::codec::Hasher::new();
+            let _ = hasher.feed(&(
+                &value.name,
+                &value.symbol,
+                value.mutable,
+                value.visibility,
+                value.ty,
+                program.functions[value.initializer].symbol.as_str(),
+                &body_inputs[value.initializer],
+            ));
+            hash_type_digest(&mut hasher, &type_digests, value.ty);
+            hasher.finish()
         })
         .collect();
     let function_lines: Vec<usize> = program
@@ -415,10 +416,7 @@ pub fn emit(
         .sources
         .iter()
         .map(|source| {
-            crate::fingerprint::bytes(
-                &serde_json::to_vec(&(&source.path, &source.text))
-                    .expect("source location serializes"),
-            )
+            crate::codec::digest(&(&source.path, &source.text)).expect("source location serializes")
         })
         .collect();
     let mut utf8 = None;
@@ -427,34 +425,70 @@ pub fn emit(
     let mut units = groups.into_iter().zip(group_inlined).map(|((file, members, standalone, specialization), unit_inlined)| {
         let _unit_phase = crate::metrics::phase("emit_unit");
         let identity = if standalone { format!("{}#{}", project.sources[file].logical, program.functions[members[0]].symbol) } else { project.sources[file].logical.clone() };
-        let unit_input = |frame_ids: &[usize], inlined_ids: &[usize]| {
-            (frame_ids.iter().all(|id| *id < body_inputs.len())
-                && inlined_ids.iter().all(|id| *id < body_inputs.len()))
-            .then(|| {
-                crate::fingerprint::bytes(
-                    &serde_json::to_vec(&(
-                        &global_input,
-                        &source_inputs[file],
-                        members.iter().map(|id| &body_inputs[*id]).collect::<Vec<_>>(),
-                        frame_ids.iter().map(|id| &body_inputs[*id]).collect::<Vec<_>>(),
-                        inlined_ids
-                            .iter()
-                            .map(|id| {
-                                (
-                                    &body_inputs[*id],
-                                    &project.sources[program.functions[*id].file].path,
-                                    function_lines[*id],
-                                )
-                            })
-                            .collect::<Vec<_>>(),
-                    ))
-                    .expect("codegen unit input serializes"),
-                )
-            })
+        let unit_inlined_syms: Vec<String> = unit_inlined
+            .iter()
+            .map(|&id| program.functions[id].symbol.clone())
+            .collect();
+        let owned_static_ids: Vec<usize> = program
+            .statics
+            .iter()
+            .enumerate()
+            .filter(|(_, value)| members.contains(&value.initializer))
+            .map(|(id, _)| id)
+            .collect();
+        let unit_input = |frame_syms: &[String], inlined_syms: &[String], ref_fn_syms: &[String], ref_static_syms: &[String]| {
+            let mut hasher = crate::codec::Hasher::new();
+            let _ = hasher.feed(&(&base_input, &source_inputs[file]));
+            let _ = hasher.feed(&members.len());
+            for &id in &members {
+                let _ = hasher.feed(&(
+                    &fn_sig_digests[id],
+                    &body_inputs[id],
+                    function_lines[id],
+                    program.main == Some(id),
+                ));
+            }
+            let _ = hasher.feed(&owned_static_ids.len());
+            for &s_id in &owned_static_ids {
+                let _ = hasher.feed(&static_digests[s_id]);
+            }
+            let _ = hasher.feed(&frame_syms.len());
+            for sym in frame_syms {
+                let &id = fn_by_symbol.get(sym.as_str())?;
+                let _ = hasher.feed(&(&fn_sig_digests[id], &body_inputs[id]));
+            }
+            let _ = hasher.feed(&inlined_syms.len());
+            for sym in inlined_syms {
+                let &id = fn_by_symbol.get(sym.as_str())?;
+                let _ = hasher.feed(&(
+                    &fn_sig_digests[id],
+                    &body_inputs[id],
+                    &project.sources[program.functions[id].file].path,
+                    function_lines[id],
+                ));
+            }
+            let _ = hasher.feed(&ref_fn_syms.len());
+            for sym in ref_fn_syms {
+                let &id = fn_by_symbol.get(sym.as_str())?;
+                let _ = hasher.feed(&fn_sig_digests[id]);
+            }
+            let _ = hasher.feed(&ref_static_syms.len());
+            for sym in ref_static_syms {
+                let &s_id = static_by_symbol.get(sym.as_str())?;
+                let _ = hasher.feed(&static_digests[s_id]);
+            }
+            Some(hasher.finish())
         };
         if let Some(saved) = cache.and_then(|cache| cache.cached_codegen(&identity))
-            && saved.inlined == unit_inlined
-            && unit_input(&saved.frames, &saved.inlined).as_deref() == Some(saved.input.as_str())
+            && saved.inlined == unit_inlined_syms
+            && unit_input(
+                &saved.frames,
+                &saved.inlined,
+                &saved.referenced_fns,
+                &saved.referenced_statics,
+            )
+            .as_deref()
+                == Some(saved.input.as_str())
         {
             crate::metrics::count("c_units_reused", 1);
             return Ok(Unit { threads: saved.threads, identity, specialization, code: String::new(), cached_digest: Some(saved.digest), floating: saved.floating, net: saved.net, dl: saved.dl });
@@ -496,8 +530,27 @@ pub fn emit(
             || features.callback_call
             || features.threads
             || features.sync;
-        let frame_ids: Vec<_> = features.frames.iter().copied().collect();
-        let input = unit_input(&frame_ids, &unit_inlined).expect("checked frame and inlined ids");
+        let frame_syms: Vec<String> = features
+            .frames
+            .iter()
+            .map(|&id| program.functions[id].symbol.clone())
+            .collect();
+        let referenced_fn_syms: Vec<String> = needed
+            .iter()
+            .map(|&id| program.functions[id].symbol.clone())
+            .collect();
+        let referenced_static_syms: Vec<String> = features
+            .statics
+            .iter()
+            .map(|&id| program.statics[id].symbol.clone())
+            .collect();
+        let input = unit_input(
+            &frame_syms,
+            &unit_inlined_syms,
+            &referenced_fn_syms,
+            &referenced_static_syms,
+        )
+        .expect("checked frame, inlined, and referenced symbols");
         crate::metrics::count("c_units_emitted", 1);
         let mut emitter = Emitter { output: String::from("#if !defined(_WIN32) && !defined(__wasm__)\n#ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200809L\n#endif\n#ifndef _DEFAULT_SOURCE\n#define _DEFAULT_SOURCE\n#endif\n#endif\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <limits.h>\n#if defined(__wasm__) && !defined(__wasi__)\n#define memmove __builtin_memmove\n#define memcpy __builtin_memcpy\n#define memset __builtin_memset\n#define memcmp __builtin_memcmp\n#define strlen __builtin_strlen\n#else\n#include <string.h>\n#endif\n_Static_assert(INT_MAX >= INT32_MAX, \"host requires at least 32-bit int\");\n"), next: 0, program, mapping: String::new(), runtime_checks, float_mode, strict_float_boundaries, inlined_callees: std::collections::BTreeSet::new(), task_state: None, threaded_dispatch: Vec::new(), inner_loop_depth: 0 };
         emitter.output.push_str(&crate::arithmetic::integer::helpers(runtime_checks));
@@ -648,8 +701,10 @@ pub fn emit(
                 &crate::cache::CachedCodegen {
                     input,
                     digest: crate::fingerprint::bytes(emitter.output.as_bytes()),
-                    frames: frame_ids,
-                    inlined: unit_inlined,
+                    frames: frame_syms,
+                    inlined: unit_inlined_syms,
+                    referenced_fns: referenced_fn_syms,
+                    referenced_statics: referenced_static_syms,
                     threads: unit_threads,
                     floating: features.floating,
                     net: features.net,
@@ -662,17 +717,22 @@ pub fn emit(
     if !program.test_cases.is_empty() {
         units.push(emit_test_harness_unit(
             program,
-            &global_input,
+            &base_input,
+            &fn_sig_digests,
             strict_float_boundaries,
             cache,
         )?);
+    }
+    if let Some(cache) = cache {
+        cache.prune_codegen();
     }
     Ok(units)
 }
 
 fn emit_test_harness_unit(
     program: &Program,
-    global_input: &str,
+    base_input: &str,
+    fn_sig_digests: &[String],
     strict_float_boundaries: bool,
     cache: Option<&crate::cache::Cache>,
 ) -> Result<Unit, String> {
@@ -683,12 +743,16 @@ fn emit_test_harness_unit(
     let case_refs: Vec<_> = program
         .test_cases
         .iter()
-        .map(|&id| (&program.functions[id].symbol, program.functions[id].result))
+        .map(|&id| {
+            (
+                program.functions[id].symbol.as_str(),
+                program.functions[id].result,
+                fn_sig_digests[id].as_str(),
+            )
+        })
         .collect();
-    let input = crate::fingerprint::bytes(
-        &serde_json::to_vec(&(global_input, &case_refs, strict_float_boundaries))
-            .expect("test harness codegen input serializes"),
-    );
+    let input = crate::codec::digest(&(base_input, &case_refs, strict_float_boundaries))
+        .expect("test harness codegen input serializes");
     if let Some(saved) = cache.and_then(|cache| cache.cached_codegen(&identity))
         && saved.input == input
     {
@@ -760,6 +824,8 @@ fn emit_test_harness_unit(
                 digest: crate::fingerprint::bytes(code.as_bytes()),
                 frames: Vec::new(),
                 inlined: Vec::new(),
+                referenced_fns: Vec::new(),
+                referenced_statics: Vec::new(),
                 threads: false,
                 floating: false,
                 net: false,
@@ -1365,5 +1431,645 @@ fn collect_direct_inline_expression(
         | E::Void
         | E::Local(_)
         | E::Variant(_, None) => {}
+    }
+}
+
+fn compute_c_type_digests(
+    types: &crate::aggregate::Types,
+) -> std::collections::HashMap<crate::aggregate::Key, String> {
+    let by_key: std::collections::HashMap<crate::aggregate::Key, &crate::aggregate::Definition> =
+        types.definitions.iter().map(|def| (def.key, def)).collect();
+    let mut memo = std::collections::HashMap::with_capacity(types.definitions.len());
+    let mut visiting = std::collections::HashSet::new();
+    for def in &types.definitions {
+        let _ = compute_one_c_type_digest(def.key, &by_key, &mut memo, &mut visiting);
+    }
+    memo
+}
+
+fn compute_one_c_type_digest(
+    key: crate::aggregate::Key,
+    by_key: &std::collections::HashMap<crate::aggregate::Key, &crate::aggregate::Definition>,
+    memo: &mut std::collections::HashMap<crate::aggregate::Key, String>,
+    visiting: &mut std::collections::HashSet<crate::aggregate::Key>,
+) -> String {
+    if let Some(existing) = memo.get(&key) {
+        return existing.clone();
+    }
+    if !visiting.insert(key) {
+        return crate::codec::digest(&("cycle", key)).expect("cycle key serializes");
+    }
+    let result = if let Some(def) = by_key.get(&key) {
+        let mut hasher = crate::codec::Hasher::new();
+        let _ = hasher.feed(&(def.key, def.representation, &def.name));
+        match &def.shape {
+            &crate::aggregate::Shape::Record {
+                local,
+                ref fields,
+                tuple,
+                resource,
+                ..
+            } => {
+                let _ = hasher.feed(&("record", local, fields, tuple, resource));
+            }
+            other => {
+                let _ = hasher.feed(other);
+            }
+        }
+        let mut children = Vec::new();
+        crate::check::shape_children(&def.shape, &mut children);
+        for ty in children {
+            if let Type::Aggregate(child) = ty {
+                let child_digest = compute_one_c_type_digest(child, by_key, memo, visiting);
+                let _ = hasher.feed(&child_digest);
+            }
+        }
+        hasher.finish()
+    } else {
+        crate::codec::digest(&("missing", key)).expect("missing key serializes")
+    };
+    visiting.remove(&key);
+    memo.insert(key, result.clone());
+    result
+}
+
+fn hash_type_digest(
+    hasher: &mut crate::codec::Hasher,
+    type_digests: &std::collections::HashMap<crate::aggregate::Key, String>,
+    ty: Type,
+) {
+    if let Type::Aggregate(key) = ty
+        && let Some(digest) = type_digests.get(&key)
+    {
+        let _ = hasher.feed(digest);
+    }
+}
+
+fn hash_fn_signature(
+    type_digests: &std::collections::HashMap<crate::aggregate::Key, String>,
+    function: &crate::check::Function,
+    external_linkage: bool,
+    callback_target: bool,
+    is_static_initializer: bool,
+) -> String {
+    let mut hasher = crate::codec::Hasher::new();
+    let _ = hasher.feed(&(
+        function.portable,
+        function.inline,
+        function.transfer,
+        function.task,
+        function.boundary,
+        &function.symbol,
+        function.private,
+        function.public,
+        function.specialization,
+        function.generated,
+        &function.parameters,
+        function.result,
+        external_linkage,
+        callback_target,
+        is_static_initializer,
+    ));
+    if let Some(task) = function.task {
+        hash_type_digest(&mut hasher, type_digests, task);
+    }
+    for (_, ty) in &function.parameters {
+        hash_type_digest(&mut hasher, type_digests, *ty);
+    }
+    hash_type_digest(&mut hasher, type_digests, function.result);
+    hasher.finish()
+}
+
+fn hash_checked_body(
+    program: &Program,
+    type_digests: &std::collections::HashMap<crate::aggregate::Key, String>,
+    body: &[S],
+) -> String {
+    let mut hasher = crate::codec::Hasher::new();
+    hash_statements(&mut hasher, program, type_digests, body);
+    hasher.finish()
+}
+
+fn hash_statements(
+    hasher: &mut crate::codec::Hasher,
+    program: &Program,
+    type_digests: &std::collections::HashMap<crate::aggregate::Key, String>,
+    statements: &[S],
+) {
+    let _ = hasher.feed(&statements.len());
+    for statement in statements {
+        match statement {
+            S::Local(id, value) => {
+                hasher.update(&[0]);
+                let _ = hasher.feed(id);
+                hash_expression(hasher, program, type_digests, value);
+            }
+            S::Uninitialized(id, ty) => {
+                hasher.update(&[1]);
+                let _ = hasher.feed(&(id, ty));
+                hash_type_digest(hasher, type_digests, *ty);
+            }
+            S::Return {
+                value,
+                cleanup,
+                tail,
+            } => {
+                hasher.update(&[2]);
+                let _ = hasher.feed(&(tail, value.is_some()));
+                if let Some(value) = value {
+                    hash_expression(hasher, program, type_digests, value);
+                }
+                hash_statements(hasher, program, type_digests, &cleanup.normal);
+                hash_statements(hasher, program, type_digests, &cleanup.error);
+            }
+            S::If(cond, yes, no) => {
+                hasher.update(&[3]);
+                hash_expression(hasher, program, type_digests, cond);
+                hash_statements(hasher, program, type_digests, yes);
+                hash_statements(hasher, program, type_digests, no);
+            }
+            S::While {
+                id,
+                targeted,
+                condition,
+                body,
+            } => {
+                hasher.update(&[4]);
+                let _ = hasher.feed(&(id, targeted));
+                hash_expression(hasher, program, type_digests, condition);
+                hash_statements(hasher, program, type_digests, body);
+            }
+            S::For {
+                id,
+                targeted,
+                var,
+                start,
+                end,
+                inclusive,
+                body,
+            } => {
+                hasher.update(&[5]);
+                let _ = hasher.feed(&(id, targeted, var, inclusive));
+                hash_expression(hasher, program, type_digests, start);
+                hash_expression(hasher, program, type_digests, end);
+                hash_statements(hasher, program, type_digests, body);
+            }
+            S::Break(label) => {
+                hasher.update(&[6]);
+                let _ = hasher.feed(label);
+            }
+            S::Continue(label) => {
+                hasher.update(&[7]);
+                let _ = hasher.feed(label);
+            }
+            S::Block(body) => {
+                hasher.update(&[8]);
+                hash_statements(hasher, program, type_digests, body);
+            }
+            S::Expression(value) => {
+                hasher.update(&[9]);
+                hash_expression(hasher, program, type_digests, value);
+            }
+            S::Match {
+                dispatch,
+                value,
+                arms,
+            } => {
+                hasher.update(&[10]);
+                let _ = hasher.feed(dispatch);
+                hash_expression(hasher, program, type_digests, value);
+                let _ = hasher.feed(&arms.len());
+                for arm in arms {
+                    hash_arm(hasher, program, type_digests, arm);
+                }
+            }
+        }
+    }
+}
+
+fn hash_arm(
+    hasher: &mut crate::codec::Hasher,
+    program: &Program,
+    type_digests: &std::collections::HashMap<crate::aggregate::Key, String>,
+    arm: &crate::check::Arm,
+) {
+    let _ = hasher.feed(&(
+        arm.tag,
+        &arm.literal,
+        &arm.bindings,
+        arm.guard.is_some(),
+        arm.tail.is_some(),
+    ));
+    for (_, _, ty) in &arm.bindings {
+        hash_type_digest(hasher, type_digests, *ty);
+    }
+    if let Some(guard) = &arm.guard {
+        hash_expression(hasher, program, type_digests, guard);
+    }
+    hash_statements(hasher, program, type_digests, &arm.body);
+    if let Some(tail) = &arm.tail {
+        hash_expression(hasher, program, type_digests, tail);
+    }
+    hash_statements(hasher, program, type_digests, &arm.cleanup);
+}
+
+fn fn_symbol(program: &Program, id: usize) -> &str {
+    program
+        .functions
+        .get(id)
+        .map_or("", |function| function.symbol.as_str())
+}
+
+fn hash_expression(
+    hasher: &mut crate::codec::Hasher,
+    program: &Program,
+    type_digests: &std::collections::HashMap<crate::aggregate::Key, String>,
+    expr: &Expression,
+) {
+    let _ = hasher.feed(&expr.ty);
+    hash_type_digest(hasher, type_digests, expr.ty);
+    match &expr.kind {
+        E::Static(id) => {
+            hasher.update(&[0]);
+            let sym = program
+                .statics
+                .get(*id)
+                .map_or("", |value| value.symbol.as_str());
+            let _ = hasher.feed(sym);
+        }
+        E::Cpu(op, values, _offset) => {
+            hasher.update(&[1]);
+            let _ = hasher.feed(&(op, values.len()));
+            for value in values {
+                hash_expression(hasher, program, type_digests, value);
+            }
+        }
+        E::Interior(op, values) => {
+            hasher.update(&[2]);
+            let _ = hasher.feed(&(op, values.len()));
+            for value in values {
+                hash_expression(hasher, program, type_digests, value);
+            }
+        }
+        E::Sync(op, values) => {
+            hasher.update(&[3]);
+            match op {
+                crate::sync::Operation::SpawnClosure {
+                    function, scoped, ..
+                } => {
+                    let _ = hasher.feed(&("spawn-closure", fn_symbol(program, *function), *scoped));
+                }
+                other => {
+                    let _ = hasher.feed(other);
+                }
+            }
+            let _ = hasher.feed(&values.len());
+            for value in values {
+                hash_expression(hasher, program, type_digests, value);
+            }
+        }
+        E::Net(op, values) => {
+            hasher.update(&[4]);
+            let _ = hasher.feed(&(op, values.len()));
+            for value in values {
+                hash_expression(hasher, program, type_digests, value);
+            }
+        }
+        E::Permission {
+            shared,
+            ty,
+            offset: _,
+            value,
+        } => {
+            hasher.update(&[5]);
+            let _ = hasher.feed(&(*shared, *ty));
+            hash_type_digest(hasher, type_digests, *ty);
+            hash_expression(hasher, program, type_digests, value);
+        }
+        E::TaskCreate(id, args) => {
+            hasher.update(&[6]);
+            let is_abstract = program
+                .types
+                .task(expr.ty)
+                .is_some_and(|(_, task)| task.function.starts_with("$abstract_task_"));
+            let _ = hasher.feed(if is_abstract {
+                "$abstract"
+            } else {
+                fn_symbol(program, *id)
+            });
+            let _ = hasher.feed(&args.len());
+            for arg in args {
+                hash_expression(hasher, program, type_digests, arg);
+            }
+        }
+        E::Task(op, values) => {
+            hasher.update(&[7]);
+            let _ = hasher.feed(&(op, values.len()));
+            for value in values {
+                hash_expression(hasher, program, type_digests, value);
+            }
+        }
+        E::Cancellation(op, values) => {
+            hasher.update(&[8]);
+            let _ = hasher.feed(&(op, values.len()));
+            for value in values {
+                hash_expression(hasher, program, type_digests, value);
+            }
+        }
+        E::Await(value) => {
+            hasher.update(&[9]);
+            hash_expression(hasher, program, type_digests, value);
+        }
+        E::ScopedTasks(values) => {
+            hasher.update(&[10]);
+            let _ = hasher.feed(&values.len());
+            for value in values {
+                hash_expression(hasher, program, type_digests, value);
+            }
+        }
+        E::Yield => hasher.update(&[11]),
+        E::Closure(values) => {
+            hasher.update(&[12]);
+            let _ = hasher.feed(&values.len());
+            for value in values {
+                hash_expression(hasher, program, type_digests, value);
+            }
+        }
+        E::ClosureCall {
+            function,
+            environment,
+            arguments,
+        } => {
+            hasher.update(&[13]);
+            let _ = hasher.feed(&(fn_symbol(program, *function), arguments.len()));
+            hash_expression(hasher, program, type_digests, environment);
+            for arg in arguments {
+                hash_expression(hasher, program, type_digests, arg);
+            }
+        }
+        E::View { data, methods } => {
+            hasher.update(&[14]);
+            let _ = hasher.feed(&methods.len());
+            for &id in methods {
+                let _ = hasher.feed(fn_symbol(program, id));
+            }
+            hash_expression(hasher, program, type_digests, data);
+        }
+        E::OwnView {
+            data,
+            view,
+            methods,
+            release,
+        } => {
+            hasher.update(&[15]);
+            let _ = hasher.feed(&(*view, methods.len(), fn_symbol(program, *release)));
+            hash_type_digest(hasher, type_digests, *view);
+            for &id in methods {
+                let _ = hasher.feed(fn_symbol(program, id));
+            }
+            hash_expression(hasher, program, type_digests, data);
+        }
+        E::BorrowView(value) => {
+            hasher.update(&[16]);
+            hash_expression(hasher, program, type_digests, value);
+        }
+        E::ReleaseView(value) => {
+            hasher.update(&[17]);
+            hash_expression(hasher, program, type_digests, value);
+        }
+        E::DynamicCall {
+            view,
+            slot,
+            arguments,
+        } => {
+            hasher.update(&[18]);
+            let _ = hasher.feed(&(*slot, arguments.len()));
+            hash_expression(hasher, program, type_digests, view);
+            for arg in arguments {
+                hash_expression(hasher, program, type_digests, arg);
+            }
+        }
+        E::FunctionPointer(id) => {
+            hasher.update(&[19]);
+            let _ = hasher.feed(fn_symbol(program, *id));
+        }
+        E::CallbackCall { callee, arguments } => {
+            hasher.update(&[20]);
+            let _ = hasher.feed(&arguments.len());
+            hash_expression(hasher, program, type_digests, callee);
+            for arg in arguments {
+                hash_expression(hasher, program, type_digests, arg);
+            }
+        }
+        E::Bool(v) => {
+            hasher.update(&[21]);
+            let _ = hasher.feed(v);
+        }
+        E::Integer(v) => {
+            hasher.update(&[22]);
+            let _ = hasher.feed(v);
+        }
+        E::Float(v) => {
+            hasher.update(&[23]);
+            let _ = hasher.feed(v);
+        }
+        E::String(v) => {
+            hasher.update(&[24]);
+            let _ = hasher.feed(v);
+        }
+        E::Comptime(inner, _offset) => {
+            hasher.update(&[25]);
+            hash_expression(hasher, program, type_digests, inner);
+        }
+        E::Void => hasher.update(&[26]),
+        E::Local(id) => {
+            hasher.update(&[27]);
+            let _ = hasher.feed(id);
+        }
+        E::Not(value) => {
+            hasher.update(&[28]);
+            hash_expression(hasher, program, type_digests, value);
+        }
+        E::Unary(op, value) => {
+            hasher.update(&[29]);
+            let _ = hasher.feed(op);
+            hash_expression(hasher, program, type_digests, value);
+        }
+        E::Binary(op, left, right) => {
+            hasher.update(&[30]);
+            let _ = hasher.feed(op);
+            hash_expression(hasher, program, type_digests, left);
+            hash_expression(hasher, program, type_digests, right);
+        }
+        E::Call(id, args) => {
+            hasher.update(&[31]);
+            let _ = hasher.feed(&(fn_symbol(program, *id), args.len()));
+            for arg in args {
+                hash_expression(hasher, program, type_digests, arg);
+            }
+        }
+        E::Numeric(op, values) => {
+            hasher.update(&[32]);
+            let _ = hasher.feed(&(op, values.len()));
+            for value in values {
+                hash_expression(hasher, program, type_digests, value);
+            }
+        }
+        E::TestExpect(value, label) => {
+            hasher.update(&[33]);
+            let _ = hasher.feed(label);
+            hash_expression(hasher, program, type_digests, value);
+        }
+        E::Convert(mode, num, value) => {
+            hasher.update(&[34]);
+            let _ = hasher.feed(&(mode, num));
+            hash_expression(hasher, program, type_digests, value);
+        }
+        E::ConvertedLiteral(mode, value, flag) => {
+            hasher.update(&[35]);
+            let _ = hasher.feed(&(mode, flag));
+            hash_expression(hasher, program, type_digests, value);
+        }
+        E::Assign(left, right) => {
+            hasher.update(&[36]);
+            hash_expression(hasher, program, type_digests, left);
+            hash_expression(hasher, program, type_digests, right);
+        }
+        E::CompoundAssign(op, left, right) => {
+            hasher.update(&[37]);
+            let _ = hasher.feed(op);
+            hash_expression(hasher, program, type_digests, left);
+            hash_expression(hasher, program, type_digests, right);
+        }
+        E::Aggregate(fields) => {
+            hasher.update(&[38]);
+            let _ = hasher.feed(&fields.len());
+            for (index, field) in fields {
+                let _ = hasher.feed(index);
+                hash_expression(hasher, program, type_digests, field);
+            }
+        }
+        E::Repeat(value, count) => {
+            hasher.update(&[39]);
+            let _ = hasher.feed(count);
+            hash_expression(hasher, program, type_digests, value);
+        }
+        E::Field(value, index) => {
+            hasher.update(&[40]);
+            let _ = hasher.feed(index);
+            hash_expression(hasher, program, type_digests, value);
+        }
+        E::Index(left, right, length) => {
+            hasher.update(&[41]);
+            let _ = hasher.feed(length);
+            hash_expression(hasher, program, type_digests, left);
+            hash_expression(hasher, program, type_digests, right);
+        }
+        E::Borrow(value) => {
+            hasher.update(&[42]);
+            hash_expression(hasher, program, type_digests, value);
+        }
+        E::BorrowTemp(value) => {
+            hasher.update(&[43]);
+            hash_expression(hasher, program, type_digests, value);
+        }
+        E::OrderTest(op, value) => {
+            hasher.update(&[44]);
+            let _ = hasher.feed(op);
+            hash_expression(hasher, program, type_digests, value);
+        }
+        E::Deref(value) => {
+            hasher.update(&[45]);
+            hash_expression(hasher, program, type_digests, value);
+        }
+        E::Variant(tag, payload) => {
+            hasher.update(&[46]);
+            let _ = hasher.feed(&(*tag, payload.is_some()));
+            if let Some(payload) = payload {
+                hash_expression(hasher, program, type_digests, payload);
+            }
+        }
+        E::Try(value, ty, cleanup, location) => {
+            hasher.update(&[47]);
+            let _ = hasher.feed(&(*ty, location));
+            hash_type_digest(hasher, type_digests, *ty);
+            hash_expression(hasher, program, type_digests, value);
+            hash_statements(hasher, program, type_digests, cleanup);
+        }
+        E::Discard(value) => {
+            hasher.update(&[48]);
+            hash_expression(hasher, program, type_digests, value);
+        }
+        E::Reference(value, _slot) => {
+            hasher.update(&[49]);
+            hash_expression(hasher, program, type_digests, value);
+        }
+        E::Memory(op, values) => {
+            hasher.update(&[50]);
+            let _ = hasher.feed(&(op, values.len()));
+            if let crate::memory::Operation::SizeOf(target)
+            | crate::memory::Operation::AlignOf(target) = op
+            {
+                hash_type_digest(hasher, type_digests, *target);
+            }
+            for value in values {
+                hash_expression(hasher, program, type_digests, value);
+            }
+        }
+        E::Fmt(op, values) => {
+            hasher.update(&[51]);
+            let _ = hasher.feed(&(op, values.len()));
+            for value in values {
+                hash_expression(hasher, program, type_digests, value);
+            }
+        }
+        E::HostOs(op, values) => {
+            hasher.update(&[52]);
+            let _ = hasher.feed(&(op, values.len()));
+            for value in values {
+                hash_expression(hasher, program, type_digests, value);
+            }
+        }
+        E::SliceIndex(left, right) => {
+            hasher.update(&[53]);
+            hash_expression(hasher, program, type_digests, left);
+            hash_expression(hasher, program, type_digests, right);
+        }
+        E::RawPtrIndex(left, right) => {
+            hasher.update(&[54]);
+            hash_expression(hasher, program, type_digests, left);
+            hash_expression(hasher, program, type_digests, right);
+        }
+        E::If {
+            condition,
+            yes,
+            no,
+            diverges,
+        } => {
+            hasher.update(&[55]);
+            let _ = hasher.feed(diverges);
+            hash_expression(hasher, program, type_digests, condition);
+            for block in [yes, no] {
+                hash_statements(hasher, program, type_digests, &block.statements);
+                let _ = hasher.feed(&block.tail.is_some());
+                if let Some(tail) = &block.tail {
+                    hash_expression(hasher, program, type_digests, tail);
+                }
+                hash_statements(hasher, program, type_digests, &block.cleanup);
+            }
+        }
+        E::Match {
+            value,
+            arms,
+            diverges,
+        } => {
+            hasher.update(&[56]);
+            let _ = hasher.feed(diverges);
+            hash_expression(hasher, program, type_digests, value);
+            let _ = hasher.feed(&arms.len());
+            for arm in arms {
+                hash_arm(hasher, program, type_digests, arm);
+            }
+        }
     }
 }

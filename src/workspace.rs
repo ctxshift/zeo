@@ -1,5 +1,6 @@
 pub(crate) mod build_steps;
 pub(crate) mod cache;
+pub(crate) mod codec;
 pub(crate) mod config;
 pub(crate) mod fingerprint;
 pub(crate) mod identity;

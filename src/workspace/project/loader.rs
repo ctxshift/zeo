@@ -6,19 +6,104 @@ use crate::syntax::{self, Diagnostic};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+const PARSED_AST_SCHEMA: &str = "zeo-parsed-ast-v1";
+
+#[derive(Clone)]
+pub(crate) struct ParseCache {
+    pub(crate) root: std::path::PathBuf,
+    pub(crate) compiler: String,
+    pub(crate) pinned:
+        Option<std::sync::Arc<std::sync::Mutex<std::collections::HashSet<std::path::PathBuf>>>>,
+}
+
+impl ParseCache {
+    fn pin(&self, path: &Path) {
+        if let Some(pinned) = &self.pinned
+            && let Ok(mut guard) = pinned.lock()
+        {
+            guard.insert(path.to_path_buf());
+        }
+    }
+
+    fn key(&self, text: &str) -> String {
+        let mut hasher = crate::codec::Hasher::new();
+        hasher.update(PARSED_AST_SCHEMA.as_bytes());
+        hasher.update(&[0]);
+        hasher.update(self.compiler.as_bytes());
+        hasher.update(&[0]);
+        hasher.update(text.as_bytes());
+        hasher.finish()
+    }
+
+    fn load(&self, text: &str) -> Option<syntax::Unit> {
+        let path = self.root.join(format!("{}.bin", self.key(text)));
+        let bytes = std::fs::read(&path).ok()?;
+        let Some((schema, digest, payload)) = crate::cache::decode_envelope(&bytes) else {
+            let _ = std::fs::remove_file(&path);
+            return None;
+        };
+        if schema != PARSED_AST_SCHEMA || crate::fingerprint::bytes(payload) != digest {
+            let _ = std::fs::remove_file(&path);
+            return None;
+        }
+        if let Ok(unit) = crate::codec::from_slice(payload) {
+            self.pin(&path);
+            Some(unit)
+        } else {
+            let _ = std::fs::remove_file(&path);
+            None
+        }
+    }
+
+    fn store(&self, text: &str, unit: &syntax::Unit) {
+        let Ok(payload) = crate::codec::to_vec(unit) else {
+            return;
+        };
+        let path = self.root.join(format!("{}.bin", self.key(text)));
+        let envelope = crate::cache::encode_envelope(PARSED_AST_SCHEMA, &payload);
+        if crate::cache::publish_cached(&path, &envelope).is_ok() {
+            self.pin(&path);
+        }
+    }
+}
+
+fn parse_unit(text: &str, parse_cache: Option<&ParseCache>) -> (syntax::Unit, Vec<Diagnostic>) {
+    if let Some(cache) = parse_cache
+        && let Some(unit) = cache.load(text)
+    {
+        crate::metrics::count("parsed_ast_hits", 1);
+        return (unit, Vec::new());
+    }
+    crate::metrics::count("parser_invocations", 1);
+    let (unit, errors) = syntax::parse_recover(text);
+    crate::metrics::count("parsed_source_files", 1);
+    if errors.is_empty()
+        && let Some(cache) = parse_cache
+    {
+        cache.store(text, &unit);
+    }
+    (unit, errors)
+}
+
 struct Loader<'a> {
     root: &'a Path,
     graph: Option<&'a crate::packages::Graph>,
     provider: &'a dyn SourceProvider,
     include_sidecars: bool,
     cpp_cache: Option<&'a Path>,
+    parse_cache: Option<&'a ParseCache>,
 }
 
 impl Project {
-    pub(crate) fn load_input(input: Input<'_>, cpp_cache: Option<&Path>) -> Result<Self, Failure> {
+    pub(crate) fn load_input(
+        input: Input<'_>,
+        cpp_cache: Option<&Path>,
+        parse_cache: Option<&ParseCache>,
+    ) -> Result<Self, Failure> {
         match input {
             Input::Source(path) => {
-                let (project, failure) = Self::capture_with_cache(path, &Disk, cpp_cache);
+                let (project, failure) =
+                    Self::capture_with_cache(path, &Disk, cpp_cache, parse_cache);
                 if failure.diagnostics.is_empty() {
                     Ok(project)
                 } else {
@@ -32,6 +117,7 @@ impl Project {
                     &Disk,
                     matches!(input, Input::TestModule(..)),
                     cpp_cache,
+                    parse_cache,
                 );
                 if failure.diagnostics.is_empty() {
                     Ok(project)
@@ -42,12 +128,10 @@ impl Project {
         }
     }
 
-    pub(crate) fn parse_cached(&mut self) -> Result<(), Failure> {
+    pub(crate) fn parse_cached(&mut self, parse_cache: Option<&ParseCache>) -> Result<(), Failure> {
         let mut failures = Failure::default();
         for source in &mut self.sources {
-            crate::metrics::count("parser_invocations", 1);
-            let (unit, errors) = syntax::parse_recover(&source.text);
-            crate::metrics::count("parsed_source_files", 1);
+            let (unit, errors) = parse_unit(&source.text, parse_cache);
             for error in errors {
                 failures.append(Failure::source(error, &source.path, &source.text));
             }
@@ -74,13 +158,14 @@ impl Project {
     }
 
     pub(crate) fn capture_with(input: &Path, provider: &dyn SourceProvider) -> (Self, Failure) {
-        Self::capture_with_cache(input, provider, None)
+        Self::capture_with_cache(input, provider, None, None)
     }
 
     fn capture_with_cache(
         input: &Path,
         provider: &dyn SourceProvider,
         cpp_cache: Option<&Path>,
+        parse_cache: Option<&ParseCache>,
     ) -> (Self, Failure) {
         let root = if provider.is_dir(input) {
             input
@@ -110,6 +195,7 @@ impl Project {
                 provider,
                 include_sidecars: false,
                 cpp_cache,
+                parse_cache,
             },
             "",
             "",
@@ -159,7 +245,7 @@ impl Project {
         provider: &dyn SourceProvider,
         include_sidecars: bool,
     ) -> (Self, Failure) {
-        Self::capture_target_with_cache(graph, module, provider, include_sidecars, None)
+        Self::capture_target_with_cache(graph, module, provider, include_sidecars, None, None)
     }
 
     fn capture_target_with_cache(
@@ -168,6 +254,7 @@ impl Project {
         provider: &dyn SourceProvider,
         include_sidecars: bool,
         cpp_cache: Option<&Path>,
+        parse_cache: Option<&ParseCache>,
     ) -> (Self, Failure) {
         let mut project = Self {
             symbols: None,
@@ -190,6 +277,7 @@ impl Project {
                 provider,
                 include_sidecars,
                 cpp_cache,
+                parse_cache,
             },
             &graph.root,
             module,
@@ -215,6 +303,7 @@ impl Project {
             provider,
             include_sidecars,
             cpp_cache,
+            parse_cache: _,
         } = *loader;
         let key = module_key(package, module);
         if visiting.contains(&key) {
@@ -339,9 +428,7 @@ impl Project {
                     .into());
                 }
             }
-            crate::metrics::count("parser_invocations", 1);
-            let (mut unit, errors) = syntax::parse_recover(&text);
-            crate::metrics::count("parsed_source_files", 1);
+            let (mut unit, errors) = parse_unit(&text, loader.parse_cache);
             let invalid_syntax = !errors.is_empty();
             for error in errors {
                 failures.append(Failure::source(error, &path, &text));

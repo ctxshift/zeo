@@ -237,7 +237,8 @@ fn source_manifest_skips_parsing_and_invalidates_exact_inputs() {
     workspace.write_file("src/added.zeo", "private fn unused() -> i32 { return 1; }");
     let added = emit("app", &[]);
     assert_eq!(count(&added, "source_manifest_misses"), 1);
-    assert_eq!(count(&added, "parsed_source_files"), 2);
+    assert_eq!(count(&added, "parsed_ast_hits"), 1);
+    assert_eq!(count(&added, "parsed_source_files"), 1);
     std::fs::rename(
         workspace.0.join("src/added.zeo"),
         workspace.0.join("src/renamed.zeo"),
@@ -301,7 +302,8 @@ fn source_manifest_skips_parsing_and_invalidates_exact_inputs() {
     }
     let repaired = emit("app", &[]);
     assert_eq!(count(&repaired, "source_manifest_hits"), 1);
-    assert_eq!(count(&repaired, "parsed_source_files"), 2);
+    assert_eq!(count(&repaired, "parsed_ast_hits"), 2);
+    assert_eq!(count(&repaired, "parsed_source_files"), 0);
     assert_eq!(count(&repaired, "checker_invocations"), 1);
 }
 
