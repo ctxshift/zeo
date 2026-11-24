@@ -1,0 +1,80 @@
+use sqlite;
+
+fn run() -> Result<void, sqlite.SqliteError> {
+    var db = try sqlite.Database.open_in_memory();
+    defer {
+        _ = sqlite.Database.close(move db);
+    }
+
+    try sqlite.Database.exec(
+        &mut db,
+        "CREATE TABLE widgets (id INTEGER PRIMARY KEY, name TEXT NOT NULL, weight REAL);",
+    );
+
+    var insert = try sqlite.Database.prepare(
+        &mut db,
+        "INSERT INTO widgets (name, weight) VALUES (?1, ?2);",
+    );
+    {
+        defer {
+            _ = sqlite.Statement.finalize(move insert);
+        }
+        try sqlite.Statement.bind_text(&mut insert, 1, "sprocket");
+        try sqlite.Statement.bind_f64(&mut insert, 2, 12.5);
+        match try sqlite.Statement.step(&mut insert) {
+            sqlite.StepStatus.Done => {
+            }
+            sqlite.StepStatus.Row => { return Result.Err(sqlite.SqliteError.Misuse); }
+        }
+
+        try sqlite.Statement.reset(&mut insert);
+        try sqlite.Statement.clear_bindings(&mut insert);
+        try sqlite.Statement.bind_text(&mut insert, 1, "gear");
+        try sqlite.Statement.bind_f64(&mut insert, 2, 29.5);
+        match try sqlite.Statement.step(&mut insert) {
+            sqlite.StepStatus.Done => {
+            }
+            sqlite.StepStatus.Row => { return Result.Err(sqlite.SqliteError.Misuse); }
+        }
+    }
+
+    try sqlite.Database.set_progress_budget(&mut db, 1, 0);
+    var total_weight: f64 = 0.0;
+    var row_count: i64 = 0;
+
+    var query = try sqlite.Database.prepare(
+        &mut db,
+        "SELECT count(*), sum(weight) FROM widgets;",
+    );
+    {
+        defer {
+            _ = sqlite.Statement.finalize(move query);
+        }
+        match try sqlite.Statement.step(&mut query) {
+            sqlite.StepStatus.Row => {
+                row_count = try sqlite.Statement.column_i64(&query, 0);
+                total_weight = try sqlite.Statement.column_f64(&query, 1);
+            }
+            sqlite.StepStatus.Done => { return Result.Err(sqlite.SqliteError.Misuse); }
+        }
+    }
+
+    if sqlite.version_number() < 3054000 {
+        return Result.Err(sqlite.SqliteError.Misuse);
+    }
+    if row_count != 2 || total_weight != 42.0 {
+        return Result.Err(sqlite.SqliteError.Misuse);
+    }
+    if sqlite.Database.progress_ticks(&db) == 0 {
+        return Result.Err(sqlite.SqliteError.Misuse);
+    }
+    sqlite.Database.clear_progress_budget(&mut db);
+    return Result.Ok;
+}
+
+fn main() -> i32 {
+    match run() {
+        Result.Ok => { return 0; }
+        Result.Err(_) => { return 1; }
+    }
+}

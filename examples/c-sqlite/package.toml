@@ -1,0 +1,14 @@
+manifest-version = 1
+native-sources = ["src/native/sqlite3_build.c"]
+
+[package]
+name = "c-sqlite-example"
+version = "0.1.0"
+source-root = "src"
+
+[c]
+include-dirs = ["src/vendor/sqlite"]
+
+[targets.app]
+kind = "executable"
+root-module = "app"

@@ -1,0 +1,347 @@
+use intrinsic;
+use testing;
+
+private fn expect_ok(result: Result<void, SqliteError>, code: i32) -> Result<void, i32> {
+    match result {
+        Result.Ok => { return Result.Ok; }
+        Result.Err(_) => { return Result.Err(code); }
+    }
+}
+
+private fn expect_done(result: Result<StepStatus, SqliteError>, code: i32) -> Result<void, i32> {
+    match result {
+        Result.Ok(status) => {
+            match status {
+                StepStatus.Done => { return Result.Ok; }
+                StepStatus.Row => { return Result.Err(code); }
+            }
+        }
+        Result.Err(_) => { return Result.Err(code); }
+    }
+}
+
+private fn expect_row(result: Result<StepStatus, SqliteError>, code: i32) -> Result<void, i32> {
+    match result {
+        Result.Ok(status) => {
+            match status {
+                StepStatus.Row => { return Result.Ok; }
+                StepStatus.Done => { return Result.Err(code); }
+            }
+        }
+        Result.Err(_) => { return Result.Err(code); }
+    }
+}
+
+private fn expect_col_type(
+    result: Result<ColumnType,
+    SqliteError>,
+    expected: ColumnType,
+    code: i32,
+) -> Result<void, i32> {
+    match result {
+        Result.Ok(actual) => {
+            const matched = match actual {
+                ColumnType.Integer => match expected {
+                    ColumnType.Integer => true,
+                    _ => false,
+                },
+                ColumnType.Float => match expected {
+                    ColumnType.Float => true,
+                    _ => false,
+                },
+                ColumnType.Text => match expected {
+                    ColumnType.Text => true,
+                    _ => false,
+                },
+                ColumnType.Blob => match expected {
+                    ColumnType.Blob => true,
+                    _ => false,
+                },
+                ColumnType.Null => match expected {
+                    ColumnType.Null => true,
+                    _ => false,
+                },
+            };
+            if !matched {
+                return Result.Err(code);
+            }
+            return Result.Ok;
+        }
+        Result.Err(_) => { return Result.Err(code); }
+    }
+}
+
+test "reports vendored SQLite 3.54.x version" {
+    try testing.expect(version_number() >= 3054000);
+}
+
+test "crud with typed bindings, blobs, nulls, and statement reuse" {
+    var db = match Database.open_in_memory() {
+        Result.Ok(d) => move d,
+        Result.Err(_) => { return Result.Err(1); }
+    };
+    defer {
+        _ = Database.close(move db);
+    }
+
+    try expect_ok(
+        Database.exec(
+            &mut db,
+            "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL, weight REAL, payload BLOB, note TEXT);",
+        ),
+        2,
+    );
+
+    var insert = match Database.prepare(
+        &mut db,
+        "INSERT INTO items (id, name, weight, payload, note) VALUES (?1, ?2, ?3, ?4, ?5);",
+    ) {
+        Result.Ok(s) => move s,
+        Result.Err(_) => { return Result.Err(3); }
+    };
+
+    {
+        defer {
+            _ = Statement.finalize(move insert);
+        }
+        try expect_ok(Statement.bind_i64(&mut insert, 1, 10), 4);
+        try expect_ok(Statement.bind_text(&mut insert, 2, "bolt"), 5);
+        try expect_ok(Statement.bind_f64(&mut insert, 3, 1.5), 6);
+        try expect_ok(Statement.bind_blob(&mut insert, 4, b"\x01\x02\x7f"), 7);
+        try expect_ok(Statement.bind_null(&mut insert, 5), 8);
+        try expect_done(Statement.step(&mut insert), 9);
+
+        try expect_ok(Statement.reset(&mut insert), 10);
+        try expect_ok(Statement.clear_bindings(&mut insert), 11);
+
+        try expect_ok(Statement.bind_i64(&mut insert, 1, 20), 12);
+        try expect_ok(Statement.bind_text(&mut insert, 2, ""), 13);
+        try expect_ok(Statement.bind_f64(&mut insert, 3, 2.25), 14);
+        try expect_ok(Statement.bind_blob(&mut insert, 4, b""), 15);
+        try expect_ok(Statement.bind_text(&mut insert, 5, "empty-check"), 16);
+        try expect_done(Statement.step(&mut insert), 17);
+    }
+
+    try testing.expect(Database.changes(&db) == 1);
+    try testing.expect(Database.last_insert_rowid(&db) == 20);
+
+    var query = match Database.prepare(
+        &mut db,
+        "SELECT id, name, weight, payload, note FROM items ORDER BY id;",
+    ) {
+        Result.Ok(s) => move s,
+        Result.Err(_) => { return Result.Err(18); }
+    };
+    defer {
+        _ = Statement.finalize(move query);
+    }
+
+    try testing.expect(Statement.column_count(&query) == 5);
+    try expect_row(Statement.step(&mut query), 19);
+
+    try expect_col_type(Statement.column_type(&query, 0), ColumnType.Integer, 20);
+    match Statement.column_i64(&query, 0) {
+        Result.Ok(v) => { try testing.expect(v == 10); }
+        Result.Err(_) => { return Result.Err(21); }
+    }
+    try expect_col_type(Statement.column_type(&query, 1), ColumnType.Text, 22);
+    match Statement.column_text_equals(&query, 1, "bolt") {
+        Result.Ok(matches) => { try testing.expect(matches); }
+        Result.Err(_) => { return Result.Err(23); }
+    }
+    try expect_col_type(Statement.column_type(&query, 2), ColumnType.Float, 24);
+    match Statement.column_f64(&query, 2) {
+        Result.Ok(w) => { try testing.expect(w == 1.5); }
+        Result.Err(_) => { return Result.Err(25); }
+    }
+    try expect_col_type(Statement.column_type(&query, 3), ColumnType.Blob, 26);
+
+    var blob_buf: [u8; 8] = [0; 8];
+    var blob_alloc = intrinsic.mem.fixed(&mut blob_buf);
+    defer intrinsic.mem.end(move blob_alloc);
+    var small = intrinsic.mem.allocate_or_panic(&mut blob_alloc, 2, 0);
+    match Statement.column_bytes_into(&query, 3, intrinsic.mem.slice_mut(&mut small)) {
+        Result.Ok(_) => {
+            intrinsic.mem.release(move small);
+            return Result.Err(27);
+        }
+        Result.Err(err) => {
+            intrinsic.mem.release(move small);
+            match err {
+                SqliteError.BufferTooSmall => {
+                }
+                _ => { return Result.Err(27); }
+            }
+        }
+    }
+
+    var exact_buf = intrinsic.mem.allocate_or_panic(&mut blob_alloc, 4, 0);
+    defer intrinsic.mem.release(move exact_buf);
+    match Statement.column_bytes_into(&query, 3, intrinsic.mem.slice_mut(&mut exact_buf)) {
+        Result.Ok(n) => { try testing.expect(n == 3); }
+        Result.Err(_) => { return Result.Err(28); }
+    }
+    const ro_blob = intrinsic.mem.slice(&exact_buf);
+    try testing.expect(ro_blob[0] == 1 && ro_blob[1] == 2 && ro_blob[2] == 127);
+
+    try expect_col_type(Statement.column_type(&query, 4), ColumnType.Null, 29);
+
+    // Second row verifies empty text and empty blob stayed non-NULL.
+    try expect_row(Statement.step(&mut query), 30);
+    try expect_col_type(Statement.column_type(&query, 1), ColumnType.Text, 31);
+    match Statement.column_text_equals(&query, 1, "") {
+        Result.Ok(matches) => { try testing.expect(matches); }
+        Result.Err(_) => { return Result.Err(32); }
+    }
+    try expect_col_type(Statement.column_type(&query, 3), ColumnType.Blob, 33);
+    match Statement.column_bytes_into(&query, 3, intrinsic.mem.slice_mut(&mut exact_buf)) {
+        Result.Ok(n) => { try testing.expect(n == 0); }
+        Result.Err(_) => { return Result.Err(34); }
+    }
+    try expect_done(Statement.step(&mut query), 35);
+    return Result.Ok;
+}
+
+test "translates SQLite constraint, SQL, and argument errors" {
+    var db = match Database.open_in_memory() {
+        Result.Ok(d) => move d,
+        Result.Err(_) => { return Result.Err(1); }
+    };
+    defer {
+        _ = Database.close(move db);
+    }
+
+    try expect_ok(Database.exec(&mut db, "CREATE TABLE uniq (id INTEGER PRIMARY KEY);"), 2);
+    try expect_ok(Database.exec(&mut db, "INSERT INTO uniq VALUES (1);"), 3);
+
+    match Database.exec(&mut db, "INSERT INTO uniq VALUES (1);") {
+        Result.Ok => { return Result.Err(4); }
+        Result.Err(err) => {
+            match err {
+                SqliteError.Constraint => {
+                }
+                _ => { return Result.Err(4); }
+            }
+        }
+    }
+    match Database.exec(&mut db, "SELECT * FROM missing_table;") {
+        Result.Ok => { return Result.Err(5); }
+        Result.Err(err) => {
+            match err {
+                SqliteError.SqlError(_) => {
+                }
+                _ => { return Result.Err(5); }
+            }
+        }
+    }
+    match Database.exec(&mut db, "SELECT\x001;") {
+        Result.Ok => { return Result.Err(6); }
+        Result.Err(err) => {
+            match err {
+                SqliteError.InvalidArgument => {
+                }
+                _ => { return Result.Err(6); }
+            }
+        }
+    }
+    match Database.prepare(&mut db, "   ") {
+        Result.Ok(s) => {
+            _ = Statement.finalize(move s);
+            return Result.Err(7);
+        }
+        Result.Err(err) => {
+            match err {
+                SqliteError.InvalidArgument => {
+                }
+                _ => { return Result.Err(8); }
+            }
+        }
+    }
+
+    var stmt = match Database.prepare(&mut db, "SELECT id FROM uniq WHERE id = ?1;") {
+        Result.Ok(s) => move s,
+        Result.Err(_) => { return Result.Err(9); }
+    };
+    defer {
+        _ = Statement.finalize(move stmt);
+    }
+    match Statement.bind_i64(&mut stmt, 0, 1) {
+        Result.Ok => { return Result.Err(10); }
+        Result.Err(err) => {
+            match err {
+                SqliteError.InvalidArgument => {
+                }
+                _ => { return Result.Err(10); }
+            }
+        }
+    }
+    match Statement.column_i64(&stmt, 5) {
+        Result.Ok(_) => { return Result.Err(11); }
+        Result.Err(err) => {
+            match err {
+                SqliteError.InvalidArgument => {
+                }
+                _ => { return Result.Err(11); }
+            }
+        }
+    }
+    return Result.Ok;
+}
+
+test "invokes Zeo progress callback and interrupts over-budget queries" {
+    var db = match Database.open_in_memory() {
+        Result.Ok(d) => move d,
+        Result.Err(_) => { return Result.Err(1); }
+    };
+    defer {
+        _ = Database.close(move db);
+    }
+
+    try expect_ok(Database.set_progress_budget(&mut db, 5, 0), 2);
+    var count_stmt = match Database.prepare(
+        &mut db,
+        "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM cnt WHERE x < 200) SELECT sum(x) FROM cnt;",
+    ) {
+        Result.Ok(s) => move s,
+        Result.Err(_) => { return Result.Err(3); }
+    };
+    {
+        defer {
+            _ = Statement.finalize(move count_stmt);
+        }
+        try expect_row(Statement.step(&mut count_stmt), 4);
+        match Statement.column_i64(&count_stmt, 0) {
+            Result.Ok(sum) => { try testing.expect(sum == 20100); }
+            Result.Err(_) => { return Result.Err(5); }
+        }
+    }
+    try testing.expect(Database.progress_ticks(&db) > 0);
+
+    try expect_ok(Database.set_progress_budget(&mut db, 2, 3), 6);
+    var big_stmt = match Database.prepare(
+        &mut db,
+        "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM cnt WHERE x < 100000) SELECT count(*) FROM cnt;",
+    ) {
+        Result.Ok(s) => move s,
+        Result.Err(_) => { return Result.Err(7); }
+    };
+    {
+        defer {
+            _ = Statement.finalize(move big_stmt);
+        }
+        match Statement.step(&mut big_stmt) {
+            Result.Ok(_) => { return Result.Err(8); }
+            Result.Err(err) => {
+                match err {
+                    SqliteError.Interrupted => {
+                    }
+                    _ => { return Result.Err(8); }
+                }
+            }
+        }
+    }
+    try testing.expect(Database.progress_ticks(&db) >= 3);
+    Database.clear_progress_budget(&mut db);
+    try testing.expect(Database.progress_ticks(&db) == 0);
+    return Result.Ok;
+}
