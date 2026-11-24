@@ -89,7 +89,9 @@ The same commands work on Windows x64 and WSL Ubuntu x64 with their native C
 toolchains. See [Host toolchains](toolchain-internals.md#host-toolchains) for compiler setup.
 For a larger runnable C-library package with `c import`, integer macros, nested
 `Database` / `Statement<'db>` linear resources, and a progress callback, see the
-[SQLite C binding example](../examples/c-sqlite/README.md).
+[SQLite C binding example](../examples/c-sqlite/README.md). For zero-copy
+`Slice` / `SliceMut` buffers and checked integer conversions at C length
+boundaries, see the [LZ4 C binding example](../examples/c-lz4/README.md).
 
 In VS Code, completion after `bytes.` lists the selected declarations. Hover
 shows the header's parameter names, and Ctrl+click on `sum_bytes` opens

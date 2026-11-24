@@ -1,0 +1,63 @@
+use intrinsic;
+use lz4;
+
+fn run() -> Result<void, lz4.Lz4Error> {
+    const sample = b"zeo-lz4-zero-copy-demo:zeo-lz4-zero-copy-demo:zeo-lz4-zero-copy-demo:";
+    const src_len = intrinsic.mem.len(sample);
+    const bound = try lz4.compress_bound(src_len);
+    if bound < src_len {
+        return Result.Err(lz4.Lz4Error.DestinationTooSmall);
+    }
+
+    var comp_backing: [u8; 256] = [0; 256];
+    var comp_alloc = intrinsic.mem.fixed(&mut comp_backing);
+    defer intrinsic.mem.end(move comp_alloc);
+    var comp_buf = match intrinsic.mem.allocate(&mut comp_alloc, bound, 0) {
+        Result.Ok(b) => move b,
+        Result.Err(_) => { return Result.Err(lz4.Lz4Error.DestinationTooSmall); }
+    };
+    defer intrinsic.mem.release(move comp_buf);
+
+    const comp_len = try lz4.compress(sample, intrinsic.mem.slice_mut(&mut comp_buf));
+    if comp_len >= src_len {
+        return Result.Err(lz4.Lz4Error.CorruptInput);
+    }
+
+    var out_backing: [u8; 256] = [0; 256];
+    var out_alloc = intrinsic.mem.fixed(&mut out_backing);
+    defer intrinsic.mem.end(move out_alloc);
+    var out_buf = match intrinsic.mem.allocate(&mut out_alloc, src_len, 0) {
+        Result.Ok(b) => move b,
+        Result.Err(_) => { return Result.Err(lz4.Lz4Error.DestinationTooSmall); }
+    };
+    defer intrinsic.mem.release(move out_buf);
+
+    const comp_view = intrinsic.mem.subslice(intrinsic.mem.slice(&comp_buf), 0, comp_len);
+    const out_len = try lz4.decompress(comp_view, intrinsic.mem.slice_mut(&mut out_buf));
+    if out_len != src_len {
+        return Result.Err(lz4.Lz4Error.CorruptInput);
+    }
+    if !intrinsic.mem.slices_equal(intrinsic.mem.slice(&out_buf), sample) {
+        return Result.Err(lz4.Lz4Error.CorruptInput);
+    }
+
+    const fast = try lz4.Acceleration.new(4);
+    const fast_len = try lz4.compress_fast(sample, intrinsic.mem.slice_mut(&mut comp_buf), fast);
+    const fast_view = intrinsic.mem.subslice(intrinsic.mem.slice(&comp_buf), 0, fast_len);
+    const partial_len = try lz4.decompress_partial(fast_view, 7, intrinsic.mem.slice_mut(&mut out_buf));
+    if partial_len < 7 {
+        return Result.Err(lz4.Lz4Error.CorruptInput);
+    }
+    const prefix = intrinsic.mem.subslice(intrinsic.mem.slice(&out_buf), 0, 7);
+    if !intrinsic.mem.slices_equal(prefix, b"zeo-lz4") {
+        return Result.Err(lz4.Lz4Error.CorruptInput);
+    }
+    return Result.Ok;
+}
+
+fn main() -> i32 {
+    match run() {
+        Result.Ok => { return 0; }
+        Result.Err(_) => { return 1; }
+    }
+}

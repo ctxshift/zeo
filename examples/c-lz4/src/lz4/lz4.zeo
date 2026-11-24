@@ -1,0 +1,245 @@
+use intrinsic;
+
+c import raw from "lz4.h" {
+    LZ4_versionNumber;
+    LZ4_compressBound;
+    LZ4_compress_default;
+    LZ4_compress_fast;
+    LZ4_decompress_safe;
+    LZ4_decompress_safe_partial;
+    macro LZ4_VERSION_NUMBER;
+    macro LZ4_MAX_INPUT_SIZE;
+}
+
+pub enum Lz4Error {
+    InputTooLarge,
+    InvalidAcceleration,
+    DestinationTooSmall,
+    CorruptInput,
+    InvalidTargetSize,
+}
+
+pub repr(transparent) derive(Eq, Ord) struct Acceleration(private i32);
+
+impl Acceleration {
+    pub fn default() -> Acceleration {
+        return Acceleration(1);
+    }
+
+    pub fn new(level: i32) -> Result<Acceleration,
+    Lz4Error> {
+        if level <= 0 {
+            return Result.Err(Lz4Error.InvalidAcceleration);
+        }
+        return Result.Ok(Acceleration(level));
+    }
+
+    pub fn level(self: &Self) -> i32 {
+        return (*self).0;
+    }
+}
+
+pub fn version_number() -> i32 {
+    // SAFETY: `LZ4_versionNumber` returns a compile-time constant with no state preconditions.
+    unsafe {
+        return raw.LZ4_versionNumber();
+    }
+}
+
+pub fn header_version_number() -> i32 {
+    return intrinsic.num.assert_exact(i32, raw.LZ4_VERSION_NUMBER);
+}
+
+pub fn max_input_size() -> usize {
+    return intrinsic.num.assert_exact(usize, raw.LZ4_MAX_INPUT_SIZE);
+}
+
+private fn checked_input_len(len: usize) -> Result<i32, Lz4Error> {
+    const c_len = match intrinsic.num.exact(i32, len) {
+        Option.Some(v) => v,
+        Option.None => { return Result.Err(Lz4Error.InputTooLarge); }
+    };
+    if intrinsic.num.assert_exact(i64, c_len) > raw.LZ4_MAX_INPUT_SIZE {
+        return Result.Err(Lz4Error.InputTooLarge);
+    }
+    return Result.Ok(c_len);
+}
+
+pub fn compress_bound(input_len: usize) -> Result<usize, Lz4Error> {
+    const c_len = try checked_input_len(input_len);
+    var bound: i32 = 0;
+    // SAFETY: `LZ4_compressBound` is a pure arithmetic bound calculation over a validated `c_len`.
+    unsafe {
+        bound = raw.LZ4_compressBound(c_len);
+    }
+    if bound <= 0 {
+        return Result.Err(Lz4Error.InputTooLarge);
+    }
+    return Result.Ok(intrinsic.num.assert_exact(usize, bound));
+}
+
+pub fn compress(src: Slice, dst: SliceMut) -> Result<usize, Lz4Error> {
+    const src_len = intrinsic.mem.len(src);
+    const dst_len = intrinsic.mem.len(dst);
+    const c_src_len = try checked_input_len(src_len);
+    const c_dst_len = match intrinsic.num.exact(i32, dst_len) {
+        Option.Some(v) => v,
+        Option.None => { return Result.Err(Lz4Error.DestinationTooSmall); }
+    };
+    if c_dst_len <= 0 {
+        return Result.Err(Lz4Error.DestinationTooSmall);
+    }
+    const empty_sentinel = b" ";
+    // Supply a valid non-null address when `src_len == 0` so C never receives a null pointer.
+    const src_view = if src_len == 0 {
+        empty_sentinel
+    } else {
+        src
+    };
+    var written: i32 = 0;
+    // SAFETY: `src_view` and `dst` are live borrowed buffers for the duration of `LZ4_compress_default`.
+    unsafe {
+        written = raw.LZ4_compress_default(
+            intrinsic.mem.raw_slice(src_view),
+            intrinsic.mem.raw_slice_mut(&dst),
+            c_src_len,
+            c_dst_len,
+        );
+    }
+    if written <= 0 {
+        return Result.Err(Lz4Error.DestinationTooSmall);
+    }
+    return Result.Ok(intrinsic.num.assert_exact(usize, written));
+}
+
+pub fn compress_fast(
+    src: Slice,
+    dst: SliceMut,
+    acceleration: Acceleration,
+) -> Result<usize, Lz4Error> {
+    const src_len = intrinsic.mem.len(src);
+    const dst_len = intrinsic.mem.len(dst);
+    const c_src_len = try checked_input_len(src_len);
+    const c_dst_len = match intrinsic.num.exact(i32, dst_len) {
+        Option.Some(v) => v,
+        Option.None => { return Result.Err(Lz4Error.DestinationTooSmall); }
+    };
+    if c_dst_len <= 0 {
+        return Result.Err(Lz4Error.DestinationTooSmall);
+    }
+    const empty_sentinel = b" ";
+    const src_view = if src_len == 0 {
+        empty_sentinel
+    } else {
+        src
+    };
+    var written: i32 = 0;
+    // SAFETY: `src_view` and `dst` stay live across `LZ4_compress_fast`, and `acceleration.0` is validated `> 0`.
+    unsafe {
+        written = raw.LZ4_compress_fast(
+            intrinsic.mem.raw_slice(src_view),
+            intrinsic.mem.raw_slice_mut(&dst),
+            c_src_len,
+            c_dst_len,
+            acceleration.0,
+        );
+    }
+    if written <= 0 {
+        return Result.Err(Lz4Error.DestinationTooSmall);
+    }
+    return Result.Ok(intrinsic.num.assert_exact(usize, written));
+}
+
+pub fn decompress(src: Slice, dst: SliceMut) -> Result<usize, Lz4Error> {
+    const src_len = intrinsic.mem.len(src);
+    const dst_len = intrinsic.mem.len(dst);
+    if src_len == 0 {
+        return Result.Err(Lz4Error.CorruptInput);
+    }
+    const c_src_len = match intrinsic.num.exact(i32, src_len) {
+        Option.Some(v) => v,
+        Option.None => { return Result.Err(Lz4Error.InputTooLarge); }
+    };
+    const c_dst_len = match intrinsic.num.exact(i32, dst_len) {
+        Option.Some(v) => v,
+        Option.None => { return Result.Err(Lz4Error.DestinationTooSmall); }
+    };
+
+    var dummy_buf: [u8; 1] = [0];
+    var dummy_alloc = intrinsic.mem.fixed(&mut dummy_buf);
+    defer intrinsic.mem.end(move dummy_alloc);
+    var dummy_mem = intrinsic.mem.allocate_or_panic(&mut dummy_alloc, 1, 0);
+    defer intrinsic.mem.release(move dummy_mem);
+
+    var written: i32 = -1;
+    // SAFETY: `src` is non-empty and live; `dst_ptr` is non-null (`dummy_mem` when `dst_len == 0`) with capacity `c_dst_len`.
+    unsafe {
+        var dst_ptr = intrinsic.mem.raw(&mut dummy_mem);
+        if dst_len > 0 {
+            dst_ptr = intrinsic.mem.raw_slice_mut(&dst);
+        }
+        written = raw.LZ4_decompress_safe(
+            intrinsic.mem.raw_slice(src),
+            dst_ptr,
+            c_src_len,
+            c_dst_len,
+        );
+    }
+    if written < 0 {
+        return Result.Err(Lz4Error.CorruptInput);
+    }
+    return Result.Ok(intrinsic.num.assert_exact(usize, written));
+}
+
+pub fn decompress_partial(
+    src: Slice,
+    target_len: usize,
+    dst: SliceMut,
+) -> Result<usize, Lz4Error> {
+    const src_len = intrinsic.mem.len(src);
+    const dst_len = intrinsic.mem.len(dst);
+    if src_len == 0 {
+        return Result.Err(Lz4Error.CorruptInput);
+    }
+    if target_len > dst_len {
+        return Result.Err(Lz4Error.InvalidTargetSize);
+    }
+    const c_src_len = match intrinsic.num.exact(i32, src_len) {
+        Option.Some(v) => v,
+        Option.None => { return Result.Err(Lz4Error.InputTooLarge); }
+    };
+    const c_target_len = match intrinsic.num.exact(i32, target_len) {
+        Option.Some(v) => v,
+        Option.None => { return Result.Err(Lz4Error.InvalidTargetSize); }
+    };
+    const c_dst_len = match intrinsic.num.exact(i32, dst_len) {
+        Option.Some(v) => v,
+        Option.None => { return Result.Err(Lz4Error.DestinationTooSmall); }
+    };
+
+    var dummy_buf: [u8; 1] = [0];
+    var dummy_alloc = intrinsic.mem.fixed(&mut dummy_buf);
+    defer intrinsic.mem.end(move dummy_alloc);
+    var dummy_mem = intrinsic.mem.allocate_or_panic(&mut dummy_alloc, 1, 0);
+    defer intrinsic.mem.release(move dummy_mem);
+
+    var written: i32 = -1;
+    // SAFETY: `target_len <= dst_len` guarantees `dst` holds at least `c_target_len` bytes, and `dst_ptr` is non-null.
+    unsafe {
+        var dst_ptr = intrinsic.mem.raw(&mut dummy_mem);
+        if dst_len > 0 {
+            dst_ptr = intrinsic.mem.raw_slice_mut(&dst);
+        }
+        written = raw.LZ4_decompress_safe_partial(
+            intrinsic.mem.raw_slice(src),
+            dst_ptr,
+            c_src_len,
+            c_target_len,
+            c_dst_len,
+        );
+    }
+    if written < 0 {
+        return Result.Err(Lz4Error.CorruptInput);
+    }
+    return Result.Ok(intrinsic.num.assert_exact(usize, written));
+}
