@@ -6,6 +6,8 @@ mod c_boundaries;
 mod cpp_basics;
 #[path = "interop/cpp_classes_reuse.rs"]
 mod cpp_classes_reuse;
+#[path = "interop/cpp_exceptions.rs"]
+mod cpp_exceptions;
 #[path = "interop/native_artifacts.rs"]
 mod native_artifacts;
 

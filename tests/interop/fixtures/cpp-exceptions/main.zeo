@@ -1,0 +1,179 @@
+cpp import api from "api.hpp" {
+    capture what;
+    catch demo::ParseError as Parse;
+    catch demo::InputError as Input;
+    demo::fail;
+    demo::ping;
+    demo::direct;
+    demo::defaulted(void);
+    demo::Counter as Counter {
+        new(int);
+        method(int) const;
+        read() const;
+        value;
+    }
+    demo::make;
+}
+
+cpp import mapped from "api.hpp" {
+    catch demo::InputError as Input;
+    demo::fail;
+}
+
+cpp import captured from "api.hpp" {
+    capture what;
+}
+
+cpp import legacy from "api.hpp" {
+    demo::fail;
+}
+
+fn exercise() -> Result<i32, api.CppError> {
+    unsafe {
+        const direct: i32 = api.direct();
+        const owner = try api.Counter(0);
+        defer api.destroy(move owner);
+        const made = try api.make(0);
+        defer api.destroy(move made);
+        if direct != 7 || api.read(&owner) != 42 || api.value(&made) != 42 {
+            return Result.Ok(1);
+        }
+        const answer = try api.fail(0);
+        if answer != 42 {
+            return Result.Ok(2);
+        }
+        match api.fail(1) {
+            Result.Err(error) => {
+                match error {
+                    api.CppError.Parse(message) => {
+                        if message.len != 6 || message.truncated || message.bytes[0] != b'p' || message.bytes[5] != 255 {
+                            return Result.Ok(3);
+                        }
+                    }
+                    _ => { return Result.Ok(4); }
+                }
+            }
+            _ => { return Result.Ok(5); }
+        }
+        match api.method(&owner, 2) {
+            Result.Err(error) => {
+                match error {
+                    api.CppError.Input(message) => {
+                        if message.len != 5 || message.bytes[4] != b't' {
+                            return Result.Ok(6);
+                        }
+                    }
+                    _ => { return Result.Ok(7); }
+                }
+            }
+            _ => { return Result.Ok(8); }
+        }
+        match api.Counter(3) {
+            Result.Ok(extra) => {
+                api.destroy(move extra);
+                return Result.Ok(9);
+            }
+            Result.Err(error) => {
+                match error {
+                    api.CppError.AllocationFailure(message) => {
+                        if message.len > 256 {
+                            return Result.Ok(10);
+                        }
+                    }
+                    _ => { return Result.Ok(11); }
+                }
+            }
+        }
+        match api.fail(4) {
+            Result.Err(error) => {
+                match error {
+                    api.CppError.StandardException(message) => {
+                        if message.len != 256 || !message.truncated || message.bytes[255] != b'x' {
+                            return Result.Ok(12);
+                        }
+                    }
+                    _ => { return Result.Ok(13); }
+                }
+            }
+            _ => { return Result.Ok(14); }
+        }
+        match api.make(5) {
+            Result.Ok(extra) => {
+                api.destroy(move extra);
+                return Result.Ok(15);
+            }
+            Result.Err(error) => {
+                match error {
+                    api.CppError.UnknownException => {
+                    }
+                    _ => { return Result.Ok(16); }
+                }
+            }
+        }
+        match api.ping() {
+            Result.Err(error) => {
+                match error {
+                    api.CppError.Input(message) => {
+                        if message.len != 0 || message.truncated || message.bytes[0] != 0 {
+                            return Result.Ok(17);
+                        }
+                    }
+                    _ => { return Result.Ok(18); }
+                }
+            }
+            _ => { return Result.Ok(19); }
+        }
+        match api.defaulted() {
+            Result.Err(error) => {
+                match error {
+                    api.CppError.Parse(_) => {
+                    }
+                    _ => { return Result.Ok(20); }
+                }
+            }
+            _ => { return Result.Ok(21); }
+        }
+        match mapped.fail(2) {
+            Result.Err(error) => {
+                match error {
+                    mapped.CppError.Input => {
+                    }
+                    _ => { return Result.Ok(22); }
+                }
+            }
+            _ => { return Result.Ok(23); }
+        }
+        match captured.fail(6) {
+            Result.Err(error) => {
+                match error {
+                    captured.CppError.StandardException(message) => {
+                        const copy: captured.CppExceptionMessage = message;
+                        if copy.len != 256 || copy.truncated || copy.bytes[255] != b'y' {
+                            return Result.Ok(24);
+                        }
+                    }
+                    _ => { return Result.Ok(25); }
+                }
+            }
+            _ => { return Result.Ok(26); }
+        }
+        match legacy.fail(1) {
+            Result.Err(error) => {
+                match error {
+                    legacy.CppError.StandardException => {
+                    }
+                    _ => { return Result.Ok(27); }
+                }
+            }
+            _ => { return Result.Ok(28); }
+        }
+    }
+    return Result.Ok(0);
+}
+
+fn main() -> i32 {
+    match exercise() {
+        Result.Ok(code) => { return code; }
+        Result.Err(_) => { return 29; }
+    }
+}

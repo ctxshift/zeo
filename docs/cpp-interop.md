@@ -305,9 +305,50 @@ Result.Err(error) => {
 
 `AllocationFailure` catches `std::bad_alloc`, `StandardException` catches
 other `std::exception` values, and `UnknownException` catches anything else.
-The adapter does not copy `what()` or retain the native exception, so these
-variants identify the category rather than a detailed cause. Call `destroy`
-on every successful owner path.
+By default these variants carry no payload. Call `destroy` on every
+successful owner path.
+
+### Mapping exceptions and capturing messages
+
+Add `catch` entries to a C++ import block to give exception classes distinct
+Zeo variants. Add `capture what;` to copy messages from standard exceptions.
+Both options apply to the entire import, including free functions, methods,
+constructors, and adapters that can throw while evaluating a default argument
+or allocating a returned owner.
+
+```zeo
+cpp import config from "config.hpp" {
+    catch demo::ParseError as Parse;
+    catch demo::InputError as Input;
+    capture what;
+    demo::load;
+}
+```
+
+The exception types must be complete classes that publicly and unambiguously
+derive from `std::exception`. Aliases are resolved without their top-level
+`const` or `volatile` qualifiers. The adapter catches `std::bad_alloc` first, then
+the listed types in source order, then the remaining `std::exception` values,
+and finally anything else. Put a derived type before its base when listing
+both. Zeo rejects duplicate variants, the three built-in variant names, and
+types already covered by an earlier mapping or by `AllocationFailure`.
+An import block containing only exception options still infers declarations
+from uses of the import alias.
+
+With message capture enabled, the mapped variants, `StandardException`, and
+`AllocationFailure` each carry a `CppExceptionMessage`. Match them with a
+payload pattern such as `config.CppError.Parse(message)`. The copyable message
+contains `bytes: [u8; 256]`, `len: usize`, and `truncated: bool`. The first
+`len` bytes are the prefix of `what()` before the terminating NUL. They may
+contain invalid UTF-8. `truncated` is true when the message exceeds the buffer
+capacity, and unused bytes are zero. The adapter copies the bytes while the
+exception is alive, without allocating or borrowing foreign storage. Zeo code
+can keep the value and needs no cleanup. `UnknownException` stays a unit
+variant because the thrown value has no available `what()` method.
+
+With mappings alone, the new variants are unit variants. Options on one
+import leave other imports of the same C++ function independent. Adapters
+that already return directly for `noexcept` calls keep their original ABI.
 
 Free functions, methods, and constructors use the following type
 mappings. Fields use the result type for getters and the parameter type for

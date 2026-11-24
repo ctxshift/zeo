@@ -199,6 +199,16 @@ pub struct CppImport {
     pub alias: Token,
     pub header: Token,
     pub selections: Vec<CppSelection>,
+    #[serde(default)]
+    pub exception_mappings: Vec<CppExceptionMapping>,
+    #[serde(default)]
+    pub capture_what: Option<Token>,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct CppExceptionMapping {
+    pub cpp_type: Token,
+    pub variant: Token,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]

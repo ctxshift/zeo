@@ -40,7 +40,9 @@ import_decl     = "use" path ("as" name)? ";" ;
 c_import        = "c" "import" name "from" string "{" c_selection+ "}" ;
 c_selection     = "macro"? name ("as" name)? ";" ;
 cpp_import      = "cpp" "import" name "from" string
-                  (";" | "{" cpp_selection+ "}") ;
+                  (";" | "{" cpp_import_item+ "}") ;
+cpp_import_item = cpp_selection | "catch" cpp_name "as" name ";"
+                  | "capture" "what" ";" ;
 cpp_selection   = ("macro" | "value") cpp_name ("as" name)? ";"
                   | cpp_name cpp_signature? ("as" name)? ";"
                   | cpp_name ("as" name)? "{" cpp_member+ "}" ;
@@ -115,6 +117,11 @@ Notes on declarations:
 - `impl` supports both interface implementations (`impl ... Interface for Type`) and inherent blocks (`impl ... Type`, with optional visibility modifiers on individual inherent methods).
 
 Inside a C++ selection block, `value` is a modifier when the next token starts a C++ name. It cannot be combined with `macro` or a member block. Selections named `value`, such as `value;`, `value as item;`, and `value { size; }`, keep their ordinary meaning. Inside a class member block, `value` is an ordinary member name.
+
+The top-level items `catch Type as Variant;` and `capture what;` configure
+[C++ exception translation](cpp-interop.md#mapping-exceptions-and-capturing-messages)
+for the import. A block containing only these items infers the selected C++
+declarations from uses of the alias, just like a semicolon import.
 
 `cpp_type` is a C++ parameter type spelling. It accepts qualified and
 templated names, type qualifiers, pointers, references, and abstract

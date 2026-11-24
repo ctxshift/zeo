@@ -1,6 +1,7 @@
 use super::{
-    Binding, Class, ClassContext, ClassExport, ClassOperation, ClassRendered, Field, Function,
-    HandleMode, ValueStructDef, ValueType, zeo_type,
+    Binding, Class, ClassContext, ClassExport, ClassOperation, ClassRendered,
+    EXCEPTION_MESSAGE_CAPACITY, ExceptionMessage, ExceptionPolicy, Field, Function, HandleMode,
+    ValueStructDef, ValueType, zeo_type,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -52,6 +53,7 @@ pub fn render_class(
             defines: context.defines.clone(),
             operation: Some(operation),
             import_digest: context.import_digest.to_owned(),
+            exceptions: context.exceptions.clone(),
         };
         bindings.push(binding);
         symbol
@@ -79,8 +81,8 @@ pub fn render_class(
             &ctor,
             &symbol,
             constructor,
-            None,
-            Some(name),
+            CallableKind::Constructor(name),
+            context.exceptions,
             emitted_raw,
         )?;
         symbols.insert(raw, symbol);
@@ -112,8 +114,15 @@ pub fn render_class(
             &zeo_name,
             &symbol,
             method,
-            (!method.static_method).then_some((name, method.const_method)),
-            None,
+            if method.static_method {
+                CallableKind::Free
+            } else {
+                CallableKind::Method {
+                    class: name,
+                    is_const: method.const_method,
+                }
+            },
+            context.exceptions,
             emitted_raw,
         )?;
         symbols.insert(raw, symbol);
@@ -257,8 +266,11 @@ pub fn render_field(
             &zeo_name,
             &symbol,
             &function,
-            Some((context.zeo_name, !setter)),
-            None,
+            CallableKind::Method {
+                class: context.zeo_name,
+                is_const: !setter,
+            },
+            context.exceptions,
             emitted_raw,
         )?;
         symbols.insert(raw, symbol.clone());
@@ -283,6 +295,7 @@ pub fn render_field(
                 }
             }),
             import_digest: context.import_digest.to_owned(),
+            exceptions: ExceptionPolicy::default(),
         });
     }
     Ok(ClassRendered {
@@ -341,7 +354,7 @@ fn signature(context: &ClassContext<'_>, function: &Function, tag: &str) -> Stri
     }
     let parameters = function.parameters.iter().map(key).collect::<Vec<_>>();
     let result = key(&function.result);
-    format!(
+    let mut signature = format!(
         "{}\0{}\0{tag}\0{parameters:?}\0{result}\0{:?}\0{}:{}:{}:{}",
         context.header.display(),
         context.cxx_name,
@@ -353,7 +366,41 @@ fn signature(context: &ClassContext<'_>, function: &Function, tag: &str) -> Stri
         function.static_method,
         function.const_method,
         function.may_throw,
-    )
+    );
+    let policy = context.exceptions;
+    if (function.may_throw || tag == "new")
+        && (policy.message == ExceptionMessage::Capture || !policy.mappings.is_empty())
+    {
+        let types = policy
+            .mappings
+            .iter()
+            .map(|mapping| &mapping.cpp_type)
+            .collect::<Vec<_>>();
+        let _ = write!(signature, "\0exceptions:{:?}:{types:?}", policy.message);
+    }
+    signature
+}
+
+pub(crate) fn render_exception_types(source: &mut String, policy: &ExceptionPolicy) {
+    if policy.message == ExceptionMessage::Capture {
+        let _ = writeln!(
+            source,
+            "pub struct CppExceptionMessage {{ pub bytes: [u8; {EXCEPTION_MESSAGE_CAPACITY}], pub len: usize, pub truncated: bool }}"
+        );
+    }
+    let variants = policy
+        .handlers()
+        .map(|handler| {
+            let payload = if policy.captures_message(&handler) {
+                "(CppExceptionMessage)"
+            } else {
+                ""
+            };
+            format!("{}{payload}", handler.variant)
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let _ = writeln!(source, "pub enum CppError {{ {variants} }}");
 }
 
 pub fn render_value_struct(record: &ValueStructDef, source: &mut String) -> Result<(), String> {
@@ -388,8 +435,8 @@ pub fn render_function(
         context.zeo_name,
         &symbol,
         &function,
-        None,
-        None,
+        CallableKind::Free,
+        context.exceptions,
         emitted_raw,
     )?;
     let needs_error = function.may_throw;
@@ -403,6 +450,7 @@ pub fn render_function(
         defines: context.defines.clone(),
         operation: None,
         import_digest: context.import_digest.to_owned(),
+        exceptions: context.exceptions.clone(),
     };
     Ok(ClassRendered {
         source,
@@ -414,22 +462,29 @@ pub fn render_function(
     })
 }
 
+#[derive(Clone, Copy)]
+enum CallableKind<'a> {
+    Free,
+    Method { class: &'a str, is_const: bool },
+    Constructor(&'a str),
+}
+
 fn render_callable(
     source: &mut String,
     name: &str,
     symbol: &str,
     function: &Function,
-    receiver: Option<(&str, bool)>,
-    constructor: Option<&str>,
+    kind: CallableKind<'_>,
+    policy: &ExceptionPolicy,
     emitted_raw: &mut BTreeSet<String>,
 ) -> Result<String, String> {
-    let names = zeo_parameter_names(function, receiver.is_some());
+    let names = zeo_parameter_names(function, matches!(kind, CallableKind::Method { .. }));
     let suffix = symbol.trim_start_matches("zcpp_");
     let raw = format!("raw_{suffix}");
     let mut params = Vec::new();
     let mut raw_params = Vec::new();
     let mut args = Vec::new();
-    if let Some((class, is_const)) = receiver {
+    if let CallableKind::Method { class, is_const } = kind {
         let qualifier = if is_const { "" } else { "mut " };
         params.push(format!("self: &{qualifier}{class}"));
         raw_params.push("self: RawPointer".into());
@@ -464,10 +519,11 @@ fn render_callable(
             }
         }
     }
-    let class = constructor.or(match &function.result {
-        ValueType::ClassHandle { zeo_name, .. } => Some(zeo_name.as_str()),
+    let class = match (kind, &function.result) {
+        (CallableKind::Constructor(class), _) => Some(class),
+        (_, ValueType::ClassHandle { zeo_name, .. }) => Some(zeo_name.as_str()),
         _ => None,
-    });
+    };
     let result = if let Some(class) = class {
         class
     } else {
@@ -485,9 +541,7 @@ fn render_callable(
         )
     };
     let params = params.join(", ");
-    let raw_params = raw_params.join(", ");
-    let args = args.join(", ");
-    if function.may_throw || constructor.is_some() {
+    if function.may_throw || matches!(kind, CallableKind::Constructor(_)) {
         let outcome = format!("CppOutcome_{suffix}");
         let (field, success) = if result == "void" {
             (String::new(), "Result.Ok".into())
@@ -497,17 +551,67 @@ fn render_callable(
                 format!("Result.Ok({})", convert("outcome.value")),
             )
         };
+        let capture = policy.message == ExceptionMessage::Capture;
+        let mut scratch = "zcpp_capture".to_owned();
+        while capture
+            && ["", "_allocator", "_buffer"]
+                .iter()
+                .any(|suffix| names.contains(&format!("{scratch}{suffix}")))
+        {
+            scratch.push('_');
+        }
+        let message_field = if capture {
+            raw_params.push("message_bytes: RawPointer".into());
+            args.push(format!("intrinsic.mem.raw(&mut {scratch}_buffer)"));
+            ", pub message_len: usize, pub message_truncated: bool"
+        } else {
+            ""
+        };
+        let raw_params = raw_params.join(", ");
+        let args = args.join(", ");
         if emitted_raw.insert(raw.clone()) {
             let _ = writeln!(
                 source,
-                "repr(C) struct {outcome} {{ pub error: i32{field} }}\nextern C fn {raw}({raw_params}) -> {outcome};"
+                "repr(C) struct {outcome} {{ pub error: i32{field}{message_field} }}\nextern C fn {raw}({raw_params}) -> {outcome};"
             );
         }
-        let _ = writeln!(
+        let _ = write!(
             source,
-            "pub fn {name}({params}) -> Result<{result}, CppError> {{ unsafe {{ const outcome = {raw}({args}); if outcome.error == 0 {{ return {success}; }} if outcome.error == 1 {{ return Result.Err(CppError.AllocationFailure); }} if outcome.error == 2 {{ return Result.Err(CppError.StandardException); }} return Result.Err(CppError.UnknownException); }} }}"
+            "pub fn {name}({params}) -> Result<{result}, CppError> {{ unsafe {{ "
         );
+        if capture {
+            // The single reservation fits exactly in the fresh stack allocator.
+            // Ending its borrow restores access to the initialized byte array.
+            let _ = write!(
+                source,
+                "var {scratch}: [u8; {EXCEPTION_MESSAGE_CAPACITY}] = [0; {EXCEPTION_MESSAGE_CAPACITY}]; var outcome: {outcome}; {{ var {scratch}_allocator = intrinsic.mem.fixed(&mut {scratch}); defer intrinsic.mem.end(move {scratch}_allocator); var {scratch}_buffer = intrinsic.mem.allocate_uninit_or_panic(&mut {scratch}_allocator, {EXCEPTION_MESSAGE_CAPACITY}); defer intrinsic.mem.release(move {scratch}_buffer); outcome = {raw}({args}); }} "
+            );
+        } else {
+            let _ = write!(source, "const outcome = {raw}({args}); ");
+        }
+        let _ = write!(source, "if outcome.error == 0 {{ return {success}; }}");
+        for handler in policy.handlers() {
+            let variant = handler.variant;
+            let failure = if policy.captures_message(&handler) {
+                format!(
+                    "return Result.Err(CppError.{variant}(CppExceptionMessage {{ bytes: {scratch}, len: outcome.message_len, truncated: outcome.message_truncated }}));"
+                )
+            } else {
+                format!("return Result.Err(CppError.{variant});")
+            };
+            if handler.cpp_type.is_some() {
+                let _ = write!(
+                    source,
+                    " if outcome.error == {} {{ {failure} }}",
+                    handler.code
+                );
+            } else {
+                let _ = writeln!(source, " {failure} }} }}");
+            }
+        }
     } else {
+        let raw_params = raw_params.join(", ");
+        let args = args.join(", ");
         if emitted_raw.insert(raw.clone()) {
             let _ = writeln!(source, "extern C fn {raw}({raw_params}) -> {raw_result};");
         }

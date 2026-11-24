@@ -1,8 +1,8 @@
 use super::lexer::{decode_string, is_identifier};
 use super::{
-    Arm, AssociatedConstant, AssociatedType, Block, CImport, CppImport, CppMemberSelection,
-    CppSelection, CppSignature, Diagnostic, Expression, Function, GenericParameter,
-    PatternBindings, Result, Statement, Token, TypeExpr, TypeKind, Visibility,
+    Arm, AssociatedConstant, AssociatedType, Block, CImport, CppExceptionMapping, CppImport,
+    CppMemberSelection, CppSelection, CppSignature, Diagnostic, Expression, Function,
+    GenericParameter, PatternBindings, Result, Statement, Token, TypeExpr, TypeKind, Visibility,
 };
 
 pub(super) struct Parser {
@@ -115,11 +115,41 @@ impl Parser {
                 alias,
                 header,
                 selections: Vec::new(),
+                exception_mappings: Vec::new(),
+                capture_what: None,
             });
         }
         self.expect("{")?;
         let mut selections = Vec::new();
+        let mut exception_mappings = Vec::new();
+        let mut capture_what = None;
         while !self.at("}") && !self.at("") {
+            if self.at("catch") {
+                self.take();
+                let cpp_type = self.cpp_name()?;
+                self.expect("as")?;
+                let variant = self.name()?;
+                self.expect(";")?;
+                exception_mappings.push(CppExceptionMapping { cpp_type, variant });
+                continue;
+            }
+            if self.at("capture")
+                && self
+                    .tokens
+                    .get(self.index + 1)
+                    .is_some_and(|token| token.text == "what")
+            {
+                let capture = self.take();
+                self.expect("what")?;
+                self.expect(";")?;
+                if capture_what.replace(capture.clone()).is_some() {
+                    return Err(
+                        Diagnostic::new(capture.offset, "duplicate C++ message capture")
+                            .end(capture.end),
+                    );
+                }
+                continue;
+            }
             let macro_constant = self.at("macro");
             if macro_constant {
                 self.take();
@@ -191,7 +221,7 @@ impl Parser {
             });
         }
         self.expect("}")?;
-        if selections.is_empty() {
+        if selections.is_empty() && exception_mappings.is_empty() && capture_what.is_none() {
             return Err(Diagnostic::new(
                 alias.offset,
                 "C++ import must select at least one declaration",
@@ -202,6 +232,8 @@ impl Parser {
             alias,
             header,
             selections,
+            exception_mappings,
+            capture_what,
         })
     }
 

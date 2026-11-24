@@ -185,6 +185,7 @@ fn test_binding(symbol: &str) -> Binding {
         defines: BTreeMap::new(),
         operation: None,
         import_digest: "first".into(),
+        exceptions: ExceptionPolicy::default(),
     }
 }
 

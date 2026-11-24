@@ -3,6 +3,112 @@ use crate::{Client, LspWorkspaceExt};
 use serde_json::json;
 
 #[test]
+fn cpp_exception_policy_survives_lsp_overlays() {
+    let project = Workspace::new("zeo-lsp-cpp-exceptions");
+    project.write(
+        "api.hpp",
+        include_str!("../interop/fixtures/cpp-exceptions/api.hpp"),
+    );
+    let source = r#"cpp import api from "api.hpp" {
+    catch demo::ParseError as Parse;
+    capture what;
+    demo::fail;
+}
+fn main() -> i32 {
+    unsafe {
+        match api.fail(1) {
+            Result.Ok(value) => { return value; }
+            Result.Err(error) => {
+                match error {
+                    api.CppError.Parse(message) => { if message.truncated { return 1; } }
+                    _ => {}
+                }
+            }
+        }
+    }
+    return 0;
+}
+"#;
+    project.write("main.zeo", source);
+    let uri = project.uri("main.zeo");
+    let mut client = Client::initialize(json!({"capabilities":{},"rootUri":project.uri("")}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":source}}),
+    );
+    let diagnostics = client.diagnostics(&uri, 1);
+    if diagnostics.to_string().contains("requires libclang") {
+        client.shutdown();
+        return;
+    }
+    assert_eq!(diagnostics, json!([]), "{diagnostics}");
+    let incomplete = source.replace("Parse(message)", "");
+    client.notify(
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":incomplete}]}),
+    );
+    let _ = client.diagnostics(&uri, 2);
+    let line = source
+        .lines()
+        .position(|line| line.contains("api.CppError.Parse"))
+        .unwrap();
+    let column = source.lines().nth(line).unwrap().find("Parse").unwrap();
+    let completions = client.request(
+        "textDocument/completion",
+        json!({"textDocument":{"uri":uri},"position":{"line":line,"character":column}}),
+    );
+    assert!(
+        completions["result"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["label"] == "Parse"),
+        "{completions}"
+    );
+    let broken = source.replace("demo::ParseError", "demo::Missing");
+    client.notify(
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri,"version":3},"contentChanges":[{"text":broken}]}),
+    );
+    let diagnostics = client.diagnostics(&uri, 3);
+    let diagnostic = &diagnostics[0];
+    assert_eq!(diagnostic["code"], "E0205", "{diagnostics}");
+    assert_eq!(
+        diagnostic["range"]["start"],
+        json!({"line":1,"character":10}),
+        "{diagnostics}"
+    );
+    assert_eq!(
+        diagnostic["range"]["end"],
+        json!({"line":1,"character":23}),
+        "{diagnostics}"
+    );
+    assert!(
+        diagnostic["message"]
+            .as_str()
+            .unwrap()
+            .contains("demo::Missing"),
+        "{diagnostics}"
+    );
+    assert!(
+        !diagnostics
+            .to_string()
+            .contains("zeo-cpp-exception-probe.cpp"),
+        "{diagnostics}"
+    );
+    client.notify(
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri,"version":4},"contentChanges":[{"text":source}]}),
+    );
+    assert_eq!(client.diagnostics(&uri, 4), json!([]));
+    assert_eq!(
+        std::fs::read_to_string(project.join("main.zeo")).unwrap(),
+        source
+    );
+    client.shutdown();
+}
+
+#[test]
 fn semantic_navigation_uses_current_buffers_and_real_definitions() {
     let project = Workspace::new("zeo lsp ü");
     project.write("helper/value.zeo", "pub fn value() -> i32 { return 42; }");

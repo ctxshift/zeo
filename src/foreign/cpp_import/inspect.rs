@@ -42,7 +42,7 @@ pub(super) struct InspectionPayload {
 type Inspection = (Vec<Declaration>, Vec<String>, BTreeSet<PathBuf>, PathBuf);
 
 #[derive(Clone, Copy, Serialize)]
-enum Requests<'a> {
+pub(crate) enum Requests<'a> {
     Explicit(&'a [SelectionRequest]),
     Inferred(&'a [Usage]),
 }
@@ -62,7 +62,7 @@ pub fn inspect(
     selections: &[SelectionRequest],
     arguments: &[String],
 ) -> Result<Vec<Declaration>, String> {
-    inspect_dependencies(header, Requests::Explicit(selections), arguments)
+    inspect_dependencies(header, Requests::Explicit(selections), &[], arguments)
         .map(|(declarations, _, _, _)| declarations)
 }
 
@@ -72,11 +72,12 @@ pub fn inspect_cached(
     arguments: &[String],
     cache_root: &Path,
 ) -> Result<CachedDeclarations, String> {
-    inspect_cached_inner(
+    inspect_import(
         header,
         Requests::Explicit(selections),
+        &[],
         arguments,
-        cache_root,
+        Some(cache_root),
     )
 }
 
@@ -85,13 +86,7 @@ pub fn inspect_inferred(
     usages: &[Usage],
     arguments: &[String],
 ) -> Result<CachedDeclarations, String> {
-    let (declarations, names, _, _) =
-        inspect_dependencies(header, Requests::Inferred(usages), arguments)?;
-    Ok(CachedDeclarations {
-        declarations,
-        names,
-        identity: String::new(),
-    })
+    inspect_import(header, Requests::Inferred(usages), &[], arguments, None)
 }
 
 pub fn inspect_inferred_cached(
@@ -100,27 +95,47 @@ pub fn inspect_inferred_cached(
     arguments: &[String],
     cache_root: &Path,
 ) -> Result<CachedDeclarations, String> {
-    inspect_cached_inner(header, Requests::Inferred(usages), arguments, cache_root)
+    inspect_import(
+        header,
+        Requests::Inferred(usages),
+        &[],
+        arguments,
+        Some(cache_root),
+    )
 }
 
-fn inspect_cached_inner(
+pub(crate) fn inspect_import(
     header: &Path,
     requests: Requests<'_>,
+    exception_types: &[&str],
     arguments: &[String],
-    cache_root: &Path,
+    cache_root: Option<&Path>,
 ) -> Result<CachedDeclarations, String> {
+    let Some(cache_root) = cache_root else {
+        let (declarations, names, _, _) =
+            inspect_dependencies(header, requests, exception_types, arguments)?;
+        return Ok(CachedDeclarations {
+            declarations,
+            names,
+            identity: String::new(),
+        });
+    };
     let _guard = IMPORT_CACHE_LOCK
         .lock()
         .map_err(|error| error.to_string())?;
-    let key = crate::fingerprint::bytes(
-        &serde_json::to_vec(&(
-            header,
-            &requests,
-            arguments,
-            std::env::var_os("LIBCLANG_PATH").map(|path| path.to_string_lossy().into_owned()),
-        ))
-        .map_err(|error| error.to_string())?,
+    let inputs = (
+        header,
+        &requests,
+        arguments,
+        std::env::var_os("LIBCLANG_PATH").map(|path| path.to_string_lossy().into_owned()),
     );
+    let key = if exception_types.is_empty() {
+        serde_json::to_vec(&inputs)
+    } else {
+        serde_json::to_vec(&(inputs, exception_types))
+    }
+    .map_err(|error| error.to_string())?;
+    let key = crate::fingerprint::bytes(&key);
     let path = cache_root.join(format!("{key}.json"));
     if let Ok(bytes) = std::fs::read(&path)
         && let Ok(cached) = serde_json::from_slice::<CachedInspection>(&bytes)
@@ -143,7 +158,7 @@ fn inspect_cached_inner(
     }
     crate::metrics::count("cpp_import_cache_misses", 1);
     let (declarations, names, dependencies, importer) =
-        inspect_dependencies(header, requests, arguments)?;
+        inspect_dependencies(header, requests, exception_types, arguments)?;
     let dependencies = dependencies
         .into_iter()
         .map(|path| crate::fingerprint::file(&path).map(|digest| (path, digest)))
@@ -175,6 +190,7 @@ fn inspect_cached_inner(
 fn inspect_dependencies(
     header: &Path,
     requests: Requests<'_>,
+    exception_types: &[&str],
     arguments: &[String],
 ) -> Result<Inspection, String> {
     let _guard = CLANG_LOCK.lock().map_err(|error| error.to_string())?;
@@ -241,20 +257,13 @@ fn inspect_dependencies(
         return Err(errors.join("\n"));
     }
     let mut dependencies = BTreeSet::from([header.to_owned()]);
-    let mut pending = vec![unit.get_entity()];
-    while let Some(entity) = pending.pop() {
-        if entity.get_kind() == EntityKind::InclusionDirective
-            && let Some(file) = entity.get_file()
-        {
-            dependencies.insert(file.get_path());
-        }
-        pending.extend(entity.get_children());
-    }
+    collect_inclusions(unit.get_entity(), &mut dependencies);
     let probe = ClassProbe {
         index: &index,
         args: &args,
         header,
     };
+    probe.validate_exception_types(exception_types, &mut dependencies)?;
     let inferred = matches!(requests, Requests::Inferred(_));
     let inferred_selections;
     let (selections, short_calls) = match requests {
@@ -412,6 +421,18 @@ fn inspect_dependencies(
 }
 
 type InferredSelections = (Vec<SelectionRequest>, BTreeMap<String, Vec<MemberRequest>>);
+
+fn collect_inclusions(root: Entity<'_>, dependencies: &mut BTreeSet<PathBuf>) {
+    let mut pending = vec![root];
+    while let Some(entity) = pending.pop() {
+        if entity.get_kind() == EntityKind::InclusionDirective
+            && let Some(file) = entity.get_file()
+        {
+            dependencies.insert(file.get_path());
+        }
+        pending.extend(entity.get_children());
+    }
+}
 
 fn infer_selections(
     root: Entity<'_>,
@@ -1177,6 +1198,74 @@ pub(super) struct ClassProbe<'a, 'clang> {
     index: &'a Index<'clang>,
     args: &'a [String],
     header: &'a Path,
+}
+
+impl ClassProbe<'_, '_> {
+    fn validate_exception_types(
+        &self,
+        types: &[&str],
+        dependencies: &mut BTreeSet<PathBuf>,
+    ) -> Result<(), String> {
+        if types.is_empty() {
+            return Ok(());
+        }
+        let file_name = self
+            .header
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or("C++ header name must be UTF-8")?;
+        if file_name.contains('"') {
+            return Err("C++ header name contains a quote".into());
+        }
+        let mut contents = format!(
+            "#include <exception>\n#include <new>\n#include <type_traits>\n#include \"{file_name}\"\n"
+        );
+        let first_mapping_line = contents.lines().count() + 1;
+        for (index, ty) in types.iter().enumerate() {
+            let alias = format!("zeo_cpp_exception_{index}");
+            let _ = write!(
+                contents,
+                "using {alias} = ::std::remove_cv_t<::{ty}>; static_assert(std::is_convertible_v<{alias}*, ::std::exception*> && !std::is_same_v<{alias}, ::std::exception>, \"expected a publicly and unambiguously derived std::exception class\"); static_assert(!std::is_convertible_v<{alias}*, ::std::bad_alloc*>, \"already caught by AllocationFailure\");"
+            );
+            for earlier in 0..index {
+                let _ = write!(
+                    contents,
+                    " static_assert(!std::is_convertible_v<{alias}*, zeo_cpp_exception_{earlier}*>, \"already caught by an earlier mapping\");"
+                );
+            }
+            contents.push('\n');
+        }
+        let probe = self.header.with_extension("zeo-cpp-exception-probe.cpp");
+        let unsaved = [Unsaved::new(&probe, contents)];
+        let unit = self
+            .index
+            .parser(&probe)
+            .arguments(self.args)
+            .unsaved(&unsaved)
+            .detailed_preprocessing_record(true)
+            .parse()
+            .map_err(|error| format!("cannot check C++ exception mappings: {error}"))?;
+        if let Some(error) = unit.get_diagnostics().into_iter().find(|diagnostic| {
+            matches!(
+                diagnostic.get_severity(),
+                clang::diagnostic::Severity::Error | clang::diagnostic::Severity::Fatal
+            )
+        }) {
+            let location = error.get_location().get_file_location();
+            let ty = location
+                .file
+                .filter(|file| file.get_path() == probe)
+                .and_then(|_| (location.line as usize).checked_sub(first_mapping_line))
+                .and_then(|index| types.get(index));
+            let text = error.get_text();
+            return Err(ty.map_or_else(
+                || format!("cannot check C++ exception mappings: {text}"),
+                |ty| format!("exception mapping '{ty}': {text}"),
+            ));
+        }
+        collect_inclusions(unit.get_entity(), dependencies);
+        Ok(())
+    }
 }
 
 impl ClassProbe<'_, '_> {

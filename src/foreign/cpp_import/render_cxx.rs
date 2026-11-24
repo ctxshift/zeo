@@ -1,4 +1,7 @@
-use super::{Binding, ClassOperation, HandleMode, ValueStructDef, ValueType};
+use super::{
+    Binding, ClassOperation, EXCEPTION_MESSAGE_CAPACITY, ExceptionMessage, HandleMode,
+    ValueStructDef, ValueType,
+};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
@@ -42,9 +45,10 @@ pub fn adapter_unit(bindings: &[&Binding]) -> Result<String, String> {
         source.push_str("#include <exception>\n#include <new>\n");
     }
     if has_values
-        || bindings
-            .iter()
-            .any(|binding| matches!(binding.operation, Some(ClassOperation::Release(_))))
+        || bindings.iter().any(|binding| {
+            !binding.exceptions.mappings.is_empty()
+                || matches!(binding.operation, Some(ClassOperation::Release(_)))
+        })
     {
         source.push_str("#include <type_traits>\n");
     }
@@ -331,32 +335,20 @@ fn wrapper(binding: &Binding) -> Result<String, String> {
         };
         (result, value)
     };
-    let parameters = parameters.join(", ");
     let is_void = result == "void";
     if function.may_throw || constructor {
-        let outcome = format!("zcpp_outcome_{symbol}");
-        let (field, success) = if is_void {
-            (String::new(), format!("{value}; return {{0}};"))
-        } else {
-            (
-                format!(" {result} value;"),
-                format!("return {{0, {value}}};"),
-            )
-        };
-        let failure = |code| {
-            if is_void {
-                format!("{{{code}}}")
-            } else {
-                format!("{{{code}, {{}}}}")
-            }
-        };
-        Ok(format!(
-            "struct {outcome} {{ int32_t error;{field} }};\nextern \"C\" {outcome} {symbol}({parameters}) noexcept {{ try {{ {setup}{success} }} catch (const std::bad_alloc&) {{ return {}; }} catch (const std::exception&) {{ return {}; }} catch (...) {{ return {}; }} }}\n",
-            failure(1),
-            failure(2),
-            failure(3)
+        if binding.exceptions.message == ExceptionMessage::Capture {
+            parameters.push("uint8_t* zcpp_message_bytes".into());
+        }
+        Ok(throwing_wrapper(
+            binding,
+            &parameters.join(", "),
+            &setup,
+            &result,
+            &value,
         ))
     } else {
+        let parameters = parameters.join(", ");
         let body = if is_void {
             format!("{value};")
         } else {
@@ -366,6 +358,84 @@ fn wrapper(binding: &Binding) -> Result<String, String> {
             "extern \"C\" {result} {symbol}({parameters}) noexcept {{ {setup}{body} }}\n"
         ))
     }
+}
+
+fn throwing_wrapper(
+    binding: &Binding,
+    parameters: &str,
+    setup: &str,
+    result: &str,
+    value: &str,
+) -> String {
+    let symbol = &binding.link_name;
+    let outcome = format!("zcpp_outcome_{symbol}");
+    let policy = &binding.exceptions;
+    let capture = policy.message == ExceptionMessage::Capture;
+    let message_field = if capture {
+        " size_t message_len; bool message_truncated;"
+    } else {
+        ""
+    };
+    let empty_message = if capture { ", 0, false" } else { "" };
+    let (field, success, empty_value) = if result == "void" {
+        (
+            String::new(),
+            format!("{value}; return {{0{empty_message}}};"),
+            "",
+        )
+    } else {
+        (
+            format!(" {result} value;"),
+            format!("return {{0, {value}{empty_message}}};"),
+            ", {}",
+        )
+    };
+    let mut source = format!(
+        "struct {outcome} {{ int32_t error;{field}{message_field} }};\nextern \"C\" {outcome} {symbol}({parameters}) noexcept {{ "
+    );
+    if capture {
+        // A local callable keeps both ordinary lookup and ADL out of the header.
+        let _ = write!(
+            source,
+            r"
+    const auto zcpp_copy_what = [zcpp_message_bytes](const ::std::exception& error) noexcept {{
+        struct Snapshot {{ size_t len; bool truncated; }};
+        size_t len = 0;
+        const char* text = error.what();
+        if (!text) return Snapshot{{}};
+        while (len < {EXCEPTION_MESSAGE_CAPACITY} && text[len] != '\0') {{
+            zcpp_message_bytes[len] = static_cast<uint8_t>(text[len]);
+            ++len;
+        }}
+        return Snapshot{{len, text[len] != '\0'}};
+    }};
+    "
+        );
+    }
+    let _ = write!(source, "try {{ {setup}{success} }}");
+    for handler in policy.handlers() {
+        let (name, snapshot, message) = if policy.captures_message(&handler) {
+            (
+                " zcpp_error",
+                "const auto zcpp_message = zcpp_copy_what(zcpp_error); ",
+                ", zcpp_message.len, zcpp_message.truncated",
+            )
+        } else {
+            ("", "", empty_message)
+        };
+        let catch = match handler.cpp_type {
+            Some(ty) if handler.is_mapped() => format!("const ::std::remove_cv_t<{ty}>&{name}"),
+            Some(ty) => format!("const {ty}&{name}"),
+            None => "...".to_owned(),
+        };
+        let _ = write!(
+            source,
+            " catch ({catch}) {{ {snapshot}return {{{}{empty_value}{message}}}; }}",
+            handler.code
+        );
+    }
+    source.push_str(" }\n");
+    source
 }
 
 fn cpp_type(value: &ValueType) -> Result<String, String> {

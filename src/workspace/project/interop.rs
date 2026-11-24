@@ -1,6 +1,8 @@
 use super::source::module_key;
 use super::{CBackends, Project, Source};
-use crate::cpp_import::{Declaration, ValueType};
+use crate::cpp_import::{
+    Declaration, ExceptionMapping, ExceptionMessage, ExceptionPolicy, ValueType,
+};
 use crate::diagnostics::Failure;
 use crate::syntax::{self, Diagnostic};
 use std::collections::{BTreeMap, BTreeSet};
@@ -160,6 +162,7 @@ impl Project {
         cpp_cache: Option<&Path>,
     ) -> Result<(), Failure> {
         let source = &self.sources[file];
+        let exceptions = cpp_exception_policy(source, import)?;
         let cpp = graph.and_then(|graph| graph.packages[package].manifest.cpp.as_ref());
         let package_root = graph.map_or(root, |graph| graph.packages[package].directory.as_path());
         let header_name = syntax::decode_utf8_string(&import.header, "C++ header")
@@ -197,6 +200,10 @@ impl Project {
                 .windows(3)
                 .enumerate()
                 .filter(|(_, tokens)| tokens[0].text == import.alias.text && tokens[1].text == ".")
+                .filter(|(_, tokens)| {
+                    !(tokens[2].text == "CppExceptionMessage"
+                        && exceptions.message == ExceptionMessage::Capture)
+                })
                 .map(|(index, usage)| {
                     let after = tokens.get(index + 3).map(|token| token.text.as_str());
                     let member = match after {
@@ -270,25 +277,33 @@ impl Project {
                 }),
             })
             .collect::<Vec<_>>();
-        let inspected = match (inferred, cpp_cache) {
-            (true, Some(cache)) => {
-                crate::cpp_import::inspect_inferred_cached(&header, &usages, &args, cache)
-            }
-            (false, Some(cache)) => {
-                crate::cpp_import::inspect_cached(&header, &requests, &args, cache)
-            }
-            (true, None) => crate::cpp_import::inspect_inferred(&header, &usages, &args),
-            (false, None) => {
-                crate::cpp_import::inspect(&header, &requests, &args).map(|declarations| {
-                    crate::cpp_import::CachedDeclarations {
-                        declarations,
-                        names: Vec::new(),
-                        identity: String::new(),
-                    }
-                })
-            }
-        }
+        let requests = if inferred {
+            crate::cpp_import::Requests::Inferred(&usages)
+        } else {
+            crate::cpp_import::Requests::Explicit(&requests)
+        };
+        let exception_types = import
+            .exception_mappings
+            .iter()
+            .map(|mapping| mapping.cpp_type.text.as_str())
+            .collect::<Vec<_>>();
+        let inspected = crate::cpp_import::inspect_import(
+            &header,
+            requests,
+            &exception_types,
+            &args,
+            cpp_cache,
+        )
         .map_err(|error| {
+            if let Some(mapping) = import.exception_mappings.iter().find(|mapping| {
+                error.starts_with(&format!("exception mapping '{}':", mapping.cpp_type.text))
+            }) {
+                return source.diagnostic(
+                    Diagnostic::new(mapping.cpp_type.offset, error)
+                        .end(mapping.cpp_type.end)
+                        .code("E0205"),
+                );
+            }
             let offset = import
                 .selections
                 .iter()
@@ -379,12 +394,15 @@ impl Project {
             })
             .map(|(selection, _)| (selection.name.text.clone(), class_name(selection)))
             .collect::<BTreeMap<_, _>>();
-        let needs_intrinsic = declarations.iter().any(|declaration| {
-            matches!(declaration, Declaration::Class(class) if class.owned)
-                || crate::cpp_import::declaration_types(declaration)
-                    .iter()
-                    .any(|(ty, parameter)| *parameter && matches!(ty, ValueType::StringView { .. }))
-        });
+        let needs_intrinsic = exceptions.message == ExceptionMessage::Capture
+            || declarations.iter().any(|declaration| {
+                matches!(declaration, Declaration::Class(class) if class.owned)
+                    || crate::cpp_import::declaration_types(declaration)
+                        .iter()
+                        .any(|(ty, parameter)| {
+                            *parameter && matches!(ty, ValueType::StringView { .. })
+                        })
+            });
         let explicit_records = declarations
             .iter()
             .filter_map(|decl| match decl {
@@ -471,6 +489,7 @@ impl Project {
                     standard: cpp.map_or("c++17", |settings| settings.language_standard.as_str()),
                     defines: cpp.map_or_else(BTreeMap::new, |settings| settings.defines.clone()),
                     import_digest: &import_digest,
+                    exceptions: &exceptions,
                 };
                 let rendered =
                     crate::cpp_import::render_field(field, &context, field_name, &mut emitted_raw)
@@ -521,6 +540,7 @@ impl Project {
                     standard: cpp.map_or("c++17", |settings| settings.language_standard.as_str()),
                     defines: cpp.map_or_else(BTreeMap::new, |settings| settings.defines.clone()),
                     import_digest: &import_digest,
+                    exceptions: &exceptions,
                 };
                 let rendered = crate::cpp_import::render_class(&class, &context, &mut emitted_raw)
                     .map_err(|error| {
@@ -558,8 +578,13 @@ impl Project {
                     origin_names.insert(export.name, export.location);
                 }
                 if rendered.needs_error && !has_cpp_error {
-                    record_cpp_export(source, &mut imported_names, "CppError", token)?;
-                    generated.push_str("pub enum CppError { AllocationFailure, StandardException, UnknownException }\n");
+                    record_cpp_exception_exports(
+                        source,
+                        &mut imported_names,
+                        token,
+                        &exceptions,
+                        &mut generated,
+                    )?;
                     has_cpp_error = true;
                 }
                 generated.push_str(&rendered.source);
@@ -597,6 +622,7 @@ impl Project {
                 standard: cpp.map_or("c++17", |settings| settings.language_standard.as_str()),
                 defines: cpp.map_or_else(BTreeMap::new, |settings| settings.defines.clone()),
                 import_digest: &import_digest,
+                exceptions: &exceptions,
             };
             origin_names.insert(name.clone(), function.location.clone());
             let rendered = crate::cpp_import::render_function(function, &context, &mut emitted_raw)
@@ -604,8 +630,13 @@ impl Project {
                     source.diagnostic(Diagnostic::new(token.offset, error).code("E0205"))
                 })?;
             if rendered.needs_error && !has_cpp_error {
-                record_cpp_export(source, &mut imported_names, "CppError", token)?;
-                generated.push_str("pub enum CppError { AllocationFailure, StandardException, UnknownException }\n");
+                record_cpp_exception_exports(
+                    source,
+                    &mut imported_names,
+                    token,
+                    &exceptions,
+                    &mut generated,
+                )?;
                 has_cpp_error = true;
             }
             generated.push_str(&rendered.source);
@@ -675,6 +706,66 @@ impl Project {
         self.cpp_bindings.extend(bindings);
         Ok(())
     }
+}
+
+fn cpp_exception_policy(
+    source: &Source,
+    import: &syntax::CppImport,
+) -> Result<ExceptionPolicy, Failure> {
+    let mut variants = BTreeSet::new();
+    let mut types = BTreeSet::new();
+    let mut mappings = Vec::new();
+    for mapping in &import.exception_mappings {
+        let variant = &mapping.variant;
+        let ty = &mapping.cpp_type;
+        if ExceptionPolicy::reserved_variant(&variant.text) || !variants.insert(&variant.text) {
+            return Err(source.diagnostic(
+                Diagnostic::new(
+                    variant.offset,
+                    format!("duplicate C++ error variant '{}'", variant.text),
+                )
+                .end(variant.end)
+                .code("E0202"),
+            ));
+        }
+        if !types.insert(&ty.text) {
+            return Err(source.diagnostic(
+                Diagnostic::new(
+                    ty.offset,
+                    format!("duplicate C++ exception mapping '{}'", ty.text),
+                )
+                .end(ty.end)
+                .code("E0202"),
+            ));
+        }
+        mappings.push(ExceptionMapping {
+            cpp_type: format!("::{}", ty.text),
+            variant: variant.text.clone(),
+        });
+    }
+    Ok(ExceptionPolicy {
+        mappings,
+        message: if import.capture_what.is_some() {
+            ExceptionMessage::Capture
+        } else {
+            ExceptionMessage::Omit
+        },
+    })
+}
+
+fn record_cpp_exception_exports(
+    source: &Source,
+    exports: &mut BTreeMap<String, usize>,
+    token: &syntax::Token,
+    policy: &ExceptionPolicy,
+    generated: &mut String,
+) -> Result<(), Failure> {
+    record_cpp_export(source, exports, "CppError", token)?;
+    if policy.message == ExceptionMessage::Capture {
+        record_cpp_export(source, exports, "CppExceptionMessage", token)?;
+    }
+    crate::cpp_import::render_exception_types(generated, policy);
+    Ok(())
 }
 
 fn record_cpp_export(

@@ -17,8 +17,10 @@ use std::path::{Path, PathBuf};
 #[cfg(test)]
 pub(crate) use build::parse_depfile;
 pub use build::{compile_adapter_group, compile_source, compiler_identity, resolve_header};
+pub(crate) use inspect::{Requests, inspect_import};
 pub use inspect::{Usage, inspect, inspect_cached, inspect_inferred, inspect_inferred_cached};
 pub use render_cxx::{adapter, adapter_unit};
+pub(crate) use render_zeo::render_exception_types;
 pub use render_zeo::{render_class, render_field, render_function, render_value_struct};
 pub use value_abi::{declaration_types, default_type_name};
 
@@ -315,6 +317,83 @@ pub struct CachedDeclarations {
     pub identity: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExceptionMessage {
+    #[default]
+    Omit,
+    Capture,
+}
+
+// A bounded, allocation-free snapshot. The same capacity is used in both ABIs.
+const EXCEPTION_MESSAGE_CAPACITY: usize = 256;
+
+#[derive(Clone, Debug, Default)]
+pub struct ExceptionPolicy {
+    pub mappings: Vec<ExceptionMapping>,
+    pub message: ExceptionMessage,
+}
+
+#[derive(Clone, Debug)]
+pub struct ExceptionMapping {
+    pub cpp_type: String,
+    pub variant: String,
+}
+
+pub(crate) struct ExceptionHandler<'a> {
+    variant: &'a str,
+    cpp_type: Option<&'a str>,
+    code: usize,
+}
+
+const ALLOCATION_FAILURE: ExceptionHandler<'static> = ExceptionHandler {
+    variant: "AllocationFailure",
+    cpp_type: Some("std::bad_alloc"),
+    code: 1,
+};
+const STANDARD_EXCEPTION: ExceptionHandler<'static> = ExceptionHandler {
+    variant: "StandardException",
+    cpp_type: Some("std::exception"),
+    code: 2,
+};
+const UNKNOWN_EXCEPTION: ExceptionHandler<'static> = ExceptionHandler {
+    variant: "UnknownException",
+    cpp_type: None,
+    code: 3,
+};
+
+impl ExceptionHandler<'_> {
+    fn is_mapped(&self) -> bool {
+        self.code > UNKNOWN_EXCEPTION.code
+    }
+}
+
+impl ExceptionPolicy {
+    pub(crate) fn handlers(&self) -> impl Iterator<Item = ExceptionHandler<'_>> {
+        std::iter::once(ALLOCATION_FAILURE)
+            .chain(
+                self.mappings
+                    .iter()
+                    .enumerate()
+                    .map(|(index, mapping)| ExceptionHandler {
+                        variant: &mapping.variant,
+                        cpp_type: Some(&mapping.cpp_type),
+                        code: UNKNOWN_EXCEPTION.code + 1 + index,
+                    }),
+            )
+            .chain([STANDARD_EXCEPTION, UNKNOWN_EXCEPTION])
+    }
+
+    fn captures_message(&self, handler: &ExceptionHandler<'_>) -> bool {
+        self.message == ExceptionMessage::Capture && handler.cpp_type.is_some()
+    }
+
+    pub(crate) fn reserved_variant(name: &str) -> bool {
+        [ALLOCATION_FAILURE, STANDARD_EXCEPTION, UNKNOWN_EXCEPTION]
+            .iter()
+            .any(|handler| handler.variant == name)
+    }
+}
+
 #[derive(Clone)]
 pub struct Binding {
     pub header: PathBuf,
@@ -326,6 +405,7 @@ pub struct Binding {
     pub defines: BTreeMap<String, String>,
     pub operation: Option<ClassOperation>,
     pub import_digest: String,
+    pub exceptions: ExceptionPolicy,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -408,6 +488,7 @@ pub struct ClassContext<'a> {
     pub standard: &'a str,
     pub defines: BTreeMap<String, String>,
     pub import_digest: &'a str,
+    pub exceptions: &'a ExceptionPolicy,
 }
 
 pub struct ClassRendered {
