@@ -2,6 +2,7 @@
 /build/
 /tests/fixtures/test_layout/build/
 /examples/*/build/
+/examples/*/src/vendor/
 .zeo-cache/
 .zeo-packages/
 /editors/vscode/node_modules/

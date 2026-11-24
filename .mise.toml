@@ -1,3 +1,8 @@
+monorepo_root = true
+
+[monorepo]
+config_roots = ["examples/*"]
+
 [tools]
 # Keep the Rust version and components in sync with rust-toolchain.toml.
 rust = { version = "1.91.1", profile = "minimal", components = ["rustfmt", "clippy"] }
