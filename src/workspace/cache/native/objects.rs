@@ -13,6 +13,8 @@ pub(super) struct PreparedObjects<'a> {
     pub(super) pending_closures: Vec<(PathBuf, Vec<u8>)>,
     pub(super) pending_digests: HashMap<PathBuf, String>,
     pub(super) captured_compile_closures: Vec<crate::toolchain::DependencyClosure>,
+    pub(super) reused_compile_closures: Vec<crate::toolchain::DependencyClosure>,
+    pub(super) compiled_any: bool,
     pub(super) foreign_inputs: Vec<(&'a PathBuf, String, bool)>,
 }
 
@@ -44,6 +46,7 @@ where
         let mut compile_inputs = Vec::new();
         let mut compiled_artifacts = Vec::new();
         let mut captured_compile_closures = Vec::new();
+        let mut reused_compile_closures = Vec::new();
         let closure_candidates = units
             .iter()
             .map(|unit| {
@@ -109,6 +112,9 @@ where
                 .join("generated")
                 .join(format!("{}.c", project::symbol(artifact)));
             if reused {
+                if let Some((closure, _)) = validated_closure {
+                    reused_compile_closures.push(closure);
+                }
                 crate::metrics::count("reused_object_digests", 1);
                 self.report(format!(
                     "C {artifact}: reused; checked-unit inputs and object integrity match"
@@ -191,6 +197,7 @@ where
             )));
             objects.push(object);
         }
+        let compiled_any = !compile_inputs.is_empty();
         let captured = toolchain.compile_many(&compile_inputs, context)?;
         for (((unit, base_key, closure_path), dependency), object_input) in
             compiled_artifacts.into_iter().zip(captured).zip(
@@ -256,6 +263,8 @@ where
             pending_closures,
             pending_digests,
             captured_compile_closures,
+            reused_compile_closures,
+            compiled_any,
             foreign_inputs: Vec::new(),
         })
     }

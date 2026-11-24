@@ -28,21 +28,25 @@ where
             newly_linked,
         } = linked;
         (self.event)(Event::BeforeFinalValidation);
-        // Newly captured compiler dependencies are replayed after native work
-        // before their objects are published. Reused objects were validated
-        // before selection; the link consumes their fixed bytes, not headers.
+        // Whenever any unit compiled in this build, revalidate reused object
+        // closures alongside newly captured compile closures so reused and
+        // freshly compiled units agree on one shared header snapshot.
         // Tool components and explicit external link inputs are rechecked for
         // every newly linked candidate below.
         if let Some(context) = context {
-            if !prepared.captured_compile_closures.is_empty()
+            let mut final_compile_closures = prepared.captured_compile_closures.clone();
+            if prepared.compiled_any {
+                final_compile_closures.extend(prepared.reused_compile_closures.iter().cloned());
+            }
+            if !final_compile_closures.is_empty()
                 && toolchain
-                    .validate_closures(context, &prepared.captured_compile_closures)?
+                    .validate_closures(context, &final_compile_closures)?
                     .into_iter()
                     .any(|identity| identity.is_none())
             {
                 return Err("C compiler dependencies changed during the build; retry".into());
             }
-            if (!prepared.captured_compile_closures.is_empty()
+            if (!final_compile_closures.is_empty()
                 || captured_link_closure.is_some()
                 || !prepared.pending.is_empty())
                 && !toolchain.validate_context(context)

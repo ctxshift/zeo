@@ -306,7 +306,7 @@ fn reports_static_dependency_validation_without_preprocessor_replay() {
     assert_eq!(private_edit["counts"]["reused_objects"], 1);
     assert_eq!(private_edit["counts"]["compiled_objects"], 1);
     assert_eq!(private_edit["counts"]["static_dependency_captures"], 1);
-    assert_eq!(private_edit["counts"]["static_dependency_validations"], 2);
+    assert_eq!(private_edit["counts"]["static_dependency_validations"], 3);
 }
 
 #[test]

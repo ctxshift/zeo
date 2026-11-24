@@ -280,3 +280,110 @@ fn does_not_copy_foreign_link_inputs_into_scratch() {
         Some(42)
     );
 }
+
+#[test]
+fn rejects_torn_shared_header_between_reused_and_compiled_units() {
+    let root = std::env::temp_dir().join(format!(
+        "zeo torn header {} {:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    std::fs::create_dir(&root).unwrap();
+    let _cleanup = crate::Scratch(root.clone());
+    let cache = Cache::open(&root.join("cache"), crate::cache::ExplainMode::Off).unwrap();
+    let header = cache.root.join("generated/shared.h");
+    std::fs::write(&header, "#define SHARED 1\n").unwrap();
+    let make_units = |u2_code: String| {
+        [
+            c::Unit {
+                threads: false,
+                identity: "/u1.zeo".into(),
+                specialization: false,
+                code: "#include \"shared.h\"\nint u1_val(void) { return SHARED * 10; }\n".into(),
+                cached_digest: None,
+                floating: false,
+                net: false,
+                dl: false,
+            },
+            c::Unit {
+                threads: false,
+                identity: "/u2.zeo".into(),
+                specialization: false,
+                code: u2_code,
+                cached_digest: None,
+                floating: false,
+                net: false,
+                dl: false,
+            },
+        ]
+    };
+    let profile = Profile::named("iteration").unwrap();
+    let output = root.join("program.exe");
+
+    let cold_units = make_units(
+        "#include \"shared.h\"\nint u1_val(void);\nint main(void) { return u1_val() + SHARED; }\n"
+            .into(),
+    );
+    build_with_events(
+        &cache,
+        &cold_units,
+        &output,
+        &profile,
+        ArtifactKind::Executable,
+        &[],
+        &mut |_| {},
+    )
+    .unwrap();
+    assert_eq!(
+        std::process::Command::new(&output).status().unwrap().code(),
+        Some(11)
+    );
+
+    let warm_units = make_units(
+        "#include \"shared.h\"\nint u1_val(void);\n/* edited */\nint main(void) { return u1_val() + SHARED; }\n"
+            .into(),
+    );
+    let mut events = Vec::new();
+    let err = build_with_events(
+        &cache,
+        &warm_units,
+        &output,
+        &profile,
+        ArtifactKind::Executable,
+        &[],
+        &mut |event| {
+            events.push(event);
+            if event == Event::ObjectHit {
+                std::fs::write(&header, "#define SHARED 2\n").unwrap();
+            }
+        },
+    )
+    .unwrap_err();
+    assert!(
+        err.contains("dependencies changed during the build"),
+        "{err}"
+    );
+    assert!(events.contains(&Event::ObjectHit), "{events:?}");
+    assert!(events.contains(&Event::ObjectMiss), "{events:?}");
+    assert!(!events.contains(&Event::CachePublished), "{events:?}");
+    assert!(!events.contains(&Event::OutputPublished), "{events:?}");
+    assert_eq!(
+        std::process::Command::new(&output).status().unwrap().code(),
+        Some(11)
+    );
+
+    build_with_events(
+        &cache,
+        &warm_units,
+        &output,
+        &profile,
+        ArtifactKind::Executable,
+        &[],
+        &mut |_| {},
+    )
+    .unwrap();
+    assert_eq!(
+        std::process::Command::new(&output).status().unwrap().code(),
+        Some(22)
+    );
+}
