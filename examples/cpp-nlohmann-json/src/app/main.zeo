@@ -1,0 +1,69 @@
+use intrinsic;
+use json;
+
+fn run_json_demo() -> Result<void, json.JsonError> {
+    const sample = "{\"name\":\"zeo\",\"version\":1,\"features\":[\"c\",\"cpp\"]}";
+    var doc = try json.Document.parse(intrinsic.text.bytes(sample));
+    defer json.Document.destroy(move doc);
+
+    if try json.Document.get_i64(&doc, "/version") != 1 {
+        return Result.Err(json.JsonError.TypeError);
+    }
+    if try json.Document.array_len(&doc, "/features") != 2 {
+        return Result.Err(json.JsonError.TypeError);
+    }
+
+    var heap = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move heap);
+    var buf = match intrinsic.mem.allocate_heap(&heap, 128, 0) {
+        Result.Ok(b) => move b,
+        Result.Err(_) => { return Result.Err(json.JsonError.AllocationFailure); }
+    };
+    defer intrinsic.mem.release(move buf);
+
+    const n = try json.Document.get_string(&doc, "/name", intrinsic.mem.slice_mut(&mut buf));
+    if !intrinsic.mem.slices_equal(
+        intrinsic.mem.subslice(intrinsic.mem.slice(&buf), 0, n),
+        intrinsic.text.bytes("zeo"),
+    ) {
+        return Result.Err(json.JsonError.TypeError);
+    }
+
+    // Malformed JSON and type mismatches translate cleanly to `JsonError` without unwinding.
+    match json.Document.parse(intrinsic.text.bytes("{bad")) {
+        Result.Ok(extra) => {
+            json.Document.destroy(move extra);
+            return Result.Err(json.JsonError.UnknownError);
+        }
+        Result.Err(err) => {
+            match err {
+                json.JsonError.ParseError => {
+                }
+                _ => { return Result.Err(json.JsonError.UnknownError); }
+            }
+        }
+    }
+    match json.Document.get_i64(&doc, "/name") {
+        Result.Ok(_) => { return Result.Err(json.JsonError.UnknownError); }
+        Result.Err(err) => {
+            match err {
+                json.JsonError.TypeError => {
+                }
+                _ => { return Result.Err(json.JsonError.UnknownError); }
+            }
+        }
+    }
+    return Result.Ok;
+}
+
+fn main() -> i32 {
+    match run_json_demo() {
+        Result.Ok => {
+            if json.Document.live_documents() != 0 {
+                return 2;
+            }
+            return 0;
+        }
+        Result.Err(_) => { return 1; }
+    }
+}

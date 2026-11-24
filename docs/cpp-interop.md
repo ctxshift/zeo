@@ -256,3 +256,8 @@ For a direct `cpp import` package with zero handwritten `extern "C"` glue
 `[cpp].defines`, public scalar field accessors, caught `CppError` variants, and
 deterministic `destroy` cleanup), see the
 [direct C++ import PCG example](../examples/cpp-direct/README.md).
+
+For C++ exception translation (`nlohmann::json::parse_error`, `type_error`,
+`out_of_range`, `std::bad_alloc`) into typed Zeo `Result<T, JsonError>` outcomes
+with `Slice` / `SliceMut` string bridging, see the
+[nlohmann/json C++ binding example](../examples/cpp-nlohmann-json/README.md).

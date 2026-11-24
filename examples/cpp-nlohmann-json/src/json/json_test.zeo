@@ -1,0 +1,241 @@
+use intrinsic;
+use testing;
+
+private fn parse_test_doc(source: Slice) -> Result<Document, i32> {
+    match Document.parse(source) {
+        Result.Ok(d) => { return Result.Ok(move d); }
+        Result.Err(_) => { return Result.Err(1); }
+    }
+}
+
+test "parses nested JSON queries typed values and dumps compact or pretty JSON" {
+    try testing.expect(Document.live_documents() == 0);
+    {
+        const payload = "{\"service\":\"zeo\",\"count\":42,\"ratio\":2.5,\"active\":true,\"tags\":[\"c\",\"cpp\",\"zeo\"]}";
+        var doc = try parse_test_doc(intrinsic.text.bytes(payload));
+        defer Document.destroy(move doc);
+        try testing.expect(Document.live_documents() == 1);
+
+        const count = match Document.get_i64(&doc, "/count") {
+            Result.Ok(v) => v,
+            Result.Err(_) => { return Result.Err(2); }
+        };
+        try testing.expect(count == 42);
+
+        const ratio = match Document.get_f64(&doc, "/ratio") {
+            Result.Ok(v) => v,
+            Result.Err(_) => { return Result.Err(3); }
+        };
+        try testing.expect(ratio == 2.5);
+
+        const active = match Document.get_bool(&doc, "/active") {
+            Result.Ok(v) => v,
+            Result.Err(_) => { return Result.Err(4); }
+        };
+        try testing.expect(active);
+
+        const tag_count = match Document.array_len(&doc, "/tags") {
+            Result.Ok(v) => v,
+            Result.Err(_) => { return Result.Err(5); }
+        };
+        try testing.expect(tag_count == 3);
+
+        var heap = intrinsic.mem.heap();
+        defer intrinsic.mem.end(move heap);
+        var out_buf = match intrinsic.mem.allocate_heap(&heap, 256, 0) {
+            Result.Ok(b) => move b,
+            Result.Err(_) => { return Result.Err(6); }
+        };
+        defer intrinsic.mem.release(move out_buf);
+
+        const service_len = match Document.get_string(
+            &doc,
+            "/service",
+            intrinsic.mem.slice_mut(&mut out_buf),
+        ) {
+            Result.Ok(n) => n,
+            Result.Err(_) => { return Result.Err(7); }
+        };
+        const service_slice = intrinsic.mem.subslice(intrinsic.mem.slice(&out_buf), 0, service_len);
+        try testing.expect(intrinsic.mem.slices_equal(service_slice, intrinsic.text.bytes("zeo")));
+
+        const tag2_len = match Document.get_string(
+            &doc,
+            "/tags/1",
+            intrinsic.mem.slice_mut(&mut out_buf),
+        ) {
+            Result.Ok(n) => n,
+            Result.Err(_) => { return Result.Err(8); }
+        };
+        const tag2_slice = intrinsic.mem.subslice(intrinsic.mem.slice(&out_buf), 0, tag2_len);
+        try testing.expect(intrinsic.mem.slices_equal(tag2_slice, intrinsic.text.bytes("cpp")));
+
+        const compact_len = match Document.dump(
+            &doc,
+            DumpFormat.Compact,
+            intrinsic.mem.slice_mut(&mut out_buf),
+        ) {
+            Result.Ok(n) => n,
+            Result.Err(_) => { return Result.Err(9); }
+        };
+        const compact_slice = intrinsic.mem.subslice(intrinsic.mem.slice(&out_buf), 0, compact_len);
+        var roundtrip = try parse_test_doc(compact_slice);
+        defer Document.destroy(move roundtrip);
+        try testing.expect(Document.live_documents() == 2);
+
+        const rt_count = match Document.get_i64(&roundtrip, "/count") {
+            Result.Ok(v) => v,
+            Result.Err(_) => { return Result.Err(10); }
+        };
+        try testing.expect(rt_count == 42);
+    }
+    try testing.expect(Document.live_documents() == 0);
+    return Result.Ok;
+}
+
+test "translates nlohmann parse_error on malformed JSON without unwinding" {
+    try testing.expect(Document.live_documents() == 0);
+    match Document.parse(intrinsic.text.bytes("{\"unclosed\": [1, 2")) {
+        Result.Ok(extra) => {
+            Document.destroy(move extra);
+            return Result.Err(1);
+        }
+        Result.Err(err) => {
+            match err {
+                JsonError.ParseError => {
+                }
+                _ => { return Result.Err(2); }
+            }
+        }
+    }
+    try testing.expect(Document.live_documents() == 0);
+    return Result.Ok;
+}
+
+test "translates nlohmann type_error and out_of_range exceptions into Result errors" {
+    var doc = try parse_test_doc(
+        intrinsic.text.bytes("{\"text\":\"abc\",\"num\":7,\"flag\":true,\"obj\":{\"k\":1}}"),
+    );
+    defer Document.destroy(move doc);
+
+    match Document.get_i64(&doc, "/text") {
+        Result.Ok(_) => { return Result.Err(1); }
+        Result.Err(err) => {
+            match err {
+                JsonError.TypeError => {
+                }
+                _ => { return Result.Err(2); }
+            }
+        }
+    }
+
+    match Document.get_i64(&doc, "/flag") {
+        Result.Ok(_) => { return Result.Err(3); }
+        Result.Err(err) => {
+            match err {
+                JsonError.TypeError => {
+                }
+                _ => { return Result.Err(4); }
+            }
+        }
+    }
+
+    match Document.get_f64(&doc, "/text") {
+        Result.Ok(_) => { return Result.Err(5); }
+        Result.Err(err) => {
+            match err {
+                JsonError.TypeError => {
+                }
+                _ => { return Result.Err(6); }
+            }
+        }
+    }
+
+    match Document.array_len(&doc, "/obj") {
+        Result.Ok(_) => { return Result.Err(7); }
+        Result.Err(err) => {
+            match err {
+                JsonError.TypeError => {
+                }
+                _ => { return Result.Err(8); }
+            }
+        }
+    }
+
+    var heap = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move heap);
+    var out_buf = match intrinsic.mem.allocate_heap(&heap, 32, 0) {
+        Result.Ok(b) => move b,
+        Result.Err(_) => { return Result.Err(9); }
+    };
+    defer intrinsic.mem.release(move out_buf);
+
+    match Document.get_string(&doc, "/num", intrinsic.mem.slice_mut(&mut out_buf)) {
+        Result.Ok(_) => { return Result.Err(10); }
+        Result.Err(err) => {
+            match err {
+                JsonError.TypeError => {
+                }
+                _ => { return Result.Err(11); }
+            }
+        }
+    }
+
+    match Document.get_i64(&doc, "/missing") {
+        Result.Ok(_) => { return Result.Err(12); }
+        Result.Err(err) => {
+            match err {
+                JsonError.OutOfRange => {
+                }
+                _ => { return Result.Err(13); }
+            }
+        }
+    }
+
+    match Document.get_i64(&doc, "missing-leading-slash") {
+        Result.Ok(_) => { return Result.Err(14); }
+        Result.Err(err) => {
+            match err {
+                JsonError.ParseError => {
+                }
+                _ => { return Result.Err(15); }
+            }
+        }
+    }
+    return Result.Ok;
+}
+
+test "detects BufferTooSmall without corrupting live Document" {
+    var doc = try parse_test_doc(intrinsic.text.bytes("{\"msg\":\"hello-world\"}"));
+    defer Document.destroy(move doc);
+
+    var heap = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move heap);
+    var tiny = match intrinsic.mem.allocate_heap(&heap, 4, 0) {
+        Result.Ok(b) => move b,
+        Result.Err(_) => { return Result.Err(1); }
+    };
+    defer intrinsic.mem.release(move tiny);
+
+    match Document.get_string(&doc, "/msg", intrinsic.mem.slice_mut(&mut tiny)) {
+        Result.Ok(_) => { return Result.Err(2); }
+        Result.Err(err) => {
+            match err {
+                JsonError.BufferTooSmall => {
+                }
+                _ => { return Result.Err(3); }
+            }
+        }
+    }
+    match Document.dump(&doc, DumpFormat.Pretty, intrinsic.mem.slice_mut(&mut tiny)) {
+        Result.Ok(_) => { return Result.Err(4); }
+        Result.Err(err) => {
+            match err {
+                JsonError.BufferTooSmall => {
+                }
+                _ => { return Result.Err(5); }
+            }
+        }
+    }
+    return Result.Ok;
+}
