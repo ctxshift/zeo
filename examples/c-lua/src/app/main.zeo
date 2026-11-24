@@ -1,0 +1,80 @@
+use intrinsic;
+use lua;
+
+export C fn app_zeo_scale_sum(state: RawPointer) -> i32 {
+    if lua.cb_arg_count(state) != 2 {
+        lua.cb_push_nil(state);
+        lua.cb_push_text(state, "expected 2 arguments");
+        return 2;
+    }
+    const base = match lua.cb_arg_i64(state, 1) {
+        Option.Some(v) => v,
+        Option.None => {
+            lua.cb_push_nil(state);
+            lua.cb_push_text(state, "base must be an integer");
+            return 2;
+        }
+    };
+    const scale = match lua.cb_arg_f64(state, 2) {
+        Option.Some(v) => v,
+        Option.None => {
+            lua.cb_push_nil(state);
+            lua.cb_push_text(state, "scale must be a number");
+            return 2;
+        }
+    };
+    const base_f64 = match intrinsic.num.round(f64, base, intrinsic.num.nearest_even) {
+        Option.Some(v) => v,
+        Option.None => {
+            lua.cb_push_nil(state);
+            lua.cb_push_text(state, "base out of f64 range");
+            return 2;
+        }
+    };
+    lua.cb_push_f64(state, base_f64 * scale + 2.0);
+    return 1;
+}
+
+fn run() -> Result<void, lua.LuaError> {
+    var vm = try lua.LuaState.new();
+    defer lua.LuaState.close(move vm);
+
+    // SAFETY: `app_zeo_scale_sum` matches `lua_CFunction` and never invokes `longjmp`.
+    unsafe {
+        try lua.LuaState.register_function(
+            &mut vm,
+            "zeo_scale_sum",
+            intrinsic.ffi.callback(app_zeo_scale_sum),
+        );
+    }
+
+    try lua.LuaState.set_global_i64(&mut vm, "multiplier", 4);
+    const total = try lua.LuaState.eval_f64(
+        &mut vm,
+        "demo",
+        "return zeo_scale_sum(10, multiplier)",
+    );
+    if total != 42.0 {
+        return Result.Err(lua.LuaError.TypeMismatch);
+    }
+
+    const doubled = try lua.LuaState.eval_i64(
+        &mut vm,
+        "demo_int",
+        "return math.tointeger(zeo_scale_sum(5, 8.0))",
+    );
+    if doubled != 42 {
+        return Result.Err(lua.LuaError.TypeMismatch);
+    }
+    if lua.LuaState.top(&vm) != 0 {
+        return Result.Err(lua.LuaError.RuntimeError);
+    }
+    return Result.Ok;
+}
+
+fn main() -> i32 {
+    match run() {
+        Result.Ok => { return 0; }
+        Result.Err(_) => { return 1; }
+    }
+}

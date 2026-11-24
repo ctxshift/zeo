@@ -1,0 +1,14 @@
+manifest-version = 1
+native-sources = ["src/native/lua_build.c"]
+
+[package]
+name = "c-lua-example"
+version = "0.1.0"
+source-root = "src"
+
+[c]
+include-dirs = ["src/vendor/lua"]
+
+[targets.app]
+kind = "executable"
+root-module = "app"
