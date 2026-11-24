@@ -589,3 +589,48 @@ fn imported_cpp_method_shows_header_parameter_names() {
     }
     client.shutdown();
 }
+
+#[test]
+fn imported_cpp_implicit_members_keep_distinct_hovers_for_shared_header_origins() {
+    let project = Workspace::new("zeo lsp shared");
+    project.write("box.hpp", "namespace demo { struct Box { int value; }; }\n");
+    let source = "cpp import api from \"box.hpp\" { demo::Box { new; value; } }\nfn main() -> i32 { unsafe { match api.Box() { Result.Ok(b) => { var item = move b; defer api.destroy(move item); api.set_value(&mut item, 7); return api.value(&item); } Result.Err(_) => { return 1; } } } }\n";
+    project.write("main.zeo", source);
+    let uri = project.uri("main.zeo");
+    let mut client = Client::initialize(json!({"capabilities":{},"rootUri":project.uri("")}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":source}}),
+    );
+    let diagnostics = client.diagnostics(&uri, 1);
+    if diagnostics.to_string().contains("requires libclang") {
+        client.shutdown();
+        return;
+    }
+    assert_eq!(diagnostics, json!([]), "{diagnostics}");
+    for (needle, expected) in [
+        ("api.Box()", "fn Box() -> Result<Box, CppError>"),
+        ("api.destroy", "fn destroy(self: Box) -> void"),
+        (
+            "api.set_value",
+            "fn set_value(self: &mut Box, value: i32) -> void",
+        ),
+        ("api.value", "fn value(self: &Box) -> i32"),
+    ] {
+        let character = source.lines().nth(1).unwrap().find(needle).unwrap() + 4;
+        let params =
+            json!({"textDocument":{"uri":uri},"position":{"line":1,"character":character}});
+        let definition = client.request("textDocument/definition", params.clone());
+        assert_eq!(
+            definition["result"]["uri"],
+            project.uri("box.hpp"),
+            "{needle}: {definition}"
+        );
+        let hover = client.request("textDocument/hover", params);
+        assert_eq!(
+            hover["result"]["contents"]["value"], expected,
+            "{needle}: {hover}"
+        );
+    }
+    client.shutdown();
+}

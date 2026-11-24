@@ -1,11 +1,15 @@
 use super::{
-    Binding, Class, ClassContext, ClassOperation, ClassRendered, Field, Function, ValueType,
-    zeo_type,
+    Binding, Class, ClassContext, ClassExport, ClassOperation, ClassRendered, Field, Function,
+    ValueType, zeo_type,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-pub fn render_class(class: &Class, context: &ClassContext<'_>) -> Result<ClassRendered, String> {
+pub fn render_class(
+    class: &Class,
+    context: &ClassContext<'_>,
+    emitted_raw: &mut BTreeSet<String>,
+) -> Result<ClassRendered, String> {
     if class.constructors.len() > 1 {
         return Err(format!(
             "C++ class '{}' has multiple constructors; select an overload explicitly",
@@ -13,7 +17,17 @@ pub fn render_class(class: &Class, context: &ClassContext<'_>) -> Result<ClassRe
         ));
     }
     let name = context.zeo_name;
-    let mut source = format!("use intrinsic;\npub resource struct {name} {{ raw: RawPointer }}\n");
+    let mut source = if class.owned {
+        format!("pub resource struct {name} {{ raw: RawPointer }}\n")
+    } else {
+        format!("pub struct {name} {{ pub raw: RawPointer }}\n")
+    };
+    let mut exports = vec![ClassExport {
+        name: name.to_owned(),
+        member: None,
+        location: class.location.clone(),
+    }];
+    let mut needs_error = class.owned;
     let mut symbols = BTreeMap::new();
     let mut unsafe_wrappers = BTreeSet::new();
     let mut bindings = Vec::new();
@@ -38,43 +52,47 @@ pub fn render_class(class: &Class, context: &ClassContext<'_>) -> Result<ClassRe
         bindings.push(binding);
         symbol
     };
-    let constructor = class
-        .constructors
-        .first()
-        .cloned()
-        .unwrap_or_else(|| Function {
-            name: format!("{}::{}", context.cxx_name, class.name),
-            result: ValueType::Void,
-            parameters: Vec::new(),
-            parameter_names: Vec::new(),
-            static_method: false,
-            const_method: false,
-            may_throw: true,
-            location: class.location.clone(),
+    if class.owned {
+        let constructor = class
+            .constructors
+            .first()
+            .cloned()
+            .unwrap_or_else(|| super::select::default_constructor(class, None));
+        let names = zeo_parameter_names(&constructor, false);
+        let parameters = zeo_parameters(&constructor.parameters, &names)?;
+        let ctor = format!(
+            "{name}_{}",
+            constructor.zeo_alias.as_deref().unwrap_or("new")
+        );
+        exports.push(ClassExport {
+            name: ctor.clone(),
+            member: Some("new".into()),
+            location: constructor.location.clone(),
         });
-    let names = zeo_parameter_names(&constructor, false);
-    let parameters = zeo_parameters(&constructor.parameters, &names)?;
-    let ctor = format!("{name}_new");
-    let symbol = make_binding(
-        constructor,
-        ClassOperation::Constructor(context.cxx_name.to_owned()),
-        "new",
-    );
-    let raw = format!("raw_{}", symbol.trim_start_matches("zcpp_"));
-    let outcome = format!("CppOutcome_{}", symbol.trim_start_matches("zcpp_"));
-    let _ = writeln!(
-        source,
-        "repr(C) struct {outcome} {{ pub error: i32, pub value: RawPointer }}\nextern C fn {raw}({}) -> {outcome};",
-        parameters.join(", ")
-    );
-    let arguments = names.join(", ");
-    let _ = writeln!(
-        source,
-        "pub fn {ctor}({}) -> Result<{name}, CppError> {{ unsafe {{ const outcome = {raw}({arguments}); if outcome.error == 0 {{ return Result.Ok({name} {{ raw: outcome.value }}); }} if outcome.error == 1 {{ return Result.Err(CppError.AllocationFailure); }} if outcome.error == 2 {{ return Result.Err(CppError.StandardException); }} return Result.Err(CppError.UnknownException); }} }}",
-        parameters.join(", ")
-    );
-    symbols.insert(raw, symbol);
-    unsafe_wrappers.insert(ctor);
+        let tag = format!("new:{:?}", constructor.parameters);
+        let symbol = make_binding(
+            constructor,
+            ClassOperation::Constructor(context.cxx_name.to_owned()),
+            &tag,
+        );
+        let raw = format!("raw_{}", symbol.trim_start_matches("zcpp_"));
+        let outcome = format!("CppOutcome_{}", symbol.trim_start_matches("zcpp_"));
+        if emitted_raw.insert(raw.clone()) {
+            let _ = writeln!(
+                source,
+                "repr(C) struct {outcome} {{ pub error: i32, pub value: RawPointer }}\nextern C fn {raw}({}) -> {outcome};",
+                parameters.join(", ")
+            );
+        }
+        let arguments = names.join(", ");
+        let _ = writeln!(
+            source,
+            "pub fn {ctor}({}) -> Result<{name}, CppError> {{ unsafe {{ const outcome = {raw}({arguments}); if outcome.error == 0 {{ return Result.Ok({name} {{ raw: outcome.value }}); }} if outcome.error == 1 {{ return Result.Err(CppError.AllocationFailure); }} if outcome.error == 2 {{ return Result.Err(CppError.StandardException); }} return Result.Err(CppError.UnknownException); }} }}",
+            parameters.join(", ")
+        );
+        symbols.insert(raw, symbol);
+        unsafe_wrappers.insert(ctor);
+    }
     let mut seen = BTreeSet::new();
     for method in &class.methods {
         if !seen.insert(&method.name) {
@@ -84,7 +102,13 @@ pub fn render_class(class: &Class, context: &ClassContext<'_>) -> Result<ClassRe
             ));
         }
         let method_name = method.name.rsplit("::").next().unwrap_or(&method.name);
-        let zeo_name = format!("{name}_{method_name}");
+        let short_name = method.zeo_alias.as_deref().unwrap_or(method_name);
+        let zeo_name = format!("{name}_{short_name}");
+        exports.push(ClassExport {
+            name: zeo_name.clone(),
+            member: Some(method_name.to_owned()),
+            location: method.location.clone(),
+        });
         let mut zeo_params = if method.static_method {
             Vec::new()
         } else if method.const_method {
@@ -123,17 +147,20 @@ pub fn render_class(class: &Class, context: &ClassContext<'_>) -> Result<ClassRe
             format!("(*self).raw, {arguments}")
         };
         if method.may_throw {
+            needs_error = true;
             let outcome = format!("CppOutcome_{suffix}");
             let field = if result == "void" {
                 String::new()
             } else {
                 format!(", pub value: {result}")
             };
-            let _ = writeln!(
-                source,
-                "repr(C) struct {outcome} {{ pub error: i32{field} }}\nextern C fn {raw}({}) -> {outcome};",
-                raw_params.join(", ")
-            );
+            if emitted_raw.insert(raw.clone()) {
+                let _ = writeln!(
+                    source,
+                    "repr(C) struct {outcome} {{ pub error: i32{field} }}\nextern C fn {raw}({}) -> {outcome};",
+                    raw_params.join(", ")
+                );
+            }
             let success = if result == "void" {
                 "Result.Ok".to_owned()
             } else {
@@ -145,45 +172,91 @@ pub fn render_class(class: &Class, context: &ClassContext<'_>) -> Result<ClassRe
                 zeo_params.join(", ")
             );
         } else {
+            if emitted_raw.insert(raw.clone()) {
+                let _ = writeln!(
+                    source,
+                    "extern C fn {raw}({}) -> {result};",
+                    raw_params.join(", ")
+                );
+            }
             let _ = writeln!(
                 source,
-                "extern C fn {raw}({}) -> {result};\npub fn {zeo_name}({}) -> {result} {{ unsafe {{ return {raw}({arguments}); }} }}",
-                raw_params.join(", "),
+                "pub fn {zeo_name}({}) -> {result} {{ unsafe {{ return {raw}({arguments}); }} }}",
                 zeo_params.join(", ")
             );
         }
         symbols.insert(raw, symbol);
         unsafe_wrappers.insert(zeo_name);
     }
-    let release = format!("{name}_release");
-    let function = Function {
-        name: release.clone(),
-        result: ValueType::Void,
-        parameters: Vec::new(),
-        parameter_names: Vec::new(),
-        static_method: false,
-        const_method: false,
-        may_throw: false,
-        location: class.location.clone(),
-    };
-    let symbol = make_binding(
-        function,
-        ClassOperation::Release(context.cxx_name.to_owned()),
-        "release",
-    );
-    let raw = format!("raw_{}", symbol.trim_start_matches("zcpp_"));
-    let _ = writeln!(
-        source,
-        "extern C fn {raw}(self: RawPointer) -> void;\npub fn {release}(self: {name}) -> void {{ unsafe {{ const raw = self.raw; intrinsic.ownership.assume_released(move self); {raw}(raw); }} }}"
-    );
-    symbols.insert(raw, symbol);
-    unsafe_wrappers.insert(release);
+    if class.owned {
+        let release = format!("{name}_release");
+        let release_location = class
+            .destructor_location
+            .clone()
+            .unwrap_or_else(|| class.location.clone());
+        exports.push(ClassExport {
+            name: release.clone(),
+            member: None,
+            location: release_location.clone(),
+        });
+        let function = Function {
+            name: release.clone(),
+            zeo_alias: None,
+            result: ValueType::Void,
+            parameters: Vec::new(),
+            parameter_names: Vec::new(),
+            static_method: false,
+            const_method: false,
+            may_throw: false,
+            location: release_location,
+        };
+        let symbol = make_binding(
+            function,
+            ClassOperation::Release(context.cxx_name.to_owned()),
+            "release",
+        );
+        let raw = format!("raw_{}", symbol.trim_start_matches("zcpp_"));
+        if emitted_raw.insert(raw.clone()) {
+            let _ = writeln!(source, "extern C fn {raw}(self: RawPointer) -> void;");
+        }
+        let _ = writeln!(
+            source,
+            "pub fn {release}(self: {name}) -> void {{ unsafe {{ const raw = self.raw; intrinsic.ownership.assume_released(move self); {raw}(raw); }} }}"
+        );
+        symbols.insert(raw, symbol);
+        unsafe_wrappers.insert(release);
+    }
+    for (field, alias) in &class.fields {
+        let rendered = render_field(
+            field,
+            context,
+            alias.as_deref().unwrap_or(&field.name),
+            emitted_raw,
+        )?;
+        source.push_str(&rendered.source);
+        symbols.extend(rendered.symbols);
+        unsafe_wrappers.extend(rendered.unsafe_wrappers);
+        bindings.extend(rendered.bindings);
+        exports.extend(rendered.exports);
+    }
+    for (member, constant) in &class.constants {
+        let ty = zeo_type(&constant.ty)?;
+        let constant_name = member.alias.as_deref().unwrap_or(&member.name);
+        let name = format!("{name}_{constant_name}");
+        exports.push(ClassExport {
+            name: name.clone(),
+            member: Some(member.name.clone()),
+            location: constant.location.clone(),
+        });
+        let _ = writeln!(source, "pub const {name}: {ty} = {};", constant.value);
+    }
     Ok(ClassRendered {
         source,
         symbols,
         unsafe_wrappers,
         bindings,
-        needs_error: true,
+        exports,
+        needs_error,
     })
 }
 
@@ -191,12 +264,14 @@ pub fn render_field(
     field: &Field,
     context: &ClassContext<'_>,
     name: &str,
+    emitted_raw: &mut BTreeSet<String>,
 ) -> Result<ClassRendered, String> {
     let ty = zeo_type(&field.ty)?;
     let mut source = String::new();
     let mut symbols = BTreeMap::new();
     let mut unsafe_wrappers = BTreeSet::new();
     let mut bindings = Vec::new();
+    let mut exports = Vec::new();
     for setter in [false, true] {
         if setter && field.readonly {
             continue;
@@ -220,8 +295,14 @@ pub fn render_field(
         } else {
             format!("{}_{name}", context.zeo_name)
         };
+        exports.push(ClassExport {
+            name: zeo_name.clone(),
+            member: Some(field.name.clone()),
+            location: field.location.clone(),
+        });
         let function = Function {
             name: zeo_name.clone(),
+            zeo_alias: None,
             result: if setter {
                 ValueType::Void
             } else {
@@ -243,15 +324,24 @@ pub fn render_field(
             location: field.location.clone(),
         };
         if setter {
+            if emitted_raw.insert(raw.clone()) {
+                let _ = writeln!(
+                    source,
+                    "extern C fn {raw}(self: RawPointer, value: {ty}) -> void;"
+                );
+            }
             let _ = writeln!(
                 source,
-                "extern C fn {raw}(self: RawPointer, value: {ty}) -> void;\npub fn {zeo_name}(self: &mut {}, value: {ty}) -> void {{ unsafe {{ {raw}((*self).raw, value); }} }}",
+                "pub fn {zeo_name}(self: &mut {}, value: {ty}) -> void {{ unsafe {{ {raw}((*self).raw, value); }} }}",
                 context.zeo_name
             );
         } else {
+            if emitted_raw.insert(raw.clone()) {
+                let _ = writeln!(source, "extern C fn {raw}(self: RawPointer) -> {ty};");
+            }
             let _ = writeln!(
                 source,
-                "extern C fn {raw}(self: RawPointer) -> {ty};\npub fn {zeo_name}(self: &{}) -> {ty} {{ unsafe {{ return {raw}((*self).raw); }} }}",
+                "pub fn {zeo_name}(self: &{}) -> {ty} {{ unsafe {{ return {raw}((*self).raw); }} }}",
                 context.zeo_name
             );
         }
@@ -284,6 +374,7 @@ pub fn render_field(
         symbols,
         unsafe_wrappers,
         bindings,
+        exports,
         needs_error: false,
     })
 }

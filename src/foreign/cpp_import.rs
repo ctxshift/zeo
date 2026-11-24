@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 #[cfg(test)]
 pub(crate) use build::parse_depfile;
 pub use build::{compile_adapter_group, compile_source, compiler_identity, resolve_header};
-pub use inspect::{inspect, inspect_cached, inspect_inferred, inspect_inferred_cached};
+pub use inspect::{Usage, inspect, inspect_cached, inspect_inferred, inspect_inferred_cached};
 pub use render_cxx::{adapter, adapter_unit};
 pub use render_zeo::{render_class, render_field, zeo_parameter_names};
 
@@ -49,8 +49,32 @@ pub fn zeo_type(value: &ValueType) -> Result<&'static str, String> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelectionRequest {
+    pub name: String,
+    pub macro_constant: bool,
+    pub members: Option<Vec<MemberRequest>>,
+}
+
+impl From<&str> for SelectionRequest {
+    fn from(name: &str) -> Self {
+        Self {
+            name: name.into(),
+            macro_constant: false,
+            members: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberRequest {
+    pub name: String,
+    pub alias: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Function {
     pub name: String,
+    pub zeo_alias: Option<String>,
     pub result: ValueType,
     pub parameters: Vec<ValueType>,
     pub parameter_names: Vec<String>,
@@ -65,7 +89,14 @@ pub struct Class {
     pub name: String,
     pub constructors: Vec<Function>,
     pub methods: Vec<Function>,
+    pub fields: Vec<(Field, Option<String>)>,
+    pub constants: Vec<(MemberRequest, Constant)>,
+    pub unavailable_methods: BTreeMap<String, String>,
+    pub implicit_default_ctor: bool,
+    pub owned: bool,
     pub destructor: bool,
+    #[serde(default)]
+    pub destructor_location: Option<Location>,
     pub location: Location,
 }
 
@@ -206,5 +237,12 @@ pub struct ClassRendered {
     pub symbols: BTreeMap<String, String>,
     pub unsafe_wrappers: BTreeSet<String>,
     pub bindings: Vec<Binding>,
+    pub exports: Vec<ClassExport>,
     pub needs_error: bool,
+}
+
+pub struct ClassExport {
+    pub name: String,
+    pub member: Option<String>,
+    pub location: Location,
 }

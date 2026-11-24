@@ -207,6 +207,7 @@ impl Project {
             sources,
             modules: snapshot.modules.clone(),
             cpp_bindings: Vec::new(),
+            cpp_method_errors: BTreeMap::new(),
             cpp_origins: BTreeMap::new(),
             proofs: snapshot.proofs.clone(),
         })

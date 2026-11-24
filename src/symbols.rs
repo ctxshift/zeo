@@ -37,6 +37,7 @@ pub struct Reference {
     pub location: Location,
     pub definition: Location,
     pub generated: bool,
+    pub(crate) symbol: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -53,7 +54,7 @@ pub(crate) struct Index {
     pub completions: std::collections::BTreeMap<String, Completion>,
     pub symbols: Vec<Symbol>,
     pub references: Vec<Reference>,
-    locations: std::collections::BTreeMap<Location, usize>,
+    locations: std::collections::BTreeMap<(Location, String), usize>,
     seen: std::collections::BTreeSet<Reference>,
 }
 
@@ -71,7 +72,7 @@ impl Index {
         if source.text.get(selection.offset..selection.end) != Some(selection.text.as_str()) {
             return;
         }
-        let definition = self.define(project, target.0, target.1, kind, detail);
+        let (definition, symbol) = self.define_entry(project, target.0, target.1, kind, detail);
         let reference = Reference {
             location: Location {
                 path: source.path.clone(),
@@ -80,6 +81,7 @@ impl Index {
             },
             definition,
             generated: false,
+            symbol,
         };
         if self.seen.insert(reference.clone()) {
             self.references.push(reference);
@@ -94,6 +96,17 @@ impl Index {
         kind: SymbolKind,
         detail: String,
     ) -> Location {
+        self.define_entry(project, file, token, kind, detail).0
+    }
+
+    fn define_entry(
+        &mut self,
+        project: &Project,
+        file: usize,
+        token: &Token,
+        kind: SymbolKind,
+        detail: String,
+    ) -> (Location, usize) {
         let source = &project.sources[file];
         let origin = project.cpp_origins.get(&(file, token.text.clone()));
         let location = origin.and_then(cpp_location).unwrap_or_else(|| Location {
@@ -101,14 +114,16 @@ impl Index {
             byte_start: token.offset,
             byte_end: token.end.min(source.text.len()),
         });
-        if let Some(&id) = self.locations.get(&location) {
+        let key = (location.clone(), token.text.clone());
+        if let Some(&id) = self.locations.get(&key) {
             let symbol = &mut self.symbols[id];
             if symbol.detail.is_empty() {
                 symbol.detail = detail;
             }
-            return location;
+            return (location, id);
         }
-        self.locations.insert(location.clone(), self.symbols.len());
+        let id = self.symbols.len();
+        self.locations.insert(key, id);
         self.symbols.push(Symbol {
             generated: origin.is_some(),
             name: token.text.clone(),
@@ -119,11 +134,14 @@ impl Index {
                 && source.text.get(token.offset..token.end) == Some(&token.text)
                 && !token.text.starts_with('$'),
         });
-        location
+        (location, id)
     }
+
     pub fn mark_generated(&mut self, location: &Location) {
-        if let Some(&id) = self.locations.get(location) {
-            self.symbols[id].generated = true;
+        for symbol in &mut self.symbols {
+            if &symbol.location == location {
+                symbol.generated = true;
+            }
         }
     }
 
@@ -136,7 +154,7 @@ impl Index {
         kind: SymbolKind,
         detail: String,
     ) {
-        let definition = self.define(project, target.0, target.1, kind, detail);
+        let (definition, symbol) = self.define_entry(project, target.0, target.1, kind, detail);
         let source = &project.sources[file];
         let Some(text) = source.text.get(token.offset..token.end) else {
             return;
@@ -174,6 +192,7 @@ impl Index {
             },
             definition,
             generated: false,
+            symbol,
         };
         if self.seen.insert(reference.clone()) {
             self.references.push(reference);
@@ -187,7 +206,7 @@ impl Index {
                 .iter()
                 .find(|import| import.alias.text == alias)
         {
-            let definition = self.define(
+            let (definition, symbol) = self.define_entry(
                 project,
                 file,
                 &import.alias,
@@ -202,6 +221,7 @@ impl Index {
                 },
                 definition,
                 generated: false,
+                symbol,
             };
             if self.seen.insert(reference.clone()) {
                 self.references.push(reference);
@@ -221,7 +241,7 @@ impl Index {
         if source.text.get(token.offset..token.end) != Some(token.text.as_str()) {
             return;
         }
-        let definition = self.define(
+        let (definition, symbol) = self.define_entry(
             project,
             owner,
             builder,
@@ -236,6 +256,7 @@ impl Index {
             },
             definition,
             generated: true,
+            symbol,
         };
         if self.seen.insert(reference.clone()) {
             self.references.push(reference);

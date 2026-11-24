@@ -1,8 +1,8 @@
 use super::lexer::{decode_string, is_identifier};
 use super::{
-    Arm, AssociatedConstant, AssociatedType, Block, CImport, CppImport, CppSelection, Diagnostic,
-    Expression, Function, GenericParameter, PatternBindings, Result, Statement, Token, TypeExpr,
-    TypeKind, Visibility,
+    Arm, AssociatedConstant, AssociatedType, Block, CImport, CppImport, CppMemberSelection,
+    CppSelection, Diagnostic, Expression, Function, GenericParameter, PatternBindings, Result,
+    Statement, Token, TypeExpr, TypeKind, Visibility,
 };
 
 pub(super) struct Parser {
@@ -69,6 +69,7 @@ impl Parser {
                 name,
                 alias: rename,
                 macro_constant,
+                members: None,
             });
         }
         self.expect("}")?;
@@ -128,11 +129,24 @@ impl Parser {
             } else {
                 None
             };
-            self.expect(";")?;
+            let members = if self.at("{") {
+                if macro_constant {
+                    return Err(Diagnostic::new(
+                        name.offset,
+                        "C++ macro selection cannot list class members",
+                    )
+                    .end(name.end));
+                }
+                Some(self.cpp_members()?)
+            } else {
+                self.expect(";")?;
+                None
+            };
             selections.push(CppSelection {
                 name,
                 alias: rename,
                 macro_constant,
+                members,
             });
         }
         self.expect("}")?;
@@ -150,6 +164,103 @@ impl Parser {
         })
     }
 
+    fn cpp_members(&mut self) -> Result<Vec<CppMemberSelection>> {
+        let open = self.expect("{")?;
+        let mut members = Vec::new();
+        while !self.at("}") && !self.at("") {
+            let mut name = self.name()?;
+            let operator = name.text == "operator";
+            if operator {
+                let symbol = self.take();
+                name.end = symbol.end;
+                if is_identifier(&symbol.text) && symbol.text != "as" {
+                    name.text.push(' ');
+                    name.text.push_str(&symbol.text);
+                } else {
+                    let mut spelling = symbol.text;
+                    while self.tokens[self.index].offset == name.end
+                        && !matches!(self.tokens[self.index].text.as_str(), "" | ";" | "}")
+                        && !is_identifier(&self.tokens[self.index].text)
+                    {
+                        let part = self.take();
+                        spelling.push_str(&part.text);
+                        name.end = part.end;
+                    }
+                    if !matches!(
+                        spelling.as_str(),
+                        "()" | "[]"
+                            | "+"
+                            | "-"
+                            | "*"
+                            | "/"
+                            | "%"
+                            | "^"
+                            | "&"
+                            | "|"
+                            | "~"
+                            | "!"
+                            | "="
+                            | "<"
+                            | ">"
+                            | "+="
+                            | "-="
+                            | "*="
+                            | "/="
+                            | "%="
+                            | "^="
+                            | "&="
+                            | "|="
+                            | "<<"
+                            | ">>"
+                            | "<<="
+                            | ">>="
+                            | "=="
+                            | "!="
+                            | "<="
+                            | ">="
+                            | "<=>"
+                            | "&&"
+                            | "||"
+                            | "++"
+                            | "--"
+                            | ","
+                            | "->"
+                            | "->*"
+                    ) {
+                        return Err(
+                            Diagnostic::new(symbol.offset, "expected a C++ operator name")
+                                .end(name.end),
+                        );
+                    }
+                    name.text.push_str(&spelling);
+                }
+            }
+            let alias = if self.at("as") {
+                self.take();
+                Some(self.name()?)
+            } else if operator {
+                return Err(Diagnostic::new(
+                    name.offset,
+                    "C++ operator selection requires an alias",
+                )
+                .end(name.end));
+            } else {
+                None
+            };
+            self.expect(";")?;
+            members.push(CppMemberSelection { name, alias });
+        }
+        let close = self.expect("}")?;
+        if members.is_empty() {
+            return Err(Diagnostic::new(
+                open.offset,
+                "C++ class selection block must list at least one member",
+            )
+            .end(close.end));
+        }
+        Ok(members)
+    }
+
     fn cpp_name(&mut self) -> Result<Token> {
         let mut name = self.tokens[self.index].clone();
         if !name
@@ -162,7 +273,11 @@ impl Parser {
         }
         name.text.clear();
         let mut depth = 0i32;
-        while !(self.at("") || self.at(";") || self.at("}") || depth == 0 && self.at("as")) {
+        while !(self.at("")
+            || self.at(";")
+            || self.at("}")
+            || depth == 0 && (self.at("as") || self.at("{")))
+        {
             let token = self.take();
             match token.text.as_str() {
                 "<" => depth += 1,
@@ -182,6 +297,12 @@ impl Parser {
                 return Err(
                     Diagnostic::new(token.offset, "unmatched '>' in C++ name").end(token.end)
                 );
+            }
+            let identifier_byte = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_';
+            if name.text.as_bytes().last().is_some_and(identifier_byte)
+                && token.text.as_bytes().first().is_some_and(identifier_byte)
+            {
+                name.text.push(' ');
             }
             name.text.push_str(&token.text);
             name.end = token.end;

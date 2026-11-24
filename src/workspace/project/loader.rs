@@ -185,6 +185,7 @@ impl Project {
             sources: Vec::new(),
             modules: BTreeMap::new(),
             cpp_bindings: Vec::new(),
+            cpp_method_errors: BTreeMap::new(),
             cpp_origins: BTreeMap::new(),
             proofs: Vec::new(),
         };
@@ -273,6 +274,7 @@ impl Project {
             sources: Vec::new(),
             modules: BTreeMap::new(),
             cpp_bindings: Vec::new(),
+            cpp_method_errors: BTreeMap::new(),
             cpp_origins: BTreeMap::new(),
             proofs: Vec::new(),
         };

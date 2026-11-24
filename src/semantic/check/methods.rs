@@ -744,6 +744,25 @@ impl Checker<'_> {
         )))
     }
 
+    pub(super) fn cpp_member_label<'a>(&self, file: usize, label: &'a str) -> Option<&'a str> {
+        self.project
+            .cpp_origins
+            .contains_key(&(file, label.to_owned()))
+            .then_some(())?;
+        self.project.sources[file]
+            .unit
+            .records
+            .iter()
+            .filter_map(|record| {
+                label
+                    .strip_prefix(&record.name.text)?
+                    .strip_prefix('_')
+                    .map(|member| (record.name.text.len(), member))
+            })
+            .max_by_key(|(length, _)| *length)
+            .map(|(_, member)| member)
+    }
+
     pub(super) fn cpp_method_call(
         &mut self,
         expression: &syntax::Expression,
@@ -778,6 +797,17 @@ impl Checker<'_> {
                 arguments.clone(),
             ),
         };
+        if let Some((class, member)) = method.split_once('.') {
+            let label = format!("{class}_{member}");
+            let target = format!("{alias}.{label}");
+            return Ok(self
+                .signatures
+                .get(&target)
+                .is_some_and(|signature| {
+                    self.cpp_member_label(signature.file, &label) == Some(member)
+                })
+                .then(|| rewrite(target)));
+        }
         let constructor = format!("{alias}.{method}_new");
         if let Some(signature) = self.signatures.get(&constructor)
             && self
@@ -844,29 +874,30 @@ impl Checker<'_> {
                 )),
             };
         }
-        let suffix = format!("_{method}");
         let methods = self
             .signatures
             .iter()
-            .filter(|(name, signature)| {
-                name.starts_with(&prefix)
-                    && name.ends_with(&suffix)
-                    && self
-                        .project
-                        .cpp_origins
-                        .contains_key(&(signature.file, name[prefix.len()..].to_owned()))
-                    && signature.parameters.first().is_some_and(|parameter| {
-                        if let Type::Aggregate(key) = parameter
-                            && let crate::aggregate::Shape::Reference { .. } = self.types.get(*key)
-                        {
-                            true
-                        } else {
-                            false
-                        }
-                    })
+            .filter_map(|(name, signature)| {
+                let label = name.strip_prefix(&prefix)?;
+                if self.cpp_member_label(signature.file, label) != Some(method) {
+                    return None;
+                }
+                let (owner, _) = self.types.reference_parts(*signature.parameters.first()?)?;
+                Some((name, owner))
             })
             .collect::<Vec<_>>();
-        if methods.is_empty() {
+        let import_file = self.project.sources[self.file]
+            .imports
+            .get(alias)
+            .and_then(|module| self.project.modules.get(module))
+            .and_then(|files| files.first());
+        let unavailable = self
+            .project
+            .cpp_method_errors
+            .iter()
+            .filter(|((file, _, name), _)| Some(file) == import_file && name == method)
+            .collect::<Vec<_>>();
+        if methods.is_empty() && unavailable.is_empty() {
             return Ok(None);
         }
         if direct && arguments.is_empty() {
@@ -887,17 +918,19 @@ impl Checker<'_> {
                 format!("no imported C++ method '{method}' for this receiver type"),
             ));
         };
+        for ((_, class, _), error) in unavailable {
+            let owner = Token {
+                text: format!("{alias}.{class}"),
+                ..callee.token.clone()
+            };
+            if self.types.named(self.project, self.file, &owner).ok() == Some(receiver_type) {
+                return Err(Diagnostic::new(callee.token.offset, error.clone()).code("E0205"));
+            }
+        }
         let mut candidates = methods
             .into_iter()
-            .filter_map(|(name, signature)| {
-                let Type::Aggregate(key) = signature.parameters[0] else {
-                    return None;
-                };
-                let crate::aggregate::Shape::Reference { inner, .. } = self.types.get(key) else {
-                    return None;
-                };
-                (*inner == receiver_type).then(|| name.clone())
-            })
+            .filter(|(_, owner)| *owner == receiver_type)
+            .map(|(name, _)| name.clone())
             .collect::<Vec<_>>();
         if candidates.len() > 1 {
             return Err(Diagnostic::new(

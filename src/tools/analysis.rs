@@ -742,14 +742,12 @@ impl Analysis {
             .references
             .iter()
             .filter(|reference| matches(&reference.location))
-            .map(|reference| &reference.definition)
+            .map(|reference| reference.symbol)
             .collect();
         if !targets.is_empty() {
-            return self
-                .index
-                .symbols
-                .iter()
-                .filter(|symbol| targets.contains(&symbol.location))
+            return targets
+                .into_iter()
+                .filter_map(|symbol| self.index.symbols.get(symbol))
                 .collect();
         }
         self.index

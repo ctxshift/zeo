@@ -165,6 +165,46 @@ fn locates_cpp_headers_before_importing_declarations() {
 }
 
 #[test]
+fn formats_nested_cpp_member_selections_idempotently() {
+    let trial = Workspace::new("zeo-fmt-test");
+    let source = trial.0.join("members.zeo");
+    std::fs::write(
+        &source,
+        "cpp /* native */ import api from \"api.hpp\" { demo::Box<unsigned int, double> as Box { new; operator() as next; operator[] as get; operator<=> as compare; operator, as comma; operator bool as ready; value as item; } demo::answer; }\n",
+    )
+    .unwrap();
+    let result = trial.zeo(&["fmt", "members.zeo"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&source).unwrap(),
+        concat!(
+            "cpp /* native */ import api from \"api.hpp\" {\n",
+            "    demo::Box<unsigned int, double> as Box {\n",
+            "        new;\n",
+            "        operator() as next;\n",
+            "        operator[] as get;\n",
+            "        operator<=> as compare;\n",
+            "        operator, as comma;\n",
+            "        operator bool as ready;\n",
+            "        value as item;\n",
+            "    }\n",
+            "    demo::answer;\n",
+            "}\n",
+        )
+    );
+    assert!(
+        trial
+            .zeo(&["fmt", "--check", "members.zeo"])
+            .status
+            .success()
+    );
+}
+
+#[test]
 fn rejects_malformed_cpp_imports_at_the_declaration() {
     let trial = Workspace::new("zeo-fmt-test");
     let source = trial.0.join("invalid.zeo");
@@ -184,6 +224,18 @@ fn rejects_malformed_cpp_imports_at_the_declaration() {
         (
             "cpp import math from \"math.hpp\" { demo::::Accumulator; }",
             "invalid C++ namespace separator",
+        ),
+        (
+            "cpp import math from \"math.hpp\" { Counter {} }",
+            "C++ class selection block must list at least one member",
+        ),
+        (
+            "cpp import math from \"math.hpp\" { macro COUNT { value; } }",
+            "C++ macro selection cannot list class members",
+        ),
+        (
+            "cpp import math from \"math.hpp\" { Counter { operator+; } }",
+            "C++ operator selection requires an alias",
         ),
     ] {
         std::fs::write(&source, text).unwrap();

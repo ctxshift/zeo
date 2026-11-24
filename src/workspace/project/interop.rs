@@ -189,52 +189,85 @@ impl Project {
                     .map(|(name, value)| format!("-D{name}={value}")),
             );
         }
-        let usages = if import.selections.is_empty() {
+        let inferred = import.selections.is_empty();
+        let (usage_tokens, usages) = if inferred {
             let tokens = syntax::lex(&source.text).map_err(|error| source.diagnostic(error))?;
             tokens
                 .windows(3)
-                .filter(|tokens| tokens[0].text == import.alias.text && tokens[1].text == ".")
-                .map(|tokens| tokens[2].clone())
-                .collect::<Vec<_>>()
+                .enumerate()
+                .filter(|(_, tokens)| tokens[0].text == import.alias.text && tokens[1].text == ".")
+                .map(|(index, usage)| {
+                    let after = tokens.get(index + 3).map(|token| token.text.as_str());
+                    let member = match after {
+                        Some(".") => tokens.get(index + 4).map(|token| token.text.clone()),
+                        _ => None,
+                    };
+                    (
+                        usage[2].clone(),
+                        crate::cpp_import::Usage {
+                            name: usage[2].text.clone(),
+                            member,
+                            called: after == Some("("),
+                        },
+                    )
+                })
+                .unzip::<_, _, Vec<_>, Vec<_>>()
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
-        let names = import
+        for members in import
             .selections
             .iter()
-            .map(|selection| {
-                if selection.macro_constant {
-                    format!("macro {}", selection.name.text)
-                } else {
-                    selection.name.text.clone()
+            .filter_map(|selection| selection.members.as_ref())
+        {
+            let mut names = BTreeSet::new();
+            for member in members {
+                if !names.insert(&member.name.text) {
+                    return Err(source.diagnostic(
+                        Diagnostic::new(
+                            member.name.offset,
+                            format!("duplicate C++ member selection '{}'", member.name.text),
+                        )
+                        .end(member.name.end)
+                        .code("E0202"),
+                    ));
                 }
+            }
+        }
+        let requests = import
+            .selections
+            .iter()
+            .map(|selection| crate::cpp_import::SelectionRequest {
+                name: selection.name.text.clone(),
+                macro_constant: selection.macro_constant,
+                members: selection.members.as_ref().map(|members| {
+                    members
+                        .iter()
+                        .map(|member| crate::cpp_import::MemberRequest {
+                            name: member.name.text.clone(),
+                            alias: member.alias.as_ref().map(|alias| alias.text.clone()),
+                        })
+                        .collect()
+                }),
             })
             .collect::<Vec<_>>();
-        let inferred = import.selections.is_empty();
-        let names = if inferred {
-            usages
-                .iter()
-                .map(|token| token.text.clone())
-                .collect::<Vec<_>>()
-        } else {
-            names
-        };
-        let inspected = if let Some(cpp_cache) = cpp_cache {
-            if inferred {
-                crate::cpp_import::inspect_inferred_cached(&header, &names, &args, cpp_cache)
-            } else {
-                crate::cpp_import::inspect_cached(&header, &names, &args, cpp_cache)
+        let inspected = match (inferred, cpp_cache) {
+            (true, Some(cache)) => {
+                crate::cpp_import::inspect_inferred_cached(&header, &usages, &args, cache)
             }
-        } else if inferred {
-            crate::cpp_import::inspect_inferred(&header, &names, &args)
-        } else {
-            crate::cpp_import::inspect(&header, &names, &args).map(|declarations| {
-                crate::cpp_import::CachedDeclarations {
-                    declarations,
-                    names: names.clone(),
-                    identity: String::new(),
-                }
-            })
+            (false, Some(cache)) => {
+                crate::cpp_import::inspect_cached(&header, &requests, &args, cache)
+            }
+            (true, None) => crate::cpp_import::inspect_inferred(&header, &usages, &args),
+            (false, None) => {
+                crate::cpp_import::inspect(&header, &requests, &args).map(|declarations| {
+                    crate::cpp_import::CachedDeclarations {
+                        declarations,
+                        names: Vec::new(),
+                        identity: String::new(),
+                    }
+                })
+            }
         }
         .map_err(|error| {
             let offset = import
@@ -264,7 +297,7 @@ impl Project {
                         .strip_prefix("macro ")
                         .map_or((false, name.as_str()), |name| (true, name));
                     let leaf = name.rsplit("::").next().unwrap_or(name);
-                    let token = usages
+                    let token = usage_tokens
                         .iter()
                         .find(|token| {
                             token.text == leaf || token.text.starts_with(&format!("{leaf}_"))
@@ -278,6 +311,7 @@ impl Project {
                         },
                         alias: None,
                         macro_constant,
+                        members: None,
                     }
                 })
                 .collect::<Vec<_>>()
@@ -286,31 +320,49 @@ impl Project {
         };
         let declarations = inspected.declarations;
         let import_digest = inspected.identity;
+        let class_name = |selection: &syntax::CppSelection| {
+            selection.alias.as_ref().map_or_else(
+                || {
+                    selection
+                        .name
+                        .text
+                        .split('<')
+                        .next()
+                        .unwrap_or(&selection.name.text)
+                        .rsplit("::")
+                        .next()
+                        .unwrap_or(&selection.name.text)
+                        .to_owned()
+                },
+                |alias| alias.text.clone(),
+            )
+        };
         let class_names = selections
             .iter()
             .zip(&declarations)
             .filter(|(_, declaration)| {
                 matches!(declaration, crate::cpp_import::Declaration::Class(_))
             })
-            .map(|(selection, _)| {
-                (
-                    selection.name.text.clone(),
-                    selection.alias.as_ref().map_or_else(
-                        || selection.name.text.rsplit("::").next().unwrap().to_owned(),
-                        |alias| alias.text.clone(),
-                    ),
-                )
-            })
+            .map(|(selection, _)| (selection.name.text.clone(), class_name(selection)))
             .collect::<BTreeMap<_, _>>();
-        let mut generated = String::new();
+        let needs_intrinsic = declarations.iter().any(|declaration| {
+            matches!(declaration, crate::cpp_import::Declaration::Class(class) if class.owned)
+        });
+        let mut generated = if needs_intrinsic {
+            "use intrinsic;\n".to_owned()
+        } else {
+            String::new()
+        };
         let mut symbols = BTreeMap::new();
-        let mut imported_names = BTreeSet::new();
+        let mut imported_names = BTreeMap::new();
         let mut unsafe_wrappers = BTreeSet::new();
         let mut emitted_raw = BTreeSet::new();
         let mut has_cpp_error = false;
         let mut bindings = Vec::new();
         let mut origin_names = BTreeMap::new();
+        let mut method_errors = BTreeMap::new();
         for (selection, declaration) in selections.iter().zip(declarations) {
+            let token = selection.alias.as_ref().unwrap_or(&selection.name);
             if let crate::cpp_import::Declaration::Field(field) = &declaration {
                 let owner = class_names.get(&field.class).ok_or_else(|| {
                     source.diagnostic(
@@ -340,16 +392,19 @@ impl Project {
                     defines: cpp.map_or_else(BTreeMap::new, |settings| settings.defines.clone()),
                     import_digest: &import_digest,
                 };
-                let rendered = crate::cpp_import::render_field(field, &context, field_name)
-                    .map_err(|error| {
-                        source
-                            .diagnostic(Diagnostic::new(selection.name.offset, error).code("E0205"))
-                    })?;
+                let rendered =
+                    crate::cpp_import::render_field(field, &context, field_name, &mut emitted_raw)
+                        .map_err(|error| {
+                            source.diagnostic(
+                                Diagnostic::new(selection.name.offset, error).code("E0205"),
+                            )
+                        })?;
                 generated.push_str(&rendered.source);
                 symbols.extend(rendered.symbols);
                 unsafe_wrappers.extend(rendered.unsafe_wrappers);
-                for binding in &rendered.bindings {
-                    origin_names.insert(binding.function.name.clone(), field.location.clone());
+                for export in rendered.exports {
+                    record_cpp_export(source, &mut imported_names, &export.name, token)?;
+                    origin_names.insert(export.name, export.location);
                 }
                 bindings.extend(rendered.bindings);
                 continue;
@@ -359,15 +414,7 @@ impl Project {
                     || selection.name.text.rsplit("::").next().unwrap().to_owned(),
                     |alias| alias.text.clone(),
                 );
-                if !imported_names.insert(name.clone()) {
-                    return Err(source.diagnostic(
-                        Diagnostic::new(
-                            selection.name.offset,
-                            format!("duplicate C++ import name '{name}'"),
-                        )
-                        .code("E0202"),
-                    ));
-                }
+                record_cpp_export(source, &mut imported_names, &name, token)?;
                 let ty = crate::cpp_import::zeo_type(&constant.ty).map_err(|error| {
                     source.diagnostic(Diagnostic::new(selection.name.offset, error).code("E0205"))
                 })?;
@@ -379,10 +426,7 @@ impl Project {
                 let crate::cpp_import::Declaration::Class(class) = declaration else {
                     unreachable!()
                 };
-                let name = selection.alias.as_ref().map_or_else(
-                    || selection.name.text.rsplit("::").next().unwrap().to_owned(),
-                    |alias| alias.text.clone(),
-                );
+                let name = class_name(selection);
                 let context = crate::cpp_import::ClassContext {
                     header: &header,
                     cxx_name: &selection.name.text,
@@ -398,36 +442,46 @@ impl Project {
                     defines: cpp.map_or_else(BTreeMap::new, |settings| settings.defines.clone()),
                     import_digest: &import_digest,
                 };
-                let rendered =
-                    crate::cpp_import::render_class(&class, &context).map_err(|error| {
+                let rendered = crate::cpp_import::render_class(&class, &context, &mut emitted_raw)
+                    .map_err(|error| {
                         source
                             .diagnostic(Diagnostic::new(selection.name.offset, error).code("E0205"))
                     })?;
-                if !imported_names.insert(name.clone()) {
-                    return Err(source.diagnostic(
-                        Diagnostic::new(selection.name.offset, "duplicate C++ import name")
-                            .code("E0202"),
-                    ));
+                let mut exports = rendered
+                    .exports
+                    .into_iter()
+                    .map(|export| {
+                        let origin = export
+                            .member
+                            .as_ref()
+                            .and_then(|name| {
+                                selection
+                                    .members
+                                    .as_ref()?
+                                    .iter()
+                                    .find(|member| &member.name.text == name)
+                            })
+                            .map_or(token, |member| {
+                                member.alias.as_ref().unwrap_or(&member.name)
+                            });
+                        (origin, export)
+                    })
+                    .collect::<Vec<_>>();
+                exports.sort_by_key(|(origin, _)| origin.offset);
+                for (origin, export) in exports {
+                    record_cpp_export(source, &mut imported_names, &export.name, origin)?;
+                    origin_names.insert(export.name, export.location);
                 }
                 if rendered.needs_error && !has_cpp_error {
+                    record_cpp_export(source, &mut imported_names, "CppError", token)?;
                     generated.push_str("pub enum CppError { AllocationFailure, StandardException, UnknownException }\n");
                     has_cpp_error = true;
                 }
                 generated.push_str(&rendered.source);
                 symbols.extend(rendered.symbols);
                 unsafe_wrappers.extend(rendered.unsafe_wrappers);
-                for binding in &rendered.bindings {
-                    let suffix = match binding.operation.as_ref().unwrap() {
-                        crate::cpp_import::ClassOperation::Constructor(_) => "new",
-                        crate::cpp_import::ClassOperation::Method { name, .. } => name,
-                        crate::cpp_import::ClassOperation::Release(_) => "release",
-                        crate::cpp_import::ClassOperation::FieldGet { .. }
-                        | crate::cpp_import::ClassOperation::FieldSet { .. } => unreachable!(),
-                    };
-                    origin_names.insert(
-                        format!("{name}_{suffix}"),
-                        binding.function.location.clone(),
-                    );
+                for (member, error) in class.unavailable_methods {
+                    method_errors.insert((name.clone(), member), error);
                 }
                 bindings.extend(rendered.bindings);
                 continue;
@@ -452,15 +506,7 @@ impl Project {
                     format!("{}\0{}", header.display(), selection.name.text).as_bytes()
                 )[..24]
             );
-            if !imported_names.insert(name.clone()) {
-                return Err(source.diagnostic(
-                    Diagnostic::new(
-                        selection.name.offset,
-                        format!("duplicate C++ import name '{name}'"),
-                    )
-                    .code("E0202"),
-                ));
-            }
+            record_cpp_export(source, &mut imported_names, &name, token)?;
             let names = crate::cpp_import::zeo_parameter_names(function, false);
             let parameters = function
                 .parameters
@@ -476,6 +522,7 @@ impl Project {
             })?;
             if function.may_throw {
                 if !has_cpp_error {
+                    record_cpp_export(source, &mut imported_names, "CppError", token)?;
                     generated.push_str("pub enum CppError { AllocationFailure, StandardException, UnknownException }\n");
                     has_cpp_error = true;
                 }
@@ -561,10 +608,13 @@ impl Project {
             ),
         );
         let generated_file = self.sources.len();
+        for ((class, method), error) in method_errors {
+            self.cpp_method_errors
+                .insert((generated_file, class, method), error);
+        }
         for (name, origin) in origin_names {
             self.cpp_origins.insert((generated_file, name), origin);
         }
-        let needs_intrinsic = generated.contains("use intrinsic;");
         self.sources.push(Source {
             editable: false,
             wit_generated: false,
@@ -596,4 +646,20 @@ impl Project {
         self.cpp_bindings.extend(bindings);
         Ok(())
     }
+}
+
+fn record_cpp_export(
+    source: &Source,
+    exports: &mut BTreeMap<String, usize>,
+    name: &str,
+    token: &syntax::Token,
+) -> Result<(), Failure> {
+    if exports.insert(name.to_owned(), token.offset).is_some() {
+        return Err(source.diagnostic(
+            Diagnostic::new(token.offset, format!("duplicate C++ import name '{name}'"))
+                .end(token.end)
+                .code("E0202"),
+        ));
+    }
+    Ok(())
 }

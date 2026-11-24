@@ -867,3 +867,558 @@ fn main() -> i32 {
     assert_eq!(counts["cpp_adapter_objects_compiled"], 1);
     assert_eq!(Command::new(&exe).status().unwrap().code(), Some(42));
 }
+
+#[test]
+fn binds_selected_cpp_members_and_releases_the_owner() {
+    let work = Workspace::new("zeo-interop");
+    common::write_source(
+        work.0.join("api.hpp"),
+        r"
+        #include <string>
+        struct Counter {
+            static constexpr int KIND = 4;
+            static inline int released = 0;
+            int value;
+            Counter() : value(0) {}
+            Counter(int n, int m) : value(n + m) {}
+            Counter(const Counter&) = default;
+            Counter(Counter&&) = default;
+            Counter& operator=(const Counter&) = default;
+            ~Counter() noexcept { ++released; }
+            void advance(int n) noexcept { value += n; }
+            int operator()() noexcept { return ++value; }
+            explicit operator bool() const noexcept { return value != 0; }
+            std::string unsupported() const { return {}; }
+            int overloaded(int);
+            int overloaded(double);
+        };
+        inline int release_count() noexcept { return Counter::released; }
+    ",
+    )
+    .unwrap();
+    let source = work.0.join("main.zeo");
+    common::write_source(
+        &source,
+        r#"
+cpp import api from "api.hpp" {
+    Counter { new; advance; operator() as next; operator bool as ready; value; KIND; }
+    release_count;
+}
+fn main() -> i32 {
+    unsafe {
+        match api.Counter() {
+            Result.Ok(owner) => {
+                var counter = move owner;
+                api.Counter_set_value(&mut counter, 30);
+                api.advance(&mut counter, 7);
+                const value = api.Counter.next(&mut counter);
+                const ready = api.Counter_ready(&counter);
+                if api.Counter_value(&counter) != value { api.destroy(move counter); return 1; }
+                api.destroy(move counter);
+                if !ready || api.release_count() != 1 { return 2; }
+                return value + api.Counter_KIND;
+            }
+            Result.Err(_) => { return 3; }
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    assert_cpp_run(&work, &source, 42);
+}
+
+#[test]
+fn binds_selected_members_of_a_concrete_cpp_template() {
+    let work = Workspace::new("zeo-interop");
+    common::write_source(
+        work.0.join("api.hpp"),
+        r"
+        struct Unsupported {};
+        template<class T> struct Box {
+            Box(T n) : value(n) {}
+            T get() const noexcept { return value; }
+            int overloaded(int);
+            int overloaded(double);
+            Unsupported unsupported();
+            T value;
+        };
+    ",
+    )
+    .unwrap();
+    let source = work.0.join("main.zeo");
+    common::write_source(
+        &source,
+        r#"
+cpp import api from "api.hpp" { Box<int> { new; get; value; } }
+fn main() -> i32 {
+    unsafe {
+        match api.Box_new(41) {
+            Result.Ok(owner) => {
+                var box = move owner;
+                const current = api.get(&box);
+                api.Box_set_value(&mut box, current + 1);
+                const value = api.Box_value(&box);
+                api.Box_release(move box);
+                return value;
+            }
+            Result.Err(_) => { return 1; }
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    assert_cpp_run(&work, &source, 42);
+}
+
+#[test]
+fn calls_a_cpp_singleton_through_a_non_owning_handle() {
+    let work = Workspace::new("zeo-interop");
+    std::fs::create_dir(work.0.join("src")).unwrap();
+    let manifest = work.0.join("package.toml");
+    common::write_source(
+        &manifest,
+        r"
+manifest-version = 1
+[package]
+name = 'cpp-singleton'
+version = '0.1.0'
+source-root = 'src'
+[cpp]
+sources = ['src/singleton.cpp']
+[targets.app]
+kind = 'executable'
+root-module = 'app'
+",
+    )
+    .unwrap();
+    std::fs::create_dir(work.0.join("src/app")).unwrap();
+    common::write_source(
+        work.0.join("src/app/api.hpp"),
+        r"
+        class Singleton {
+            Singleton() = default;
+            ~Singleton() noexcept = default;
+            int value = 41;
+        public:
+            static Singleton& instance() { static Singleton singleton; return singleton; }
+            int read() const noexcept { return value; }
+            void increment() noexcept { ++value; }
+        };
+    ",
+    )
+    .unwrap();
+    common::write_source(
+        work.0.join("src/singleton.cpp"),
+        r#"
+        #include "app/api.hpp"
+        extern "C" void* singleton_address() { return &Singleton::instance(); }
+    "#,
+    )
+    .unwrap();
+    common::write_source(
+        work.0.join("src/app/main.zeo"),
+        r#"
+cpp import api from "api.hpp" { Singleton { read; increment; } }
+extern C fn singleton_address() -> RawPointer;
+fn main() -> i32 {
+    unsafe {
+        var handle = api.Singleton { raw: singleton_address() };
+        api.Singleton.increment(&mut handle);
+        const alias = handle;
+        return api.read(&alias);
+    }
+}
+"#,
+    )
+    .unwrap();
+    assert_cpp_run(&work, &manifest, 42);
+}
+
+#[test]
+fn infers_only_the_cpp_class_members_used_by_zeo() {
+    let work = Workspace::new("zeo-interop");
+    common::write_source(
+        work.0.join("api.hpp"),
+        r"
+        struct Unsupported {};
+        struct Counter {
+            int value;
+            Counter(int n) : value(n) {}
+            int read() const noexcept { return value; }
+            int overloaded(int);
+            int overloaded(double);
+            Unsupported unsupported();
+        };
+        struct Other {
+            int read(int);
+            int read(double);
+        };
+    ",
+    )
+    .unwrap();
+    let source = work.0.join("main.zeo");
+    let program = r#"
+cpp import api from "api.hpp";
+fn main() -> i32 {
+    unsafe {
+        match api.Counter(42) {
+            Result.Ok(owner) => {
+                defer api.destroy(move owner);
+                match api.Other() {
+                    Result.Ok(other) => {
+                        defer api.destroy(move other);
+                        return api.read(&owner);
+                    }
+                    Result.Err(_) => { return 2; }
+                }
+            }
+            Result.Err(_) => { return 1; }
+        }
+    }
+}
+"#;
+    common::write_source(&source, program).unwrap();
+    if !assert_cpp_run(&work, &source, 42) {
+        return;
+    }
+    for (call, member) in [
+        ("Counter.overloaded(&owner, 1)", "Counter::overloaded"),
+        ("read(&other, 1)", "Other::read"),
+    ] {
+        common::write_source(&source, program.replace("read(&owner)", call)).unwrap();
+        let output = common::zeo_bin()
+            .arg("check")
+            .arg(&source)
+            .output()
+            .unwrap();
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && diagnostic.contains("E0205") && diagnostic.contains(member),
+            "{diagnostic}"
+        );
+    }
+}
+
+#[test]
+fn infers_cpp_field_access_and_preserves_public_setters() {
+    let work = Workspace::new("zeo-interop");
+    common::write_source(
+        work.0.join("api.hpp"),
+        r"
+        class Private {
+            int value = 0;
+        public:
+            void set_value(int n) noexcept { value = n + 1; }
+            int read() const noexcept { return value; }
+        };
+        struct Public {
+            int value = 0;
+            void set_value(int n) noexcept { value = n + 2; }
+        };
+        struct Plain { int value = 0; int other = 0; };
+        struct Const { const int value = 11; };
+        ",
+    )
+    .unwrap();
+    let source = work.0.join("main.zeo");
+    common::write_source(
+        &source,
+        r#"
+cpp import api from "api.hpp";
+fn total() -> Result<i32, api.CppError> {
+    unsafe {
+        var first = try api.Private();
+        defer api.destroy(move first);
+        api.Private_set_value(&mut first, 5);
+        var second = try api.Public();
+        defer api.destroy(move second);
+        api.Public.set_value(&mut second, 0);
+        api.set_value(&mut second, 8);
+        var third = try api.Plain();
+        defer api.destroy(move third);
+        api.set_value(&mut third, 10);
+        api.Plain.set_other(&mut third, 5);
+        const fourth = try api.Const();
+        defer api.destroy(move fourth);
+        return Result.Ok(api.read(&first) + api.value(&second) + api.value(&third) + api.Plain_other(&third) + api.value(&fourth));
+    }
+}
+fn main() -> i32 {
+    match total() {
+        Result.Ok(value) => { return value; }
+        Result.Err(_) => { return 1; }
+    }
+}
+"#,
+    )
+    .unwrap();
+    assert_cpp_run(&work, &source, 42);
+}
+
+#[test]
+fn shares_cpp_raw_bindings_across_class_aliases() {
+    let work = Workspace::new("zeo-interop");
+    common::write_source(
+        work.0.join("api.hpp"),
+        r"
+        namespace demo {
+        template<class T, class U = long long> struct Box {
+            using result_type = U;
+            Box(const T n, result_type m) : value(n), other(m) {}
+            T get() const { return value; }
+            U read() const noexcept { return other; }
+            T value;
+            U other;
+        };
+        }
+        ",
+    )
+    .unwrap();
+    let source = work.0.join("main.zeo");
+    common::write_source(
+        &source,
+        r#"
+cpp import api from "api.hpp" {
+    demo::Box<unsigned int, long long> as B1 { new; get; read; value; }
+    demo::Box<unsigned int, long long> as B2 { new; get; read; value; }
+}
+fn through_aliases() -> Result<i32, api.CppError> {
+    unsafe {
+        const first = try api.B1_new(20, 22);
+        defer api.B1_release(move first);
+        var second = try api.B2_new(19, 22);
+        defer api.B2_release(move second);
+        api.B2_set_value(&mut second, api.B1_value(&first) + 1);
+        const first_value = try api.B1_get(&first);
+        const second_value = try api.B2_get(&second);
+        if first_value == 20 && second_value == 21 && api.B2_value(&second) == 21
+            && api.B1_read(&first) == 22 && api.B2_read(&second) == 22 {
+            return Result.Ok(42);
+        }
+        return Result.Ok(2);
+    }
+}
+fn main() -> i32 {
+    match through_aliases() {
+        Result.Ok(value) => { return value; }
+        Result.Err(_) => { return 1; }
+    }
+}
+"#,
+    )
+    .unwrap();
+    assert_cpp_run(&work, &source, 42);
+}
+
+#[test]
+fn validates_cpp_class_operations_before_native_compilation() {
+    let work = Workspace::new("zeo-interop");
+    common::write_source(
+        work.0.join("api.hpp"),
+        r"
+        struct ImplicitlyDeleted {
+            int& value;
+            int read() const noexcept { return value; }
+        };
+        struct AmbiguousConstructor {
+            AmbiguousConstructor();
+            AmbiguousConstructor(int = 1);
+        };
+        struct AmbiguousCall {
+            int operator()() const;
+            int operator()(int = 1) const;
+        };
+        struct AmbiguousPrivateCall {
+            int operator()() const;
+        private:
+            int operator()(int = 1) const;
+        };
+        template<int N> struct DepBitfield { unsigned bits : N; };
+        struct Throwing { ~Throwing() noexcept(false); };
+        struct Deleted { ~Deleted() = delete; };
+        class Private { ~Private() = default; };
+        ",
+    )
+    .unwrap();
+    let source = work.0.join("main.zeo");
+    for (selection, message) in [
+        ("ImplicitlyDeleted { new; }", "ImplicitlyDeleted::new"),
+        ("AmbiguousConstructor { new; }", "AmbiguousConstructor::new"),
+        (
+            "AmbiguousCall { operator() as call; }",
+            "operator()' is overloaded",
+        ),
+        (
+            "AmbiguousPrivateCall { operator() as call; }",
+            "operator()' is overloaded",
+        ),
+        ("DepBitfield<2> { bits; }", "bit-field"),
+        ("Throwing { new; }", "Throwing::~"),
+        ("Deleted { new; }", "Deleted::~"),
+        ("Private { new; }", "Private::~"),
+    ] {
+        common::write_source(
+            &source,
+            format!("cpp import api from \"api.hpp\" {{ {selection} }}\nfn main() -> i32 {{ return 0; }}\n"),
+        )
+        .unwrap();
+        for command in ["check", "emit-c", "build"] {
+            let mut zeo = common::zeo_bin();
+            zeo.arg(command).arg(&source);
+            if command != "check" {
+                zeo.arg("-o").arg(work.0.join(command));
+            }
+            let output = zeo.output().unwrap();
+            let diagnostic = String::from_utf8_lossy(&output.stderr);
+            if diagnostic.contains("requires libclang") {
+                assert!(!output.status.success());
+                return;
+            }
+            assert!(
+                !output.status.success()
+                    && diagnostic.contains("E0205")
+                    && diagnostic.contains(message),
+                "{command} {selection}: {diagnostic}"
+            );
+        }
+    }
+    common::write_source(
+        &source,
+        "cpp import api from \"api.hpp\" { ImplicitlyDeleted; }\nfn main() -> i32 { return 0; }\n",
+    )
+    .unwrap();
+    assert_cpp_run(&work, &source, 0);
+}
+
+#[test]
+fn reports_cpp_member_and_export_collisions_at_user_tokens() {
+    let work = Workspace::new("zeo-interop");
+    common::write_source(
+        work.0.join("api.hpp"),
+        r"
+        struct Foo {
+            int get() const noexcept;
+            int other() const noexcept;
+            int bar_baz() const noexcept;
+            void set_value(int) noexcept;
+            int value;
+            static constexpr int KIND = 1;
+        };
+        struct Foo_bar { int baz() const noexcept; };
+        int function() noexcept;
+        constexpr int answer = 42;
+        ",
+    )
+    .unwrap();
+    let source = work.0.join("main.zeo");
+    for (selection, duplicate, message) in [
+        (
+            "Foo { get; get; }",
+            "get;",
+            "duplicate C++ member selection",
+        ),
+        (
+            "Foo { get as a; get as b; }",
+            "get as b",
+            "duplicate C++ member selection",
+        ),
+        (
+            "Foo { new; new; }",
+            "new;",
+            "duplicate C++ member selection",
+        ),
+        (
+            "Foo { value; value; }",
+            "value;",
+            "duplicate C++ member selection",
+        ),
+        (
+            "Foo { KIND; KIND; }",
+            "KIND;",
+            "duplicate C++ member selection",
+        ),
+        ("Foo { get as item; other as item; }", "item;", "Foo_item"),
+        ("Foo { value; get as value; }", "value;", "Foo_value"),
+        ("Foo { get as value; value; }", "value;", "Foo_value"),
+        ("Foo { value; set_value; }", "set_value;", "Foo_set_value"),
+        ("Foo { new; get as release; }", "release;", "Foo_release"),
+        ("Foo { new; get as new; }", "new;", "Foo_new"),
+        ("Foo { get as x; set_value as x; }", "x;", "Foo_x"),
+        ("Foo { KIND as x; other as x; }", "x;", "Foo_x"),
+        (
+            "Foo { new; bar_baz; } Foo_bar { new; baz; }",
+            "baz;",
+            "Foo_bar_baz",
+        ),
+        (
+            "Foo as Box { new; } Foo_bar as Box { new; }",
+            "Box {",
+            "Box",
+        ),
+        ("Foo { get; } answer as Foo_get;", "Foo_get;", "Foo_get"),
+        (
+            "function as Foo_value; Foo { value; }",
+            "value;",
+            "Foo_value",
+        ),
+        (
+            "Foo { get; } Foo::value as x; Foo::value as x;",
+            "x;",
+            "Foo_x",
+        ),
+    ] {
+        let import = format!("cpp import api from \"api.hpp\" {{ {selection} }}");
+        let column = import.rfind(duplicate).unwrap() + 1;
+        common::write_source(
+            &source,
+            format!("{import}\nfn main() -> i32 {{ return 0; }}\n"),
+        )
+        .unwrap();
+        let output = common::zeo_bin()
+            .arg("check")
+            .arg(&source)
+            .output()
+            .unwrap();
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        if diagnostic.contains("requires libclang") {
+            assert!(!output.status.success());
+            return;
+        }
+        assert!(
+            !output.status.success()
+                && diagnostic.contains("E0202")
+                && diagnostic.contains(message)
+                && diagnostic.contains(&format!("main.zeo:1:{column}:"))
+                && !diagnostic.contains(".cpp-generated.zeo")
+                && !diagnostic.contains("raw_"),
+            "{selection}: {diagnostic}"
+        );
+    }
+}
+
+fn assert_cpp_run(work: &Workspace, source: &std::path::Path, code: i32) -> bool {
+    let executable = work
+        .0
+        .join(format!("selected-cpp{}", std::env::consts::EXE_SUFFIX));
+    let mut command = common::zeo_bin();
+    command.arg("build").arg(source);
+    if source
+        .extension()
+        .is_some_and(|extension| extension == "toml")
+    {
+        command.args(["--target", "app"]);
+    }
+    let result = command.arg("-o").arg(&executable).output().unwrap();
+    if String::from_utf8_lossy(&result.stderr).contains("requires libclang") {
+        assert!(!result.status.success());
+        return false;
+    }
+    success(&result);
+    assert_eq!(
+        Command::new(&executable).status().unwrap().code(),
+        Some(code)
+    );
+    true
+}

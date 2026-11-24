@@ -196,6 +196,9 @@ fn classify(tokens: &[Token], parent: &[Option<usize>], open: usize) -> GroupKin
     if open > 0 && tokens[open - 1].text == "=>" {
         return GroupKind::MatchArm;
     }
+    if is_cpp_import_group(tokens, parent, open) {
+        return GroupKind::Block;
+    }
     if open == 0
         || matches!(
             tokens[open - 1].text.as_str(),
@@ -240,6 +243,20 @@ fn classify(tokens: &[Token], parent: &[Option<usize>], open: usize) -> GroupKin
     }
 }
 
+fn is_cpp_import_group(tokens: &[Token], parent: &[Option<usize>], open: usize) -> bool {
+    if tokens[open].text != "{" {
+        return false;
+    }
+    let import = parent[open].unwrap_or(open);
+    // Comments live in the gaps between tokens. Match the import header grammar.
+    matches!(
+        &tokens[..import],
+        [.., cpp, import, _, from, header]
+            if cpp.text == "cpp" && import.text == "import"
+                && from.text == "from" && header.text.starts_with('"')
+    )
+}
+
 fn gaps_contain_comment(source: &str, tokens: &[Token], open: usize, close: usize) -> bool {
     (open..close).any(|index| {
         let gap = &source[tokens[index].end..tokens[index + 1].offset];
@@ -272,7 +289,9 @@ fn break_before(
         return Some(false);
     }
     if before == ","
+        && (previous == 0 || tokens[previous - 1].text != "operator")
         && let Some(open) = parent[previous]
+        && !is_cpp_import_group(tokens, parent, open)
         && groups[open].is_some_and(|group| group.multiline)
     {
         return Some(false);

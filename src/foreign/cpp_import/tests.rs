@@ -12,6 +12,7 @@ fn test_binding(symbol: &str) -> Binding {
         link_name: symbol.into(),
         function: Function {
             name: symbol.into(),
+            zeo_alias: None,
             result: ValueType::Signed(32),
             parameters: vec![],
             parameter_names: vec![],
@@ -157,7 +158,7 @@ fn inspects_selected_overloads_and_public_class_methods() {
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    std::fs::write(&header, "namespace demo {\nint answer(int value) noexcept;\nint answer(double scale);\nclass Accumulator { public: explicit Accumulator(int initial) noexcept; int add(int amount) const noexcept; static int add(double scale); ~Accumulator() noexcept; private: void hidden(); };\nvoid unsupported(int*);\n}\n").unwrap();
+    std::fs::write(&header, "namespace demo {\nint answer(int value) noexcept;\nint answer(double scale);\nclass Accumulator { public: explicit Accumulator(int initial) noexcept; int add(int amount) const noexcept; static int scaled(double scale); ~Accumulator() noexcept; private: void hidden(); };\nvoid unsupported(int*);\n}\n").unwrap();
     let found = inspect(
         &header,
         &["demo::answer".into(), "demo::Accumulator".into()],
@@ -224,6 +225,7 @@ fn inspects_selected_overloads_and_public_class_methods() {
 #[test]
 fn invalid_or_conflicting_header_names_get_unique_fallbacks() {
     let function = Function {
+        zeo_alias: None,
         name: "example".into(),
         result: ValueType::Void,
         parameters: vec![ValueType::Signed(32); 7],
@@ -306,6 +308,77 @@ fn inspects_implicit_class_template_specialization() {
         "{error}"
     );
     std::fs::remove_file(&header).unwrap();
+}
+
+#[test]
+fn resolves_concrete_class_templates_and_c_typedefs() {
+    let header = std::env::temp_dir().join(format!(
+        "zeo-cpp-concrete-{}-{}.hpp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::write(
+        &header,
+        r"
+        namespace demo {
+        template<class T, class U = T> struct PairBox {
+            using result_type = U;
+            PairBox(const T first, result_type second);
+            result_type get(result_type) const noexcept;
+            result_type get(double) const = delete;
+        };
+        using UsedAlias = PairBox<int>;
+        struct Holder { UsedAlias field; };
+        template<class T> struct SpecBox { void primary_only(); };
+        template<class T> struct SpecBox<T*> {
+            SpecBox(const T value);
+            T get(const T) const noexcept;
+        private:
+            T get(double) const;
+        };
+        using PSpecPtrAlias = SpecBox<int*>;
+        template<class T, class U = int> struct Specialized {};
+        template<> struct Specialized<int> { long long get() const noexcept; };
+        typedef struct { int get() const noexcept; } AnonTypedef;
+        }
+        ",
+    )
+    .unwrap();
+    let names = [
+        "demo::UsedAlias",
+        "demo::PairBox<int>",
+        "demo::SpecBox<int*>",
+        "demo::PSpecPtrAlias",
+        "demo::Specialized<int>",
+        "demo::AnonTypedef",
+    ];
+    let found = inspect(&header, &names.map(SelectionRequest::from), &[]);
+    std::fs::remove_file(&header).unwrap();
+    if found
+        .as_ref()
+        .is_err_and(|error| error.contains("requires libclang"))
+    {
+        return;
+    }
+    for (index, declaration) in found.unwrap().iter().enumerate() {
+        let Declaration::Class(class) = declaration else {
+            panic!("expected a class for {}", names[index]);
+        };
+        assert_eq!(class.methods.len(), 1, "{}", names[index]);
+        assert!(class.methods[0].name.ends_with("::get"));
+        assert_eq!(
+            class.methods[0].result,
+            ValueType::Signed(if index == 4 { 64 } else { 32 })
+        );
+        match index {
+            0 | 1 => assert_eq!(
+                class.constructors[0].parameters,
+                [ValueType::Signed(32), ValueType::Signed(32)]
+            ),
+            2 | 3 => assert_eq!(class.constructors[0].parameters, [ValueType::Signed(32)]),
+            _ => assert!(class.implicit_default_ctor),
+        }
+    }
 }
 
 #[test]
@@ -447,4 +520,133 @@ fn cached_import_tracks_transitive_headers_and_corruption() {
         changed.declarations
     );
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn selects_members_without_binding_unrelated_declarations() {
+    let root = std::env::temp_dir().join(format!(
+        "zeo-cpp-selected-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let header = root.join("api.hpp");
+    std::fs::write(
+        &header,
+        r"
+        struct Unsupported {};
+        template<class T> struct Box {
+            explicit Box(T n) : value(n) {}
+            Box(const Box&) = default;
+            Box(Box&&) = default;
+            Box& operator=(const Box&) = default;
+            T get() const noexcept { return value; }
+            T operator()() const noexcept { return value; }
+            T operator()(T n) const noexcept { return n; }
+            Unsupported overloaded(int);
+            Unsupported overloaded(double);
+            const T value;
+            static constexpr T KIND = 7;
+        private:
+            int hidden();
+        };
+        using IntBox = Box<int>;
+        class Handle {
+            Handle();
+        public:
+            int read() const noexcept;
+        };
+        struct Regular {
+            Regular() = default;
+            Regular(const Regular&) = default;
+            Regular(Regular&&) = default;
+            Regular(double) = delete;
+            Regular& operator=(const Regular&) = default;
+            int read() const noexcept;
+            Unsupported read(int) = delete;
+        };
+        struct Abstract { virtual int read() const = 0; };
+        template<class T> struct AbstractBox { virtual T read() const = 0; };
+    ",
+    )
+    .unwrap();
+
+    let select = |name: &str, members: &[(&str, Option<&str>)]| {
+        inspect(
+            &header,
+            &[SelectionRequest {
+                name: name.into(),
+                macro_constant: false,
+                members: Some(
+                    members
+                        .iter()
+                        .map(|(name, alias)| MemberRequest {
+                            name: (*name).into(),
+                            alias: alias.map(str::to_owned),
+                        })
+                        .collect(),
+                ),
+            }],
+            &[],
+        )
+    };
+    for name in ["Box<int>", "IntBox"] {
+        let result = select(
+            name,
+            &[
+                ("new", None),
+                ("operator()", Some("next")),
+                ("value", Some("number")),
+                ("KIND", None),
+            ],
+        );
+        if result
+            .as_ref()
+            .is_err_and(|error| error.contains("requires libclang"))
+        {
+            std::fs::remove_dir_all(&root).unwrap();
+            return;
+        }
+        let result = result.unwrap();
+        let Declaration::Class(class) = &result[0] else {
+            panic!("expected class {name}")
+        };
+        assert!(class.owned);
+        assert_eq!(class.constructors[0].parameters, [ValueType::Signed(32)]);
+        assert_eq!(class.methods[0].zeo_alias.as_deref(), Some("next"));
+        assert!(class.methods[0].parameters.is_empty());
+        assert!(class.fields[0].0.readonly);
+        assert_eq!(class.fields[0].1.as_deref(), Some("number"));
+        assert_eq!(class.constants[0].1.value, "7");
+    }
+    let handle = select("Handle", &[("read", None)]).unwrap();
+    assert!(matches!(&handle[0], Declaration::Class(class) if !class.owned));
+    for (name, member, reason) in [
+        ("Box<int>", "hidden", "not public"),
+        ("Box<int>", "missing", "not found"),
+        ("Handle", "new", "not public"),
+        ("Regular", "operator=", "unsupported C++ type"),
+        ("Abstract", "read", "non-virtual"),
+    ] {
+        let error = select(name, &[(member, Some("chosen"))]).unwrap_err();
+        assert!(
+            error.contains(&format!("{name}::{member}")) && error.contains(reason),
+            "{error}"
+        );
+    }
+    let bare = inspect(
+        &header,
+        &[
+            "Regular".into(),
+            "Abstract".into(),
+            "AbstractBox<int>".into(),
+        ],
+        &[],
+    )
+    .unwrap();
+    assert!(matches!(&bare[0], Declaration::Class(class) if class.owned
+        && class.constructors.len() == 1 && class.methods.len() == 1));
+    assert!(matches!(&bare[1], Declaration::Class(class) if !class.owned));
+    assert!(matches!(&bare[2], Declaration::Class(class) if !class.owned));
+    std::fs::remove_dir_all(&root).unwrap();
 }

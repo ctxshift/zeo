@@ -213,6 +213,14 @@ pub struct CppSelection {
     pub name: Token,
     pub alias: Option<Token>,
     pub macro_constant: bool,
+    #[serde(default)]
+    pub members: Option<Vec<CppMemberSelection>>,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct CppMemberSelection {
+    pub name: Token,
+    pub alias: Option<Token>,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]

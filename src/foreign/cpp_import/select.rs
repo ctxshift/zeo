@@ -1,10 +1,16 @@
-use super::{Class, Constant, Declaration, Field, Function, Location, ValueType};
+use super::inspect::ClassProbe;
+use super::{Class, Constant, Declaration, Field, Function, Location, MemberRequest, ValueType};
 use clang::{
-    Accessibility, Entity, EntityKind, EvaluationResult, ExceptionSpecification, TemplateArgument,
-    Type, TypeKind,
+    Accessibility, Availability, Entity, EntityKind, EvaluationResult, ExceptionSpecification,
+    TemplateArgument, Type, TypeKind,
 };
+use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) fn select(root: Entity<'_>, selection: &str) -> Result<Declaration, String> {
+pub(super) fn select<'tu>(
+    root: Entity<'tu>,
+    selection: &str,
+    resolve_class: impl FnOnce(Entity<'tu>) -> Result<Class, String>,
+) -> Result<Declaration, String> {
     let mut parents = vec![root];
     let segments = split_top_level(selection, "::")?;
     for (index, segment) in segments.iter().enumerate() {
@@ -25,7 +31,7 @@ pub(super) fn select(root: Entity<'_>, selection: &str) -> Result<Declaration, S
             })
             .collect::<Vec<_>>();
         if index + 1 == segments.len() {
-            return selected(matches, selection);
+            return selected(matches, selection, resolve_class);
         }
         parents = matches
             .into_iter()
@@ -112,7 +118,30 @@ fn template_matches(entity: Entity<'_>, expected: &[&str]) -> bool {
         })
 }
 
-fn selected(matches: Vec<Entity<'_>>, name: &str) -> Result<Declaration, String> {
+fn selected<'tu>(
+    matches: Vec<Entity<'tu>>,
+    name: &str,
+    resolve_class: impl FnOnce(Entity<'tu>) -> Result<Class, String>,
+) -> Result<Declaration, String> {
+    if let Some(class) = matches.iter().find_map(|entity| {
+        if !matches!(
+            entity.get_kind(),
+            EntityKind::TypedefDecl | EntityKind::TypeAliasDecl
+        ) {
+            return None;
+        }
+        let declaration = entity.get_type()?.get_canonical_type().get_declaration()?;
+        let class = declaration.get_definition().unwrap_or(declaration);
+        (matches!(
+            class.get_kind(),
+            EntityKind::ClassDecl | EntityKind::StructDecl
+        ) && matches.iter().all(|other| {
+            other == entity || other.get_canonical_entity() == class.get_canonical_entity()
+        }))
+        .then_some(class)
+    }) {
+        return resolve_class(class).map(Declaration::Class);
+    }
     let kinds = matches
         .iter()
         .map(clang::Entity::get_kind)
@@ -151,7 +180,7 @@ fn selected(matches: Vec<Entity<'_>>, name: &str) -> Result<Declaration, String>
             )
         })
     {
-        return class(*classes[0], name).map(Declaration::Class);
+        return resolve_class(*classes[0]).map(Declaration::Class);
     }
     if classes.len() > 1 {
         return Err(format!("C++ declaration '{name}' is ambiguous"));
@@ -167,7 +196,7 @@ fn selected(matches: Vec<Entity<'_>>, name: &str) -> Result<Declaration, String>
     if matches.len() == 1 && matches[0].get_kind() == EntityKind::FieldDecl {
         return field(matches[0], name).map(Declaration::Field);
     }
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     let functions = matches
         .into_iter()
         .filter(|entity| entity.get_kind() == EntityKind::FunctionDecl)
@@ -185,11 +214,11 @@ fn selected(matches: Vec<Entity<'_>>, name: &str) -> Result<Declaration, String>
     ))
 }
 
-fn field(entity: Entity<'_>, name: &str) -> Result<Field, String> {
+pub(super) fn field(entity: Entity<'_>, name: &str) -> Result<Field, String> {
     if entity.get_accessibility() != Some(Accessibility::Public) {
         return Err(format!("C++ field '{name}' is not public"));
     }
-    if entity.get_bit_field_width().is_some() {
+    if entity.is_bit_field() {
         return Err(format!(
             "C++ field '{name}' is a bitfield; only scalar fields are supported"
         ));
@@ -217,7 +246,7 @@ fn field(entity: Entity<'_>, name: &str) -> Result<Field, String> {
     })
 }
 
-fn constant(entity: Entity<'_>, name: &str) -> Result<Constant, String> {
+pub(super) fn constant(entity: Entity<'_>, name: &str) -> Result<Constant, String> {
     if matches!(
         entity.get_accessibility(),
         Some(Accessibility::Private | Accessibility::Protected)
@@ -284,33 +313,351 @@ pub(super) fn scalar_constant_value(
     Ok(value)
 }
 
-fn class(entity: Entity<'_>, name: &str) -> Result<Class, String> {
-    let mut constructors = Vec::new();
-    let mut methods = Vec::new();
-    let mut destructor = false;
-    for member in entity.get_children() {
-        if member.get_accessibility() != Some(Accessibility::Public) {
-            continue;
-        }
-        match member.get_kind() {
-            EntityKind::Constructor => constructors.push(function(member, name)?),
-            EntityKind::Destructor => destructor = true,
-            EntityKind::Method if !member.is_virtual_method() => {
-                methods.push(function(
-                    member,
-                    &format!("{name}::{}", member.get_name().unwrap_or_default()),
-                )?);
+#[derive(Clone, Copy)]
+pub(super) enum ClassSelection<'a> {
+    Bare,
+    Explicit(&'a [MemberRequest]),
+    Inferred {
+        required: &'a [MemberRequest],
+        short_calls: &'a [MemberRequest],
+    },
+}
+
+pub(super) enum ClassMember {
+    Function(Function),
+    Field(Field),
+    Constant(Constant),
+}
+
+pub(super) fn class(
+    probe: &ClassProbe<'_, '_>,
+    entity: Entity<'_>,
+    name: &str,
+    selection: ClassSelection<'_>,
+    mut inspect: impl FnMut(Entity<'_>, &str) -> Result<ClassMember, String>,
+) -> Result<Class, String> {
+    let children = entity.get_children();
+    let has_user_constructor = children.iter().any(|member| {
+        member.get_kind() == EntityKind::Constructor
+            || (member.get_kind() == EntityKind::FunctionTemplate
+                && member.get_name() == entity.get_name())
+    });
+    let abstract_class = (clang_sys::clang_CXXRecord_isAbstract::is_loaded()
+        && entity.is_abstract_record())
+        || children.iter().any(Entity::is_pure_virtual_method);
+    let can_default_construct = !has_user_constructor && !abstract_class;
+    let implicit_default_ctor = matches!(selection, ClassSelection::Bare)
+        && can_default_construct
+        && probe.default_constructor(name).is_ok();
+    let destructor = children
+        .iter()
+        .copied()
+        .find(|member| member.get_kind() == EntityKind::Destructor && usable(*member));
+    let mut class = Class {
+        name: name.into(),
+        constructors: Vec::new(),
+        methods: Vec::new(),
+        fields: Vec::new(),
+        constants: Vec::new(),
+        unavailable_methods: BTreeMap::new(),
+        implicit_default_ctor,
+        owned: false,
+        destructor: destructor.is_some(),
+        destructor_location: destructor.and_then(|member| location(member).ok()),
+        location: location(entity)?,
+    };
+    match selection {
+        ClassSelection::Bare => {
+            let mut methods = BTreeSet::new();
+            for member in children
+                .iter()
+                .copied()
+                .filter(|member| member.get_kind() == EntityKind::Method && usable_method(*member))
+            {
+                let member_name = member.get_name().unwrap_or_default();
+                if member_name != "operator=" && !methods.insert(member_name.clone()) {
+                    return Err(format!(
+                        "C++ method '{name}::{member_name}' is unsupported or ambiguous"
+                    ));
+                }
             }
-            _ => {}
+            for member in children.iter().copied() {
+                if is_constructor(member) && usable(member) {
+                    if member.get_arguments().is_some_and(|args| args.is_empty()) {
+                        probe.default_constructor(name)?;
+                    }
+                    add_member(&mut class, member, "new", None, &mut inspect)?;
+                } else if member.get_kind() == EntityKind::Method && !member.is_virtual_method() {
+                    let member_name = member.get_name().unwrap_or_default();
+                    if member_name == "operator=" || !usable(member) {
+                        continue;
+                    }
+                    if member_name.starts_with("operator")
+                        && !crate::syntax::is_identifier(&member_name)
+                    {
+                        return Err(format!(
+                            "C++ method '{name}::{member_name}' requires an explicit selection with an alias"
+                        ));
+                    }
+                    add_member(&mut class, member, &member_name, None, &mut inspect)?;
+                }
+            }
+        }
+        ClassSelection::Explicit(requests) => {
+            for request in requests {
+                select_member(
+                    probe,
+                    &mut class,
+                    &children,
+                    request,
+                    can_default_construct,
+                    true,
+                    &mut inspect,
+                )?;
+            }
+        }
+        ClassSelection::Inferred {
+            required,
+            short_calls,
+        } => {
+            for request in required {
+                select_member(
+                    probe,
+                    &mut class,
+                    &children,
+                    request,
+                    can_default_construct,
+                    false,
+                    &mut inspect,
+                )?;
+            }
+            for request in short_calls {
+                if let Err(error) = select_member(
+                    probe,
+                    &mut class,
+                    &children,
+                    request,
+                    false,
+                    false,
+                    &mut inspect,
+                ) {
+                    class
+                        .unavailable_methods
+                        .insert(request.name.clone(), error);
+                }
+            }
+            for (field, _) in &mut class.fields {
+                let setter = format!("set_{}", field.name);
+                field.readonly |= has_usable_method(&children, &setter);
+            }
         }
     }
-    Ok(Class {
-        name: name.into(),
-        constructors,
-        methods,
-        destructor,
-        location: location(entity)?,
+    class.owned = !class.constructors.is_empty() || class.implicit_default_ctor;
+    if class.owned {
+        if abstract_class {
+            return Err(format!(
+                "C++ class member '{name}::new' cannot construct an abstract class"
+            ));
+        }
+        probe.destructor(name)?;
+    }
+    Ok(class)
+}
+
+fn add_member(
+    class: &mut Class,
+    member: Entity<'_>,
+    name: &str,
+    alias: Option<&str>,
+    inspect: &mut impl FnMut(Entity<'_>, &str) -> Result<ClassMember, String>,
+) -> Result<(), String> {
+    let qualified = format!("{}::{name}", class.name);
+    match inspect(member, &qualified)
+        .map_err(|error| format!("C++ class member '{qualified}': {error}"))?
+    {
+        ClassMember::Function(mut function) => {
+            function.zeo_alias = alias.map(str::to_owned);
+            if member.get_kind() == EntityKind::Constructor {
+                class.constructors.push(function);
+            } else {
+                class.methods.push(function);
+            }
+        }
+        ClassMember::Field(field) => class.fields.push((field, alias.map(str::to_owned))),
+        ClassMember::Constant(constant) => class.constants.push((
+            MemberRequest {
+                name: name.to_owned(),
+                alias: alias.map(str::to_owned),
+            },
+            constant,
+        )),
+    }
+    Ok(())
+}
+
+fn select_member(
+    probe: &ClassProbe<'_, '_>,
+    class: &mut Class,
+    children: &[Entity<'_>],
+    request: &MemberRequest,
+    can_default_construct: bool,
+    allow_default_overload: bool,
+    inspect: &mut impl FnMut(Entity<'_>, &str) -> Result<ClassMember, String>,
+) -> Result<(), String> {
+    let name = request.name.as_str();
+    let qualified = format!("{}::{name}", class.name);
+    let mut candidates = children
+        .iter()
+        .copied()
+        .filter(|member| {
+            if name == "new" {
+                is_constructor(*member)
+            } else {
+                member.get_name().as_deref() == Some(name)
+            }
+        })
+        .collect::<Vec<_>>();
+    if name == "new" && can_default_construct {
+        probe.default_constructor(&class.name)?;
+        class
+            .constructors
+            .push(default_constructor(class, request.alias.clone()));
+        return Ok(());
+    }
+    if candidates.is_empty() {
+        return Err(format!(
+            "C++ class member '{qualified}' was not found or is unsupported"
+        ));
+    }
+    let overloaded = candidates.len() > 1;
+    candidates.retain(|member| public(*member));
+    if candidates.is_empty() {
+        return Err(format!("C++ class member '{qualified}' is not public"));
+    }
+    candidates.retain(|member| !unavailable(*member));
+    let overload_error = || format!("C++ class member '{qualified}' is overloaded");
+    let zero_arguments =
+        |member: Entity<'_>| member.get_arguments().is_some_and(|args| args.is_empty());
+    let member = match candidates.as_slice() {
+        [] => {
+            return Err(format!(
+                "C++ class member '{qualified}' is deleted or unavailable"
+            ));
+        }
+        [member] => *member,
+        _ if allow_default_overload && matches!(name, "new" | "operator()") => {
+            let mut defaults = candidates.iter().copied().filter(|member| {
+                if name == "new" {
+                    member.is_default_constructor()
+                } else {
+                    zero_arguments(*member)
+                }
+            });
+            let default = defaults.next().ok_or_else(&overload_error)?;
+            if defaults.next().is_some() {
+                return Err(overload_error());
+            }
+            if name == "new" {
+                probe.default_constructor(&class.name)?;
+                class
+                    .constructors
+                    .push(default_constructor(class, request.alias.clone()));
+                return Ok(());
+            }
+            default
+        }
+        _ => return Err(overload_error()),
+    };
+    if name == "new" && zero_arguments(member) {
+        probe.default_constructor(&class.name)?;
+    }
+    if name == "operator()" && allow_default_overload && overloaded && zero_arguments(member) {
+        probe
+            .default_call(&class.name, name, member.is_const_method())
+            .map_err(|_| overload_error())?;
+    }
+    add_member(class, member, name, request.alias.as_deref(), inspect)
+}
+
+pub(super) fn default_constructor(class: &Class, zeo_alias: Option<String>) -> Function {
+    Function {
+        name: format!("{}::new", class.name),
+        zeo_alias,
+        result: ValueType::Void,
+        parameters: Vec::new(),
+        parameter_names: Vec::new(),
+        static_method: false,
+        const_method: false,
+        may_throw: true,
+        location: class.location.clone(),
+    }
+}
+
+fn public(member: Entity<'_>) -> bool {
+    member.get_accessibility() == Some(Accessibility::Public)
+}
+
+fn usable(member: Entity<'_>) -> bool {
+    public(member) && !unavailable(member)
+}
+
+pub(super) fn has_usable_method(children: &[Entity<'_>], name: &str) -> bool {
+    children
+        .iter()
+        .any(|member| member.get_name().as_deref() == Some(name) && usable_method(*member))
+}
+
+fn usable_method(member: Entity<'_>) -> bool {
+    matches!(
+        member.get_kind(),
+        EntityKind::Method | EntityKind::FunctionTemplate
+    ) && !member.is_virtual_method()
+        && usable(member)
+}
+
+fn is_constructor(member: Entity<'_>) -> bool {
+    member.get_kind() == EntityKind::Constructor
+        && !member.is_copy_constructor()
+        && !member.is_move_constructor()
+}
+
+pub(super) fn has_keyword(entity: Entity<'_>, keyword: &str) -> bool {
+    entity.get_range().is_some_and(|range| {
+        range
+            .tokenize()
+            .iter()
+            .any(|token| token.get_spelling() == keyword)
     })
+}
+
+fn unavailable(entity: Entity<'_>) -> bool {
+    if matches!(
+        entity.get_availability(),
+        Availability::Unavailable | Availability::Inaccessible
+    ) {
+        return true;
+    }
+    // Older libclang versions do not report deleted functions as unavailable.
+    entity.get_range().is_some_and(|range| {
+        let tokens = range.tokenize();
+        tokens
+            .windows(2)
+            .any(|pair| pair[0].get_spelling() == "=" && pair[1].get_spelling() == "delete")
+    })
+}
+
+pub(super) fn direct_member(entity: Entity<'_>, name: &str) -> Result<ClassMember, String> {
+    match entity.get_kind() {
+        EntityKind::Constructor => function(entity, name).map(ClassMember::Function),
+        EntityKind::Method | EntityKind::ConversionFunction if !entity.is_virtual_method() => {
+            function(entity, name).map(ClassMember::Function)
+        }
+        EntityKind::FieldDecl => field(entity, name).map(ClassMember::Field),
+        EntityKind::VarDecl if has_keyword(entity, "constexpr") => {
+            constant(entity, name).map(ClassMember::Constant)
+        }
+        _ => Err("only public non-virtual scalar methods, fields, and static constexpr constants are supported".into()),
+    }
 }
 
 pub(super) fn function(entity: Entity<'_>, name: &str) -> Result<Function, String> {
@@ -354,6 +701,7 @@ pub(super) fn function(entity: Entity<'_>, name: &str) -> Result<Function, Strin
     );
     Ok(Function {
         name: name.into(),
+        zeo_alias: None,
         result,
         parameters,
         parameter_names,

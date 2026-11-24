@@ -41,7 +41,14 @@ c_import        = "c" "import" name "from" string "{" c_selection+ "}" ;
 c_selection     = "macro"? name ("as" name)? ";" ;
 cpp_import      = "cpp" "import" name "from" string
                   (";" | "{" cpp_selection+ "}") ;
-cpp_selection   = "macro"? cpp_name ("as" name)? ";" ;
+cpp_selection   = "macro"? cpp_name ("as" name)? (";" | "{" cpp_member+ "}") ;
+cpp_member      = cpp_member_name ("as" name)? ";" ;
+cpp_member_name = name | "operator" cpp_operator ;
+cpp_operator    = name | "()" | "[]" | "+" | "-" | "*" | "/" | "%" | "^"
+                  | "&" | "|" | "~" | "!" | "=" | "<" | ">" | "+=" | "-="
+                  | "*=" | "/=" | "%=" | "^=" | "&=" | "|=" | "<<" | ">>"
+                  | "<<=" | ">>=" | "==" | "!=" | "<=" | ">=" | "<=>"
+                  | "&&" | "||" | "++" | "--" | "," | "->" | "->*" ;
 test_decl       = "test" string block ;
 
 visibility      = "pub" | "private" ;

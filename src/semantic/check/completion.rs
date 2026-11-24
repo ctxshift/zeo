@@ -194,16 +194,14 @@ impl Checker<'_> {
                         add("destroy".into(), detail.clone(), SymbolKind::Function);
                         short_name = true;
                     }
-                    if signature.parameters.first().is_some_and(|parameter| matches!(parameter, Type::Aggregate(key) if matches!(self.types.get(*key), crate::aggregate::Shape::Reference { .. }))) {
-                        for binding in &self.project.cpp_bindings {
-                            if let Some(crate::cpp_import::ClassOperation::Method { name, .. }) =
-                                &binding.operation
-                                && label.ends_with(&format!("_{name}"))
-                            {
-                                add(name.clone(), detail.clone(), SymbolKind::Function);
-                                short_name = true;
-                            }
-                        }
+                    if signature
+                        .parameters
+                        .first()
+                        .is_some_and(|parameter| self.types.reference_parts(*parameter).is_some())
+                        && let Some(member) = self.cpp_member_label(signature.file, label)
+                    {
+                        add(member.to_owned(), detail.clone(), SymbolKind::Function);
+                        short_name = true;
                     }
                 }
                 if !short_name {

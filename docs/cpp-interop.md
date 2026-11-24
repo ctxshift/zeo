@@ -209,6 +209,31 @@ require `unsafe`; a binding package can expose safe Zeo functions after
 reviewing the foreign lifetime, mutation, failure, and thread contracts.
 Imported signatures preserve usable parameter names from the header in hover
 and completion; unnamed or invalid names receive unique `pN`-style fallbacks.
+
+Use a member block to bind only the class API you need. This works with
+concrete class templates and aliases to concrete classes.
+
+```zeo
+cpp import native from "counter.hpp" {
+    demo::Counter as Counter {
+        new;
+        advance;
+        operator() as next;
+        value;
+        KIND;
+    }
+}
+```
+
+Call the operator as `native.next(&mut counter)` or
+`native.Counter_next(&mut counter)`. Operators require a Zeo alias. Scalar
+fields expose a getter and, if writable, a setter. Static `constexpr` scalars
+appear as constants such as `native.Counter_KIND`.
+
+Including `new` exposes an owned object and its release operation. Omitting it
+produces a copyable handle with a public `raw: RawPointer` field. Supply a pointer
+from the foreign API and keep the native object alive for every handle call.
+
 Possible C++ exceptions become `Result<_, CppError>` with allocation failure,
 standard exception, and unknown exception cases. A verified `noexcept` method
 returns its value directly. `CppError` is an enum, so match its variants rather
@@ -244,8 +269,11 @@ string literals. Function-like and nonconstant macros fail at the selection.
 Zeo evaluates selected macros for the active host and `[cpp].defines`; changing
 a define or transitive header invalidates the cached import. String values are
 `Text` constants. Macros not named in the import stay out of the Zeo module.
-Overloaded methods and multiple constructors are rejected until selection can
-name a specific signature. Inheritance, virtual dispatch, callbacks, C++
+Bare class selections reject overloads and skip deleted members, copy and move
+constructors, and assignment operators. A member block can select a unique
+default constructor or a unique zero-argument `operator()` from an overload set.
+Other selected overload sets are ambiguous. Inferred imports resolve the
+constructors and members used through the import alias. Inheritance, virtual dispatch, callbacks, C++
 coroutines, and by-value nontrivial C++ objects are outside this slice. In the
 editor, navigation from an imported call opens its declaration in the header.
 For a multi-file C++ library with overloaded functions, default arguments, and

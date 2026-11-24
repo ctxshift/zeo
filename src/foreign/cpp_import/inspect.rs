@@ -1,8 +1,13 @@
 use super::select::{
-    function, location, scalar_constant_value, select, split_top_level, template_id, value_type,
+    ClassMember, ClassSelection, class, constant, direct_member, function, has_keyword,
+    has_usable_method, location, scalar_constant_value, select, split_top_level, template_id,
+    value_type,
 };
-use super::{CachedDeclarations, Class, Constant, Declaration, Function, ValueType};
-use clang::{Accessibility, Clang, Entity, EntityKind, EvaluationResult, Index, Unsaved};
+use super::{
+    CachedDeclarations, Class, Constant, Declaration, Field, MemberRequest, SelectionRequest,
+    ValueType,
+};
+use clang::{Clang, Entity, EntityKind, EvaluationResult, Index, Unsaved};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -34,32 +39,52 @@ pub(super) struct InspectionPayload {
 
 type Inspection = (Vec<Declaration>, Vec<String>, BTreeSet<PathBuf>, PathBuf);
 
+#[derive(Clone, Copy, Serialize)]
+enum Requests<'a> {
+    Explicit(&'a [SelectionRequest]),
+    Inferred(&'a [Usage]),
+}
+
+/// A Zeo name referenced through a C++ import alias.
+#[derive(Serialize)]
+pub struct Usage {
+    pub name: String,
+    pub member: Option<String>,
+    pub called: bool,
+}
+
 /// Inspects selected, fully qualified declarations in a C++ header.
 /// The caller owns include paths, macros and target arguments passed to Clang.
 pub fn inspect(
     header: &Path,
-    selections: &[String],
+    selections: &[SelectionRequest],
     arguments: &[String],
 ) -> Result<Vec<Declaration>, String> {
-    inspect_dependencies(header, selections, arguments, false)
+    inspect_dependencies(header, Requests::Explicit(selections), arguments)
         .map(|(declarations, _, _, _)| declarations)
 }
 
 pub fn inspect_cached(
     header: &Path,
-    selections: &[String],
+    selections: &[SelectionRequest],
     arguments: &[String],
     cache_root: &Path,
 ) -> Result<CachedDeclarations, String> {
-    inspect_cached_inner(header, selections, arguments, cache_root, false)
+    inspect_cached_inner(
+        header,
+        Requests::Explicit(selections),
+        arguments,
+        cache_root,
+    )
 }
 
 pub fn inspect_inferred(
     header: &Path,
-    usages: &[String],
+    usages: &[Usage],
     arguments: &[String],
 ) -> Result<CachedDeclarations, String> {
-    let (declarations, names, _, _) = inspect_dependencies(header, usages, arguments, true)?;
+    let (declarations, names, _, _) =
+        inspect_dependencies(header, Requests::Inferred(usages), arguments)?;
     Ok(CachedDeclarations {
         declarations,
         names,
@@ -69,19 +94,18 @@ pub fn inspect_inferred(
 
 pub fn inspect_inferred_cached(
     header: &Path,
-    usages: &[String],
+    usages: &[Usage],
     arguments: &[String],
     cache_root: &Path,
 ) -> Result<CachedDeclarations, String> {
-    inspect_cached_inner(header, usages, arguments, cache_root, true)
+    inspect_cached_inner(header, Requests::Inferred(usages), arguments, cache_root)
 }
 
 fn inspect_cached_inner(
     header: &Path,
-    selections: &[String],
+    requests: Requests<'_>,
     arguments: &[String],
     cache_root: &Path,
-    inferred: bool,
 ) -> Result<CachedDeclarations, String> {
     let _guard = IMPORT_CACHE_LOCK
         .lock()
@@ -89,9 +113,8 @@ fn inspect_cached_inner(
     let key = crate::fingerprint::bytes(
         &serde_json::to_vec(&(
             header,
-            selections,
+            &requests,
             arguments,
-            inferred,
             std::env::var_os("LIBCLANG_PATH").map(|path| path.to_string_lossy().into_owned()),
         ))
         .map_err(|error| error.to_string())?,
@@ -99,7 +122,7 @@ fn inspect_cached_inner(
     let path = cache_root.join(format!("{key}.json"));
     if let Ok(bytes) = std::fs::read(&path)
         && let Ok(cached) = serde_json::from_slice::<CachedInspection>(&bytes)
-        && cached.schema == 5
+        && cached.schema == 7
         && crate::fingerprint::bytes(cached.payload.as_bytes()) == cached.digest
         && let Ok(payload) = serde_json::from_str::<InspectionPayload>(&cached.payload)
         && crate::fingerprint::file(&payload.importer).ok().as_deref()
@@ -118,7 +141,7 @@ fn inspect_cached_inner(
     }
     crate::metrics::count("cpp_import_cache_misses", 1);
     let (declarations, names, dependencies, importer) =
-        inspect_dependencies(header, selections, arguments, inferred)?;
+        inspect_dependencies(header, requests, arguments)?;
     let dependencies = dependencies
         .into_iter()
         .map(|path| crate::fingerprint::file(&path).map(|digest| (path, digest)))
@@ -132,7 +155,7 @@ fn inspect_cached_inner(
     })
     .map_err(|error| error.to_string())?;
     let saved = CachedInspection {
-        schema: 5,
+        schema: 7,
         digest: crate::fingerprint::bytes(payload.as_bytes()),
         payload,
     };
@@ -149,9 +172,8 @@ fn inspect_cached_inner(
 
 fn inspect_dependencies(
     header: &Path,
-    selections: &[String],
+    requests: Requests<'_>,
     arguments: &[String],
-    inferred: bool,
 ) -> Result<Inspection, String> {
     let _guard = CLANG_LOCK.lock().map_err(|error| error.to_string())?;
     if let Some(error) = CLANG_LOAD_FAILURE.get() {
@@ -226,41 +248,79 @@ fn inspect_dependencies(
         }
         pending.extend(entity.get_children());
     }
-    let names = if inferred {
-        let mut resolved = BTreeSet::new();
-        for usage in selections {
-            let candidate = usage
-                .strip_suffix("_new")
-                .or_else(|| usage.strip_suffix("_release"))
-                .unwrap_or(usage);
-            if let Some(name) = infer_selection(unit.get_entity(), candidate)? {
-                resolved.insert(name);
-            } else if macro_constant(unit.get_entity(), &index, &args, header, candidate).is_ok() {
-                resolved.insert(format!("macro {candidate}"));
-            }
-        }
-        resolved.into_iter().collect::<Vec<_>>()
-    } else {
-        selections.to_vec()
+    let probe = ClassProbe {
+        index: &index,
+        args: &args,
+        header,
     };
-    let declarations = names
+    let inferred = matches!(requests, Requests::Inferred(_));
+    let inferred_selections;
+    let (selections, short_calls) = match requests {
+        Requests::Explicit(selections) => (selections, BTreeMap::new()),
+        Requests::Inferred(usages) => {
+            let (selections, short_calls) = infer_selections(unit.get_entity(), usages, &probe)?;
+            inferred_selections = selections;
+            (inferred_selections.as_slice(), short_calls)
+        }
+    };
+    let names = selections
         .iter()
-        .map(|selection| {
+        .map(|request| {
+            if request.macro_constant {
+                format!("macro {}", request.name)
+            } else {
+                request.name.clone()
+            }
+        })
+        .collect::<Vec<_>>();
+    let declarations = selections
+        .iter()
+        .zip(&names)
+        .map(|(request, display)| {
+            let selection = request.name.as_str();
             let resolve = || {
-                if let Some(name) = selection.strip_prefix("macro ") {
-                    return macro_constant(unit.get_entity(), &index, &args, header, name)
+                if request.macro_constant {
+                    return macro_constant(unit.get_entity(), &index, &args, header, selection)
                         .map(Declaration::Constant);
                 }
-                let found = select(unit.get_entity(), selection);
+                let class_selection = || match &request.members {
+                    Some(members) if inferred => ClassSelection::Inferred {
+                        required: members,
+                        short_calls: short_calls.get(selection).map_or(&[], Vec::as_slice),
+                    },
+                    Some(members) => ClassSelection::Explicit(members),
+                    None => ClassSelection::Bare,
+                };
+                let mut matched_class = false;
+                let found = select(unit.get_entity(), selection, |entity| {
+                    matched_class = true;
+                    if let Some(template) = entity.get_template()
+                        && (!entity.is_definition()
+                            || entity.get_location() == template.get_location()
+                            || entity.get_children().is_empty())
+                    {
+                        return probe.specialization(selection, class_selection());
+                    }
+                    class(&probe, entity, selection, class_selection(), direct_member)
+                });
                 if matches!(found, Ok(Declaration::Constant(_))) {
                     validate_constant(&index, &args, header, selection)?;
                 }
-                if found.is_ok() || !selection.contains('<') {
+                if matched_class {
                     return found;
                 }
-                if let Some(template) = primary_class_template(unit.get_entity(), selection)? {
-                    return implicit_class(&index, &args, header, selection, template)
+                if primary_class_template(unit.get_entity(), selection)?.is_some() {
+                    return probe
+                        .specialization(selection, class_selection())
                         .map(Declaration::Class);
+                }
+                if request.members.is_some() {
+                    return Err(format!(
+                        "C++ selection '{selection}' does not name a supported class"
+                    ));
+                }
+                if found.is_ok() || !selection.contains('<') {
+                    return found;
                 }
                 let Some(file_name) = header.file_name().and_then(|name| name.to_str()) else {
                     return found;
@@ -287,15 +347,151 @@ fn inspect_dependencies(
                 }
                 found
             };
-            resolve().map_err(|error| format!("selection '{selection}': {error}"))
+            resolve().map_err(|error| format!("selection '{display}': {error}"))
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok((declarations, names, dependencies, importer))
 }
 
-fn infer_selection(root: Entity<'_>, name: &str) -> Result<Option<String>, String> {
+type InferredSelections = (Vec<SelectionRequest>, BTreeMap<String, Vec<MemberRequest>>);
+
+fn infer_selections(
+    root: Entity<'_>,
+    usages: &[Usage],
+    probe: &ClassProbe<'_, '_>,
+) -> Result<InferredSelections, String> {
+    let mut selections = BTreeMap::new();
+    let mut classes = BTreeMap::new();
+    let mut unresolved = BTreeSet::new();
+    for usage in usages {
+        let mut parts = std::iter::once((usage.name.as_str(), usage.member.as_deref())).chain(
+            usage
+                .name
+                .rmatch_indices('_')
+                .map(|(index, _)| (&usage.name[..index], Some(&usage.name[index + 1..]))),
+        );
+        let mut resolved = false;
+        for (name, member) in &mut parts {
+            let Some((qualified, entity)) = infer_selection(root, name, member.is_some())? else {
+                continue;
+            };
+            if matches!(
+                entity.get_kind(),
+                EntityKind::ClassDecl | EntityKind::StructDecl
+            ) {
+                let (class, members) = classes
+                    .entry(qualified)
+                    .or_insert_with(|| (entity, BTreeSet::new()));
+                if !class.is_definition() && entity.is_definition() {
+                    *class = entity;
+                }
+                let member = member.or_else(|| usage.called.then_some("new"));
+                if let Some(member) = member.filter(|member| *member != "release") {
+                    let children = class.get_children();
+                    let member = member
+                        .strip_prefix("set_")
+                        .filter(|field| {
+                            !has_usable_method(&children, member)
+                                && children.iter().any(|child| {
+                                    child.get_name().as_deref() == Some(*field)
+                                        && scalar_field(*child, field)
+                                            .is_some_and(|field| !field.readonly)
+                                })
+                        })
+                        .unwrap_or(member);
+                    members.insert(member);
+                }
+            } else {
+                if usage.called {
+                    unresolved.insert(usage.name.as_str());
+                }
+                selections.insert(
+                    qualified.clone(),
+                    SelectionRequest::from(qualified.as_str()),
+                );
+            }
+            resolved = true;
+            break;
+        }
+        if !resolved {
+            if macro_constant(root, probe.index, probe.args, probe.header, &usage.name).is_ok() {
+                selections.insert(
+                    format!("macro {}", usage.name),
+                    SelectionRequest {
+                        name: usage.name.clone(),
+                        macro_constant: true,
+                        members: None,
+                    },
+                );
+            } else if usage.called {
+                unresolved.insert(usage.name.as_str());
+            }
+        }
+    }
+    let to_member = |name: &str| MemberRequest {
+        name: name.to_owned(),
+        alias: None,
+    };
+    let mut short_calls = BTreeMap::new();
+    for (name, (entity, members)) in classes {
+        // The semantic checker resolves short calls by receiver type. A failure
+        // on another class with a method of the same name must not block it.
+        let children = entity.get_children();
+        let candidates = children
+            .iter()
+            .copied()
+            .filter_map(|member| {
+                let name = member.get_name()?;
+                if members.contains(name.as_str()) {
+                    return None;
+                }
+                let called = unresolved.contains(name.as_str());
+                if matches!(
+                    member.get_kind(),
+                    EntityKind::Method | EntityKind::FunctionTemplate
+                ) {
+                    return (called && !member.is_static_method()).then_some(name);
+                }
+                let setter = format!("set_{name}");
+                let writes =
+                    unresolved.contains(setter.as_str()) && !has_usable_method(&children, &setter);
+                if !called && !writes {
+                    return None;
+                }
+                let field = scalar_field(member, &name)?;
+                (called || !field.readonly).then_some(name)
+            })
+            .collect::<BTreeSet<_>>();
+        short_calls.insert(
+            name.clone(),
+            candidates.iter().map(|name| to_member(name)).collect(),
+        );
+        selections.insert(
+            name.clone(),
+            SelectionRequest {
+                name,
+                macro_constant: false,
+                members: Some(members.into_iter().map(to_member).collect()),
+            },
+        );
+    }
+    Ok((selections.into_values().collect(), short_calls))
+}
+
+fn scalar_field(entity: Entity<'_>, name: &str) -> Option<Field> {
+    if entity.get_kind() == EntityKind::FieldDecl {
+        return super::select::field(entity, name).ok();
+    }
+    None
+}
+
+fn infer_selection<'tu>(
+    root: Entity<'tu>,
+    name: &str,
+    classes_only: bool,
+) -> Result<Option<(String, Entity<'tu>)>, String> {
     let mut pending = vec![(root, String::new())];
-    let mut names = BTreeSet::new();
+    let mut names = BTreeMap::new();
     while let Some((parent, prefix)) = pending.pop() {
         for child in parent.get_children() {
             let Some(child_name) = child.get_name() else {
@@ -304,16 +500,21 @@ fn infer_selection(root: Entity<'_>, name: &str) -> Result<Option<String>, Strin
             if child.get_kind() == EntityKind::Namespace {
                 pending.push((child, format!("{prefix}{child_name}::")));
             } else if child_name == name
-                && matches!(
+                && (matches!(
                     child.get_kind(),
-                    EntityKind::ClassDecl
-                        | EntityKind::StructDecl
-                        | EntityKind::FunctionDecl
-                        | EntityKind::VarDecl
-                        | EntityKind::EnumConstantDecl
-                )
+                    EntityKind::ClassDecl | EntityKind::StructDecl
+                ) || !classes_only
+                    && matches!(
+                        child.get_kind(),
+                        EntityKind::FunctionDecl
+                            | EntityKind::VarDecl
+                            | EntityKind::EnumConstantDecl
+                    ))
             {
-                names.insert(format!("{prefix}{name}"));
+                let entry = names.entry(format!("{prefix}{name}")).or_insert(child);
+                if child.is_definition() {
+                    *entry = child;
+                }
             }
         }
     }
@@ -581,149 +782,330 @@ fn primary_class_template<'tu>(
 }
 
 fn implicit_class(
-    index: &Index<'_>,
-    args: &[String],
-    header: &Path,
+    probe: &ClassProbe<'_, '_>,
     selection: &str,
+    concrete: &str,
     template: Entity<'_>,
+    members: ClassSelection<'_>,
 ) -> Result<Class, String> {
-    let segments = split_top_level(selection, "::")?;
-    let (_, concrete) = template_id(segments.last().unwrap())?;
-    let concrete = concrete.unwrap();
-    let parameters = template
-        .get_children()
-        .into_iter()
-        .filter(|child| child.get_kind() == EntityKind::TemplateTypeParameter)
-        .filter_map(|child| child.get_name())
-        .collect::<Vec<_>>();
-    if concrete.len() != parameters.len() {
-        return Err(format!(
-            "C++ class '{selection}' has unsupported template arguments"
-        ));
-    }
-    let replacements = parameters.iter().zip(&concrete).collect::<BTreeMap<_, _>>();
-    let mut constructors = Vec::new();
-    let mut methods = Vec::new();
-    let mut destructor = false;
-    for member in template.get_children() {
-        if member.get_accessibility() != Some(Accessibility::Public) {
-            continue;
-        }
+    let children = template.get_children();
+    let arguments = |member: Entity<'_>| {
+        let (prelude, replacements) =
+            specialization_probe_types(selection, concrete, template, &children)?;
+        let types = member
+            .get_arguments()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|arg| {
+                let name = arg
+                    .get_type()
+                    .ok_or("unknown C++ parameter type")?
+                    .get_display_name();
+                Ok(replace_template_identifiers(&name, &replacements))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let declarations = types
+            .iter()
+            .enumerate()
+            .map(|(i, ty)| format!("{ty} arg{i}"))
+            .collect::<Vec<_>>();
+        let arguments = (0..types.len())
+            .map(|i| format!("arg{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Ok::<_, String>((prelude, declarations, arguments))
+    };
+    class(probe, template, selection, members, |member, qualified| {
+        let name = member.get_name().unwrap_or_default();
         match member.get_kind() {
             EntityKind::Constructor => {
-                let types = member
-                    .get_arguments()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|arg| {
-                        let name = arg
-                            .get_type()
-                            .ok_or("unknown C++ constructor parameter type")?
-                            .get_display_name();
-                        Ok(replacements
-                            .get(&name)
-                            .map_or(name.as_str(), |value| **value)
-                            .to_owned())
-                    })
-                    .collect::<Result<Vec<String>, String>>()?;
-                let declarations = types
-                    .iter()
-                    .enumerate()
-                    .map(|(i, ty)| format!("{ty} arg{i}"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let arguments = (0..types.len())
-                    .map(|i| format!("arg{i}"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
+                let (prelude, parameters, arguments) = arguments(member)?;
                 let body = format!(
-                    "{selection} zeo_cpp_probe({declarations}) {{ return {selection}({arguments}); }}"
+                    "{prelude}auto zeo_cpp_probe({}) {{ return new {selection}({arguments}); }}",
+                    parameters.join(", ")
                 );
-                constructors.push(probe_class_member(
-                    index,
-                    args,
-                    header,
-                    selection,
-                    &body,
-                    EntityKind::Constructor,
-                )?);
+                probe.reference(qualified, &body, EntityKind::Constructor)
             }
-            EntityKind::Method if !member.is_virtual_method() => {
-                let name = member.get_name().ok_or("unnamed C++ method")?;
-                let body = format!("auto zeo_cpp_probe = &{selection}::{name};");
-                methods.push(probe_class_member(
-                    index,
-                    args,
-                    header,
-                    &format!("{selection}::{name}"),
-                    &body,
-                    EntityKind::Method,
-                )?);
+            EntityKind::Method | EntityKind::ConversionFunction if !member.is_virtual_method() => {
+                let overloaded = children
+                    .iter()
+                    .filter(|child| child.get_name().as_deref() == Some(name.as_str()))
+                    .take(2)
+                    .count()
+                    > 1;
+                let body = if overloaded {
+                    // The address of an overload set also sees inaccessible overloads.
+                    let (prelude, mut parameters, arguments) = arguments(member)?;
+                    let call = if member.is_static_method() {
+                        format!("{selection}::{name}")
+                    } else {
+                        let qualifier = if member.is_const_method() {
+                            "const "
+                        } else {
+                            ""
+                        };
+                        parameters.insert(0, format!("{qualifier}{selection}* self"));
+                        format!("self->{name}")
+                    };
+                    format!(
+                        "{prelude}auto zeo_cpp_probe({}) {{ return {call}({arguments}); }}",
+                        parameters.join(", ")
+                    )
+                } else {
+                    format!("auto zeo_cpp_probe = &{selection}::{name};")
+                };
+                probe.reference(qualified, &body, member.get_kind())
             }
-            EntityKind::Destructor => destructor = true,
-            _ => {}
+            EntityKind::FieldDecl if member.get_bit_field_width().is_none() => {
+                let body = format!(
+                    "inline auto zeo_cpp_field_addr({selection}* self) {{ return &self->{name}; }}\nusing zeo_cpp_probe = decltype(static_cast<{selection}*>(nullptr)->{name});"
+                );
+                probe.with_entity(qualified, &body, |entity| {
+                    let ty = entity
+                        .get_type()
+                        .ok_or("unknown C++ field type")?
+                        .get_canonical_type();
+                    Ok(ClassMember::Field(Field {
+                        class: selection.to_owned(),
+                        name,
+                        ty: value_type(ty)?,
+                        readonly: ty.is_const_qualified(),
+                        location: location(member)?,
+                    }))
+                })
+            }
+            EntityKind::VarDecl if has_keyword(member, "constexpr") => {
+                let body = format!("constexpr auto zeo_cpp_probe = {selection}::{name};");
+                probe.with_entity(qualified, &body, |entity| {
+                    let mut result = constant(entity, qualified)?;
+                    result.location = location(member)?;
+                    Ok(ClassMember::Constant(result))
+                })
+            }
+            _ => direct_member(member, qualified),
         }
-    }
-    Ok(Class {
-        name: selection.into(),
-        constructors,
-        methods,
-        destructor,
-        location: location(template)?,
     })
 }
 
-fn probe_class_member(
-    index: &Index<'_>,
-    args: &[String],
-    header: &Path,
-    name: &str,
-    body: &str,
-    kind: EntityKind,
-) -> Result<Function, String> {
-    let file_name = header
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or("C++ header name must be UTF-8")?;
-    if file_name.contains('"') {
-        return Err("C++ header name contains a quote".into());
-    }
-    let probe = header.with_extension("zeo-cpp-class-probe.cpp");
-    let contents = format!("#include \"{file_name}\"\n{body}\n");
-    let unsaved = [Unsaved::new(&probe, contents)];
-    let mut parser = index.parser(&probe);
-    let unit = parser
-        .arguments(args)
-        .unsaved(&unsaved)
-        .parse()
-        .map_err(|error| error.to_string())?;
-    if let Some(error) = unit.get_diagnostics().into_iter().find(|diagnostic| {
+fn specialization_probe_types(
+    selection: &str,
+    concrete: &str,
+    template: Entity<'_>,
+    children: &[Entity<'_>],
+) -> Result<(String, BTreeMap<String, String>), String> {
+    let segments = split_top_level(concrete, "::")?;
+    let (concrete_name, namespaces) = segments.split_last().ok_or("missing C++ class name")?;
+    let (_, template_arguments) = template_id(concrete_name)?;
+    let template_arguments = template_arguments.ok_or("missing C++ template arguments")?;
+    let parameters = children.iter().filter(|child| {
         matches!(
-            diagnostic.get_severity(),
-            clang::diagnostic::Severity::Error | clang::diagnostic::Severity::Fatal
+            child.get_kind(),
+            EntityKind::TemplateTypeParameter
+                | EntityKind::NonTypeTemplateParameter
+                | EntityKind::TemplateTemplateParameter
         )
-    }) {
-        return Err(format!(
-            "C++ class member '{name}' is unsupported or ambiguous: {}",
-            error.get_text()
-        ));
-    }
-    let Some(entity) = unit
-        .get_entity()
-        .get_children()
-        .into_iter()
-        .find(|entity| entity.get_name().as_deref() == Some("zeo_cpp_probe"))
-    else {
-        return Err(format!("C++ class member '{name}' probe failed"));
-    };
-    let mut pending = entity.get_children();
-    while let Some(child) = pending.pop() {
-        if let Some(reference) = child.get_reference()
-            && reference.get_kind() == kind
-        {
-            return function(reference, name);
+    });
+    let mut replacements = BTreeMap::new();
+    let mut prelude = String::new();
+    if template.get_kind() == EntityKind::ClassTemplatePartialSpecialization {
+        // Let C++ deduce the partial specialization's parameters from its pattern.
+        // For example, Box<int*> matches Box<T*> with T = int.
+        let pattern = template
+            .get_display_name()
+            .ok_or("missing C++ specialization pattern")?;
+        let namespace = namespaces.join("::");
+        if !namespace.is_empty() {
+            let _ = writeln!(prelude, "namespace {namespace} {{");
         }
-        pending.extend(child.get_children());
+        prelude.push_str("template<class> struct zeo_cpp_template_args;\n");
+        let mut declarations = Vec::new();
+        let mut aliases = String::new();
+        for (index, parameter) in parameters.enumerate() {
+            let declaration = parameter
+                .get_range()
+                .ok_or("missing C++ template parameter")?
+                .tokenize()
+                .iter()
+                .map(clang::token::Token::get_spelling)
+                .collect::<Vec<_>>()
+                .join(" ");
+            declarations.push(declaration);
+            if let Some(name) = parameter.get_name() {
+                let alias = format!("arg{index}");
+                let qualification = if namespace.is_empty() {
+                    "::".to_owned()
+                } else {
+                    format!("::{namespace}::")
+                };
+                let concrete_parameter =
+                    format!("{qualification}zeo_cpp_template_args<{concrete}>::{alias}");
+                let replacement = match parameter.get_kind() {
+                    EntityKind::TemplateTypeParameter => {
+                        let _ = writeln!(aliases, "using {alias} = {name};");
+                        format!("typename {concrete_parameter}")
+                    }
+                    EntityKind::NonTypeTemplateParameter => {
+                        let _ = writeln!(aliases, "static constexpr auto {alias} = {name};");
+                        concrete_parameter
+                    }
+                    _ => continue,
+                };
+                replacements.insert(name, replacement);
+            }
+        }
+        let _ = writeln!(
+            prelude,
+            "template<{}> struct zeo_cpp_template_args<{pattern}> {{\n{aliases}}};",
+            declarations.join(", ")
+        );
+        if !namespace.is_empty() {
+            prelude.push_str("}\n");
+        }
+    } else {
+        for (parameter, argument) in parameters.zip(template_arguments) {
+            if let Some(name) = parameter.get_name() {
+                replacements.insert(name, argument.to_owned());
+            }
+        }
     }
-    Err(format!("C++ class member '{name}' could not be resolved"))
+    for child in children {
+        if matches!(
+            child.get_kind(),
+            EntityKind::TypedefDecl | EntityKind::TypeAliasDecl
+        ) && let Some(name) = child.get_name()
+        {
+            replacements.insert(name.clone(), format!("typename {selection}::{name}"));
+        }
+    }
+    Ok((prelude, replacements))
+}
+
+fn replace_template_identifiers(name: &str, replacements: &BTreeMap<String, String>) -> String {
+    let separator = |ch: char| !ch.is_alphanumeric() && ch != '_';
+    let mut output = String::new();
+    for part in name.split_inclusive(separator) {
+        let token = part.trim_end_matches(separator);
+        let replacement = if output.ends_with("::") {
+            token
+        } else {
+            replacements.get(token).map_or(token, String::as_str)
+        };
+        output.push_str(replacement);
+        output.push_str(&part[token.len()..]);
+    }
+    output
+}
+
+pub(super) struct ClassProbe<'a, 'clang> {
+    index: &'a Index<'clang>,
+    args: &'a [String],
+    header: &'a Path,
+}
+
+impl ClassProbe<'_, '_> {
+    fn specialization(&self, name: &str, members: ClassSelection<'_>) -> Result<Class, String> {
+        let body =
+            format!("using zeo_cpp_probe = {name};\nstatic_assert(sizeof(zeo_cpp_probe) > 0);");
+        self.with_entity(name, &body, |entity| {
+            let ty = entity
+                .get_type()
+                .ok_or("unknown C++ specialization type")?
+                .get_canonical_type();
+            let declaration = ty
+                .get_declaration()
+                .ok_or("missing C++ specialization declaration")?;
+            if let Some(template) = declaration.get_template()
+                && (!declaration.is_definition()
+                    || declaration.get_location() == template.get_location())
+            {
+                return implicit_class(self, name, &ty.get_display_name(), template, members);
+            }
+            class(self, declaration, name, members, direct_member)
+        })
+    }
+
+    pub(super) fn default_constructor(&self, name: &str) -> Result<(), String> {
+        let body = format!("inline void zeo_cpp_probe() {{ (void)new {name}(); }}");
+        self.with_entity(name, &body, |_| Ok(())).map_err(|error| {
+            format!("C++ class member '{name}::new' is deleted or unavailable: {error}")
+        })
+    }
+
+    pub(super) fn destructor(&self, name: &str) -> Result<(), String> {
+        let body = format!(
+            "#include <type_traits>\nstatic_assert(std::is_nothrow_destructible_v<{name}>);\ninline void zeo_cpp_probe({name}* p) {{ delete p; }}"
+        );
+        self.with_entity(name, &body, |_| Ok(())).map_err(|error| {
+            format!("C++ class member '{name}::~' must be public, available and non-throwing for an owned class: {error}")
+        })
+    }
+
+    pub(super) fn default_call(
+        &self,
+        class: &str,
+        name: &str,
+        const_method: bool,
+    ) -> Result<(), String> {
+        let qualifier = if const_method { "const " } else { "" };
+        let body = format!(
+            "inline auto zeo_cpp_probe({qualifier}{class}* self) {{ return self->{name}(); }}"
+        );
+        self.with_entity(name, &body, |_| Ok(()))
+    }
+
+    fn reference(&self, name: &str, body: &str, kind: EntityKind) -> Result<ClassMember, String> {
+        self.with_entity(name, body, |entity| {
+            let mut pending = entity.get_children();
+            while let Some(child) = pending.pop() {
+                if let Some(reference) = child.get_reference()
+                    && reference.get_kind() == kind
+                {
+                    return function(reference, name).map(ClassMember::Function);
+                }
+                pending.extend(child.get_children());
+            }
+            Err(format!("C++ class member '{name}' could not be resolved"))
+        })
+    }
+
+    fn with_entity<T>(
+        &self,
+        name: &str,
+        body: &str,
+        read: impl FnOnce(Entity<'_>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let file_name = self
+            .header
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or("C++ header name must be UTF-8")?;
+        if file_name.contains('"') {
+            return Err("C++ header name contains a quote".into());
+        }
+        let probe = self.header.with_extension("zeo-cpp-class-probe.cpp");
+        let contents = format!("#include \"{file_name}\"\n{body}\n");
+        let unsaved = [Unsaved::new(&probe, contents)];
+        let unit = self
+            .index
+            .parser(&probe)
+            .arguments(self.args)
+            .unsaved(&unsaved)
+            .parse()
+            .map_err(|error| error.to_string())?;
+        if let Some(error) = unit.get_diagnostics().into_iter().find(|diagnostic| {
+            matches!(
+                diagnostic.get_severity(),
+                clang::diagnostic::Severity::Error | clang::diagnostic::Severity::Fatal
+            )
+        }) {
+            return Err(format!("unsupported or ambiguous: {}", error.get_text()));
+        }
+        let entity = unit
+            .get_entity()
+            .get_children()
+            .into_iter()
+            .find(|entity| entity.get_name().as_deref() == Some("zeo_cpp_probe"))
+            .ok_or_else(|| format!("C++ class member '{name}' probe failed"))?;
+        read(entity)
+    }
 }

@@ -65,13 +65,8 @@ impl Workspace {
                 1 | if symbol.generated { 2 } else { 0 },
             );
         }
-        let symbols: BTreeMap<_, _> = analysis
-            .symbols()
-            .iter()
-            .map(|symbol| (&symbol.location, symbol))
-            .collect();
         for reference in analysis.references() {
-            if let Some(symbol) = symbols.get(&reference.definition) {
+            if let Some(symbol) = analysis.symbols().get(reference.symbol) {
                 add(
                     &reference.location,
                     if reference.generated {
