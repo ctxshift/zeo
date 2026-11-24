@@ -93,7 +93,10 @@ For a larger runnable C-library package with `c import`, integer macros, nested
 `Slice` / `SliceMut` buffers and checked integer conversions at C length
 boundaries, see the [LZ4 C binding example](../examples/c-lz4/README.md). For
 bidirectional C interop with `export C fn` callbacks and a thread-affine VM
-resource, see the [Lua 5.4 C binding example](../examples/c-lua/README.md).
+resource, see the [Lua 5.4 C binding example](../examples/c-lua/README.md). For
+single-header C macro instantiation and C-allocated pixel buffers wrapped in a
+linear `Image` resource and borrowed `PixelView<'img>`, see the
+[stb_image C binding example](../examples/c-stb-image/README.md).
 
 In VS Code, completion after `bytes.` lists the selected declarations. Hover
 shows the header's parameter names, and Ctrl+click on `sum_bytes` opens

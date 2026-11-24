@@ -1,0 +1,315 @@
+use intrinsic;
+use testing;
+
+private fn fill_rgba_checkerboard(dst: SliceMut, width: u32, height: u32) -> void {
+    // SAFETY: Caller passes an `out` slice of length `width * height * 4`.
+    unsafe {
+        const ptr = intrinsic.mem.raw_slice_mut(&dst);
+        var y: u32 = 0;
+        while y < height {
+            var x: u32 = 0;
+            while x < width {
+                const row = intrinsic.num.assert_exact(usize, y);
+                const col = intrinsic.num.assert_exact(usize, x);
+                const w_usize = intrinsic.num.assert_exact(usize, width);
+                const idx = ((row * w_usize) + col) * 4;
+                intrinsic.mem.raw_write(ptr, idx, intrinsic.num.truncate(u8, x * 40 + 15));
+                intrinsic.mem.raw_write(ptr, idx + 1, intrinsic.num.truncate(u8, y * 50 + 20));
+                intrinsic.mem.raw_write(
+                    ptr,
+                    idx + 2,
+                    intrinsic.num.truncate(u8, (x + y) * 30 + 10),
+                );
+                if ((x + y) % 2) == 0 {
+                    intrinsic.mem.raw_write(ptr, idx + 3, 255);
+                } else {
+                    intrinsic.mem.raw_write(ptr, idx + 3, 180);
+                }
+                x = x + 1;
+            }
+            y = y + 1;
+        }
+    }
+    return;
+}
+
+private fn encode_test_png(
+    width: u32,
+    height: u32,
+    channels: Channels,
+    pixels: Slice,
+    out: SliceMut,
+) -> Result<usize, i32> {
+    match Image.encode_png(width, height, channels, pixels, move out) {
+        Result.Ok(n) => { return Result.Ok(n); }
+        Result.Err(_) => { return Result.Err(2); }
+    }
+}
+
+private fn probe_test_png(png: Slice) -> Result<ImageInfo, i32> {
+    match Image.probe_info(png) {
+        Result.Ok(info) => { return Result.Ok(info); }
+        Result.Err(_) => { return Result.Err(3); }
+    }
+}
+
+private fn decode_test_png(png: Slice) -> Result<Image, i32> {
+    match Image.decode_rgba(png) {
+        Result.Ok(img) => { return Result.Ok(move img); }
+        Result.Err(_) => { return Result.Err(4); }
+    }
+}
+
+test "round-trips synthetic RGBA PNG through memory and borrowed PixelView" {
+    var heap = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move heap);
+
+    const width: u32 = 4;
+    const height: u32 = 4;
+    const raw_len: usize = 64;
+
+    var pixels_buf = match intrinsic.mem.allocate_heap(&heap, raw_len, 0) {
+        Result.Ok(b) => move b,
+        Result.Err(_) => { return Result.Err(1); }
+    };
+    defer intrinsic.mem.release(move pixels_buf);
+
+    fill_rgba_checkerboard(intrinsic.mem.slice_mut(&mut pixels_buf), width, height);
+
+    var png_heap = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move png_heap);
+    var png_buf = match intrinsic.mem.allocate_heap(&png_heap, 4096, 0) {
+        Result.Ok(b) => move b,
+        Result.Err(_) => { return Result.Err(1); }
+    };
+    defer intrinsic.mem.release(move png_buf);
+
+    const png_len = try encode_test_png(
+        width,
+        height,
+        Channels.Rgba,
+        intrinsic.mem.slice(&pixels_buf),
+        intrinsic.mem.slice_mut(&mut png_buf),
+    );
+    try testing.expect(png_len > 8);
+
+    const png_slice = intrinsic.mem.subslice(intrinsic.mem.slice(&png_buf), 0, png_len);
+    // Standard 8-byte PNG signature begins with 0x89 'P' 'N' 'G'.
+    try testing.expect(png_slice[0] == 137);
+    try testing.expect(png_slice[1] == b'P');
+    try testing.expect(png_slice[2] == b'N');
+    try testing.expect(png_slice[3] == b'G');
+
+    const info = try probe_test_png(png_slice);
+    try testing.expect(info.width == 4);
+    try testing.expect(info.height == 4);
+    try testing.expect(info.channels == 4);
+
+    var img = try decode_test_png(png_slice);
+    defer Image.free(move img);
+
+    try testing.expect(Image.width(&img) == 4);
+    try testing.expect(Image.height(&img) == 4);
+    try testing.expect(Image.channels(&img) == 4);
+    try testing.expect(Image.byte_len(&img) == 64);
+
+    {
+        const view = match Image.pixels(&img) {
+            Result.Ok(v) => v,
+            Result.Err(_) => { return Result.Err(5); }
+        };
+        try testing.expect(PixelView.width(&view) == 4);
+        try testing.expect(PixelView.height(&view) == 4);
+        try testing.expect(PixelView.byte_len(&view) == 64);
+
+        const p00 = match PixelView.rgba_at(&view, 0, 0) {
+            Result.Ok(p) => p,
+            Result.Err(_) => { return Result.Err(6); }
+        };
+        try testing.expect(p00.r == 15 && p00.g == 20 && p00.b == 10 && p00.a == 255);
+
+        const p31 = match PixelView.rgba_at(&view, 3, 1) {
+            Result.Ok(p) => p,
+            Result.Err(_) => { return Result.Err(7); }
+        };
+        try testing.expect(p31.r == 135 && p31.g == 70 && p31.b == 130 && p31.a == 255);
+
+        const p21 = match PixelView.rgba_at(&view, 2, 1) {
+            Result.Ok(p) => p,
+            Result.Err(_) => { return Result.Err(8); }
+        };
+        try testing.expect(p21.r == 95 && p21.g == 70 && p21.b == 100 && p21.a == 180);
+
+        match PixelView.rgba_at(&view, 4, 0) {
+            Result.Ok(_) => { return Result.Err(9); }
+            Result.Err(err) => {
+                match err {
+                    StbError.OutOfBounds => {
+                    }
+                    _ => { return Result.Err(10); }
+                }
+            }
+        }
+    }
+
+    var copy_heap = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move copy_heap);
+    var decoded_copy = match intrinsic.mem.allocate_heap(&copy_heap, raw_len, 0) {
+        Result.Ok(b) => move b,
+        Result.Err(_) => { return Result.Err(11); }
+    };
+    defer intrinsic.mem.release(move decoded_copy);
+
+    const copied = match Image.copy_pixels_to(&img, intrinsic.mem.slice_mut(&mut decoded_copy)) {
+        Result.Ok(n) => n,
+        Result.Err(_) => { return Result.Err(12); }
+    };
+    try testing.expect(copied == raw_len);
+    try testing.expect(
+        intrinsic.mem.slices_equal(
+            intrinsic.mem.slice(&pixels_buf),
+            intrinsic.mem.slice(&decoded_copy),
+        ),
+    );
+    return Result.Ok;
+}
+
+test "decodes 3-channel RGB PNG into RGBA with opaque alpha" {
+    var heap = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move heap);
+    var rgb_buf = match intrinsic.mem.allocate_heap(&heap, 12, 0) {
+        Result.Ok(b) => move b,
+        Result.Err(_) => { return Result.Err(1); }
+    };
+    defer intrinsic.mem.release(move rgb_buf);
+
+    {
+        const s = intrinsic.mem.slice_mut(&mut rgb_buf);
+        s[0] = 10;
+        s[1] = 20;
+        s[2] = 30;
+        s[3] = 40;
+        s[4] = 50;
+        s[5] = 60;
+        s[6] = 70;
+        s[7] = 80;
+        s[8] = 90;
+        s[9] = 100;
+        s[10] = 110;
+        s[11] = 120;
+    }
+
+    var png_heap = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move png_heap);
+    var png_buf = match intrinsic.mem.allocate_heap(&png_heap, 2048, 0) {
+        Result.Ok(b) => move b,
+        Result.Err(_) => { return Result.Err(2); }
+    };
+    defer intrinsic.mem.release(move png_buf);
+
+    const png_len = try encode_test_png(
+        2,
+        2,
+        Channels.Rgb,
+        intrinsic.mem.slice(&rgb_buf),
+        intrinsic.mem.slice_mut(&mut png_buf),
+    );
+    const png_slice = intrinsic.mem.subslice(intrinsic.mem.slice(&png_buf), 0, png_len);
+
+    const info = try probe_test_png(png_slice);
+    try testing.expect(info.channels == 3);
+
+    var img = try decode_test_png(png_slice);
+    defer Image.free(move img);
+    const view = match Image.pixels(&img) {
+        Result.Ok(v) => v,
+        Result.Err(_) => { return Result.Err(5); }
+    };
+    const px = match PixelView.rgba_at(&view, 1, 1) {
+        Result.Ok(p) => p,
+        Result.Err(_) => { return Result.Err(6); }
+    };
+    try testing.expect(px.r == 100 && px.g == 110 && px.b == 120 && px.a == 255);
+    return Result.Ok;
+}
+
+test "rejects corrupt encoded bytes cleanly" {
+    const corrupt = intrinsic.text.bytes("not-a-valid-png-image");
+    match Image.probe_info(corrupt) {
+        Result.Ok(_) => { return Result.Err(1); }
+        Result.Err(err) => {
+            match err {
+                StbError.DecodeFailed => {
+                }
+                _ => { return Result.Err(2); }
+            }
+        }
+    }
+    match Image.decode_rgba(corrupt) {
+        Result.Ok(extra) => {
+            Image.free(move extra);
+            return Result.Err(3);
+        }
+        Result.Err(err) => {
+            match err {
+                StbError.DecodeFailed => {
+                }
+                _ => { return Result.Err(4); }
+            }
+        }
+    }
+    return Result.Ok;
+}
+
+test "validates invalid encode dimensions and undersized output buffers" {
+    var heap = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move heap);
+    var px = match intrinsic.mem.allocate_heap(&heap, 16, 0) {
+        Result.Ok(b) => move b,
+        Result.Err(_) => { return Result.Err(1); }
+    };
+    defer intrinsic.mem.release(move px);
+
+    var tiny_heap = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move tiny_heap);
+    var tiny = match intrinsic.mem.allocate_heap(&tiny_heap, 8, 0) {
+        Result.Ok(b) => move b,
+        Result.Err(_) => { return Result.Err(2); }
+    };
+    defer intrinsic.mem.release(move tiny);
+
+    match Image.encode_png(
+        0,
+        2,
+        Channels.Rgba,
+        intrinsic.mem.slice(&px),
+        intrinsic.mem.slice_mut(&mut tiny),
+    ) {
+        Result.Ok(_) => { return Result.Err(3); }
+        Result.Err(err) => {
+            match err {
+                StbError.InvalidDimensions => {
+                }
+                _ => { return Result.Err(4); }
+            }
+        }
+    }
+
+    match Image.encode_png(
+        2,
+        2,
+        Channels.Rgba,
+        intrinsic.mem.slice(&px),
+        intrinsic.mem.slice_mut(&mut tiny),
+    ) {
+        Result.Ok(_) => { return Result.Err(5); }
+        Result.Err(err) => {
+            match err {
+                StbError.BufferTooSmall => {
+                }
+                _ => { return Result.Err(6); }
+            }
+        }
+    }
+    return Result.Ok;
+}

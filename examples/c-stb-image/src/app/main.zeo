@@ -1,0 +1,72 @@
+use intrinsic;
+use stb;
+
+fn run_roundtrip() -> Result<void, stb.StbError> {
+    var heap_px = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move heap_px);
+    var px = match intrinsic.mem.allocate_heap(&heap_px, 16, 0) {
+        Result.Ok(b) => move b,
+        Result.Err(_) => { return Result.Err(stb.StbError.AllocationFailure); }
+    };
+    defer intrinsic.mem.release(move px);
+
+    {
+        const s = intrinsic.mem.slice_mut(&mut px);
+        // 2x2 RGBA test pattern.
+        s[0] = 255;
+        s[1] = 0;
+        s[2] = 0;
+        s[3] = 255;
+        s[4] = 0;
+        s[5] = 255;
+        s[6] = 0;
+        s[7] = 255;
+        s[8] = 0;
+        s[9] = 0;
+        s[10] = 255;
+        s[11] = 255;
+        s[12] = 240;
+        s[13] = 180;
+        s[14] = 90;
+        s[15] = 200;
+    }
+
+    var heap_png = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move heap_png);
+    var png = match intrinsic.mem.allocate_heap(&heap_png, 2048, 0) {
+        Result.Ok(b) => move b,
+        Result.Err(_) => { return Result.Err(stb.StbError.AllocationFailure); }
+    };
+    defer intrinsic.mem.release(move png);
+
+    const encoded_len = try stb.Image.encode_png(
+        2,
+        2,
+        stb.Channels.Rgba,
+        intrinsic.mem.slice(&px),
+        intrinsic.mem.slice_mut(&mut png),
+    );
+    const png_slice = intrinsic.mem.subslice(intrinsic.mem.slice(&png), 0, encoded_len);
+
+    const info = try stb.Image.probe_info(png_slice);
+    if info.width != 2 || info.height != 2 || info.channels != 4 {
+        return Result.Err(stb.StbError.DecodeFailed);
+    }
+
+    var decoded = try stb.Image.decode_rgba(png_slice);
+    defer stb.Image.free(move decoded);
+
+    const view = try stb.Image.pixels(&decoded);
+    const corner = try stb.PixelView.rgba_at(&view, 1, 1);
+    if corner.r != 240 || corner.g != 180 || corner.b != 90 || corner.a != 200 {
+        return Result.Err(stb.StbError.DecodeFailed);
+    }
+    return Result.Ok;
+}
+
+fn main() -> i32 {
+    match run_roundtrip() {
+        Result.Ok => { return 0; }
+        Result.Err(_) => { return 1; }
+    }
+}
