@@ -1,0 +1,14 @@
+manifest-version = 1
+
+[package]
+name = "zeo-lib-from-c"
+version = "0.1.0"
+source-root = "src"
+
+[targets.packetlib]
+kind = "static-library"
+root-module = "packetlib"
+
+[targets.packetlib_shared]
+kind = "shared-library"
+root-module = "packetlib"

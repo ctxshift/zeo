@@ -258,6 +258,9 @@ root-module = "api"
 Manifest builds use `--target api`; a contradictory `--kind` is rejected. All
 three optimization profiles and the independent runtime-check setting apply.
 `emit-c --kind static-library` or `shared-library` produces C for manual builds.
+For a complete runnable reverse-interop package building static and shared Zeo
+library targets consumed by C11 and C++17 host executables, see the
+[C/C++ host embedding example](../examples/zeo-lib-from-c/README.md).
 
 `--link-input PATH` is repeatable and ordered. It accepts existing object files
 (`.obj`/`.o`) and static/import libraries (`.lib`/`.a`); static-library creation

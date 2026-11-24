@@ -1,0 +1,323 @@
+use intrinsic;
+
+// Pure-Zeo checked packet codec and IEEE 802.3 CRC-32 library exported to C/C++.
+const MAGIC0: u8 = 0x5A;
+
+const MAGIC1: u8 = 0x45;
+
+const SUPPORTED_VERSION: u8 = 1;
+
+const HEADER_LEN: usize = 16;
+
+const TRAILER_LEN: usize = 4;
+
+const OVERHEAD_LEN: usize = 20;
+
+const STATUS_OK: i32 = 0;
+
+const STATUS_NULL_PTR: i32 = 1;
+
+const STATUS_TRUNCATED: i32 = 2;
+
+const STATUS_BAD_MAGIC: i32 = 3;
+
+const STATUS_UNSUPPORTED_VERSION: i32 = 4;
+
+const STATUS_INVALID_KIND: i32 = 5;
+
+const STATUS_BAD_CHECKSUM: i32 = 6;
+
+const STATUS_BUFFER_TOO_SMALL: i32 = 7;
+
+pub repr(C) struct PktHeader {
+    pub status: i32,
+    pub version: u8,
+    pub kind: u8,
+    pub reserved: u16,
+    pub sequence: u32,
+    pub payload_len: u32,
+    pub checksum: u32,
+}
+
+pub repr(C) struct PktBuildResult {
+    pub status: i32,
+    pub bytes_written: usize,
+}
+
+private fn error_header(status: i32) -> PktHeader {
+    return PktHeader {
+        status,
+        version: 0,
+        kind: 0,
+        reserved: 0,
+        sequence: 0,
+        payload_len: 0,
+        checksum: 0,
+    };
+}
+
+private fn is_valid_kind(kind: u8) -> bool {
+    return kind >= 1 && kind <= 3;
+}
+
+private fn crc32_unsafe(ptr: RawPointer, len: usize) -> u32 {
+    if len == 0 {
+        return 0;
+    }
+    // SAFETY: Caller verifies `ptr` is non-null and readable for `len` bytes.
+    unsafe {
+        if intrinsic.mem.raw_addr(ptr) == 0 {
+            return 0;
+        }
+        var crc: u32 = 0xFFFFFFFF;
+        var i: usize = 0;
+        while i < len {
+            const b = intrinsic.mem.raw_read(ptr, i);
+            crc = crc ^ intrinsic.num.assert_exact(u32, b);
+            var bit: u32 = 0;
+            while bit < 8 {
+                if (crc & 1) != 0 {
+                    crc = (crc >> 1) ^ 0xEDB88320;
+                } else {
+                    crc = crc >> 1;
+                }
+                bit = bit + 1;
+            }
+            i = i + 1;
+        }
+        return crc ^ 0xFFFFFFFF;
+    }
+}
+
+private fn write_u16_le(ptr: RawPointer, offset: usize, value: u16) -> void {
+    // SAFETY: Caller ensures `[offset..offset+2)` is writable inside `out_buf`.
+    unsafe {
+        intrinsic.mem.raw_write(ptr, offset, intrinsic.num.truncate(u8, value));
+        intrinsic.mem.raw_write(ptr, offset + 1, intrinsic.num.truncate(u8, value >> 8));
+    }
+    return;
+}
+
+private fn write_u32_le(ptr: RawPointer, offset: usize, value: u32) -> void {
+    // SAFETY: Caller ensures `[offset..offset+4)` is writable inside `out_buf`.
+    unsafe {
+        intrinsic.mem.raw_write(ptr, offset, intrinsic.num.truncate(u8, value));
+        intrinsic.mem.raw_write(ptr, offset + 1, intrinsic.num.truncate(u8, value >> 8));
+        intrinsic.mem.raw_write(ptr, offset + 2, intrinsic.num.truncate(u8, value >> 16));
+        intrinsic.mem.raw_write(ptr, offset + 3, intrinsic.num.truncate(u8, value >> 24));
+    }
+    return;
+}
+
+private fn read_u16_le(ptr: RawPointer, offset: usize) -> u16 {
+    // SAFETY: Caller ensures `[offset..offset+2)` is readable inside `frame`.
+    unsafe {
+        const b0 = intrinsic.num.assert_exact(u16, intrinsic.mem.raw_read(ptr, offset));
+        const b1 = intrinsic.num.assert_exact(u16, intrinsic.mem.raw_read(ptr, offset + 1));
+        return b0 | (b1 << 8);
+    }
+}
+
+private fn read_u32_le(ptr: RawPointer, offset: usize) -> u32 {
+    // SAFETY: Caller ensures `[offset..offset+4)` is readable inside `frame`.
+    unsafe {
+        const b0 = intrinsic.num.assert_exact(u32, intrinsic.mem.raw_read(ptr, offset));
+        const b1 = intrinsic.num.assert_exact(u32, intrinsic.mem.raw_read(ptr, offset + 1));
+        const b2 = intrinsic.num.assert_exact(u32, intrinsic.mem.raw_read(ptr, offset + 2));
+        const b3 = intrinsic.num.assert_exact(u32, intrinsic.mem.raw_read(ptr, offset + 3));
+        return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
+    }
+}
+
+export C fn pkt_api_version() -> i32 {
+    return 1;
+}
+
+export C fn pkt_crc32(data: RawPointer, len: usize) -> u32 {
+    return crc32_unsafe(data, len);
+}
+
+export C fn pkt_build_frame(
+    kind: u8,
+    sequence: u32,
+    payload: RawPointer,
+    payload_len: usize,
+    out_buf: RawPointer,
+    out_cap: usize,
+) -> PktBuildResult {
+    if !is_valid_kind(kind) {
+        return PktBuildResult {
+            status: STATUS_INVALID_KIND,
+            bytes_written: 0,
+        };
+    }
+    const wire_payload_len = match intrinsic.num.exact(u32, payload_len) {
+        Option.Some(v) => v,
+        Option.None => {
+            return PktBuildResult {
+                status: STATUS_BUFFER_TOO_SMALL,
+                bytes_written: 0,
+            };
+        }
+    };
+    // SAFETY: Checks non-null pointers synchronously with the caller's contract.
+    unsafe {
+        if intrinsic.mem.raw_addr(out_buf) == 0 {
+            return PktBuildResult {
+                status: STATUS_NULL_PTR,
+                bytes_written: 0,
+            };
+        }
+        if payload_len > 0 && intrinsic.mem.raw_addr(payload) == 0 {
+            return PktBuildResult {
+                status: STATUS_NULL_PTR,
+                bytes_written: 0,
+            };
+        }
+        if payload_len > 65535 {
+            return PktBuildResult {
+                status: STATUS_BUFFER_TOO_SMALL,
+                bytes_written: 0,
+            };
+        }
+        const total_len = OVERHEAD_LEN + payload_len;
+        if out_cap < total_len {
+            return PktBuildResult {
+                status: STATUS_BUFFER_TOO_SMALL,
+                bytes_written: total_len,
+            };
+        }
+
+        intrinsic.mem.raw_write(out_buf, 0, MAGIC0);
+        intrinsic.mem.raw_write(out_buf, 1, MAGIC1);
+        intrinsic.mem.raw_write(out_buf, 2, SUPPORTED_VERSION);
+        intrinsic.mem.raw_write(out_buf, 3, kind);
+        write_u16_le(out_buf, 4, 0);
+        intrinsic.mem.raw_write(out_buf, 6, 0);
+        intrinsic.mem.raw_write(out_buf, 7, 0);
+        write_u32_le(out_buf, 8, sequence);
+        write_u32_le(out_buf, 12, wire_payload_len);
+
+        var i: usize = 0;
+        while i < payload_len {
+            intrinsic.mem.raw_write(out_buf, HEADER_LEN + i, intrinsic.mem.raw_read(payload, i));
+            i = i + 1;
+        }
+
+        const header_and_payload = HEADER_LEN + payload_len;
+        const crc = crc32_unsafe(out_buf, header_and_payload);
+        write_u32_le(out_buf, header_and_payload, crc);
+        return PktBuildResult {
+            status: STATUS_OK,
+            bytes_written: total_len,
+        };
+    }
+}
+
+export C fn pkt_parse_and_verify(frame: RawPointer, frame_len: usize) -> PktHeader {
+    // SAFETY: Caller guarantees `frame` points to `frame_len` readable bytes if non-null.
+    unsafe {
+        if intrinsic.mem.raw_addr(frame) == 0 {
+            return error_header(STATUS_NULL_PTR);
+        }
+        if frame_len < OVERHEAD_LEN {
+            return error_header(STATUS_TRUNCATED);
+        }
+        if intrinsic.mem.raw_read(frame, 0) != MAGIC0 || intrinsic.mem.raw_read(frame, 1) != MAGIC1 {
+            return error_header(STATUS_BAD_MAGIC);
+        }
+        const version = intrinsic.mem.raw_read(frame, 2);
+        if version != SUPPORTED_VERSION {
+            return error_header(STATUS_UNSUPPORTED_VERSION);
+        }
+        const kind = intrinsic.mem.raw_read(frame, 3);
+        if !is_valid_kind(kind) {
+            return error_header(STATUS_INVALID_KIND);
+        }
+        const reserved = read_u16_le(frame, 4);
+        const sequence = read_u32_le(frame, 8);
+        const payload_len = read_u32_le(frame, 12);
+        const payload_usize = intrinsic.num.assert_exact(usize, payload_len);
+        if payload_usize > 65535 || frame_len != OVERHEAD_LEN + payload_usize {
+            return error_header(STATUS_TRUNCATED);
+        }
+        const body_end = HEADER_LEN + payload_usize;
+        const wire_crc = read_u32_le(frame, body_end);
+        const computed_crc = crc32_unsafe(frame, body_end);
+        if computed_crc != wire_crc {
+            return PktHeader {
+                status: STATUS_BAD_CHECKSUM,
+                version,
+                kind,
+                reserved,
+                sequence,
+                payload_len,
+                checksum: computed_crc,
+            };
+        }
+        return PktHeader {
+            status: STATUS_OK,
+            version,
+            kind,
+            reserved,
+            sequence,
+            payload_len,
+            checksum: computed_crc,
+        };
+    }
+}
+
+pub fn crc32_slice(data: Slice) -> u32 {
+    const len = intrinsic.mem.len(data);
+    if len == 0 {
+        return 0;
+    }
+    // SAFETY: `data` stays valid for `len` bytes during synchronous `pkt_crc32`.
+    unsafe {
+        return pkt_crc32(intrinsic.mem.raw_slice(data), len);
+    }
+}
+
+pub fn build_frame_slice(
+    kind: u8,
+    sequence: u32,
+    payload: Slice,
+    out: SliceMut,
+) -> PktBuildResult {
+    const p_len = intrinsic.mem.len(payload);
+    const out_cap = intrinsic.mem.len(out);
+    if out_cap == 0 {
+        return PktBuildResult {
+            status: STATUS_BUFFER_TOO_SMALL,
+            bytes_written: OVERHEAD_LEN + p_len,
+        };
+    }
+    const empty_sentinel = b" ";
+    const p_view = if p_len == 0 {
+        empty_sentinel
+    } else {
+        payload
+    };
+    // SAFETY: `p_view` and `out` are valid borrowed byte slices for this call.
+    unsafe {
+        return pkt_build_frame(
+            kind,
+            sequence,
+            intrinsic.mem.raw_slice(p_view),
+            p_len,
+            intrinsic.mem.raw_slice_mut(&out),
+            out_cap,
+        );
+    }
+}
+
+pub fn parse_frame_slice(frame: Slice) -> PktHeader {
+    const len = intrinsic.mem.len(frame);
+    if len == 0 {
+        return error_header(STATUS_TRUNCATED);
+    }
+    // SAFETY: `frame` stays valid for `len` bytes during synchronous `pkt_parse_and_verify`.
+    unsafe {
+        return pkt_parse_and_verify(intrinsic.mem.raw_slice(frame), len);
+    }
+}

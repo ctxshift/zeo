@@ -1,0 +1,75 @@
+use intrinsic;
+use testing;
+
+test "computes standard IEEE 802.3 CRC-32 check vector" {
+    const crc = crc32_slice(intrinsic.text.bytes("123456789"));
+    // Standard IEEE 802.3 CRC-32 check value for "123456789" is 0xCBF43926.
+    try testing.expect(crc == 0xCBF43926);
+    try testing.expect(crc32_slice(intrinsic.text.bytes("")) == 0);
+    return Result.Ok;
+}
+
+test "builds and verifies packet frame round-trip" {
+    var heap = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move heap);
+    var out = match intrinsic.mem.allocate_heap(&heap, 128, 0) {
+        Result.Ok(b) => move b,
+        Result.Err(_) => { return Result.Err(1); }
+    };
+    defer intrinsic.mem.release(move out);
+
+    const payload = intrinsic.text.bytes("hello-zeo-packet");
+    const built = build_frame_slice(1, 42, payload, intrinsic.mem.slice_mut(&mut out));
+    try testing.expect(built.status == 0);
+    try testing.expect(built.bytes_written == 36);
+
+    const frame = intrinsic.mem.subslice(intrinsic.mem.slice(&out), 0, built.bytes_written);
+    const parsed = parse_frame_slice(frame);
+    try testing.expect(parsed.status == 0);
+    try testing.expect(parsed.version == 1);
+    try testing.expect(parsed.kind == 1);
+    try testing.expect(parsed.sequence == 42);
+    try testing.expect(parsed.payload_len == 16);
+    return Result.Ok;
+}
+
+test "rejects corrupt checksum invalid kind and small buffers" {
+    var heap = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move heap);
+    var out = match intrinsic.mem.allocate_heap(&heap, 64, 0) {
+        Result.Ok(b) => move b,
+        Result.Err(_) => { return Result.Err(1); }
+    };
+    defer intrinsic.mem.release(move out);
+
+    const payload = intrinsic.text.bytes("abc");
+    const bad_kind = build_frame_slice(9, 1, payload, intrinsic.mem.slice_mut(&mut out));
+    try testing.expect(bad_kind.status == 5);
+
+    var tiny: [u8; 8] = [0; 8];
+    var tiny_alloc = intrinsic.mem.fixed(&mut tiny);
+    defer intrinsic.mem.end(move tiny_alloc);
+    var tiny_buf = match intrinsic.mem.allocate(&mut tiny_alloc, 8, 0) {
+        Result.Ok(b) => move b,
+        Result.Err(_) => { return Result.Err(2); }
+    };
+    defer intrinsic.mem.release(move tiny_buf);
+
+    const too_small = build_frame_slice(2, 7, payload, intrinsic.mem.slice_mut(&mut tiny_buf));
+    try testing.expect(too_small.status == 7);
+    try testing.expect(too_small.bytes_written == 23);
+
+    const built = build_frame_slice(2, 7, payload, intrinsic.mem.slice_mut(&mut out));
+    try testing.expect(built.status == 0);
+
+    {
+        const s = intrinsic.mem.slice_mut(&mut out);
+        // Corrupt a payload byte inside the framed buffer.
+        s[17] = s[17] ^ 0xFF;
+    }
+    const corrupted = parse_frame_slice(
+        intrinsic.mem.subslice(intrinsic.mem.slice(&out), 0, built.bytes_written),
+    );
+    try testing.expect(corrupted.status == 6);
+    return Result.Ok;
+}
