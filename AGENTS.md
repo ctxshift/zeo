@@ -14,7 +14,28 @@ command. Start from an ordinary shell; a previously initialized developer shell
 is not required. Unix uses the existing `CC` or `cc` environment. For repeated
 direct Zeo invocations without task startup overhead, follow the current-shell
 setup in [the CLI guide](docs/cli-and-packages.md#quick-compile-and-run). Keep environment setup and building
-the Rust compiler outside Zeo compilation measurements.
+the Rust compiler outside Zeo compilation measurements. C and C++ interop tests
+require `libclang`; on Windows, set `LIBCLANG_PATH` to a standard LLVM `bin`
+directory such as `C:\Program Files\LLVM\bin` if another `clang` is on `PATH`.
+
+# Development workflow
+
+- For substantive compiler, language, runtime, stdlib, or tooling issues, follow
+  [the implement-zeo skill](.agents/skills/implement-zeo/SKILL.md) by default
+  (single-writer Sol High implementer + independent adversarial Astra High
+  reviewer, reusing both sessions across repair rounds). Reserve direct
+  single-agent edits for trivial docs, config, or small follow-ups.
+- Track and deliver work with [bees-commits](.agents/skills/bees-commits/SKILL.md),
+  [task-commits](.agents/skills/task-commits/SKILL.md), and
+  [commit-messages](.agents/skills/commit-messages/SKILL.md); never hand-edit
+  `.bees/issues.jsonl` or push unless requested.
+- Start a fresh coordinator thread per leaf issue (or compact context between
+  issues) rather than stacking an entire epic into one long thread.
+- Use [verify-zeo](.agents/skills/verify-zeo/SKILL.md) for end-to-end
+  CLI/binary/`zeo-lsp` proof on user-facing changes, and
+  [verify-native-cache-protocol](.agents/skills/verify-native-cache-protocol/SKILL.md)
+  whenever changing native object caching, dependency-closure revalidation,
+  incremental link slots, or atomic output publication.
 
 # Finish and commit related work
 

@@ -1,28 +1,60 @@
 ---
 name: implement-zeo
-description: Run a substantive Zeo compiler or language implementation through a single-writer Sol High implementer and independent Astra High reviewer. Invoke explicitly when the extra model cost is justified.
+description: Default workflow for substantive Zeo compiler, language, runtime, stdlib, or tooling issues: single-writer Sol High implementer and independent adversarial Astra High reviewer, reusing both sessions across repair rounds.
 ---
 
 # Implement Zeo
 
-Use a sequential two-model workflow. The coordinator owns scope, Bees state,
-worktree safety, handoffs, and final acceptance. Agents share the workspace, so
-only one implementation or repair agent may write at a time.
+Use a sequential two-model workflow in isolated worktrees. The coordinator owns
+scope, Bees state, worktree isolation, handoffs, repair routing, and final
+acceptance. Only one implementation or repair writer may modify a worktree at a
+time.
 
-Use `gpt-5.6-sol` with `high` for implementation and `gpt-6-astra` with `high`
-for review. Model diversity is part of this workflow's contract. If either model
-is unavailable, stop and report the constraint instead of substituting a model.
+Default to `gpt-6.2-sol` (`reasoningEffort: "high"`) for implementation and
+`gpt-6.2-astra` (`reasoningEffort: "high"`) for review (or the current Sol High
+and Astra High models in the active Codex catalog). Model diversity is part of
+this workflow's contract: if two distinct Sol/Astra models are unavailable, stop
+and report the constraint instead of collapsing both roles onto one model.
 
-Keep a timestamped phase ledger from pickup through final acceptance. Record
-boundary, implementation, qualification, review, and repair durations. For each
-verification command record the tree identity, elapsed time, outcome, and what it
-covers. Preserve persistent Zeo, Cargo, and native toolchain caches; clear a cache
-only when the issue's test case explicitly requires a cold state.
+Single-reviewer Astra High is the default for leaf issues. Add a second
+cross-vendor reviewer only when explicitly requested or at major ABI, parser, or
+codegen milestones.
+
+Preserve persistent Zeo, Cargo, and native toolchain caches; clear a cache only
+when the issue's test case explicitly requires a cold state.
+
+## Delegation & Windows guardrails
+
+Apply these rules to every spawned delegate and repair prompt:
+
+- **Isolated worktrees:** Spawn both Sol and Astra via `delegate_task` with
+  `isolation: "worktree"` and `mode: "async"`. Keep `.bees/issues.jsonl` clean
+  on the coordinator branch while worktrees branch off `HEAD` (never share a
+  dirty `.bees/issues.jsonl` across worktrees).
+- **Progress watchdog:** On long-running delegates, arm a 12-15 minute timer to
+  check child thread activity, post concise progress updates, and restart stalled
+  turns instead of blocking silently.
+- **No PowerShell deletion commands in Codex:** NEVER run `Remove-Item`, `rm`,
+  `del`, or `rmdir` in PowerShell inside Codex delegates (they trigger
+  unapprovable interactive prompts even inside a worktree). Put scratch repros
+  under gitignored `target/` and delete files/folders via Python
+  (`python -c "import pathlib, shutil; ..."`).
+- **Windows shell & `libclang`:** Chain dependent PowerShell 5.1 commands with
+  `; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }` (never `&&`). Set
+  `$env:LIBCLANG_PATH = 'C:\Program Files\LLVM\bin'` before C/C++ interop
+  commands if another `clang` is on `PATH`.
+- **No repair loops in the coordinator:** Route accepted review fixes back to
+  Sol's existing session; never run multi-turn edit/compile/Clippy loops in the
+  coordinator thread. Keep one coordinator thread per leaf issue (or compact
+  between issues).
 
 ## Establish the boundary
 
-1. Record the pickup time. Read `AGENTS.md`, run `mise exec -- bees prime`, and
-   load the repository skills required by the issue and affected subsystem.
+1. Read `AGENTS.md`, run `mise exec -- bees prime`, and load the repository
+   skills required by the issue and affected subsystem (including
+   `.agents/skills/verify-zeo/SKILL.md` for end-to-end CLI/LSP verification or
+   `.agents/skills/verify-native-cache-protocol/SKILL.md` for native cache,
+   closure-revalidation, link-slot, or publication protocol changes).
 2. Resolve the Bees issue and its acceptance source. When the user names an issue
    that does not resolve, stop and ask rather than inventing a replacement. For
    untracked work, create or attach the issue with `bees-commits`, including epic
@@ -46,25 +78,25 @@ only when the issue's test case explicitly requires a cold state.
    before measuring.
 
 The boundary is complete when the issue/spec, baseline SHA, affected language
-contracts, implementation seams, required checks, performance method if any,
-pickup time, and pre-existing dirty paths are explicit. Derive missing technical
-details from repository contracts; pause for user input only when the remaining
-choice changes Zeo behavior or materially expands scope.
+contracts, implementation seams, required checks, performance method if any, and
+pre-existing dirty paths are explicit. Derive missing technical details from
+repository contracts; pause for user input only when the remaining choice changes
+Zeo behavior or materially expands scope.
 
 ## Sol High implementation
 
-Spawn one implementation agent with `model: "gpt-5.6-sol"`,
-`reasoning_effort: "high"`, and `fork_turns: "none"`. Give it only the context
-needed to work independently:
+Spawn one Sol High implementation delegate in an isolated worktree starting from
+a clean baseline (`fresh` context, no parent review hints beyond the boundary
+brief). Give it only the context needed to work independently:
 
 - repository path, issue ID, objective, acceptance criteria, and governing docs;
-- fixed baseline SHA and pre-existing dirty paths;
-- the stage/contract map and evidence-backed implementation seams;
-- the focused checks, final qualification, and benchmark method;
-- an instruction to read `AGENTS.md` and every repository skill it triggers;
-- authority to implement, test, update/close the Bees issue with evidence, and
-  create the issue-scoped commit;
-- an instruction to preserve unrelated work and not push.
+- fixed baseline SHA and affected subsystem files/seams;
+- the stage/contract map, required regression tests, final qualification, and
+  benchmark method;
+- instructions to read `AGENTS.md` and triggered repository skills (plus the
+  Delegation & Windows guardrails above);
+- authority to implement, verify, and create clean commit(s) on its worktree
+  branch without touching `.bees/issues.jsonl` or pushing.
 
 The implementer should make the smallest coherent change that satisfies the Zeo
 contract. Preserve exact integer semantics, the selected checked or explicitly
@@ -78,112 +110,110 @@ Use a narrow-to-broad verification ladder. During implementation, run the
 smallest `mise run test -- ...` selection that can falsify the current edit. Once
 the tree is stable, compiler changes require both `mise run test` and
 `mise run precommit`; the latter does not run tests. Run separate Python,
-editor/LSP, profile, native interop, or benchmark checks only when the normal
-commands omit required coverage. Native compiler commands go through
-`mise run toolchain --`. Build the Rust compiler and configure MSVC outside Zeo
-benchmark timings, use a new benchmark output directory, and record the required
-operator notes.
+editor/LSP, profile, native interop, `.agents/skills/verify-zeo/SKILL.md`, or
+benchmark checks when the normal suite omits required coverage. Native compiler
+commands go through `mise run toolchain --`. Build the Rust compiler and
+configure MSVC outside Zeo benchmark timings, use a new benchmark output
+directory, and record required operator notes.
 
 Generate performance samples and expensive shipping-path evidence only after the
 relevant tree is stable. Reuse a passing result while its source, generated inputs,
 configuration, and environment remain unchanged. If a later edit invalidates a
 result, rerun the affected narrow checks and final qualification on the final tree.
 
-Wait for the Sol agent rather than editing concurrently. Follow up until the
-implementation is coherent, verified, closed in Bees, and committed. Its handoff
-must name the commit, checks run, unavailable coverage, remaining risks, and the
-phase/check ledger. Confirm that the commit descends from the baseline and that
-unrelated worktree state is unchanged. Keep the agent available for repairs.
+Wait for Sol rather than editing concurrently. Cherry-pick (or advance) Sol's
+verified commit onto the coordinator branch, verify the diff descends cleanly
+from baseline, and **keep Sol's child thread alive** for any repair rounds.
 
-## Astra High independent review
+## Astra High adversarial review
 
-Spawn a fresh review agent with `model: "gpt-6-astra"`,
-`reasoning_effort: "high"`, and `fork_turns: "none"`. Preserve independence: do
-not pass the implementer's summary, reasoning, confidence, timing ledger, or test
-claims. Provide only:
+Spawn a fresh read-only Astra High delegate (`isolation: "worktree"`) against
+the landed candidate commit (`wip(<issue>)`). Preserve independence on round 1:
+do **not** pass Sol's summary, reasoning, or test claims. Provide only:
 
-- repository path, issue/spec, baseline SHA, implementation commit SHA, and exact
-  baseline-to-commit diff command;
-- the governing Zeo docs, ADRs, repository standards, and acceptance criteria;
-- an instruction to read `AGENTS.md` and the governing repository standards,
-  using the supplied Bees issue/spec rather than rediscovering tracker setup;
-- a read-only brief to review Standards and Spec separately, with severity,
-  precise changed locations, violated requirements, and actionable findings;
-- the Sol agent's canonical task name, reserved for accepted repair findings.
+- issue/spec summary, baseline SHA, candidate commit SHA, and exact diff command
+  (`git show <sha>` or `git diff <base>..<sha>`);
+- governing Zeo docs, ADRs, repository standards, and acceptance criteria;
+- an instruction to stay read-only (`git status --short` clean on finish) and to
+  follow the Windows/Python guardrails (no `Remove-Item`);
+- an adversarial brief covering **Standards** and **Spec**:
+  - Build the `zeo` binary once (or drive via `.agents/skills/verify-zeo/SKILL.md`)
+    and actively try to break the change with real `zeo check`, `zeo emit-c`,
+    `zeo build`, compiled execution, `zeo fmt`, and `zeo-lsp` repros in
+    gitignored `target/`.
+  - Check `check`/`emit-c`/`build` parity, internal-path diagnostic leaks (e.g.
+    `.cpp-generated.zeo`), cache invalidation, ownership/lifetime rules, and
+    profile-specific behavior touched by the diff.
+  - **Skip re-running the full baseline `mise run test` suite** inside Astra
+    (Sol and the coordinator run it); spend review budget on targeted probes and
+    edge cases.
+  - Every behavioral/Spec finding must be proven by a reproducible failing test,
+    repro files under `target/`, exact command, observed output, and expected
+    contract output. Keep Standards findings strictly to violated documented
+    contracts/standards; drop unverified guesses, style preferences, or
+    hypothetical risks requiring future changes.
 
-For Standards, review repository conventions, cache/toolchain integrity,
-diagnostic quality, C/native portability, test shape, and benchmark validity where
-applicable. For Spec, review the issue acceptance criteria and observable Zeo
-semantics, including safety checks, ownership/lifetime behavior, invalidation
-fan-out, generated artifacts, and profile-specific behavior touched by the diff.
+**Keep Astra's child thread alive** until final acceptance; if review passes on
+round 1 (`PASS`), skip the repair loop.
 
-Review is complete when Astra explicitly passes or fails both Standards and Spec,
-and every finding cites a changed location plus the violated standard or
-requirement. Astra remains read-only during independent review. It may inspect
-code, Bees metadata, generated artifacts, and run non-mutating checks, but treats
-implementation notes and claimed verification as untrusted.
+## Repair loop (reusing existing sessions)
 
-## Repair loop
-
-Triage findings before mutation. Documented-standard and spec defects are
+Triage Astra's findings before mutation. Documented-standard and spec defects are
 must-fix. Accept judgment calls when they simplify the change or strengthen
 evidence without changing requested behavior. Ask the user before accepting a
 finding that changes Zeo's requested semantics or materially expands scope.
 
-Have Astra send accepted findings directly to the existing Sol agent as a
-follow-up task. Each finding retains its location, violated requirement, evidence,
-and expected result. Instruct Sol to:
+Reuse **both** existing sessions across every repair round so prompt caches,
+codebase familiarity, Cargo `target/` artifacts, and Astra's repro harnesses stay
+warm:
 
-1. reopen the owning Bees issue and record the repair plan, or mark it in progress
-   if it is still open;
-2. add a red regression witness before fixing behavioral defects when a correct
-   seam exists;
-3. implement only accepted findings while preserving unrelated state;
-4. run affected narrow checks, then both required final commands on the stable
-   tree plus only omitted required coverage;
-5. close the issue with evidence and create an issue-scoped repair commit;
-6. inspect the full resulting diff and leave the repository unpushed.
+1. **Send accepted findings to Sol's existing thread** via `t3_thread_send`
+   (`mode: "auto"`, `freshContext: false`). Include each finding's title,
+   repro path/command, observed vs. expected output, and exact repair scope,
+   instructing Sol to:
+   - add red regression test(s) for each behavioral defect;
+   - fix only accepted findings in its existing worktree while keeping
+     `.bees/issues.jsonl` untouched;
+   - run affected narrow checks, then `mise run fmt`, `mise run precommit`, and
+     relevant qualification suites (`mise run test -- ...` or full `mise run test`);
+   - commit the repair cleanly and report the new commit SHA and observed check
+     counts.
+2. **Advance the coordinator branch** with Sol's repair commit.
+3. **Return the same Astra thread to read-only review** via `t3_thread_send`
+   (`mode: "auto"`, `freshContext: false`). Provide only the updated commit SHA
+   and ask Astra to:
+   - sync its read-only worktree to that commit (`git fetch` / `git reset --hard <new-sha>`
+     without changing tracked files or deleting retained repros outside `target/`);
+   - rebuild `zeo` once, re-run its retained repros under `target/` to verify
+     every prior finding is resolved, probe for regressions around the fixes,
+     and re-evaluate Standards and Spec.
+   Continue withholding Sol's summary, reasoning, and claimed check outputs.
+4. Repeat until Astra explicitly passes both Standards and Spec.
 
-Return the same Astra agent to read-only review after each repair. Provide the
-fixed baseline, new `HEAD`, and exact full-range diff command, while withholding
-the repair summary and claimed checks. Astra must re-review Standards and Spec,
-explicitly disposition every prior finding, and report new findings. Repeat until
-both axes pass.
-
-The Sol agent is stuck only after it reports a concrete blocker with evidence or
-one targeted repair follow-up leaves an accepted finding unresolved. Stop its turn
-and confirm no writer is active before allowing Astra to repair the unresolved
-finding. Astra then follows the same Bees, regression-witness, qualification,
-commit, and no-push requirements. Record that final review is no longer
-independent. Escalate blockers Astra cannot resolve, product decisions, and
-authority expansions to the user.
-
-Skip the repair loop when the first review passes.
+If Sol reports a concrete blocker with evidence or two repair rounds leave an
+accepted finding unresolved, stop Sol's turn and confirm no writer is active
+before allowing Astra to apply the unresolved repair cleanly (and note in final
+acceptance that final review was no longer independent). Escalate product
+decisions or scope expansions to the user.
 
 ## Final acceptance
 
-Inspect the complete baseline-to-`HEAD` range, commit list, Bees record, generated
-or benchmark evidence, and worktree status. Run only checks still missing for the
-final tree. Confirm that:
+Run final qualification on the coordinator branch after all repairs land (if not
+already run identically on the exact final tree):
 
-- the implementation satisfies the issue and the governing Zeo contracts;
-- the latest Astra review passes Standards and Spec, or reviewer takeover is
-  clearly recorded as non-independent;
-- every accepted finding is fixed and every prior finding is dispositioned;
-- `mise run test`, `mise run precommit`, and required extra coverage passed or are
-  explicitly unavailable;
-- benchmark claims compare identical work and preserve raw failures, environment,
-  cache state, compiler hash, and timing boundaries;
-- commits contain only issue-scoped code, tests, docs, and Bees transitions;
-- pre-existing user changes remain untouched.
+- Confirm `mise run test`, `mise run precommit`, and any extra required coverage
+  (examples, LSP, `.agents/skills/verify-zeo/SKILL.md`, or benchmarks) pass on
+  the final tree with zero failures.
+- Close the Bees issue with verified evidence (`bees close <id> --reason "..."`,
+  and return any parent epic with remaining open children to `open`).
+- Apply the `bees-commits` boundary: consolidate `wip` + repair commits +
+  `.bees/issues.jsonl` for the leaf issue into ONE clean issue-scoped commit on
+  top of the fixed baseline (`git reset --soft <baseline> && git add -A && git commit ...`).
+  Keep separate commits for distinct issues and never rewrite shared history.
+- Confirm `git status --short` is empty and no stray untracked files or scratch
+  directories remain outside gitignored paths.
 
-Apply the `bees-commits` boundary before delivery. Consolidate consecutive,
-unshared implementation and repair commits for the same leaf issue into one
-closed issue commit. Keep separate commits for distinct completed child issues,
-and never rewrite shared history.
-
-Report the final commit SHA, both review-axis outcomes, repair rounds, any reviewer
-takeover, fixes made, checks, benchmark results where relevant, residual risks,
-and elapsed time from pickup through final acceptance. Distinguish measured
-phase/check durations from timestamp estimates. Push only when the user requested
-it.
+Report concisely: final commit SHA, Standards and Spec outcomes, repair rounds
+(and any reviewer takeover), fixes landed with regression tests, exact observed
+test/verification counts, benchmark results where relevant, and any residual
+risks. Push only when the user explicitly requests it.
