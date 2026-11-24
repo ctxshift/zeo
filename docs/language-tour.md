@@ -14,7 +14,10 @@ The [source grammar](source-grammar.md) supplies the spellings. This
 bootstrap supports:
 
 - Ordinary named functions with explicit parameter and return types, direct
-  calls, forward references, and recursion. Parameters are non-reassignable.
+  calls, forward references, and recursion, plus explicit cross-unit inlining
+  with `inline fn` (including on `pub` functions, generic functions, and `impl`
+  methods for hot paths across separate compilation units in `iteration`
+  builds). Parameters are non-reassignable.
 - `bool`, `i1` through `i128`, `u1` through `u128`, `isize`, `usize`, and `void` results;
   boolean and integer parameters and bindings.
 - Initialized `const` and `var` locals, optional type annotations, assignment to

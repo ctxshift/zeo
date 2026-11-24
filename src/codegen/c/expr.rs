@@ -71,11 +71,12 @@ impl Emitter<'_> {
                     let value = self.expression(argument);
                     values.push(self.temporary(argument.ty, &value));
                 }
-                let call = format!(
-                    "{}({})",
-                    self.program.functions[*function].symbol,
-                    values.join(", ")
-                );
+                let callee_name = if self.inlined_callees.contains(function) {
+                    format!("{}__inline", self.program.functions[*function].symbol)
+                } else {
+                    self.program.functions[*function].symbol.clone()
+                };
+                let call = format!("{callee_name}({})", values.join(", "));
                 if expression.ty == Type::Void {
                     self.line(&format!("{call};"));
                     String::new()
@@ -491,11 +492,12 @@ impl Emitter<'_> {
                 let restore_float_env = self.strict_float_boundaries
                     && self.program.functions[*id].boundary
                         == Some(crate::syntax::Boundary::Import);
-                let call = format!(
-                    "{}({})",
-                    self.program.functions[*id].symbol,
-                    values.join(", ")
-                );
+                let callee_name = if self.inlined_callees.contains(id) {
+                    format!("{}__inline", self.program.functions[*id].symbol)
+                } else {
+                    self.program.functions[*id].symbol.clone()
+                };
+                let call = format!("{callee_name}({})", values.join(", "));
                 if expression.ty == Type::Void {
                     self.line(&format!("{call};"));
                     if restore_float_env {

@@ -51,6 +51,24 @@ pub(super) fn signature(function: &Function, linkage: Linkage) -> String {
     )
 }
 
+pub(super) fn inline_signature(function: &Function) -> String {
+    let parameters = if function.parameters.is_empty() {
+        "void".into()
+    } else {
+        function
+            .parameters
+            .iter()
+            .map(|(id, ty)| format!("{} zeo_v{id}", c_type(*ty)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    format!(
+        "static inline {} {}__inline({parameters})",
+        c_type(function.task.unwrap_or(function.result)),
+        function.symbol
+    )
+}
+
 impl Emitter<'_> {
     pub(super) fn member(&self, ty: Type, index: usize) -> String {
         if self.program.types.representation(ty).is_some()

@@ -72,6 +72,8 @@ pub struct DispatchBinding {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Function {
     pub portable: bool,
+    #[serde(default)]
+    pub inline: bool,
     pub transfer: bool,
     pub task: Option<Type>,
     pub boundary: Option<syntax::Boundary>,

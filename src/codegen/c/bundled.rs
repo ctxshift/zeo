@@ -91,6 +91,7 @@ impl Helper {
             runtime_checks,
             float_mode: crate::config::FloatMode::Strict,
             strict_float_boundaries: false,
+            inlined_callees: std::collections::BTreeSet::new(),
             task_state: None,
             threaded_dispatch: Vec::new(),
             inner_loop_depth: 0,

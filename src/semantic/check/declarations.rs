@@ -298,6 +298,7 @@ pub(super) fn check_expanded_collect(
                 };
                 checked.push(Function {
                     portable: function.portable,
+                    inline: function.inline,
                     transfer: false,
                     task: signature.task,
                     boundary: function.boundary,
@@ -469,6 +470,7 @@ pub(super) fn check_expanded_collect(
             };
             Ok(Function {
                 portable: function.portable,
+                inline: function.inline,
                 transfer: false,
                 task: signature.task,
                 boundary: function.boundary,

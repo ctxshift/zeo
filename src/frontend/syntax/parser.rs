@@ -248,6 +248,10 @@ impl Parser {
         requirement: bool,
         generated: bool,
     ) -> Result<Function> {
+        let inline = self.at("inline");
+        if inline {
+            self.take();
+        }
         let portable = self.at("portable");
         if portable {
             self.take();
@@ -260,6 +264,12 @@ impl Parser {
             return Err(Diagnostic::new(
                 self.tokens[self.index].offset,
                 "portable requires an async function",
+            ));
+        }
+        if inline && asynchronous {
+            return Err(Diagnostic::new(
+                self.tokens[self.index].offset,
+                "inline cannot be used on async functions",
             ));
         }
         self.expect("fn")?;
@@ -316,6 +326,7 @@ impl Parser {
         };
         Ok(Function {
             portable,
+            inline,
             asynchronous,
             boundary: None,
             link_name: None,

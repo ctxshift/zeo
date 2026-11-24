@@ -745,6 +745,7 @@ impl Expansion {
                     methods: vec![Function {
                         asynchronous: false,
                         portable: false,
+                        inline: false,
                         boundary: None,
                         link_name: None,
                         unsafe_call: false,
@@ -831,6 +832,7 @@ impl Expansion {
                     methods: vec![Function {
                         asynchronous: false,
                         portable: false,
+                        inline: false,
                         boundary: None,
                         link_name: None,
                         unsafe_call: false,
@@ -1183,6 +1185,7 @@ impl Expansion {
         let func = Function {
             asynchronous: false,
             portable: false,
+            inline: false,
             boundary: None,
             link_name: None,
             unsafe_call: false,

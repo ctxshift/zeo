@@ -51,6 +51,7 @@ pub(super) fn frames(
                 runtime_checks,
                 float_mode,
                 strict_float_boundaries,
+                inlined_callees: BTreeSet::new(),
                 task_state: Some(State {
                     fields,
                     ..Default::default()

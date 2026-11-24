@@ -71,10 +71,10 @@ impl BuildSummary {
     }
 }
 
-const CHECKED_SCHEMA: &str = "zeo-checked-artifact-v1";
+const CHECKED_SCHEMA: &str = "zeo-checked-artifact-v2";
 const SOURCE_MANIFEST_SCHEMA: &str = "zeo-source-manifest-v2";
-const SEMANTIC_STATE_SCHEMA: &str = "zeo-semantic-state-v4";
-const CODEGEN_SCHEMA: &str = "zeo-codegen-unit-v1";
+const SEMANTIC_STATE_SCHEMA: &str = "zeo-semantic-state-v5";
+const CODEGEN_SCHEMA: &str = "zeo-codegen-unit-v2";
 const WASM_COMPONENT_SCHEMA: &str = "zeo-wasm-component-v1";
 
 #[derive(Serialize, Deserialize)]
@@ -83,6 +83,8 @@ pub(crate) struct CachedCodegen {
     pub(crate) input: String,
     pub(crate) digest: String,
     pub(crate) frames: Vec<usize>,
+    #[serde(default)]
+    pub(crate) inlined: Vec<usize>,
     pub(crate) threads: bool,
     pub(crate) floating: bool,
     #[serde(default)]

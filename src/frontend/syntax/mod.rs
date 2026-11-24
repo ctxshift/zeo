@@ -110,6 +110,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                     function: Function {
                         asynchronous: false,
                         portable: false,
+                        inline: false,
                         boundary: None,
                         link_name: None,
                         unsafe_call: false,
@@ -199,6 +200,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                 functions.push(Function {
                     asynchronous: false,
                     portable: false,
+                    inline: false,
                     boundary: None,
                     link_name: None,
                     unsafe_call: false,
@@ -259,6 +261,16 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                 parser.expect("C")?;
                 let mut function =
                     parser.function(visibility, boundary == Boundary::Import, false)?;
+                if function.inline {
+                    return Err(Diagnostic::new(
+                        function.name.offset,
+                        if boundary == Boundary::Import {
+                            "inline cannot be used on extern C declarations"
+                        } else {
+                            "inline cannot be used on export C declarations"
+                        },
+                    ));
+                }
                 if boundary == Boundary::Import && !function.signature_only {
                     return Err(Diagnostic::new(
                         function.name.offset,
@@ -514,7 +526,14 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                     } else if parser.at("const") {
                         constants.push(parser.associated_constant(true)?);
                     } else {
-                        methods.push(parser.function(Visibility::Public, true, false)?);
+                        let method = parser.function(Visibility::Public, true, false)?;
+                        if method.inline && method.signature_only {
+                            return Err(Diagnostic::new(
+                                method.name.offset,
+                                "inline requires a function body",
+                            ));
+                        }
+                        methods.push(method);
                     }
                 }
                 parser.expect("}")?;
@@ -622,6 +641,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
             }
             while !parser.at("")
                 && !parser.at("fn")
+                && !parser.at("inline")
                 && !parser.at("test")
                 && !parser.at("pub")
                 && !parser.at("private")

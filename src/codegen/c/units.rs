@@ -215,18 +215,6 @@ pub fn emit(
             .functions
             .iter()
             .any(|function| function.specialization);
-    // Private closure bodies can escape as concrete callable values. Their C
-    // symbols need cross-unit linkage while Zeo visibility stays private.
-    let mut cross_unit = std::collections::BTreeSet::new();
-    for function in &program.functions {
-        let mut calls = std::collections::BTreeSet::new();
-        collect_statements(&function.body, &mut calls, &mut Features::default());
-        cross_unit.extend(
-            calls
-                .into_iter()
-                .filter(|id| program.functions[*id].file != function.file),
-        );
-    }
     let groups: Vec<(usize, Vec<usize>, bool, bool)> = if separate {
         let mut groups = Vec::new();
         for file in 0..project.sources.len() {
@@ -280,12 +268,74 @@ pub fn emit(
             })
             .collect()
     };
+    let group_inlined: Vec<Vec<usize>> = groups
+        .iter()
+        .map(|(_, members, _, _)| {
+            let member_set: std::collections::BTreeSet<usize> = members.iter().copied().collect();
+            let mut direct_calls = std::collections::BTreeSet::new();
+            for &id in members {
+                let function = &program.functions[id];
+                if function.task.is_some()
+                    || function.boundary == Some(crate::syntax::Boundary::Import)
+                    || program.statics.iter().any(|value| value.initializer == id)
+                {
+                    continue;
+                }
+                collect_direct_inline_statements(&function.body, &mut direct_calls);
+            }
+            let mut inlined = std::collections::BTreeSet::new();
+            let mut pending: Vec<usize> = direct_calls.into_iter().collect();
+            while let Some(callee) = pending.pop() {
+                if member_set.contains(&callee)
+                    || !is_inline_eligible(program, callee)
+                    || !inlined.insert(callee)
+                {
+                    continue;
+                }
+                let mut nested = std::collections::BTreeSet::new();
+                collect_direct_inline_statements(&program.functions[callee].body, &mut nested);
+                pending.extend(nested);
+            }
+            inlined.into_iter().collect()
+        })
+        .collect();
+    // Private closure bodies can escape as concrete callable values. Their C
+    // symbols need cross-unit linkage while Zeo visibility stays private.
+    let mut cross_unit = std::collections::BTreeSet::new();
+    for function in &program.functions {
+        let mut calls = std::collections::BTreeSet::new();
+        collect_statements(&function.body, &mut calls, &mut Features::default());
+        cross_unit.extend(
+            calls
+                .into_iter()
+                .filter(|id| program.functions[*id].file != function.file),
+        );
+    }
+    for ((_, members, _, _), inlined) in groups.iter().zip(&group_inlined) {
+        let member_set: std::collections::BTreeSet<usize> = members.iter().copied().collect();
+        for &id in inlined {
+            if !member_set.contains(&id) {
+                cross_unit.insert(id);
+            }
+            let mut refs = std::collections::BTreeSet::new();
+            collect_statements(
+                &program.functions[id].body,
+                &mut refs,
+                &mut Features::default(),
+            );
+            cross_unit.extend(
+                refs.into_iter()
+                    .filter(|target| !member_set.contains(target)),
+            );
+        }
+    }
     let declarations: Vec<_> = program
         .functions
         .iter()
         .map(|function| {
             (
                 function.portable,
+                function.inline,
                 function.transfer,
                 function.task,
                 function.boundary,
@@ -316,7 +366,7 @@ pub fn emit(
         .collect();
     let global_input = crate::fingerprint::bytes(
         &serde_json::to_vec(&(
-            "zeo-c-input-v5",
+            "zeo-c-input-v6",
             crate::fingerprint::bytes(super::bundled::UTF8.source.as_bytes()),
             crate::fingerprint::bytes(super::bundled::DECIMAL.source.as_bytes()),
             crate::fingerprint::bytes(super::bundled::CAPACITY.source.as_bytes()),
@@ -349,6 +399,18 @@ pub fn emit(
             )
         })
         .collect();
+    let function_lines: Vec<usize> = program
+        .functions
+        .iter()
+        .map(|function| {
+            let source = &project.sources[function.file];
+            source.text[..function.offset]
+                .bytes()
+                .filter(|&b| b == b'\n')
+                .count()
+                + 1
+        })
+        .collect();
     let source_inputs: Vec<_> = project
         .sources
         .iter()
@@ -362,24 +424,37 @@ pub fn emit(
     let mut utf8 = None;
     let mut decimal = None;
     let mut capacity = None;
-    let mut units = groups.into_iter().map(|(file, members, standalone, specialization)| {
+    let mut units = groups.into_iter().zip(group_inlined).map(|((file, members, standalone, specialization), unit_inlined)| {
         let _unit_phase = crate::metrics::phase("emit_unit");
         let identity = if standalone { format!("{}#{}", project.sources[file].logical, program.functions[members[0]].symbol) } else { project.sources[file].logical.clone() };
-        let unit_input = |frame_ids: &[usize]| {
-            frame_ids.iter().all(|id| *id < body_inputs.len()).then(|| {
+        let unit_input = |frame_ids: &[usize], inlined_ids: &[usize]| {
+            (frame_ids.iter().all(|id| *id < body_inputs.len())
+                && inlined_ids.iter().all(|id| *id < body_inputs.len()))
+            .then(|| {
                 crate::fingerprint::bytes(
                     &serde_json::to_vec(&(
                         &global_input,
                         &source_inputs[file],
                         members.iter().map(|id| &body_inputs[*id]).collect::<Vec<_>>(),
                         frame_ids.iter().map(|id| &body_inputs[*id]).collect::<Vec<_>>(),
+                        inlined_ids
+                            .iter()
+                            .map(|id| {
+                                (
+                                    &body_inputs[*id],
+                                    &project.sources[program.functions[*id].file].path,
+                                    function_lines[*id],
+                                )
+                            })
+                            .collect::<Vec<_>>(),
                     ))
                     .expect("codegen unit input serializes"),
                 )
             })
         };
         if let Some(saved) = cache.and_then(|cache| cache.cached_codegen(&identity))
-            && unit_input(&saved.frames).as_deref() == Some(saved.input.as_str())
+            && saved.inlined == unit_inlined
+            && unit_input(&saved.frames, &saved.inlined).as_deref() == Some(saved.input.as_str())
         {
             crate::metrics::count("c_units_reused", 1);
             return Ok(Unit { threads: saved.threads, identity, specialization, code: String::new(), cached_digest: Some(saved.digest), floating: saved.floating, net: saved.net, dl: saved.dl });
@@ -391,6 +466,13 @@ pub fn emit(
             needed.insert(id);
             if function.task.is_some() { features.frames.insert(id); }
             collect_statements(&function.body, &mut needed, &mut features);
+        }
+        for &id in &unit_inlined {
+            let function = &program.functions[id];
+            needed.insert(id);
+            collect_statements(&function.body, &mut needed, &mut features);
+            features.observe(function.result);
+            for (_, ty) in &function.parameters { features.observe(*ty); }
         }
         let mut needed: Vec<_> = needed.into_iter().collect();
         needed.sort_by_key(|&id| &program.functions[id].symbol);
@@ -415,9 +497,9 @@ pub fn emit(
             || features.threads
             || features.sync;
         let frame_ids: Vec<_> = features.frames.iter().copied().collect();
-        let input = unit_input(&frame_ids).expect("checked frame ids");
+        let input = unit_input(&frame_ids, &unit_inlined).expect("checked frame and inlined ids");
         crate::metrics::count("c_units_emitted", 1);
-        let mut emitter = Emitter { output: String::from("#if !defined(_WIN32) && !defined(__wasm__)\n#ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200809L\n#endif\n#ifndef _DEFAULT_SOURCE\n#define _DEFAULT_SOURCE\n#endif\n#endif\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <limits.h>\n#if defined(__wasm__) && !defined(__wasi__)\n#define memmove __builtin_memmove\n#define memcpy __builtin_memcpy\n#define memset __builtin_memset\n#define memcmp __builtin_memcmp\n#define strlen __builtin_strlen\n#else\n#include <string.h>\n#endif\n_Static_assert(INT_MAX >= INT32_MAX, \"host requires at least 32-bit int\");\n"), next: 0, program, mapping: String::new(), runtime_checks, float_mode, strict_float_boundaries, task_state: None, threaded_dispatch: Vec::new(), inner_loop_depth: 0 };
+        let mut emitter = Emitter { output: String::from("#if !defined(_WIN32) && !defined(__wasm__)\n#ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200809L\n#endif\n#ifndef _DEFAULT_SOURCE\n#define _DEFAULT_SOURCE\n#endif\n#endif\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <limits.h>\n#if defined(__wasm__) && !defined(__wasi__)\n#define memmove __builtin_memmove\n#define memcpy __builtin_memcpy\n#define memset __builtin_memset\n#define memcmp __builtin_memcmp\n#define strlen __builtin_strlen\n#else\n#include <string.h>\n#endif\n_Static_assert(INT_MAX >= INT32_MAX, \"host requires at least 32-bit int\");\n"), next: 0, program, mapping: String::new(), runtime_checks, float_mode, strict_float_boundaries, inlined_callees: std::collections::BTreeSet::new(), task_state: None, threaded_dispatch: Vec::new(), inner_loop_depth: 0 };
         emitter.output.push_str(&crate::arithmetic::integer::helpers(runtime_checks));
         if features.bitops { emitter.output.push_str(include_str!("../runtime/bitops.c")); }
         if features.indices {
@@ -485,6 +567,9 @@ pub fn emit(
             || project.settings.platform.is_freestanding_wasm();
         emitter.line(if shared { "#if defined(_WIN32)\n#define ZEO_EXPORT __declspec(dllexport)\n#else\n#define ZEO_EXPORT __attribute__((visibility(\"default\")))\n#endif" } else { "#define ZEO_EXPORT" });
         for id in needed { if program.statics.iter().any(|value| value.initializer == id) { continue; } emitter.line(&format!("{};", signature(&program.functions[id], types::Linkage::from_separate(separate || cross_unit.contains(&id))))); }
+        for &id in &unit_inlined {
+            emitter.line(&format!("{};", types::inline_signature(&program.functions[id])));
+        }
         emitter.statics(&features, &members);
         for &id in &features.frames { emitter.line(&format!("bool {}_poll({}_frame *zeo_frame);", program.functions[id].symbol, program.functions[id].symbol)); }
         if features.threads { for &id in &features.frames { emitter.worker_adapter(id); } }
@@ -492,6 +577,19 @@ pub fn emit(
         for release in &features.releases { emitter.view_release_adapter(*release); }
         for &(function_id, closure_ty, handle_ty) in &features.thread_entries {
             emitter.thread_entry_adapter(function_id, closure_ty, handle_ty);
+        }
+        emitter.inlined_callees = unit_inlined.iter().copied().collect();
+        for &id in &unit_inlined {
+            let function = &program.functions[id];
+            emitter.next = 0;
+            let callee_source = &project.sources[function.file];
+            let line = function_lines[id];
+            let path = std::path::absolute(&callee_source.path).unwrap_or_else(|_| callee_source.path.clone());
+            let path = path.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\r', "\\r");
+            emitter.mapping = format!("#line {line} \"{path}\"\n");
+            emitter.line(&format!("{} {{", types::inline_signature(function)));
+            emitter.statements(&function.body);
+            emitter.line("}");
         }
         for &id in &members {
             let function = &program.functions[id];
@@ -551,6 +649,7 @@ pub fn emit(
                     input,
                     digest: crate::fingerprint::bytes(emitter.output.as_bytes()),
                     frames: frame_ids,
+                    inlined: unit_inlined,
                     threads: unit_threads,
                     floating: features.floating,
                     net: features.net,
@@ -660,6 +759,7 @@ fn emit_test_harness_unit(
                 input,
                 digest: crate::fingerprint::bytes(code.as_bytes()),
                 frames: Vec::new(),
+                inlined: Vec::new(),
                 threads: false,
                 floating: false,
                 net: false,
@@ -702,6 +802,7 @@ pub(crate) fn emit_type_definitions(
         runtime_checks: true,
         float_mode: crate::config::FloatMode::Strict,
         strict_float_boundaries: false,
+        inlined_callees: std::collections::BTreeSet::new(),
         task_state: None,
         threaded_dispatch: Vec::new(),
         inner_loop_depth: 0,
@@ -1051,5 +1152,218 @@ fn collect_expression(
             collect_statements(cleanup, calls, features);
         }
         _ => {}
+    }
+}
+
+fn is_inline_eligible(program: &Program, id: usize) -> bool {
+    let function = &program.functions[id];
+    function.inline
+        && function.boundary.is_none()
+        && function.task.is_none()
+        && !function.body.is_empty()
+        && !program.statics.iter().any(|value| value.initializer == id)
+}
+
+fn collect_direct_inline_statements(
+    statements: &[S],
+    calls: &mut std::collections::BTreeSet<usize>,
+) {
+    for statement in statements {
+        match statement {
+            S::Local(_, value) | S::Expression(value) => {
+                collect_direct_inline_expression(value, calls);
+            }
+            S::Uninitialized(_, _) | S::Break(_) | S::Continue(_) => {}
+            S::Return {
+                value,
+                cleanup,
+                tail,
+            } => {
+                if let Some(value) = value {
+                    if *tail {
+                        match &value.kind {
+                            E::Call(_, arguments) => {
+                                for argument in arguments {
+                                    collect_direct_inline_expression(argument, calls);
+                                }
+                            }
+                            E::CallbackCall { callee, arguments } => {
+                                collect_direct_inline_expression(callee, calls);
+                                for argument in arguments {
+                                    collect_direct_inline_expression(argument, calls);
+                                }
+                            }
+                            _ => collect_direct_inline_expression(value, calls),
+                        }
+                    } else {
+                        collect_direct_inline_expression(value, calls);
+                    }
+                }
+                collect_direct_inline_statements(&cleanup.normal, calls);
+                collect_direct_inline_statements(&cleanup.error, calls);
+            }
+            S::If(value, yes, no) => {
+                collect_direct_inline_expression(value, calls);
+                collect_direct_inline_statements(yes, calls);
+                collect_direct_inline_statements(no, calls);
+            }
+            S::While {
+                condition, body, ..
+            } => {
+                collect_direct_inline_expression(condition, calls);
+                collect_direct_inline_statements(body, calls);
+            }
+            S::For {
+                start, end, body, ..
+            } => {
+                collect_direct_inline_expression(start, calls);
+                collect_direct_inline_expression(end, calls);
+                collect_direct_inline_statements(body, calls);
+            }
+            S::Block(body) => collect_direct_inline_statements(body, calls),
+            S::Match { value, arms, .. } => {
+                collect_direct_inline_expression(value, calls);
+                for arm in arms {
+                    if let Some(guard) = &arm.guard {
+                        collect_direct_inline_expression(guard, calls);
+                    }
+                    collect_direct_inline_statements(&arm.body, calls);
+                    if let Some(tail) = &arm.tail {
+                        collect_direct_inline_expression(tail, calls);
+                    }
+                    collect_direct_inline_statements(&arm.cleanup, calls);
+                }
+            }
+        }
+    }
+}
+
+fn collect_direct_inline_expression(
+    expression: &Expression,
+    calls: &mut std::collections::BTreeSet<usize>,
+) {
+    match &expression.kind {
+        E::Call(id, arguments) => {
+            calls.insert(*id);
+            for argument in arguments {
+                collect_direct_inline_expression(argument, calls);
+            }
+        }
+        E::ClosureCall {
+            function,
+            environment,
+            arguments,
+        } => {
+            calls.insert(*function);
+            collect_direct_inline_expression(environment, calls);
+            for argument in arguments {
+                collect_direct_inline_expression(argument, calls);
+            }
+        }
+        E::TaskCreate(_, arguments)
+        | E::Closure(arguments)
+        | E::Cpu(_, arguments, _)
+        | E::Interior(_, arguments)
+        | E::Sync(_, arguments)
+        | E::Net(_, arguments)
+        | E::Task(_, arguments)
+        | E::Cancellation(_, arguments)
+        | E::ScopedTasks(arguments)
+        | E::Numeric(_, arguments)
+        | E::Memory(_, arguments)
+        | E::Fmt(_, arguments)
+        | E::HostOs(_, arguments) => {
+            for argument in arguments {
+                collect_direct_inline_expression(argument, calls);
+            }
+        }
+        E::DynamicCall {
+            view: callee,
+            arguments,
+            ..
+        }
+        | E::CallbackCall { callee, arguments } => {
+            collect_direct_inline_expression(callee, calls);
+            for argument in arguments {
+                collect_direct_inline_expression(argument, calls);
+            }
+        }
+        E::Permission { value, .. }
+        | E::Await(value)
+        | E::View { data: value, .. }
+        | E::OwnView { data: value, .. }
+        | E::BorrowView(value)
+        | E::ReleaseView(value)
+        | E::Comptime(value, _)
+        | E::Not(value)
+        | E::Unary(_, value)
+        | E::TestExpect(value, _)
+        | E::Convert(_, _, value)
+        | E::ConvertedLiteral(_, value, _)
+        | E::Repeat(value, _)
+        | E::Field(value, _)
+        | E::Borrow(value)
+        | E::BorrowTemp(value)
+        | E::OrderTest(_, value)
+        | E::Deref(value)
+        | E::Variant(_, Some(value))
+        | E::Discard(value)
+        | E::Reference(value, _) => collect_direct_inline_expression(value, calls),
+        E::Try(value, _, cleanup, _) => {
+            collect_direct_inline_expression(value, calls);
+            collect_direct_inline_statements(cleanup, calls);
+        }
+        E::Binary(_, left, right)
+        | E::Assign(left, right)
+        | E::CompoundAssign(_, left, right)
+        | E::Index(left, right, _)
+        | E::SliceIndex(left, right)
+        | E::RawPtrIndex(left, right) => {
+            collect_direct_inline_expression(left, calls);
+            collect_direct_inline_expression(right, calls);
+        }
+        E::Aggregate(fields) => {
+            for (_, field) in fields {
+                collect_direct_inline_expression(field, calls);
+            }
+        }
+        E::If {
+            condition, yes, no, ..
+        } => {
+            collect_direct_inline_expression(condition, calls);
+            collect_direct_inline_statements(&yes.statements, calls);
+            if let Some(tail) = &yes.tail {
+                collect_direct_inline_expression(tail, calls);
+            }
+            collect_direct_inline_statements(&yes.cleanup, calls);
+            collect_direct_inline_statements(&no.statements, calls);
+            if let Some(tail) = &no.tail {
+                collect_direct_inline_expression(tail, calls);
+            }
+            collect_direct_inline_statements(&no.cleanup, calls);
+        }
+        E::Match { value, arms, .. } => {
+            collect_direct_inline_expression(value, calls);
+            for arm in arms {
+                if let Some(guard) = &arm.guard {
+                    collect_direct_inline_expression(guard, calls);
+                }
+                collect_direct_inline_statements(&arm.body, calls);
+                if let Some(tail) = &arm.tail {
+                    collect_direct_inline_expression(tail, calls);
+                }
+                collect_direct_inline_statements(&arm.cleanup, calls);
+            }
+        }
+        E::Static(_)
+        | E::Yield
+        | E::FunctionPointer(_)
+        | E::Bool(_)
+        | E::Integer(_)
+        | E::Float(_)
+        | E::String(_)
+        | E::Void
+        | E::Local(_)
+        | E::Variant(_, None) => {}
     }
 }

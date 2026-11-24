@@ -815,3 +815,384 @@ fn emits_stable_separate_c_units_for_directory_modules() {
     );
     assert_eq!(workspace.run_exe().code(), Some(43));
 }
+
+#[test]
+fn explicit_cross_unit_inlining_emits_static_inline_and_preserves_private_reuse() {
+    let workspace = Workspace::new("zeo-programs");
+    let manifest = workspace.write_file(
+        "package.toml",
+        "manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = ''\n",
+    );
+    let math_source = |inner_val: i32, inline_kw: &str, step_bias: i32, priv_val: i32| {
+        format!(
+            "static OFFSET: i32 = 1;\n\
+             pub struct Vec2 {{ pub x: i32, pub y: i32 }}\n\
+             impl Vec2 {{\n\
+                 pub inline fn dot(self: &Self, ox: i32, oy: i32) -> i32 {{\n\
+                     return self.x * ox + self.y * oy;\n\
+                 }}\n\
+             }}\n\
+             private inline fn inner_bias(v: i32) -> i32 {{\n\
+                 return v + {inner_val};\n\
+             }}\n\
+             private fn helper_scale(v: i32) -> i32 {{\n\
+                 return v * 2;\n\
+             }}\n\
+             pub {inline_kw}fn fma_step(acc: i32, x: i32, y: i32) -> i32 {{\n\
+                 return acc + helper_scale(inner_bias(x + y) + {step_bias}) + OFFSET;\n\
+             }}\n\
+             private fn unrelated_private() -> i32 {{\n\
+                 return {priv_val};\n\
+             }}\n\
+             pub fn non_inline_val() -> i32 {{\n\
+                 return unrelated_private();\n\
+             }}\n"
+        )
+    };
+    workspace.write_file("src/math/math.zeo", &math_source(1, "inline ", 0, 10));
+    workspace.write_file(
+        "src/other/other.zeo",
+        "pub fn value() -> i32 { return 7; }\n",
+    );
+    workspace.write_file(
+        "src/main.zeo",
+        "use math;\n\
+         use other;\n\
+         fn main() -> i32 {\n\
+             const v = math.Vec2 { x: 2, y: 3 };\n\
+             return math.fma_step(v.dot(4, 5), 1, 2) + math.non_inline_val() - other.value();\n\
+         }\n",
+    );
+    // Initial check:
+    // dot = 2*4 + 3*5 = 23
+    // inner_bias(1+2) = 4, helper_scale(4 + 0) = 8, fma_step = 23 + 8 + 1 = 32
+    // + 10 - 7 = 35
+    let c_out = workspace.join("emitted");
+    let emit = common::zeo_bin()
+        .arg("emit-c")
+        .arg(&manifest)
+        .arg("-o")
+        .arg(&c_out)
+        .args(["--profile", "iteration"])
+        .output()
+        .unwrap();
+    assert!(
+        emit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&emit.stderr)
+    );
+    let mut main_c = String::new();
+    for entry in std::fs::read_dir(&c_out).unwrap() {
+        let path = entry.unwrap().path();
+        let text = std::fs::read_to_string(&path).unwrap();
+        if text.contains("int main(") {
+            main_c = text;
+            break;
+        }
+    }
+    assert!(main_c.contains("static inline"), "{main_c}");
+    assert!(main_c.contains("__inline("), "{main_c}");
+
+    let cache = workspace.join("cache");
+    let exe = workspace.executable();
+    let run_build = || {
+        common::zeo_bin()
+            .arg("build")
+            .arg(&manifest)
+            .arg("-o")
+            .arg(&exe)
+            .args(["--cache-dir"])
+            .arg(&cache)
+            .args(["--profile", "iteration", "--explain"])
+            .output()
+            .unwrap()
+    };
+    let cold = run_build();
+    assert!(
+        cold.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cold.stderr)
+    );
+    assert_eq!(workspace.run_exe().code(), Some(35));
+
+    let warm = run_build();
+    assert!(
+        warm.status.success(),
+        "{}",
+        String::from_utf8_lossy(&warm.stderr)
+    );
+    let warm_log = String::from_utf8_lossy(&warm.stderr);
+    assert!(warm_log.contains(":/main.zeo: reused"), "{warm_log}");
+    assert!(warm_log.contains("math/math.zeo: reused"), "{warm_log}");
+    assert!(warm_log.contains("other/other.zeo: reused"), "{warm_log}");
+
+    // Ordinary non-inline private body edit below inline fns preserves caller reuse.
+    workspace.write_file("src/math/math.zeo", &math_source(1, "inline ", 0, 17));
+    let priv_edit = run_build();
+    assert!(
+        priv_edit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&priv_edit.stderr)
+    );
+    let priv_log = String::from_utf8_lossy(&priv_edit.stderr);
+    assert!(priv_log.contains("math/math.zeo: compiled;"), "{priv_log}");
+    assert!(priv_log.contains(":/main.zeo: reused"), "{priv_log}");
+    assert!(priv_log.contains("other/other.zeo: reused"), "{priv_log}");
+    assert_eq!(workspace.run_exe().code(), Some(42));
+
+    // Editing direct inline callee body invalidates and recompiles affected caller.
+    workspace.write_file("src/math/math.zeo", &math_source(1, "inline ", 2, 17));
+    let inline_edit = run_build();
+    assert!(
+        inline_edit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&inline_edit.stderr)
+    );
+    let inline_log = String::from_utf8_lossy(&inline_edit.stderr);
+    assert!(
+        inline_log.contains("math/math.zeo: compiled;"),
+        "{inline_log}"
+    );
+    assert!(inline_log.contains(":/main.zeo: compiled;"), "{inline_log}");
+    assert!(
+        inline_log.contains("other/other.zeo: reused"),
+        "{inline_log}"
+    );
+    assert_eq!(workspace.run_exe().code(), Some(46));
+
+    // Editing transitive private inline callee body also invalidates caller.
+    workspace.write_file("src/math/math.zeo", &math_source(3, "inline ", 2, 17));
+    let transitive_edit = run_build();
+    assert!(
+        transitive_edit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&transitive_edit.stderr)
+    );
+    let trans_log = String::from_utf8_lossy(&transitive_edit.stderr);
+    assert!(trans_log.contains(":/main.zeo: compiled;"), "{trans_log}");
+    assert!(trans_log.contains("other/other.zeo: reused"), "{trans_log}");
+    assert_eq!(workspace.run_exe().code(), Some(50));
+
+    // Removing `inline` drops `__inline` emission and still builds and runs cleanly.
+    workspace.write_file("src/math/math.zeo", &math_source(3, "", 2, 17));
+    let removed = run_build();
+    assert!(
+        removed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&removed.stderr)
+    );
+    let rem_log = String::from_utf8_lossy(&removed.stderr);
+    assert!(rem_log.contains(":/main.zeo: compiled;"), "{rem_log}");
+    assert_eq!(workspace.run_exe().code(), Some(50));
+}
+
+#[test]
+fn explicit_inlining_supports_generic_specializations_across_separate_units() {
+    let workspace = Workspace::new("zeo-programs");
+    let manifest = workspace.write_file(
+        "package.toml",
+        "manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = ''\n",
+    );
+    let gen_source = |bias: i32| {
+        format!(
+            "pub struct Boxed<T> {{ pub value: T }}\n\
+             impl<T> Boxed<T> {{\n\
+                 pub inline fn bump(self: &Self, delta: i32) -> i32 {{\n\
+                     return delta + {bias};\n\
+                 }}\n\
+             }}\n\
+             pub inline fn mix_generic<T>(x: &Boxed<T>, d: i32) -> i32 {{\n\
+                 return x.bump(d) * 2;\n\
+             }}\n\
+             pub fn plain_generic<T>(unused: &Boxed<T>, v: i32) -> i32 {{\n\
+                 return v + 4;\n\
+             }}\n"
+        )
+    };
+    workspace.write_file("src/gen/gen.zeo", &gen_source(5));
+    workspace.write_file(
+        "src/other/other.zeo",
+        "use gen;\npub fn compute() -> i32 { const b = gen.Boxed::<u32> { value: 9 }; return gen.plain_generic::<u32>(&b, 6); }\n",
+    );
+    workspace.write_file(
+        "src/main.zeo",
+        "use gen;\nuse other;\nfn main() -> i32 { const b = gen.Boxed::<i32> { value: 1 }; return gen.mix_generic::<i32>(&b, 11) + other.compute(); }\n",
+    );
+    // mix_generic(b, 11) = (11 + 5) * 2 = 32; other.compute() = 6 + 4 = 10 -> 42
+    let c_out = workspace.join("emitted");
+    let emit = common::zeo_bin()
+        .arg("emit-c")
+        .arg(&manifest)
+        .arg("-o")
+        .arg(&c_out)
+        .args(["--profile", "iteration"])
+        .output()
+        .unwrap();
+    assert!(
+        emit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&emit.stderr)
+    );
+    let mut main_c = String::new();
+    let mut other_c = String::new();
+    for entry in std::fs::read_dir(&c_out).unwrap() {
+        let path = entry.unwrap().path();
+        let text = std::fs::read_to_string(&path).unwrap();
+        if text.contains("int main(") {
+            main_c = text;
+        } else if path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.contains("other"))
+        {
+            other_c = text;
+        }
+    }
+    assert!(main_c.contains("static inline"), "{main_c}");
+    assert!(main_c.contains("__inline("), "{main_c}");
+    assert!(!other_c.contains("static inline"), "{other_c}");
+
+    let cache = workspace.join("cache");
+    let exe = workspace.executable();
+    let run_build = || {
+        common::zeo_bin()
+            .arg("build")
+            .arg(&manifest)
+            .arg("-o")
+            .arg(&exe)
+            .args(["--cache-dir"])
+            .arg(&cache)
+            .args(["--profile", "iteration", "--explain"])
+            .output()
+            .unwrap()
+    };
+    let cold = run_build();
+    assert!(
+        cold.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cold.stderr)
+    );
+    assert_eq!(workspace.run_exe().code(), Some(42));
+
+    let warm = run_build();
+    assert!(warm.status.success());
+    let warm_log = String::from_utf8_lossy(&warm.stderr);
+    assert!(warm_log.contains(":/main.zeo: reused"), "{warm_log}");
+    assert!(warm_log.contains("other/other.zeo: reused"), "{warm_log}");
+
+    workspace.write_file("src/gen/gen.zeo", &gen_source(7));
+    let edited = run_build();
+    assert!(
+        edited.status.success(),
+        "{}",
+        String::from_utf8_lossy(&edited.stderr)
+    );
+    let edit_log = String::from_utf8_lossy(&edited.stderr);
+    assert!(edit_log.contains(":/main.zeo: compiled;"), "{edit_log}");
+    assert!(edit_log.contains("other/other.zeo: reused"), "{edit_log}");
+    assert_eq!(workspace.run_exe().code(), Some(46));
+}
+
+#[test]
+fn explicit_inlining_handles_function_pointers_recursion_tail_return_and_identifier() {
+    let workspace = Workspace::new("zeo-programs");
+    let manifest = workspace.write_file(
+        "package.toml",
+        "manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = ''\n",
+    );
+    workspace.write_file(
+        "src/ops/ops.zeo",
+        "pub interface Adjust {\n\
+             fn adjust(self: &Self, x: i32) -> i32;\n\
+         }\n\
+         pub struct Adder { pub k: i32 }\n\
+         impl Adjust for Adder {\n\
+             inline fn adjust(self: &Self, x: i32) -> i32 {\n\
+                 return self.k + x;\n\
+             }\n\
+         }\n\
+         pub inline fn add_k(x: i32) -> i32 {\n\
+             return x + 10;\n\
+         }\n\
+         pub inline fn rec_sum(n: i32) -> i32 {\n\
+             if n <= 0 { return 0; }\n\
+             return n + rec_sum(n - 1);\n\
+         }\n\
+         pub inline fn via_tail(x: i32) -> i32 {\n\
+             tail return add_k(x);\n\
+         }\n",
+    );
+    workspace.write_file(
+        "src/main.zeo",
+        "use ops;\n\
+         use intrinsic;\n\
+         fn tail_caller(x: i32) -> i32 {\n\
+             tail return ops.add_k(x);\n\
+         }\n\
+         fn apply_view(v: View<ops.Adjust>, x: i32) -> i32 {\n\
+             return v.adjust(x);\n\
+         }\n\
+         fn main() -> i32 {\n\
+             const inline: i32 = 2;\n\
+             const a = ops.add_k(1);\n\
+             const b = ops.rec_sum(4);\n\
+             const c = tail_caller(2);\n\
+             const d = ops.via_tail(0);\n\
+             const adder = ops.Adder { k: 3 };\n\
+             const e = apply_view(dyn ops.Adjust(&adder), 2);\n\
+             const cl = closure [] ops.add_k;\n\
+             const f = intrinsic.closure.call(cl, 0);\n\
+             // 2 + 11 + 10 + 12 + 10 + 5 + 10 = 60; 60 - 18 = 42\n\
+             return inline + a + b + c + d + e + f - 18;\n\
+         }\n",
+    );
+    let exe = workspace.executable();
+    let ok = common::zeo_bin()
+        .arg("build")
+        .arg(&manifest)
+        .arg("-o")
+        .arg(&exe)
+        .args(["--profile", "iteration"])
+        .output()
+        .unwrap();
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    assert_eq!(workspace.run_exe().code(), Some(42));
+}
+
+#[test]
+fn rejects_invalid_inline_combinations() {
+    let workspace = Workspace::new("zeo-programs");
+    for (idx, (code, expected)) in [
+        (
+            "extern C inline fn bad_extern() -> i32; fn main() -> i32 { return 0; }",
+            "inline cannot be used on extern C declarations",
+        ),
+        (
+            "export C inline fn bad_export() -> i32 { return 1; } fn main() -> i32 { return 0; }",
+            "inline cannot be used on export C declarations",
+        ),
+        (
+            "inline async fn bad_async() -> i32 { return 1; } fn main() -> i32 { return 0; }",
+            "inline cannot be used on async functions",
+        ),
+        (
+            "interface BadIface { inline fn req(self: &Self) -> i32; } fn main() -> i32 { return 0; }",
+            "inline requires a function body",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let src = workspace.write_file(format!("bad_{idx}.zeo"), code);
+        let out = common::zeo_bin().arg("check").arg(&src).output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && stderr.contains(expected),
+            "case {idx}: {stderr}"
+        );
+    }
+}

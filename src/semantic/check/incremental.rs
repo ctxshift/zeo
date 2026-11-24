@@ -73,6 +73,7 @@ impl SemanticState {
                     .map_or_else(String::new, |declaration| body_input(declaration)),
                 safety_fingerprint: digest(&(
                     final_program.functions[id].portable,
+                    final_program.functions[id].inline,
                     final_program.functions[id].transfer,
                     final_program.functions[id].task,
                     final_program.functions[id].parameters.clone(),
@@ -152,6 +153,7 @@ impl SemanticState {
                 && unit.safety_fingerprint
                     == digest(&(
                         function.portable,
+                        function.inline,
                         permissions[id],
                         function.task,
                         function.parameters.clone(),
@@ -343,6 +345,7 @@ pub(super) fn contract_fingerprint(
     struct DeclaredFunctionContract<'a> {
         asynchronous: bool,
         portable: bool,
+        inline: bool,
         boundary: Option<crate::syntax::Boundary>,
         link_name: &'a Option<String>,
         unsafe_call: bool,
@@ -375,6 +378,7 @@ pub(super) fn contract_fingerprint(
         DeclaredFunctionContract {
             asynchronous: function.asynchronous,
             portable: function.portable,
+            inline: function.inline,
             boundary: function.boundary,
             link_name: &function.link_name,
             unsafe_call: function.unsafe_call,
@@ -405,6 +409,7 @@ pub(super) fn contract_fingerprint(
         file: usize,
         visibility: crate::syntax::Visibility,
         portable: bool,
+        inline: bool,
         task: Option<Type>,
         boundary: Option<crate::syntax::Boundary>,
         unsafe_call: bool,
@@ -473,6 +478,7 @@ pub(super) fn contract_fingerprint(
             file,
             visibility: function.visibility,
             portable: function.portable,
+            inline: function.inline,
             task: signature.task,
             boundary: signature.boundary,
             unsafe_call: signature.unsafe_call,
@@ -496,7 +502,7 @@ pub(super) fn contract_fingerprint(
         })
         .collect();
     contract_digest(&Contract {
-        schema: "zeo-semantic-contract-v2",
+        schema: "zeo-semantic-contract-v3",
         entry: &project.entry,
         kind: project.kind,
         settings: &project.settings,

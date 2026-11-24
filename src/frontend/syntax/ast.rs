@@ -13,6 +13,7 @@ pub struct Token {
 pub struct Function {
     pub asynchronous: bool,
     pub portable: bool,
+    pub inline: bool,
     pub boundary: Option<Boundary>,
     pub link_name: Option<String>,
     pub unsafe_call: bool,

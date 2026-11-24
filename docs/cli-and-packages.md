@@ -228,7 +228,9 @@ CLI builds accept `--float-mode`, `--linker`, `--lto`, and `--incremental-link`;
 changing only `linker` or `incremental-link` reuses previously compiled objects,
 while changing `float-mode` invalidates affected native artifacts cleanly.
 The optimization spellings are `none`, `speed`, and `maximum`, respectively;
-cross-unit-inlining is `explicit` for debug/iteration and `allowed` for shipping.
+cross-unit-inlining is `explicit` for debug/iteration (only functions and generic
+implementations explicitly marked `inline fn` are inlined across C units,
+recording their bodies in caller cache inputs) and `allowed` for shipping.
 Unsupported keys, profile names, conflicting profile boundaries, and unknown
 manifest versions fail explicitly. Manifests support `executable`,
 `static-library`, `shared-library`, and `component` targets, `[dependencies]`,

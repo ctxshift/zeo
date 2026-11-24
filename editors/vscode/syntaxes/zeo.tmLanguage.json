@@ -36,7 +36,7 @@
     { "name": "support.type.zeo", "match": "\\b(?:Option|Result|AllocError|FixedAllocator|HeapAllocator|Buffer|UninitBuffer|Slice|SliceMut|RawPointer|RawPtr|SendRawPtr|ExecBuffer|Text|OwnedString|CString|TextError|Arena|Region|OwnerStorage|OwnerArena|OwnerRegion|VacantSlot|RegionOwner|VectorStorage|HashMap|Callback|View|ViewMut|OwnedView|Closure|Task|TaskStorage|RunningTask|CpuStorage|CpuTask|CancelSource|CancelToken|Cancelled|AtomicI32|AtomicUsize|AtomicI64|AtomicU64|CellI32|Mutex|MutexGuard|RwLock|RwReadGuard|RwWriteGuard|Condvar|Arc|Thread|JoinHandle|ScopedThread|File|MappedFile|DynLib|IoError|TcpListener|TcpStream|UdpSocket|NetError|Order|Ordering|Eq|Ord|Copy)\\b" },
     { "name": "storage.type.zeo", "match": "\\b(?:fn|struct|enum|interface|type|schema|const|var|static|impl)\\b" },
     { "name": "support.other.namespace.zeo", "match": "\\b(?:std|num|mem|text|arena|region|storage|map|fmt|os|fs|net|io|env|time|poll|ownership|reflect|ffi|view|task|test|cancel|thread|sync|atomic|cell|cpu|closure|comptime)(?=\\s*\\.)" },
-    { "name": "storage.modifier.zeo", "match": "\\b(?:pub|private|mut|resource|comptime|unsafe|async|portable|local|extern|export|repr|transparent|derive|ref|dyn|own|closure|cpp|c)\\b" },
+    { "name": "storage.modifier.zeo", "match": "\\b(?:pub|private|mut|resource|comptime|unsafe|async|portable|inline|local|extern|export|repr|transparent|derive|ref|dyn|own|closure|cpp|c)\\b" },
     { "name": "keyword.control.zeo", "match": "\\b(?:return|if|else|while|break|continue|for|in|match|defer|errdefer|move|try|await|yield|use|as|where|import|from)\\b" },
     { "name": "variable.language.zeo", "match": "\\bSelf\\b" },
     { "name": "entity.name.function.call.zeo", "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*(?:\\(|::\\s*<))" },

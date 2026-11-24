@@ -824,6 +824,7 @@ fn constant_function(
     Function {
         asynchronous: false,
         portable: false,
+        inline: false,
         boundary: None,
         link_name: None,
         unsafe_call: false,

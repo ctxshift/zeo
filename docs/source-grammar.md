@@ -9,7 +9,7 @@ Source files are UTF-8, with an optional leading BOM (`U+FEFF`). Whitespace sepa
 - **Identifiers**: `[A-Za-z_][A-Za-z0-9_]*`, case-sensitive, excluding reserved keywords.
 - **Reserved keywords**: `fn`, `const`, `var`, `return`, `if`, `else`, `while`, `break`, `continue`, `true`, `false`, `pub`, `private`, `use`, `cpp`, `import`, `from`, `as`, `type`, `static`, `mut`, `resource`, `struct`, `enum`, `interface`, `impl`, `for`, `in`, `comptime`, `unsafe`, `async`, `where`, `extern`, `yield`, `match`, `defer`, `errdefer`, `move`, `try`, `await`, `ref`, `dyn`, `closure`.
   - `yield` is a reserved keyword not currently active in statements.
-  - `c`, `export`, `repr`, `local`, `portable`, `test`, `own`, `macro`, `C`, `packed`, `align`, `dispatch` (before `match`), and `tail` (before `return`) are contextual keywords recognized in their declaration, statement, or expression positions.
+  - `c`, `export`, `repr`, `local`, `portable`, `inline`, `test`, `own`, `macro`, `C`, `packed`, `align`, `dispatch` (before `match`), and `tail` (before `return`) are contextual keywords recognized in their declaration, statement, or expression positions.
   - `comptime`, `test`, and `closure` are permitted as segment names after `.` in qualified paths and field accesses (for example, `std.comptime.eval` or `std.closure.call`).
 - **Lifetimes**: `'name` (`'` followed by `[A-Za-z_][A-Za-z0-9_]*`). Also used as loop labels (`'label: while ...`, `'label: for ...`, `break 'label;`, `continue 'label;`).
 - **Numeric literals**:
@@ -80,7 +80,7 @@ impl_member     = "type" name "=" type_expr ";" |
                   "const" name ":" type_expr "=" expression ";" |
                   fn_decl ;
 
-fn_decl         = "portable"? "async"? fn_signature block ;
+fn_decl         = "inline"? "portable"? "async"? fn_signature block ;
 fn_signature    = "fn" name generic_params? "(" list(parameter) ")"
                   "->" type_expr where_clause? ;
 parameter       = name ":" type_expr ;
@@ -94,11 +94,12 @@ where_clause    = "where" lifetime ":" lifetime ("," lifetime ":" lifetime)* ;
 
 Notes on declarations:
 
-- `extern C fn ...;` requires a semicolon without a body; `export C fn ... { ... }` requires a body block. Neither allows generic parameters.
+- `extern C fn ...;` requires a semicolon without a body; `export C fn ... { ... }` requires a body block. Neither allows generic parameters or `inline`.
 - `repr(C, align(N))` requires `N` to be a decimal power of two up to `8192`. `packed` and `align(N)` cannot be combined. `repr(transparent)` requires a struct with exactly one field and cannot be combined with `C` options.
 - `derive(Eq, Ord)` applies only to non-resource `struct` and `enum` declarations (`repr` and `derive` may appear in either order before `struct`).
 - `local` applies only to `struct` or `resource struct` declarations.
 - `portable` applies only to `async fn` declarations. `async` is rejected on interface requirements and `impl` methods.
+- `inline` requests explicit cross-unit C inlining for `iteration` builds (`inline` requires a body block and cannot combine with `async`, `extern C`, or `export C`).
 - Generic parameters (`<...>`), including interface bounds (`T: Bound1 + Bound2`), `comptime` value parameters (`comptime N: usize`), and lifetime parameters (`'a`), are supported symmetrically on `fn`, `struct`, `enum`, and `impl` declarations.
 - `impl` supports both interface implementations (`impl ... Interface for Type`) and inherent blocks (`impl ... Type`, with optional visibility modifiers on individual inherent methods).
 
