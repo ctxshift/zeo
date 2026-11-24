@@ -96,7 +96,10 @@ bidirectional C interop with `export C fn` callbacks and a thread-affine VM
 resource, see the [Lua 5.4 C binding example](../examples/c-lua/README.md). For
 single-header C macro instantiation and C-allocated pixel buffers wrapped in a
 linear `Image` resource and borrowed `PixelView<'img>`, see the
-[stb_image C binding example](../examples/c-stb-image/README.md).
+[stb_image C binding example](../examples/c-stb-image/README.md). For by-value
+`repr(C)` C structs (`TSNode`, `TSPoint`) and lifetime-bound `Node<'tree>` syntax
+tree views, see the
+[Tree-sitter C binding example](../examples/c-tree-sitter/README.md).
 
 In VS Code, completion after `bytes.` lists the selected declarations. Hover
 shows the header's parameter names, and Ctrl+click on `sum_bytes` opens

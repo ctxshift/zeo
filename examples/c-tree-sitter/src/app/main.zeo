@@ -1,0 +1,54 @@
+use intrinsic;
+use treesitter;
+
+fn verify_json() -> Result<void, treesitter.TsError> {
+    var parser = try treesitter.Parser.create_json();
+    defer treesitter.Parser.destroy(move parser);
+
+    const sample = "{\n  \"lang\": \"zeo\",\n  \"nums\": [10, 20]\n}";
+    var tree = try treesitter.Parser.parse(&mut parser, sample);
+    defer treesitter.Tree.destroy(move tree);
+
+    const root = try treesitter.Tree.root_node(&tree);
+    if !treesitter.Node.kind_equals(&root, "document") || treesitter.Node.has_error(&root) {
+        return Result.Err(treesitter.TsError.ParseFailed);
+    }
+
+    const obj = match treesitter.Node.named_child(root, 0) {
+        Option.Some(n) => n,
+        Option.None => { return Result.Err(treesitter.TsError.ParseFailed); }
+    };
+    if !treesitter.Node.kind_equals(&obj, "object") {
+        return Result.Err(treesitter.TsError.ParseFailed);
+    }
+
+    const pair = match treesitter.Node.named_child(obj, 1) {
+        Option.Some(n) => n,
+        Option.None => { return Result.Err(treesitter.TsError.ParseFailed); }
+    };
+    const key_node = match treesitter.Node.child_by_field_name(pair, "key") {
+        Option.Some(n) => n,
+        Option.None => { return Result.Err(treesitter.TsError.ParseFailed); }
+    };
+    const key_bytes = match treesitter.Node.source_slice(&key_node, intrinsic.text.bytes(sample)) {
+        Option.Some(s) => s,
+        Option.None => { return Result.Err(treesitter.TsError.ParseFailed); }
+    };
+    if !intrinsic.mem.slices_equal(key_bytes, intrinsic.text.bytes("\"nums\"")) {
+        return Result.Err(treesitter.TsError.ParseFailed);
+    }
+
+    const start = treesitter.Node.start_point(&pair);
+    if start.row != 2 || start.column != 2 {
+        return Result.Err(treesitter.TsError.ParseFailed);
+    }
+
+    return Result.Ok;
+}
+
+fn main() -> i32 {
+    match verify_json() {
+        Result.Ok => { return 0; }
+        Result.Err(_) => { return 1; }
+    }
+}

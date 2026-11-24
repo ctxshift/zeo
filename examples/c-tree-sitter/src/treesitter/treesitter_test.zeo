@@ -1,0 +1,161 @@
+use intrinsic;
+use testing;
+
+private fn new_json_parser() -> Result<Parser, i32> {
+    match Parser.create_json() {
+        Result.Ok(p) => { return Result.Ok(move p); }
+        Result.Err(_) => { return Result.Err(1); }
+    }
+}
+
+private fn parse_tree(parser: &mut Parser, source: Text) -> Result<Tree, i32> {
+    match Parser.parse(parser, source) {
+        Result.Ok(t) => { return Result.Ok(move t); }
+        Result.Err(_) => { return Result.Err(2); }
+    }
+}
+
+test "parses multi-line JSON and inspects TSNode types byte ranges and TSPoint" {
+    var parser = try new_json_parser();
+    defer Parser.destroy(move parser);
+
+    const json_text = "{\n  \"name\": \"zeo\",\n  \"items\": [1, true]\n}";
+    const src_bytes = intrinsic.text.bytes(json_text);
+    var tree = try parse_tree(&mut parser, json_text);
+    defer Tree.destroy(move tree);
+
+    const root = match Tree.root_node(&tree) {
+        Result.Ok(n) => n,
+        Result.Err(_) => { return Result.Err(3); }
+    };
+    try testing.expect(Node.kind_equals(&root, "document"));
+    try testing.expect(Node.is_named(&root));
+    try testing.expect(!Node.has_error(&root));
+    try testing.expect(Node.named_child_count(&root) == 1);
+
+    const obj = match Node.named_child(root, 0) {
+        Option.Some(n) => n,
+        Option.None => { return Result.Err(4); }
+    };
+    try testing.expect(Node.kind_equals(&obj, "object"));
+    try testing.expect(Node.named_child_count(&obj) == 2);
+    // Unnamed structural tokens ('{', ',', '}') plus 2 named pair children.
+    try testing.expect(Node.child_count(&obj) >= 5);
+
+    const first_token = match Node.child(obj, 0) {
+        Option.Some(n) => n,
+        Option.None => { return Result.Err(5); }
+    };
+    try testing.expect(!Node.is_named(&first_token));
+
+    const pair1 = match Node.named_child(obj, 0) {
+        Option.Some(n) => n,
+        Option.None => { return Result.Err(6); }
+    };
+    try testing.expect(Node.kind_equals(&pair1, "pair"));
+    const p1_start = Node.start_point(&pair1);
+    const p1_end = Node.end_point(&pair1);
+    try testing.expect(p1_start.row == 1 && p1_start.column == 2);
+    try testing.expect(p1_end.row == 1 && p1_end.column == 15);
+    try testing.expect(Node.start_byte(&pair1) == 4);
+    try testing.expect(Node.end_byte(&pair1) == 17);
+
+    const pair2 = match Node.named_child(obj, 1) {
+        Option.Some(n) => n,
+        Option.None => { return Result.Err(7); }
+    };
+    const key_node = match Node.child_by_field_name(pair2, "key") {
+        Option.Some(n) => n,
+        Option.None => { return Result.Err(8); }
+    };
+    const val_node = match Node.child_by_field_name(pair2, "value") {
+        Option.Some(n) => n,
+        Option.None => { return Result.Err(9); }
+    };
+    try testing.expect(Node.kind_equals(&key_node, "string"));
+    try testing.expect(Node.kind_equals(&val_node, "array"));
+
+    const key_slice = match Node.source_slice(&key_node, src_bytes) {
+        Option.Some(s) => s,
+        Option.None => { return Result.Err(10); }
+    };
+    const val_slice = match Node.source_slice(&val_node, src_bytes) {
+        Option.Some(s) => s,
+        Option.None => { return Result.Err(11); }
+    };
+    try testing.expect(intrinsic.mem.slices_equal(key_slice, intrinsic.text.bytes("\"items\"")));
+    try testing.expect(intrinsic.mem.slices_equal(val_slice, intrinsic.text.bytes("[1, true]")));
+    return Result.Ok;
+}
+
+test "detects syntax errors in malformed JSON" {
+    var parser = try new_json_parser();
+    defer Parser.destroy(move parser);
+
+    var tree = try parse_tree(&mut parser, "{\"broken\": [1, 2, }");
+    defer Tree.destroy(move tree);
+
+    const root = match Tree.root_node(&tree) {
+        Result.Ok(n) => n,
+        Result.Err(_) => { return Result.Err(3); }
+    };
+    try testing.expect(Node.has_error(&root));
+    return Result.Ok;
+}
+
+test "returns None for out-of-range child or missing field name" {
+    var parser = try new_json_parser();
+    defer Parser.destroy(move parser);
+
+    var tree = try parse_tree(&mut parser, "[42]");
+    defer Tree.destroy(move tree);
+
+    const root = match Tree.root_node(&tree) {
+        Result.Ok(n) => n,
+        Result.Err(_) => { return Result.Err(3); }
+    };
+    match Node.named_child(root, 99) {
+        Option.Some(_) => { return Result.Err(4); }
+        Option.None => {
+        }
+    }
+    match Node.child(root, 99) {
+        Option.Some(_) => { return Result.Err(5); }
+        Option.None => {
+        }
+    }
+    match Node.child_by_field_name(root, "nonexistent") {
+        Option.Some(_) => { return Result.Err(6); }
+        Option.None => {
+        }
+    }
+    return Result.Ok;
+}
+
+test "reuses one Parser across consecutive JSON trees cleanly" {
+    var parser = try new_json_parser();
+    defer Parser.destroy(move parser);
+
+    {
+        var t1 = try parse_tree(&mut parser, "{\"a\": 1}");
+        defer Tree.destroy(move t1);
+        const r1 = match Tree.root_node(&t1) {
+            Result.Ok(n) => n,
+            Result.Err(_) => { return Result.Err(3); }
+        };
+        try testing.expect(!Node.has_error(&r1));
+        try testing.expect(Node.end_byte(&r1) == 8);
+    }
+
+    {
+        var t2 = try parse_tree(&mut parser, "{\"long_key\": false}");
+        defer Tree.destroy(move t2);
+        const r2 = match Tree.root_node(&t2) {
+            Result.Ok(n) => n,
+            Result.Err(_) => { return Result.Err(4); }
+        };
+        try testing.expect(!Node.has_error(&r2));
+        try testing.expect(Node.end_byte(&r2) == 19);
+    }
+    return Result.Ok;
+}

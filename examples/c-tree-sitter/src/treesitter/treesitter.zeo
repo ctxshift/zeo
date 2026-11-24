@@ -1,0 +1,340 @@
+use intrinsic;
+
+// Safe Zeo bindings over Tree-sitter (`v0.27.2`) and `tree-sitter-json`.
+// Pointer-only functions come from `c import`; functions passing or returning
+// `TSPoint` and `TSNode` by value declare reviewed `repr(C)` ABI types guarded
+// by `_Static_assert` checks in `src/native/ts_abi_check.c`.
+c import ts_api from "tree_sitter/api.h" {
+    ts_parser_new;
+    ts_parser_delete;
+    ts_parser_set_language;
+    ts_parser_parse_string;
+    ts_tree_delete;
+}
+
+pub repr(C) struct Point {
+    pub row: u32,
+    pub column: u32,
+}
+
+repr(C) struct TsNodeRaw {
+    pub context0: u32,
+    pub context1: u32,
+    pub context2: u32,
+    pub context3: u32,
+    pub id: RawPointer,
+    pub tree: RawPointer,
+}
+
+extern C fn tree_sitter_json() -> RawPointer;
+
+extern C fn ts_tree_root_node(tree: RawPointer) -> TsNodeRaw;
+
+extern C fn ts_node_type(node: TsNodeRaw) -> RawPointer;
+
+extern C fn ts_node_is_null(node: TsNodeRaw) -> bool;
+
+extern C fn ts_node_is_named(node: TsNodeRaw) -> bool;
+
+extern C fn ts_node_has_error(node: TsNodeRaw) -> bool;
+
+extern C fn ts_node_start_byte(node: TsNodeRaw) -> u32;
+
+extern C fn ts_node_end_byte(node: TsNodeRaw) -> u32;
+
+extern C fn ts_node_start_point(node: TsNodeRaw) -> Point;
+
+extern C fn ts_node_end_point(node: TsNodeRaw) -> Point;
+
+extern C fn ts_node_child_count(node: TsNodeRaw) -> u32;
+
+extern C fn ts_node_named_child_count(node: TsNodeRaw) -> u32;
+
+extern C fn ts_node_child(node: TsNodeRaw, index: u32) -> TsNodeRaw;
+
+extern C fn ts_node_named_child(node: TsNodeRaw, index: u32) -> TsNodeRaw;
+
+extern C fn ts_node_child_by_field_name(
+    node: TsNodeRaw,
+    name: RawPointer,
+    name_len: u32,
+) -> TsNodeRaw;
+
+pub enum TsError {
+    AllocationFailure,
+    LanguageVersionMismatch,
+    ParseFailed,
+    InputTooLarge,
+}
+
+pub local resource struct Parser {
+    handle: RawPointer,
+}
+
+pub local resource struct Tree {
+    handle: RawPointer,
+    lock: [u8; 1],
+}
+
+pub struct Node<'tree> {
+    lease: Slice<'tree>,
+    raw: TsNodeRaw,
+}
+
+impl Parser {
+    pub fn create_json() -> Result<Parser,
+    TsError> {
+        var handle_addr: usize = 0;
+        // SAFETY: `ts_parser_new` returns a newly allocated `TSParser *` or NULL.
+        unsafe {
+            const p = ts_api.ts_parser_new();
+            handle_addr = intrinsic.mem.raw_addr(p);
+            if handle_addr == 0 {
+                return Result.Err(TsError.AllocationFailure);
+            }
+            const lang = tree_sitter_json();
+            if !ts_api.ts_parser_set_language(p, lang) {
+                ts_api.ts_parser_delete(p);
+                return Result.Err(TsError.LanguageVersionMismatch);
+            }
+            return Result.Ok(Parser { handle: p });
+        }
+    }
+
+    pub fn parse(parser: &mut Parser, source: Text) -> Result<Tree,
+    TsError> {
+        const bytes = intrinsic.text.bytes(source);
+        const len = intrinsic.mem.len(bytes);
+        const c_len = match intrinsic.num.exact(u32, len) {
+            Option.Some(v) => v,
+            Option.None => { return Result.Err(TsError.InputTooLarge); }
+        };
+        const empty_sentinel = b" ";
+        // Provide a valid non-null pointer even when `source` has zero length.
+        const view = if len == 0 {
+            empty_sentinel
+        } else {
+            bytes
+        };
+        // SAFETY: `(*parser).handle` is live and `ts_parser_parse_string` reads `c_len`
+        // bytes synchronously before returning an owned `TSTree *` or NULL.
+        unsafe {
+            const tree = ts_api.ts_parser_parse_string(
+                (*parser).handle,
+                intrinsic.mem.raw_from_addr(0),
+                intrinsic.mem.raw_slice(view),
+                c_len,
+            );
+            if intrinsic.mem.raw_addr(tree) == 0 {
+                return Result.Err(TsError.ParseFailed);
+            }
+            return Result.Ok(Tree {
+                handle: tree,
+                lock: [b'T'],
+            });
+        }
+    }
+
+    pub fn destroy(parser: Parser) -> void {
+        // SAFETY: `parser.handle` is an owned `TSParser *` freed once.
+        unsafe {
+            ts_api.ts_parser_delete(parser.handle);
+            intrinsic.ownership.assume_released(move parser);
+        }
+        return;
+    }
+}
+
+impl Tree {
+    pub fn root_node<'tree>(tree: &'tree Tree) -> Result<Node<'tree>,
+    TsError> {
+        const lock_text = match intrinsic.text.validate(&(*tree).lock) {
+            Result.Ok(t) => t,
+            Result.Err(_) => { return Result.Err(TsError.ParseFailed); }
+        };
+        const lease = intrinsic.text.bytes(lock_text);
+        // SAFETY: `(*tree).handle` is live and `Node<'tree>` ties the returned
+        // `TSNode` to `&'tree Tree` so nodes cannot outlive their owning tree.
+        unsafe {
+            const raw = ts_tree_root_node((*tree).handle);
+            if ts_node_is_null(raw) {
+                return Result.Err(TsError.ParseFailed);
+            }
+            return Result.Ok(Node::<'tree> { lease, raw });
+        }
+    }
+
+    pub fn destroy(tree: Tree) -> void {
+        // SAFETY: `tree.handle` is an owned `TSTree *` freed once.
+        unsafe {
+            ts_api.ts_tree_delete(tree.handle);
+            intrinsic.ownership.assume_released(move tree);
+        }
+        return;
+    }
+}
+
+impl<'tree> Node<'tree> {
+    pub fn kind_equals(node: &Node<'tree>, expected: Text) -> bool {
+        const exp_bytes = intrinsic.text.bytes(expected);
+        const exp_len = intrinsic.mem.len(exp_bytes);
+        // SAFETY: `ts_node_type` returns a static NUL-terminated ASCII C string
+        // while the owning `Tree` kept live by `(*node).lease` remains unfreed.
+        unsafe {
+            _ = intrinsic.mem.len((*node).lease);
+            const ptr = ts_node_type((*node).raw);
+            if intrinsic.mem.raw_addr(ptr) == 0 {
+                return false;
+            }
+            var i: usize = 0;
+            while i < exp_len {
+                const b = intrinsic.mem.raw_read(ptr, i);
+                if b == 0 || b != exp_bytes[i] {
+                    return false;
+                }
+                i = i + 1;
+            }
+            return intrinsic.mem.raw_read(ptr, exp_len) == 0;
+        }
+    }
+
+    pub fn is_named(node: &Node<'tree>) -> bool {
+        // SAFETY: `(*node).raw` points into the live tree pinned by `lease`.
+        unsafe {
+            _ = intrinsic.mem.len((*node).lease);
+            return ts_node_is_named((*node).raw);
+        }
+    }
+
+    pub fn has_error(node: &Node<'tree>) -> bool {
+        // SAFETY: `(*node).raw` points into the live tree pinned by `lease`.
+        unsafe {
+            _ = intrinsic.mem.len((*node).lease);
+            return ts_node_has_error((*node).raw);
+        }
+    }
+
+    pub fn start_byte(node: &Node<'tree>) -> u32 {
+        // SAFETY: `(*node).raw` points into the live tree pinned by `lease`.
+        unsafe {
+            _ = intrinsic.mem.len((*node).lease);
+            return ts_node_start_byte((*node).raw);
+        }
+    }
+
+    pub fn end_byte(node: &Node<'tree>) -> u32 {
+        // SAFETY: `(*node).raw` points into the live tree pinned by `lease`.
+        unsafe {
+            _ = intrinsic.mem.len((*node).lease);
+            return ts_node_end_byte((*node).raw);
+        }
+    }
+
+    pub fn start_point(node: &Node<'tree>) -> Point {
+        // SAFETY: `(*node).raw` points into the live tree pinned by `lease`.
+        unsafe {
+            _ = intrinsic.mem.len((*node).lease);
+            return ts_node_start_point((*node).raw);
+        }
+    }
+
+    pub fn end_point(node: &Node<'tree>) -> Point {
+        // SAFETY: `(*node).raw` points into the live tree pinned by `lease`.
+        unsafe {
+            _ = intrinsic.mem.len((*node).lease);
+            return ts_node_end_point((*node).raw);
+        }
+    }
+
+    pub fn child_count(node: &Node<'tree>) -> u32 {
+        // SAFETY: `(*node).raw` points into the live tree pinned by `lease`.
+        unsafe {
+            _ = intrinsic.mem.len((*node).lease);
+            return ts_node_child_count((*node).raw);
+        }
+    }
+
+    pub fn named_child_count(node: &Node<'tree>) -> u32 {
+        // SAFETY: `(*node).raw` points into the live tree pinned by `lease`.
+        unsafe {
+            _ = intrinsic.mem.len((*node).lease);
+            return ts_node_named_child_count((*node).raw);
+        }
+    }
+
+    pub fn child(node: Node<'tree>, index: u32) -> Option<Node<'tree>> {
+        // SAFETY: `ts_node_child` returns a null node when `index >= child_count`.
+        unsafe {
+            _ = intrinsic.mem.len(node.lease);
+            const raw_child = ts_node_child(node.raw, index);
+            if ts_node_is_null(raw_child) {
+                return Option.None;
+            }
+            return Option.Some(Node::<'tree> {
+                lease: node.lease,
+                raw: raw_child,
+            });
+        }
+    }
+
+    pub fn named_child(node: Node<'tree>, index: u32) -> Option<Node<'tree>> {
+        // SAFETY: `ts_node_named_child` returns a null node when `index >= named_child_count`.
+        unsafe {
+            _ = intrinsic.mem.len(node.lease);
+            const raw_child = ts_node_named_child(node.raw, index);
+            if ts_node_is_null(raw_child) {
+                return Option.None;
+            }
+            return Option.Some(Node::<'tree> {
+                lease: node.lease,
+                raw: raw_child,
+            });
+        }
+    }
+
+    pub fn child_by_field_name(node: Node<'tree>, field: Text) -> Option<Node<'tree>> {
+        const bytes = intrinsic.text.bytes(field);
+        const len = intrinsic.mem.len(bytes);
+        if len == 0 {
+            return Option.None;
+        }
+        const c_len = match intrinsic.num.exact(u32, len) {
+            Option.Some(v) => v,
+            Option.None => { return Option.None; }
+        };
+        // SAFETY: `bytes` remains live for `c_len` bytes across `ts_node_child_by_field_name`.
+        unsafe {
+            _ = intrinsic.mem.len(node.lease);
+            const raw_child = ts_node_child_by_field_name(
+                node.raw,
+                intrinsic.mem.raw_slice(bytes),
+                c_len,
+            );
+            if ts_node_is_null(raw_child) {
+                return Option.None;
+            }
+            return Option.Some(Node::<'tree> {
+                lease: node.lease,
+                raw: raw_child,
+            });
+        }
+    }
+
+    pub fn source_slice<'src>(node: &Node<'tree>, source: Slice<'src>) -> Option<Slice<'src>> {
+        var start_raw: u32 = 0;
+        var end_raw: u32 = 0;
+        // SAFETY: `(*node).raw` remains valid while the parent `Tree` is pinned by `lease`.
+        unsafe {
+            _ = intrinsic.mem.len((*node).lease);
+            start_raw = ts_node_start_byte((*node).raw);
+            end_raw = ts_node_end_byte((*node).raw);
+        }
+        const start = intrinsic.num.assert_exact(usize, start_raw);
+        const end = intrinsic.num.assert_exact(usize, end_raw);
+        const total = intrinsic.mem.len(source);
+        if start > end || end > total {
+            return Option.None;
+        }
+        return Option.Some(intrinsic.mem.subslice(source, start, end - start));
+    }
+}

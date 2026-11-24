@@ -1,0 +1,18 @@
+manifest-version = 1
+native-sources = [
+    "src/native/ts_core_tu.c",
+    "src/vendor/tree-sitter-json/src/parser.c",
+    "src/native/ts_abi_check.c",
+]
+
+[package]
+name = "c-tree-sitter-example"
+version = "0.1.0"
+source-root = "src"
+
+[c]
+include-dirs = ["src/vendor/tree-sitter"]
+
+[targets.app]
+kind = "executable"
+root-module = "app"
