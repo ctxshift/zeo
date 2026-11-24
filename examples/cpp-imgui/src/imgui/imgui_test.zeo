@@ -1,0 +1,276 @@
+use testing;
+
+private fn expect_ok(result: Result<void, ImGuiError>, code: i32) -> Result<void, i32> {
+    match result {
+        Result.Ok => { return Result.Ok; }
+        Result.Err(_) => { return Result.Err(code); }
+    }
+}
+
+private fn build_inspector_frame<'ctx>(
+    frame: &mut Frame<'ctx>,
+    show_metrics: &mut bool,
+    gain: &mut f32,
+) -> Result<void, i32> {
+    try expect_ok(
+        Frame.set_next_window(frame, Vec2 { x: 24.0, y: 24.0 }, Vec2 { x: 320.0, y: 220.0 }),
+        5,
+    );
+    var win = match Frame.begin_window(frame, "Inspector") {
+        Result.Ok(w) => move w,
+        Result.Err(_) => { return Result.Err(6); }
+    };
+    defer {
+        _ = Window.end(move win);
+    }
+    try testing.expect(Window.is_visible(&win));
+    try expect_ok(Window.text(&mut win, "Zeo + Dear ImGui"), 7);
+    try expect_ok(Window.separator(&mut win), 8);
+    match Window.checkbox(&mut win, "Show Metrics", show_metrics) {
+        Result.Ok(_) => {
+        }
+        Result.Err(_) => { return Result.Err(9); }
+    }
+    match Window.slider_f32(&mut win, "Gain", gain, 0.0, 1.0) {
+        Result.Ok(_) => {
+        }
+        Result.Err(_) => { return Result.Err(10); }
+    }
+    match Window.button(&mut win, "Apply", Vec2 { x: 120.0, y: 32.0 }) {
+        Result.Ok(_) => {
+        }
+        Result.Err(_) => { return Result.Err(11); }
+    }
+    return Result.Ok;
+}
+
+private fn build_button_frame<'ctx>(
+    frame: &mut Frame<'ctx>,
+    out_rect: &mut Rect,
+) -> Result<bool, i32> {
+    try expect_ok(
+        Frame.set_next_window(frame, Vec2 { x: 20.0, y: 20.0 }, Vec2 { x: 260.0, y: 140.0 }),
+        3,
+    );
+    var win = match Frame.begin_window(frame, "Actions") {
+        Result.Ok(w) => move w,
+        Result.Err(_) => { return Result.Err(4); }
+    };
+    defer {
+        _ = Window.end(move win);
+    }
+    const clicked = match Window.button(&mut win, "Build", Vec2 { x: 140.0, y: 36.0 }) {
+        Result.Ok(v) => v,
+        Result.Err(_) => { return Result.Err(5); }
+    };
+    *out_rect = match Window.last_item_rect(&win) {
+        Result.Ok(r) => r,
+        Result.Err(_) => { return Result.Err(6); }
+    };
+    return Result.Ok(clicked);
+}
+
+private fn run_button_frame(
+    ctx: &mut Context,
+    out_rect: &mut Rect,
+) -> Result<bool, i32> {
+    var frame = match Context.begin_frame(ctx, 800.0, 600.0, 0.016) {
+        Result.Ok(f) => move f,
+        Result.Err(_) => { return Result.Err(2); }
+    };
+    const clicked = match build_button_frame(&mut frame, out_rect) {
+        Result.Ok(v) => v,
+        Result.Err(code) => {
+            Frame.discard(move frame);
+            return Result.Err(code);
+        }
+    };
+    match Frame.render(move frame) {
+        Result.Ok(_) => {
+        }
+        Result.Err(_) => { return Result.Err(8); }
+    }
+    return Result.Ok(clicked);
+}
+
+test "reports Dear ImGui 1.93+ version" {
+    try testing.expect(Context.version_num() >= 19300);
+    return Result.Ok;
+}
+
+test "renders headless frame and populates ImDrawData vertex buffers" {
+    var ctx = match Context.create() {
+        Result.Ok(c) => move c,
+        Result.Err(_) => { return Result.Err(1); }
+    };
+    defer Context.destroy(move ctx);
+
+    try expect_ok(Context.set_theme(&mut ctx, Theme.Light), 2);
+    try expect_ok(Context.set_theme(&mut ctx, Theme.Dark), 3);
+
+    var show_metrics = true;
+    var gain: f32 = 0.75;
+
+    var frame = match Context.begin_frame(&mut ctx, 1280.0, 720.0, 0.016) {
+        Result.Ok(f) => move f,
+        Result.Err(_) => { return Result.Err(4); }
+    };
+    match build_inspector_frame(&mut frame, &mut show_metrics, &mut gain) {
+        Result.Ok => {
+        }
+        Result.Err(code) => {
+            Frame.discard(move frame);
+            return Result.Err(code);
+        }
+    }
+
+    const stats = match Frame.render(move frame) {
+        Result.Ok(s) => s,
+        Result.Err(_) => { return Result.Err(13); }
+    };
+    try testing.expect(stats.valid == 1);
+    try testing.expect(stats.cmd_list_count > 0);
+    try testing.expect(stats.total_vtx_count > 0);
+    try testing.expect(stats.total_idx_count > 0);
+    try testing.expect(stats.display_size.x == 1280.0 && stats.display_size.y == 720.0);
+
+    const vtx = match Context.draw_vertex(&ctx, 0, 0) {
+        Result.Ok(v) => v,
+        Result.Err(_) => { return Result.Err(14); }
+    };
+    try testing.expect(vtx.col != 0);
+
+    match Context.draw_vertex(&ctx, 999, 0) {
+        Result.Ok(_) => { return Result.Err(15); }
+        Result.Err(err) => {
+            match err {
+                ImGuiError.OutOfRange => {
+                }
+                _ => { return Result.Err(16); }
+            }
+        }
+    }
+    return Result.Ok;
+}
+
+test "detects synthetic mouse click on rendered button across frames" {
+    var ctx = match Context.create() {
+        Result.Ok(c) => move c,
+        Result.Err(_) => { return Result.Err(1); }
+    };
+    defer Context.destroy(move ctx);
+
+    var btn_rect = Rect {
+        min: Vec2 { x: 0.0, y: 0.0 },
+        max: Vec2 { x: 0.0, y: 0.0 },
+    };
+
+    // Frame 1: lay out the button and capture its bounding rectangle.
+    _ = try run_button_frame(&mut ctx, &mut btn_rect);
+
+    const center = Vec2 {
+        x: (btn_rect.min.x + btn_rect.max.x) * 0.5,
+        y: (btn_rect.min.y + btn_rect.max.y) * 0.5,
+    };
+
+    // Frame 2: move mouse over the button so Dear ImGui establishes hover before pressing.
+    try expect_ok(Context.add_mouse_pos(&mut ctx, center), 9);
+    _ = try run_button_frame(&mut ctx, &mut btn_rect);
+
+    const press_center = Vec2 {
+        x: (btn_rect.min.x + btn_rect.max.x) * 0.5,
+        y: (btn_rect.min.y + btn_rect.max.y) * 0.5,
+    };
+
+    // Frame 3: press Left button over the hovered button.
+    try expect_ok(Context.add_mouse_pos(&mut ctx, press_center), 10);
+    try expect_ok(Context.add_mouse_button(&mut ctx, MouseButton.Left, ButtonAction.Press), 11);
+    _ = try run_button_frame(&mut ctx, &mut btn_rect);
+
+    // Frame 4: release Left button; Dear ImGui registers click on release inside item rect.
+    try expect_ok(Context.add_mouse_button(&mut ctx, MouseButton.Left, ButtonAction.Release), 17);
+    const clicked = try run_button_frame(&mut ctx, &mut btn_rect);
+    try testing.expect(clicked);
+    return Result.Ok;
+}
+
+test "validates invalid arguments and discards aborted frame cleanly" {
+    var ctx = match Context.create() {
+        Result.Ok(c) => move c,
+        Result.Err(_) => { return Result.Err(1); }
+    };
+    defer Context.destroy(move ctx);
+
+    match Context.begin_frame(&mut ctx, 0.0, 600.0, 0.016) {
+        Result.Ok(f) => {
+            Frame.discard(move f);
+            return Result.Err(2);
+        }
+        Result.Err(err) => {
+            match err {
+                ImGuiError.InvalidArgument => {
+                }
+                _ => { return Result.Err(3); }
+            }
+        }
+    }
+
+    var frame = match Context.begin_frame(&mut ctx, 640.0, 480.0, 0.016) {
+        Result.Ok(f) => move f,
+        Result.Err(_) => { return Result.Err(4); }
+    };
+    match Frame.begin_window(&mut frame, "") {
+        Result.Ok(w) => {
+            _ = Window.end(move w);
+            Frame.discard(move frame);
+            return Result.Err(5);
+        }
+        Result.Err(err) => {
+            match err {
+                ImGuiError.InvalidArgument => {
+                }
+                _ => {
+                    Frame.discard(move frame);
+                    return Result.Err(6);
+                }
+            }
+        }
+    }
+
+    var win = match Frame.begin_window(&mut frame, "Validation") {
+        Result.Ok(w) => move w,
+        Result.Err(_) => {
+            Frame.discard(move frame);
+            return Result.Err(7);
+        }
+    };
+    var val: f32 = 1.0;
+    match Window.slider_f32(&mut win, "BadRange", &mut val, 5.0, 5.0) {
+        Result.Ok(_) => {
+            _ = Window.end(move win);
+            Frame.discard(move frame);
+            return Result.Err(8);
+        }
+        Result.Err(err) => {
+            match err {
+                ImGuiError.InvalidArgument => {
+                }
+                _ => {
+                    _ = Window.end(move win);
+                    Frame.discard(move frame);
+                    return Result.Err(9);
+                }
+            }
+        }
+    }
+    match Window.end(move win) {
+        Result.Ok => {
+        }
+        Result.Err(_) => {
+            Frame.discard(move frame);
+            return Result.Err(10);
+        }
+    }
+    Frame.discard(move frame);
+    return Result.Ok;
+}

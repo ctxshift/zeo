@@ -1,0 +1,599 @@
+use intrinsic;
+
+pub repr(C) struct Vec2 {
+    pub x: f32,
+    pub y: f32,
+}
+
+pub repr(C) struct Rect {
+    pub min: Vec2,
+    pub max: Vec2,
+}
+
+pub repr(C) struct DrawStats {
+    pub valid: i32,
+    pub cmd_list_count: i32,
+    pub total_vtx_count: i32,
+    pub total_idx_count: i32,
+    pub display_size: Vec2,
+}
+
+pub repr(C) struct DrawVertex {
+    pub pos: Vec2,
+    pub uv: Vec2,
+    pub col: u32,
+}
+
+const STATUS_OK: i32 = 0;
+
+const STATUS_INVALID_ARG: i32 = 1;
+
+const STATUS_ALLOC_FAIL: i32 = 2;
+
+const STATUS_CPP_EXCEPTION: i32 = 3;
+
+const STATUS_OUT_OF_RANGE: i32 = 4;
+
+const THEME_DARK_CODE: i32 = 0;
+
+const THEME_LIGHT_CODE: i32 = 1;
+
+const MOUSE_LEFT_CODE: i32 = 0;
+
+const MOUSE_RIGHT_CODE: i32 = 1;
+
+const MOUSE_MIDDLE_CODE: i32 = 2;
+
+extern C fn imgui_shim_version_num() -> i32;
+
+extern C fn imgui_shim_create_context(out_status: RawPointer) -> RawPointer;
+
+extern C fn imgui_shim_destroy_context(ctx: RawPointer) -> void;
+
+extern C fn imgui_shim_set_theme(ctx: RawPointer, theme: i32) -> i32;
+
+extern C fn imgui_shim_add_mouse_pos(ctx: RawPointer, x: f32, y: f32) -> i32;
+
+extern C fn imgui_shim_add_mouse_button(ctx: RawPointer, button: i32, down: i32) -> i32;
+
+extern C fn imgui_shim_new_frame(ctx: RawPointer, width: f32, height: f32, dt: f32) -> i32;
+
+extern C fn imgui_shim_end_frame_discard(ctx: RawPointer) -> i32;
+
+extern C fn imgui_shim_render(ctx: RawPointer, out_status: RawPointer) -> DrawStats;
+
+extern C fn imgui_shim_get_draw_vertex(
+    ctx: RawPointer,
+    list_index: i32,
+    vertex_index: i32,
+    out_status: RawPointer,
+) -> DrawVertex;
+
+extern C fn imgui_shim_set_next_window(ctx: RawPointer, pos: Vec2, size: Vec2) -> i32;
+
+extern C fn imgui_shim_begin_window(
+    ctx: RawPointer,
+    title: RawPointer,
+    title_len: usize,
+    out_visible: RawPointer,
+) -> i32;
+
+extern C fn imgui_shim_end_window(ctx: RawPointer) -> i32;
+
+extern C fn imgui_shim_text(ctx: RawPointer, text: RawPointer, text_len: usize) -> i32;
+
+extern C fn imgui_shim_separator(ctx: RawPointer) -> i32;
+
+extern C fn imgui_shim_button(
+    ctx: RawPointer,
+    label: RawPointer,
+    label_len: usize,
+    size: Vec2,
+    out_clicked: RawPointer,
+) -> i32;
+
+extern C fn imgui_shim_checkbox(
+    ctx: RawPointer,
+    label: RawPointer,
+    label_len: usize,
+    inout_checked: RawPointer,
+    out_changed: RawPointer,
+) -> i32;
+
+extern C fn imgui_shim_slider_f32(
+    ctx: RawPointer,
+    label: RawPointer,
+    label_len: usize,
+    inout_value: RawPointer,
+    v_min: f32,
+    v_max: f32,
+    out_changed: RawPointer,
+) -> i32;
+
+extern C fn imgui_shim_last_item_rect(ctx: RawPointer, out_status: RawPointer) -> Rect;
+
+pub enum Theme {
+    Dark,
+    Light,
+}
+
+pub enum MouseButton {
+    Left,
+    Right,
+    Middle,
+}
+
+pub enum ButtonAction {
+    Press,
+    Release,
+}
+
+pub enum ImGuiError {
+    ContextCreationFailed,
+    InvalidArgument,
+    AllocationFailure,
+    CppException,
+    OutOfRange,
+}
+
+pub local resource struct Context {
+    handle: RawPointer,
+    lock: [u8; 1],
+}
+
+pub local resource struct Frame<'ctx> {
+    lease: Slice<'ctx>,
+    handle: RawPointer,
+    lock: [u8; 1],
+}
+
+pub local resource struct Window<'frame> {
+    lease: Slice<'frame>,
+    handle: RawPointer,
+    visible: bool,
+}
+
+private fn map_status(code: i32) -> Result<void, ImGuiError> {
+    if code == STATUS_OK {
+        return Result.Ok;
+    }
+    if code == STATUS_INVALID_ARG {
+        return Result.Err(ImGuiError.InvalidArgument);
+    }
+    if code == STATUS_ALLOC_FAIL {
+        return Result.Err(ImGuiError.AllocationFailure);
+    }
+    if code == STATUS_OUT_OF_RANGE {
+        return Result.Err(ImGuiError.OutOfRange);
+    }
+    return Result.Err(ImGuiError.CppException);
+}
+
+private fn alloc_i32_slot<'a>(heap: &'a HeapAllocator) -> Result<Buffer<'a>, ImGuiError> {
+    match intrinsic.mem.allocate_heap(heap, intrinsic.mem.size_of(i32), 0) {
+        Result.Ok(b) => { return Result.Ok(move b); }
+        Result.Err(_) => { return Result.Err(ImGuiError.AllocationFailure); }
+    }
+}
+
+private fn alloc_f32_slot<'a>(heap: &'a HeapAllocator) -> Result<Buffer<'a>, ImGuiError> {
+    match intrinsic.mem.allocate_heap(heap, intrinsic.mem.size_of(f32), 0) {
+        Result.Ok(b) => { return Result.Ok(move b); }
+        Result.Err(_) => { return Result.Err(ImGuiError.AllocationFailure); }
+    }
+}
+
+private fn read_i32_slot(buf: &mut Buffer) -> i32 {
+    // SAFETY: `buf` is a heap-allocated `sizeof(i32)` buffer initialized by the shim.
+    unsafe {
+        const ptr = intrinsic.mem.raw_ptr_from_raw(i32, intrinsic.mem.raw(&mut *buf));
+        return intrinsic.mem.raw_ptr_read(ptr);
+    }
+}
+
+private fn write_i32_slot(buf: &mut Buffer, value: i32) -> void {
+    // SAFETY: `buf` is a heap-allocated `sizeof(i32)` buffer owned by this call.
+    unsafe {
+        const ptr = intrinsic.mem.raw_ptr_from_raw(i32, intrinsic.mem.raw(&mut *buf));
+        intrinsic.mem.raw_ptr_write(ptr, value);
+    }
+}
+
+private fn read_f32_slot(buf: &mut Buffer) -> f32 {
+    // SAFETY: `buf` is a heap-allocated `sizeof(f32)` buffer initialized by the shim.
+    unsafe {
+        const ptr = intrinsic.mem.raw_ptr_from_raw(f32, intrinsic.mem.raw(&mut *buf));
+        return intrinsic.mem.raw_ptr_read(ptr);
+    }
+}
+
+private fn write_f32_slot(buf: &mut Buffer, value: f32) -> void {
+    // SAFETY: `buf` is a heap-allocated `sizeof(f32)` buffer owned by this call.
+    unsafe {
+        const ptr = intrinsic.mem.raw_ptr_from_raw(f32, intrinsic.mem.raw(&mut *buf));
+        intrinsic.mem.raw_ptr_write(ptr, value);
+    }
+}
+
+impl Context {
+    pub fn version_num() -> i32 {
+        // SAFETY: `imgui_shim_version_num` reads `IMGUI_VERSION_NUM` with no context preconditions.
+        unsafe {
+            return imgui_shim_version_num();
+        }
+    }
+
+    pub fn create() -> Result<Context,
+    ImGuiError> {
+        var heap = intrinsic.mem.heap();
+        defer intrinsic.mem.end(move heap);
+        var status_buf = try alloc_i32_slot(&heap);
+        defer intrinsic.mem.release(move status_buf);
+
+        // SAFETY: `status_buf` is an aligned `i32` output slot for `imgui_shim_create_context`.
+        unsafe {
+            const handle = imgui_shim_create_context(intrinsic.mem.raw(&mut status_buf));
+            if intrinsic.mem.raw_addr(handle) == 0 {
+                const status = read_i32_slot(&mut status_buf);
+                match map_status(status) {
+                    Result.Err(err) => { return Result.Err(err); }
+                    Result.Ok => { return Result.Err(ImGuiError.ContextCreationFailed); }
+                }
+            }
+            return Result.Ok(Context { handle, lock: [b'C'] });
+        }
+    }
+
+    pub fn destroy(ctx: Context) -> void {
+        // SAFETY: `ctx.handle` is owned exclusively by this `Context` and destroyed once.
+        unsafe {
+            imgui_shim_destroy_context(ctx.handle);
+            intrinsic.ownership.assume_released(move ctx);
+        }
+    }
+
+    pub fn set_theme(ctx: &mut Context, theme: Theme) -> Result<void,
+    ImGuiError> {
+        const code = match theme {
+            Theme.Dark => THEME_DARK_CODE,
+            Theme.Light => THEME_LIGHT_CODE,
+        };
+        // SAFETY: `(*ctx).handle` is a live `ImGuiContext *` owned on this thread.
+        unsafe {
+            return map_status(imgui_shim_set_theme((*ctx).handle, code));
+        }
+    }
+
+    pub fn add_mouse_pos(ctx: &mut Context, pos: Vec2) -> Result<void,
+    ImGuiError> {
+        // SAFETY: `(*ctx).handle` is a live `ImGuiContext *` owned on this thread.
+        unsafe {
+            return map_status(imgui_shim_add_mouse_pos((*ctx).handle, pos.x, pos.y));
+        }
+    }
+
+    pub fn add_mouse_button(
+        ctx: &mut Context,
+        button: MouseButton,
+        action: ButtonAction,
+    ) -> Result<void,
+    ImGuiError> {
+        const btn = match button {
+            MouseButton.Left => MOUSE_LEFT_CODE,
+            MouseButton.Right => MOUSE_RIGHT_CODE,
+            MouseButton.Middle => MOUSE_MIDDLE_CODE,
+        };
+        const down: i32 = match action {
+            ButtonAction.Press => 1,
+            ButtonAction.Release => 0,
+        };
+        // SAFETY: `(*ctx).handle` is a live `ImGuiContext *` owned on this thread.
+        unsafe {
+            return map_status(imgui_shim_add_mouse_button((*ctx).handle, btn, down));
+        }
+    }
+
+    pub fn begin_frame<'ctx>(
+        ctx: &'ctx mut Context,
+        width: f32,
+        height: f32,
+        dt: f32,
+    ) -> Result<Frame<'ctx>,
+    ImGuiError> {
+        if width <= 0.0 || height <= 0.0 || dt <= 0.0 {
+            return Result.Err(ImGuiError.InvalidArgument);
+        }
+        const lock_text = match intrinsic.text.validate(&(*ctx).lock) {
+            Result.Ok(t) => t,
+            Result.Err(_) => { return Result.Err(ImGuiError.InvalidArgument); }
+        };
+        const lease = intrinsic.text.bytes(lock_text);
+        const handle = (*ctx).handle;
+        // SAFETY: `handle` is live and `Frame<'ctx>` keeps `&'ctx mut Context` borrowed until `render` or `discard`.
+        unsafe {
+            try map_status(imgui_shim_new_frame(handle, width, height, dt));
+        }
+        return Result.Ok(Frame::<'ctx> {
+            lease,
+            handle,
+            lock: [b'F'],
+        });
+    }
+
+    pub fn draw_vertex(
+        ctx: &Context,
+        list_index: i32,
+        vertex_index: i32,
+    ) -> Result<DrawVertex,
+    ImGuiError> {
+        var heap = intrinsic.mem.heap();
+        defer intrinsic.mem.end(move heap);
+        var status_buf = try alloc_i32_slot(&heap);
+        defer intrinsic.mem.release(move status_buf);
+        // SAFETY: `(*ctx).handle` is live and `imgui_shim_get_draw_vertex` bounds-checks draw list indices.
+        unsafe {
+            const v = imgui_shim_get_draw_vertex(
+                (*ctx).handle,
+                list_index,
+                vertex_index,
+                intrinsic.mem.raw(&mut status_buf),
+            );
+            try map_status(read_i32_slot(&mut status_buf));
+            return Result.Ok(v);
+        }
+    }
+}
+
+impl<'frame> Window<'frame> {
+    pub fn is_visible(win: &Window<'frame>) -> bool {
+        return (*win).visible;
+    }
+
+    pub fn text(win: &mut Window<'frame>, text: Text) -> Result<void,
+    ImGuiError> {
+        const bytes = intrinsic.text.bytes(text);
+        const len = intrinsic.mem.len(bytes);
+        const empty_sentinel = b" ";
+        const view = if len == 0 {
+            empty_sentinel
+        } else {
+            bytes
+        };
+        // SAFETY: `view` stays live synchronously during `imgui_shim_text`.
+        unsafe {
+            return map_status(imgui_shim_text((*win).handle, intrinsic.mem.raw_slice(view), len));
+        }
+    }
+
+    pub fn separator(win: &mut Window<'frame>) -> Result<void,
+    ImGuiError> {
+        // SAFETY: `(*win).handle` is inside an active `Begin`/`End` window scope.
+        unsafe {
+            return map_status(imgui_shim_separator((*win).handle));
+        }
+    }
+
+    pub fn button(
+        win: &mut Window<'frame>,
+        label: Text,
+        size: Vec2,
+    ) -> Result<bool,
+    ImGuiError> {
+        const bytes = intrinsic.text.bytes(label);
+        const len = intrinsic.mem.len(bytes);
+        if len == 0 {
+            return Result.Err(ImGuiError.InvalidArgument);
+        }
+        var heap = intrinsic.mem.heap();
+        defer intrinsic.mem.end(move heap);
+        var clicked_buf = try alloc_i32_slot(&heap);
+        defer intrinsic.mem.release(move clicked_buf);
+        // SAFETY: `bytes` stays live during `imgui_shim_button` and `clicked_buf` holds an aligned `i32`.
+        unsafe {
+            const rc = imgui_shim_button(
+                (*win).handle,
+                intrinsic.mem.raw_slice(bytes),
+                len,
+                size,
+                intrinsic.mem.raw(&mut clicked_buf),
+            );
+            try map_status(rc);
+        }
+        return Result.Ok(read_i32_slot(&mut clicked_buf) != 0);
+    }
+
+    pub fn checkbox(
+        win: &mut Window<'frame>,
+        label: Text,
+        checked: &mut bool,
+    ) -> Result<bool,
+    ImGuiError> {
+        const bytes = intrinsic.text.bytes(label);
+        const len = intrinsic.mem.len(bytes);
+        if len == 0 {
+            return Result.Err(ImGuiError.InvalidArgument);
+        }
+        var val_heap = intrinsic.mem.heap();
+        defer intrinsic.mem.end(move val_heap);
+        var val_buf = try alloc_i32_slot(&val_heap);
+        defer intrinsic.mem.release(move val_buf);
+        var changed_heap = intrinsic.mem.heap();
+        defer intrinsic.mem.end(move changed_heap);
+        var changed_buf = try alloc_i32_slot(&changed_heap);
+        defer intrinsic.mem.release(move changed_buf);
+        write_i32_slot(&mut val_buf, if *checked {
+            1
+        } else {
+            0
+        });
+        // SAFETY: `val_buf` and `changed_buf` are separate aligned `i32` slots valid across `imgui_shim_checkbox`.
+        unsafe {
+            const rc = imgui_shim_checkbox(
+                (*win).handle,
+                intrinsic.mem.raw_slice(bytes),
+                len,
+                intrinsic.mem.raw(&mut val_buf),
+                intrinsic.mem.raw(&mut changed_buf),
+            );
+            try map_status(rc);
+        }
+        *checked = read_i32_slot(&mut val_buf) != 0;
+        return Result.Ok(read_i32_slot(&mut changed_buf) != 0);
+    }
+
+    pub fn slider_f32(
+        win: &mut Window<'frame>,
+        label: Text,
+        value: &mut f32,
+        min: f32,
+        max: f32,
+    ) -> Result<bool,
+    ImGuiError> {
+        const bytes = intrinsic.text.bytes(label);
+        const len = intrinsic.mem.len(bytes);
+        if len == 0 || min >= max {
+            return Result.Err(ImGuiError.InvalidArgument);
+        }
+        var val_heap = intrinsic.mem.heap();
+        defer intrinsic.mem.end(move val_heap);
+        var val_buf = try alloc_f32_slot(&val_heap);
+        defer intrinsic.mem.release(move val_buf);
+        var changed_heap = intrinsic.mem.heap();
+        defer intrinsic.mem.end(move changed_heap);
+        var changed_buf = try alloc_i32_slot(&changed_heap);
+        defer intrinsic.mem.release(move changed_buf);
+        write_f32_slot(&mut val_buf, *value);
+        // SAFETY: `val_buf` (`f32`) and `changed_buf` (`i32`) stay valid during `imgui_shim_slider_f32`.
+        unsafe {
+            const rc = imgui_shim_slider_f32(
+                (*win).handle,
+                intrinsic.mem.raw_slice(bytes),
+                len,
+                intrinsic.mem.raw(&mut val_buf),
+                min,
+                max,
+                intrinsic.mem.raw(&mut changed_buf),
+            );
+            try map_status(rc);
+        }
+        *value = read_f32_slot(&mut val_buf);
+        return Result.Ok(read_i32_slot(&mut changed_buf) != 0);
+    }
+
+    pub fn last_item_rect(win: &Window<'frame>) -> Result<Rect,
+    ImGuiError> {
+        var heap = intrinsic.mem.heap();
+        defer intrinsic.mem.end(move heap);
+        var status_buf = try alloc_i32_slot(&heap);
+        defer intrinsic.mem.release(move status_buf);
+        // SAFETY: `(*win).handle` is inside an active window with a previous widget item.
+        unsafe {
+            const r = imgui_shim_last_item_rect((*win).handle, intrinsic.mem.raw(&mut status_buf));
+            try map_status(read_i32_slot(&mut status_buf));
+            return Result.Ok(r);
+        }
+    }
+
+    pub fn end(win: Window<'frame>) -> Result<void,
+    ImGuiError> {
+        // SAFETY: Dear ImGui requires `ImGui::End()` unconditionally for every `ImGui::Begin()`, even when collapsed.
+        unsafe {
+            const rc = imgui_shim_end_window(win.handle);
+            intrinsic.ownership.assume_released(move win);
+            return map_status(rc);
+        }
+    }
+}
+
+impl<'ctx> Frame<'ctx> {
+    pub fn set_next_window(
+        frame: &mut Frame<'ctx>,
+        pos: Vec2,
+        size: Vec2,
+    ) -> Result<void,
+    ImGuiError> {
+        // SAFETY: `(*frame).handle` is inside an active `ImGui::NewFrame` on this thread.
+        unsafe {
+            return map_status(imgui_shim_set_next_window((*frame).handle, pos, size));
+        }
+    }
+
+    pub fn begin_window<'a>(
+        frame: &'a mut Frame<'a>,
+        title: Text,
+    ) -> Result<Window<'a>,
+    ImGuiError> {
+        const bytes = intrinsic.text.bytes(title);
+        const len = intrinsic.mem.len(bytes);
+        if len == 0 {
+            return Result.Err(ImGuiError.InvalidArgument);
+        }
+        const lock_text = match intrinsic.text.validate(&(*frame).lock) {
+            Result.Ok(t) => t,
+            Result.Err(_) => { return Result.Err(ImGuiError.InvalidArgument); }
+        };
+        const lease = intrinsic.text.bytes(lock_text);
+        const handle = (*frame).handle;
+
+        var heap = intrinsic.mem.heap();
+        defer intrinsic.mem.end(move heap);
+        var visible_buf = try alloc_i32_slot(&heap);
+        defer intrinsic.mem.release(move visible_buf);
+
+        // SAFETY: `title` bytes stay valid during `imgui_shim_begin_window` and `visible_buf` holds an aligned `i32`.
+        unsafe {
+            const rc = imgui_shim_begin_window(
+                handle,
+                intrinsic.mem.raw_slice(bytes),
+                len,
+                intrinsic.mem.raw(&mut visible_buf),
+            );
+            try map_status(rc);
+        }
+        const visible = read_i32_slot(&mut visible_buf) != 0;
+        return Result.Ok(Window::<'a> {
+            lease,
+            handle,
+            visible,
+        });
+    }
+
+    pub fn render(frame: Frame<'ctx>) -> Result<DrawStats,
+    ImGuiError> {
+        var heap = intrinsic.mem.heap();
+        defer intrinsic.mem.end(move heap);
+        var status_buf = match alloc_i32_slot(&heap) {
+            Result.Ok(b) => move b,
+            Result.Err(err) => {
+                Frame.discard(move frame);
+                return Result.Err(err);
+            }
+        };
+        defer intrinsic.mem.release(move status_buf);
+
+        var stats = DrawStats {
+            valid: 0,
+            cmd_list_count: 0,
+            total_vtx_count: 0,
+            total_idx_count: 0,
+            display_size: Vec2 { x: 0.0, y: 0.0 },
+        };
+        var status: i32 = STATUS_OK;
+        // SAFETY: `frame` is consumed once, finalizing the active Dear ImGui frame with `ImGui::Render()`.
+        unsafe {
+            stats = imgui_shim_render(frame.handle, intrinsic.mem.raw(&mut status_buf));
+            status = read_i32_slot(&mut status_buf);
+            intrinsic.ownership.assume_released(move frame);
+        }
+        try map_status(status);
+        return Result.Ok(stats);
+    }
+
+    pub fn discard(frame: Frame<'ctx>) -> void {
+        // SAFETY: `frame` is consumed once via `ImGui::EndFrame()`.
+        unsafe {
+            _ = imgui_shim_end_frame_discard(frame.handle);
+            intrinsic.ownership.assume_released(move frame);
+        }
+    }
+}

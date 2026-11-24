@@ -1,0 +1,112 @@
+use imgui;
+
+fn populate_panel<'ctx>(
+    frame: &mut imgui.Frame<'ctx>,
+    enabled: &mut bool,
+    scale: &mut f32,
+) -> Result<(imgui.Rect, bool), imgui.ImGuiError> {
+    try imgui.Frame.set_next_window(
+        frame,
+        imgui.Vec2 { x: 32.0, y: 32.0 },
+        imgui.Vec2 { x: 340.0, y: 200.0 },
+    );
+    var win = try imgui.Frame.begin_window(frame, "Zeo Control Panel");
+    defer {
+        _ = imgui.Window.end(move win);
+    }
+    try imgui.Window.text(&mut win, "Headless Dear ImGui frame rendered from Zeo");
+    try imgui.Window.separator(&mut win);
+    _ = try imgui.Window.checkbox(&mut win, "Enable Simulation", enabled);
+    _ = try imgui.Window.slider_f32(&mut win, "Scale", scale, 0.5, 4.0);
+    const clicked = try imgui.Window.button(
+        &mut win,
+        "Run Step",
+        imgui.Vec2 { x: 140.0, y: 34.0 },
+    );
+    const button_rect = try imgui.Window.last_item_rect(&win);
+    return Result.Ok((button_rect, clicked));
+}
+
+fn step_ui(
+    ctx: &mut imgui.Context,
+    enabled: &mut bool,
+    scale: &mut f32,
+) -> Result<(imgui.DrawStats, imgui.Rect, bool), imgui.ImGuiError> {
+    var frame = try imgui.Context.begin_frame(ctx, 1280.0, 720.0, 0.016);
+    const panel = match populate_panel(&mut frame, enabled, scale) {
+        Result.Ok(v) => v,
+        Result.Err(err) => {
+            imgui.Frame.discard(move frame);
+            return Result.Err(err);
+        }
+    };
+    const stats = try imgui.Frame.render(move frame);
+    return Result.Ok((stats, panel.0, panel.1));
+}
+
+fn run() -> Result<void, imgui.ImGuiError> {
+    if imgui.Context.version_num() < 19300 {
+        return Result.Err(imgui.ImGuiError.ContextCreationFailed);
+    }
+
+    var ctx = try imgui.Context.create();
+    defer imgui.Context.destroy(move ctx);
+
+    var enabled = true;
+    var scale: f32 = 1.5;
+
+    // Frame 1: lay out widgets and read button coordinates.
+    const first = try step_ui(&mut ctx, &mut enabled, &mut scale);
+    if first.0.valid != 1 || first.0.total_vtx_count <= 0 || first.0.total_idx_count <= 0 {
+        return Result.Err(imgui.ImGuiError.OutOfRange);
+    }
+
+    const click_pos = imgui.Vec2 {
+        x: (first.1.min.x + first.1.max.x) * 0.5,
+        y: (first.1.min.y + first.1.max.y) * 0.5,
+    };
+
+    // Frame 2: move mouse over "Run Step" so Dear ImGui establishes hover before pressing.
+    try imgui.Context.add_mouse_pos(&mut ctx, click_pos);
+    const hovered = try step_ui(&mut ctx, &mut enabled, &mut scale);
+    if hovered.0.valid != 1 {
+        return Result.Err(imgui.ImGuiError.OutOfRange);
+    }
+
+    const press_pos = imgui.Vec2 {
+        x: (hovered.1.min.x + hovered.1.max.x) * 0.5,
+        y: (hovered.1.min.y + hovered.1.max.y) * 0.5,
+    };
+
+    // Frame 3: press mouse button over "Run Step".
+    try imgui.Context.add_mouse_pos(&mut ctx, press_pos);
+    try imgui.Context.add_mouse_button(&mut ctx, imgui.MouseButton.Left, imgui.ButtonAction.Press);
+    const pressed = try step_ui(&mut ctx, &mut enabled, &mut scale);
+    if pressed.0.valid != 1 {
+        return Result.Err(imgui.ImGuiError.OutOfRange);
+    }
+
+    // Frame 4: release mouse button to trigger click.
+    try imgui.Context.add_mouse_button(
+        &mut ctx,
+        imgui.MouseButton.Left,
+        imgui.ButtonAction.Release,
+    );
+    const released = try step_ui(&mut ctx, &mut enabled, &mut scale);
+    if !released.2 || released.0.total_vtx_count <= 0 {
+        return Result.Err(imgui.ImGuiError.OutOfRange);
+    }
+
+    const v0 = try imgui.Context.draw_vertex(&ctx, 0, 0);
+    if v0.col == 0 {
+        return Result.Err(imgui.ImGuiError.OutOfRange);
+    }
+    return Result.Ok;
+}
+
+fn main() -> i32 {
+    match run() {
+        Result.Ok => { return 0; }
+        Result.Err(_) => { return 1; }
+    }
+}

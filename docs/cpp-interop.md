@@ -246,3 +246,7 @@ Overloaded methods and multiple constructors are rejected until selection can
 name a specific signature. Inheritance, virtual dispatch, callbacks, C++
 coroutines, and by-value nontrivial C++ objects are outside this slice. In the
 editor, navigation from an imported call opens its declaration in the header.
+For a multi-file C++ library with overloaded functions, default arguments, and
+value structs wrapped via a reviewed `extern "C"` shim and `[cpp].sources` (with
+incremental C++ object caching across Zeo edits), see the
+[Dear ImGui C++ binding example](../examples/cpp-imgui/README.md).
