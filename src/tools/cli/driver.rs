@@ -898,17 +898,18 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
     };
     if let Some(work) = &cpp_work {
         let compiler_identity = crate::cpp_import::compiler_identity()?;
-        let mut ordered_adapters = vec![None; project.cpp_bindings.len()];
+        let adapter_groups = crate::cpp_import::group_adapters(&project.cpp_bindings)?;
+        let mut ordered_adapters = vec![None; adapter_groups.len()];
         let mut dirty_adapters = Vec::new();
-        for (index, binding) in project.cpp_bindings.iter().enumerate() {
-            let adapter = crate::cpp_import::adapter(binding)?;
+        for (index, group) in adapter_groups.iter().enumerate() {
+            let adapter = crate::cpp_import::adapter_unit(&group.bindings)?;
             let key = crate::fingerprint::bytes(
                 &serde_json::to_vec(&(
                     &adapter,
-                    &binding.import_digest,
-                    &binding.standard,
-                    &binding.include_dirs,
-                    &binding.defines,
+                    &group.import_digests,
+                    &group.key.standard,
+                    &group.key.include_dirs,
+                    &group.key.defines,
                     profile.optimized,
                     &compiler_identity,
                 ))
@@ -930,11 +931,11 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
             let source = work.0.join(format!("adapter-{index}.cpp"));
             let object = work.0.join(format!("adapter-{index}.obj"));
             std::fs::write(&source, adapter).map_err(|error| error.to_string())?;
-            dirty_adapters.push((index, source, object, stable, record, binding));
+            dirty_adapters.push((index, source, object, stable, record, group));
         }
         if !dirty_adapters.is_empty() {
-            zeo_build::parallel::try_map(&dirty_adapters, 8, |_, (_, src, obj, _, _, binding)| {
-                crate::cpp_import::compile_adapter(src, obj, binding, profile.optimized)
+            zeo_build::parallel::try_map(&dirty_adapters, 8, |_, (_, src, obj, _, _, group)| {
+                crate::cpp_import::compile_adapter_group(src, obj, group, profile.optimized)
             })?;
             for (index, _, object, stable, record, _) in dirty_adapters {
                 let bytes = std::fs::read(&object).map_err(|error| error.to_string())?;
@@ -1152,19 +1153,21 @@ fn build_without_cache(
     toolchain.compile_many(&compile_inputs, None)?;
 
     let mut all_objects = compiled_objects;
-    let mut nocache_adapters = Vec::with_capacity(project.cpp_bindings.len());
-    for (index, binding) in project.cpp_bindings.iter().enumerate() {
-        let adapter = crate::cpp_import::adapter(binding)?;
+    let adapter_groups = crate::cpp_import::group_adapters(&project.cpp_bindings)?;
+    let mut nocache_adapters = Vec::with_capacity(adapter_groups.len());
+    for (index, group) in adapter_groups.iter().enumerate() {
+        let adapter = crate::cpp_import::adapter_unit(&group.bindings)?;
         let source = scratch.0.join(format!("adapter-{index}.cpp"));
         let object = scratch.0.join(format!("adapter-{index}.{obj_ext}"));
         std::fs::write(&source, adapter).map_err(|error| error.to_string())?;
-        nocache_adapters.push((source, object, binding));
+        nocache_adapters.push((source, object, group));
     }
     if !nocache_adapters.is_empty() {
-        zeo_build::parallel::try_map(&nocache_adapters, 8, |_, (src, obj, binding)| {
-            crate::cpp_import::compile_adapter(src, obj, binding, profile.optimized)
+        zeo_build::parallel::try_map(&nocache_adapters, 8, |_, (src, obj, group)| {
+            crate::cpp_import::compile_adapter_group(src, obj, group, profile.optimized)
         })?;
         for (_, object, _) in nocache_adapters {
+            crate::metrics::count("cpp_adapter_objects_compiled", 1);
             all_objects.push(object);
         }
     }

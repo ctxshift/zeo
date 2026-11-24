@@ -330,11 +330,22 @@ pub fn emit(
         }
     }
     let type_digests = compute_c_type_digests(&program.types);
-    let fn_by_symbol: std::collections::HashMap<&str, usize> = program
+    let function_keys: Vec<_> = program
         .functions
         .iter()
+        .map(|function| {
+            let source = &project.sources[function.file];
+            if source.cpp_generated && function.boundary == Some(crate::syntax::Boundary::Import) {
+                std::borrow::Cow::Owned(format!("{}#{}", source.logical, function.symbol))
+            } else {
+                std::borrow::Cow::Borrowed(function.symbol.as_str())
+            }
+        })
+        .collect();
+    let fn_by_key: std::collections::HashMap<&str, usize> = function_keys
+        .iter()
         .enumerate()
-        .map(|(id, function)| (function.symbol.as_str(), id))
+        .map(|(id, key)| (key.as_ref(), id))
         .collect();
     let static_by_symbol: std::collections::HashMap<&str, usize> = program
         .statics
@@ -454,12 +465,12 @@ pub fn emit(
             }
             let _ = hasher.feed(&frame_syms.len());
             for sym in frame_syms {
-                let &id = fn_by_symbol.get(sym.as_str())?;
+                let &id = fn_by_key.get(sym.as_str())?;
                 let _ = hasher.feed(&(&fn_sig_digests[id], &body_inputs[id]));
             }
             let _ = hasher.feed(&inlined_syms.len());
             for sym in inlined_syms {
-                let &id = fn_by_symbol.get(sym.as_str())?;
+                let &id = fn_by_key.get(sym.as_str())?;
                 let _ = hasher.feed(&(
                     &fn_sig_digests[id],
                     &body_inputs[id],
@@ -469,7 +480,7 @@ pub fn emit(
             }
             let _ = hasher.feed(&ref_fn_syms.len());
             for sym in ref_fn_syms {
-                let &id = fn_by_symbol.get(sym.as_str())?;
+                let &id = fn_by_key.get(sym.as_str())?;
                 let _ = hasher.feed(&fn_sig_digests[id]);
             }
             let _ = hasher.feed(&ref_static_syms.len());
@@ -537,7 +548,7 @@ pub fn emit(
             .collect();
         let referenced_fn_syms: Vec<String> = needed
             .iter()
-            .map(|&id| program.functions[id].symbol.clone())
+            .map(|&id| function_keys[id].to_string())
             .collect();
         let referenced_static_syms: Vec<String> = features
             .statics

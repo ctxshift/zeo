@@ -2,6 +2,7 @@
 use crate::aggregate::{Shape, Types};
 use crate::check::Type;
 use crate::syntax::{self, Diagnostic, Result, Token};
+use std::collections::BTreeMap;
 
 impl Types {
     pub fn representation(&self, ty: Type) -> Option<syntax::Representation> {
@@ -96,7 +97,7 @@ pub fn validate(
     declarations: &[(usize, &syntax::Function)],
     signatures: &[(Vec<Type>, Type)],
 ) -> std::result::Result<(), crate::diagnostics::Failure> {
-    let mut symbols = std::collections::BTreeSet::new();
+    let mut symbols = BTreeMap::new();
     for ((file, function), (parameters, result)) in declarations.iter().zip(signatures) {
         if function.boundary.is_none() {
             continue;
@@ -123,11 +124,16 @@ pub fn validate(
             ));
         }
         let symbol = function.link_name.as_deref().unwrap_or(&function.name.text);
+        let cpp_adapter = project.sources[*file].cpp_generated
+            && function.boundary == Some(syntax::Boundary::Import);
         let invalid = if function.asynchronous {
             Some("C boundaries cannot be async")
         } else if symbol == "main" || symbol.starts_with("zeo_") || !c_identifier(symbol) {
             Some("C boundary symbol is reserved")
-        } else if !symbols.insert(symbol) {
+        } else if symbols
+            .insert(symbol, cpp_adapter)
+            .is_some_and(|previous| !(previous && cpp_adapter))
+        {
             Some("duplicate C boundary symbol across modules")
         } else if function.visibility == syntax::Visibility::Private {
             Some("C boundary declarations cannot be file-private")

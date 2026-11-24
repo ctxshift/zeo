@@ -14,9 +14,9 @@ use std::path::{Path, PathBuf};
 
 #[cfg(test)]
 pub(crate) use build::parse_depfile;
-pub use build::{compile_adapter, compile_source, compiler_identity, resolve_header};
+pub use build::{compile_adapter_group, compile_source, compiler_identity, resolve_header};
 pub use inspect::{inspect, inspect_cached, inspect_inferred, inspect_inferred_cached};
-pub use render_cxx::adapter;
+pub use render_cxx::{adapter, adapter_unit};
 pub use render_zeo::{render_class, render_field, zeo_parameter_names};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,6 +117,69 @@ pub struct Binding {
     pub defines: BTreeMap<String, String>,
     pub operation: Option<ClassOperation>,
     pub import_digest: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct AdapterGroupKey {
+    pub header: PathBuf,
+    pub standard: String,
+    pub include_dirs: Vec<PathBuf>,
+    pub defines: BTreeMap<String, String>,
+}
+
+pub struct AdapterGroup<'a> {
+    pub key: AdapterGroupKey,
+    pub bindings: Vec<&'a Binding>,
+    pub import_digests: Vec<String>,
+}
+
+pub(crate) fn canonical_key(path: &Path) -> Result<PathBuf, String> {
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    crate::project::lexical_key(&resolved).map_err(|err| err.to_string())
+}
+
+/// Collect adapters with the same compiler inputs into one translation unit.
+///
+/// A native link name can only be defined in one group within a build.
+pub fn group_adapters(bindings: &[Binding]) -> Result<Vec<AdapterGroup<'_>>, String> {
+    let mut groups = BTreeMap::new();
+    for binding in bindings {
+        let key = AdapterGroupKey {
+            header: canonical_key(&binding.header)?,
+            standard: binding.standard.clone(),
+            include_dirs: binding
+                .include_dirs
+                .iter()
+                .map(|path| canonical_key(path))
+                .collect::<Result<_, _>>()?,
+            defines: binding.defines.clone(),
+        };
+        let (symbols, digests) = groups
+            .entry(key)
+            .or_insert_with(|| (BTreeMap::new(), BTreeSet::new()));
+        symbols.entry(binding.link_name.as_str()).or_insert(binding);
+        digests.insert(binding.import_digest.as_str());
+    }
+
+    let mut linked_symbols = BTreeSet::new();
+    groups
+        .into_iter()
+        .map(|(key, (symbols, digests))| {
+            for symbol in symbols.keys() {
+                if !linked_symbols.insert(*symbol) {
+                    return Err(format!(
+                        "{}: C++ adapter symbol '{symbol}' is imported with different compiler settings",
+                        key.header.display()
+                    ));
+                }
+            }
+            Ok(AdapterGroup {
+                key,
+                bindings: symbols.into_values().collect(),
+                import_digests: digests.into_iter().map(str::to_owned).collect(),
+            })
+        })
+        .collect()
 }
 
 #[derive(Clone)]

@@ -1,6 +1,49 @@
 use super::{Binding, ClassOperation, ValueType};
+use std::fmt::Write as _;
 
 pub fn adapter(binding: &Binding) -> Result<String, String> {
+    adapter_unit(&[binding])
+}
+
+/// Render wrappers for a single header into one C++ translation unit.
+pub fn adapter_unit(bindings: &[&Binding]) -> Result<String, String> {
+    let header = super::canonical_key(
+        &bindings
+            .first()
+            .ok_or("C++ adapter unit requires a binding")?
+            .header,
+    )?;
+    for binding in &bindings[1..] {
+        if super::canonical_key(&binding.header)? != header {
+            return Err("C++ adapter unit requires bindings from the same header".into());
+        }
+    }
+    let header = header.display().to_string().replace('\\', "/");
+    if header.contains('"') {
+        return Err("C++ header path cannot contain a quote".into());
+    }
+
+    let mut source = String::from("#include <cstdint>\n#include <cstddef>\n");
+    if bindings.iter().any(|binding| {
+        binding.function.may_throw
+            || matches!(binding.operation, Some(ClassOperation::Constructor(_)))
+    }) {
+        source.push_str("#include <exception>\n#include <new>\n");
+    }
+    if bindings
+        .iter()
+        .any(|binding| matches!(binding.operation, Some(ClassOperation::Release(_))))
+    {
+        source.push_str("#include <type_traits>\n");
+    }
+    let _ = writeln!(source, "#include \"{header}\"");
+    for binding in bindings {
+        source.push_str(&wrapper(binding)?);
+    }
+    Ok(source)
+}
+
+fn wrapper(binding: &Binding) -> Result<String, String> {
     if let Some(operation) = &binding.operation {
         return class_adapter(binding, operation);
     }
@@ -16,14 +59,6 @@ pub fn adapter(binding: &Binding) -> Result<String, String> {
         .map(|index| format!("p{index}"))
         .collect::<Vec<_>>()
         .join(", ");
-    let header = crate::project::lexical_key(&binding.header)
-        .map_err(|error| error.to_string())?
-        .display()
-        .to_string()
-        .replace('\\', "/");
-    if header.contains('"') {
-        return Err("C++ header path cannot contain a quote".into());
-    }
     let call = format!("{}({arguments})", binding.cxx_name);
     let body = if result == "void" {
         format!("{call};")
@@ -50,7 +85,7 @@ pub fn adapter(binding: &Binding) -> Result<String, String> {
             }
         };
         return Ok(format!(
-            "#include <cstdint>\n#include <exception>\n#include <new>\n#include \"{header}\"\nstruct {outcome} {{ int32_t error;{value_field} }};\nextern \"C\" {outcome} {}({}) noexcept {{ try {{ {success} }} catch (const std::bad_alloc&) {{ {} }} catch (const std::exception&) {{ {} }} catch (...) {{ {} }} }}\n",
+            "struct {outcome} {{ int32_t error;{value_field} }};\nextern \"C\" {outcome} {}({}) noexcept {{ try {{ {success} }} catch (const std::bad_alloc&) {{ {} }} catch (const std::exception&) {{ {} }} catch (...) {{ {} }} }}\n",
             binding.link_name,
             parameters.join(", "),
             failure(1),
@@ -59,21 +94,13 @@ pub fn adapter(binding: &Binding) -> Result<String, String> {
         ));
     }
     Ok(format!(
-        "#include <cstdint>\n#include \"{header}\"\nextern \"C\" {result} {}({}) noexcept {{ {body} }}\n",
+        "extern \"C\" {result} {}({}) noexcept {{ {body} }}\n",
         binding.link_name,
         parameters.join(", ")
     ))
 }
 
 fn class_adapter(binding: &Binding, operation: &ClassOperation) -> Result<String, String> {
-    let header = crate::project::lexical_key(&binding.header)
-        .map_err(|error| error.to_string())?
-        .display()
-        .to_string()
-        .replace('\\', "/");
-    if header.contains('"') {
-        return Err("C++ header path cannot contain a quote".into());
-    }
     let parameters = binding
         .function
         .parameters
@@ -85,15 +112,12 @@ fn class_adapter(binding: &Binding, operation: &ClassOperation) -> Result<String
         .map(|index| format!("p{index}"))
         .collect::<Vec<_>>()
         .join(", ");
-    let prelude = format!(
-        "#include <cstdint>\n#include <exception>\n#include <new>\n#include <type_traits>\n#include \"{header}\"\n"
-    );
     let symbol = &binding.link_name;
     match operation {
         ClassOperation::Constructor(class) => {
             let outcome = format!("zcpp_outcome_{symbol}");
             Ok(format!(
-                "{prelude}struct {outcome} {{ int32_t error; void* value; }};\nextern \"C\" {outcome} {symbol}({}) noexcept {{ try {{ return {{0, new {class}({arguments})}}; }} catch (const std::bad_alloc&) {{ return {{1, nullptr}}; }} catch (const std::exception&) {{ return {{2, nullptr}}; }} catch (...) {{ return {{3, nullptr}}; }} }}\n",
+                "struct {outcome} {{ int32_t error; void* value; }};\nextern \"C\" {outcome} {symbol}({}) noexcept {{ try {{ return {{0, new {class}({arguments})}}; }} catch (const std::bad_alloc&) {{ return {{1, nullptr}}; }} catch (const std::exception&) {{ return {{2, nullptr}}; }} catch (...) {{ return {{3, nullptr}}; }} }}\n",
                 parameters.join(", ")
             ))
         }
@@ -137,7 +161,7 @@ fn class_adapter(binding: &Binding, operation: &ClassOperation) -> Result<String
                     }
                 };
                 Ok(format!(
-                    "{prelude}struct {outcome} {{ int32_t error;{value_field} }};\nextern \"C\" {outcome} {symbol}({parameters}) noexcept {{ try {{ {success} }} catch (const std::bad_alloc&) {{ {} }} catch (const std::exception&) {{ {} }} catch (...) {{ {} }} }}\n",
+                    "struct {outcome} {{ int32_t error;{value_field} }};\nextern \"C\" {outcome} {symbol}({parameters}) noexcept {{ try {{ {success} }} catch (const std::bad_alloc&) {{ {} }} catch (const std::exception&) {{ {} }} catch (...) {{ {} }} }}\n",
                     failure(1),
                     failure(2),
                     failure(3)
@@ -149,23 +173,23 @@ fn class_adapter(binding: &Binding, operation: &ClassOperation) -> Result<String
                     format!("return {call};")
                 };
                 Ok(format!(
-                    "{prelude}extern \"C\" {result} {symbol}({parameters}) noexcept {{ {body} }}\n"
+                    "extern \"C\" {result} {symbol}({parameters}) noexcept {{ {body} }}\n"
                 ))
             }
         }
         ClassOperation::Release(class) => Ok(format!(
-            "{prelude}static_assert(std::is_nothrow_destructible_v<{class}>);\nextern \"C\" void {symbol}(void* self) noexcept {{ delete static_cast<{class}*>(self); }}\n"
+            "static_assert(std::is_nothrow_destructible_v<{class}>);\nextern \"C\" void {symbol}(void* self) noexcept {{ delete static_cast<{class}*>(self); }}\n"
         )),
         ClassOperation::FieldGet { class, name } => {
             let ty = cpp_type(&binding.function.result)?;
             Ok(format!(
-                "{prelude}extern \"C\" {ty} {symbol}(void* self) noexcept {{ return static_cast<const {class}*>(self)->{name}; }}\n"
+                "extern \"C\" {ty} {symbol}(void* self) noexcept {{ return static_cast<const {class}*>(self)->{name}; }}\n"
             ))
         }
         ClassOperation::FieldSet { class, name } => {
             let ty = cpp_type(&binding.function.parameters[0])?;
             Ok(format!(
-                "{prelude}extern \"C\" void {symbol}(void* self, {ty} value) noexcept {{ static_cast<{class}*>(self)->{name} = value; }}\n"
+                "extern \"C\" void {symbol}(void* self, {ty} value) noexcept {{ static_cast<{class}*>(self)->{name} = value; }}\n"
             ))
         }
     }

@@ -36,6 +36,7 @@ impl SourceProvider for Disk {
 pub struct Source {
     pub editable: bool,
     pub wit_generated: bool,
+    pub(crate) cpp_generated: bool,
     pub c_backends: CBackends,
     pub path: PathBuf,
     pub logical: String,

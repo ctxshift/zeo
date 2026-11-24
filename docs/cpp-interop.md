@@ -4,6 +4,8 @@ Zeo can import selected declarations from a C++ header without copying their
 signatures into Zeo or writing a C wrapper. This host-only feature needs
 libclang to read the header and a compatible C++ compiler to compile generated
 adapters and package-owned C++ sources.
+Zeo compiles generated adapters that share a header and compiler settings into
+one object file.
 Projects without `cpp import` do not load libclang or compile C++ adapters.
 
 ## Install the host tools

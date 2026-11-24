@@ -125,6 +125,7 @@ impl Project {
         self.sources.push(Source {
             editable: false,
             wit_generated: false,
+            cpp_generated: false,
             c_backends: CBackends::default(),
             path: source.path.with_extension("c-generated.zeo"),
             logical: format!("{key}/generated.zeo"),
@@ -168,6 +169,7 @@ impl Project {
             &header_name,
             cpp.map_or(&[][..], |settings| settings.include_dirs.as_slice()),
         )
+        .and_then(|path| crate::cpp_import::canonical_key(&path))
         .map_err(|error| {
             source.diagnostic(Diagnostic::new(import.header.offset, error).code("E0205"))
         })?;
@@ -304,6 +306,7 @@ impl Project {
         let mut symbols = BTreeMap::new();
         let mut imported_names = BTreeSet::new();
         let mut unsafe_wrappers = BTreeSet::new();
+        let mut emitted_raw = BTreeSet::new();
         let mut has_cpp_error = false;
         let mut bindings = Vec::new();
         let mut origin_names = BTreeMap::new();
@@ -484,11 +487,13 @@ impl Project {
                 } else {
                     format!(", pub value: {result}")
                 };
-                let _ = writeln!(
-                    generated,
-                    "repr(C) struct {outcome} {{ pub error: i32{value_field} }}\nextern C fn {raw}({}) -> {outcome};",
-                    parameters.join(", ")
-                );
+                if emitted_raw.insert(raw.clone()) {
+                    let _ = writeln!(
+                        generated,
+                        "repr(C) struct {outcome} {{ pub error: i32{value_field} }}\nextern C fn {raw}({}) -> {outcome};",
+                        parameters.join(", ")
+                    );
+                }
                 let arguments = names.join(", ");
                 let success = if result == "void" {
                     "Result.Ok".to_owned()
@@ -563,6 +568,7 @@ impl Project {
         self.sources.push(Source {
             editable: false,
             wit_generated: false,
+            cpp_generated: true,
             c_backends: CBackends::default(),
             path: source.path.with_extension("cpp-generated.zeo"),
             logical: format!("{key}/generated.zeo"),

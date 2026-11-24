@@ -207,7 +207,14 @@ impl Project {
             None,
             &mut BTreeSet::new(),
         );
-        (project, result.err().unwrap_or_default())
+        let mut failure = result.err().unwrap_or_default();
+        if failure.diagnostics.is_empty()
+            && !project.cpp_bindings.is_empty()
+            && let Err(error) = crate::cpp_import::group_adapters(&project.cpp_bindings)
+        {
+            failure.append(Failure::from(error));
+        }
+        (project, failure)
     }
 
     pub fn target(graph: &crate::packages::Graph, module: &str) -> Result<Self, Failure> {
@@ -285,7 +292,14 @@ impl Project {
             None,
             &mut BTreeSet::new(),
         );
-        (project, result.err().unwrap_or_default())
+        let mut failure = result.err().unwrap_or_default();
+        if failure.diagnostics.is_empty()
+            && !project.cpp_bindings.is_empty()
+            && let Err(error) = crate::cpp_import::group_adapters(&project.cpp_bindings)
+        {
+            failure.append(Failure::from(error));
+        }
+        (project, failure)
     }
 
     fn load_module(
@@ -523,6 +537,7 @@ impl Project {
             let logical = format!("{key}/{filename}");
             self.sources.push(Source {
                 editable: published.is_none() && generated.is_none(),
+                cpp_generated: false,
                 wit_generated: generated.is_some_and(|directory| {
                     graph.is_some_and(|graph| {
                         graph.packages[package].wit_generated.as_ref() == Some(directory)

@@ -1,25 +1,25 @@
-use super::Binding;
+use super::AdapterGroup;
 #[cfg(windows)]
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-pub fn compile_adapter(
+pub fn compile_adapter_group(
     source: &Path,
     object: &Path,
-    binding: &Binding,
+    group: &AdapterGroup<'_>,
     optimized: bool,
 ) -> Result<(), String> {
     compile_source(
         source,
         object,
-        &binding.standard,
-        &binding.include_dirs,
-        &binding.defines,
+        &group.key.standard,
+        &group.key.include_dirs,
+        &group.key.defines,
         optimized,
     )
     .map(|_| ())
-    .map_err(|error| format!("{}: {error}", binding.header.display()))
+    .map_err(|error| format!("{}: {error}", group.key.header.display()))
 }
 
 pub fn compiler_identity() -> Result<String, String> {

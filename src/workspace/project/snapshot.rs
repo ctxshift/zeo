@@ -186,6 +186,7 @@ impl Project {
                 Some(Source {
                     editable: source.editable,
                     wit_generated: source.wit_generated,
+                    cpp_generated: false,
                     c_backends: source.c_backends,
                     path: display_path(input, &source.validation_path)?,
                     logical: source.logical.clone(),

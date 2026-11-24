@@ -4,6 +4,111 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
+fn test_binding(symbol: &str) -> Binding {
+    let header = PathBuf::from("demo.hpp");
+    Binding {
+        header: header.clone(),
+        cxx_name: format!("demo::{symbol}"),
+        link_name: symbol.into(),
+        function: Function {
+            name: symbol.into(),
+            result: ValueType::Signed(32),
+            parameters: vec![],
+            parameter_names: vec![],
+            static_method: false,
+            const_method: false,
+            may_throw: false,
+            location: Location {
+                path: header,
+                line: 1,
+                column: 1,
+            },
+        },
+        include_dirs: vec![],
+        standard: "c++17".into(),
+        defines: BTreeMap::new(),
+        operation: None,
+        import_digest: "first".into(),
+    }
+}
+
+#[test]
+fn batches_wrappers_and_deduplicates_symbols_and_digests() {
+    let plain = test_binding("zcpp_plain");
+    let mut throwing = test_binding("zcpp_throwing");
+    throwing.function.may_throw = true;
+    let mut constructor = test_binding("zcpp_construct");
+    constructor.operation = Some(ClassOperation::Constructor("demo::Box".into()));
+    let mut release = test_binding("zcpp_release");
+    release.operation = Some(ClassOperation::Release("demo::Box".into()));
+    let mut duplicate = plain.clone();
+    duplicate.import_digest = "second".into();
+    let bindings = [throwing, duplicate, constructor, release, plain];
+    let groups = group_adapters(&bindings).unwrap();
+    let [group] = groups.as_slice() else {
+        panic!("expected one adapter group, got {}", groups.len());
+    };
+    assert_eq!(group.import_digests, ["first", "second"]);
+    let source = adapter_unit(&group.bindings).unwrap();
+    assert_eq!(source.matches("#include").count(), 6);
+    for include in ["cstdint", "cstddef", "exception", "new", "type_traits"] {
+        assert_eq!(source.matches(&format!("#include <{include}>")).count(), 1);
+    }
+    assert_eq!(source.matches("#include \"").count(), 1);
+    assert_eq!(source.matches("extern \"C\"").count(), 4);
+    for symbol in [
+        "zcpp_construct",
+        "zcpp_plain",
+        "zcpp_release",
+        "zcpp_throwing",
+    ] {
+        assert_eq!(source.matches(&format!(" {symbol}(")).count(), 1);
+    }
+    assert!(source.contains("struct zcpp_outcome_zcpp_construct"));
+    assert!(source.contains("struct zcpp_outcome_zcpp_throwing"));
+    let reversed = bindings.into_iter().rev().collect::<Vec<_>>();
+    let reversed_groups = group_adapters(&reversed).unwrap();
+    assert_eq!(adapter_unit(&reversed_groups[0].bindings).unwrap(), source);
+}
+
+#[test]
+fn separates_adapter_groups_by_header_and_compiler_settings() {
+    let mut other_header = test_binding("zcpp_other_header");
+    other_header.header = "other.hpp".into();
+    let mut other_standard = test_binding("zcpp_other_standard");
+    other_standard.standard = "c++20".into();
+    let mut other_defines = test_binding("zcpp_other_defines");
+    other_defines.defines.insert("FEATURE".into(), "1".into());
+    let mut include_order = test_binding("zcpp_include_order");
+    include_order.include_dirs = vec!["first".into(), "second".into()];
+    let mut reversed_order = test_binding("zcpp_reversed_order");
+    reversed_order.include_dirs = vec!["second".into(), "first".into()];
+    let bindings = [
+        test_binding("zcpp_plain"),
+        other_header,
+        other_standard,
+        other_defines,
+        include_order,
+        reversed_order,
+    ];
+    let groups = group_adapters(&bindings).unwrap();
+    assert_eq!(groups.len(), bindings.len());
+    assert!(groups.iter().all(|group| group.bindings.len() == 1));
+    assert!(adapter_unit(&[]).is_err());
+    assert!(adapter_unit(&[&bindings[0], &bindings[1]]).is_err());
+    let single = adapter(&bindings[0]).unwrap();
+    assert_eq!(single.matches("#include").count(), 3);
+}
+
+#[test]
+fn rejects_one_adapter_symbol_under_different_compiler_settings() {
+    let plain = test_binding("zcpp_plain");
+    let mut conflicting = plain.clone();
+    conflicting.defines.insert("FEATURE".into(), "1".into());
+    let result = group_adapters(&[plain, conflicting]).err().unwrap();
+    assert!(result.contains("'zcpp_plain' is imported with different compiler settings"));
+}
+
 #[test]
 fn parses_clang_make_dependency_escapes() {
     assert_eq!(
