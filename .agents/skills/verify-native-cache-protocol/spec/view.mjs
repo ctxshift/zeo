@@ -24,7 +24,7 @@ export function group(v) {
   if (v.reused_unverified || isTornSnapshot(v) || isPdbMismatch(v)) return "broken";
   if (v.phase === "idle" && v.out_gen > 0) return "done";
   if (v.phase === "idle") return "idle";
-  if (v.phase === "obj_renamed" || v.phase === "cache_ready" || v.phase === "pdb_published") {
+  if (v.phase === "obj_renamed" || v.phase === "cache_ready" || v.phase === "output_published") {
     return "publish";
   }
   return "build";
@@ -75,16 +75,13 @@ export function state(v) {
   }
 
   if (v.phase === "cache_ready") {
-    return v.sel_u1_hdr !== v.sel_u2_hdr
-      ? "Cache verified (mixed build)"
-      : "Cache verified";
+    return v.sel_u1_hdr !== v.sel_u2_hdr ? "Cache verified (mixed build)" : "Cache verified";
   }
 
-  if (v.phase === "pdb_published") {
-    if (v.sel_u1_hdr !== v.sel_u2_hdr) return "Slot PDB published (mixed build)";
-    return v.out_gen > 0 && v.slot_pdb_gen !== v.out_gen
-      ? "Slot PDB overwritten (prior output still on disk)"
-      : "Slot PDB published";
+  if (v.phase === "output_published") {
+    return v.sel_u1_hdr !== v.sel_u2_hdr
+      ? "Output published (mixed build)"
+      : "Output published, slot PDB pending";
   }
 
   return v.phase;
@@ -111,12 +108,14 @@ export function step(action, from, to) {
       return "crash before writing checksum sidecar";
     case "WriteSidecar":
       return "write checksum sidecar";
-    case "PublishSlotPdb":
-      return "overwrite slot PDB";
     case "PublishOutputOk":
       return "publish output";
     case "PublishOutputFail":
       return "output publish fails (locked binary)";
+    case "PublishSlotPdbOk":
+      return "publish slot PDB";
+    case "PublishSlotPdbFailRollback":
+      return "slot PDB publish fails, roll back output";
     case "MutateHeader":
       return "shared header edited";
     case "Done":
