@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-const CONTEXT_SCHEMA: &str = "zeo-toolchain-context-v6";
+const CONTEXT_SCHEMA: &str = "zeo-toolchain-context-v7";
 const CLOSURE_SCHEMA: &str = "zeo-dependency-closure-v7";
 const COMPILE: u8 = 1;
 const LINK: u8 = 2;
@@ -30,6 +30,8 @@ const ARCHIVE: u8 = 4;
 const ALL_ROLES: u8 = COMPILE | LINK | ARCHIVE;
 
 const DEPFILE_ENV_VARS: &[&str] = &[
+    "AR",
+    "CXX",
     "CPATH",
     "C_INCLUDE_PATH",
     "GCC_EXEC_PREFIX",
@@ -377,6 +379,7 @@ pub(super) fn depfile_context(
         probe.version.as_str(),
         "depfile closure proof with preprocessor transcript fallback",
     ];
+    let lto = toolchain.effective_lto();
     if toolchain.msvc {
         compile_flags.extend([
             "/nologo",
@@ -398,10 +401,10 @@ pub(super) fn depfile_context(
         if toolchain.profile.name == "iteration" && toolchain.aggressive_inlining {
             compile_flags.push("/Ob3");
         }
-        match toolchain.profile.lto {
+        match lto {
             crate::config::LtoMode::Off => {}
             crate::config::LtoMode::Thin => compile_flags.push("-flto=thin"),
-            crate::config::LtoMode::Auto => compile_flags.push("/GL"),
+            crate::config::LtoMode::Auto => compile_flags.push("-flto"),
         }
     } else {
         compile_flags.extend([
@@ -429,7 +432,7 @@ pub(super) fn depfile_context(
         if toolchain.profile.debug_info {
             compile_flags.push("-g");
         }
-        match toolchain.profile.lto {
+        match lto {
             crate::config::LtoMode::Off => {}
             crate::config::LtoMode::Thin => {
                 compile_flags.push(if probe.kind == zeo_build::native::DriverKind::Clang {
@@ -440,7 +443,7 @@ pub(super) fn depfile_context(
             }
             crate::config::LtoMode::Auto => compile_flags.push("-flto"),
         }
-        if toolchain.profile.lto.is_enabled()
+        if lto.is_enabled()
             && probe.kind == zeo_build::native::DriverKind::Gcc
             && toolchain.kind == crate::config::ArtifactKind::StaticLibrary
         {
@@ -463,7 +466,7 @@ pub(super) fn depfile_context(
         probe.kind.as_str(),
         probe.version.as_str(),
         toolchain.resolved_linker.kind.as_str(),
-        toolchain.profile.lto.as_str(),
+        lto.as_str(),
         if toolchain.profile.incremental_link {
             "incremental"
         } else {
@@ -591,7 +594,8 @@ pub(super) fn context(toolchain: &Toolchain, bin: &Path) -> Result<ToolchainCont
     if toolchain.profile.name == "iteration" && toolchain.aggressive_inlining {
         compile_flags.push("/Ob3");
     }
-    if toolchain.profile.lto.is_enabled() {
+    let lto = toolchain.effective_lto();
+    if lto.is_enabled() {
         compile_flags.push("/GL");
     }
     let compile_recipe = recipe(
@@ -606,11 +610,11 @@ pub(super) fn context(toolchain: &Toolchain, bin: &Path) -> Result<ToolchainCont
     let supports_link_cache = toolchain.resolved_linker.kind
         == zeo_build::native::LinkerKind::System
         && !toolchain.profile.incremental_link
-        && toolchain.profile.lto != crate::config::LtoMode::Thin;
+        && lto != crate::config::LtoMode::Thin;
     let mut link_flags = vec![
         "/nologo",
         toolchain.resolved_linker.kind.as_str(),
-        toolchain.profile.lto.as_str(),
+        lto.as_str(),
         if toolchain.profile.incremental_link {
             "incremental"
         } else {

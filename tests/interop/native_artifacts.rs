@@ -1196,3 +1196,382 @@ fn native_include_closure_invalidates_across_include_roots_and_macros() {
         );
     }
 }
+
+#[test]
+fn incremental_slot_staging_clang_lto_static_archives_and_cpp_linker_matching() {
+    let work = Workspace::new("zeo-lto-and-slots");
+    let src = work.0.join("src");
+    std::fs::create_dir_all(src.join("app")).unwrap();
+    std::fs::create_dir_all(src.join("helper")).unwrap();
+    std::fs::create_dir_all(src.join("extra")).unwrap();
+    common::write_source(
+        work.0.join("package.toml"),
+        "manifest-version = 1\nnative-sources = ['src/native.c']\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n",
+    )
+    .unwrap();
+    common::write_source(
+        src.join("native.c"),
+        "int native_part(void) { return 10; }\n",
+    )
+    .unwrap();
+    common::write_source(
+        src.join("extra/extra.zeo"),
+        "pub fn extra_val() -> i32 { return 30; }\n",
+    )
+    .unwrap();
+    common::write_source(
+        src.join("helper/helper.zeo"),
+        "pub fn delta() -> i32 { return 2; }\n",
+    )
+    .unwrap();
+    common::write_source(
+        src.join("app/main.zeo"),
+        "use helper;\nuse extra;\nextern C fn native_part() -> i32;\nfn main() -> i32 { unsafe { return native_part() + extra.extra_val() + helper.delta(); } }\n",
+    )
+    .unwrap();
+    let manifest = work.0.join("package.toml");
+    let exe = work.0.join(format!("app{}", std::env::consts::EXE_SUFFIX));
+    let cache = work.0.join("cache");
+
+    if cfg!(windows) && std::env::var_os("CC").is_none() {
+        let inc1 = common::zeo_bin()
+            .arg("build")
+            .arg(&manifest)
+            .arg("-o")
+            .arg(&exe)
+            .args([
+                "--target",
+                "app",
+                "--linker",
+                "system",
+                "--incremental-link",
+                "--cache-dir",
+            ])
+            .arg(&cache)
+            .output()
+            .unwrap();
+        success(&inc1);
+        assert_eq!(Command::new(&exe).status().unwrap().code(), Some(42));
+
+        let slot_pdbs: Vec<_> = std::fs::read_dir(cache.join("links"))
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("pdb"))
+                    && path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("slot-"))
+            })
+            .collect();
+        assert_eq!(slot_pdbs.len(), 1, "expected slot PDB in cache/links");
+        assert!(
+            std::fs::read(&slot_pdbs[0])
+                .unwrap()
+                .starts_with(b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\0\0\0")
+        );
+
+        let slot_dir = std::fs::read_dir(cache.join("incremental-links"))
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .find(|p| p.is_dir())
+            .unwrap();
+        let objs_dir = slot_dir.join("objs");
+        let before_mtimes: std::collections::BTreeMap<String, std::time::SystemTime> =
+            std::fs::read_dir(&objs_dir)
+                .unwrap()
+                .flatten()
+                .filter_map(|entry| {
+                    let path = entry.path();
+                    (path.extension().is_some_and(|e| e == "obj")).then(|| {
+                        (
+                            path.file_name().unwrap().to_string_lossy().into_owned(),
+                            std::fs::metadata(&path).unwrap().modified().unwrap(),
+                        )
+                    })
+                })
+                .collect();
+        assert!(
+            before_mtimes.keys().any(|k| k == "native_0000.obj")
+                && before_mtimes
+                    .keys()
+                    .filter(|k| k.starts_with("zeo_"))
+                    .count()
+                    >= 3,
+            "unexpected staged objects: {before_mtimes:?}"
+        );
+
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        common::write_source(
+            src.join("helper/helper.zeo"),
+            "pub fn delta() -> i32 { return 5; }\n",
+        )
+        .unwrap();
+        let inc2 = common::zeo_bin()
+            .arg("build")
+            .arg(&manifest)
+            .arg("-o")
+            .arg(&exe)
+            .args([
+                "--target",
+                "app",
+                "--linker",
+                "system",
+                "--incremental-link",
+                "--cache-dir",
+            ])
+            .arg(&cache)
+            .output()
+            .unwrap();
+        success(&inc2);
+        assert_eq!(Command::new(&exe).status().unwrap().code(), Some(45));
+
+        let after_mtimes: std::collections::BTreeMap<String, std::time::SystemTime> =
+            std::fs::read_dir(&objs_dir)
+                .unwrap()
+                .flatten()
+                .filter_map(|entry| {
+                    let path = entry.path();
+                    (path.extension().is_some_and(|e| e == "obj")).then(|| {
+                        (
+                            path.file_name().unwrap().to_string_lossy().into_owned(),
+                            std::fs::metadata(&path).unwrap().modified().unwrap(),
+                        )
+                    })
+                })
+                .collect();
+        assert_eq!(before_mtimes.len(), after_mtimes.len());
+        let unchanged = before_mtimes
+            .iter()
+            .filter(|(name, mtime)| after_mtimes.get(*name) == Some(*mtime))
+            .count();
+        let changed = before_mtimes
+            .iter()
+            .filter(|(name, mtime)| after_mtimes.get(*name) != Some(*mtime))
+            .count();
+        assert!(
+            unchanged >= 3,
+            "expected unchanged units + native.c to keep mtimes"
+        );
+        assert_eq!(
+            changed, 1,
+            "expected only edited helper unit staged obj to update"
+        );
+    }
+
+    if cfg!(windows) {
+        let clang_exe = Path::new(r"C:\Program Files\LLVM\bin\clang.exe");
+        let clang_cl = Path::new(r"C:\Program Files\LLVM\bin\clang-cl.exe");
+        let lld_link = Path::new(r"C:\Program Files\LLVM\bin\lld-link.exe");
+        if clang_exe.is_file() && lld_link.is_file() {
+            let clang_cache = work.0.join("clang-cache");
+            let thin_res = common::zeo_bin()
+                .arg("build")
+                .arg(&manifest)
+                .arg("-o")
+                .arg(&exe)
+                .args([
+                    "--target",
+                    "app",
+                    "--lto",
+                    "thin",
+                    "--linker",
+                    "lld",
+                    "--cache-dir",
+                ])
+                .arg(&clang_cache)
+                .env("CC", clang_exe)
+                .output()
+                .unwrap();
+            success(&thin_res);
+            assert_eq!(Command::new(&exe).status().unwrap().code(), Some(45));
+            assert!(
+                std::fs::read_dir(clang_cache.join("thinlto"))
+                    .is_ok_and(|mut entries| entries.next().is_some())
+            );
+        }
+        if clang_cl.is_file() && lld_link.is_file() && std::env::var_os("INCLUDE").is_some() {
+            let ship_cache = work.0.join("clang-cl-ship");
+            let ship_res = common::zeo_bin()
+                .arg("build")
+                .arg(&manifest)
+                .arg("-o")
+                .arg(&exe)
+                .args(["--target", "app", "--profile", "shipping", "--cache-dir"])
+                .arg(&ship_cache)
+                .env("CC", clang_cl)
+                .output()
+                .unwrap();
+            success(&ship_res);
+            assert_eq!(Command::new(&exe).status().unwrap().code(), Some(45));
+        }
+    }
+
+    // Static library produced by Clang under --profile shipping must link with plain non-LTO cc/cl.
+    let lib_src = work.0.join("lib_pkg/src/libmod");
+    std::fs::create_dir_all(&lib_src).unwrap();
+    common::write_source(
+        work.0.join("lib_pkg/package.toml"),
+        "manifest-version = 1\n[package]\nname = 'libpkg'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.lib]\nkind = 'static-library'\nroot-module = 'libmod'\n",
+    )
+    .unwrap();
+    common::write_source(
+        lib_src.join("lib.zeo"),
+        "export C fn exported_answer() -> i32 { return 42; }\n",
+    )
+    .unwrap();
+    let clang_driver = if cfg!(windows) {
+        Path::new(r"C:\Program Files\LLVM\bin\clang.exe")
+    } else {
+        Path::new("/usr/bin/clang")
+    };
+    if clang_driver.is_file() {
+        let lib_ext = if cfg!(windows) { "lib" } else { "a" };
+        let archive = work.0.join(format!("libexported.{lib_ext}"));
+        let ar_build = common::zeo_bin()
+            .arg("build")
+            .arg(work.0.join("lib_pkg/package.toml"))
+            .arg("-o")
+            .arg(&archive)
+            .args(["--target", "lib", "--profile", "shipping"])
+            .env("CC", clang_driver)
+            .output()
+            .unwrap();
+        success(&ar_build);
+
+        let driver_c = work.0.join("c_consumer.c");
+        let consumer_exe = work
+            .0
+            .join(format!("c_consumer{}", std::env::consts::EXE_SUFFIX));
+        common::write_source(
+            &driver_c,
+            "int exported_answer(void);\nint main(void) { return exported_answer(); }\n",
+        )
+        .unwrap();
+        if cfg!(windows) {
+            let clang_cl = Path::new(r"C:\Program Files\LLVM\bin\clang-cl.exe");
+            if clang_cl.is_file() && std::env::var_os("INCLUDE").is_some() {
+                let archive_cl = work.0.join("exported_cl.lib");
+                let ar_cl_build = common::zeo_bin()
+                    .arg("build")
+                    .arg(work.0.join("lib_pkg/package.toml"))
+                    .arg("-o")
+                    .arg(&archive_cl)
+                    .args(["--target", "lib", "--profile", "shipping"])
+                    .env("CC", clang_cl)
+                    .output()
+                    .unwrap();
+                success(&ar_cl_build);
+                let consumer_zeo = work.0.join("consumer.zeo");
+                common::write_source(
+                    &consumer_zeo,
+                    "extern C fn exported_answer() -> i32;\nfn main() -> i32 { unsafe { return exported_answer(); } }\n",
+                )
+                .unwrap();
+                let link_msvc = common::zeo_bin()
+                    .arg("build")
+                    .arg(&consumer_zeo)
+                    .arg("-o")
+                    .arg(&consumer_exe)
+                    .args(["--link-input"])
+                    .arg(&archive_cl)
+                    .env_remove("CC")
+                    .output()
+                    .unwrap();
+                success(&link_msvc);
+                assert_eq!(
+                    Command::new(&consumer_exe).status().unwrap().code(),
+                    Some(42)
+                );
+            }
+        } else {
+            let link_cc = Command::new("cc")
+                .arg(&driver_c)
+                .arg(&archive)
+                .arg("-lm")
+                .arg("-o")
+                .arg(&consumer_exe)
+                .output()
+                .unwrap();
+            success(&link_cc);
+            assert_eq!(
+                Command::new(&consumer_exe).status().unwrap().code(),
+                Some(42)
+            );
+
+            let custom_cc = work.0.join("custom-cc");
+            std::fs::copy(clang_driver, &custom_cc).unwrap();
+            let custom_exe = work.0.join("custom_cc_app");
+            let custom_res = common::zeo_bin()
+                .arg("build")
+                .arg(&manifest)
+                .arg("-o")
+                .arg(&custom_exe)
+                .args(["--target", "app", "--lto", "thin", "--timings"])
+                .env("CC", &custom_cc)
+                .output()
+                .unwrap();
+            success(&custom_res);
+            assert_eq!(Command::new(&custom_exe).status().unwrap().code(), Some(42));
+        }
+    }
+
+    // Non-MSVC C++ interop matches sibling C++ driver and rejects LTO mismatch cleanly.
+    if !cfg!(windows) && clang_driver.is_file() && Path::new("/usr/bin/clang++").is_file() {
+        let cpp_pkg = work.0.join("cpp_pkg");
+        std::fs::create_dir_all(cpp_pkg.join("src/app")).unwrap();
+        common::write_source(
+            cpp_pkg.join("src/bridge.cpp"),
+            "extern \"C\" int cpp_value() { return 42; }\n",
+        )
+        .unwrap();
+        common::write_source(
+            cpp_pkg.join("src/app/main.zeo"),
+            "extern C fn cpp_value() -> i32;\nfn main() -> i32 { unsafe { return cpp_value(); } }\n",
+        )
+        .unwrap();
+        common::write_source(
+            cpp_pkg.join("package.toml"),
+            "manifest-version = 1\n[package]\nname = 'cpppkg'\nversion = '0.1.0'\nsource-root = 'src'\n[cpp]\nsources = ['src/bridge.cpp']\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n",
+        )
+        .unwrap();
+        let cpp_exe = work.0.join("cpp_app");
+        let cpp_cache = work.0.join("cpp_cache");
+        let ok_res = common::zeo_bin()
+            .arg("build")
+            .arg(cpp_pkg.join("package.toml"))
+            .arg("-o")
+            .arg(&cpp_exe)
+            .args(["--target", "app", "--profile", "shipping", "--cache-dir"])
+            .arg(&cpp_cache)
+            .env("CC", clang_driver)
+            .env_remove("CXX")
+            .output()
+            .unwrap();
+        success(&ok_res);
+        assert_eq!(Command::new(&cpp_exe).status().unwrap().code(), Some(42));
+
+        if Path::new("/usr/bin/g++").is_file() {
+            let mismatch_res = common::zeo_bin()
+                .arg("build")
+                .arg(cpp_pkg.join("package.toml"))
+                .arg("-o")
+                .arg(&cpp_exe)
+                .args(["--target", "app", "--profile", "shipping", "--cache-dir"])
+                .arg(&cpp_cache)
+                .env("CC", clang_driver)
+                .env("CXX", "/usr/bin/g++")
+                .output()
+                .unwrap();
+            assert!(!mismatch_res.status.success());
+            let stderr = String::from_utf8_lossy(&mismatch_res.stderr);
+            assert!(
+                stderr.contains("does not match C compiler"),
+                "expected clear LTO mismatch diagnostic: {stderr}"
+            );
+        }
+    }
+}

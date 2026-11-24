@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 pub(super) struct PreparedObjects<'a> {
     pub(super) objects: Vec<PathBuf>,
     pub(super) object_inputs: Vec<(String, String)>,
+    pub(super) object_slot_names: Vec<Option<String>>,
     pub(super) pending: Vec<(PathBuf, PathBuf)>,
     pub(super) pending_closures: Vec<(PathBuf, Vec<u8>)>,
     pub(super) pending_digests: HashMap<PathBuf, String>,
@@ -36,6 +37,7 @@ where
             debug_location,
         } = params;
         let mut objects = Vec::new();
+        let mut object_slot_names = Vec::new();
         let mut pending = Vec::new();
         let mut pending_closures = Vec::new();
         let mut object_inputs = Vec::new();
@@ -183,6 +185,10 @@ where
                 object
             };
             object_inputs.push((key, object.clone(), verified_digest));
+            object_slot_names.push(Some(format!(
+                "zeo_{}.obj",
+                &fingerprint::bytes(artifact.as_bytes())[..32]
+            )));
             objects.push(object);
         }
         let captured = toolchain.compile_many(&compile_inputs, context)?;
@@ -245,6 +251,7 @@ where
         Ok(PreparedObjects {
             objects,
             object_inputs,
+            object_slot_names,
             pending,
             pending_closures,
             pending_digests,

@@ -965,3 +965,91 @@ fn msvc_timestamp_mtime_only_edit_falls_back_and_invalidates() {
             .is_none()
     );
 }
+
+#[test]
+fn probed_driver_kind_and_static_library_effective_lto() {
+    use crate::config::LtoMode;
+    use zeo_build::native::DriverKind;
+
+    let clang = if cfg!(windows) {
+        PathBuf::from(r"C:\Program Files\LLVM\bin\clang.exe")
+    } else {
+        PathBuf::from("/usr/bin/clang")
+    };
+    if clang.is_file() {
+        let root = std::env::temp_dir().join(format!(
+            "zeo probe driver {} {:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let _cleanup = crate::Scratch(root.clone());
+        let renamed = root.join(format!("custom-cc{}", std::env::consts::EXE_SUFFIX));
+        std::fs::copy(&clang, &renamed).unwrap();
+
+        let mut thin_profile = Profile::named("iteration").unwrap();
+        thin_profile.lto = LtoMode::Thin;
+        let exe_tc = Toolchain::new(&thin_profile, false, false, ArtifactKind::Executable)
+            .unwrap()
+            .with_explicit_compiler_for_test(&renamed);
+        assert_eq!(exe_tc.driver_kind, Some(DriverKind::Clang));
+        assert!(exe_tc.is_clang());
+        assert_eq!(exe_tc.effective_lto(), LtoMode::Thin);
+
+        let shipping = Profile::named("shipping").unwrap();
+        let lib_tc = Toolchain::new(&shipping, false, false, ArtifactKind::StaticLibrary)
+            .unwrap()
+            .with_explicit_compiler_for_test(&renamed);
+        assert_eq!(lib_tc.driver_kind, Some(DriverKind::Clang));
+        assert_eq!(lib_tc.effective_lto(), LtoMode::Off);
+        let lib_args: Vec<_> = lib_tc
+            .compile_base_command()
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            !lib_args.iter().any(|arg| arg.starts_with("-flto")),
+            "Clang static libraries must emit native objects without -flto: {lib_args:?}"
+        );
+    }
+
+    #[cfg(windows)]
+    {
+        let clang_cl = PathBuf::from(r"C:\Program Files\LLVM\bin\clang-cl.exe");
+        if clang_cl.is_file() {
+            let shipping = Profile::named("shipping").unwrap();
+            let exe_tc = Toolchain::new(&shipping, false, false, ArtifactKind::Executable)
+                .unwrap()
+                .with_explicit_compiler_for_test(&clang_cl);
+            assert_eq!(exe_tc.driver_kind, Some(DriverKind::ClangCl));
+            assert!(exe_tc.is_clang_cl());
+            assert_eq!(exe_tc.effective_lto(), LtoMode::Auto);
+            let exe_args: Vec<_> = exe_tc
+                .compile_base_command()
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            assert!(
+                exe_args.iter().any(|arg| arg == "-flto")
+                    && !exe_args.iter().any(|arg| arg == "/GL"),
+                "clang-cl shipping must use -flto instead of /GL: {exe_args:?}"
+            );
+
+            let lib_tc = Toolchain::new(&shipping, false, false, ArtifactKind::StaticLibrary)
+                .unwrap()
+                .with_explicit_compiler_for_test(&clang_cl);
+            assert_eq!(lib_tc.effective_lto(), LtoMode::Off);
+            let lib_args: Vec<_> = lib_tc
+                .compile_base_command()
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            assert!(
+                !lib_args
+                    .iter()
+                    .any(|arg| arg.starts_with("-flto") || arg == "/GL"),
+                "clang-cl static libraries must emit native COFF objects: {lib_args:?}"
+            );
+        }
+    }
+}

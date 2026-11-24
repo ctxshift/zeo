@@ -54,6 +54,7 @@ where
             prepared
                 .foreign_inputs
                 .push((input, validated.digest.clone(), validated.is_locked()));
+            prepared.object_slot_names.push(None);
             prepared.objects.push(validated.path.clone());
             foreign_locks.push(validated);
         }
@@ -156,10 +157,10 @@ where
                 self.report("link: PDB missing or failed integrity verification");
             }
             let incremental_slot = toolchain.uses_incremental_slot();
-            let link_dir = if incremental_slot {
+            let (link_dir, link_debug, link_objects) = if incremental_slot {
                 let slot_key = crate::fingerprint::bytes(
                     &serde_json::to_vec(&(
-                        "zeo-incremental-link-slot-v1",
+                        "zeo-incremental-link-slot-v2",
                         toolchain.resolved_linker().kind,
                         context.map(|ctx| ctx.link_identity(archive)),
                         profile,
@@ -171,9 +172,17 @@ where
                 );
                 let dir = self.root.join("incremental-links").join(&slot_key);
                 std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-                dir
+                let slot_pdb = self.root.join("links").join(format!("slot-{slot_key}.pdb"));
+                let staged = stage_incremental_objects(
+                    &dir,
+                    self.root,
+                    &prepared.objects,
+                    &prepared.object_inputs,
+                    &prepared.object_slot_names,
+                )?;
+                (dir, slot_pdb, staged)
             } else {
-                scratch.to_path_buf()
+                (scratch.to_path_buf(), debug, prepared.objects.clone())
             };
             let executable = if kind == crate::config::ArtifactKind::SharedLibrary {
                 link_dir.join(
@@ -184,7 +193,7 @@ where
             } else {
                 link_dir.join(format!("program.{}", kind.extension()))
             };
-            let link_result = toolchain.link(&prepared.objects, &executable, &debug, context);
+            let link_result = toolchain.link(&link_objects, &executable, &link_debug, context);
             drop(foreign_locks);
             let captured = match link_result {
                 Ok(captured) => captured,
@@ -231,7 +240,8 @@ where
                         .push((executable.with_extension("lib"), import_library.clone()));
                 }
             } else if toolchain.separate_debug() {
-                standalone_pdb = Some((executable.with_extension("pdb"), debug));
+                let target_pdb = if incremental_slot { link_debug } else { debug };
+                standalone_pdb = Some((executable.with_extension("pdb"), target_pdb));
             }
             if cache_link {
                 prepared.pending_closures.push((
@@ -263,4 +273,72 @@ where
             newly_linked,
         })
     }
+}
+
+fn stage_incremental_objects(
+    link_dir: &Path,
+    cache_root: &Path,
+    objects: &[PathBuf],
+    object_inputs: &[(String, String)],
+    slot_names: &[Option<String>],
+) -> Result<Vec<PathBuf>, String> {
+    let objs_dir = link_dir.join("objs");
+    std::fs::create_dir_all(&objs_dir).map_err(|e| e.to_string())?;
+    let manifest_path = objs_dir.join("manifest.json");
+    let manifest: std::collections::BTreeMap<String, String> = std::fs::read(&manifest_path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let mut new_manifest = std::collections::BTreeMap::new();
+    let mut staged = Vec::with_capacity(objects.len());
+    let mut native_index = 0usize;
+
+    for ((src_path, (_, digest)), slot_name) in objects.iter().zip(object_inputs).zip(slot_names) {
+        let target_name = if let Some(name) = slot_name {
+            Some(name.clone())
+        } else if src_path.starts_with(cache_root)
+            && src_path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("obj"))
+        {
+            let name = format!("native_{native_index:04}.obj");
+            native_index += 1;
+            Some(name)
+        } else {
+            None
+        };
+        if let Some(name) = target_name {
+            let dst = objs_dir.join(&name);
+            if manifest.get(&name) != Some(digest) || !dst.is_file() {
+                let bytes = std::fs::read(src_path)
+                    .map_err(|error| format!("{}: {error}", src_path.display()))?;
+                super::super::publish_cached(&dst, &bytes)?;
+            }
+            new_manifest.insert(name, digest.clone());
+            staged.push(dst);
+        } else {
+            staged.push(src_path.clone());
+        }
+    }
+
+    for entry in std::fs::read_dir(&objs_dir).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("obj"))
+            && path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_none_or(|name| !new_manifest.contains_key(name))
+        {
+            std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+        }
+    }
+
+    super::super::publish_cached(
+        &manifest_path,
+        &serde_json::to_vec(&new_manifest).map_err(|e| e.to_string())?,
+    )?;
+    Ok(staged)
 }

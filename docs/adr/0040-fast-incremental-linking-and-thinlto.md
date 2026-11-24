@@ -19,19 +19,22 @@ Add configurable fast linker selection (`lld-link`, `lld`, `mold`), MSVC increme
 2. **Decoupled profile and CLI controls (`linker`, `lto`, `incremental-link`)**:
    - Replace boolean `Profile.lto` with `LtoMode::{Off, Thin, Auto}` (`iteration` supports `off` or `thin`; `shipping` supports `off`, `thin`, or `auto`; `debug` requires `off`).
    - Add `LinkerPreference::{Auto, System, Lld, Mold}` and `incremental_link: bool` on `Profile` (`shipping` rejects `incremental-link = true`), configurable in `[profiles.*]` manifests and via `--linker`, `--lto`, and `--incremental-link` on the CLI.
-   - Add `Profile::compile_key()` (excluding `linker` and `incremental_link`) for `NativeObjectIdentity` and `native-objects` keys, and separate `compile_refs` from `link_refs` in `ToolchainContext` (`zeo-toolchain-context-v6`, `zeo-native-link-v8`). Changing only `linker` or `incremental_link` updates `NativeLinkIdentity` without recompiling objects.
+   - Add `Profile::compile_key()` (excluding `linker` and `incremental_link`) for `NativeObjectIdentity` and `native-objects` keys, and separate `compile_refs` from `link_refs` in `ToolchainContext` (`zeo-toolchain-context-v7`, `zeo-native-link-v8`, including `CXX` in tracked depfile env vars). Changing only `linker` or `incremental_link` updates `NativeLinkIdentity` without recompiling objects.
 
-3. **Driver-specific linker resolution and safe `Auto` defaults**:
+3. **Probed driver resolution, static-library portability, and C++ linker matching**:
+   - Probe compiler driver identities (`probe_driver_kind`) by running `--version` rather than relying on executable filename stems (keeping stem fallback only when probing fails for an unresolvable path).
    - `cl.exe` (`System` on `Auto`; explicit `--linker lld` invokes `lld-link.exe` directly when LTO is off, and rejects `/GL` + `lld-link` or `mold`).
-   - `clang-cl` (auto-prefers `lld-link` when found, required for `--lto thin`).
+   - `clang-cl` (auto-prefers `lld-link` when found, requires `lld-link` whenever `effective_lto` is enabled, and passes `-flto` rather than MSVC `/GL` for `LtoMode::Auto` in `--profile shipping`).
    - Clang (auto-prefers `lld` for `--lto thin`, or `mold` -> `lld` -> `system` otherwise).
    - GCC (keeps `System` GNU `ld` on `Auto` for plugin compatibility with GCC GIMPLE LTO archives, passes `-ffat-lto-objects` on GCC static libraries built with LTO, and supports explicit `--linker lld` / `--linker mold` when LTO is off).
+   - Clamp `effective_lto()` to `LtoMode::Off` when building `ArtifactKind::StaticLibrary` with Clang or `clang-cl` so published archives contain native machine-code objects linkable without LTO by non-LTO consumers, and resolve archivers across mixed installations (`lib.exe`/`llvm-lib.exe` for MSVC mode; `AR`/`ar`/`llvm-ar` for GNU/Clang).
+   - When linking non-MSVC C++ interop targets (`cpp_linker`), resolve `CXX` or the sibling C++ driver matching the probed C compiler (`clang++` / `g++`), verify driver agreement when LTO is enabled, and validate `-fuse-ld=` support against that C++ driver.
 
 4. **Persistent incremental link slots, verified PDBs, and ThinLTO caches**:
    - Disable `ToolchainContext::supports_link_cache` whenever `lld-link`, `incremental-link`, or `lto = thin` is active (since `/LINKREPROFULLPATHRSP:` / `/VERBOSE:LIB` only apply to full `link.exe` links).
-   - Run `cl.exe /INCREMENTAL` (omitting `/OPT:REF`) and `cl.exe /LTCG:INCREMENTAL` (`--lto thin`) inside a persistent slot directory `.zeo-cache/incremental-links/<slot-key>/` keyed without object digests so `.ilk`, `.iobj`, `.ipdb`, and `.pdb` survive edits across builds; remove the slot directory if linking fails, preserving the prior final output atomically.
-   - Copy and validate non-cached MSVC PDBs (verifying `Microsoft C/C++ MSF 7.00` headers and SHA-256 integrity sidecars) into `.zeo-cache/links/<base-link-key>.pdb` before publication.
-   - Pass `/lldltocache:<cache>/thinlto` (`clang-cl`) or `-Wl,--thinlto-cache-dir=<cache>/thinlto` (`clang` + `lld`) when `lto = thin` and `lld` are selected.
+   - Run `cl.exe /INCREMENTAL` (omitting `/OPT:REF`) and `cl.exe /LTCG:INCREMENTAL` (`--lto thin`) inside a persistent slot directory `.zeo-cache/incremental-links/<slot-key>/` keyed without object digests, staging Zeo units (`objs/zeo_<hash>.obj`) and cached native-source objects (`objs/native_<idx>.obj`) only when their SHA-256 digest changes so unchanged `.obj` files preserve their paths and timestamps across edits, alongside a slot-stable PDB path `.zeo-cache/links/slot-<slot-key>.pdb` (preserving `.ilk`/`.iobj`/`.ipdb`/`.pdb` across builds); remove the slot directory if linking fails, preserving the prior final output atomically.
+   - Copy and validate non-cached MSVC PDBs (verifying `Microsoft C/C++ MSF 7.00` headers and SHA-256 integrity sidecars) into `.zeo-cache/links/slot-<slot-key>.pdb` (incremental slots) or `.zeo-cache/links/<base-link-key>.pdb` (full links) before publication.
+   - Pass `/lldltocache:<cache>/thinlto` (`clang-cl`), `-Wl,/lldltocache:<cache>/thinlto` (`clang.exe` + `lld` on Windows), `-Wl,-cache_path_lto,<cache>/thinlto` (`clang` + `lld` on macOS), or `-Wl,--thinlto-cache-dir=<cache>/thinlto` (`clang` + `lld` on Linux) when `lto = thin` and `lld` are selected.
 
 ## Measured Link-Time Observations (120-Module Synthetic Fixture)
 

@@ -79,6 +79,28 @@ pub fn detect_driver_kind(version_output: &str, msvc_mode: bool) -> Option<Drive
     }
 }
 
+/// Probe a compiler executable's `--version` output under `extra_env` to determine its driver kind.
+#[must_use]
+pub fn probe_driver_kind(
+    compiler: &Path,
+    msvc_mode: bool,
+    extra_env: &[(&str, &OsStr)],
+) -> Option<DriverKind> {
+    let mut version_cmd = Command::new(compiler);
+    version_cmd.arg("--version");
+    apply_env(&mut version_cmd, extra_env);
+    let version_out = version_cmd.output().ok()?;
+    if !version_out.status.success() {
+        return None;
+    }
+    let mut version = String::from_utf8_lossy(&version_out.stdout).into_owned();
+    if !version_out.stderr.is_empty() {
+        version.push('\n');
+        version.push_str(&String::from_utf8_lossy(&version_out.stderr));
+    }
+    detect_driver_kind(&version, msvc_mode)
+}
+
 /// Parse system `#include <...>` search directories from GCC/Clang `-E -Wp,-v` stderr.
 #[must_use]
 pub fn parse_include_search_dirs(stderr: &[u8]) -> Vec<PathBuf> {
@@ -223,7 +245,9 @@ fn env_lookup<'a>(extra_env: &'a [(&'a str, &'a OsStr)], target: &str) -> Option
         .map(|(_, value)| *value)
 }
 
-fn find_tool_near_compiler(
+/// Search for an executable next to `compiler`, on `PATH` (respecting `extra_env`),
+/// or in fallback directories.
+pub fn find_tool_near_compiler(
     compiler: &Path,
     names: &[&str],
     extra_env: &[(&str, &OsStr)],
@@ -459,5 +483,49 @@ mod tests {
             probe_gnu_linker(Path::new("cc"), LinkerKind::System, &[]),
             Some(ResolvedLinker::default())
         );
+    }
+
+    #[test]
+    fn probes_driver_kind_from_compiler_binary() {
+        assert_eq!(
+            probe_driver_kind(Path::new("nonexistent-zeo-cc"), false, &[]),
+            None
+        );
+        let clang = if cfg!(windows) {
+            PathBuf::from(r"C:\Program Files\LLVM\bin\clang.exe")
+        } else {
+            PathBuf::from("/usr/bin/clang")
+        };
+        if clang.is_file() {
+            assert_eq!(
+                probe_driver_kind(&clang, false, &[]),
+                Some(DriverKind::Clang)
+            );
+            let temp = std::env::temp_dir().join(format!(
+                "zeo-probe-driver-{} {}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&temp).unwrap();
+            let copied = temp.join(format!("custom-cc{}", std::env::consts::EXE_SUFFIX));
+            std::fs::copy(&clang, &copied).unwrap();
+            assert_eq!(
+                probe_driver_kind(&copied, false, &[]),
+                Some(DriverKind::Clang)
+            );
+            let _ = std::fs::remove_dir_all(&temp);
+        }
+        if cfg!(windows) {
+            let clang_cl = Path::new(r"C:\Program Files\LLVM\bin\clang-cl.exe");
+            if clang_cl.is_file() {
+                assert_eq!(
+                    probe_driver_kind(clang_cl, true, &[]),
+                    Some(DriverKind::ClangCl)
+                );
+            }
+        }
     }
 }

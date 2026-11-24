@@ -13,6 +13,7 @@ pub struct Toolchain {
     kind: crate::config::ArtifactKind,
     compiler: OsString,
     msvc: bool,
+    driver_kind: Option<zeo_build::native::DriverKind>,
     profile: crate::config::Profile,
     floating: bool,
     threads: bool,
@@ -69,11 +70,21 @@ impl Toolchain {
             .iter()
             .map(|(name, value)| (*name, value.as_os_str()))
             .collect();
-        let resolved_linker = resolve_linker(Path::new(&compiler), msvc, kind, profile, &env_refs)?;
+        let driver_kind =
+            zeo_build::native::probe_driver_kind(Path::new(&compiler), msvc, &env_refs);
+        let resolved_linker = resolve_linker(
+            Path::new(&compiler),
+            msvc,
+            driver_kind,
+            kind,
+            profile,
+            &env_refs,
+        )?;
         Ok(Self {
             kind,
             compiler,
             msvc,
+            driver_kind,
             profile: profile.clone(),
             floating,
             threads,
@@ -107,9 +118,12 @@ impl Toolchain {
             .iter()
             .map(|(name, value)| (*name, value.as_os_str()))
             .collect();
+        self.driver_kind =
+            zeo_build::native::probe_driver_kind(Path::new(&self.compiler), self.msvc, &env_refs);
         self.resolved_linker = resolve_linker(
             Path::new(&self.compiler),
             self.msvc,
+            self.driver_kind,
             self.kind,
             &self.profile,
             &env_refs,
@@ -134,12 +148,38 @@ impl Toolchain {
             && (self.profile.incremental_link || self.profile.lto == crate::config::LtoMode::Thin)
     }
 
+    pub(super) fn effective_lto(&self) -> crate::config::LtoMode {
+        // Clang and clang-cl emit LLVM bitcode under LTO, which non-LTO archive
+        // consumers (system ld, link.exe, or non-LTO cc) cannot read as fat objects.
+        if self.kind == crate::config::ArtifactKind::StaticLibrary
+            && (self.is_clang() || self.is_clang_cl())
+        {
+            crate::config::LtoMode::Off
+        } else {
+            self.profile.lto
+        }
+    }
+
+    fn is_clang_cl(&self) -> bool {
+        is_clang_cl_driver(Path::new(&self.compiler), self.msvc, self.driver_kind)
+    }
+
     fn is_cl(&self) -> bool {
-        self.msvc && compiler_stem(Path::new(&self.compiler)) == "cl"
+        is_cl_driver(Path::new(&self.compiler), self.msvc, self.driver_kind)
     }
 
     fn is_clang(&self) -> bool {
-        !self.msvc && compiler_stem(Path::new(&self.compiler)).contains("clang")
+        is_clang_driver(Path::new(&self.compiler), self.msvc, self.driver_kind)
+    }
+
+    fn is_gcc(&self) -> bool {
+        !self.msvc
+            && (self.driver_kind == Some(zeo_build::native::DriverKind::Gcc)
+                || (self.driver_kind.is_none()
+                    && matches!(
+                        compiler_stem(Path::new(&self.compiler)).as_str(),
+                        "gcc" | "cc"
+                    )))
     }
 
     pub(super) fn environment_value(&self, name: &str) -> OsString {
@@ -583,9 +623,7 @@ impl Toolchain {
         let same_source_dir = inputs
             .iter()
             .all(|(source, _)| source.parent() == Some(source_directory));
-        let cl = Path::new(&self.compiler)
-            .file_stem()
-            .is_some_and(|name| name.eq_ignore_ascii_case("cl"));
+        let cl = self.is_cl();
         let mut outputs = std::collections::HashSet::new();
         let batch = cl
             && same_source_dir
@@ -1095,6 +1133,7 @@ impl Toolchain {
 
     fn compile_base_command(&self) -> Command {
         let mut command = Command::new(&self.compiler);
+        let lto = self.effective_lto();
         if self.msvc {
             command
                 .args(["/nologo", "/std:c11", "/TC"])
@@ -1108,13 +1147,13 @@ impl Toolchain {
             if self.profile.name == "iteration" && self.aggressive_inlining {
                 command.arg("/Ob3");
             }
-            match self.profile.lto {
+            match lto {
                 crate::config::LtoMode::Off => {}
                 crate::config::LtoMode::Thin => {
                     command.arg(if self.is_cl() { "/GL" } else { "-flto=thin" });
                 }
                 crate::config::LtoMode::Auto => {
-                    command.arg("/GL");
+                    command.arg(if self.is_cl() { "/GL" } else { "-flto" });
                 }
             }
         } else {
@@ -1140,7 +1179,7 @@ impl Toolchain {
             if self.profile.debug_info {
                 command.arg("-g");
             }
-            match self.profile.lto {
+            match lto {
                 crate::config::LtoMode::Off => {}
                 crate::config::LtoMode::Thin => {
                     command.arg(if self.is_clang() {
@@ -1153,7 +1192,7 @@ impl Toolchain {
                     command.arg("-flto");
                 }
             }
-            if self.profile.lto.is_enabled()
+            if lto.is_enabled()
                 && !self.is_clang()
                 && self.kind == crate::config::ArtifactKind::StaticLibrary
             {
@@ -1270,11 +1309,7 @@ impl Toolchain {
         let _phase = crate::metrics::phase("native_link");
         crate::metrics::count("links", 1);
         if self.kind == crate::config::ArtifactKind::StaticLibrary {
-            let mut command = if self.msvc {
-                Command::new(Path::new(&self.compiler).with_file_name("lib.exe"))
-            } else {
-                Command::new(std::env::var_os("AR").unwrap_or_else(|| "ar".into()))
-            };
+            let mut command = Command::new(self.resolve_archiver());
             if self.msvc {
                 command.arg("/NOLOGO").arg(path_option("/OUT:", executable));
             } else {
@@ -1289,6 +1324,7 @@ impl Toolchain {
             return Ok(None);
         }
         let is_cl = self.is_cl();
+        let lto = self.effective_lto();
         let linker_kind = self.resolved_linker.kind;
         if is_cl && linker_kind == zeo_build::native::LinkerKind::Lld {
             let lld_link = self
@@ -1342,20 +1378,21 @@ impl Toolchain {
             return Ok(None);
         }
 
-        let mut command = Command::new(if self.cpp_linker && !self.msvc {
-            std::env::var_os("CXX").unwrap_or_else(|| "c++".into())
+        let (link_driver, active_linker_kind) = if self.cpp_linker && !self.msvc {
+            self.resolve_cpp_linker()?
         } else {
-            self.compiler.clone()
-        });
+            (self.compiler.clone(), linker_kind)
+        };
+        let mut command = Command::new(link_driver);
         if self.msvc {
             command.arg("/nologo").arg(path_option("/Fe", executable));
-            if !is_cl && linker_kind == zeo_build::native::LinkerKind::Lld {
+            if !is_cl && active_linker_kind == zeo_build::native::LinkerKind::Lld {
                 command.arg("-fuse-ld=lld");
                 crate::metrics::count("fast_linker_links", 1);
             }
         } else {
             command.arg("-o").arg(executable);
-            match linker_kind {
+            match active_linker_kind {
                 zeo_build::native::LinkerKind::System => {}
                 zeo_build::native::LinkerKind::Lld => {
                     command.arg("-fuse-ld=lld");
@@ -1385,11 +1422,11 @@ impl Toolchain {
         }
         if self.msvc {
             let incremental_cl = is_cl
-                && linker_kind == zeo_build::native::LinkerKind::System
+                && active_linker_kind == zeo_build::native::LinkerKind::System
                 && self.profile.incremental_link
-                && self.profile.lto != crate::config::LtoMode::Thin;
+                && lto != crate::config::LtoMode::Thin;
             command.arg("/link");
-            if is_cl && self.profile.lto == crate::config::LtoMode::Thin {
+            if is_cl && lto == crate::config::LtoMode::Thin {
                 command.args(["/INCREMENTAL:NO", "/LTCG:INCREMENTAL"]);
                 crate::metrics::count("incremental_links", 1);
             } else if incremental_cl {
@@ -1397,7 +1434,7 @@ impl Toolchain {
                 crate::metrics::count("incremental_links", 1);
             } else {
                 command.arg("/INCREMENTAL:NO");
-                if is_cl && self.profile.lto == crate::config::LtoMode::Auto {
+                if is_cl && lto == crate::config::LtoMode::Auto {
                     command.arg("/LTCG");
                 }
             }
@@ -1428,8 +1465,8 @@ impl Toolchain {
                     .arg(path_option("/IMPLIB:", &executable.with_extension("lib")));
             }
             if !is_cl
-                && self.profile.lto == crate::config::LtoMode::Thin
-                && linker_kind == zeo_build::native::LinkerKind::Lld
+                && lto == crate::config::LtoMode::Thin
+                && active_linker_kind == zeo_build::native::LinkerKind::Lld
                 && let Some(cache_root) = &self.link_cache_root
             {
                 let thinlto_dir = cache_root.join("thinlto");
@@ -1447,17 +1484,23 @@ impl Toolchain {
                 command.arg("/OPT:REF");
             }
         } else {
-            match self.profile.lto {
+            match lto {
                 crate::config::LtoMode::Off => {}
                 crate::config::LtoMode::Thin => {
                     if self.is_clang() {
                         command.arg("-flto=thin");
-                        if linker_kind == zeo_build::native::LinkerKind::Lld
+                        if active_linker_kind == zeo_build::native::LinkerKind::Lld
                             && let Some(cache_root) = &self.link_cache_root
                         {
                             let thinlto_dir = cache_root.join("thinlto");
                             std::fs::create_dir_all(&thinlto_dir).map_err(|e| e.to_string())?;
-                            let mut option = OsString::from("-Wl,--thinlto-cache-dir=");
+                            let mut option = OsString::from(if cfg!(windows) {
+                                "-Wl,/lldltocache:"
+                            } else if cfg!(target_os = "macos") {
+                                "-Wl,-cache_path_lto,"
+                            } else {
+                                "-Wl,--thinlto-cache-dir="
+                            });
                             option.push(&thinlto_dir);
                             command.arg(option);
                             crate::metrics::count("thinlto_links", 1);
@@ -1505,12 +1548,7 @@ impl Toolchain {
         let program = command.get_program().to_string_lossy().into_owned();
         let role = if command.get_program() == self.compiler {
             "C compiler"
-        } else if self
-            .resolved_linker
-            .executable
-            .as_ref()
-            .is_some_and(|linker| command.get_program() == linker.as_os_str())
-        {
+        } else if self.kind != crate::config::ArtifactKind::StaticLibrary {
             "native linker"
         } else {
             "native archive tool"
@@ -1526,6 +1564,135 @@ impl Toolchain {
         }
         Ok(result)
     }
+
+    fn resolve_cpp_linker(&self) -> Result<(OsString, zeo_build::native::LinkerKind), String> {
+        use crate::config::LinkerPreference;
+        use zeo_build::native::{DriverKind, LinkerKind, probe_driver_kind, probe_gnu_linker};
+
+        #[cfg(windows)]
+        let env_pairs = msvc_env_pairs(self.environment.as_ref());
+        #[cfg(not(windows))]
+        let env_pairs: Vec<(&'static str, OsString)> = Vec::new();
+        let env_refs: Vec<(&str, &std::ffi::OsStr)> = env_pairs
+            .iter()
+            .map(|(name, value)| (*name, value.as_os_str()))
+            .collect();
+
+        let explicit_cxx = std::env::var_os("CXX").filter(|value| !value.is_empty());
+        let cpp_driver = if let Some(cxx) = explicit_cxx {
+            resolve(&cxx).map(PathBuf::into_os_string).unwrap_or(cxx)
+        } else if self.is_clang() {
+            sibling_cpp_driver(Path::new(&self.compiler), DriverKind::Clang, &env_refs)
+                .unwrap_or_else(|| "c++".into())
+        } else if self.is_gcc() {
+            sibling_cpp_driver(Path::new(&self.compiler), DriverKind::Gcc, &env_refs)
+                .unwrap_or_else(|| "c++".into())
+        } else {
+            "c++".into()
+        };
+
+        let cpp_kind = probe_driver_kind(Path::new(&cpp_driver), false, &env_refs);
+        if self.effective_lto().is_enabled()
+            && self.driver_kind.is_some()
+            && cpp_kind != self.driver_kind
+        {
+            return Err(format!(
+                "C++ linker '{}' does not match C compiler '{}' with LTO enabled; set CXX to a matching C++ driver or disable LTO with --lto off",
+                Path::new(&cpp_driver).display(),
+                Path::new(&self.compiler).display(),
+            ));
+        }
+        let linker_kind = if cpp_kind == self.driver_kind {
+            self.resolved_linker.kind
+        } else if self.resolved_linker.kind == LinkerKind::System {
+            LinkerKind::System
+        } else if let Some(resolved) =
+            probe_gnu_linker(Path::new(&cpp_driver), self.resolved_linker.kind, &env_refs)
+        {
+            resolved.kind
+        } else if self.profile.linker == LinkerPreference::Auto {
+            LinkerKind::System
+        } else {
+            let requested = self.resolved_linker.kind.as_str();
+            return Err(format!(
+                "requested linker '{requested}' is not supported by C++ linker '{}'",
+                Path::new(&cpp_driver).display(),
+            ));
+        };
+        Ok((cpp_driver, linker_kind))
+    }
+
+    fn resolve_archiver(&self) -> OsString {
+        let compiler = Path::new(&self.compiler);
+        #[cfg(windows)]
+        let env_pairs = msvc_env_pairs(self.environment.as_ref());
+        #[cfg(not(windows))]
+        let env_pairs: Vec<(&'static str, OsString)> = Vec::new();
+        let env_refs: Vec<(&str, &std::ffi::OsStr)> = env_pairs
+            .iter()
+            .map(|(name, value)| (*name, value.as_os_str()))
+            .collect();
+
+        if self.msvc {
+            return zeo_build::native::find_tool_near_compiler(
+                compiler,
+                &["lib.exe", "llvm-lib.exe"],
+                &env_refs,
+                &[],
+            )
+            .map_or_else(
+                || compiler.with_file_name("lib.exe").into_os_string(),
+                PathBuf::into_os_string,
+            );
+        }
+        if let Some(ar) = std::env::var_os("AR").filter(|value| !value.is_empty()) {
+            return ar;
+        }
+        if cfg!(windows) {
+            zeo_build::native::find_tool_near_compiler(
+                compiler,
+                &["llvm-ar.exe", "ar.exe"],
+                &env_refs,
+                &[],
+            )
+            .map_or_else(|| OsString::from("ar"), PathBuf::into_os_string)
+        } else {
+            resolve(std::ffi::OsStr::new("ar"))
+                .or_else(|| {
+                    zeo_build::native::find_tool_near_compiler(
+                        compiler,
+                        &["llvm-ar"],
+                        &env_refs,
+                        &[],
+                    )
+                })
+                .map_or_else(|| OsString::from("ar"), PathBuf::into_os_string)
+        }
+    }
+}
+
+fn sibling_cpp_driver(
+    c_compiler: &Path,
+    kind: zeo_build::native::DriverKind,
+    extra_env: &[(&str, &std::ffi::OsStr)],
+) -> Option<OsString> {
+    let exe_suffix = std::env::consts::EXE_SUFFIX;
+    let stem = compiler_stem(c_compiler);
+    let (prefix, base) = match kind {
+        zeo_build::native::DriverKind::Clang => ("clang-", "clang++"),
+        zeo_build::native::DriverKind::Gcc => ("gcc-", "g++"),
+        zeo_build::native::DriverKind::ClangCl => return None,
+    };
+    let mut names = Vec::new();
+    if let Some(version_suffix) = stem.strip_prefix(prefix)
+        && !version_suffix.is_empty()
+    {
+        names.push(format!("{base}-{version_suffix}{exe_suffix}"));
+    }
+    names.push(format!("{base}{exe_suffix}"));
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    zeo_build::native::find_tool_near_compiler(c_compiler, &refs, extra_env, &[])
+        .map(PathBuf::into_os_string)
 }
 
 fn summarize_link_failure(error: String) -> String {
@@ -1601,23 +1768,50 @@ fn msvc_env_pairs(
     }
 }
 
+fn is_clang_cl_driver(
+    compiler: &Path,
+    msvc: bool,
+    driver_kind: Option<zeo_build::native::DriverKind>,
+) -> bool {
+    msvc && (driver_kind == Some(zeo_build::native::DriverKind::ClangCl)
+        || (driver_kind.is_none() && compiler_stem(compiler) == "clang-cl"))
+}
+
+fn is_cl_driver(
+    compiler: &Path,
+    msvc: bool,
+    driver_kind: Option<zeo_build::native::DriverKind>,
+) -> bool {
+    msvc && !is_clang_cl_driver(compiler, msvc, driver_kind)
+}
+
+fn is_clang_driver(
+    compiler: &Path,
+    msvc: bool,
+    driver_kind: Option<zeo_build::native::DriverKind>,
+) -> bool {
+    !msvc
+        && (driver_kind == Some(zeo_build::native::DriverKind::Clang)
+            || (driver_kind.is_none() && compiler_stem(compiler).contains("clang")))
+}
+
 fn resolve_linker(
     compiler: &Path,
     msvc: bool,
+    driver_kind: Option<zeo_build::native::DriverKind>,
     kind: crate::config::ArtifactKind,
     profile: &crate::config::Profile,
     extra_env: &[(&str, &std::ffi::OsStr)],
 ) -> Result<zeo_build::native::ResolvedLinker, String> {
-    use crate::config::{ArtifactKind, LinkerPreference, LtoMode};
+    use crate::config::{ArtifactKind, LinkerPreference};
     use zeo_build::native::{LinkerKind, ResolvedLinker, probe_gnu_linker, probe_lld_link};
 
     if kind == ArtifactKind::StaticLibrary {
         return Ok(ResolvedLinker::default());
     }
-    let stem = compiler_stem(compiler);
-    let is_cl = msvc && stem == "cl";
-    let is_clang_cl = msvc && stem == "clang-cl";
-    let is_clang = !msvc && stem.contains("clang");
+    let is_cl = is_cl_driver(compiler, msvc, driver_kind);
+    let is_clang_cl = is_clang_cl_driver(compiler, msvc, driver_kind);
+    let is_clang = is_clang_driver(compiler, msvc, driver_kind);
 
     if is_cl {
         return match profile.linker {
@@ -1642,9 +1836,9 @@ fn resolve_linker(
     if is_clang_cl {
         return match profile.linker {
             LinkerPreference::Auto => {
-                if profile.lto == LtoMode::Thin {
+                if profile.lto.is_enabled() {
                     probe_lld_link(compiler, extra_env).ok_or_else(|| {
-                        "clang-cl ThinLTO requires linker = 'lld' or 'auto' with lld-link".into()
+                        "clang-cl LTO requires linker = 'lld' or 'auto' with lld-link".into()
                     })
                 } else {
                     Ok(probe_lld_link(compiler, extra_env).unwrap_or_default())
@@ -1653,8 +1847,8 @@ fn resolve_linker(
             LinkerPreference::Lld => probe_lld_link(compiler, extra_env)
                 .ok_or_else(|| "requested linker 'lld' was not found (expected lld-link)".into()),
             LinkerPreference::System => {
-                if profile.lto == LtoMode::Thin {
-                    Err("clang-cl ThinLTO requires linker = 'lld' or 'auto' with lld-link".into())
+                if profile.lto.is_enabled() {
+                    Err("clang-cl LTO requires linker = 'lld' or 'auto' with lld-link".into())
                 } else {
                     Ok(ResolvedLinker::default())
                 }
@@ -1668,7 +1862,7 @@ fn resolve_linker(
     if is_clang {
         return match profile.linker {
             LinkerPreference::Auto => {
-                if profile.lto == LtoMode::Thin {
+                if profile.lto == crate::config::LtoMode::Thin {
                     Ok(probe_gnu_linker(compiler, LinkerKind::Lld, extra_env).unwrap_or_default())
                 } else {
                     Ok(probe_gnu_linker(compiler, LinkerKind::Mold, extra_env)
